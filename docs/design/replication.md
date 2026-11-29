@@ -118,7 +118,10 @@ waiting on that `W` go, and sends the keep-alive in a flush of its own --
 a `write` every 2 s, none a `W` -- so a `--sync always` write waits for
 neither: nothing on a request's path. The third round sent it in the
 `W`'s flush, where such a write waited on the look and, every 2 s, on the
-keep-alive's bytes; the fourth moved both after `Feed::sent`. Every
+keep-alive's bytes; the fourth moved both after `Feed::sent`. Writes in
+the sockets between a stream and its copy neither side counts, a
+keep-alive waiting behind them: a copy reads its lag off their stamps
+([below](#a-copys-lag)). Every
 replica since 0.1.5 reads a keep-alive between any two messages, and an
 archiver syncs its segment on one, as it does every
 250 ms while it takes writes. `connected` is true until a read fails: a
@@ -433,6 +436,89 @@ records and `rebind` binds its statements, which no target reached before
 (the review's second round, where it was suspected and not settled), and
 every collection of the copy is read after (`an_answers_image_is_adopted_by_a_mapped_copy`
 holds the path to the adoption). The seeds' answer holds such an image.
+
+### A copy's lag
+
+`behind` -- a copy's status, `fennec_replica_behind`, a node's
+`fennec_copies_behind` -- counts writes from what the stream last said of
+its primary's disk, and a primary's `sent` is the last write its stream
+put into its socket (`Feed::sent`, after the `W`'s flush). Neither sees
+the writes between them. A stream keeping up with its disk writes each
+write into its socket as an fsync covers it and says nothing more -- a
+keep-alive only with nothing to send, or once `ALIVE` has passed with its
+disk ahead of it -- and the copy hears of a write only by reading it,
+after every message before it. The sockets between them, a primary's
+send buffer and a copy's receive buffer -- Linux autotunes them up to 4
+and 6 MiB -- hold writes sent as the primary sees them and unheard of as
+the copy does. In P6's soak under `--sync always` (2026-11-29), through
+Docker's bridge on one loaded host, a 27.7 s compaction slowed the copy's
+apply to half the primary's writes: it fell 4.4 to 6.3 s, 3 281 to 4 711
+changes, behind for some 20 s, its `behind` and `fennec_replica_behind` 0
+throughout and its primary's `sent` its `durable` in 127 of 134 looks,
+while reads sent to it with `Fennec-After` were answered 504 past their
+5 s. A keep-alive sent more often tells nothing more: it waits in the
+same sockets behind the same writes, and once read says what the copy by
+then holds.
+
+So a copy reads its lag off the stamps its stream has carried since 0.1.x
+(`Lag` in `replication.rs`): each write's time, when its primary appended
+it, and a hello's and a keep-alive's, when they were said. Read late, a
+write is old by its own stamp. `lag_ms` in a copy's status,
+`fennec_replica_lag_seconds` and a node's `fennec_copies_lag_seconds`
+(the most of the copies a failover may promote) say how old, by the
+primary's clock, the writes the copy held were as it read its last
+message -- the newest write applied, or a hello or keep-alive that found
+it holding the disk's last write (`Lag::current`) -- and, once nothing has
+come for `OVERDUE` (3 s, a keep-alive's `ALIVE` and a second), how old
+they are now: a copy cut off, its primary stalled or its own reads held
+cannot tell what was written meanwhile. Between messages it holds as it
+was read, so a copy whose primary writes in bursts, or not at all, reads
+the delay its writes came with rather than the gaps between them. The
+two clocks are put side by side by the least of (this clock as a message
+is read, less the stamp on it), the clocks' difference and the quickest
+way across, kept over two spans of ten minutes (`FLOOR_SPAN_MS`) and
+learned anew at each connection: a write's stamp is when it was
+appended, at or before it was sent, so none gives a floor below the true
+one, and the lag is counted past the way across at its quickest, never
+skew taken for lag. A clock stepped, or drifting, on either side moves
+the floor within two spans; a lag delaying every message for that long
+would be taken for the floor -- with the sockets never full, since a full
+one has the stream fall behind its disk, and its keep-alives count that
+in `behind`. A copy of a copy reads its lag against its first primary's
+stamps, each write's time carried on (`Feed::sent_times`), its own
+primary's keep-alives against that one's clock: the two clocks' skew,
+under NTP milliseconds, is in its lag. It costs a clock's read
+(`SystemTime::now`) and a few compares a message, on the copy's thread
+beside the apply it follows, nothing on a primary.
+
+`replication::tests::a_lag_in_the_sockets_shows_in_the_copys_lag` holds a
+copy's reads (`Follower::read_held`, a `cfg(test)` hold before each read)
+while its primary writes every 10 ms: held, its lag reads the quiet
+within a second of it once past `OVERDUE`; read a write each 250 ms, the
+copy hearing from its primary at every read and its `behind` 0, as P6's
+did, it reads each write's age, over a second; let go, a keep-alive on
+the caught-up copy sets it back. With the figure 0 it fails at its first
+look (4.0 s held, the lag 0), and with only the quiet counted at its
+second (the copy 230 writes behind, last heard 79 ms before, its
+`behind` and lag 0).
+
+Rejected: buffers bounded with `SO_SNDBUF` and `SO_RCVBUF` on the stream
+and the follower's dial, so a primary's `sent` stays near what its copy
+read and a lagging stream falls behind its disk, where its keep-alives
+count it. A buffer hides the lag as long as the lag takes to fill it, its
+bytes over the rate the backlog grows, longer the slower that is: P6's
+grew some 70 KB/s (900 writes of a kilobyte in 14 s), so to show it
+within 2 s the two buffers had to hold some 128 KiB together, which holds
+one stream across a 100 ms link to 1.3 MiB/s -- a read replica in
+another region below a vector load's rate; and std sets neither, each platform's
+`setsockopt` by hand. An acknowledgement: a copy sends none -- the stream
+is a `GET`'s answer, the copy silent after its request -- so one is a
+protocol change: the primary reading its stream's socket, over TLS
+through the session it writes, and a new copy, which upgrades first,
+filling the socket of a 0.2.0 primary that never reads it; and it tells
+the primary, not the copy whose reads wait. `behind` estimated from the
+lag, its rate times the time: `behind` counts writes the primary said it
+had, a frozen figure's meaning, where the lag is a figure of its own.
 
 ### An image sent as it is read
 
@@ -1318,9 +1404,9 @@ allocation -- and a request sent with `Fennec-After: <n>` is served once
 the database holds change `n`, or answered 504 with where it stands after
 `Fennec-Wait` (5 s, 30 at most): never from before the write. A replica's
 applied records reach the hub through `Database::apply`'s watcher, so the
-wait is the subscriptions' `Condvar`, told of the records landed however
-`apply` ends -- a panic after one landed too (`Waking`,
-[engine.md](engine.md#blocks)). Held back, a replica answered a read
+wait is the hub's, told of the records landed however `apply` ends -- a
+panic after one landed too (`Waking`, [engine.md](engine.md#blocks)) --
+and woken by the write that reaches its change alone ([below](#waking-at-the-change)). Held back, a replica answered a read
 without the header from before the write and with it after 300 ms, as the
 test holds it. It costs the server nothing measurable -- 37 500 puts a
 second against 37 700 from a client that does not parse headers -- while
@@ -1402,6 +1488,46 @@ each of four ABBA runs a build: over a database with a history of its own
 245.2-251.2 us p50 against main's 250.6-254.6 (the root's, no history
 written, 248.1-251.6 against 251.0-254.4), and sent after a change the
 database holds already 247.8-252.7.
+
+### Waking at the change
+
+A request waiting for a change is listed by it (`Hub::reached`,
+`Reaching`) and parked; a write wakes the ones whose change it reached
+(`Hub::reach`) and no other -- an image, a load or a compact (`notify`),
+a close and the one shutdown wake them all, and each looks again at a
+tenth of a second besides, as it did: an image adopted at the same change
+moves no counter, and one woken that finds the change on another history
+is listed no more. Listed before its first look, a request misses no
+write: one landing between a look and the park finds it listed, and one
+before it is in what the look reads. With none waiting a write pays an
+atomic's load. They waited on the streams' `Condvar`, each woken by
+every write to look again under the database's read lock, and a copy
+behind -- what makes reads wait on it -- applies a message a write under
+`--sync always`, hundreds a second: in P6's soak (2026-11-29) the copy
+fell seconds behind while every read sent to it with `Fennec-After`
+waited out its 5 s, and the diagnosis named it a possible amplifier.
+`examples/after_waits.rs` measured it, a primary and its copy in one
+process, four writers, each write fsynced, N reads waiting on the copy
+for a change it never reaches (8 s a round, macOS on 8 cores, two
+binaries in ABBA turns, the host's load 7.5 rising to 31 -- builds
+beside it, and the 400 threads woken at every write themselves -- so the
+rates are noisy and the CPU, the process's own, is the figure):
+
+| reads waiting | woken | copy's writes/s | CPU s/s | involuntary switches/s |
+|---|---|---|---|---|
+| 0 | every write (main) | 191, 194 | 0.05, 0.06 | 990, 930 |
+| 400 | every write (main) | 178, 186 | 1.75, 1.81 | 88 400, 85 800 |
+| 0 | at the change | 103, 197 | 0.05, 0.05 | 650, 900 |
+| 400 | at the change | 134, 212 | 0.09, 0.09 | 4 670, 4 760 |
+
+Main's 400 reads took 1.7 of a core a copy applying under 200 writes a
+second, 24 us a wake, the copy among the threads they crowded; P6's
+applied 745 a second. Woken at their change they cost their polls, ten a
+second each.
+`sse::tests::a_waiting_read_wakes_at_its_change_alone` holds it: a read
+waiting for change 1 000, 200 writes short of it each given 2 ms to wake
+it, looks at its polls alone -- woken by each, it looked 200 times in
+3 ms -- and the change serves it.
 
 ## Sealed archives
 

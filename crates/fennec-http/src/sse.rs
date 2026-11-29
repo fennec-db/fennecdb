@@ -51,8 +51,9 @@ use crate::Config;
 use fennec_core::changes::Hold;
 use fennec_core::engine::{Lists, Written};
 use fennec_core::prelude::*;
+use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,11 @@ pub struct Hub {
     /// (`Fennec-After`, [`Hub::reached`]): what a test waits on before it
     /// lets that write come.
     after_waiting: AtomicUsize,
+    /// Those requests by the change each waits for, and a number of its
+    /// own: a write wakes the ones whose change it reached
+    /// ([`Hub::reach`]), and no other.
+    reaching: Mutex<BTreeMap<(u64, u64), std::thread::Thread>>,
+    reaching_next: AtomicU64,
 }
 
 impl Watcher for Hub {
@@ -94,7 +100,10 @@ impl Watcher for Hub {
     /// write lock, so they arrive in the order the counter moved.
     fn notify(&self, seq: u64) {
         self.mark(seq);
-        // A load, a compact, a maintenance: whatever a held write reads.
+        // A load, a compact, a maintenance: whatever a held write reads,
+        // and an image a copy adopted, which may bring a waited-for change
+        // of another history or land below it.
+        self.reach(u64::MAX);
         self.waits.wrote(None);
     }
 
@@ -118,18 +127,45 @@ impl Hub {
         Arc::new(Hub::default())
     }
 
-    /// The counter moved to `seq`: every stream looks.
+    /// The counter moved to `seq`: every stream looks, and the requests
+    /// waiting for a change up to it.
     fn mark(&self, seq: u64) {
         let mut g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         *g = seq;
         self.cv.notify_all();
+        drop(g);
+        self.reach(seq);
     }
 
-    /// Wakes every stream waiting here to look again, the counter where it
-    /// is: the one shutdown ending them ([`crate::conn::end_all`]).
+    /// Wakes the requests waiting for a change up to `upto`
+    /// ([`Hub::reached`]); none waiting, a write pays one load. They waited
+    /// on the streams' `Condvar`, every one woken by every write: a copy
+    /// under `--sync always` applies a message a write, and 400 reads
+    /// waiting on one applying under 200 a second took 1.75 to 1.81 of the
+    /// process's CPU seconds a second against 0.05 with none, 0.09 woken at
+    /// their change (`examples/after_waits.rs`) -- a copy behind, which
+    /// its waiting reads mean, crowded by its own readers.
+    fn reach(&self, upto: u64) {
+        if self.after_waiting.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let mut r = self.reaching.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some(e) = r.first_entry() {
+            if e.key().0 > upto {
+                break;
+            }
+            e.remove().unpark();
+        }
+    }
+
+    /// Wakes every stream and every request waiting here to look again,
+    /// the counter where it is: the one shutdown ending them
+    /// ([`crate::conn::end_all`]).
     fn nudge(&self) {
-        let _g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         self.cv.notify_all();
+        drop(g);
+        self.reach(u64::MAX);
     }
 
     /// Waits until it sees a counter greater than `after`. On timeout it
@@ -146,30 +182,38 @@ impl Hub {
         *g
     }
 
-    /// Waits until `seq` says the database holds write `n`, or `until`:
-    /// whether it does. A replica's writes come through `notify` as they
-    /// are applied, so a read sent with `Fennec-After` waits for the write
-    /// its client made on the primary.
-    /// `look` says whether to stop, and the change the database is at.
+    /// Waits until `look` says the database holds `change` -- or never
+    /// will -- or `until`: whether it does. A replica's writes come through
+    /// `landed` as they are applied, so a read sent with `Fennec-After`
+    /// waits for the write its client made on the primary.
     pub(crate) fn reached(
         &self,
-        look: impl Fn() -> (bool, u64),
+        change: u64,
+        look: impl Fn() -> bool,
         until: std::time::Instant,
     ) -> bool {
-        let mut waiting = None;
+        // Counted, and listed by its change, before its first look: a write
+        // landing between a look and the park finds it listed, and the look
+        // sees one before it.
+        let _waiting = Counted::on(&self.after_waiting);
+        let _listed = Reaching::on(self, change);
         loop {
-            let (done, seq) = look();
-            if done {
+            if look() {
                 return true;
             }
             let now = std::time::Instant::now();
             if now >= until || self.is_closed() {
                 return false;
             }
-            waiting.get_or_insert_with(|| Counted::on(&self.after_waiting));
-            // Past the change it looked at, or a tenth of a second: an
-            // image adopted at the same change moves no counter.
-            self.wait(seq, (until - now).min(Duration::from_millis(100)));
+            // Woken by the write that reaches `change`, by anything that
+            // may bring it otherwise -- an image, a load -- or at a tenth
+            // of a second: an image adopted at the same change moves no
+            // counter, and one woken whose look found the change on another
+            // history is listed no more. The one shutdown wakes it, and it
+            // looks again at once, as a stream does.
+            if !crate::conn::ending() {
+                std::thread::park_timeout((until - now).min(Duration::from_millis(100)));
+            }
         }
     }
 
@@ -183,8 +227,10 @@ impl Hub {
     /// closes, and a client reconnecting lands wherever the tenant is now.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let _g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         self.cv.notify_all();
+        drop(g);
+        self.reach(u64::MAX);
         self.waits.close();
     }
 
@@ -220,6 +266,31 @@ impl Hub {
 }
 
 /// One more on a count for as long as it lives.
+/// A request listed as waiting for a change ([`Hub::reached`]), and
+/// unlisted as it drops, where a write that reached it did not.
+struct Reaching<'a>(&'a Hub, (u64, u64));
+
+impl<'a> Reaching<'a> {
+    fn on(hub: &'a Hub, change: u64) -> Reaching<'a> {
+        let key = (change, hub.reaching_next.fetch_add(1, Ordering::Relaxed));
+        hub.reaching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, std::thread::current());
+        Reaching(hub, key)
+    }
+}
+
+impl Drop for Reaching<'_> {
+    fn drop(&mut self) {
+        self.0
+            .reaching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
 struct Counted<'a>(&'a AtomicUsize);
 
 impl<'a> Counted<'a> {
@@ -2210,5 +2281,60 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(hub.wait(900, Duration::from_millis(50)), 900);
         assert!(t.elapsed() >= Duration::from_millis(40));
+    }
+
+    /// A request waiting for a change (`Fennec-After`) is woken by the
+    /// write that reaches it, not by each one before it: on the streams'
+    /// `Condvar` every waiting read looked again at every write a copy
+    /// applied, 400 of them 1.5 of a process's CPU seconds a second. Here
+    /// 200 writes short of the change, each given 2 ms to wake it, find it
+    /// looking at its tenth-of-a-second polls alone -- each of them woke
+    /// it, and it looked some 200 times -- and the change wakes it at once.
+    #[test]
+    fn a_waiting_read_wakes_at_its_change_alone() {
+        let hub = Hub::new();
+        let at = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let looks = Arc::new(AtomicUsize::new(0));
+        let waiter = {
+            let (hub, at, looks) = (Arc::clone(&hub), Arc::clone(&at), Arc::clone(&looks));
+            std::thread::spawn(move || {
+                hub.reached(
+                    1000,
+                    || {
+                        looks.fetch_add(1, Ordering::SeqCst);
+                        at.load(Ordering::SeqCst) >= 1000
+                    },
+                    Instant::now() + Duration::from_secs(60),
+                )
+            })
+        };
+        while looks.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let before = looks.load(Ordering::SeqCst);
+        let began = Instant::now();
+        for seq in 1..=200 {
+            at.store(seq, Ordering::SeqCst);
+            let seen = looks.load(Ordering::SeqCst);
+            hub.mark(seq);
+            let wait = Instant::now() + Duration::from_millis(2);
+            while looks.load(Ordering::SeqCst) == seen && Instant::now() < wait {
+                std::thread::yield_now();
+            }
+        }
+        let looked = looks.load(Ordering::SeqCst) - before;
+        // A poll a tenth of a second, and as many again to spare.
+        let polls = (began.elapsed().as_millis() / 100) as usize + 1;
+        assert!(
+            looked <= 2 * polls,
+            "200 writes short of its change, the read looked {looked} times in {:?}",
+            began.elapsed()
+        );
+        at.store(1000, Ordering::SeqCst);
+        hub.mark(1000);
+        assert!(
+            waiter.join().unwrap(),
+            "the change came and the read was not served"
+        );
     }
 }

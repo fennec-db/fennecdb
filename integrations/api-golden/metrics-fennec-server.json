@@ -49,6 +49,10 @@
   "labels": [],
   "type": "gauge"
  },
+ "fennec_copies_lag_seconds": {
+  "labels": [],
+  "type": "gauge"
+ },
  "fennec_copies_refused_total": {
   "labels": [],
   "type": "counter"
@@ -139,6 +143,10 @@
  "fennec_replica_images_total": {
   "labels": [],
   "type": "counter"
+ },
+ "fennec_replica_lag_seconds": {
+  "labels": [],
+  "type": "gauge"
  },
  "fennec_replica_last_contact_seconds": {
   "labels": [],

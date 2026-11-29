@@ -1348,6 +1348,16 @@ impl Replication {
             &[],
             st.primary_durable.saturating_sub(seq),
         );
+        out.family(
+            "fennec_replica_lag_seconds",
+            "gauge",
+            "How old, by the primary's clock, the writes this replica holds were as it last read the stream -- writes waiting in the sockets between them included, which fennec_replica_behind cannot count -- or, once nothing has come for 3 s, are now.",
+        );
+        out.sample(
+            "fennec_replica_lag_seconds",
+            &[],
+            st.lag.at(now_ms(), st.contact.map(|t| t.elapsed())) as f64 / 1000.0,
+        );
         if let Some(t) = st.contact {
             out.family(
                 "fennec_replica_last_contact_seconds",
@@ -1401,10 +1411,11 @@ fn status(db: &Arc<RwLock<Database>>, repl: &Replication) -> Response {
         out.push_str(",\"primary\":");
         fennec_core::json::escape_into(&mut out, f.upstream.url());
         out.push_str(&format!(
-            ",\"connected\":{},\"primary_durable\":{},\"behind\":{},\"last_contact_ms\":{},\"images\":{},\"reconnects\":{}",
+            ",\"connected\":{},\"primary_durable\":{},\"behind\":{},\"lag_ms\":{},\"last_contact_ms\":{},\"images\":{},\"reconnects\":{}",
             st.connected,
             st.primary_durable,
             st.primary_durable.saturating_sub(seq),
+            st.lag.at(now_ms(), st.contact.map(|t| t.elapsed())),
             st.contact.map_or(-1, |t| t.elapsed().as_millis() as i64),
             st.images,
             st.reconnects,
@@ -1858,12 +1869,14 @@ pub struct Upstream {
 
 /// A message of the stream, decoded.
 pub enum Message {
-    /// Where the stream starts: `seq`, and the primary's disk at `durable`.
-    /// An [`Message::Image`] follows when `image` is set.
+    /// Where the stream starts: `seq`, and the primary's disk at `durable`
+    /// at `time_ms` by its clock. An [`Message::Image`] follows when
+    /// `image` is set.
     Hello {
         image: bool,
         seq: u64,
         durable: u64,
+        time_ms: u64,
         lineage: Vec<(u64, u64)>,
     },
     /// An image of this many bytes, which follow on the stream unread: the
@@ -1878,8 +1891,10 @@ pub enum Message {
         times: Vec<u64>,
         records: Vec<u8>,
     },
+    /// The primary's disk at `durable` at `time_ms` by its clock.
     Alive {
         durable: u64,
+        time_ms: u64,
     },
     End(String),
 }
@@ -2231,6 +2246,7 @@ fn decode(tag: u8, body: Vec<u8>) -> io::Result<Message> {
                 image: body[1] == 1,
                 seq: u64_at(&body, 2),
                 durable: u64_at(&body, 10),
+                time_ms: u64_at(&body, 18),
                 lineage: History::decode(&body[26..])
                     .map_err(|e| io::Error::other(e.to_string()))?
                     .lineage,
@@ -2266,6 +2282,7 @@ fn decode(tag: u8, body: Vec<u8>) -> io::Result<Message> {
         }
         b'K' if body.len() >= 24 => Message::Alive {
             durable: u64_at(&body, 8),
+            time_ms: u64_at(&body, 16),
         },
         // Its words go into a log line and the status's `error`: cut and
         // escaped, never as they came.
@@ -2390,6 +2407,12 @@ pub struct Follower {
     /// test can wait on otherwise marks.
     #[cfg(test)]
     halt_at: Mutex<Option<&'static str>>,
+    /// A test's hold on the session's reads ([`Follower::read_held`]):
+    /// held, the next read waits until let go; paced, each waits that long
+    /// first -- a copy reading slower than its primary writes, the writes
+    /// between them waiting in the sockets.
+    #[cfg(test)]
+    reads: Mutex<(bool, Option<Duration>)>,
 }
 
 #[derive(Clone, Default)]
@@ -2398,9 +2421,100 @@ struct State {
     /// The last write on the primary's disk, as it last said.
     primary_durable: u64,
     contact: Option<Instant>,
+    /// How far the copy trails its primary in time.
+    lag: Lag,
     images: u64,
     reconnects: u64,
     error: Option<String>,
+}
+
+/// How long a copy hears nothing, a keep-alive's [`ALIVE`] and a second to
+/// spare, before its lag counts the quiet: a stream with nothing to send
+/// says so every `ALIVE`, so a copy that heard nothing for longer is cut
+/// off, its primary stalled or its own reads held, and what its primary
+/// wrote meanwhile it cannot tell.
+const OVERDUE: Duration = Duration::from_secs(3);
+
+/// How long a [`Lag`]'s floor is learned over before an older one is let
+/// go: a clock stepped, or drifting, on either side moves it within two of
+/// these.
+const FLOOR_SPAN_MS: u64 = 10 * 60 * 1000;
+
+/// How far a copy trails its primary in time, from the stamps its stream
+/// carries: each write's time, a hello's and a keep-alive's, the primary's
+/// clock as each was appended or said
+/// (docs/design/replication.md#a-copys-lag). `behind` counts writes from
+/// what the stream last said of the disk, which comes after the writes
+/// before it: writes waiting in the sockets between the two -- a primary's
+/// send buffer and a copy's receive buffer, mebibytes each on Linux -- are
+/// sent as the primary sees it and unheard of as the copy does, and both
+/// read 0. P6's soak had a copy 4.4 to 6.3 s behind for 20 s, its `behind`
+/// 0 throughout and its primary's `sent` its `durable`. Read late, those
+/// writes are old by their own stamps: the copy reads its lag off each.
+#[derive(Clone, Copy, Default)]
+struct Lag {
+    /// The primary's time, ms, as of which the copy holds every write its
+    /// disk held: the newest write applied, or a hello or keep-alive that
+    /// found it holding the disk's last.
+    current: u64,
+    /// The lag, ms, as the last message read left it.
+    read: u64,
+    /// The least of (this clock as a message was read, less the primary's
+    /// stamp on it), ms, over this span and the one before: the clocks'
+    /// difference and the quickest way across, which every age is counted
+    /// past. Learned anew on each connection, whose way across is its own.
+    /// Wide, so no stamp a primary sends overflows it.
+    floor: Option<i128>,
+    before: Option<i128>,
+    /// When `floor`'s span began, by this clock.
+    span: u64,
+}
+
+impl Lag {
+    /// A new connection to the primary: its way across is learned anew.
+    fn connected(&mut self) {
+        self.floor = None;
+        self.before = None;
+    }
+
+    /// A message read at `at` by this clock, stamped `stamp` by the
+    /// primary's -- a write's time is when it was appended, at or before it
+    /// was sent, so every stamp gives a floor no lower than the true one --
+    /// and, where it left the copy holding every write the primary's disk
+    /// held, as of when.
+    fn heard(&mut self, at: u64, stamp: u64, current: Option<u64>) {
+        let across = at as i128 - stamp as i128;
+        if self.floor.is_none() || at.saturating_sub(self.span) >= FLOOR_SPAN_MS {
+            self.before = self.floor.take();
+            self.span = at;
+        }
+        self.floor = Some(self.floor.map_or(across, |f| f.min(across)));
+        if let Some(c) = current {
+            self.current = self.current.max(c);
+        }
+        self.read = self.age(at);
+    }
+
+    /// How old what the copy holds is at `at`, by the primary's clock: its
+    /// time then, this clock less the floor, past `current`.
+    fn age(&self, at: u64) -> u64 {
+        let floor = match (self.floor, self.before) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(f), None) | (None, Some(f)) => f,
+            (None, None) => return 0,
+        };
+        (at as i128 - floor - self.current as i128).clamp(0, u64::MAX as i128) as u64
+    }
+
+    /// The lag at `at`, `quiet` since the stream was last heard: as the
+    /// last message read left it, or, past [`OVERDUE`], the age of what
+    /// the copy holds now.
+    fn at(&self, at: u64, quiet: Option<Duration>) -> u64 {
+        match quiet {
+            Some(q) if q > OVERDUE => self.read.max(self.age(at)),
+            _ => self.read,
+        }
+    }
 }
 
 impl Follower {
@@ -2427,6 +2541,8 @@ impl Follower {
             reading: AtomicBool::new(false),
             #[cfg(test)]
             halt_at: Mutex::new(None),
+            #[cfg(test)]
+            reads: Mutex::new((false, None)),
         }))
     }
 
@@ -2453,6 +2569,22 @@ impl Follower {
     fn halt_here(&self, at: &'static str) {
         if *lock(&self.halt_at) == Some(at) {
             self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Holds the session before its next read as a test asks
+    /// ([`Follower::reads`]), a halt letting it go.
+    #[cfg(test)]
+    fn read_held(&self) {
+        loop {
+            let (held, pace) = *lock(&self.reads);
+            if !held || self.stop.load(Ordering::SeqCst) {
+                if let Some(pace) = pace {
+                    std::thread::sleep(pace);
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -2600,6 +2732,7 @@ impl Follower {
             image,
             seq,
             durable,
+            time_ms,
             lineage,
         } = stream.receive()?
         else {
@@ -2666,12 +2799,21 @@ impl Follower {
             }
             g.follow(lineage).map_err(io::Error::other)?;
         }
+        // The last write the copy holds: an image's, or where it stood. A
+        // keep-alive saying the disk is no further finds it current.
+        let mut held = seq;
         {
             let mut st = lock(&self.state);
             st.connected = true;
             st.primary_durable = durable;
             st.contact = Some(Instant::now());
             st.error = None;
+            // Current as of the hello where it holds the disk's last write,
+            // or where it never knew when it held what it holds: a first
+            // write's time, a message later, tells.
+            st.lag.connected();
+            let current = durable <= held || st.lag.current == 0;
+            st.lag.heard(now_ms(), time_ms, current.then_some(time_ms));
         }
         if let Some(hello) = lock(&self.hello).as_ref() {
             hello(Said::Taken);
@@ -2694,6 +2836,8 @@ impl Follower {
             // read's own look ([`Watched`]), which a test holds here.
             #[cfg(test)]
             self.halt_here("in a message");
+            #[cfg(test)]
+            self.read_held();
             match stream.receive()? {
                 Message::Writes {
                     first,
@@ -2764,14 +2908,22 @@ impl Follower {
                             return Err(io::Error::other(e.to_string()));
                         }
                     }
+                    held = at;
                     let mut st = lock(&self.state);
                     st.primary_durable = st.primary_durable.max(at);
                     st.contact = Some(Instant::now());
+                    // Read off the writes as they became readable here: a
+                    // clock's read a message, beside its apply.
+                    if let Some(newest) = times.iter().copied().max() {
+                        st.lag.heard(now_ms(), newest, Some(newest));
+                    }
                 }
-                Message::Alive { durable } => {
+                Message::Alive { durable, time_ms } => {
                     let mut st = lock(&self.state);
                     st.primary_durable = durable;
                     st.contact = Some(Instant::now());
+                    let current = durable <= held;
+                    st.lag.heard(now_ms(), time_ms, current.then_some(time_ms));
                 }
                 Message::End(why) => return Err(io::Error::other(why)),
                 _ => return Err(io::Error::other("the primary sent a message it should not")),
@@ -2879,6 +3031,13 @@ impl Follower {
     /// Images taken so far.
     pub fn images(&self) -> u64 {
         lock(&self.state).images
+    }
+
+    /// How far, in milliseconds, the copy trails its primary in time
+    /// ([`Lag`]): `lag_ms` in `/_replication/status`.
+    pub fn lag_ms(&self) -> u64 {
+        let st = lock(&self.state);
+        st.lag.at(now_ms(), st.contact.map(|t| t.elapsed()))
     }
 }
 
@@ -3704,6 +3863,177 @@ mod tests {
             .wait_timeout_while(g, within, |ended| !*ended)
             .unwrap_or_else(|e| e.into_inner());
         *g
+    }
+
+    /// A number field of a status's JSON, as an operator's script reads it.
+    fn field(json: &str, name: &str) -> i64 {
+        let key = format!("\"{name}\":");
+        let at = json
+            .find(&key)
+            .unwrap_or_else(|| panic!("no {name} in {json}"))
+            + key.len();
+        json[at..]
+            .split(|c: char| c != '-' && !c.is_ascii_digit())
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{name} is no number in {json}"))
+    }
+
+    /// A copy whose reads are held while its primary writes on: the writes
+    /// between them wait in the sockets, sent as the primary sees it and
+    /// unheard of as the copy does, so its `behind` reads 0 -- P6's soak
+    /// had a copy 4.4 to 6.3 s behind for 20 s so, its `behind` and
+    /// `fennec_replica_behind` 0 throughout, its primary's `sent` its
+    /// `durable`. Its lag reads them: held, past `OVERDUE` it counts the
+    /// quiet; read slowly, as P6's copy read, each write is old by its own
+    /// stamp as it is read, the copy hearing from its primary all along;
+    /// caught up, a keep-alive sets it back. Without `Lag` the status has
+    /// no `lag_ms`, and with one reading 0 the first look fails at its
+    /// bound.
+    #[test]
+    fn a_lag_in_the_sockets_shows_in_the_copys_lag() {
+        let dir = std::env::temp_dir().join(format!(
+            "fennec-repl-lag-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("primary.fennec");
+        let (mut db, feed) = open(path.to_str().unwrap(), DEFAULT_BUFFER).unwrap();
+        db.fork(fresh_id()).unwrap();
+        db.execute(&fennec_ql::parse_one("create collection c (x int)").unwrap())
+            .unwrap();
+        if let Some(d) = db.flush().unwrap() {
+            d().unwrap();
+        }
+        let db = Arc::new(RwLock::new(db));
+        let server = Arc::new(
+            crate::Server::new(
+                Arc::clone(&db),
+                crate::Config {
+                    addr: "127.0.0.1:0".into(),
+                    ..crate::Config::default()
+                },
+            )
+            .with_replication(Replication::new(Some("t".into()), Some(feed), None)),
+        );
+        let listener = server.bind().unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let _ = server.serve_on(listener);
+        });
+        // A write every 10 ms, each durable before the next, as a client
+        // under `--sync always` makes them.
+        let stop = Arc::new(AtomicBool::new(false));
+        let _stop = Done(Arc::clone(&stop));
+        let writer = {
+            let (db, stop) = (Arc::clone(&db), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let put = fennec_ql::parse_one("put c {x: 1}").unwrap();
+                while !stop.load(Ordering::SeqCst) {
+                    let durable = {
+                        let mut g = db.write().unwrap();
+                        g.execute(&put).unwrap();
+                        g.flush().unwrap()
+                    };
+                    if let Some(d) = durable {
+                        d().unwrap();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        let (copy, f) = copy_of(&url);
+        let repl = Replication::new(None, None, Some(Arc::clone(&f)));
+        let look = || {
+            let st = String::from_utf8(status(&copy, &repl).body).unwrap();
+            let seq = copy.read().unwrap().change_seq();
+            let mut text = crate::metrics::Text::new();
+            repl.metrics(&mut text, seq);
+            let text = text.finish();
+            let metric: f64 = text
+                .lines()
+                .find_map(|l| l.strip_prefix("fennec_replica_lag_seconds "))
+                .unwrap_or_else(|| panic!("no fennec_replica_lag_seconds in {text}"))
+                .parse()
+                .unwrap();
+            (st, metric)
+        };
+        let ahead = || {
+            let primary = db.read().unwrap().change_seq();
+            primary.saturating_sub(copy.read().unwrap().change_seq())
+        };
+        // Each wait bounded, the event it waits for named.
+        fn bound(what: &'static str) -> impl Fn(&str) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            move |seen: &str| assert!(Instant::now() < deadline, "{what}: {seen}")
+        }
+        f.start("fennec-test-lag".into()).unwrap();
+        let within = bound("the copy never caught up");
+        while ahead() > 0 || field(&look().0, "behind") > 0 {
+            within(&look().0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Held: nothing is read, the writes wait in the sockets, and past
+        // `OVERDUE` the lag is the quiet's, counted from what the copy
+        // holds -- the quiet less the time it took the last write it read
+        // to come, under a second here.
+        *lock(&f.reads) = (true, None);
+        let within = bound("held, the copy's lag never read the quiet");
+        loop {
+            let (st, metric) = look();
+            let quiet = field(&st, "last_contact_ms");
+            if quiet > OVERDUE.as_millis() as i64 + 1000 {
+                let lag = field(&st, "lag_ms");
+                assert!(
+                    lag >= quiet - 1000 && metric * 1000.0 >= (quiet - 1000) as f64,
+                    "held {quiet} ms, the copy's lag read {lag} ms, its metric {metric}: {st}"
+                );
+                assert!(field(&st, "behind") <= 1, "{st}");
+                break;
+            }
+            within(&st);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Read a write each 250 ms, slower than they come: the copy hears
+        // from its primary all along, its `behind` 0 -- the stream, keeping
+        // up with its disk into the sockets, tells it nothing -- and each
+        // write it reads seconds old.
+        *lock(&f.reads) = (false, Some(Duration::from_millis(250)));
+        let within = bound("read slowly, the copy's lag never read the writes' age");
+        loop {
+            let (st, metric) = look();
+            let heard = field(&st, "last_contact_ms");
+            if heard < 1000 && field(&st, "lag_ms") >= 1000 && metric >= 1.0 {
+                assert!(ahead() >= 10, "the copy is behind, {st}");
+                assert!(
+                    field(&st, "behind") <= 1,
+                    "the stream told the copy of writes in its sockets: {st}"
+                );
+                break;
+            }
+            within(&st);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Let go, the writes stopped: caught up, a keep-alive within `ALIVE`
+        // finds the copy holding its primary's last write.
+        *lock(&f.reads) = (false, None);
+        stop.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+        let within = bound("caught up, the copy's lag stayed");
+        loop {
+            let (st, metric) = look();
+            if ahead() == 0 && field(&st, "lag_ms") < 1000 && metric < 1.0 {
+                break;
+            }
+            within(&st);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        f.halt();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A halt as an image has arrived, or once it is loaded, is walked away

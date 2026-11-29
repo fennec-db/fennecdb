@@ -17,6 +17,10 @@
   "labels": [],
   "type": "counter"
  },
+ "fennec_replica_lag_seconds": {
+  "labels": [],
+  "type": "gauge"
+ },
  "fennec_replica_last_contact_seconds": {
   "labels": [],
   "type": "gauge"

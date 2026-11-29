@@ -44,7 +44,10 @@ promote, never by tenant, and keeps each open, its follower running or not
 — one whose database failed, one nothing follows for, which after a
 restart it counts once something opens it, a request or the promotion:
 <code>fennec_copies_disconnected</code>
-and <code>fennec_copies_behind</code> on its <code>/_metrics</code>, which the
+and <code>fennec_copies_behind</code> on its <code>/_metrics</code> —
+<code>fennec_copies_lag_seconds</code> beside them, how far one trails in
+time, writes waiting in the sockets between it and its primary included,
+which <code>behind</code> cannot count — which the
 deploy kit's <code>FennecTenantCopiesDisconnected</code> (one not connected
 for two minutes) and <code>FennecTenantCopiesBehind</code> (one more than
 1 000 writes behind for five) alerts read (<a
