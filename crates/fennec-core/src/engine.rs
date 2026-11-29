@@ -66,6 +66,8 @@ pub use pinned::{Pinned, PinnedImage, PIN_AT, PIN_BUDGET};
 mod prepared;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prepared::{Prepared, PREPARE_AT};
+#[cfg(all(test, feature = "text", feature = "vector"))]
+mod doc_floor;
 #[cfg(test)]
 pub(crate) mod unwinding;
 #[cfg(test)]
@@ -1884,17 +1886,20 @@ impl Block {
     /// collection: looked up again, it was a search of the names a write.
     ///
     /// The block's first write to a collection is where its store's id
-    /// index is cut, where due (`Store::cut_ids`): the block before it has
+    /// index is cut, where due (`Store::cut_ids`), and the documents' maps
+    /// of its text indexes and graphs (`Collection::cut_doc_maps`): the
+    /// block before it has
     /// landed or been put back, and nothing of this one is in the store, so
     /// no put-back points an id below the floor a cut raised. At the end
     /// of the block that made it due, the cut needed its collection looked
     /// up by its number; here the store is in hand.
-    fn remember(&mut self, cid: u32, id: DocId, store: &mut Store, mark: crate::store::Mark) {
-        if !self.marks.iter().any(|(c, _)| *c == cid) {
-            store.cut_ids_before(&mark);
+    fn remember(&mut self, cid: u32, id: DocId, c: &mut Collection, mark: crate::store::Mark) {
+        if !self.marks.iter().any(|(k, _)| *k == cid) {
+            c.store.cut_ids_before(&mark);
+            c.cut_doc_maps(mark.next_id());
             self.marks.push((cid, mark));
         }
-        self.was.push(Undo::Doc(cid, id, store.loc(id)));
+        self.was.push(Undo::Doc(cid, id, c.store.loc(id)));
     }
 
     /// [`Self::remember`] for a frame a replica applies ([`Database::apply`]),
@@ -1904,22 +1909,23 @@ impl Block {
     ///
     /// The first frame for a collection since the records before it
     /// landed -- no record held unlanded writes it, so no put-back reaches
-    /// it -- is where its store's id index is cut, where due, as a block's
-    /// first write is ([`Self::remember`]).
+    /// it -- is where its store's id index and its documents' maps are
+    /// cut, where due, as at a block's first write ([`Self::remember`]).
     #[inline(always)]
     fn remember_frame(
         &mut self,
         cid: u32,
         id: DocId,
         was: Option<crate::store::Loc>,
-        store: &mut Store,
+        c: &mut Collection,
         since: usize,
     ) {
-        if !self.marks[since..].iter().any(|(c, _)| *c == cid) {
-            if !self.marks[..since].iter().any(|(c, _)| *c == cid) {
-                store.cut_ids();
+        if !self.marks[since..].iter().any(|(k, _)| *k == cid) {
+            if !self.marks[..since].iter().any(|(k, _)| *k == cid) {
+                c.store.cut_ids();
+                c.cut_doc_maps(c.store.next_id());
             }
-            self.marks.push((cid, store.mark()));
+            self.marks.push((cid, c.store.mark()));
         }
         self.was.push(Undo::Doc(cid, id, was));
     }
@@ -3908,6 +3914,34 @@ impl Collection {
             }
         }
         Ok(true)
+    }
+
+    /// The empty run each documents' map of the built text indexes and
+    /// the graphs starts with, cut where due (`DocMap::cut_before`), as
+    /// its store's id index is beside it: where no write that may yet be
+    /// put back is in the collection -- a block's first write to it, a
+    /// replica's first frame for it since its records landed
+    /// ([`Block::remember`], [`Block::remember_frame`]) -- so that a block
+    /// put back writes no number below a floor. Never past `next_id`, the
+    /// next new id where the store stood, which a block put back hands out
+    /// again. A collection with neither index pays the look at two empty
+    /// lists a block.
+    #[inline]
+    #[cfg_attr(
+        not(any(feature = "text", feature = "vector")),
+        allow(unused_variables)
+    )]
+    fn cut_doc_maps(&mut self, next_id: DocId) {
+        #[cfg(feature = "text")]
+        for (_, t) in self.texts.iter_mut() {
+            if let Some(t) = t.get_mut() {
+                t.cut_before(next_id);
+            }
+        }
+        #[cfg(feature = "vector")]
+        for (_, v) in self.vectors.iter_mut() {
+            v.cut_before(next_id);
+        }
     }
 
     /// The refusal of `doc` where an `@unique` field of it holds a value
@@ -9455,7 +9489,7 @@ impl Database {
             // Remembered before the frame changes anything, as a write is
             // ([`Block::remember`]): a panic in its upkeep of the indexes
             // puts it back whole, and the record with it.
-            self.spare.remember_frame(cid, id, was, &mut c.store, since);
+            self.spare.remember_frame(cid, id, was, c, since);
             c.store.append_frame(op, id, frame, plen);
             if let Some(old) = &old {
                 c.unindex_doc(old, new.as_ref());
@@ -12089,7 +12123,7 @@ impl Database {
                 // finds it to put back. Passed over below, it is forgotten.
                 // The hooks keep the id it is remembered by ([`ask_hooks`]).
                 if let Some(b) = &mut self.block {
-                    b.remember(cid, doc.id, &mut c.store, mark);
+                    b.remember(cid, doc.id, c, mark);
                 }
                 // Before anything is written, as a taken id is refused above
                 // -- and the id handed out above handed out again, as a block
@@ -15882,7 +15916,7 @@ impl Database {
         // Remembered before the row leaves the indexes ([`Block::remember`]).
         if let Some(b) = &mut self.block {
             let mark = c.store.mark();
-            b.remember(cid, id, &mut c.store, mark);
+            b.remember(cid, id, c, mark);
         }
         c.unindex_doc(&old, Some(&doc));
         let frame = c.store.append(OP_PUT, id, &payload);
@@ -15969,7 +16003,7 @@ impl Database {
         // row: a refusal ends the statement, and its entry puts back nothing.
         if let Some(b) = &mut self.block {
             let mark = c.store.mark();
-            b.remember(cid, id, &mut c.store, mark);
+            b.remember(cid, id, c, mark);
         }
         if let Some(doc) = &gone {
             for h in hooks {

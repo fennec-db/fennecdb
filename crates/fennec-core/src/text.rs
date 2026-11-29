@@ -654,6 +654,19 @@ impl TextIndex {
         self.postings.bytes() + self.lengths.bytes() + self.words.get().map_or(0, Dictionary::bytes)
     }
 
+    /// The lengths, for a test to read their layout.
+    #[cfg(test)]
+    pub(crate) fn lengths(&self) -> &DocMap {
+        &self.lengths
+    }
+
+    /// The lengths' empty run cut where due (`DocMap::cut_before`), where
+    /// no write that may yet be put back is in the index.
+    #[inline]
+    pub(crate) fn cut_before(&mut self, next_id: DocId) {
+        self.lengths.cut_before(next_id);
+    }
+
     /// Each of the document's terms goes straight into its list, a word at
     /// a time. Counted first in a map of the document's own, with a `String`
     /// for each term, SciFact's 5 183 documents took 160 ms to index against

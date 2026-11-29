@@ -77,8 +77,14 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
+/// The bytes this thread holds of the allocator: only differences of it
+/// mean anything.
+pub(super) fn held_bytes() -> usize {
+    HELD.with(Cell::get)
+}
+
 /// The bytes what `make` makes holds of the allocator, while it is held.
-fn asked<T>(make: impl FnOnce() -> T) -> usize {
+pub(super) fn asked<T>(make: impl FnOnce() -> T) -> usize {
     let before = HELD.with(Cell::get);
     let made = make();
     let bytes = HELD.with(Cell::get).wrapping_sub(before);
@@ -100,8 +106,8 @@ thread_local! {
 /// clone of every map after every write made the property test seven times
 /// slower. A map put where another lay -- a store reopened in the run's
 /// place -- is forgotten first ([`forget_maps`]).
-fn map_real(map: &HashMap<DocId, Loc>) -> usize {
-    let at = map as *const HashMap<DocId, Loc> as usize;
+pub(super) fn map_real<V: Clone>(map: &HashMap<DocId, V>) -> usize {
+    let at = map as *const HashMap<DocId, V> as usize;
     let seen = [at, map.capacity(), map.len()];
     let known = READ.with(|r| r.borrow().iter().find(|e| e[..3] == seen).map(|e| e[3]));
     if let Some(bytes) = known {
@@ -118,15 +124,15 @@ fn map_real(map: &HashMap<DocId, Loc>) -> usize {
 
 /// Every map's last reading forgotten: the run's store or main's index
 /// laid out anew where the old one lay.
-fn forget_maps() {
+pub(super) fn forget_maps() {
     READ.with(|r| r.borrow_mut().clear());
 }
 
 /// xorshift64*: reproducible from a seed, and enough to spray the orders.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -134,10 +140,10 @@ impl Rng {
         self.0 = x;
         x.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.next() % n.max(1)
     }
-    fn chance(&mut self, of: u64) -> bool {
+    pub(super) fn chance(&mut self, of: u64) -> bool {
         self.below(of) == 0
     }
 }

@@ -534,6 +534,10 @@ for (;;) {
     restart its jobs are in a map, as they were before, 37 bytes a job. A
     dead letter left in the queue, or a job delayed for days, holds that
     start where it is until it goes.</li>
+  <li><b>So do a job's <code>@text</code> and vector indexes:</b> each keeps
+    a number a job — its length, its node — in an array of its own, 4
+    bytes a slot, cut where the ids' index is. 3 000 jobs through a million
+    ids hold 46 KB in each at most where each held 4 MB.</li>
 </ul>
 
 <h2 id="compared">Compared</h2>
