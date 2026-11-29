@@ -3461,7 +3461,8 @@ const COMPACT_HOLD: u64 = 10_000_000_000;
 
 /// A compact of the run's as the reads through the replica met it
 /// (`Shared::compact_504`): its window, from its ask to its answer (`to`
-/// `u64::MAX` while it runs), in ns from `t0`, the minute it was asked in,
+/// `u64::MAX` while it runs), in ns from `t0`, the minute the schedule asked
+/// it at (`Job::Compact`, the line it follows),
 /// the reads through the replica it held past their wait while the
 /// replica's change advanced -- sent in it or `COMPACT_HOLD` after its end
 /// -- and the latest one's send, and the send of the first read past that
@@ -4272,12 +4273,13 @@ impl Shared {
         }
     }
 
-    /// A compact of the run's asked at `from` (`Side::compact`).
-    fn hold_open(&self, from: u64) {
+    /// The compact of the run's the schedule asked at `minute`, sent at
+    /// `from` (`Side::compact`).
+    fn hold_open(&self, minute: u64, from: u64) {
         self.holds.lock().unwrap().push(Hold {
             from,
             to: u64::MAX,
-            minute: from / 60_000_000_000 + 1,
+            minute,
             held: 0,
             last: 0,
             late: None,
@@ -4300,8 +4302,8 @@ impl Shared {
     /// answered at (`answered`, the end of its wait) and its status read
     /// after it (`then`), or, where those two are one, the status a
     /// `CATCH_EVERY` later (`again`, read outside the lock) -- counted to
-    /// that compact and not an error, `Some((minute, true))`, the minute it
-    /// was asked in. A compact runs on a loaded host: P6's run of
+    /// that compact and not an error, `Some((minute, true))`, the minute the
+    /// schedule asked it at. A compact runs on a loaded host: P6's run of
     /// 2026-11-28 had its replica apply at half the primary's rate in one
     /// of 27.7 s and fall 6.3 s behind, past the 5 s a read waits, and
     /// catch up 6 s after it, every 504 of its eight hours there. A replica
@@ -5770,11 +5772,11 @@ impl Side {
         cut_by(&self.sh, s, close, &stopped, DEATH_WAIT, KILL_JUDGE_WAIT)
     }
 
-    fn compact(&self, for_kill: bool) {
+    fn compact(&self, minute: u64, for_kill: bool) {
         let sh = &self.sh;
         sh.compact_to.store(u64::MAX, Ordering::SeqCst);
         sh.compact_from.store(sh.ns(), Ordering::SeqCst);
-        sh.hold_open(sh.ns());
+        sh.hold_open(minute, sh.ns());
         let first = Instant::now();
         let asked = sh.ns();
         loop {
@@ -6119,7 +6121,7 @@ impl Side {
             };
             *self.sh.doing.lock().unwrap() = what;
             match job {
-                Job::Compact { for_kill, .. } => self.compact(for_kill),
+                Job::Compact { minute, for_kill } => self.compact(minute, for_kill),
                 Job::Backup { id, .. } => self.backup(id),
                 Job::Sweep { keys, .. } => self.sweep(keys),
                 Job::Fence(done) => {
@@ -19868,7 +19870,7 @@ mod tests {
     fn a_compacts_504_is_its_own_only_while_the_replica_advances_and_within_its_hold() {
         let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
         let s = 1_000_000_000u64;
-        let (from, to) = (13_182 * s, 13_210 * s);
+        let (from, to) = (13_202 * s, 13_230 * s);
         let asked = std::cell::Cell::new(0);
         let looked = &asked;
         let again = |x: Option<u64>| {
@@ -19882,8 +19884,8 @@ mod tests {
             sh.compact_504(from, Some(100), Some(112), &mut again(None)),
             None
         );
-        sh.hold_open(from);
-        let minute = from / (60 * s) + 1;
+        let minute = 220;
+        sh.hold_open(minute, from);
         // The replica's status past the change its 504 answered at: the
         // compact's, the second look never asked.
         assert_eq!(
@@ -19953,8 +19955,8 @@ mod tests {
         // The next compact: its replica still past its wait a moment after
         // its hold. That read is an error, and the compact's line says the
         // replica was not back.
-        let (from, to) = (14_382 * s, 14_400 * s);
-        sh.hold_open(from);
+        let (from, to) = (14_402 * s, 14_420 * s);
+        sh.hold_open(240, from);
         sh.hold_close(to);
         assert!(sh
             .compact_504(to + 5 * s, Some(10), Some(11), &mut again(None))
