@@ -963,20 +963,38 @@ stretch; the engine's own growth the same look, what it holds, passes
 (`the_engines_step_a_look_late_is_no_rise_and_a_leak_still_fails`). The
 bound stays 5%.
 
-Still open, at a minute's resolution: the count stepping a look before
-the anonymous memory, three looks before a step of the count's the
-anonymous memory does not take -- up 6 MB at line 76, the anonymous
-memory catching up at 77, up 6 MB more at 80, the stretch's last -- is
-the anonymous memory taking 6 MB at 77 that the count says three looks
-late, as life 4's did two. The look of 79 is credited, and a 6 MB leak
-passes at +0.0% (+9.4%) behind the dips of 76 and 80. A leak hides so by
-one credit at most -- a median of five looks moves no further than the
-largest credit among them, and a credit is no more than the count's step
-at the look after -- so the 5% catches it once it is more than that step and 5% of the
-life's memory: behind those 6 MB steps a 9 MB leak reads +4.7% and a
-10 MB one fails. In life 4, of 126 MB at the stretch's start, the count's
-steps of +7-15 MB would let a leak of some 13-21 MB pass so. The test
-holds the shape as it stands, so that a change closing it says so.
+Still open, at a minute's resolution: two dips of what is beyond the
+server's figure in a stretch's last five looks, each the count stepping
+before the anonymous memory, and one look between them credited,
+wherever the leak lands. Landing before the dips: the count up 6 MB at
+line 76, the anonymous memory catching up at 77, up 6 MB more at 80, the
+stretch's last -- that is, the anonymous memory taking 6 MB at 77 that
+the count says three looks late, as life 4's did two. The look of 79 is
+credited, and a 6 MB leak passes at +0.0% (+9.4%) behind the dips of 76
+and 80. Landing inside them, a leak pays for its own credit: the count
+up 6 MB at 76 with the anonymous memory flat, the anonymous memory
+taking that step and a 9 MB leak at 77, the count's step at 80 not taken
+-- what 79 rose by over the three looks up to it is the leak's and the
+step's, so it is credited the step, and the leak passes at +4.7%
+(+14.0%), as a 15 MB one does behind 12 MB steps (+23.4%). A window of
+four or five looks closes the first shape alone. Neither hides a leak by
+more than one credit: the judged rise is at least the rise as read, less
+the largest credit among the last five looks -- a credit only lowers its
+own look's figure, so the first five's median falls with theirs and the
+last five's by no more than the largest -- and a credit is never more
+than the count's next step. So a leak the credit hides stays under one
+count step plus 5% of the life's memory: behind 6 MB steps a 10 MB leak
+fails, behind 12 MB steps a 16 MB one. In life 4, of 126 MB at the
+stretch's start, the count's steps of +7-15 MB would let a leak of some
+13-21 MB pass so. The real run never stepped the count before the
+anonymous memory twice in a stretch's last five looks: it stepped in the
+same minute 13 times and a minute late 18 times. The test holds both
+shapes as they stand, every one judged before any is asserted, so that a
+change closing one says so and names the other still open. One shape
+outside the credit hides a leak as read: the count catching up 18 MB
+with the anonymous memory flat over a stretch's first looks pulls the
+as-read baseline, the median of its first five, down 12 MB, so a 9 MB
+leak reads +4.7%, with the credit or without.
 
 **The disk apart from the servers.** Under `--sync always` every write
 waits for its fsync. The same run's steady p99 by hour was 63, 77, 287,

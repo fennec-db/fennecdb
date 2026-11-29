@@ -11505,7 +11505,7 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
             // at 76 and back at 77, the anonymous memory flat, raised it
             // with nothing taken, and the count's step at 80 then hid a
             // 6 MB leak. The lesser of the two is what was taken ahead; the
-            // shape still open is benchmarks.md's ("The engine's count a
+            // shapes still open are benchmarks.md's ("The engine's count a
             // look late").
             let mem = |x: &Quiet| x.4 - x.2;
             let aligned: Vec<f64> = (0..p.len())
@@ -20708,24 +20708,41 @@ mod tests {
             })
             .collect();
         assert!(passed.is_empty(), "{passed:#?}");
-        // Still open: the count's step a look before the anonymous memory's
-        // three looks before a step of the count's the anonymous memory
-        // does not take -- up 6 MB at line 76, the anonymous memory with it
-        // at 77, up 6 MB more at 80, the stretch's last -- is at a minute's
-        // resolution the anonymous memory taking 6 MB at 77 that the count
-        // says three looks late, as life 4's did two. Its leak hides by the
-        // one credit, the count's step at most: a 6 MB leak passes at +0.0%
-        // (+9.4% as read), and a 9 MB one is +4.7%; past the step and 5% of
-        // the life's memory, it fails.
-        let open = |leak: f64| {
-            move |m: u64| match m {
+        // Still open, at a minute's resolution: two dips of what is beyond
+        // in a stretch's last five looks, each the count stepping before
+        // the anonymous memory, and one look between them credited,
+        // wherever the leak lands. Before the dips: the count up 6 MB at
+        // line 76, the anonymous memory with it at 77, up 6 MB more at 80,
+        // the stretch's last -- that is, the anonymous memory taking 6 MB
+        // at 77 that the count says three looks late, as life 4's did two.
+        // Inside them, the leak pays for its own credit: the count up at 76
+        // with the anonymous memory flat, the anonymous memory taking that
+        // step and the leak at 77, the count's step at 80 not taken --
+        // 79's rise over the three looks up to it is the leak's and the
+        // step's. Either hides a leak by the one credit, the count's step
+        // at most; past the step and 5% of the life's memory, it fails. A
+        // window of four or five looks closes the first alone, so every
+        // shape is judged before any is asserted: a change closing one
+        // names each that moved, and the other still open beside them.
+        type Shape = Box<dyn Fn(u64) -> (f64, f64)>;
+        let before = |leak: f64| -> Shape {
+            Box::new(move |m: u64| match m {
                 70..=75 => (leak * mb, 0.0),
                 76 => ((leak - 6.0) * mb, 6.0 * mb),
                 77..=79 => (leak * mb, 6.0 * mb),
                 80 => ((leak - 6.0) * mb, 12.0 * mb),
                 81..=90 => (leak * mb, 12.0 * mb),
                 _ => (0.0, 0.0),
-            }
+            })
+        };
+        let inside = |step: f64, leak: f64| -> Shape {
+            Box::new(move |m: u64| match m {
+                76 => (-step * mb, step * mb),
+                77..=79 => (leak * mb, step * mb),
+                80 => ((leak - step) * mb, 2.0 * step * mb),
+                81..=90 => (leak * mb, 2.0 * step * mb),
+                _ => (0.0, 0.0),
+            })
         };
         let most = |said: &str| -> f64 {
             said.split(", the most ")
@@ -20734,12 +20751,41 @@ mod tests {
                 .and_then(|x| x.parse().ok())
                 .unwrap()
         };
-        let (ok, said) = memory(&run(&open(6.0)));
-        assert!(ok && most(&said) == 0.0, "{said}");
-        let (ok, said) = memory(&run(&open(9.0)));
-        assert!(ok && most(&said) == 4.7, "{said}");
-        let (ok, said) = memory(&run(&open(10.0)));
-        assert!(!ok, "{said}");
+        // Each shape, and the most it passes at (as read in brackets), or
+        // none where it fails.
+        let open: [(&str, Shape, Option<f64>); 7] = [
+            (
+                "before: a 6 MB leak from line 70, the count +6 MB at 76 and 80 (+0.0%, +9.4%)",
+                before(6.0),
+                Some(0.0),
+            ),
+            (
+                "before: a 9 MB leak (+4.7%, +14.0%)",
+                before(9.0),
+                Some(4.7),
+            ),
+            ("before: a 10 MB leak", before(10.0), None),
+            (
+                "inside: a 9 MB leak at line 77, the count +6 MB at 76 and 80 (+4.7%, +14.0%)",
+                inside(6.0, 9.0),
+                Some(4.7),
+            ),
+            ("inside: a 10 MB leak", inside(6.0, 10.0), None),
+            (
+                "inside: a 15 MB leak, the count +12 MB at 76 and 80 (+4.7%, +23.4%)",
+                inside(12.0, 15.0),
+                Some(4.7),
+            ),
+            ("inside: a 16 MB leak", inside(12.0, 16.0), None),
+        ];
+        let moved: Vec<(&str, String)> = open
+            .iter()
+            .filter_map(|(name, extra, passes_at)| {
+                let (ok, said) = memory(&run(&**extra));
+                (ok.then(|| most(&said)) != *passes_at).then_some((*name, said))
+            })
+            .collect();
+        assert!(moved.is_empty(), "{moved:#?}");
     }
 
     /// The disk under Docker's VM, read by the replica's memory watch a
