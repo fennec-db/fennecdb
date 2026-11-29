@@ -641,6 +641,33 @@ groups:
         annotations:
           summary: "{{ $labels.instance }} is {{ $values.A.Value }} writes behind its primary"
           runbook: deploy/RUNBOOK.md#a-router-lost
+      - uid: fennec-replica-lagging
+        title: FennecReplicaLagging
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: fennec_replica_lag_seconds > 5
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: math
+              expression: is_number($A)
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} trails its primary by {{ $values.A.Value }} s"
+          runbook: deploy/RUNBOOK.md#a-router-lost
       - uid: fennec-replica-silent
         title: FennecReplicaSilent
         condition: B
@@ -991,4 +1018,31 @@ groups:
           severity: warning
         annotations:
           summary: "A tenant copy on {{ $labels.instance }} is {{ $values.A.Value }} writes behind its primary: a failover now loses them"
+          runbook: deploy/RUNBOOK.md#a-copy-not-following
+      - uid: fennec-tenant-copies-lagging
+        title: FennecTenantCopiesLagging
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: fennec_copies_lag_seconds > 5
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: math
+              expression: is_number($A)
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A tenant copy on {{ $labels.instance }} trails its primary by {{ $values.A.Value }} s: a failover now loses the writes answered in that time"
           runbook: deploy/RUNBOOK.md#a-copy-not-following

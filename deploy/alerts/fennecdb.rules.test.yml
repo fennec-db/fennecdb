@@ -531,3 +531,38 @@ tests:
             exp_annotations:
               summary: "A tenant copy on n2:8081 is 5000 writes behind its primary: a failover now loses them"
               runbook: deploy/RUNBOOK.md#a-copy-not-following
+
+  # The same copies in time: one 9.5 s behind its primary for two minutes,
+  # its writes in the sockets between them -- none behind as a count of
+  # writes -- and a copy behind for a minute at a time, or under a second,
+  # alerting nothing. A file's replica the same.
+  - interval: 1m
+    input_series:
+      - series: 'fennec_copies_lag_seconds{job="fennecdb-node",instance="n2:8081"}'
+        values: '0 9.5 9.5 9.5 9.5 9.5'
+      - series: 'fennec_copies_behind{job="fennecdb-node",instance="n2:8081"}'
+        values: '0 0 0 0 0 0'
+      - series: 'fennec_copies_lag_seconds{job="fennecdb-node",instance="n3:8081"}'
+        values: '0 8 0 8 0 8'
+      - series: 'fennec_copies_lag_seconds{job="fennecdb-node",instance="n4:8081"}'
+        values: '0 0.2 0.2 0.2 0.2 0.2'
+      - series: 'fennec_replica_lag_seconds{job="fennecdb-router",instance="r2:8090"}'
+        values: '0 6 6 6 6 6'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FennecTenantCopiesLagging
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FennecTenantCopiesLagging
+        exp_alerts:
+          - exp_labels: {severity: warning, job: fennecdb-node, instance: "n2:8081"}
+            exp_annotations:
+              summary: "A tenant copy on n2:8081 trails its primary by 9.5 s: a failover now loses the writes answered in that time"
+              runbook: deploy/RUNBOOK.md#a-copy-not-following
+      - eval_time: 4m
+        alertname: FennecReplicaLagging
+        exp_alerts:
+          - exp_labels: {severity: warning, job: fennecdb-router, instance: "r2:8090"}
+            exp_annotations:
+              summary: "r2:8090 trails its primary by 6 s"
+              runbook: deploy/RUNBOOK.md#a-router-lost

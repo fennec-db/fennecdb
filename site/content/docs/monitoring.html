@@ -94,7 +94,7 @@ are reported as gauges.</p>
 <tr><td><code>fennec_vectors_unlinked</code></td><td>gauge</td><td>vectors the open left out of the graph after a crash: <code>near</code> measures each one until a thread beside the queries has linked them, and the gauge falls to 0; on a <code>--dir</code> node, the open tenants' together</td></tr>
 <tr><td><code>fennec_replicas</code></td><td>gauge</td><td>on a primary, the replicas streaming from it</td></tr>
 <tr><td><code>fennec_replica_connected</code>, <code>fennec_replica_behind</code></td><td>gauge</td><td>on a replica: whether it hears its primary, and the writes on the primary's disk it has not applied</td></tr>
-<tr><td><code>fennec_replica_lag_seconds</code></td><td>gauge</td><td>on a replica: how old, by its primary's clock, the writes it holds were as it last read the stream, and once nothing has come for 3 s how old they are now. Writes waiting in the sockets between the two — sent as the primary sees them, unheard of as the replica does — count here and not in <code>fennec_replica_behind</code>, which a replica reading slower than its primary writes can read 0 seconds behind (<a href="replication.html#what-a-failover-loses">Replication</a>)</td></tr>
+<tr><td><code>fennec_replica_lag_seconds</code></td><td>gauge</td><td>on a replica: how old, by its primary's clock, the writes it holds were as it last read the stream, and once nothing has come for 3 s how old they are now. Writes waiting in the sockets between the two — sent as the primary sees them, unheard of as the replica does — count here and not in <code>fennec_replica_behind</code>, which counts writes from what the stream last said of the primary's disk: a replica reading slower than its primary writes can read 0 writes behind while it is seconds behind (<a href="replication.html#what-a-failover-loses">Replication</a>)</td></tr>
 <tr><td><code>fennec_replica_last_contact_seconds</code></td><td>gauge</td><td>since the primary was last heard from, a keep-alive included</td></tr>
 <tr><td><code>fennec_replica_images_total</code>, <code>fennec_replica_reconnects_total</code></td><td>counter</td><td>whole images taken, and connections made again</td></tr>
 <tr><td><code>fennec_tenants</code>, <code>fennec_tenants_open</code>, <code>fennec_tenants_disk_bytes</code></td><td>gauge</td><td>on a <code>--dir</code> node: tenants on disk, open, and their files together</td></tr>
@@ -173,6 +173,15 @@ fennec_replica_lag_seconds > 5
 fennec_copies_disconnected > 0
 fennec_dead_bytes / (fennec_data_bytes + fennec_dead_bytes) > 0.5
 </pre>
+
+<p><code>fennec_replica_lag_seconds</code> compares the two machines'
+clocks by the messages that waited behind no write: the hello that opens the
+stream, and the keep-alives a primary sends after two seconds with nothing
+to send. A clock stepped on either side is followed within 20 seconds of a
+stream that has nothing to send, or at once when the replica connects
+again. While the stream stays busy no such message comes, so a step reads
+as lag (or hides as much of it) until the next quiet moment or reconnect;
+run NTP on both machines.</p>
 </details>
 
 <h2 id="slow">Slow statements</h2>

@@ -654,6 +654,8 @@ fn the_alert_rules_read_only_what_the_servers_expose() {
         "fennec_router_auto_failovers_total",
         "fennec_router_node_failed_over",
         "fennec_replica_behind",
+        "fennec_replica_lag_seconds",
+        "fennec_copies_lag_seconds",
         "fennec_router_same_zone_copies",
         "fennec_router_tenants_unreplicated",
         "fennec_router_files_left",

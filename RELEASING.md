@@ -490,11 +490,17 @@ of a release that moves a format say which reader stops where it is not
 kept. Three things that order cannot say alone:
 
 - **A node pair: the standby's node first.** Between two nodes' restarts,
-  wait until the standby holds what the primary does: on the primary's
-  node `/t/<tenant>/_replication/status` (the replication token) lists the
-  standby's stream with `sent` equal to `durable`, or the standby's own
-  says `"connected": true` and `"behind": 0` -- for a file's replica, the
-  metrics `fennec_replica_connected` 1 and `fennec_replica_behind` 0. Not
+  wait until the standby holds what the primary does: the standby's own
+  `/t/<tenant>/_replication/status` (the replication token) says
+  `"connected": true`, `"behind": 0` and `lag_ms` under 1000 -- for a
+  file's replica, the metrics `fennec_replica_connected` 1,
+  `fennec_replica_behind` 0 and `fennec_replica_lag_seconds` under 1.
+  `behind` counts the writes on the primary's disk, as its stream last
+  said, the standby has not applied; `lag_ms` how old the writes it holds
+  were as it last read the stream, writes waiting in the sockets between
+  the two included, which `behind` cannot count. The primary's stream
+  with `sent` equal to `durable` says every write is in the connection,
+  not that the standby read it, and is not enough alone. Not
   the alert `FennecTenantsWithoutReplica`, which fires only for a tenant
   with no copy at all, after 15 minutes. Restarting the primary's node in
   place costs that node's tenants their writes for the restart -- the

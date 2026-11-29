@@ -49,8 +49,9 @@ and <code>fennec_copies_behind</code> on its <code>/_metrics</code> —
 time, writes waiting in the sockets between it and its primary included,
 which <code>behind</code> cannot count — which the
 deploy kit's <code>FennecTenantCopiesDisconnected</code> (one not connected
-for two minutes) and <code>FennecTenantCopiesBehind</code> (one more than
-1 000 writes behind for five) alerts read (<a
+for two minutes), <code>FennecTenantCopiesBehind</code> (one more than
+1 000 writes behind for five) and <code>FennecTenantCopiesLagging</code> (one
+more than 5 seconds behind for two) alerts read (<a
 href="https://github.com/fennec-db/fennecdb/blob/main/deploy/RUNBOOK.md#a-copy-not-following">A
 copy not following</a>). A promotion answers what its copy knew —
 <code>"connected"</code>, <code>"behind"</code>,

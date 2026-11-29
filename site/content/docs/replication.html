@@ -220,8 +220,9 @@ client takes, its term lower or not.</p>
 
 <p>The wait is 5 seconds unless <code>Fennec-Wait</code> gives it in
 milliseconds, 30 seconds at most, and a waiting request is woken by the
-write that reaches its change, not by each write before it: hundreds of
-reads waiting on a replica cost it nothing while it catches up. On a tenant node
+write that reaches its change, not by each write before it: while a replica
+catches up, each read waiting on it costs a look ten times a second, not one
+at every write it applies. On a tenant node
 a wait takes one of the tenant's streams, but only once it must wait: a read
 after a write the node holds already takes none, as a tenant whose streams
 its own subscriptions fill still reads its writes. Writing the
@@ -917,9 +918,14 @@ sent — into its connection, not yet read.</p>
 replica holds were as it read its last message: the time its newest write
 was appended, or 0 where a keep-alive found it holding the primary's last
 write. Once nothing has come for 3 seconds — a keep-alive is due every 2 —
-it is how old they are now. The two clocks are compared by the quickest
-message of the last 10 to 20 minutes, so a difference between them is not
-taken for lag.</p>
+it is how old they are now. The two clocks are compared by the messages
+that queue behind no write — the hello that opens the stream, read as it
+comes, and the keep-alives the primary sends once two seconds pass with
+nothing to send — so a difference between them is not taken for lag, and a
+backlog, however long it lasts, is never taken for a difference between
+them. A clock stepped on either side is followed within 20 seconds of a
+stream with nothing to send, or when the replica connects again; while the
+stream stays busy, the step reads as lag until then.</p>
 </details>
 
 <h2>Flags</h2>
