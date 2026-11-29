@@ -1071,7 +1071,10 @@ block put back writes each number it took out back where it was, so a
 cut inside one would have put the oldest rows' numbers below the floor at
 every refused delete of them. A collection with neither index pays the
 look at two empty lists a block; one with them a load and a compare a
-map, `front` holding a held slot between cuts.
+map, `front` holding a held slot between cuts. An index that comes to
+keep a `DocMap` joins `cut_doc_maps`: left out, its map is never cut and
+keeps a slot for every id again; cut anywhere else, a put-back may write
+below its floor.
 
 **Simpler than the id floor where its owners let it be.** Nothing walks a
 `DocMap`: the ids below the floor need no sorted list, and a pin never
@@ -1127,16 +1130,32 @@ brotli where main's 351.9 and 291.1 were still quoted as 349 and 289,
 within the 1% the site's build allows, which this passed. `fennec-server` as this M1
 builds it (aarch64-apple-darwin, release) is main's 7 306 032 bytes, its
 code 4 864 bytes more within the pages it ends in and its unwind and
-exception tables 436; CI's build job holds the x86_64 musl one to its
-budget (`tools/size-budgets.json`). What the bytes buy: a
-climbing collection's text and vector indexes the size of their live
-rows, as its id index is.
+exception tables 436. CI's build job, x86_64 musl, measured `fennec`
+5 147 504 bytes, 8 192 more than main's 5 139 312 (+0.16%, two pages,
+2 504 past its budget, written again in `tools/size-budgets.json`),
+`fennec-server` 8 608 464 and `make small` 3 058 248, a page each
+(+4 096, +0.05% and +0.13%); the native library 4 176 to 4 728 bytes
+more on Linux and Android, 32 on aarch64-apple-darwin, 4 104 and 8 208
+on x86_64 iOS and macOS, and a 16 KiB page on aarch64 iOS and its
+simulator (`integrations/ffi-sizes.md`, written again from the run).
+What the bytes buy: a climbing collection's text and vector indexes the
+size of their live rows, as its id index is -- an `@ttl` collection with
+vectors, or a queue with `@text`, no longer grows 4 bytes in each for
+every id it ever gave.
 
 A `sessions`-like churn, a million ids given and 3 000 live at any time,
 in a queue and in `@ttl` sweeps of 55: main's map 4 194 304 bytes at its
 peak and at the end; this one's 46 144 and 41 776 at its peak, 42 304 and
 36 304 at the end -- up to four times the live rows' slots, as the id
-index's array, grown within main's room from where a cut laid it.
+index's array, grown within main's room from where a cut laid it. That
+is a process that gave every id since the first. An index built at an
+open, from the 3 000 rows left, finds their ids past the reach of its
+empty array, as main's did, and holds them in its sparse map for good:
+no cut is due in an array that holds nothing. Its bytes are main's to
+the byte (`a_sessions_map_built_at_an_open_is_mains`, opened at 500 000
+ids): 69 640 as the text index is built and shrunk, 139 272 once the
+map's tombstones grow it, 23 to 46 bytes a row; a graph's restore 4
+bytes a node more, the array's room it reserves first and never fills.
 
 **Tests.** `store::doc_floor_tests` drives a `DocMap`, a model of the
 numbers alone and main's map itself -- its code as it stood at a2e8dd4c,
@@ -1156,11 +1175,17 @@ s of a debug build; `FENNEC_DOC_FLOOR_SEEDS` runs more,
 `FENNEC_DOC_FLOOR_SEED` the one a failure names. Tests of their own hold
 a queue's cut and its drop in main's room, a sparse number the array grew
 over moved into the map below a floor raised past it, the oracle's
-reading of a churned map and the `sessions` churn above.
-`engine::doc_floor` holds the engine's side: no cut inside a block, a
+reading of a churned map, the `sessions` churn above and the map an open
+builds of it, main's byte for byte.
+`engine::doc_floor` holds the engine's side: no cut inside a block; a
 block put back after deletes that would have cut writing nothing below a
-floor, a replica cutting at no frame inside a refused record, a row
-written below the floor reading back from both maps, and the measure
+floor, held while the block is open, a write after the deletes where a
+cut asked at every write would find the first half empty, and once it is
+put back, its fifty deletes fewer than a drop takes back so that a cut
+made inside it would still stand; a cut stopping at the next new id,
+where a block of inserts put back left the arrays longer than the ids
+given; a replica cutting at no frame inside a refused record; a row
+written below the floor reading back from both maps; and the measure
 above, each map within four times the live rows' slots past the first
 cuts.
 
@@ -1170,7 +1195,18 @@ at half its bytes (it and the queue's test), a cut keeping room past
 main's (it, the queue's, the `sessions` churn and the engine's measure).
 A sparse number left in the sparse map as its id goes below the floor
 passed the property test's seeds, which never wrote an id the array had
-grown over once the floor passed it; the test written for it fails.
+grown over once the floor passed it; the test written for it fails. A
+cut asked inside `DocMap::remove` fails the put-back test, the queue's
+test, no cut inside a block, the replica's and the next id's; a cut
+asked at every write's `remember` fails the put-back test and no cut
+inside a block; each of the put-back test's two floors assertions, the
+other taken out, fails it under each of those two. The put-back test
+first deleted 900 of 1 000 rows oldest last and looked only once the
+block was put back, and both passed it: the 900 numbers put back below
+a floor of 901 dropped it to 1, the layout as before, and the first half
+emptied only at the block's last write. A cut dropping the empty run to
+the array's end, past the next new id, fails the next id's test alone:
+the ids handed out again went below a floor of 2 001, toward a drop.
 
 ### Dropped places
 

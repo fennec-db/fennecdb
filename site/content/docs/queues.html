@@ -536,8 +536,11 @@ for (;;) {
     start where it is until it goes.</li>
   <li><b>So do a job's <code>@text</code> and vector indexes:</b> each keeps
     a number a job — its length, its node — in an array of its own, 4
-    bytes a slot, cut where the ids' index is. 3 000 jobs through a million
-    ids hold 46 KB in each at most where each held 4 MB.</li>
+    bytes a slot, cut where the ids' index is. In a process that has given
+    every id since the first, 3 000 jobs through a million ids hold 46 KB in
+    each at most where each held 4 MB. An index built again at a restart,
+    from the jobs left, holds their ids in a map, as it did before: 68 KB
+    for 3 000 jobs as it starts, 136 KB once they have turned over.</li>
 </ul>
 
 <h2 id="compared">Compared</h2>

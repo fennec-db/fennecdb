@@ -154,23 +154,71 @@ fn no_cut_is_made_inside_a_block() {
     assert_eq!(floors(&db), [(701, 0, 302); 2], "the next block's");
 }
 
-/// A block put back after deletes that leave the first half empty puts
-/// their numbers back into the array, and the next block finds no cut due.
+/// A block put back after deletes that leave the first half empty, and a
+/// write after them where a cut asked at every write would be due, moves
+/// no floor while it is open and puts their numbers back into the arrays,
+/// none below a floor; the next block finds no cut due. Fifty deletes,
+/// fewer than a drop takes back: below a floor of 501 they would cost less
+/// than its slots and wait there, so that a cut made inside the block,
+/// were one made, would still stand once it is put back.
 #[test]
 fn a_block_put_back_after_deletes_that_would_have_cut_writes_nothing_below_a_floor() {
     let mut db = Database::new();
     filled(&mut db, 1_000);
-    db.begin().unwrap();
-    // Oldest last, as a refused `del q where id <= 900 order id desc`.
-    for id in (1..=900).rev() {
+    // The first half's oldest 450 gone, a block each: the next 50 hold it.
+    for id in 1..=450 {
         deleted(&mut db, id);
     }
-    db.rollback();
-    assert_eq!(floors(&db), [(1, 0, 1_000); 2]);
+    assert_eq!(floors(&db), [(1, 0, 550); 2]);
+    db.begin().unwrap();
+    // Oldest last, as a refused `del q where id <= 500 order id desc`:
+    // the first half is empty once its last delete is written, and the
+    // insert after it is the block's first write to find it so.
+    for id in (451..=500).rev() {
+        deleted(&mut db, id);
+    }
     inserted(&mut db, 1_001);
-    assert_eq!(floors(&db), [(1, 0, 1_001); 2]);
+    assert_eq!(floors(&db), [(1, 0, 501); 2], "a block open");
+    db.rollback();
+    assert_eq!(floors(&db), [(1, 0, 550); 2], "put back");
+    inserted(&mut db, 1_001);
+    assert_eq!(floors(&db), [(1, 0, 551); 2], "the next block's");
     let (t, g) = doc_maps(&db);
-    assert!((1..=1_001).all(|id| t.get(id) == 2 && g.get(id) == id as u32));
+    assert!((1..=450).all(|id| t.get(id) == 0 && g.get(id) == 0));
+    assert!((451..=1_000).all(|id| t.get(id) == 2 && g.get(id) == id as u32));
+    assert!(t.get(1_001) == 2 && g.get(1_001) > 0);
+}
+
+/// A cut stops at the next new id. A block of inserts put back leaves each
+/// array longer than the ids given, its ids handed out again; once every
+/// row before them is gone, the cut drops the empty run up to the next new
+/// id and no further, so that the ids handed out again land in the arrays:
+/// cut to the array's end, each would be written below the floor, and the
+/// map below it would outweigh the floor's slots and drop it, a copy of
+/// the array for nothing.
+#[test]
+fn a_cut_stops_at_the_next_new_id() {
+    let mut db = Database::new();
+    filled(&mut db, 1_000);
+    db.begin().unwrap();
+    for k in 1_001..=2_000 {
+        inserted(&mut db, k);
+    }
+    db.rollback();
+    db.begin().unwrap();
+    for id in 1..=1_000 {
+        deleted(&mut db, id);
+    }
+    db.commit().unwrap();
+    assert_eq!(floors(&db), [(1, 0, 0); 2]);
+    inserted(&mut db, 1_001);
+    assert_eq!(floors(&db), [(1_001, 0, 1); 2], "cut to the next new id");
+    for k in 1_002..=2_000 {
+        inserted(&mut db, k);
+    }
+    assert_eq!(floors(&db), [(1_001, 0, 1_000); 2], "no id below it");
+    let (t, g) = doc_maps(&db);
+    assert!((1_001..=2_000).all(|id| t.get(id) == 2 && g.get(id) > 0));
 }
 
 /// Every record a primary appends, in order.

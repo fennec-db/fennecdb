@@ -125,8 +125,10 @@ reads them, at or under main's after every write. The text index's
 lengths and a graph's nodes (`DocMap`) take [the same
 floor](../../../../docs/design/storage.md#the-documents-maps), cut where
 the id index is (`Collection::cut_doc_maps`) by the same rule, their
-array within main's room and their sparse map main's; an id written
-below it waits in a map apart until that outweighs the floor's slots and
+array within main's room and their sparse map main's. An index that
+comes to keep a `DocMap` joins `cut_doc_maps`, or its map keeps a slot
+for every id again, and asks its cut nowhere else. An id written below
+the floor waits in a map apart until that outweighs the floor's slots and
 the floor drops to 1. Nothing walks them and their indexes are built
 anew, so no sorted list and no rebuild of their own;
 `store::doc_floor_tests` holds them to main's map as `id_floor_tests`

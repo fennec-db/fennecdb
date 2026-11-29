@@ -599,3 +599,50 @@ fn a_sessions_churn_holds_its_live_rows_where_main_held_every_id() {
         assert_eq!(main_peak, 4 << 20);
     }
 }
+
+/// The same churn after an open at 500 000 ids given: each index is built
+/// again from the 3 000 rows left, whose ids lie past the array's reach of
+/// an empty map, so every id goes to the sparse map -- the text index's
+/// built from them and shrunk (`text_of`), a graph's restored with room
+/// for its nodes first -- and stays there, as in main's, byte for byte:
+/// no cut is due in an array that holds nothing. Main's map, not 4 MB:
+/// 68 KB as it opens, 136 KB once its tombstones grow it.
+#[test]
+fn a_sessions_map_built_at_an_open_is_mains() {
+    for room in [0usize, 3_000] {
+        let mut m = DocMap::default();
+        let mut main = MainDocs::new(m.sparse.hasher());
+        forget_maps();
+        m.reserve(room);
+        main.reserve(room);
+        let (mut next, mut oldest) = (500_001u64, 497_001u64);
+        for id in oldest..next {
+            m.insert(id, 7);
+            main.insert(id, 7);
+        }
+        if room == 0 {
+            m.shrink_to_fit();
+            main.shrink_to_fit();
+        }
+        let opened = bytes(&m);
+        let mut peak = opened;
+        while next <= 1_000_000 {
+            m.cut_before(next);
+            m.insert(next, 7);
+            main.insert(next, 7);
+            next += 1;
+            m.cut_before(next);
+            m.remove(oldest);
+            main.remove(oldest);
+            oldest += 1;
+            assert_eq!(bytes(&m), main.bytes(), "{next}");
+            peak = peak.max(bytes(&m));
+        }
+        assert_eq!((m.floor, m.dense.len(), m.sparse.len()), (1, 0, 3_000));
+        println!(
+            "room for {room}: {opened} bytes as it opens, {peak} at the peak, {} at the end",
+            bytes(&m)
+        );
+        assert!(peak <= 2 * opened, "{peak}");
+    }
+}
