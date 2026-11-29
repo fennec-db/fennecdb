@@ -1022,6 +1022,192 @@ a write moves the floor only by a cut, up, or the drop to 1, in one step
 that the writes below it paid for, and a rebuild lays the index out as
 main's.
 
+### The documents' maps
+
+**The text index's lengths and a graph's nodes shed their dead ids
+too.** Each keeps a number for each document it indexes in a `DocMap`
+(`store.rs`): a document's term count for BM25, its node one up for the
+graph. It is laid out as the id index was through 0.2.0 -- a dense array
+from id 1, 4 bytes a slot, and a map for ids past the gap from its end --
+so it leaked as that index did: a collection whose ids climb while its
+oldest rows go kept a slot in each for every id it ever gave. 500 live
+rows while 20 000 ids were given, one in and the oldest out, held 131 072
+bytes in each map where the live rows' slots take 2 000; with the floor
+each held 4 192 to 7 072 (`engine::doc_floor`, below). A graph rebuilt
+once its tombstones outnumber its live nodes starts a fresh map, which
+lays those ids out in its map past the gap, so its nodes' map leaked only
+between rebuilds; the text index's lengths leaked for the process's life,
+and so did a graph's where nothing rebuilt it: a native database with no
+compactor, a page that never compacts.
+
+Now each map's array has a floor, the id floor's design where it fits.
+The array is a suffix of main's, ending where it ends: `dense[id -
+floor]`, a lookup a subtraction and a compare (`DocMap::get`), the
+sparse map main's -- the ids it holds, the same inserts and deletes, a
+sparse number the array grows over left in it until its id is written
+again, as main's did. The floor rises only by a cut, once the array's
+first half holds no number, the empty run it starts with dropped up to
+the first held slot past that half and never past the next new id
+(`DocMap::cut_before`), the first half's held slots a count kept as
+writes land and taken on to the first held slot when a cut is asked
+(`front`, `counted_empty`), arrays under `CUT_FROM`, 128 slots, never
+cut. The array grows within main's room past the floor and a cut keeps
+its allocation only within it (`DocMap::grow`, `DocMap::cut`, `room`). An
+id written below the floor goes in a map of its own (`under`) until that
+map's buckets cost more than the floor's slots, 4 bytes each,
+asked at every write below it; then the floor drops to 1 in one step,
+main's array laid out in main's room (`DocMap::over_floor`,
+`DocMap::dropped`). The map takes 17 bytes a bucket, 19 to 39 an id, so
+the drop comes after a tenth to a fifth of the floor's ids are written
+below it, paid for as the id index's is: the floor is above 1 only after
+a cut, which left it at half of main's array at least.
+
+**Never inside a block.** The engine asks the cut where it asks the id
+index's: at a block's first write to the collection, the mark's next id
+its bound (`Block::remember`), and at a replica's first frame for it
+since its records landed (`Block::remember_frame`), each built text
+index's lengths and each graph's nodes (`Collection::cut_doc_maps`). A
+block put back writes each number it took out back where it was, so a
+cut inside one would have put the oldest rows' numbers below the floor at
+every refused delete of them. A collection with neither index pays the
+look at two empty lists a block; one with them a load and a compare a
+map, `front` holding a held slot between cuts. An index that comes to
+keep a `DocMap` joins `cut_doc_maps`: left out, its map is never cut and
+keeps a slot for every id again; cut anywhere else, a put-back may write
+below its floor.
+
+**Simpler than the id floor where its owners let it be.** Nothing walks a
+`DocMap`: the ids below the floor need no sorted list, and a pin never
+copies one. Nothing lays it out again: each index is built anew from the
+documents or the graph's record at an open, a compact keeps a text index
+as it stands and a graph or builds the graph again, and a worn graph's
+rebuild starts a fresh map. So it has no rebuild of its own: the ids
+below its floor wait in `under` for the drop or the index's next build,
+a hash probe each where main read a slot. Its ids are its index's
+documents, which are the store's, so its cuts follow the store's queue;
+where a field is in few rows, its own first half rules it.
+
+**What it costs.** Memory is never above main's (below). A lookup
+subtracts the floor where main's subtracted 1, a load more, and a miss
+past the end asks whether either map holds an id before it probes one
+(`DocMap::get`); an insert or a delete into the first half adds or takes
+one from its count. A cut copies the live slots, 4 bytes each, once the
+first half is empty, so each slot moves once for each run of deletes as
+long as the live rows; a drop copies main's array whole, 40 MB at ten
+million slots, after a tenth to a fifth of the floor's ids were written
+below it. Ids below the floor kept in the sparse map would grow it past
+main's doubling, as they did the id index's (above), so they are kept
+apart here too. A cut asked at the delete that empties the first half would
+need no engine call, but a refused delete of the oldest rows put back
+would write each of them below the floor, and a drop would follow. A cut
+asked only where the id index cuts misses a map whose own first half
+empties first -- a field few rows hold, a row without it at the store's
+start -- and an open lays the id index out anew where the maps keep
+theirs.
+
+Timings, release builds on this M1, main's and this one in turns, each run
+begun under a load of 3 and one whose load rose past 3.3 dropped:
+`make search-bench`, 100 000 documents, the text index built by the first
+`match` in 141.0 to 146.6 ms, 141.5 the median of four, against main's
+140.4 to 141.7, 141.4 of five; `match limit 10` 0.054 to 0.055 ms a query
+against 0.056, and one run 0.072 whose `match` with `highlight()` beside
+it took 0.070, where the work is the same and more -- a core, not the
+code; `match` over the 2.5% a `@hash` filter keeps 0.162 to 0.164 against
+0.164 to 0.165. `make bench`, 100 000 vectors of 128 dimensions, its
+writes 4.68, 3.54 and 3.36 s against main's 4.84, 3.64 and 3.33 in the
+same turns, `near` at p50 0.109, 0.073 and 0.065 ms against 0.111, 0.078
+and 0.059: the machine's drift from turn to turn, not either build's.
+
+The browser module, every feature, is 872 209 bytes, 299 001 brotli
+(`make wasm-sizes JSON=1`), 2 752 and 962 more than main's 869 457 and
+298 039, 0.32% each: its code 2 641 bytes more, 1 782 of them the
+store's, the engine's call 250, the copies of hashbrown's and `Vec`'s
+generics the map below the floor and the cut take 547. `text` alone adds 2 461 bytes and 984 brotli more than it
+did, `vector` alone 2 572 and 809, and the module with none is main's to
+the byte raw, 8 bytes more brotli, panic locations' line numbers. The
+docs' figures of the module moved with it: 353 KB gzipped and 292 KB
+brotli where main's 351.9 and 291.1 were still quoted as 349 and 289,
+within the 1% the site's build allows, which this passed. `fennec-server` as this M1
+builds it (aarch64-apple-darwin, release) is main's 7 306 032 bytes, its
+code 4 864 bytes more within the pages it ends in and its unwind and
+exception tables 436. CI's build job, x86_64 musl, measured `fennec`
+5 147 504 bytes, 8 192 more than main's 5 139 312 (+0.16%, two pages,
+2 504 past its budget, written again in `tools/size-budgets.json`),
+`fennec-server` 8 608 464 and `make small` 3 058 248, a page each
+(+4 096, +0.05% and +0.13%); the native library 4 176 to 4 728 bytes
+more on Linux and Android, 32 on aarch64-apple-darwin, 4 104 and 8 208
+on x86_64 iOS and macOS, and a 16 KiB page on aarch64 iOS and its
+simulator (`integrations/ffi-sizes.md`, written again from the run).
+What the bytes buy: a climbing collection's text and vector indexes the
+size of their live rows, as its id index is -- an `@ttl` collection with
+vectors, or a queue with `@text`, no longer grows 4 bytes in each for
+every id it ever gave.
+
+A `sessions`-like churn, a million ids given and 3 000 live at any time,
+in a queue and in `@ttl` sweeps of 55: main's map 4 194 304 bytes at its
+peak and at the end; this one's 46 144 and 41 776 at its peak, 42 304 and
+36 304 at the end -- up to four times the live rows' slots, as the id
+index's array, grown within main's room from where a cut laid it. That
+is a process that gave every id since the first. An index built at an
+open, from the 3 000 rows left, finds their ids past the reach of its
+empty array, as main's did, and holds them in its sparse map for good:
+no cut is due in an array that holds nothing. Its bytes are main's to
+the byte (`a_sessions_map_built_at_an_open_is_mains`, opened at 500 000
+ids): 69 640 as the text index is built and shrunk, 139 272 once the
+map's tombstones grow it, 23 to 46 bytes a row; a graph's restore 4
+bytes a node more, the array's room it reserves first and never fills.
+
+**Tests.** `store::doc_floor_tests` drives a `DocMap`, a model of the
+numbers alone and main's map itself -- its code as it stood at a2e8dd4c,
+its map hashing with the same keys -- side by side through 40 phases a
+seed, a block at a time as an index's owner drives it, the cut asked at
+each block's first write: queues of 50 to 1 550 rows, stacks, the oldest
+rows deleted in one block in each order, ids from outside below the
+floor, under the next id, a stride past the end, 0 and 2^52, rows
+written over, blocks put back, room reserved and given back, maps
+cleared. After every write the map's bytes are at or under main's as
+`id_floor_tests`' counting allocator reads them, its end main's, its room
+main's at a floor of 1 and main's room past the floor above it, its sparse
+map main's to its room and its count main's; after each phase every id
+reads back from both and the map's entries are the model's. Its 40 seeds
+make 3 474 cuts, write 37 096 ids below a floor and drop 10 floors, in 40
+s of a debug build; `FENNEC_DOC_FLOOR_SEEDS` runs more,
+`FENNEC_DOC_FLOOR_SEED` the one a failure names. Tests of their own hold
+a queue's cut and its drop in main's room, a sparse number the array grew
+over moved into the map below a floor raised past it, the oracle's
+reading of a churned map, the `sessions` churn above and the map an open
+builds of it, main's byte for byte.
+`engine::doc_floor` holds the engine's side: no cut inside a block; a
+block put back after deletes that would have cut writing nothing below a
+floor, held while the block is open, a write after the deletes where a
+cut asked at every write would find the first half empty, and once it is
+put back, its fifty deletes fewer than a drop takes back so that a cut
+made inside it would still stand; a cut stopping at the next new id,
+where a block of inserts put back left the arrays longer than the ids
+given; a replica cutting at no frame inside a refused record; a row
+written below the floor reading back from both maps; and the measure
+above, each map within four times the live rows' slots past the first
+cuts.
+
+Each of these, applied alone, fails them at the default seeds: growth
+past main's room (the property test), no drop and the drop's map counted
+at half its bytes (it and the queue's test), a cut keeping room past
+main's (it, the queue's, the `sessions` churn and the engine's measure).
+A sparse number left in the sparse map as its id goes below the floor
+passed the property test's seeds, which never wrote an id the array had
+grown over once the floor passed it; the test written for it fails. A
+cut asked inside `DocMap::remove` fails the put-back test, the queue's
+test, no cut inside a block, the replica's and the next id's; a cut
+asked at every write's `remember` fails the put-back test and no cut
+inside a block; each of the put-back test's two floors assertions, the
+other taken out, fails it under each of those two. The put-back test
+first deleted 900 of 1 000 rows oldest last and looked only once the
+block was put back, and both passed it: the 900 numbers put back below
+a floor of 901 dropped it to 1, the layout as before, and the first half
+emptied only at the block's last write. A cut dropping the empty run to
+the array's end, past the next new id, fails the next id's test alone:
+the ids handed out again went below a floor of 2 001, toward a drop.
+
 ### Dropped places
 
 **A compact keeps every place a collection's documents hold.** `alter

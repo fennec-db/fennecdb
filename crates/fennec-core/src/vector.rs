@@ -5528,6 +5528,20 @@ impl VectorIndex {
         self.by_doc.get(doc).checked_sub(1)
     }
 
+    /// The documents' nodes, for a test to read their layout.
+    #[cfg(test)]
+    pub(crate) fn doc_nodes(&self) -> &DocMap {
+        &self.by_doc
+    }
+
+    /// The documents' nodes' empty run cut where due
+    /// (`DocMap::cut_before`), where no write that may yet be put back is
+    /// in the graph.
+    #[inline]
+    pub(crate) fn cut_before(&mut self, next_id: DocId) {
+        self.by_doc.cut_before(next_id);
+    }
+
     /// [`Self::node_of`], for a test holding a row to the node it had.
     #[cfg(test)]
     pub(crate) fn node_held(&self, doc: DocId) -> Option<u32> {

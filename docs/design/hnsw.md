@@ -61,6 +61,8 @@ off 3%. The browser fills in turn: the shares were 1.3 KB brotli of its
 module for the same load. Each document's node is a `DocMap` (`store.rs`),
 a dense array where the ids are, as the store's id index, which the text
 index's lengths share: filled as a `HashMap` it was 2.1 of a 16.7 ms open.
+Its array starts at a floor that a cut raises as the oldest ids go
+([storage.md](storage.md#the-documents-maps)).
 
 ## Flat graph records
 

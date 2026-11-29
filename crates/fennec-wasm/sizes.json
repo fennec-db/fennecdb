@@ -1,174 +1,174 @@
 {
  "full": {
-  "raw": 869457,
-  "gzip": 360376,
-  "brotli": 298039
+  "raw": 872209,
+  "gzip": 361562,
+  "brotli": 299001
  },
  "none": {
   "raw": 575076,
-  "gzip": 237148,
-  "brotli": 198885
+  "gzip": 237259,
+  "brotli": 198893
  },
  "features": {
   "vector": {
    "added": {
-    "raw": 67328,
-    "gzip": 26221,
-    "brotli": 21136
+    "raw": 69900,
+    "gzip": 27286,
+    "brotli": 21945
    },
    "saved": {
-    "raw": 63107,
-    "gzip": 24287,
-    "brotli": 18922
+    "raw": 62927,
+    "gzip": 24154,
+    "brotli": 19069
    }
   },
   "text": {
    "added": {
-    "raw": 49254,
-    "gzip": 21775,
-    "brotli": 17409
+    "raw": 51715,
+    "gzip": 22748,
+    "brotli": 18393
    },
    "saved": {
-    "raw": 52808,
-    "gzip": 22928,
-    "brotli": 18509
+    "raw": 53024,
+    "gzip": 22882,
+    "brotli": 18836
    }
   },
   "sparse": {
    "added": {
-    "raw": 8151,
-    "gzip": 3286,
-    "brotli": 2805
+    "raw": 8138,
+    "gzip": 3281,
+    "brotli": 2582
    },
    "saved": {
-    "raw": 3878,
-    "gzip": 1566,
-    "brotli": 929
+    "raw": 3887,
+    "gzip": 1575,
+    "brotli": 1007
    }
   },
   "sorted": {
    "added": {
     "raw": 30993,
-    "gzip": 11132,
-    "brotli": 8664
+    "gzip": 11184,
+    "brotli": 8820
    },
    "saved": {
-    "raw": 75731,
-    "gzip": 30666,
-    "brotli": 23077
+    "raw": 75740,
+    "gzip": 30453,
+    "brotli": 23146
    }
   },
   "composite": {
    "added": {
     "raw": 33891,
-    "gzip": 14429,
-    "brotli": 11522
+    "gzip": 14411,
+    "brotli": 11161
    },
    "saved": {
     "raw": 33419,
-    "gzip": 13723,
-    "brotli": 10550
+    "gzip": 13684,
+    "brotli": 10538
    }
   },
   "geo": {
    "added": {
     "raw": 6453,
-    "gzip": 2975,
-    "brotli": 2641
+    "gzip": 2999,
+    "brotli": 2611
    },
    "saved": {
     "raw": 15793,
-    "gzip": 6885,
-    "brotli": 5463
+    "gzip": 6967,
+    "brotli": 5581
    }
   },
   "nocase": {
    "added": {
     "raw": 8239,
-    "gzip": 3839,
-    "brotli": 2926
+    "gzip": 3810,
+    "brotli": 3138
    },
    "saved": {
     "raw": 7436,
-    "gzip": 3560,
-    "brotli": 2288
+    "gzip": 3438,
+    "brotli": 2479
    }
   },
   "facets": {
    "added": {
     "raw": 9997,
-    "gzip": 4264,
-    "brotli": 3721
+    "gzip": 4233,
+    "brotli": 3885
    },
    "saved": {
     "raw": 11186,
-    "gzip": 5001,
-    "brotli": 3697
+    "gzip": 4818,
+    "brotli": 4100
    }
   },
   "highlight": {
    "added": {
     "raw": 10663,
-    "gzip": 4628,
-    "brotli": 3931
+    "gzip": 4542,
+    "brotli": 3886
    },
    "saved": {
     "raw": 10148,
-    "gzip": 4539,
-    "brotli": 3367
+    "gzip": 4327,
+    "brotli": 3306
    }
   },
   "analytics": {
    "added": {
     "raw": 15360,
-    "gzip": 6595,
-    "brotli": 5685
+    "gzip": 6610,
+    "brotli": 5673
    },
    "saved": {
     "raw": 14676,
-    "gzip": 6373,
-    "brotli": 5158
+    "gzip": 6445,
+    "brotli": 4970
    }
   },
   "collate": {
    "added": {
     "raw": 20847,
-    "gzip": 10617,
-    "brotli": 8931
+    "gzip": 10643,
+    "brotli": 8974
    },
    "saved": {
-    "raw": 19541,
-    "gzip": 10331,
-    "brotli": 8347
+    "raw": 19539,
+    "gzip": 10053,
+    "brotli": 8281
    }
   },
   "schema": {
    "added": {
     "raw": 30029,
-    "gzip": 12432,
-    "brotli": 10041
+    "gzip": 12479,
+    "brotli": 10100
    },
    "saved": {
     "raw": 29940,
-    "gzip": 12326,
-    "brotli": 9899
+    "gzip": 12157,
+    "brotli": 9797
    }
   }
  },
  "code": {
-  "code": 771725,
-  "data": 87371,
+  "code": 774366,
+  "data": 87435,
   "parts": {
    "compiler_builtins, libm": 757,
    "fennec_abi": 5688,
    "fennec_core::case": 2984,
    "fennec_core::changes": 1486,
    "fennec_core::codec": 10546,
-   "fennec_core::collate": 8158,
+   "fennec_core::collate": 8156,
    "fennec_core::composite": 9915,
    "fennec_core::crc": 851,
    "fennec_core::declared": 15554,
-   "fennec_core::engine": 231978,
+   "fennec_core::engine": 232228,
    "fennec_core::error": 454,
    "fennec_core::fuzzy": 7213,
    "fennec_core::geo": 7726,
@@ -183,25 +183,25 @@
    "fennec_core::schema": 17758,
    "fennec_core::sorted": 19930,
    "fennec_core::sparse": 5717,
-   "fennec_core::store": 16696,
-   "fennec_core::text": 19991,
+   "fennec_core::store": 18478,
+   "fennec_core::text": 19998,
    "fennec_core::time": 3724,
    "fennec_core::tz": 5833,
    "fennec_core::value": 13319,
-   "fennec_core::vector": 43105,
+   "fennec_core::vector": 43135,
    "fennec_ql": 1929,
    "fennec_ql::join": 17626,
    "fennec_ql::lexer": 6967,
    "fennec_ql::parser": 78600,
    "fennec_ql::sqltypes": 1072,
    "fennec_wasm": 9120,
-   "std: HashMap": 12586,
+   "std: HashMap": 12774,
    "std: Unicode tables": 2248,
-   "std: Vec, String, Box": 52652,
+   "std: Vec, String, Box": 53011,
    "std: allocator": 8655,
    "std: core, the rest": 18295,
    "std: core::fmt, the rest": 4700,
-   "std: drop glue": 12008,
+   "std: drop glue": 12035,
    "std: panics": 2434,
    "std: sort": 23556,
    "std: std, the rest": 1092

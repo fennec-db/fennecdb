@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-core's prepared blocks and pinned reads (`Database::prepare` in `prepared.rs`, `Database::pin` in `pinned.rs`), the handover, maintenance beside the database and compaction (`handover.rs`, `maintenance.rs`, `garbage.rs`) and the id index's floor (`IdIndex` in `store.rs`) -- for code in `crates/fennec-core/src/engine/`; the rest of fennec-core's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-core's prepared blocks and pinned reads (`Database::prepare` in `prepared.rs`, `Database::pin` in `pinned.rs`), the handover, maintenance beside the database and compaction (`handover.rs`, `maintenance.rs`, `garbage.rs`) and the floors of the id index and the documents' maps (`IdIndex`, `DocMap` in `store.rs`) -- for code in `crates/fennec-core/src/engine/`; the rest of fennec-core's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -121,7 +121,18 @@ nothing, the drop bounding them at F/8 to F/4 ids below a floor F, 4.6 ms
 a walk at 114 688, the most below 600 001.
 `store::id_floor_tests` drives main's own index beside it and holds every
 id read back, the layout main's and the bytes, as a counting allocator
-reads them, at or under main's after every write.
+reads them, at or under main's after every write. The text index's
+lengths and a graph's nodes (`DocMap`) take [the same
+floor](../../../../docs/design/storage.md#the-documents-maps), cut where
+the id index is (`Collection::cut_doc_maps`) by the same rule, their
+array within main's room and their sparse map main's. An index that
+comes to keep a `DocMap` joins `cut_doc_maps`, or its map keeps a slot
+for every id again, and asks its cut nowhere else. An id written below
+the floor waits in a map apart until that outweighs the floor's slots and
+the floor drops to 1. Nothing walks them and their indexes are built
+anew, so no sorted list and no rebuild of their own;
+`store::doc_floor_tests` holds them to main's map as `id_floor_tests`
+holds the index, `engine::doc_floor` the cuts to a block's first write.
 
 **[A file is compacted before it outgrows the page cache](../../../../docs/design/storage.md#compaction-and-the-page-cache)**
 (`CompactPolicy::memory`) so its live records fit the cache's room
