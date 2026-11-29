@@ -2413,6 +2413,10 @@ pub struct Follower {
     /// between them waiting in the sockets.
     #[cfg(test)]
     reads: Mutex<(bool, Option<Duration>)>,
+    /// A test's slow load: how long the session waits once an image has
+    /// arrived, its primary writing on meanwhile.
+    #[cfg(test)]
+    image_held: Mutex<Duration>,
 }
 
 #[derive(Clone, Default)]
@@ -2435,10 +2439,21 @@ struct State {
 /// wrote meanwhile it cannot tell.
 const OVERDUE: Duration = Duration::from_secs(3);
 
-/// How long a [`Lag`]'s floor is learned over before an older one is let
+/// How long a copy waits on its stream, every message before read, for a
+/// keep-alive to be one it can set the clocks side by side with: the
+/// stream says one only once `ALIVE` has passed with nothing sent, so one
+/// that came in less, or was there already, may have waited in the sockets
+/// behind writes the copy was still reading, and its stamp is as late as
+/// they were.
+const UNQUEUED: Duration = Duration::from_millis(ALIVE.as_millis() as u64 / 2);
+
+/// How long a [`Lag`]'s skew is learned over before an older one is let
 /// go: a clock stepped, or drifting, on either side moves it within two of
-/// these.
-const FLOOR_SPAN_MS: u64 = 10 * 60 * 1000;
+/// these of a stream that has nothing to send, or at once at a reconnect.
+/// Five keep-alives a span at the least, the quickest of five to ten is
+/// taken: one held up on its way -- a retransmit, a thread not run -- is
+/// never the floor alone.
+const SKEW_SPAN_MS: u64 = 10 * 1000;
 
 /// How far a copy trails its primary in time, from the stamps its stream
 /// carries: each write's time, a hello's and a keep-alive's, the primary's
@@ -2451,19 +2466,32 @@ const FLOOR_SPAN_MS: u64 = 10 * 60 * 1000;
 /// read 0. P6's soak had a copy 4.4 to 6.3 s behind for 20 s, its `behind`
 /// 0 throughout and its primary's `sent` its `durable`. Read late, those
 /// writes are old by their own stamps: the copy reads its lag off each.
+///
+/// The two clocks are set side by side only by messages that waited behind
+/// no write: a hello, read as it comes, before any image, and a keep-alive
+/// the copy holding its primary's last write waited [`UNQUEUED`] for. A
+/// write's stamp never is: a backlog that lasts would be taken for the
+/// clocks' difference and read 0 -- a 5 s lag did from its 20th minute,
+/// and an image's 30 s load, its hello's clock read after it, read 0 too.
 #[derive(Clone, Copy, Default)]
 struct Lag {
     /// The primary's time, ms, as of which the copy holds every write its
     /// disk held: the newest write applied, or a hello or keep-alive that
     /// found it holding the disk's last.
     current: u64,
+    /// `current` is a hello's stamp, where the copy held less than its
+    /// primary's disk and could not tell since when -- a first connection
+    /// after a restart, an image of a disk that had gone on -- a later
+    /// time than the true one: the first write read, older, replaces it.
+    guessed: bool,
     /// The lag, ms, as the last message read left it.
     read: u64,
-    /// The least of (this clock as a message was read, less the primary's
-    /// stamp on it), ms, over this span and the one before: the clocks'
-    /// difference and the quickest way across, which every age is counted
-    /// past. Learned anew on each connection, whose way across is its own.
-    /// Wide, so no stamp a primary sends overflows it.
+    /// The least of (this clock as a message that waited behind none was
+    /// read, less the primary's stamp on it), ms, over this span and the
+    /// one before: the clocks' difference and the quickest way across,
+    /// which every age is counted past. Learned anew on each connection,
+    /// whose primary and way across are its own. Wide, so no stamp a
+    /// primary sends overflows it.
     floor: Option<i128>,
     before: Option<i128>,
     /// When `floor`'s span began, by this clock.
@@ -2471,28 +2499,70 @@ struct Lag {
 }
 
 impl Lag {
-    /// A new connection to the primary: its way across is learned anew.
-    fn connected(&mut self) {
-        self.floor = None;
+    /// A new connection's hello, read at `heard` by this clock before any
+    /// image, stamped `stamp` by the primary's, and taken in at `now`, an
+    /// image loaded between: the clocks set side by side by it alone. The
+    /// copy is current as of the hello where it holds the disk's last
+    /// write; an image's, where it does not, or one that never knew when it
+    /// held what it holds, is guessed to be, a first write's time, a
+    /// message later, telling.
+    fn connected(&mut self, heard: u64, stamp: u64, now: u64, holds_last: bool, image: bool) {
+        self.floor = Some(heard as i128 - stamp as i128);
         self.before = None;
+        self.span = heard;
+        if holds_last {
+            (self.current, self.guessed) = (stamp, false);
+        } else if image || self.current == 0 {
+            (self.current, self.guessed) = (stamp, true);
+        }
+        self.read = self.age(now);
     }
 
-    /// A message read at `at` by this clock, stamped `stamp` by the
-    /// primary's -- a write's time is when it was appended, at or before it
-    /// was sent, so every stamp gives a floor no lower than the true one --
-    /// and, where it left the copy holding every write the primary's disk
-    /// held, as of when.
-    fn heard(&mut self, at: u64, stamp: u64, current: Option<u64>) {
+    /// Writes read at `at`, the newest of them appended at `newest`: the
+    /// copy holds every write its primary's disk did then.
+    fn wrote(&mut self, at: u64, newest: u64) {
+        self.current = match self.guessed {
+            true => newest,
+            false => self.current.max(newest),
+        };
+        self.guessed = false;
+        self.read = self.age(at);
+    }
+
+    /// A keep-alive read at `at`, stamped `stamp`: current as of it where
+    /// the copy holds the disk's last write, and the clocks set side by
+    /// side by it too where the copy, every message before read, waited for
+    /// it ([`UNQUEUED`]).
+    fn alive(&mut self, at: u64, stamp: u64, holds_last: bool, waited: Duration) {
+        if holds_last {
+            if waited >= UNQUEUED {
+                self.side_by_side(at, stamp);
+            }
+            self.current = match self.guessed {
+                true => stamp,
+                false => self.current.max(stamp),
+            };
+            self.guessed = false;
+        }
+        self.read = self.age(at);
+    }
+
+    /// A message that waited behind none, read at `at` and stamped `stamp`:
+    /// the least kept over two spans, a span older than that let go -- a
+    /// stream busy since has sent none, and a clock stepped meanwhile is
+    /// followed at the first.
+    fn side_by_side(&mut self, at: u64, stamp: u64) {
         let across = at as i128 - stamp as i128;
-        if self.floor.is_none() || at.saturating_sub(self.span) >= FLOOR_SPAN_MS {
-            self.before = self.floor.take();
+        let since = at.abs_diff(self.span);
+        if self.floor.is_none() || since >= SKEW_SPAN_MS {
+            self.before = match since < 2 * SKEW_SPAN_MS {
+                true => self.floor,
+                false => None,
+            };
+            self.floor = None;
             self.span = at;
         }
         self.floor = Some(self.floor.map_or(across, |f| f.min(across)));
-        if let Some(c) = current {
-            self.current = self.current.max(c);
-        }
-        self.read = self.age(at);
     }
 
     /// How old what the copy holds is at `at`, by the primary's clock: its
@@ -2543,6 +2613,8 @@ impl Follower {
             halt_at: Mutex::new(None),
             #[cfg(test)]
             reads: Mutex::new((false, None)),
+            #[cfg(test)]
+            image_held: Mutex::new(Duration::ZERO),
         }))
     }
 
@@ -2738,6 +2810,11 @@ impl Follower {
         else {
             return Err(io::Error::other("the primary did not say hello"));
         };
+        // Read as it came, the first message of its connection: behind no
+        // write, the clocks are set side by side by it -- read after an
+        // image, its load taken for their difference, a copy 30 s behind
+        // as it caught up read 0.
+        let heard = now_ms();
         let expected = *lock(&self.expect);
         if let Some(want) = expected {
             let theirs = lineage.first().map(|&(id, _)| (id >> 32) as u32);
@@ -2774,6 +2851,8 @@ impl Follower {
             if self.halted("an image arrived") {
                 return Ok(());
             }
+            #[cfg(test)]
+            std::thread::sleep(*lock(&self.image_held));
             // Loaded before the lock is taken: reads go on meanwhile.
             let fresh = loaded(image, mapped, seq)?;
             if self.halted("an image loaded") {
@@ -2808,12 +2887,8 @@ impl Follower {
             st.primary_durable = durable;
             st.contact = Some(Instant::now());
             st.error = None;
-            // Current as of the hello where it holds the disk's last write,
-            // or where it never knew when it held what it holds: a first
-            // write's time, a message later, tells.
-            st.lag.connected();
-            let current = durable <= held || st.lag.current == 0;
-            st.lag.heard(now_ms(), time_ms, current.then_some(time_ms));
+            st.lag
+                .connected(heard, time_ms, now_ms(), durable <= held, image);
         }
         if let Some(hello) = lock(&self.hello).as_ref() {
             hello(Said::Taken);
@@ -2838,6 +2913,9 @@ impl Follower {
             self.halt_here("in a message");
             #[cfg(test)]
             self.read_held();
+            // What a keep-alive is waited for, every message before it read
+            // and applied ([`Lag::alive`]).
+            let listening = Instant::now();
             match stream.receive()? {
                 Message::Writes {
                     first,
@@ -2913,17 +2991,18 @@ impl Follower {
                     st.primary_durable = st.primary_durable.max(at);
                     st.contact = Some(Instant::now());
                     // Read off the writes as they became readable here: a
-                    // clock's read a message, beside its apply.
+                    // clock's read a message, beside its apply. Never the
+                    // clocks' difference: a backlog that lasts would be.
                     if let Some(newest) = times.iter().copied().max() {
-                        st.lag.heard(now_ms(), newest, Some(newest));
+                        st.lag.wrote(now_ms(), newest);
                     }
                 }
                 Message::Alive { durable, time_ms } => {
+                    let waited = listening.elapsed();
                     let mut st = lock(&self.state);
                     st.primary_durable = durable;
                     st.contact = Some(Instant::now());
-                    let current = durable <= held;
-                    st.lag.heard(now_ms(), time_ms, current.then_some(time_ms));
+                    st.lag.alive(now_ms(), time_ms, durable <= held, waited);
                 }
                 Message::End(why) => return Err(io::Error::other(why)),
                 _ => return Err(io::Error::other("the primary sent a message it should not")),
@@ -3889,7 +3968,10 @@ mod tests {
     /// stamp as it is read, the copy hearing from its primary all along;
     /// caught up, a keep-alive sets it back. Without `Lag` the status has
     /// no `lag_ms`, and with one reading 0 the first look fails at its
-    /// bound.
+    /// bound. Before them its first connection takes an image, loaded in
+    /// 1.5 s as its primary writes on: the lag reads the load before a
+    /// write is read -- with the hello's clock read once the image was
+    /// loaded, its load taken for the clocks' difference, it read 0.
     #[test]
     fn a_lag_in_the_sockets_shows_in_the_copys_lag() {
         let dir = std::env::temp_dir().join(format!(
@@ -3943,7 +4025,13 @@ mod tests {
                 }
             })
         };
-        let (copy, f) = copy_of(&url);
+        // On a history of its own, which its primary's does not continue:
+        // its first connection takes an image.
+        let mut own = Database::new();
+        own.fork(fresh_id()).unwrap();
+        own.execute(&fennec_ql::parse_one("create collection other (x int)").unwrap())
+            .unwrap();
+        let (copy, f) = copy_over(&url, own);
         let repl = Replication::new(None, None, Some(Arc::clone(&f)));
         let look = || {
             let st = String::from_utf8(status(&copy, &repl).body).unwrap();
@@ -3968,7 +4056,28 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(60);
             move |seen: &str| assert!(Instant::now() < deadline, "{what}: {seen}")
         }
+        // The image loaded slowly, the reads after it held.
+        let load = Duration::from_millis(1_500);
+        *lock(&f.image_held) = load;
+        *lock(&f.reads) = (true, None);
         f.start("fennec-test-lag".into()).unwrap();
+        let within = bound("the copy never took its image");
+        loop {
+            let (st, metric) = look();
+            if field(&st, "images") >= 1 && st.contains("\"connected\":true") {
+                let (read, at) = (lock(&f.state).lag.read, field(&st, "lag_ms"));
+                let least = load.as_millis() as u64 - 300;
+                assert!(
+                    read >= least && at >= least as i64 && metric * 1000.0 >= least as f64,
+                    "an image loaded in {load:?}, the hello left the lag {read} ms, the status \
+                     read {at} ms and the metric {metric}: {st}"
+                );
+                break;
+            }
+            within(&st);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        *lock(&f.reads) = (false, None);
         let within = bound("the copy never caught up");
         while ahead() > 0 || field(&look().0, "behind") > 0 {
             within(&look().0);
@@ -4034,6 +4143,229 @@ mod tests {
         }
         f.halt();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The primary's clock `t` ms into a run, and a copy's `skew` ms ahead
+    /// of it -- behind, where less than 0.
+    fn p_clock(t: u64) -> u64 {
+        1_700_000_000_000 + t
+    }
+
+    fn c_clock(t: u64, skew: i64) -> u64 {
+        (p_clock(t) as i64 + skew) as u64
+    }
+
+    /// The way across, ms, of a message that waited behind none.
+    const ACROSS: u64 = 2;
+
+    /// A copy's lag as its status reads it at `at`, its stream just heard,
+    /// held to `truth` within the way across and some to spare.
+    fn near(lag: &Lag, at: u64, truth: u64, what: &str) {
+        let got = lag.at(at, Some(Duration::from_millis(1)));
+        assert!(
+            got.abs_diff(truth) <= 50,
+            "{what}: the lag read {got} ms, {truth} ms the truth"
+        );
+    }
+
+    /// The clocks are set side by side whichever is ahead, by an hour too:
+    /// idle, the copy reads no lag, and writes read 3 s after their append
+    /// read 3 s. With them taken as one clock -- as
+    /// `a_lag_in_the_sockets_shows_in_the_copys_lag` has them, one machine's
+    /// -- a copy 7 s ahead read every write 10 s old, and one behind read
+    /// none.
+    #[test]
+    fn a_copys_lag_reads_the_writes_age_whichever_clock_is_ahead() {
+        for skew in [-7_000i64, 0, 7_000, 3_600_000] {
+            let c = |t| c_clock(t, skew);
+            let what = format!("the copy's clock {skew} ms ahead");
+            let mut lag = Lag::default();
+            lag.connected(c(ACROSS), p_clock(0), c(ACROSS), true, false);
+            near(&lag, c(ACROSS), 0, &what);
+            // Nothing to send: a keep-alive every `ALIVE`, waited for.
+            for t in (2_000..20_000).step_by(2_000) {
+                lag.alive(c(t + ACROSS), p_clock(t), true, ALIVE);
+                near(&lag, c(t + ACROSS), 0, &what);
+            }
+            // A write every 10 ms, each read 3 s after its append: a
+            // backlog in the sockets.
+            for t in (20_000..80_000).step_by(10) {
+                lag.wrote(c(t + 3_000), p_clock(t));
+                near(&lag, c(t + 3_000), 3_000, &what);
+            }
+        }
+    }
+
+    /// A lag lasting longer than any window over the stamps is read whole,
+    /// a growing one too: from writes' stamps the clocks' difference was the
+    /// least age over 10 to 20 minutes, so a steady 5 s read 0 from its
+    /// 20th minute and a growing one only its growth over the window.
+    #[test]
+    fn a_lag_longer_than_any_window_is_read_whole() {
+        let c = |t| c_clock(t, -7_000);
+        let mut lag = Lag::default();
+        lag.connected(c(ACROSS), p_clock(0), c(ACROSS), true, false);
+        // Half an hour of a write a second, each 5 s old as it is read, then
+        // half an hour of the lag growing a second a minute.
+        for i in 1..=3_600u64 {
+            let late = 5_000 + i.saturating_sub(1_800) * 1_000 / 60;
+            lag.wrote(c(i * 1_000 + late), p_clock(i * 1_000));
+            near(
+                &lag,
+                c(i * 1_000 + late),
+                late,
+                &format!("minute {}", i / 60),
+            );
+        }
+    }
+
+    /// A keep-alive that waited in the sockets behind writes is late by
+    /// what they were, and sets no clock: a stream behind for minutes,
+    /// whose primary pauses `ALIVE` between bursts, says it is caught up
+    /// with a keep-alive the copy reads with the bursts' last write. Taken
+    /// for the clocks' difference past a window, it would hide 2 s of the
+    /// 4 s lag from there on.
+    #[test]
+    fn a_keep_alive_behind_writes_sets_no_clock() {
+        let c = |t| c_clock(t, 7_000);
+        let mut lag = Lag::default();
+        lag.connected(c(ACROSS), p_clock(0), c(ACROSS), true, false);
+        let mut t = 0;
+        for _ in 0..3 {
+            // Three minutes of a write each 100 ms, read 4 s late.
+            for _ in 0..1_800 {
+                t += 100;
+                lag.wrote(c(t + 4_000), p_clock(t));
+                near(&lag, c(t + 4_000), 4_000, "behind");
+            }
+            // `ALIVE` with nothing to send, then the keep-alive, read just
+            // after the last write: waited for no time.
+            let said = t + 2_000;
+            lag.alive(c(t + 4_000), p_clock(said), true, Duration::ZERO);
+            near(&lag, c(t + 4_000), 2_000, "the keep-alive behind them");
+            t = said;
+        }
+    }
+
+    /// A clock stepped is followed once the stream has nothing to send,
+    /// within two spans, or at once at the first keep-alive after a busy
+    /// spell past them, or at a reconnect; a busy stream reads it as lag
+    /// meanwhile, as the docs say.
+    #[test]
+    fn a_clock_step_is_followed_once_the_stream_is_idle_or_reconnects() {
+        let c = |t| c_clock(t, 0);
+        let back = |t: u64| match t >= 60_000 {
+            true => p_clock(t) - 10_000,
+            false => p_clock(t),
+        };
+        // Idle, the primary's clock stepped back 10 s a minute in: read as
+        // lag at most for two spans, then not at all.
+        let mut lag = Lag::default();
+        lag.connected(c(ACROSS), p_clock(0), c(ACROSS), true, false);
+        for t in (2_000..400_000).step_by(2_000) {
+            lag.alive(c(t + ACROSS), back(t), true, ALIVE);
+            let got = lag.at(c(t + ACROSS), Some(Duration::from_millis(1)));
+            assert!(got <= 10_050, "{t} ms in, the step read {got} ms");
+            if t >= 60_000 + 2 * SKEW_SPAN_MS + 2_000 {
+                near(&lag, c(t + ACROSS), 0, "two spans past the step");
+            }
+        }
+        // Stepped forward: at once.
+        let mut lag = Lag::default();
+        lag.connected(c(ACROSS), p_clock(0), c(ACROSS), true, false);
+        for t in (2_000..120_000).step_by(2_000) {
+            let stamp = p_clock(t) + if t >= 60_000 { 10_000 } else { 0 };
+            lag.alive(c(t + ACROSS), stamp, true, ALIVE);
+            near(&lag, c(t + ACROSS), 0, "stepped forward");
+        }
+        // Busy, writes read 1 s late, the step read as lag until the first
+        // keep-alive past the busy spell, and again until a reconnect: the
+        // copy holding the writes stamped before it, the lag grows by the
+        // step as the stamps after it come up to theirs.
+        let mut lag = Lag::default();
+        lag.connected(c(ACROSS), p_clock(0), c(ACROSS), true, false);
+        for t in (100..300_000).step_by(100) {
+            lag.wrote(c(t + 1_000), back(t));
+            let late = match t {
+                ..60_000 => 1_000,
+                60_000..70_000 => t - 59_900 + 1_000,
+                _ => 11_000,
+            };
+            near(&lag, c(t + 1_000), late, "busy");
+        }
+        lag.alive(c(302_000 + ACROSS), back(302_000), true, ALIVE);
+        near(
+            &lag,
+            c(302_000 + ACROSS),
+            0,
+            "the first keep-alive after it",
+        );
+        let forward = |t: u64| back(t) + 20_000;
+        for t in (302_100..400_000).step_by(100) {
+            lag.wrote(c(t + 1_000), forward(t));
+        }
+        lag.connected(
+            c(400_000 + ACROSS),
+            forward(400_000),
+            c(400_000 + ACROSS),
+            true,
+            false,
+        );
+        near(&lag, c(400_000 + ACROSS), 0, "a reconnect");
+        lag.wrote(c(401_000), forward(400_500));
+        near(&lag, c(401_000), 500, "a write after a reconnect");
+    }
+
+    /// An image's hello is read as it comes, so the copy reads the image's
+    /// load as lag, and the writes made meanwhile as old as they are: read
+    /// once the image was loaded, the hello took its 30 s for the clocks'
+    /// difference, and a copy 29.9 s behind read 0. Where the disk had
+    /// gone on past the image, the hello's time is a guess the first write
+    /// replaces.
+    #[test]
+    fn an_image_counts_the_time_it_took() {
+        let c = |t| c_clock(t, 7_000);
+        let mut lag = Lag::default();
+        lag.connected(c(1_000 + ACROSS), p_clock(1_000), c(31_000), true, true);
+        near(&lag, c(31_000), 30_000, "loaded");
+        // Writes made as it loaded, read ten times faster than they came.
+        for x in (1_100..31_000).step_by(100) {
+            let read = 31_000 + (x - 1_000) / 10;
+            lag.wrote(c(read), p_clock(x));
+            near(&lag, c(read), read - x, "catching up");
+        }
+        // Pinned at 100 ms, written past it to the hello at 1 s.
+        let mut lag = Lag::default();
+        lag.connected(c(ACROSS), p_clock(0), c(ACROSS), true, false);
+        lag.connected(c(1_000 + ACROSS), p_clock(1_000), c(31_000), false, true);
+        lag.wrote(c(31_010), p_clock(200));
+        near(&lag, c(31_010), 30_810, "the first write after the image");
+    }
+
+    /// A copy restarted an hour behind reads its writes' age from the
+    /// first it reads -- the hello's time held as the copy's own, a copy an
+    /// hour behind read 1 to 10 s -- and connected again still behind, the
+    /// age of what it holds.
+    #[test]
+    fn a_copy_behind_reads_its_writes_age_from_its_first_connection() {
+        const HOUR: u64 = 3_600_000;
+        let c = |t| c_clock(t, -7_000);
+        let mut lag = Lag::default();
+        lag.connected(
+            c(HOUR + ACROSS),
+            p_clock(HOUR),
+            c(HOUR + ACROSS),
+            false,
+            false,
+        );
+        for i in 1..=10u64 {
+            let (written, read) = (i * 10_000, HOUR + i * 1_000);
+            lag.wrote(c(read), p_clock(written));
+            near(&lag, c(read), read - written, "restarted an hour behind");
+        }
+        let read = HOUR + 20_000;
+        lag.connected(c(read), p_clock(read - ACROSS), c(read), false, false);
+        near(&lag, c(read), read - 100_000, "connected again behind");
     }
 
     /// A halt as an image has arrived, or once it is loaded, is walked away

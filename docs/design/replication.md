@@ -473,23 +473,52 @@ come for `OVERDUE` (3 s, a keep-alive's `ALIVE` and a second), how old
 they are now: a copy cut off, its primary stalled or its own reads held
 cannot tell what was written meanwhile. Between messages it holds as it
 was read, so a copy whose primary writes in bursts, or not at all, reads
-the delay its writes came with rather than the gaps between them. The
-two clocks are put side by side by the least of (this clock as a message
-is read, less the stamp on it), the clocks' difference and the quickest
-way across, kept over two spans of ten minutes (`FLOOR_SPAN_MS`) and
-learned anew at each connection: a write's stamp is when it was
-appended, at or before it was sent, so none gives a floor below the true
-one, and the lag is counted past the way across at its quickest, never
-skew taken for lag. A clock stepped, or drifting, on either side moves
-the floor within two spans; a lag delaying every message for that long
-would be taken for the floor -- with the sockets never full, since a full
-one has the stream fall behind its disk, and its keep-alives count that
-in `behind`. A copy of a copy reads its lag against its first primary's
+the delay its writes came with rather than the gaps between them.
+
+The two clocks are put side by side by the least of (this clock as a
+message is read, less the stamp on it) -- the clocks' difference and the
+quickest way across, which every age is counted past, so skew is never
+taken for lag -- and only over messages that waited behind no write
+(`Lag::side_by_side`): a connection's hello, the clock read as it comes,
+before any image it promises, and a keep-alive found holding the disk's
+last write that the copy waited `UNQUEUED` (1 s, half an `ALIVE`) for,
+every message before it read and applied (`listening` in the session). A
+stream says a keep-alive only once `ALIVE` has passed with nothing sent,
+and one sent while writes still waited in the sockets comes right behind
+them -- in the copy's buffer, or a round trip after the last -- so the
+copy waited for it nothing to speak of, and it is no sample. The least is
+kept over two spans of 10 s (`SKEW_SPAN_MS`, five to ten keep-alives,
+the quickest taken, so one held up on its way -- a retransmit, a thread
+not run -- is never it alone), a span older than two let go, and learned
+anew at each connection, whose primary may be another. A clock stepped,
+or drifting, on either side is followed within 20 s of a stream with
+nothing to send, at the first keep-alive after a busy spell past the
+spans, or at a reconnect; while the stream stays busy no sample comes,
+and a step reads as lag, or hides as much of it, until then -- which
+monitoring.html says beside its alert. A copy restarted behind, or
+loading an image of a disk that had gone on past it, cannot tell since
+when it holds what it holds: the hello's time stands in (`Lag::guessed`,
+later than the true one) until the first write read, older, replaces it.
+
+As first written the floor was every message's, writes' stamps among them,
+over two spans of ten minutes, and the review of #706 measured what that
+hid (`Lag` driven by hand): a steady 5 s lag read 5 s to its 15th minute
+and 0 from its 20th, the floor having become it; a growing one read only
+its growth over the window; and after an image -- the hello's clock read
+once the image was loaded -- the load's 30 s went into the floor, so a
+copy catching up at ten times its primary's rate, 29.9 s behind, read 0.
+A copy restarted an hour behind read 1 to 10 s against 3 591 to 3 510:
+the hello's time, held as the copy's own, was kept by a `max` over the
+older writes after it. A write's stamp is the time it was appended, at or
+before it was sent, so none gives a floor below the true one; but a
+backlog that lasts gives one above it, and the lag it is there to show
+reads 0. A copy of a copy reads its lag against its first primary's
 stamps, each write's time carried on (`Feed::sent_times`), its own
 primary's keep-alives against that one's clock: the two clocks' skew,
-under NTP milliseconds, is in its lag. It costs a clock's read
-(`SystemTime::now`) and a few compares a message, on the copy's thread
-beside the apply it follows, nothing on a primary.
+under NTP milliseconds, is in its lag. It costs two clocks' reads a
+message -- `SystemTime::now` as it is read, `Instant::now` before, which
+times a keep-alive's wait -- and a few compares, on the copy's thread
+beside the apply it follows, nothing on a primary or on the wire.
 
 `replication::tests::a_lag_in_the_sockets_shows_in_the_copys_lag` holds a
 copy's reads (`Follower::read_held`, a `cfg(test)` hold before each read)
@@ -500,7 +529,47 @@ did, it reads each write's age, over a second; let go, a keep-alive on
 the caught-up copy sets it back. With the figure 0 it fails at its first
 look (4.0 s held, the lag 0), and with only the quiet counted at its
 second (the copy 230 writes behind, last heard 79 ms before, its
-`behind` and lag 0).
+`behind` and lag 0). Before them the copy, on a history of its own, takes
+an image loaded in 1.5 s (`Follower::image_held`) as its primary writes
+on, and the lag the hello leaves reads the load; with the hello's clock
+read after the load it read 0. The test runs both sides on one clock, so
+the skew is held by `Lag`'s own tests, driven by hand with the copy's
+clock 7 s behind, 7 s or an hour ahead: writes read 3 s late read 3 s
+(`a_copys_lag_reads_the_writes_age_whichever_clock_is_ahead`), a steady
+5 s for half an hour and a lag growing a second a minute read whole
+(`a_lag_longer_than_any_window_is_read_whole`), a keep-alive read with
+the last of minutes of writes 4 s late sets no clock
+(`a_keep_alive_behind_writes_sets_no_clock`), a step back followed within
+two spans idle, at the first keep-alive after a busy spell and at a
+reconnect, forward at once
+(`a_clock_step_is_followed_once_the_stream_is_idle_or_reconnects`), an
+image's 30 s read as lag and the writes made meanwhile as old as they
+are (`an_image_counts_the_time_it_took`), and a copy restarted an hour
+behind reading its writes' age from the first
+(`a_copy_behind_reads_its_writes_age_from_its_first_connection`). With
+the floor taken as 0 all six fail; with a queued keep-alive taken as a
+sample, the third; with the first write's time kept by a `max`, the last
+and the image's; with the hello's clock read after the image, the socket
+test.
+
+The deploy kit alerts on both figures, `FennecReplicaLagging`
+(`fennec_replica_lag_seconds`, a standby router or a file's replica) and
+`FennecTenantCopiesLagging` (`fennec_copies_lag_seconds`), each past 5 s
+for two minutes -- longer than a compaction's stall that clears, as P6's
+20 s did -- held by promtool's tests (`deploy/alerts/fennecdb.rules.test.yml`:
+9.5 s for two minutes with 0 writes behind fires, 8 s a minute at a time
+and 0.2 s do not) and by fennec-shard's `tests/datadog.rs`, which asks that
+an alert reads each.
+
+A promotion's answer (`Heard`) and the router's failover line judge a
+copy by `connected`, `behind` and `last_contact_ms`, and say nothing of
+`lag_ms`. A failover picks no copy by them -- its target is the node's
+standby or the tenant's own replica, fixed by placement -- so the lag
+changes no choice, and they are left as they are. What they cannot say:
+a copy connected, 0 behind and heard from within two keep-alives may
+still have had writes waiting in the sockets, which the promotion's halt
+leaves unread, and the router's line then says nothing was lost. Adding
+`lag_ms` to both is a field more on the answer, which only grows.
 
 Rejected: buffers bounded with `SO_SNDBUF` and `SO_RCVBUF` on the stream
 and the follower's dial, so a primary's `sent` stays near what its copy
@@ -1494,12 +1563,18 @@ database holds already 247.8-252.7.
 A request waiting for a change is listed by it (`Hub::reached`,
 `Reaching`) and parked; a write wakes the ones whose change it reached
 (`Hub::reach`) and no other -- an image, a load or a compact (`notify`),
-a close and the one shutdown wake them all, and each looks again at a
-tenth of a second besides, as it did: an image adopted at the same change
-moves no counter, and one woken that finds the change on another history
-is listed no more. Listed before its first look, a request misses no
+a close and the one shutdown wake them all, each left listed
+(`Hub::wake_all`), and each looks again at a tenth of a second besides
+(`POLL`), as it did: an image adopted at the same change moves no
+counter. One its change woke is listed on past every change, so one
+whose look finds the change on another history is woken by an image, not
+by each write after. Listed before its first look, a request misses no
 write: one landing between a look and the park finds it listed, and one
-before it is in what the look reads. With none waiting a write pays an
+before it is in what the look reads. As first written, a wake of them
+all took each off the list, leaving it to its poll: a read woken by an
+image landing below its change, then by the write reaching it, was
+served 102.5 ms after that write, where main's `Condvar` woke it at the
+write (the review of #706). With none waiting a write pays an
 atomic's load. They waited on the streams' `Condvar`, each woken by
 every write to look again under the database's read lock, and a copy
 behind -- what makes reads wait on it -- applies a message a write under
@@ -1521,13 +1596,19 @@ rates are noisy and the CPU, the process's own, is the figure):
 | 400 | at the change | 134, 212 | 0.09, 0.09 | 4 670, 4 760 |
 
 Main's 400 reads took 1.7 of a core a copy applying under 200 writes a
-second, 24 us a wake, the copy among the threads they crowded; P6's
-applied 745 a second. Woken at their change they cost their polls, ten a
-second each.
+second, 24 us a wake; P6's applied 745 a second. Woken at their change
+they cost their polls, ten a second each. The tests make the poll two
+minutes (`Hub::poll_ms`, `cfg(test)`), so a wake missed is a request not
+served in their 20 s rather than one a poll serves.
 `sse::tests::a_waiting_read_wakes_at_its_change_alone` holds it: a read
 waiting for change 1 000, 200 writes short of it each given 2 ms to wake
-it, looks at its polls alone -- woken by each, it looked 200 times in
-3 ms -- and the change serves it.
+it, does not look -- woken by each, it looked 200 times in 3 ms -- and
+the change serves it; with the change's wake taken out of `mark`, it is
+not served. `a_waiting_read_stays_listed_past_an_image` holds a read
+woken by an image landing below its change and served by the write
+reaching it -- unlisted by a wake of all, it was not -- and one woken by
+its change on another history that looks at none of 200 writes after
+and is served by the image that brings it.
 
 ## Sealed archives
 
