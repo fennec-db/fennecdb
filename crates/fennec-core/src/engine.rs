@@ -1888,11 +1888,11 @@ impl Block {
     /// The block's first write to a collection is where its store's id
     /// index is cut, where due (`Store::cut_ids`), and the documents' maps
     /// of its text indexes and graphs (`Collection::cut_doc_maps`): the
-    /// block before it has
-    /// landed or been put back, and nothing of this one is in the store, so
-    /// no put-back points an id below the floor a cut raised. At the end
-    /// of the block that made it due, the cut needed its collection looked
-    /// up by its number; here the store is in hand.
+    /// block before it has landed or been put back, and nothing of this
+    /// one is in the store or the indexes, so no put-back points an id
+    /// below a floor a cut raised. At the end of the block that made it
+    /// due, the cut needed its collection looked up by its number; here
+    /// the collection is in hand.
     fn remember(&mut self, cid: u32, id: DocId, c: &mut Collection, mark: crate::store::Mark) {
         if !self.marks.iter().any(|(k, _)| *k == cid) {
             c.store.cut_ids_before(&mark);

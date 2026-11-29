@@ -1440,39 +1440,33 @@ impl DocMap {
     /// Puts `n`, above zero, under `id`, handing back the number it had.
     pub fn insert(&mut self, id: DocId, n: u32) -> Option<u32> {
         let (at, len) = (id.wrapping_sub(self.floor), self.dense.len() as u64);
-        let old = if at < len {
-            self.put_slot(at as usize, id, n)
-        } else if id >= self.floor && at - len < MAX_DENSE_GAP {
-            // Past the end within main's gap -- `id - main's length <=
-            // MAX_DENSE_GAP` -- below the floor `at` wraps, asked first.
-            let to = at as usize + 1;
-            if to > self.dense.capacity() {
-                self.grow(to);
+        // In the array, or past its end within main's gap -- `id - main's
+        // length <= MAX_DENSE_GAP` -- below the floor `at` wraps, asked
+        // first: one write into a slot for both, as main's had.
+        let old = match at < len || (id >= self.floor && at - len < MAX_DENSE_GAP) {
+            true => {
+                let i = at as usize;
+                if i >= self.dense.len() {
+                    if i >= self.dense.capacity() {
+                        self.grow(i + 1);
+                    }
+                    self.dense.resize(i + 1, 0);
+                }
+                match std::mem::replace(&mut self.dense[i], n) {
+                    0 => {
+                        self.front += (i < self.front_end) as usize;
+                        self.take_sparse(id)
+                    }
+                    old => old,
+                }
             }
-            self.dense.resize(to, 0);
-            self.put_slot(to - 1, id, n)
-        } else {
-            self.put_apart(id, n)
+            false => self.put_apart(id, n),
         };
         if old != 0 {
             return Some(old);
         }
         self.count += 1;
         None
-    }
-
-    /// `n` into slot `i` of `id`, the first half's count kept, and the
-    /// number it had handed back: the sparse map's, taken out, where the
-    /// slot held none, as main's took it into the slot.
-    #[inline(always)]
-    fn put_slot(&mut self, i: usize, id: DocId, n: u32) -> u32 {
-        match std::mem::replace(&mut self.dense[i], n) {
-            0 => {
-                self.front += (i < self.front_end) as usize;
-                self.take_sparse(id)
-            }
-            old => old,
-        }
     }
 
     /// [`Self::insert`] of an id outside the array: below the floor into
