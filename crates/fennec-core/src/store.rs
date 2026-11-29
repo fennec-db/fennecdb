@@ -22,6 +22,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 #[cfg(test)]
+mod doc_floor_tests;
+#[cfg(test)]
 mod id_floor_tests;
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
 mod in_turn;
@@ -561,17 +563,17 @@ fn half(len: usize) -> usize {
     len - len / 2
 }
 
-/// The bytes a map of the id index allocates for its `capacity`: its
-/// buckets as hashbrown sizes them, a `(DocId, Loc)` and a control byte
-/// each, and a group of control bytes past them.
-fn map_bytes(capacity: usize) -> usize {
+/// The bytes a map of the id index, or of a [`DocMap`], allocates for its
+/// `capacity`: its buckets as hashbrown sizes them, a `(DocId, V)` and a
+/// control byte each, and a group of control bytes past them.
+fn map_bytes<V>(capacity: usize) -> usize {
     let buckets = match capacity {
         0 => return 0,
         1..=3 => 4,
         4..=7 => 8,
         c => (c * 8 / 7).next_power_of_two(),
     };
-    buckets * (std::mem::size_of::<(DocId, Loc)>() + 1) + 16
+    buckets * (std::mem::size_of::<(DocId, V)>() + 1) + 16
 }
 
 impl IdIndex {
@@ -968,7 +970,7 @@ impl IdIndex {
         use std::mem::size_of;
         let room = self.under.as_ref().map_or(0, |u| u.map.capacity());
         let list = size_of::<DocId>() + size_of::<Loc>();
-        let bytes = size_of::<Under>() + map_bytes(room) + room * list;
+        let bytes = size_of::<Under>() + map_bytes::<Loc>(room) + room * list;
         bytes.div_ceil(size_of::<Loc>()) as u64 > self.floor - 1
     }
 
@@ -1315,46 +1317,150 @@ impl Iterator for Walk<'_> {
 /// read there while its slot is empty, moved into the slot when its id is
 /// written again -- rather than be taken over as the id index takes its
 /// locations: that was 1 KB of the browser module.
-#[derive(Default, Debug, PartialEq)]
+///
+/// Its array has a floor, as the id index's has
+/// (docs/design/storage.md#the-documents-maps): a suffix of main's -- the
+/// array from id 1 that 0.2.0 kept, a slot for every id a collection whose
+/// ids climb ever gave -- ending where it ends, from a floor a cut raises
+/// once its first half holds no number ([`Self::cut_before`]), never past
+/// the next new id, and never inside a block: the engine asks at a block's
+/// first write to the collection, and a replica's first frame for it since
+/// its records landed (`Collection::cut_doc_maps`), so that a block put
+/// back writes no number below it. An id written below it -- one from
+/// outside, or a graph's node linked after the cut -- waits in `under`
+/// until that map costs more than the floor's slots, and then the floor
+/// drops to 1 in one step, main's array in main's room ([`Self::dropped`]).
+/// The sparse map is main's, the ids it holds and its room: every insert
+/// and delete reaches it as main's did. So its bytes are at or under
+/// main's for every order of writes (`store::doc_floor_tests`).
+///
+/// Simpler than the id index's floor where its owners let it be: nothing
+/// walks it, so the ids below the floor need no sorted list; and nothing
+/// lays it out again -- each index that keeps one is built again from the
+/// documents or the graph's record at an open, and a compact keeps it or
+/// builds its graph anew -- so the ids below the floor wait for the drop or
+/// that build, and no rebuild of its own lowers the floor.
+#[derive(Debug)]
 #[cfg_attr(not(any(feature = "text", feature = "vector")), allow(dead_code))]
 pub(crate) struct DocMap {
-    /// `dense[i]` -> id `i + 1`; 0 is none.
+    /// `dense[i]` -> id `floor + i`; 0 is none.
     dense: Vec<u32>,
+    /// The id of `dense[0]`: 1 until a cut raises it.
+    floor: DocId,
+    /// How many of the slots before `front_end` hold a number: once none,
+    /// the first half is looked at on to the first held slot when a cut is
+    /// asked ([`Self::counted_empty`]), each slot once between two cuts,
+    /// as the id index's `front` is.
+    front: usize,
+    /// The end of the slots `front` counts, at most `half(len)`.
+    front_end: usize,
     sparse: HashMap<DocId, u32>,
+    /// The ids written below the floor, in a map apart from the sparse one
+    /// so that its room is theirs: in the sparse map they would grow it
+    /// past main's doubling. `None` while it holds none, so that a lookup
+    /// past the end asks no map ([`Self::get`]). In line, not boxed as the
+    /// id index's is: a `DocMap` lies in its index, never in an array a
+    /// search steps through, and the box's bytes would count against the
+    /// floor's slots.
+    under: Option<HashMap<DocId, u32>>,
     count: usize,
+    /// While the floor is above 1, the slots main's array has room for: its
+    /// allocation, which grows as `Vec`'s does from the same writes
+    /// ([`Self::grow`]). This array's room stays within main's past the
+    /// floor, so the floor's slots are left for the ids of `under`
+    /// ([`Self::over_floor`]). At a floor of 1 the array is main's, room
+    /// and all, and this is not read: the first cut takes it from the
+    /// array.
+    room: u64,
+}
+
+impl Default for DocMap {
+    fn default() -> Self {
+        DocMap {
+            dense: Vec::new(),
+            floor: 1,
+            front: 0,
+            front_end: 0,
+            sparse: HashMap::default(),
+            under: None,
+            count: 0,
+            room: 0,
+        }
+    }
 }
 
 #[cfg_attr(not(any(feature = "text", feature = "vector")), allow(dead_code))]
 impl DocMap {
-    /// On the `u64` side, as [`IdIndex::slot`].
-    #[inline]
-    fn in_dense(&self, id: DocId) -> bool {
-        id >= 1 && id <= self.dense.len() as u64
+    /// The slot of `id`, where the array holds one: one subtraction and a
+    /// compare, on the `u64` side, as [`IdIndex::slot`]. An id below the
+    /// floor wraps past every slot, as 0 does.
+    #[inline(always)]
+    fn slot(&self, id: DocId) -> Option<usize> {
+        let at = id.wrapping_sub(self.floor);
+        (at < self.dense.len() as u64).then_some(at as usize)
     }
 
     /// The number under `id`, 0 for none.
     #[inline]
     pub fn get(&self, id: DocId) -> u32 {
-        if self.in_dense(id) {
-            let n = self.dense[id as usize - 1];
-            if n != 0 || self.sparse.is_empty() {
-                return n;
+        match self.slot(id) {
+            Some(i) => {
+                let n = self.dense[i];
+                if n != 0 || self.sparse.is_empty() {
+                    return n;
+                }
             }
+            None if self.sparse.is_empty() && self.under.is_none() => return 0,
+            None => {}
+        }
+        self.get_apart(id)
+    }
+
+    /// [`Self::get`] where a map may hold `id`: `under` below the floor,
+    /// then the sparse map, as main read its slot and then the map. Out of
+    /// line, so that the many places a lookup is inlined carry one call.
+    #[inline(never)]
+    fn get_apart(&self, id: DocId) -> u32 {
+        if let Some(&n) = self.below(id).and_then(|u| u.get(&id)) {
+            return n;
         }
         self.sparse.get(&id).copied().unwrap_or(0)
     }
 
+    /// `under`, where `id` lies below the floor: 0 is none's, as main's
+    /// array never held it.
+    #[inline]
+    fn below(&self, id: DocId) -> Option<&HashMap<DocId, u32>> {
+        match id != 0 && id < self.floor {
+            true => self.under.as_ref(),
+            false => None,
+        }
+    }
+
     /// Puts `n`, above zero, under `id`, handing back the number it had.
     pub fn insert(&mut self, id: DocId, n: u32) -> Option<u32> {
-        if !self.in_dense(id) && id >= 1 && id - self.dense.len() as u64 <= MAX_DENSE_GAP {
-            self.dense.resize(id as usize, 0);
-        }
-        let old = match self.in_dense(id) {
-            true => match std::mem::replace(&mut self.dense[id as usize - 1], n) {
-                0 => self.take_sparse(id),
-                old => old,
-            },
-            false => self.sparse.insert(id, n).unwrap_or(0),
+        let (at, len) = (id.wrapping_sub(self.floor), self.dense.len() as u64);
+        // In the array, or past its end within main's gap -- `id - main's
+        // length <= MAX_DENSE_GAP` -- below the floor `at` wraps, asked
+        // first: one write into a slot for both, as main's had.
+        let old = match at < len || (id >= self.floor && at - len < MAX_DENSE_GAP) {
+            true => {
+                let i = at as usize;
+                if i >= self.dense.len() {
+                    if i >= self.dense.capacity() {
+                        self.grow(i + 1);
+                    }
+                    self.dense.resize(i + 1, 0);
+                }
+                match std::mem::replace(&mut self.dense[i], n) {
+                    0 => {
+                        self.front += (i < self.front_end) as usize;
+                        self.take_sparse(id)
+                    }
+                    old => old,
+                }
+            }
+            false => self.put_apart(id, n),
         };
         if old != 0 {
             return Some(old);
@@ -1363,13 +1469,40 @@ impl DocMap {
         None
     }
 
+    /// [`Self::insert`] of an id outside the array: below the floor into
+    /// `under` -- the floor dropped once it costs more than the slots the
+    /// floor saves, asked at a write over one of them too, as hashbrown
+    /// makes room before it looks -- else, past the gap or 0, into the
+    /// sparse map. Out of line, as [`Self::get_apart`].
+    #[inline(never)]
+    fn put_apart(&mut self, id: DocId, n: u32) -> u32 {
+        if id == 0 || id >= self.floor {
+            return self.sparse.insert(id, n).unwrap_or(0);
+        }
+        let keys = &self.sparse;
+        let under = self
+            .under
+            .get_or_insert_with(|| HashMap::with_hasher(keys.hasher().clone()));
+        let old = match under.insert(id, n) {
+            Some(old) => old,
+            None => self.take_sparse(id),
+        };
+        if self.over_floor() {
+            self.dropped();
+        }
+        old
+    }
+
     pub fn remove(&mut self, id: DocId) -> Option<u32> {
-        let old = match self.in_dense(id) {
-            true => match std::mem::replace(&mut self.dense[id as usize - 1], 0) {
+        let old = match self.slot(id) {
+            Some(i) => match std::mem::replace(&mut self.dense[i], 0) {
                 0 => self.take_sparse(id),
-                old => old,
+                old => {
+                    self.front -= (i < self.front_end) as usize;
+                    old
+                }
             },
-            false => self.take_sparse(id),
+            None => self.remove_apart(id),
         };
         if old == 0 {
             return None;
@@ -1378,12 +1511,166 @@ impl DocMap {
         Some(old)
     }
 
+    /// [`Self::remove`] of an id outside the array: `under`'s below the
+    /// floor, let go once it holds none, else the sparse map's.
+    #[inline(never)]
+    fn remove_apart(&mut self, id: DocId) -> u32 {
+        if id != 0 && id < self.floor {
+            if let Some(under) = self.under.as_mut() {
+                if let Some(old) = under.remove(&id) {
+                    if under.is_empty() {
+                        self.under = None;
+                    }
+                    return old;
+                }
+            }
+        }
+        self.take_sparse(id)
+    }
+
     /// The sparse number under `id`, taken out; 0 for none.
     fn take_sparse(&mut self, id: DocId) -> u32 {
         match self.sparse.is_empty() {
             true => 0,
             false => self.sparse.remove(&id).unwrap_or(0),
         }
+    }
+
+    /// The array's allocation grown to hold `to` slots, as
+    /// [`IdIndex::grow`]: at a floor of 1 as `Vec` grows it, above it
+    /// main's room grown as `Vec`'s would be from the same writes -- twice
+    /// the room or the length asked, 4 at least -- and this array's as
+    /// `Vec`'s from its own room, but never past main's beyond the floor.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, to: usize) {
+        let len = self.dense.len();
+        let below = self.floor - 1;
+        if below == 0 {
+            return self.dense.reserve(to - len);
+        }
+        let mains = below + to as u64;
+        if mains > self.room {
+            self.room = mains.max(2 * self.room).max(4);
+        }
+        let cap = self.dense.capacity() as u64;
+        let want = (2 * cap).max(to as u64).max(4).min(self.room - below);
+        self.dense.reserve_exact(want as usize - len);
+    }
+
+    /// Cuts the empty run the array starts with where its first half holds
+    /// no number -- in an array of [`CUT_FROM`] slots or more, the next new
+    /// id past the floor -- as [`IdIndex::cut`] cuts the id index's: the
+    /// floor raised to the first id it holds past that half, never past
+    /// `next_id`. Asked where no write that may yet be put back is in the
+    /// index: a block's first write to its collection, a replica's first
+    /// frame for it since its records landed (`Collection::cut_doc_maps`).
+    /// A slot `front` counts held, and no more need be, so a block pays a
+    /// compare for it.
+    #[inline]
+    pub fn cut_before(&mut self, next_id: DocId) {
+        if self.front == 0
+            && self.dense.len() >= CUT_FROM
+            && self.floor < next_id
+            && self.counted_empty()
+        {
+            self.cut(next_id);
+        }
+    }
+
+    /// `front`, which counts none held, taken on to the first held slot of
+    /// the first half: whether there is none ([`IdIndex::counted_empty`]).
+    #[cold]
+    #[inline(never)]
+    fn counted_empty(&mut self) -> bool {
+        let to = half(self.dense.len());
+        let from = self.front_end.min(to);
+        match self.dense[from..to].iter().position(|&n| n != 0) {
+            Some(p) => (self.front, self.front_end) = (1, from + p + 1),
+            None => self.front_end = to,
+        }
+        self.front == 0
+    }
+
+    /// The cut [`Self::cut_before`] found due: the empty run the array
+    /// starts with dropped up to its first held slot past the first half,
+    /// never past `next_id`, the rest moved down within the allocation
+    /// where that lies within main's room past the new floor and is no
+    /// more than eight times what is left, else laid again in an
+    /// allocation of its length -- as [`IdIndex::cut`].
+    #[cold]
+    #[inline(never)]
+    fn cut(&mut self, next_id: DocId) {
+        let (len, cap) = (self.dense.len(), self.dense.capacity());
+        let first = match self.dense[half(len)..].iter().position(|&n| n != 0) {
+            Some(p) => half(len) + p,
+            None => len,
+        };
+        let k = (first as u64).min(next_id - self.floor) as usize;
+        if self.floor == 1 {
+            self.room = cap as u64;
+        }
+        let rest = len - k;
+        let mains = (self.room - (self.floor - 1) - k as u64) as usize;
+        let keep = match cap.min(mains) {
+            c if c > 8 * rest.max(CUT_FROM) => rest,
+            c => c,
+        };
+        match keep == cap {
+            true => {
+                self.dense.drain(..k);
+                self.floor += k as u64;
+            }
+            false => self.relay(0, k, keep),
+        }
+        (self.front, self.front_end) = (0, 0);
+    }
+
+    /// The array laid again in an allocation of `room` slots: `down` empty
+    /// slots before it, its first `cut` slots dropped, the floor moved to
+    /// match ([`IdIndex::relay`]).
+    fn relay(&mut self, down: usize, cut: usize, room: usize) {
+        let mut fresh = Vec::with_capacity(room);
+        fresh.resize(down, 0);
+        fresh.extend_from_slice(&self.dense[cut..]);
+        self.dense = fresh;
+        self.floor = self.floor + cut as u64 - down as u64;
+    }
+
+    /// Whether the ids below the floor cost more than the slots the floor
+    /// saves: their map's buckets, as many as its capacity takes
+    /// ([`map_bytes`]), past 4 bytes for each id below the floor.
+    /// Asked at every write below it, so at the map's growth, the only
+    /// write that adds to its bytes, where its capacity is its buckets'
+    /// whole: a delete since may leave a tombstone, which hashbrown counts
+    /// out of the capacity and not out of the buckets, but the check at its
+    /// growth still holds their bytes. The map holds about 19 to 39 bytes an
+    /// id, 17 a bucket at 8/7 to 16/7 buckets an id, so the floor drops once
+    /// a tenth to a fifth of its ids are written below it.
+    #[inline]
+    fn over_floor(&self) -> bool {
+        use std::mem::size_of;
+        let room = self.under.as_ref().map_or(0, |u| u.capacity());
+        map_bytes::<u32>(room).div_ceil(size_of::<u32>()) as u64 > self.floor - 1
+    }
+
+    /// The floor dropped to 1 in one step and every id below it put in:
+    /// main's array in main's room, from where it grows as main's does
+    /// ([`IdIndex::dropped`]). A write's alone, once the ids below the
+    /// floor cost more than the slots it saved: a tenth to a fifth of the
+    /// floor's ids written below it pay for the copy, as the writes since a
+    /// `Vec`'s last doubling pay for its next, and one at most a cut, the
+    /// floor above 1 only after one.
+    #[cold]
+    #[inline(never)]
+    fn dropped(&mut self) {
+        self.relay((self.floor - 1) as usize, 0, self.room as usize);
+        if let Some(under) = self.under.take() {
+            for (&k, &n) in under.iter() {
+                self.dense[(k - 1) as usize] = n;
+            }
+        }
+        (self.front, self.front_end) = (0, 0);
     }
 
     #[cfg_attr(not(feature = "text"), allow(dead_code))]
@@ -1396,20 +1683,58 @@ impl DocMap {
         *self = DocMap::default();
     }
 
+    /// Room for `n` more slots, as `Vec::reserve` makes it
+    /// ([`IdIndex::reserve`]).
     #[cfg_attr(not(feature = "vector"), allow(dead_code))]
     pub fn reserve(&mut self, n: usize) {
-        self.dense.reserve(n);
+        let to = self.dense.len() + n;
+        if to > self.dense.capacity() {
+            self.grow(to);
+        }
     }
 
-    /// Allocated bytes, approximate for the `HashMap` as [`IdIndex::bytes`].
+    /// Allocated bytes, approximate for the `HashMap`s as [`IdIndex::bytes`].
     pub fn bytes(&self) -> usize {
-        self.dense.capacity() * 4 + self.sparse.capacity() * (std::mem::size_of::<DocId>() + 4 + 1)
+        let under = self.under.as_ref().map_or(0, |u| u.capacity());
+        self.dense.capacity() * 4
+            + (self.sparse.capacity() + under) * (std::mem::size_of::<DocId>() + 4 + 1)
     }
 
+    /// The array allocated to its length, as main's: its room main's
+    /// length past the floor.
     #[cfg_attr(not(feature = "text"), allow(dead_code))]
     pub fn shrink_to_fit(&mut self) {
+        self.room = self.floor - 1 + self.dense.len() as u64;
         self.dense.shrink_to_fit();
         self.sparse.shrink_to_fit();
+    }
+
+    /// The floor, and how many ids lie below it.
+    #[cfg(test)]
+    pub(crate) fn floor(&self) -> (DocId, usize) {
+        (self.floor, self.under.as_ref().map_or(0, |u| u.len()))
+    }
+
+    /// Every id and its number: the array's, then `under`'s and the
+    /// sparse map's, each id once -- an id a slot holds is in no map.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> Vec<(DocId, u32)> {
+        let dense = (self.dense.iter().enumerate())
+            .filter(|(_, &n)| n != 0)
+            .map(|(i, &n)| (self.floor + i as u64, n));
+        let maps = self.under.iter().flat_map(|u| u.iter()).chain(&self.sparse);
+        let mut all: Vec<_> = dense.chain(maps.map(|(&k, &n)| (k, n))).collect();
+        all.sort_unstable();
+        all
+    }
+}
+
+/// Two maps holding the same numbers under the same ids, however each was
+/// laid out: a graph restored from its record against the one written.
+#[cfg(test)]
+impl PartialEq for DocMap {
+    fn eq(&self, other: &DocMap) -> bool {
+        self.count == other.count && self.entries() == other.entries()
     }
 }
 
@@ -1606,6 +1931,12 @@ pub struct Mark {
 }
 
 impl Mark {
+    /// The next new id where the store stood: what a cut of the
+    /// documents' maps never passes (`DocMap::cut_before`).
+    pub fn next_id(&self) -> DocId {
+        self.next_id
+    }
+
     /// Where the store stood before a block that has since spilled its
     /// frames into the file, which the store took them in from with the
     /// records before them: the first `stretches` stretches, and nothing in
