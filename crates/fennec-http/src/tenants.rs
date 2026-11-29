@@ -2939,6 +2939,7 @@ impl Tenants {
             let running = f.is_some_and(|f| f.running());
             copies.disconnected += usize::from(!connected || !running);
             copies.behind = copies.behind.max(primary_durable.saturating_sub(seq));
+            copies.lag_ms = copies.lag_ms.max(f.map_or(0, |f| f.lag_ms()));
         }
         let unlinked = self
             .open_tenants()
@@ -3299,14 +3300,16 @@ pub struct Stats {
 
 /// The copies of tenants a node holds that a failover may promote -- a
 /// standby's, a tenant's own replica -- as a scrape reads them, never by
-/// tenant: how many are not connected to their primary now, and the most
-/// writes on its primary's disk any of them has not applied. A failover
-/// promotes a copy where it stands: what it was not sent is lost
-/// ([`crate::replication::Heard`]).
+/// tenant: how many are not connected to their primary now, the most
+/// writes on its primary's disk any of them has not applied, and the most
+/// any trails its primary in time, writes in the sockets between them
+/// counted (`Follower::lag_ms`). A failover promotes a copy where it
+/// stands: what it was not sent is lost ([`crate::replication::Heard`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Copies {
     pub disconnected: usize,
     pub behind: u64,
+    pub lag_ms: u64,
 }
 
 /// What a tenant uses of its quota, as `quota_report` writes it.

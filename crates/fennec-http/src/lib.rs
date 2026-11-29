@@ -2045,10 +2045,11 @@ fn after(
         };
         let _waiting = trace::span("fennec.wait_for_write");
         hub.reached(
+            n,
             || {
                 let l = look();
                 seen.set(Some(l));
-                (l.0 || l.1, l.2.seq)
+                l.0 || l.1
             },
             std::time::Instant::now() + wait,
         );

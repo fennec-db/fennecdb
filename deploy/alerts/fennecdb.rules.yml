@@ -285,7 +285,18 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.instance }} is {{ $value }} writes behind its primary"
-          runbook: deploy/RUNBOOK.md#a-router-lost
+          runbook: deploy/RUNBOOK.md#a-copy-not-following
+      # Writes waiting in the sockets between a replica and its primary
+      # count in its lag and in no count of writes: a replica reading slower
+      # than its primary writes reads 0 behind while it is seconds behind.
+      - alert: FennecReplicaLagging
+        expr: fennec_replica_lag_seconds > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} trails its primary by {{ $value }} s"
+          runbook: deploy/RUNBOOK.md#a-copy-not-following
       - alert: FennecReplicaSilent
         expr: fennec_replica_last_contact_seconds > 60
         for: 2m
@@ -410,4 +421,14 @@ groups:
           severity: warning
         annotations:
           summary: "A tenant copy on {{ $labels.instance }} is {{ $value }} writes behind its primary: a failover now loses them"
+          runbook: deploy/RUNBOOK.md#a-copy-not-following
+      # The same copies in time: writes waiting in the sockets between a
+      # copy and its primary count here and not in fennec_copies_behind.
+      - alert: FennecTenantCopiesLagging
+        expr: fennec_copies_lag_seconds > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A tenant copy on {{ $labels.instance }} trails its primary by {{ $value }} s: a failover now loses the writes answered in that time"
           runbook: deploy/RUNBOOK.md#a-copy-not-following

@@ -460,7 +460,11 @@ not connected or with no follower running, and the most writes one is
 behind (`fennec_copies_disconnected`,
 `fennec_copies_behind`, `Tenants::stats`' `Copies`, never by tenant),
 which the kit's `FennecTenantCopiesDisconnected` (two minutes) and
-`FennecTenantCopiesBehind` (more than 1 000 writes for five) alert on,
+`FennecTenantCopiesBehind` (more than 1 000 writes for five) alert on --
+`FennecTenantCopiesLagging` too, on the longest one trails in time
+(`fennec_copies_lag_seconds`, more than 5 s for two minutes), writes in
+the sockets between them counted
+([replication.md](replication.md#a-copys-lag)) --
 with promtool's tests in `deploy/alerts/fennecdb.rules.test.yml` and a
 RUNBOOK section of their own ("A copy not following"). A copy a failover
 may promote stays open whether its follower runs or not

@@ -94,10 +94,12 @@ are reported as gauges.</p>
 <tr><td><code>fennec_vectors_unlinked</code></td><td>gauge</td><td>vectors the open left out of the graph after a crash: <code>near</code> measures each one until a thread beside the queries has linked them, and the gauge falls to 0; on a <code>--dir</code> node, the open tenants' together</td></tr>
 <tr><td><code>fennec_replicas</code></td><td>gauge</td><td>on a primary, the replicas streaming from it</td></tr>
 <tr><td><code>fennec_replica_connected</code>, <code>fennec_replica_behind</code></td><td>gauge</td><td>on a replica: whether it hears its primary, and the writes on the primary's disk it has not applied</td></tr>
+<tr><td><code>fennec_replica_lag_seconds</code></td><td>gauge</td><td>on a replica: how old, by its primary's clock, the writes it holds were as it last read the stream, and once nothing has come for 3 s how old they are now. Writes waiting in the sockets between the two — sent as the primary sees them, unheard of as the replica does — count here and not in <code>fennec_replica_behind</code>, which counts writes from what the stream last said of the primary's disk: a replica reading slower than its primary writes can read 0 writes behind while it is seconds behind (<a href="replication.html#what-a-failover-loses">Replication</a>)</td></tr>
 <tr><td><code>fennec_replica_last_contact_seconds</code></td><td>gauge</td><td>since the primary was last heard from, a keep-alive included</td></tr>
 <tr><td><code>fennec_replica_images_total</code>, <code>fennec_replica_reconnects_total</code></td><td>counter</td><td>whole images taken, and connections made again</td></tr>
 <tr><td><code>fennec_tenants</code>, <code>fennec_tenants_open</code>, <code>fennec_tenants_disk_bytes</code></td><td>gauge</td><td>on a <code>--dir</code> node: tenants on disk, open, and their files together</td></tr>
 <tr><td><code>fennec_copies_disconnected</code>, <code>fennec_copies_behind</code></td><td>gauge</td><td>on a <code>--dir</code> node: of the copies it holds that a failover may promote — a standby's, a tenant's replica of its own, never a read replica's — how many are not connected to their primary now or have no follower running — their database failed, or nothing follows for them; a node keeps such a copy open, and after a restart counts one nothing follows for once something opens it — and the most writes on its primary's disk one has not applied, as its primary says every 2 s. A failover promotes a copy where it stands, so one counted here loses what it was not sent (<a href="sharding-failover.html#watching-a-standby">watching a standby</a>); never by tenant, whose own are at <code>/t/&lt;tenant&gt;/_replication/status</code></td></tr>
+<tr><td><code>fennec_copies_lag_seconds</code></td><td>gauge</td><td>on a <code>--dir</code> node: the longest any of those copies trails its primary in time, as <code>fennec_replica_lag_seconds</code> counts it — writes in the sockets between them included</td></tr>
 <tr><td><code>fennec_build_info{version}</code>, <code>fennec_start_time_seconds</code></td><td>gauge</td><td>the version running, and when the process started</td></tr>
 </tbody>
 </table>
@@ -167,9 +169,28 @@ histogram_quantile(0.99, sum by (le) (rate(fennec_statement_duration_seconds_buc
 # worth an alert
 fennec_storage_failed == 1
 fennec_replica_behind > 10000
+fennec_replica_lag_seconds > 5
 fennec_copies_disconnected > 0
 fennec_dead_bytes / (fennec_data_bytes + fennec_dead_bytes) > 0.5
 </pre>
+
+<p><code>fennec_replica_lag_seconds</code> compares the two machines'
+clocks by the messages that waited behind no write: the hello that opens the
+stream, and the keep-alives a primary sends after two seconds with nothing
+to send, never one of them alone where an earlier one is at hand. A clock
+stepped on either side is followed within 20 seconds of a stream that has
+nothing to send, or at the second keep-alive after a busy spell. At a
+reconnect a step forward is followed at once, and a step back at the first
+keep-alive after it, or, on a primary written more often than every two
+seconds, which sends none, at the second reconnect. While the stream stays
+busy no such message comes, so a step reads as lag (or hides as much of it)
+until then; run NTP on both machines. A hello or keep-alive held up on its
+way makes the figure read short by its own delay, for as long as the stream
+stays busy behind it, where it is the only one to compare by — on a
+replica's first connection after each start, until its first keep-alive —
+and two held up that confirm each other make it read short by the lesser
+of their delays (<a href="replication.html">Replication</a>, under the
+status).</p>
 </details>
 
 <h2 id="slow">Slow statements</h2>

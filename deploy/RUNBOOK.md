@@ -558,24 +558,42 @@ reachable by clients without leases: that makes two primaries.
 
 ## A copy not following
 
-`FennecTenantCopiesDisconnected` and `FennecTenantCopiesBehind` read a
-node's `fennec_copies_disconnected` and `fennec_copies_behind`: the copies
+`FennecTenantCopiesDisconnected`, `FennecTenantCopiesBehind` and
+`FennecTenantCopiesLagging` read a node's `fennec_copies_disconnected`,
+`fennec_copies_behind` and `fennec_copies_lag_seconds`: the copies
 it holds that a failover may promote -- its pair's standby copies, the
 tenants' replicas of their own, never a read replica -- not connected to
 their primary now or with no follower running (its database failed, or
 nothing follows for it: the node keeps such a copy open, and after a
 restart counts one nothing follows for once something opens it, a request
-or the promotion), and the most
-writes one trails its primary's disk by, as its primary says every 2 s.
+or the promotion), the most
+writes one trails its primary's disk by, as its primary says every 2 s,
+and the longest one trails it in time -- how old, by its primary's clock,
+the writes it holds were as it last read its stream. Writes its primary
+has written into the connection that the copy has not read yet, waiting
+in the sockets between the two, count in the last and in no count of
+writes: a copy reading slower than its primary writes reads 0 behind
+while it is seconds behind.
 A failover promotes such a copy where it stands, and every write its
 primary answered after it stopped being sent is lost with the primary,
 `--sync always` or not. With its primary's node lost, every copy of it
 disconnects too: `FennecNodeDown` and the failover come first.
 
+`FennecReplicaBehind` and `FennecReplicaLagging` say the same of a
+standby router or a file's replica, from its own
+`fennec_replica_behind` and `fennec_replica_lag_seconds`: its status is
+`GET /_replication/status` on it, read as in step 1, and a promotion of
+it loses what it has not read. One not connected at all is
+`FennecReplicaDisconnected` (A router lost).
+
 1. Find the tenants: `GET /t/<tenant>/_replication/status` on the copy's
    node, with the replication token, for each tenant it holds (`GET
-   /_admin/tenants`): `connected`, `behind`, `last_contact_ms` and the
-   `error` its follower last met. The node's log says the same as it
+   /_admin/tenants`): `connected`, `behind`, `lag_ms`, `last_contact_ms`
+   and the `error` its follower last met. A copy connected, 0 behind and
+   seconds of `lag_ms` reads slower than its primary writes: its disk, its
+   machine or the link between the two machines is the slower one -- a
+   link's bandwidth under the primary's write rate holds the writes in the
+   sockets as a slow disk does. The node's log says the same as it
    happens (`replication: ...; connecting again`).
 2. A primary's node that does not answer the copy's node -- a firewall, a
    route, a name -- is fixed there; a copy refused by its primary (401, its
@@ -879,12 +897,19 @@ alerts between steps:
    replicas (the kit's routers run `--auto-failover`; a router started
    without it never fails a node over), and the node comes back as a
    replica of each (A node back). Either way no acknowledged write is
-   lost. Before the next node, wait until its standby holds what its
-   primary does: on the primary's node `/t/<tenant>/_replication/status`
-   (with the replication token) lists the standby's stream with `sent`
-   equal to `durable`, or the standby's own says `"connected": true` and
-   `"behind": 0` -- for a file's replica, `fennec_replica_connected` 1 and
-   `fennec_replica_behind` 0. Not `FennecTenantsWithoutReplica`: it fires
+   lost if the standby held what its primary did. Before the next node,
+   wait until it does: the standby's own
+   `/t/<tenant>/_replication/status` (with the replication token) says
+   `"connected": true`, `"behind": 0` and `lag_ms` under 1000 -- for a
+   file's replica, `fennec_replica_connected` 1, `fennec_replica_behind` 0
+   and `fennec_replica_lag_seconds` under 1. `behind` counts the writes on
+   the primary's disk, as the stream last said, that the standby has not
+   applied; `lag_ms` is how old the writes it holds were as it last read
+   the stream, writes still in the sockets between the two included,
+   which `behind` cannot count. The primary's own status, its stream's
+   `sent` equal to `durable`, says only that every write is in the
+   connection, not that the standby has read it: alone it is not enough.
+   Not `FennecTenantsWithoutReplica`: it fires
    only for a tenant with no copy at all, after 15 minutes, never for a
    standby that is behind after its restart.
 4. **The entry Worker** last: it reads only the routers' answers.
@@ -1421,7 +1446,8 @@ textfile collector).
 | `FennecEntryMarkRefused` | warning | the entry's client marks not believed | The entry token |
 | `FennecEntryMarkAbsent` | info | requests naming no client | The entry token |
 | `FennecRouterRefusals`, `FennecNodeRefusals` | warning | tokens refused | Errors and refusals |
-| `FennecReplicaDisconnected`, `FennecReplicaBehind`, `FennecReplicaSilent` | warning | a standby router (or a file's replica) not following | A router lost |
+| `FennecReplicaDisconnected`, `FennecReplicaSilent` | warning | a standby router (or a file's replica) not following | A router lost |
+| `FennecReplicaBehind`, `FennecReplicaLagging` | warning | a standby router (or a file's replica) behind its primary in writes or in time | A copy not following |
 | `FennecDirectoryUnreplicated` | warning | a region router's directory has no standby following | A router lost, step 4 |
 | `FennecQuotaRefusals` | info | a tenant at its quota | Quotas |
 | `FennecStatementErrors` | warning | statements failing | Errors and refusals |
@@ -1431,7 +1457,7 @@ textfile collector).
 | `FennecTextfileUnread` | warning | node_exporter cannot read a file of its textfile collector | Archives and restores |
 | `FennecArchiveSyncUnreported` | warning | no sync's success read anywhere for an hour | Archives and restores |
 | `FennecCopiesRefused` | info | a copy of a tenant made again deleted itself | Read replicas |
-| `FennecTenantCopiesDisconnected`, `FennecTenantCopiesBehind` | warning | a copy a failover may promote not connected to its primary, or behind it: promoted now, it loses what it was not sent | A copy not following |
+| `FennecTenantCopiesDisconnected`, `FennecTenantCopiesBehind`, `FennecTenantCopiesLagging` | warning | a copy a failover may promote not connected to its primary, or behind it in writes or in time: promoted now, it loses what it was not sent or has not read | A copy not following |
 
 ## The drill
 

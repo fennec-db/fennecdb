@@ -816,6 +816,16 @@ fn render(source: Source) -> String {
                 "The most writes on its primary's disk, as its primary last said every 2 s, any copy here a failover may promote has not applied.",
             );
             out.sample("fennec_copies_behind", &[], s.copies.behind);
+            out.family(
+                "fennec_copies_lag_seconds",
+                "gauge",
+                "The longest, by its primary's clock, any copy here a failover may promote trails its primary: how old the writes it holds were as it last read its stream -- writes waiting in the sockets between them included, which fennec_copies_behind cannot count -- or, once nothing has come for 3 s, are now.",
+            );
+            out.sample(
+                "fennec_copies_lag_seconds",
+                &[],
+                s.copies.lag_ms as f64 / 1000.0,
+            );
             unlinked(&mut out, s.unlinked);
             if let Some(n) = s.node_streams {
                 out.family(

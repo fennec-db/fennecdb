@@ -51,8 +51,9 @@ use crate::Config;
 use fennec_core::changes::Hold;
 use fennec_core::engine::{Lists, Written};
 use fennec_core::prelude::*;
+use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -85,7 +86,21 @@ pub struct Hub {
     /// (`Fennec-After`, [`Hub::reached`]): what a test waits on before it
     /// lets that write come.
     after_waiting: AtomicUsize,
+    /// Those requests by the change each waits for, and a number of its
+    /// own: a write wakes the ones whose change it reached
+    /// ([`Hub::reach`]), and no other; anything else that may bring a
+    /// change wakes them all ([`Hub::wake_all`]).
+    reaching: Mutex<BTreeMap<(u64, u64), std::thread::Thread>>,
+    reaching_next: AtomicU64,
+    /// A test's look between wakes, in place of [`POLL`]: long, a wake
+    /// missed is a request never answered in the test's time.
+    #[cfg(test)]
+    poll_ms: AtomicU64,
 }
+
+/// How often a request waiting for a change looks again unwoken
+/// ([`Hub::reached`]): a wake missed is answered this late, never lost.
+const POLL: Duration = Duration::from_millis(100);
 
 impl Watcher for Hub {
     /// Set, not raised: a replica that takes an image can land on a lower
@@ -94,7 +109,10 @@ impl Watcher for Hub {
     /// write lock, so they arrive in the order the counter moved.
     fn notify(&self, seq: u64) {
         self.mark(seq);
-        // A load, a compact, a maintenance: whatever a held write reads.
+        // A load, a compact, a maintenance: whatever a held write reads,
+        // and an image a copy adopted, which may bring a waited-for change
+        // of another history or land below it.
+        self.wake_all();
         self.waits.wrote(None);
     }
 
@@ -118,18 +136,78 @@ impl Hub {
         Arc::new(Hub::default())
     }
 
-    /// The counter moved to `seq`: every stream looks.
+    /// The counter moved to `seq`: every stream looks, and the requests
+    /// waiting for a change up to it.
     fn mark(&self, seq: u64) {
         let mut g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         *g = seq;
         self.cv.notify_all();
+        drop(g);
+        self.reach(seq);
     }
 
-    /// Wakes every stream waiting here to look again, the counter where it
-    /// is: the one shutdown ending them ([`crate::conn::end_all`]).
+    /// Wakes the requests waiting for a change up to `upto`
+    /// ([`Hub::reached`]); none waiting, a write pays one load. They waited
+    /// on the streams' `Condvar`, every one woken by every write: a copy
+    /// under `--sync always` applies a message a write, and 400 reads
+    /// waiting on one applying under 200 a second took 1.75 to 1.81 of the
+    /// process's CPU seconds a second against 0.05 with none, 0.09 woken at
+    /// their change (`examples/after_waits.rs`). Each woken stays listed
+    /// past every change, for what else may bring it ([`Hub::wake_all`]):
+    /// one whose look finds the change on another history waits for an
+    /// image, not for each write after.
+    fn reach(&self, upto: u64) {
+        if upto == u64::MAX {
+            return self.wake_all();
+        }
+        if self.after_waiting.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let mut r = self.reaching.lock().unwrap_or_else(|e| e.into_inner());
+        // Listed past every change, after each one waiting for a change:
+        // the walk ends at the first it has not reached.
+        while let Some(e) = r.first_entry() {
+            if e.key().0 > upto {
+                break;
+            }
+            let ((_, n), t) = e.remove_entry();
+            t.unpark();
+            r.insert((u64::MAX, n), t);
+        }
+    }
+
+    /// Wakes every request waiting for a change, each left listed: an
+    /// image, a load, a close, the one shutdown. Taken off the list, they
+    /// were left to their polls, an image's and every later change's wake
+    /// lost -- a read woken by an image and then by its change was served
+    /// at its poll, 102 ms after the change.
+    fn wake_all(&self) {
+        if self.after_waiting.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let r = self.reaching.lock().unwrap_or_else(|e| e.into_inner());
+        for t in r.values() {
+            t.unpark();
+        }
+    }
+
+    /// How long a waiting request parks before it looks again unwoken.
+    fn poll(&self) -> Duration {
+        #[cfg(test)]
+        if let ms @ 1.. = self.poll_ms.load(Ordering::Relaxed) {
+            return Duration::from_millis(ms);
+        }
+        POLL
+    }
+
+    /// Wakes every stream and every request waiting here to look again,
+    /// the counter where it is: the one shutdown ending them
+    /// ([`crate::conn::end_all`]).
     fn nudge(&self) {
-        let _g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         self.cv.notify_all();
+        drop(g);
+        self.wake_all();
     }
 
     /// Waits until it sees a counter greater than `after`. On timeout it
@@ -146,30 +224,38 @@ impl Hub {
         *g
     }
 
-    /// Waits until `seq` says the database holds write `n`, or `until`:
-    /// whether it does. A replica's writes come through `notify` as they
-    /// are applied, so a read sent with `Fennec-After` waits for the write
-    /// its client made on the primary.
-    /// `look` says whether to stop, and the change the database is at.
+    /// Waits until `look` says the database holds `change` -- or never
+    /// will -- or `until`: whether it does. A replica's writes come through
+    /// `landed` as they are applied, so a read sent with `Fennec-After`
+    /// waits for the write its client made on the primary.
     pub(crate) fn reached(
         &self,
-        look: impl Fn() -> (bool, u64),
+        change: u64,
+        look: impl Fn() -> bool,
         until: std::time::Instant,
     ) -> bool {
-        let mut waiting = None;
+        // Counted, and listed by its change, before its first look: a write
+        // landing between a look and the park finds it listed, and the look
+        // sees one before it.
+        let _waiting = Counted::on(&self.after_waiting);
+        let _listed = Reaching::on(self, change);
         loop {
-            let (done, seq) = look();
-            if done {
+            if look() {
                 return true;
             }
             let now = std::time::Instant::now();
             if now >= until || self.is_closed() {
                 return false;
             }
-            waiting.get_or_insert_with(|| Counted::on(&self.after_waiting));
-            // Past the change it looked at, or a tenth of a second: an
-            // image adopted at the same change moves no counter.
-            self.wait(seq, (until - now).min(Duration::from_millis(100)));
+            // Woken by the write that reaches `change`, by anything that
+            // may bring it otherwise -- an image, a load -- or at its poll
+            // besides. Listed on past its change, one whose look found the
+            // change on another history is woken by an image alone. The one
+            // shutdown wakes it, and it looks again at once, as a stream
+            // does.
+            if !crate::conn::ending() {
+                std::thread::park_timeout((until - now).min(self.poll()));
+            }
         }
     }
 
@@ -183,8 +269,10 @@ impl Hub {
     /// closes, and a client reconnecting lands wherever the tenant is now.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let _g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         self.cv.notify_all();
+        drop(g);
+        self.wake_all();
         self.waits.close();
     }
 
@@ -216,6 +304,31 @@ impl Hub {
             return None;
         }
         Some(StreamSlot(self))
+    }
+}
+
+/// A request listed as waiting for a change ([`Hub::reached`]), and
+/// unlisted as it drops: under its change, or past every change once one
+/// reached it ([`Hub::reach`]).
+struct Reaching<'a>(&'a Hub, (u64, u64));
+
+impl<'a> Reaching<'a> {
+    fn on(hub: &'a Hub, change: u64) -> Reaching<'a> {
+        let key = (change, hub.reaching_next.fetch_add(1, Ordering::Relaxed));
+        hub.reaching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, std::thread::current());
+        Reaching(hub, key)
+    }
+}
+
+impl Drop for Reaching<'_> {
+    fn drop(&mut self) {
+        let mut r = self.0.reaching.lock().unwrap_or_else(|e| e.into_inner());
+        if r.remove(&self.1).is_none() {
+            r.remove(&(u64::MAX, self.1 .1));
+        }
     }
 }
 
@@ -2210,5 +2323,190 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(hub.wait(900, Duration::from_millis(50)), 900);
         assert!(t.elapsed() >= Duration::from_millis(40));
+    }
+
+    /// A request waiting on `hub` for `change` until `look` finds it there,
+    /// its looks counted and whether it was served sent once it is: the
+    /// hub's poll made two minutes, so a wake missed is a request not
+    /// served in [`served`]'s 20 s -- at a tenth of a second, a poll served
+    /// it whatever the wakes did.
+    fn waiting(
+        hub: &Arc<Hub>,
+        change: u64,
+        look: impl Fn() -> bool + Send + 'static,
+    ) -> (Arc<AtomicUsize>, std::sync::mpsc::Receiver<bool>) {
+        hub.poll_ms.store(120_000, Ordering::Relaxed);
+        let looks = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (h, l) = (Arc::clone(hub), Arc::clone(&looks));
+        std::thread::spawn(move || {
+            let served = h.reached(
+                change,
+                || {
+                    l.fetch_add(1, Ordering::SeqCst);
+                    look()
+                },
+                Instant::now() + Duration::from_secs(120),
+            );
+            let _ = tx.send(served);
+        });
+        // Listed before its first look.
+        while looks.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (looks, rx)
+    }
+
+    /// Whether the request [`waiting`] gave was served within 20 s, its
+    /// poll two minutes off; closed otherwise, so its thread ends.
+    fn served(hub: &Hub, rx: &std::sync::mpsc::Receiver<bool>) -> bool {
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(served) => served,
+            Err(_) => {
+                hub.close();
+                false
+            }
+        }
+    }
+
+    /// Each of `writes` marked on `hub`, given 2 ms to wake the request
+    /// whose looks `looks` counts: how many more times it looked.
+    fn looks_at(hub: &Hub, looks: &AtomicUsize, writes: std::ops::RangeInclusive<u64>) -> usize {
+        let before = looks.load(Ordering::SeqCst);
+        for seq in writes {
+            let seen = looks.load(Ordering::SeqCst);
+            hub.mark(seq);
+            let wait = Instant::now() + Duration::from_millis(2);
+            while looks.load(Ordering::SeqCst) == seen && Instant::now() < wait {
+                std::thread::yield_now();
+            }
+        }
+        looks.load(Ordering::SeqCst) - before
+    }
+
+    /// A request waiting for a change (`Fennec-After`) is woken by the
+    /// write that reaches it, not by each one before it: on the streams'
+    /// `Condvar` every waiting read looked again at every write a copy
+    /// applied, 400 of them 1.75 of a process's CPU seconds a second. Here
+    /// 200 writes short of the change, each given 2 ms to wake it, find it
+    /// not looking -- each of them woke it, and it looked 200 times in
+    /// 3 ms -- and the change serves it at once, its poll two minutes off:
+    /// left to its poll, as with the change's wake taken out, it is not
+    /// served in the test's 20 s.
+    #[test]
+    fn a_waiting_read_wakes_at_its_change_alone() {
+        let hub = Hub::new();
+        let at = Arc::new(AtomicU64::new(0));
+        let (looks, answer) = {
+            let at = Arc::clone(&at);
+            waiting(&hub, 1000, move || at.load(Ordering::SeqCst) >= 1000)
+        };
+        let looked = looks_at(&hub, &looks, 1..=200);
+        // A wake the platform makes of its own, and as many again to spare.
+        assert!(
+            looked <= 10,
+            "200 writes short of its change, the read looked {looked} times"
+        );
+        at.store(1000, Ordering::SeqCst);
+        hub.mark(1000);
+        assert!(
+            served(&hub, &answer),
+            "the change came and the read was not served"
+        );
+    }
+
+    /// A request is woken by whatever may bring its change besides a write
+    /// reaching it -- an image, a load: `notify` -- and stays listed for
+    /// its change: taken off the list by such a wake, a read woken by an
+    /// image landing below its change was left to its poll, and served
+    /// 102 ms after the change. One woken by its change that does not find
+    /// it -- on another history -- is listed on for an image, not woken by
+    /// each write after.
+    #[test]
+    fn a_waiting_read_stays_listed_past_an_image() {
+        // An image lands the copy at 500, the write reaching 1 000 after.
+        let hub = Hub::new();
+        let at = Arc::new(AtomicU64::new(0));
+        let (looks, answer) = {
+            let at = Arc::clone(&at);
+            waiting(&hub, 1000, move || at.load(Ordering::SeqCst) >= 1000)
+        };
+        at.store(500, Ordering::SeqCst);
+        let seen = looks.load(Ordering::SeqCst);
+        hub.notify(500);
+        let woken = Instant::now() + Duration::from_secs(20);
+        while looks.load(Ordering::SeqCst) == seen {
+            assert!(Instant::now() < woken, "an image woke no waiting read");
+            std::thread::yield_now();
+        }
+        at.store(1000, Ordering::SeqCst);
+        hub.mark(1000);
+        assert!(
+            served(&hub, &answer),
+            "woken by an image, the read missed the write that reached its change"
+        );
+
+        // The change reached on another history: the read looks once, and
+        // again only when an image comes.
+        let hub = Hub::new();
+        let (at, ours) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (looks, answer) = {
+            let (at, ours) = (Arc::clone(&at), Arc::clone(&ours));
+            waiting(&hub, 1000, move || {
+                at.load(Ordering::SeqCst) >= 1000 && ours.load(Ordering::SeqCst)
+            })
+        };
+        at.store(1000, Ordering::SeqCst);
+        assert!(
+            looks_at(&hub, &looks, 1000..=1000) >= 1,
+            "the change woke no waiting read"
+        );
+        at.store(1200, Ordering::SeqCst);
+        let looked = looks_at(&hub, &looks, 1001..=1200);
+        assert!(
+            looked <= 10,
+            "its change on another history, the read looked {looked} times in 200 writes"
+        );
+        ours.store(true, Ordering::SeqCst);
+        hub.notify(1200);
+        assert!(
+            served(&hub, &answer),
+            "an image brought its change, and the read was not served"
+        );
+    }
+
+    /// A read answered leaves nothing listed: one served at its change --
+    /// listed past every change by the wake -- one served by an image, one
+    /// past its wait and one that found its change at its first look. One
+    /// left listed past every change, as each read served after its change
+    /// would be were it unlisted under its change alone, stays for good,
+    /// woken by every image, load and close after.
+    #[test]
+    fn a_read_answered_leaves_nothing_listed() {
+        let hub = Hub::new();
+        let at = Arc::new(AtomicU64::new(0));
+        let (_, by_change) = {
+            let at = Arc::clone(&at);
+            waiting(&hub, 1000, move || at.load(Ordering::SeqCst) >= 1000)
+        };
+        let (_, by_image) = {
+            let at = Arc::clone(&at);
+            waiting(&hub, 2000, move || at.load(Ordering::SeqCst) >= 2000)
+        };
+        at.store(1000, Ordering::SeqCst);
+        hub.mark(1000);
+        assert!(served(&hub, &by_change), "its change served no read");
+        at.store(2000, Ordering::SeqCst);
+        hub.notify(2000);
+        assert!(served(&hub, &by_image), "an image served no read");
+        let soon = Instant::now() + Duration::from_millis(20);
+        assert!(!hub.reached(3000, || false, soon), "a read past its wait");
+        assert!(hub.reached(1000, || true, soon), "a read at its first look");
+        let listed = hub.reaching.lock().unwrap().len();
+        assert_eq!(listed, 0, "{listed} reads listed once all were answered");
+        assert_eq!(hub.after_waiting(), 0);
     }
 }
