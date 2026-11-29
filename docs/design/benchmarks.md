@@ -791,6 +791,92 @@ rather than the later's (`figures_onto`), and those said after the last
 minute's line, a catch-up the run's end cut or one that ended within its
 wait of it, on the end line, which the verdicts read with the minutes'.
 
+**A compact's backlog on the replica.** P6's run of 2026-11-28 under
+`--sync always` at 50% failed "no error" on 134 reads through the replica
+in its minute 221, each answered 504, "change N has not reached this
+server in the wait": the schedule's `compact usertable` of minute 220
+took 27.7 s on the run's most loaded host (00:14:42-00:15:10Z, its seven
+siblings 12.2-17.9 s; Spotlight took 1.0-1.5 cores of this host in 9 of
+the 12 minutes before it), the
+replica applied at about half the primary's rate in its second half and
+fell 4.4-6.3 s behind, past the 5 s a read waits (`AFTER_WAIT`), and it
+held every change 6 s after the compact's end: the 504 is the product's
+documented answer past the wait, and nothing of the replica stalled. A
+restart's catch-up had such reads counted as its own; a compact's were
+errors. So a read through the replica a 504 answers outside every
+catch-up is the compact's (`Shared::compact_504`) where it was sent in a
+compact of the run's (`Hold`, from its ask to its answer) or within
+`COMPACT_HOLD` (10 s) of its end, and the replica's change advanced
+between two looks: the change the 504 answered at -- the end of its wait,
+in its body -- and the replica's status read after it, which the log's
+line says beside the primary's, or where those two are one a status a
+quarter second later (`CATCH_EVERY`). In minute 221 every one of the 134
+found the replica's status past the change its 504 named. Counted to the
+compact and not as an error (`compact_504` on the minute's line), it is
+the compact's only while the replica answers within its wait again
+`COMPACT_HOLD` after the compact's end: a read sent past that, within
+the wait, that a 504 answers too is an error and marks the compact as not
+back (`Hold::late`). Each compact that held reads is said once every read
+it could hold had its answer, with how long after its end the replica
+answered within its wait again -- from the latest read it held, 0 where
+that was sent before the end -- or -1 (`compact_holds`,
+`compact_r_back_ms`), and judged on a line of its own. Every such read
+has had its answer once no worker has an operation in flight that began
+by the last send the compact judges -- its end, `COMPACT_HOLD` and the
+wait after (`Slot::inflight`, as the checker reads it) -- and at the
+run's end once the workers' operations have ended: a 504 can come long after its wait,
+queued behind a loaded server, and the two statuses read after it take up
+to 10 s each. Said at a time alone, 21 s after the compact's end, a read
+sent just past its hold and answered after that was lost from its line,
+and one saying the replica not back let the compact pass. A 504 outside
+every window stays an error, and so does one whose replica's change
+stood still through both looks: a stall is not a backlog. Each ask of a
+compact is a window of its own, and one the server turns away -- its own
+compaction writing beside the file, or any answer but 200 -- is none
+(`Shared::hold_refused`): no compact of the run's ran. Opened at the ask
+and kept, the window excused the server's own compaction's 504s for 10 s
+after a refusal, and for as long as a kill's compact, asked again every
+2 s for up to `WAIT_MAX` (540 s), was turned away; `p6-s250-50` had
+compacts turned away at its minute 181 and each dry run at 80% two to
+four. A read counted to an ask before the server's refusal came is an
+error after all, taken back from `compact_504` where no line has taken it
+yet: a line may count it twice, never as no error. Ten seconds is
+the evidence's: the 504s of minute 221 were sent from 9 s into the
+compact to about a second after its end, and the replica held every
+change 6 s after it, so 10 s is that catch-up and four to spare, the
+read's wait twice -- a replica still past its wait then is slower than
+this run's twice over. The server's own compactions (`--auto-compact`)
+are no window: the harness sees them only at the minute's look, and a
+504 in one stays an error, said with both statuses. The run's lines from
+before were judged again from its log (`ycsb soak report soak.tsv <run>
+--log <its log>`, `from_log`): the 504 lines between two minutes' lines
+are the later's, and those whose replica's status was past their change
+are a compact's where that line or the next counted a compact of the
+run's that the server took (`compact`; a line where only the server's own
+compacted, or the run's was turned away, counts none) -- at the minute,
+their sends unknown, so the 10 s bound is not checked there, the replica
+held to the next line saying no 504 and counting no error, and no more
+moved from a line than its errors. The log's part read is the attempt
+the report judges (`log_504s`): a run id may have several attempts in
+one file -- `p6-s250-50` has three -- and the script's log names the run
+at each one's start, so the part read is the latest whose minute lines
+say the steady p99 the attempt's lines say at every minute they say one,
+the harness writing both from one figure: a part lacking one of those
+minutes, or saying another p99 at it, is another attempt's, and so is a
+part with no minutes. A minute both say is no mark of an attempt: a p99
+is its histogram's bucket, some 524 µs apart at 40 ms, so that the
+TSV's 3 228 minute lines say 599 p99s, two attempts say one p99 at 167
+of the 13 916 minutes both have, and at minute 1 in 14 of their 276
+pairs. Matched on the minutes a part shares with the attempt, one of
+another attempt's of a single minute was read and passed the judged
+attempt's three errors at a compact's line as a compact's 504s. Read
+from the first part naming the run, a log whose first attempt's 504s
+were a compact's passed a later attempt's connection resets as them. A
+log no part of which is the attempt's is not read, nor one whose
+attempt's lines say no p99, and the report says so. The run then passes
+"no error" and its compact's line, its 480 minutes each in its log at
+the p99 its line says; without the log it fails as it did.
+
 **Each server's memory a second.** The minute's look is one sample a
 minute: the long run's primary read 304 MB of anonymous memory at its
 minute 300, and the requested compact that then took about 130 MB more
@@ -818,6 +904,122 @@ loop's lag in each lane is read too, its minute's most on the line
 `<run>-seconds.tsv` in `--logs`: both lags, whether a compaction of the
 replica's was open, and both servers' anonymous memory, dirty pages,
 page cache and faults.
+
+**The engine's count a look late.** The same run failed the primary's
+memory at +5.2% in its life 4: from minutes 137 to 139 its anonymous
+memory stepped +7.3 and +8.8 MB and the engine's count
+(`fennec_memory_bytes`) +13.9 MB at 140 alone, so that three of the
+stretch's last five looks stood higher beyond what the server holds. Of
+its 16 lives 13 fell; the engine's count stepped with the anonymous
+memory's +11-15 MB steps in the same minute 13 times, a minute later 18
+times, and +7 MB alone 23 times: one look moved what is beyond by more
+than the 6.3 MB the bound was. No order of the two reads makes such a
+step: the look read `RssAnon` first and the metrics seconds later, the
+replica's look -- a container's run -- between them, which could only
+have the engine's count take in what it grew by after the anonymous
+memory was read, and look early. Each server's metrics are now read as
+its look returns, its `RssAnon` the look's last read, which narrows that
+and no more. The steps a look late are the engine's own accounting:
+`fennec_memory_bytes` is computed as the metrics are read (fennec-http's
+`metrics.rs`), from what the engine holds, so what it takes while it
+builds a structure it does not yet hold -- life 4's docs graph, rebuilt in
+minute 139, the count's step at 140 -- is anonymous memory a look before
+it is counted. So a stretch's rise is the lesser of its looks as read and
+with each look credited the engine's step at the look after it -- the
+last look of the stretch as read -- as a backup is held to the lesser of
+two rises (below); but only the part of that step its anonymous memory,
+less the feed, did not take at that same look, and no more than the look
+took ahead of the count: the lesser of what its anonymous memory, less
+the feed, and what is beyond rose by over the three looks up to it --
+life 4's +7.3 and +8.8 MB came two looks before the count's step. A step
+the anonymous memory took with the count was on time, and credited to
+the look before it hid what else that look's memory took: credited
+whole, a leak riding the engine's own steps passed -- +3 MB at each of
+three +6 MB steps read +0.0% (+9.4% as read), four steps of +4 MB with
++3 MB beside each +3.1% (+9.4%), and +2.5 MB three times between two
++8 MB steps +3.9% (+7.8%). Bounded by the step alone, a credit reached a
+running minimum of two looks, so that a leak hid behind two dips of the
+count's own in a stretch's last five looks where as read it takes three:
+the count up 6 MB at lines 77 and 79 with the anonymous memory flat, and
+down again, passed a 6 MB leak at +0.0% (+9.4%) and a 9 MB one at +0.0%
+(+14.0%), the count up at 77-78 the same, and up 6 MB at 78 with the
+anonymous memory +3 MB at +4.7% (+9.4%). The anonymous memory's rise
+bounds each of those, but alone it still passed a staircase -- the count
+up 6 MB at 77 and 79, the anonymous memory catching up at 78 and 80 -- at
++0.0% (+9.4%): the count's step at 79 was credited to 78, whose
+anonymous memory had risen to meet the count's earlier step, not ahead
+of it. What is beyond did not rise over those looks, so the lesser of the
+two credits nothing there; what is beyond's rise alone would pass the
+count up 6 MB at 76 and back at 77, then up at 80, the anonymous memory
+flat -- what is beyond rose with nothing taken. Each fails now. The
+run's most reads +3.7% so (+4.1% bounded by the step alone, +5.2% as
+read), and every life passes; of the 18 runs judged again, no verdict
+moves, and no line of their reports differs from the anonymous memory's
+bound alone. Every look is judged, a step or not: judging only the looks where
+nothing stepped would never see a leak that grows in steps. A leak still
+fails both ways: the anonymous memory +8 MB every five looks with the
+engine's count flat reads the same aligned, and so does a smooth +6% of a
+stretch; the engine's own growth the same look, what it holds, passes
+(`the_engines_step_a_look_late_is_no_rise_and_a_leak_still_fails`). The
+bound stays 5%.
+
+Still open, at a minute's resolution: two dips of what is beyond the
+server's figure in a stretch's last five looks, each the count stepping
+before the anonymous memory, and one look between them credited,
+wherever the leak lands. Landing before the dips: the count up 6 MB at
+line 76, the anonymous memory catching up at 77, up 6 MB more at 80, the
+stretch's last -- that is, the anonymous memory taking 6 MB at 77 that
+the count says three looks late, as life 4's did two. The look of 79 is
+credited, and a 6 MB leak passes at +0.0% (+9.4%) behind the dips of 76
+and 80. Landing inside them, a leak pays for its own credit: the count
+up 6 MB at 76 with the anonymous memory flat, the anonymous memory
+taking that step and a 9 MB leak at 77, the count's step at 80 not taken
+-- what 79 rose by over the three looks up to it is the leak's and the
+step's, so it is credited the step, and the leak passes at +4.7%
+(+14.0%), as a 15 MB one does behind 12 MB steps (+23.4%). A window of
+four or five looks closes the first shape alone. Neither hides a leak by
+more than one credit: the judged rise is at least the rise as read, less
+the largest credit among the last five looks -- a credit only lowers its
+own look's figure, so the first five's median falls with theirs and the
+last five's by no more than the largest -- and a credit is never more
+than the count's next step. So a leak the credit hides stays under one
+count step plus 5% of the life's memory: behind 6 MB steps a 10 MB leak
+fails, behind 12 MB steps a 16 MB one. In life 4, of 126 MB at the
+stretch's start, the count's steps of +7-15 MB would let a leak of some
+13-21 MB pass so. The real run never stepped the count before the
+anonymous memory twice in a stretch's last five looks: it stepped in the
+same minute 13 times and a minute late 18 times. The test holds both
+shapes as they stand, every one judged before any is asserted, so that a
+change closing one says so and names the other still open. One shape
+outside the credit hides a leak as read: the count catching up 18 MB
+with the anonymous memory flat over a stretch's first looks pulls the
+as-read baseline, the median of its first five, down 12 MB, so a 9 MB
+leak reads +4.7%, with the credit or without.
+
+**The disk apart from the servers.** Under `--sync always` every write
+waits for its fsync. The same run's steady p99 by hour was 63, 77, 287,
+158, 92, 82, 405 and 129 ms, each high minute one stall of 0.3-3.8 s
+while the servers answered their p99 in 27-69 ms, and the last hour
+failed its 1.25 times at 1.68: the run had no figure to tell a slow disk
+from a slow server. The replica's memory watch -- never killed, the
+primary's ends with each kill -- now reads the VM's `/proc/diskstats`
+each second beside its cgroup, with the shell's built-ins alone and no
+container more (`DISK_LOOK`): its disks' writes, sectors written, time
+writing, flushes and time flushing, a partition counted in its disk's and
+loop, RAM, network, optical, mapped and RAID devices left out. The
+servers' fsyncs are flushes of that disk, timed by its kernel apart from
+the servers. Each minute's line says a flush's and a write's mean time
+over the minute and in its slowest second and the most written in a
+second (`disk_n`, `disk_flush_ms`, `disk_flush_ms_max`, `disk_write_ms`,
+`disk_write_ms_max`, `disk_mib_max`), `<run>-seconds.tsv` each second's;
+the report says them below the verdicts with this host's free disk
+(`host_free`, already on every line), never judged: the slowest second's
+flush in the minutes whose steady p99 was 300 ms or more against the
+others' -- a slow disk shows in both, a slow server in the p99 alone. A
+timed write and fsync of a container's own would be a container more and
+a sample a look; the kernel's counters are every flush the disk took. The
+criterion stays as it was, and the disk floor too: the host had some 16
+GB free and a run needs 12 (`--disk-floor`, 3 GB).
 
 **One checker.** `soak.rs` is the driver -- the mix, the schedule, the
 kills, the minute's line and the report -- and decides no answer: whether
@@ -1273,6 +1475,14 @@ on a stale base or on no read (`r_compacts_reset`, `r_compacts_stale`,
 (`r_held_max`); the time of the schedule's compact that ended in the minute
 (`compact_ms`);
 `errors`, `refused` (writes refused by their status) and `down`;
+`compact_504`, the reads through the replica a 504 answered in a compact
+of the run's or within `COMPACT_HOLD` of its end, its change advancing,
+and a compact's `compact_holds` and `compact_r_back_ms` once said ("A
+compact's backlog on the replica", above), two of a minute's adding
+their counts and keeping their worst, those after the last minute on
+`:end` with the rest of `compact_504`; the disk under Docker's VM
+(`disk_n`, `disk_flush_ms`, `disk_flush_ms_max`, `disk_write_ms`,
+`disk_write_ms_max`, `disk_mib_max`, "The disk apart from the servers");
 `mismatches`, `lost_writes`, `lost_ms_max`, `backup_differs`; the streams'
 `stream_missing`, `stream_twice`, `stream_order`, `stream_late`,
 `stream_silent`, `events` and `streams` open; `file`, the database file's
@@ -1337,7 +1547,7 @@ in storage order would differ after either side compacted) on both once
 the replica is at the primary's change, its pages' bytes digested
 (`sessions` aside: time, not the position, decides its rows).
 
-**The report**, `ycsb soak report soak.tsv [<run>]`, judges a run by the
+**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>]]`, judges a run by the
 item's exit criterion and what holds it, a line each with the minutes that
 broke it: 8 hours and an end line; the planned minutes run; every minute
 with operations from every connection (the dead-man: a minute nothing was
@@ -1407,7 +1617,10 @@ and 1.03 cores), its median the quiet one's of minute 101, 0.38 s. The file at m
 than 5% of its `rss_anon` within each life (it is killed every 30
 minutes) and between two compactions, from the median of a stretch's
 first five quiet looks from the life's fifth line to the median of its
-last five -- what it holds being its engine's
+last five, the lesser of that and the same with each look credited the
+engine's step at the look after, less what its anonymous memory took at
+that look, up to what it took ahead of the count over the three looks
+before ("The engine's count a look late", above) -- what it holds being its engine's
 tables and indexes (`memory_bytes`) and its replication feed
 (`feed_held`): the records appended since the open, up to
 `--replication-buffer`, and the feed's index of them (three `u64`s a
@@ -1632,7 +1845,11 @@ error or a 503 saying when to come back outside a restart's window, which
 within one is `down`, and so is one a death cut before it was found,
 said (`death_down`), and a read through the replica a 504 answered in a
 restart's catch-up while the replica's change advanced (`catchup_down`,
-the end line's among them); no mismatch (and the minutes the VM's clock stepped
+the end line's among them), or in a compact of the run's or within 10 s
+of its end while it advanced (`compact_504`), said; the replica within
+its wait again 10 s after the end of each compact of the run's that held
+its reads past their wait (`compact_r_back_ms`, -1 not; from the log, the
+next line clean), on a line of its own; no mismatch (and the minutes the VM's clock stepped
 said beside it); every stream held and all 64 open each minute; the
 replica connected each minute and within 5 s of the primary, its first
 follow within 1 800 s, back after each restart within `--replica-back-max`
@@ -1708,7 +1925,8 @@ the longest fits it or what twice the longest is; the replica's own
 compactions by its counter and as the watch on its compaction thread saw
 them, the minutes it did not, and the operations they held; the clock's
 offset and
-steps; and the load before the run and the minutes another process took a
+steps; the disk under Docker's VM and this host's free disk ("The disk
+apart from the servers"); and the load before the run and the minutes another process took a
 core or more on this host, and what the VM did beside the two servers at
 the median -- the run's own forwarding and containers -- and the minutes it
 did a core more than that: the third dry run named 77 minutes of the VM's
