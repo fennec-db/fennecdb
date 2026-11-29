@@ -860,12 +860,22 @@ moved from a line than its errors. The log's part read is the attempt
 the report judges (`log_504s`): a run id may have several attempts in
 one file -- `p6-s250-50` has three -- and the script's log names the run
 at each one's start, so the part read is the latest whose minute lines
-say the steady p99 the attempt's lines hold at every minute both have,
-the harness writing both from one figure. Read from the first part
-naming the run, a log whose first attempt's 504s were a compact's passed
-a later attempt's connection resets as them. A log no part of which is
-the attempt's is not read, and the report says so. The run then passes
-"no error" and its compact's line; without the log it fails as it did.
+say the steady p99 the attempt's lines say at every minute they say one,
+the harness writing both from one figure: a part lacking one of those
+minutes, or saying another p99 at it, is another attempt's, and so is a
+part with no minutes. A minute both say is no mark of an attempt: a p99
+is its histogram's bucket, some 524 µs apart at 40 ms, so that the
+TSV's 3 228 minute lines say 599 p99s, two attempts say one p99 at 167
+of the 13 916 minutes both have, and at minute 1 in 14 of their 276
+pairs. Matched on the minutes a part shares with the attempt, one of
+another attempt's of a single minute was read and passed the judged
+attempt's three errors at a compact's line as a compact's 504s. Read
+from the first part naming the run, a log whose first attempt's 504s
+were a compact's passed a later attempt's connection resets as them. A
+log no part of which is the attempt's is not read, nor one whose
+attempt's lines say no p99, and the report says so. The run then passes
+"no error" and its compact's line, its 480 minutes each in its log at
+the p99 its line says; without the log it fails as it did.
 
 **Each server's memory a second.** The minute's look is one sample a
 minute: the long run's primary read 304 MB of anonymous memory at its
@@ -918,20 +928,55 @@ it is counted. So a stretch's rise is the lesser of its looks as read and
 with each look credited the engine's step at the look after it -- the
 last look of the stretch as read -- as a backup is held to the lesser of
 two rises (below); but only the part of that step its anonymous memory,
-less the feed, did not take at that same look. A step the anonymous
-memory took with the count was on time, and credited to the look before
-it hid what else that look's memory took: credited whole, a leak riding
-the engine's own steps passed -- +3 MB at each of three +6 MB steps read
-+0.0% (+9.4% as read), four steps of +4 MB with +3 MB beside each +3.1%
-(+9.4%), and +2.5 MB three times between two +8 MB steps +3.9% (+7.8%).
-Each fails now. Life 4 reads +4.1% so, the run's most, and every life
-passes. Every look is judged, a step or not: judging only the looks where
+less the feed, did not take at that same look, and no more than the look
+took ahead of the count: the lesser of what its anonymous memory, less
+the feed, and what is beyond rose by over the three looks up to it --
+life 4's +7.3 and +8.8 MB came two looks before the count's step. A step
+the anonymous memory took with the count was on time, and credited to
+the look before it hid what else that look's memory took: credited
+whole, a leak riding the engine's own steps passed -- +3 MB at each of
+three +6 MB steps read +0.0% (+9.4% as read), four steps of +4 MB with
++3 MB beside each +3.1% (+9.4%), and +2.5 MB three times between two
++8 MB steps +3.9% (+7.8%). Bounded by the step alone, a credit reached a
+running minimum of two looks, so that a leak hid behind two dips of the
+count's own in a stretch's last five looks where as read it takes three:
+the count up 6 MB at lines 77 and 79 with the anonymous memory flat, and
+down again, passed a 6 MB leak at +0.0% (+9.4%) and a 9 MB one at +0.0%
+(+14.0%), the count up at 77-78 the same, and up 6 MB at 78 with the
+anonymous memory +3 MB at +4.7% (+9.4%). The anonymous memory's rise
+bounds each of those, but alone it still passed a staircase -- the count
+up 6 MB at 77 and 79, the anonymous memory catching up at 78 and 80 -- at
++0.0% (+9.4%): the count's step at 79 was credited to 78, whose
+anonymous memory had risen to meet the count's earlier step, not ahead
+of it. What is beyond did not rise over those looks, so the lesser of the
+two credits nothing there; what is beyond's rise alone would pass the
+count up 6 MB at 76 and back at 77, then up at 80, the anonymous memory
+flat -- what is beyond rose with nothing taken. Each fails now. The
+run's most reads +3.7% so (+4.1% bounded by the step alone, +5.2% as
+read), and every life passes; of the 18 runs judged again, no verdict
+moves, and no line of their reports differs from the anonymous memory's
+bound alone. Every look is judged, a step or not: judging only the looks where
 nothing stepped would never see a leak that grows in steps. A leak still
 fails both ways: the anonymous memory +8 MB every five looks with the
 engine's count flat reads the same aligned, and so does a smooth +6% of a
 stretch; the engine's own growth the same look, what it holds, passes
 (`the_engines_step_a_look_late_is_no_rise_and_a_leak_still_fails`). The
 bound stays 5%.
+
+Still open, at a minute's resolution: the count stepping a look before
+the anonymous memory, three looks before a step of the count's the
+anonymous memory does not take -- up 6 MB at line 76, the anonymous
+memory catching up at 77, up 6 MB more at 80, the stretch's last -- is
+the anonymous memory taking 6 MB at 77 that the count says three looks
+late, as life 4's did two. The look of 79 is credited, and a 6 MB leak
+passes at +0.0% (+9.4%) behind the dips of 76 and 80. A leak hides so by
+one credit at most -- a median of five looks moves no further than the
+largest credit among them, and a credit is no more than the count's step
+at the look after -- so the 5% catches it once it is more than that step and 5% of the
+life's memory: behind those 6 MB steps a 9 MB leak reads +4.7% and a
+10 MB one fails. In life 4, of 126 MB at the stretch's start, the count's
+steps of +7-15 MB would let a leak of some 13-21 MB pass so. The test
+holds the shape as it stands, so that a change closing it says so.
 
 **The disk apart from the servers.** Under `--sync always` every write
 waits for its fsync. The same run's steady p99 by hour was 63, 77, 287,
@@ -1556,7 +1601,8 @@ minutes) and between two compactions, from the median of a stretch's
 first five quiet looks from the life's fifth line to the median of its
 last five, the lesser of that and the same with each look credited the
 engine's step at the look after, less what its anonymous memory took at
-that look ("The engine's count a look late", above) -- what it holds being its engine's
+that look, up to what it took ahead of the count over the three looks
+before ("The engine's count a look late", above) -- what it holds being its engine's
 tables and indexes (`memory_bytes`) and its replication feed
 (`feed_held`): the records appended since the open, up to
 `--replication-buffer`, and the feed's index of them (three `u64`s a

@@ -5895,6 +5895,9 @@ impl Side {
                         self.doings.compact_failed.fetch_add(1, Ordering::Relaxed);
                     }
                 },
+                // Any other answer ran no compact of the run's either: no
+                // window, though the schedule's line fails on it already
+                // (`compact_failed`), so that a 504 in it is an error too.
                 other => {
                     sh.hold_refused();
                     sh.note(format!("compact failed: {other:?}"));
@@ -7086,12 +7089,26 @@ const CATCH_EVERY: Duration = Duration::from_millis(250);
 /// `CATCH_EVERY` (`catch_look`), and said once it is over: the replica's
 /// change read from its `/_replication/status`.
 fn catch_up(sh: &Shared, kit: &Kit, doings: &Doings, max: CatchMax) {
-    let wait = fennec_http::AFTER_WAIT.as_nanos() as u64 + 1_000_000_000;
     let mut held = || {
         kit.status(kit.replica_port)
             .filter(|st| st.contains("\"connected\":true"))
             .and_then(|st| json_num(&st, "seq"))
     };
+    catch_up_by(sh, doings, max, &mut held, &mut || {
+        std::thread::sleep(CATCH_EVERY)
+    });
+}
+
+/// `catch_up`, the replica's change read by `held` and each wait for the
+/// next look `nap`'s: a test answers a read in one.
+fn catch_up_by(
+    sh: &Shared,
+    doings: &Doings,
+    max: CatchMax,
+    held: &mut dyn FnMut() -> Option<u64>,
+    nap: &mut dyn FnMut(),
+) {
+    let wait = fennec_http::AFTER_WAIT.as_nanos() as u64 + 1_000_000_000;
     loop {
         let stop = sh.stop.load(Ordering::Relaxed);
         // At the end, the compacts are said once the workers' operations
@@ -7105,10 +7122,10 @@ fn catch_up(sh: &Shared, kit: &Kit, doings: &Doings, max: CatchMax) {
                     .iter()
                     .any(|s| s.inflight.load(Ordering::SeqCst) != u64::MAX)
             {
-                std::thread::sleep(CATCH_EVERY);
+                nap();
             }
         }
-        for x in catch_look(sh, doings, max, wait, stop, &mut held) {
+        for x in catch_look(sh, doings, max, wait, stop, held) {
             say(catch_said(&x, max));
         }
         for x in hold_look(sh, doings, sh.ns(), stop) {
@@ -7117,7 +7134,7 @@ fn catch_up(sh: &Shared, kit: &Kit, doings: &Doings, max: CatchMax) {
         if stop {
             break;
         }
-        std::thread::sleep(CATCH_EVERY);
+        nap();
     }
 }
 
@@ -10382,17 +10399,26 @@ fn judge(text: &str, only: Option<&str>) -> Vec<Judged> {
 ///
 /// The part read is the attempt's the report judges (`p99s`: its lines'
 /// steady p99 by minute): the latest whose minute lines say the p99 of
-/// every minute they share with the attempt's lines, at least one, as the
+/// every minute the attempt's lines say one at, each the same, as the
 /// harness wrote both from one figure. A run id may have several attempts
 /// in one file -- `p6-s250-50` has three -- and read from the first part
 /// naming the run, a log whose first attempt's 504s were a compact's
-/// passed a later attempt's connection resets as them. `Err`, saying why,
+/// passed a later attempt's connection resets as them. A minute both say
+/// is no attempt's mark: a p99 is its histogram's bucket, some 524 us
+/// apart at 40 ms, so that the P6 runs' 3 228 minute lines say 599 p99s,
+/// two attempts say one p99 at 167 of the 13 916 minutes both have, and at
+/// minute 1 in 14 of their 276 pairs; matched on the minutes a part shares,
+/// one of another attempt's of one minute was read. `Err`, saying why,
 /// where no part is the attempt's.
 fn log_504s(
     text: &str,
     run: &str,
     p99s: &BTreeMap<u64, f64>,
 ) -> Result<BTreeMap<u64, (u64, u64)>, String> {
+    // Lines saying no p99 know no part: every part would match them.
+    if p99s.is_empty() {
+        return Err("the attempt's lines say no steady p99 to know its part by".into());
+    }
     let lines: Vec<&str> = text.lines().collect();
     // The run a line of the script's begins, `2026-11-28 23:34 <run>: 480
     // minutes at 1454 a second, ...`.
@@ -10474,17 +10500,19 @@ fn log_504s(
                 _ => pending.1 += 1,
             }
         }
-        let shared: Vec<(u64, f64)> = said_p99
+        // Every minute the attempt's lines say a p99 at, said by the part
+        // at that p99: one the part lacks or says otherwise, and it is
+        // another attempt's -- a part with no minutes is none.
+        if p99s
             .iter()
-            .filter_map(|(m, x)| Some((*x, *p99s.get(m)?)))
-            .collect();
-        if !shared.is_empty() && shared.iter().all(|(a, b)| *a as f64 == *b) {
+            .all(|(m, x)| said_p99.get(m).is_some_and(|a| *a as f64 == *x))
+        {
             found = Some(out);
         }
     }
     found.ok_or_else(|| {
         format!(
-            "no part of it naming {run} says the steady p99 the attempt judged has at every minute both have, {} naming it",
+            "no part of it naming {run} says the steady p99 the attempt's lines say at every minute they say one, {} naming it",
             froms.len()
         )
     })
@@ -11456,15 +11484,41 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
             // three +6 MB steps read +0.0% (+9.4% as read), four steps of
             // +4 MB and +3 MB +3.1% (+9.4%), and +2.5 MB three times
             // between two +8 MB steps +3.9% (+7.8%).
+            //
+            // And a look is credited no more than its memory took ahead of
+            // the count: what its anonymous memory (less the feed) rose by
+            // over the three looks up to it, and what is beyond rose by
+            // over them -- life 4's +7.3 and +8.8 MB came two looks before
+            // the count's step. Unbounded, a credit reached a two-look
+            // running minimum, so that a leak hid behind two dips in a
+            // stretch's last five looks where as read it needs three: the
+            // engine's count up 6 MB at lines 77 and 79 with the anonymous
+            // memory flat, then down again, passed a 6 MB leak at +0.0%
+            // (+9.4% as read) and a 9 MB one at +0.0% (+14.0%); at 77-78
+            // the same; up 6 MB at 78 with the anonymous memory +3 MB, at
+            // +4.7% (+9.4%). The anonymous memory's rise alone still
+            // credited 78 the count's step at 79 in a staircase of the
+            // count at 77 and 79 and the anonymous memory at 78 and 80,
+            // where 78's rise only caught up with the count's step at 77:
+            // a 6 MB leak passed at +0.0%. What is beyond did not rise over
+            // those looks. Nor is its rise alone enough: the count up 6 MB
+            // at 76 and back at 77, the anonymous memory flat, raised it
+            // with nothing taken, and the count's step at 80 then hid a
+            // 6 MB leak. The lesser of the two is what was taken ahead; the
+            // shape still open is benchmarks.md's ("The engine's count a
+            // look late").
             let mem = |x: &Quiet| x.4 - x.2;
             let aligned: Vec<f64> = (0..p.len())
                 .map(|i| match p.get(i + 1) {
                     // What is beyond, less the engine's step at the next
-                    // look that its anonymous memory did not take with it.
+                    // look that its anonymous memory did not take with it,
+                    // up to what both rose by over the three looks before.
                     Some(next) => {
                         let engine = mem(next) - mem(&p[i]);
                         let anon = next.4 - p[i].4;
-                        p[i].2 - (engine - anon.max(0.0)).max(0.0)
+                        let before = &p[i.saturating_sub(3)];
+                        let took = (p[i].4 - before.4).min(p[i].2 - before.2).max(0.0);
+                        p[i].2 - (engine - anon.max(0.0)).max(0.0).min(took)
                     }
                     None => p[i].2,
                 })
@@ -20420,9 +20474,68 @@ mod tests {
         assert!(!j[0].verdicts.iter().find(|v| v.0 == CRITERIA[9]).unwrap().1);
         assert!(
             j[0].notes.iter().any(|n| n
-                == "its log not read (no part of it naming t1 says the steady p99 the attempt judged has at every minute both have, 1 naming it): judged from its lines alone"),
+                == "its log not read (no part of it naming t1 says the steady p99 the attempt's lines say at every minute they say one, 1 naming it): judged from its lines alone"),
             "{:?}",
             j[0].notes
+        );
+        // Two parts that are each the attempt's to the minute: the latest
+        // is read, its 504s the connection's here.
+        let reset41 = part(41_157, 221, &|_| {
+            "soak: get usertable where id = $1: Connection reset by peer (os error 54)\n".into()
+        });
+        let twice = format!("{}{reset41}", log(12, 221));
+        assert_eq!(log_504s(&twice, "t1", &p99s(41_157.0)), Ok(BTreeMap::new()));
+        assert_eq!(judged(&old, &twice), vec![CRITERIA[9]]);
+        // A part of another attempt saying one minute in the attempt's
+        // p99, and no part of the attempt's: not read. Matched on the
+        // minutes it shares, its three 504s passed the attempt's three
+        // errors at a compact's line as a compact's.
+        let three = synthetic(480, &|m, x| {
+            if m > 0 && m < u64::MAX {
+                x.insert("p99", 41_157.0);
+            }
+            if m == 1 {
+                x.insert("compact", 1.0);
+                x.insert("errors", 3.0);
+            }
+            if m == u64::MAX {
+                x.insert("errors", 3.0);
+            }
+        });
+        let mut short =
+            String::from("2026-11-20 10:00 t1: 480 minutes at 1454 a second, 50% of the peak\n");
+        for i in 0..3 {
+            short.push_str(&line(100 + i, 112 + i));
+        }
+        short.push_str(
+            "soak:    1 min: 1454 ops/s, p99 41157 us, p99.9 90000, max 120 ms; 0 errors\n",
+        );
+        short.push_str("run t1 (250:50): 1 minutes, stopped\n");
+        assert!(log_504s(&short, "t1", &p99s(41_157.0)).is_err());
+        let j = judge_logged(&three, None, Some(&short));
+        assert!(!j[0].verdicts.iter().find(|v| v.0 == CRITERIA[9]).unwrap().1);
+        // Every minute but one the attempt's, that one's p99 a bucket
+        // off: another attempt's.
+        let off = log(12, 221).replace(
+            "soak:  300 min: 1454 ops/s, p99 41157 us",
+            "soak:  300 min: 1454 ops/s, p99 41681 us",
+        );
+        assert_ne!(off, log(12, 221));
+        assert!(log_504s(&off, "t1", &p99s(41_157.0)).is_err());
+        // The attempt's part, then a later one naming the run that died
+        // before its first minute: the attempt's is read.
+        let died = format!(
+            "{}2026-11-28 23:40 t1: 480 minutes at 1454 a second, 50% of the peak\nrun t1 (250:50): 0 minutes, stopped\n",
+            log(12, 221)
+        );
+        assert_eq!(
+            log_504s(&died, "t1", &p99s(41_157.0)),
+            Ok(BTreeMap::from([(221, (134, 0))]))
+        );
+        // Lines saying no p99 know no part.
+        assert_eq!(
+            log_504s(&log(12, 221), "t1", &BTreeMap::new()),
+            Err("the attempt's lines say no steady p99 to know its part by".to_string())
         );
     }
 
@@ -20496,11 +20609,16 @@ mod tests {
         // A leak riding the engine's own steps, the anonymous memory taking
         // each step at its look with the leak beside it: the engine's count
         // on time, no look's step to credit to the one before. Credited the
-        // next look's step whole, each passed, at the figure said with it
-        // (as read in brackets).
+        // next look's step whole, each of the first three passed, at the
+        // figure said with it (as read in brackets). The next five, a leak
+        // of 6 MB (9 MB) from line 70 hidden behind two dips of the count's
+        // own, passed with a credit bounded by nothing but the step, the
+        // fifth with one bounded by what is beyond's rise alone; the last, a
+        // staircase of the count a look early, with one bounded by the
+        // anonymous memory's rise alone.
         // Each line's memory past the engine's count and the count grown.
         type Extra<'a> = &'a dyn Fn(u64) -> (f64, f64);
-        let riding: [(&str, Extra); 3] = [
+        let riding: [(&str, Extra); 9] = [
             (
                 "+3 MB at each of three +6 MB steps, lines 77-79 (+0.0%, +9.4%)",
                 &|m| match m {
@@ -20528,6 +20646,58 @@ mod tests {
                     _ => (0.0, 0.0),
                 },
             ),
+            (
+                "the count +6 MB at lines 77 and 79, the anonymous memory flat (+0.0%, +9.4%)",
+                &|m| match m {
+                    77 | 79 => (0.0, 6.0 * mb),
+                    70..=90 => (6.0 * mb, 0.0),
+                    _ => (0.0, 0.0),
+                },
+            ),
+            (
+                "the count +6 MB at lines 77-78, the anonymous memory flat (+0.0%, +9.4%)",
+                &|m| match m {
+                    77 | 78 => (0.0, 6.0 * mb),
+                    70..=90 => (6.0 * mb, 0.0),
+                    _ => (0.0, 0.0),
+                },
+            ),
+            (
+                "the count +9 MB at lines 77 and 79, a 9 MB leak (+0.0%, +14.0%)",
+                &|m| match m {
+                    77 | 79 => (0.0, 9.0 * mb),
+                    70..=90 => (9.0 * mb, 0.0),
+                    _ => (0.0, 0.0),
+                },
+            ),
+            (
+                "the count +6 MB at line 78 with the anonymous memory +3 MB, +3 MB more at 80 (+4.7%, +9.4%)",
+                &|m| match m {
+                    70..=77 => (6.0 * mb, 0.0),
+                    78 | 79 => (3.0 * mb, 6.0 * mb),
+                    80..=90 => (6.0 * mb, 6.0 * mb),
+                    _ => (0.0, 0.0),
+                },
+            ),
+            (
+                "the count +6 MB at line 76 and back at 77, +6 MB at 80, the anonymous memory flat (+0.0%, +9.4%)",
+                &|m| match m {
+                    76 | 80 => (0.0, 6.0 * mb),
+                    70..=90 => (6.0 * mb, 0.0),
+                    _ => (0.0, 0.0),
+                },
+            ),
+            (
+                "the count +6 MB at lines 77 and 79, the anonymous memory at 78 and 80 (+0.0%, +9.4%)",
+                &|m| match m {
+                    70..=76 => (6.0 * mb, 0.0),
+                    77 => (0.0, 6.0 * mb),
+                    78 => (6.0 * mb, 6.0 * mb),
+                    79 => (0.0, 12.0 * mb),
+                    80..=90 => (6.0 * mb, 12.0 * mb),
+                    _ => (0.0, 0.0),
+                },
+            ),
         ];
         // Every case judged before any is asserted: each one passed named.
         let passed: Vec<(&str, String)> = riding
@@ -20538,6 +20708,38 @@ mod tests {
             })
             .collect();
         assert!(passed.is_empty(), "{passed:#?}");
+        // Still open: the count's step a look before the anonymous memory's
+        // three looks before a step of the count's the anonymous memory
+        // does not take -- up 6 MB at line 76, the anonymous memory with it
+        // at 77, up 6 MB more at 80, the stretch's last -- is at a minute's
+        // resolution the anonymous memory taking 6 MB at 77 that the count
+        // says three looks late, as life 4's did two. Its leak hides by the
+        // one credit, the count's step at most: a 6 MB leak passes at +0.0%
+        // (+9.4% as read), and a 9 MB one is +4.7%; past the step and 5% of
+        // the life's memory, it fails.
+        let open = |leak: f64| {
+            move |m: u64| match m {
+                70..=75 => (leak * mb, 0.0),
+                76 => ((leak - 6.0) * mb, 6.0 * mb),
+                77..=79 => (leak * mb, 6.0 * mb),
+                80 => ((leak - 6.0) * mb, 12.0 * mb),
+                81..=90 => (leak * mb, 12.0 * mb),
+                _ => (0.0, 0.0),
+            }
+        };
+        let most = |said: &str| -> f64 {
+            said.split(", the most ")
+                .nth(1)
+                .and_then(|r| r.split('%').next())
+                .and_then(|x| x.parse().ok())
+                .unwrap()
+        };
+        let (ok, said) = memory(&run(&open(6.0)));
+        assert!(ok && most(&said) == 0.0, "{said}");
+        let (ok, said) = memory(&run(&open(9.0)));
+        assert!(ok && most(&said) == 4.7, "{said}");
+        let (ok, said) = memory(&run(&open(10.0)));
+        assert!(!ok, "{said}");
     }
 
     /// The disk under Docker's VM, read by the replica's memory watch a
@@ -20687,14 +20889,52 @@ mod tests {
             None
         );
         assert!(hold_look(&sh, &Doings::default(), 200 * s, true).is_empty());
+        // Turned away while the replica's status was read a second time,
+        // outside the lock: no window, though the first look found one.
+        sh.hold_open(300, 300 * s);
+        assert_eq!(
+            sh.compact_504(301 * s, Some(1), Some(1), &mut || {
+                sh.hold_refused();
+                Some(2)
+            }),
+            None
+        );
+        assert_eq!(sh.compact_504.load(Ordering::SeqCst), 0);
+        // An ask turned away 2 s after a compact the server took ended
+        // holds nothing of that one's: a 504 sent after it is the first's.
+        sh.hold_open(400, 400 * s);
+        sh.hold_close(410 * s);
+        sh.hold_open(401, 412 * s);
+        sh.hold_refused();
+        assert_eq!(
+            sh.compact_504(413 * s, Some(1), Some(2), &mut || None),
+            Some((400, true))
+        );
+        // Nor does one whose replica stood still.
+        sh.hold_open(500, 500 * s);
+        sh.hold_refused();
+        assert_eq!(
+            sh.compact_504(501 * s, Some(1), Some(1), &mut || Some(1)),
+            None
+        );
 
-        // Through the side thread, against a fake server turning away as
-        // many asks as `refuse` says, then answering once `release` does.
+        // Through the side thread, against a fake server failing as many
+        // asks as `broken` says, then turning away as many as `refuse`
+        // does, then answering once `release` does.
+        let broken = Arc::new(AtomicU64::new(1));
         let refuse = Arc::new(AtomicU64::new(1));
         let release = Arc::new(AtomicBool::new(false));
-        let (r, go) = (Arc::clone(&refuse), Arc::clone(&release));
+        let (b, r, go) = (
+            Arc::clone(&broken),
+            Arc::clone(&refuse),
+            Arc::clone(&release),
+        );
         let addr = fake(move |_, body| {
             if body.contains("compact usertable") {
+                if b.load(Ordering::SeqCst) > 0 {
+                    b.fetch_sub(1, Ordering::SeqCst);
+                    return (500, "{\"error\":\"disk I/O error\"}".into());
+                }
                 if r.load(Ordering::SeqCst) > 0 {
                     r.fetch_sub(1, Ordering::SeqCst);
                     return (
@@ -20726,6 +20966,22 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
+        // A compact the server failed -- any answer but 200 and not the
+        // server's own compaction -- ran none either: no window, the
+        // schedule's line failing on it (`compact_failed`).
+        jobs.send(Job::Compact {
+            minute: 150,
+            for_kill: false,
+        })
+        .unwrap();
+        until(&|| {
+            doings.compact_failed.load(Ordering::SeqCst) == 1
+                && sh.compact_to.load(Ordering::SeqCst) != u64::MAX
+        });
+        assert_eq!(
+            sh.compact_504(sh.ns(), Some(1), Some(2), &mut || None),
+            None
+        );
         // The schedule's compact turned away: a read sent after it, while
         // the server's own writes, is an error.
         jobs.send(Job::Compact {
@@ -20751,13 +21007,13 @@ mod tests {
         .unwrap();
         until(&|| {
             let h = sh.holds.lock().unwrap();
-            h.len() == 2 && h[1].refused
+            h.len() == 3 && h[2].refused
         });
         assert_eq!(
             sh.compact_504(sh.ns(), Some(1), Some(2), &mut || None),
             None
         );
-        until(&|| sh.holds.lock().unwrap().len() == 3);
+        until(&|| sh.holds.lock().unwrap().len() == 4);
         assert_eq!(
             sh.compact_504(sh.ns(), Some(1), Some(2), &mut || None),
             Some((360, true))
@@ -20771,9 +21027,14 @@ mod tests {
             h.iter()
                 .map(|x| (x.minute, x.refused, x.held))
                 .collect::<Vec<_>>(),
-            vec![(181, true, 0), (360, true, 0), (360, false, 1)]
+            vec![
+                (150, true, 0),
+                (181, true, 0),
+                (360, true, 0),
+                (360, false, 1)
+            ]
         );
-        assert!(h[2].to != u64::MAX);
+        assert!(h[3].to != u64::MAX);
         assert_eq!(sh.compact_504.load(Ordering::SeqCst), 1);
     }
 
@@ -20834,5 +21095,40 @@ mod tests {
             .store(to + COMPACT_HOLD + wait + 1, Ordering::SeqCst);
         let due = to + COMPACT_HOLD + 2 * wait + s;
         assert_eq!(hold_look(&sh, &doings, due, false).len(), 1);
+
+        // At the run's end the same: the compacts said once the workers'
+        // operations have ended, a 504 answered while the end waited for
+        // them on its line. Said at the stop at once, the compact passed.
+        let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
+        let (from, to) = (13_202 * s, 13_230 * s);
+        sh.hold_open(220, from);
+        sh.hold_close(to);
+        assert!(sh
+            .compact_504(to + s, Some(1), Some(2), &mut || None)
+            .is_some_and(|x| x.1));
+        let past = to + COMPACT_HOLD + s;
+        sh.slots[3].inflight.store(past - s / 2, Ordering::SeqCst);
+        sh.stop.store(true, Ordering::SeqCst);
+        let doings = Doings::default();
+        let max = CatchMax {
+            replica: 60 * s,
+            whole: 300 * s,
+        };
+        let mut naps = 0;
+        catch_up_by(&sh, &doings, max, &mut || None, &mut || {
+            naps += 1;
+            assert_eq!(sh.compact_504(past, Some(5), Some(6), &mut || None), None);
+            sh.slots[3].inflight.store(u64::MAX, Ordering::SeqCst);
+        });
+        assert_eq!(naps, 1);
+        let mut v = Vec::new();
+        figures_onto(&doings, &mut v);
+        assert_eq!(
+            v,
+            vec![
+                ("compact_holds", "1".to_string()),
+                ("compact_r_back_ms", "-1".to_string())
+            ]
+        );
     }
 }
