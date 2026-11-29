@@ -915,17 +915,30 @@ primary's lists the replicas it is feeding and how far each has been
 sent — into its connection, not yet read.</p>
 
 <p><code>lag_ms</code> is how old, by the primary's clock, the writes the
-replica holds were as it read its last message: the time its newest write
-was appended, or 0 where a keep-alive found it holding the primary's last
-write. Once nothing has come for 3 seconds — a keep-alive is due every 2 —
-it is how old they are now. The two clocks are compared by the messages
-that queue behind no write — the hello that opens the stream, read as it
-comes, and the keep-alives the primary sends once two seconds pass with
-nothing to send — so a difference between them is not taken for lag, and a
-backlog, however long it lasts, is never taken for a difference between
-them. A clock stepped on either side is followed within 20 seconds of a
-stream with nothing to send, or when the replica connects again; while the
-stream stays busy, the step reads as lag until then.</p>
+replica holds were as it read its last message. Read with a write, it is
+that write's age: the time from its append on the primary to its read on
+the replica. Read with a keep-alive, or the hello, that found the replica
+holding the primary's last write, it is that message's own time on its way,
+past the quickest way across: a few milliseconds where nothing held it up.
+One that found it short of that write counts from its own time once the
+replica has read the write it named. Once nothing has come for 3 seconds —
+a keep-alive is due every 2 — it is how old they are now. Each age is counted past the quickest way across, so it leaves out
+the network's least delay.</p>
+
+<p>The two clocks are compared by the messages that queue behind no write —
+the hello that opens the stream, read as it comes, and the keep-alives the
+primary sends once two seconds pass with nothing to send — taking the
+quickest of them over the last 10 to 20 seconds, and never one alone where
+an earlier one is at hand. So a difference between the clocks is not taken
+for lag, and a backlog, however long it lasts, is never taken for a
+difference between them. A clock stepped on either side is followed within
+20 seconds of a stream with nothing to send, at the second keep-alive after
+a busy spell, or when the replica connects again (at its first keep-alive,
+where the primary's clock went back). While the stream stays busy, the step
+reads as lag, or hides as much of it, until then. On a replica's first
+connection, until its first keep-alive, the hello is the only message to
+compare by: a hello held up on its way hides that much lag until
+then.</p>
 </details>
 
 <h2>Flags</h2>

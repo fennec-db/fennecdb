@@ -177,11 +177,12 @@ fennec_dead_bytes / (fennec_data_bytes + fennec_dead_bytes) > 0.5
 <p><code>fennec_replica_lag_seconds</code> compares the two machines'
 clocks by the messages that waited behind no write: the hello that opens the
 stream, and the keep-alives a primary sends after two seconds with nothing
-to send. A clock stepped on either side is followed within 20 seconds of a
-stream that has nothing to send, or at once when the replica connects
-again. While the stream stays busy no such message comes, so a step reads
-as lag (or hides as much of it) until the next quiet moment or reconnect;
-run NTP on both machines.</p>
+to send, never one of them alone where an earlier one is at hand. A clock
+stepped on either side is followed within 20 seconds of a stream that has
+nothing to send, at the second keep-alive after a busy spell, or when the
+replica connects again. While the stream stays busy no such message comes,
+so a step reads as lag (or hides as much of it) until the next quiet moment
+or reconnect; run NTP on both machines.</p>
 </details>
 
 <h2 id="slow">Slow statements</h2>

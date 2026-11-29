@@ -2477,4 +2477,36 @@ mod tests {
             "an image brought its change, and the read was not served"
         );
     }
+
+    /// A read answered leaves nothing listed: one served at its change --
+    /// listed past every change by the wake -- one served by an image, one
+    /// past its wait and one that found its change at its first look. One
+    /// left listed past every change, as each read served after its change
+    /// would be were it unlisted under its change alone, stays for good,
+    /// woken by every image, load and close after.
+    #[test]
+    fn a_read_answered_leaves_nothing_listed() {
+        let hub = Hub::new();
+        let at = Arc::new(AtomicU64::new(0));
+        let (_, by_change) = {
+            let at = Arc::clone(&at);
+            waiting(&hub, 1000, move || at.load(Ordering::SeqCst) >= 1000)
+        };
+        let (_, by_image) = {
+            let at = Arc::clone(&at);
+            waiting(&hub, 2000, move || at.load(Ordering::SeqCst) >= 2000)
+        };
+        at.store(1000, Ordering::SeqCst);
+        hub.mark(1000);
+        assert!(served(&hub, &by_change), "its change served no read");
+        at.store(2000, Ordering::SeqCst);
+        hub.notify(2000);
+        assert!(served(&hub, &by_image), "an image served no read");
+        let soon = Instant::now() + Duration::from_millis(20);
+        assert!(!hub.reached(3000, || false, soon), "a read past its wait");
+        assert!(hub.reached(1000, || true, soon), "a read at its first look");
+        let listed = hub.reaching.lock().unwrap().len();
+        assert_eq!(listed, 0, "{listed} reads listed once all were answered");
+        assert_eq!(hub.after_waiting(), 0);
+    }
 }

@@ -468,7 +468,8 @@ write is old by its own stamp. `lag_ms` in a copy's status,
 (the most of the copies a failover may promote) say how old, by the
 primary's clock, the writes the copy held were as it read its last
 message -- the newest write applied, or a hello or keep-alive that found
-it holding the disk's last write (`Lag::current`) -- and, once nothing has
+it holding the disk's last write (`Lag::current`), or one that found it
+short once it holds the write that one named (`Lag::owed`) -- and, once nothing has
 come for `OVERDUE` (3 s, a keep-alive's `ALIVE` and a second), how old
 they are now: a copy cut off, its primary stalled or its own reads held
 cannot tell what was written meanwhile. Between messages it holds as it
@@ -488,17 +489,26 @@ and one sent while writes still waited in the sockets comes right behind
 them -- in the copy's buffer, or a round trip after the last -- so the
 copy waited for it nothing to speak of, and it is no sample. The least is
 kept over two spans of 10 s (`SKEW_SPAN_MS`, five to ten keep-alives,
-the quickest taken, so one held up on its way -- a retransmit, a thread
-not run -- is never it alone), a span older than two let go, and learned
-anew at each connection, whose primary may be another. A clock stepped,
-or drifting, on either side is followed within 20 s of a stream with
-nothing to send, at the first keep-alive after a busy spell past the
-spans, or at a reconnect; while the stream stays busy no sample comes,
-and a step reads as lag, or hides as much of it, until then -- which
-monitoring.html says beside its alert. A copy restarted behind, or
-loading an image of a disk that had gone on past it, cannot tell since
-when it holds what it holds: the hello's time stands in (`Lag::guessed`,
-later than the true one) until the first write read, older, replaces it.
+the quickest taken), and a span older than two, or the connection
+before's floor, is let go only once two samples after it are held
+(`Lag::stale`): so a message held up on its way -- a retransmit, a thread
+not run, a keep-alive the copy waited `UNQUEUED` for with writes it had
+just read in front of it -- is never the floor alone, but in a copy's
+first connection until its first keep-alive, when its hello is all there
+is, and one held up that far hides as much lag until then. A connection's
+floor is its own, its primary perhaps another, once two samples confirm
+it. A clock stepped, or drifting, on either side is followed within 20 s
+of a stream with nothing to send, at the second keep-alive after a busy
+spell past the spans, and at a reconnect at once where the primary's clock
+went forward, at the first keep-alive where it went back; while the stream
+stays busy no sample comes, and a step reads as lag, or hides as much of
+it, until then -- which monitoring.html says beside its alert. A copy
+restarted behind, or loading an image of a disk that had gone on past it,
+cannot tell since when it holds what it holds: the hello's time stands in
+(`Lag::guessed`, later than the true one) until the first write read,
+older, replaces it; and once it holds the write that hello named as the
+disk's last, it is current as of the hello (`Lag::owed`), as of a
+keep-alive that found it short likewise.
 
 As first written the floor was every message's, writes' stamps among them,
 over two spans of ten minutes, and the review of #706 measured what that
@@ -512,7 +522,21 @@ the hello's time, held as the copy's own, was kept by a `max` over the
 older writes after it. A write's stamp is the time it was appended, at or
 before it was sent, so none gives a floor below the true one; but a
 backlog that lasts gives one above it, and the lag it is there to show
-reads 0. A copy of a copy reads its lag against its first primary's
+reads 0. The second review (lagsim, `Lag` driven by hand) found the
+floor still one message alone where the window had just started over: a
+busy spell past two spans let go of the floor before it, so the first
+keep-alive after it was the floor alone, and one the copy waited
+`UNQUEUED` for behind 4 s of writes, its read held up 1.2 s -- its thread
+stalled, its segment sent again -- left the next hour's writes, read 4 s
+late, reading 0; and a reconnect's hello read 800 ms late, its stream busy
+behind for an hour at 3 s, read 2 198 ms throughout, no keep-alive coming
+to set either right while the copy could not keep up. Each now has a
+floor beside it until a second sample confirms it, at the cost of a step
+back being followed a keep-alive later; a copy's very first hello has
+none, and on a first connection that stays busy the hello alone sets it.
+A copy restarted behind by writes older than its hello, its primary idle
+since, read the newest write's age, 3 595 008 ms, though it held all its
+primary's disk did, until the next keep-alive. A copy of a copy reads its lag against its first primary's
 stamps, each write's time carried on (`Feed::sent_times`), its own
 primary's keep-alives against that one's clock: the two clocks' skew,
 under NTP milliseconds, is in its lag. It costs two clocks' reads a
@@ -544,13 +568,27 @@ two spans idle, at the first keep-alive after a busy spell and at a
 reconnect, forward at once
 (`a_clock_step_is_followed_once_the_stream_is_idle_or_reconnects`), an
 image's 30 s read as lag and the writes made meanwhile as old as they
-are (`an_image_counts_the_time_it_took`), and a copy restarted an hour
-behind reading its writes' age from the first
-(`a_copy_behind_reads_its_writes_age_from_its_first_connection`). With
-the floor taken as 0 all six fail; with a queued keep-alive taken as a
-sample, the third; with the first write's time kept by a `max`, the last
-and the image's; with the hello's clock read after the image, the socket
-test.
+are (`an_image_counts_the_time_it_took`), a copy restarted an hour
+behind reading its writes' age from the first, and the hello's time once
+it holds the write the hello named
+(`a_copy_behind_reads_its_writes_age_from_its_first_connection`), the
+second review's two through their hour
+(`a_lone_keep_alive_after_a_busy_spell_hides_no_lag`,
+`a_late_hello_hides_no_lag_beside_the_connection_before`), and a
+keep-alive finding the copy short, which the copy waited 2 s for, read as
+no catching up (`a_keep_alive_short_of_the_disk_hides_no_writes`). With
+the floor taken as 0 the first six fail; with a queued keep-alive taken as
+a sample, the third; with the first write's time kept by a `max`, the
+restarted copy's and the image's; with the hello's clock read after the
+image, the socket test; with the floor before a busy spell let go at its
+first keep-alive, the lone keep-alive's and the clock step's; with a
+connection's floor let go at the next hello, the late hello's and the
+clock step's; with a floor before kept past the second sample, the clock
+step's; with a keep-alive short of the disk taken as caught up
+(`durable <= held` as `true`), the short keep-alive's; with a write taken
+as reaching the write a hello or keep-alive named before it does, that
+one's, the restarted copy's and the image's; with the write a hello named
+never counted, the restarted copy's.
 
 The deploy kit alerts on both figures, `FennecReplicaLagging`
 (`fennec_replica_lag_seconds`, a standby router or a file's replica) and
@@ -1609,6 +1647,12 @@ woken by an image landing below its change and served by the write
 reaching it -- unlisted by a wake of all, it was not -- and one woken by
 its change on another history that looks at none of 200 writes after
 and is served by the image that brings it.
+`a_read_answered_leaves_nothing_listed` holds the list empty once every
+read is answered -- at its change, by an image, past its wait, at its
+first look: a request unlisted under its change alone, not past every
+change where its wake listed it, stayed listed for good, every later
+image, load and close waking it, and every one of the review's tests
+passed so.
 
 ## Sealed archives
 
