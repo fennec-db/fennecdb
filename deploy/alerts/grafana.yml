@@ -640,7 +640,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.instance }} is {{ $values.A.Value }} writes behind its primary"
-          runbook: deploy/RUNBOOK.md#a-router-lost
+          runbook: deploy/RUNBOOK.md#a-copy-not-following
       - uid: fennec-replica-lagging
         title: FennecReplicaLagging
         condition: B
@@ -667,7 +667,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.instance }} trails its primary by {{ $values.A.Value }} s"
-          runbook: deploy/RUNBOOK.md#a-router-lost
+          runbook: deploy/RUNBOOK.md#a-copy-not-following
       - uid: fennec-replica-silent
         title: FennecReplicaSilent
         condition: B

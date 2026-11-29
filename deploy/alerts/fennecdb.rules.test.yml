@@ -565,4 +565,4 @@ tests:
           - exp_labels: {severity: warning, job: fennecdb-router, instance: "r2:8090"}
             exp_annotations:
               summary: "r2:8090 trails its primary by 6 s"
-              runbook: deploy/RUNBOOK.md#a-router-lost
+              runbook: deploy/RUNBOOK.md#a-copy-not-following

@@ -579,12 +579,21 @@ primary answered after it stopped being sent is lost with the primary,
 `--sync always` or not. With its primary's node lost, every copy of it
 disconnects too: `FennecNodeDown` and the failover come first.
 
+`FennecReplicaBehind` and `FennecReplicaLagging` say the same of a
+standby router or a file's replica, from its own
+`fennec_replica_behind` and `fennec_replica_lag_seconds`: its status is
+`GET /_replication/status` on it, read as in step 1, and a promotion of
+it loses what it has not read. One not connected at all is
+`FennecReplicaDisconnected` (A router lost).
+
 1. Find the tenants: `GET /t/<tenant>/_replication/status` on the copy's
    node, with the replication token, for each tenant it holds (`GET
    /_admin/tenants`): `connected`, `behind`, `lag_ms`, `last_contact_ms`
    and the `error` its follower last met. A copy connected, 0 behind and
-   seconds of `lag_ms` reads slower than its primary writes: its disk or
-   its machine is the slower one. The node's log says the same as it
+   seconds of `lag_ms` reads slower than its primary writes: its disk, its
+   machine or the link between the two machines is the slower one -- a
+   link's bandwidth under the primary's write rate holds the writes in the
+   sockets as a slow disk does. The node's log says the same as it
    happens (`replication: ...; connecting again`).
 2. A primary's node that does not answer the copy's node -- a firewall, a
    route, a name -- is fixed there; a copy refused by its primary (401, its
@@ -1437,7 +1446,8 @@ textfile collector).
 | `FennecEntryMarkRefused` | warning | the entry's client marks not believed | The entry token |
 | `FennecEntryMarkAbsent` | info | requests naming no client | The entry token |
 | `FennecRouterRefusals`, `FennecNodeRefusals` | warning | tokens refused | Errors and refusals |
-| `FennecReplicaDisconnected`, `FennecReplicaBehind`, `FennecReplicaLagging`, `FennecReplicaSilent` | warning | a standby router (or a file's replica) not following, or seconds behind | A router lost |
+| `FennecReplicaDisconnected`, `FennecReplicaSilent` | warning | a standby router (or a file's replica) not following | A router lost |
+| `FennecReplicaBehind`, `FennecReplicaLagging` | warning | a standby router (or a file's replica) behind its primary in writes or in time | A copy not following |
 | `FennecDirectoryUnreplicated` | warning | a region router's directory has no standby following | A router lost, step 4 |
 | `FennecQuotaRefusals` | info | a tenant at its quota | Quotas |
 | `FennecStatementErrors` | warning | statements failing | Errors and refusals |
