@@ -368,7 +368,7 @@ const HELP: &str = "ycsb soak --sync 250|always (--rate <ops/s> [--label 50] | -
     [--samples 3] [--disk-floor 3g] [--replication-buffer 64] [--out soak.tsv] [--run-id <id>]
     [--image fennecdb-ycsb] [--tools p6-tools] [--name p6] [--progress <file>]
     [--kept <file>] [--logs <dir>] [--load-before <load>]
-ycsb soak report <soak.tsv> [<run-id>]";
+ycsb soak report <soak.tsv> [<run-id> [--log <the run's log>]]";
 
 impl Opts {
     fn parse(args: &[String]) -> Opts {
@@ -521,8 +521,15 @@ impl Opts {
 
 pub fn main(args: &[String]) {
     if args.first().map(String::as_str) == Some("report") {
-        let path = args.get(1).expect("ycsb soak report <soak.tsv> [<run-id>]");
-        std::process::exit(report(Path::new(path), args.get(2).map(String::as_str)));
+        const USAGE: &str = "ycsb soak report <soak.tsv> [<run-id> [--log <the run's log>]]";
+        let path = args.get(1).expect(USAGE);
+        let (only, log) = match &args[2..] {
+            [] => (None, None),
+            [run] => (Some(run.as_str()), None),
+            [run, flag, log] if flag == "--log" => (Some(run.as_str()), Some(Path::new(log))),
+            _ => panic!("{USAGE}"),
+        };
+        std::process::exit(report(Path::new(path), only, log));
     }
     if args.iter().any(|a| a == "--help") {
         println!("{HELP}");
@@ -996,7 +1003,9 @@ impl Kit {
         docker_env(within, env, &args)
     }
 
-    /// A server's process as a shell in its process namespace sees it: its
+    /// A server's process as a shell in its process namespace sees it --
+    /// its anonymous memory last, nearest the metrics read as the look
+    /// returns (`run`'s minute) -- its
     /// cgroup, anonymous memory, threads, descriptors and major faults, its
     /// database file's length alone, whether a compact is writing its image
     /// beside the file (`<file>.beside`, the side file `compact` writes
@@ -1008,13 +1017,13 @@ impl Kit {
             "cd /proc/1/root/sys/fs/cgroup && cat memory.stat && \
              echo current $(cat memory.current) && grep oom_kill memory.events; \
              echo cpu_usec $(awk '/^usage_usec/ {{print $2}}' cpu.stat); \
-             grep -E '^(Threads|RssAnon):' /proc/1/status; \
              echo fds $(ls /proc/1/fd | wc -l); \
              echo majflt $(cut -d' ' -f12 /proc/1/stat); \
              echo filesize $(stat -c %s /proc/1/root/data/{file}); \
              echo compacting $({WRITTEN_SINCE} /proc/1/root/data/{file}.beside); \
              head -1 /proc/stat; \
-             echo vmfree $(df -kP /proc/1/root/data | awk 'NR == 2 {{print $4}}')"
+             echo vmfree $(df -kP /proc/1/root/data | awk 'NR == 2 {{print $4}}'); \
+             grep -E '^(Threads|RssAnon):' /proc/1/status"
         );
         let (ok, out) = docker_within(
             Duration::from_secs(60),
@@ -1482,6 +1491,124 @@ impl Mem {
     fn restarted(&mut self) {
         self.life = None;
         self.last = None;
+    }
+}
+
+/// The disk under Docker's VM at one look (`DISK_LOOK`): its disks'
+/// writes completed, sectors written, ms writing, flushes completed and ms
+/// flushing, summed -- a partition's counted in its disk's, so a device
+/// another listed one's name begins, a number after it (`vda1` of `vda`,
+/// `nvme0n1p1` of `nvme0n1`), is left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DiskSample {
+    writes: u64,
+    sectors: u64,
+    write_ms: u64,
+    flushes: u64,
+    flush_ms: u64,
+}
+
+impl DiskSample {
+    /// The watch's line, `D` and six a device: its name, then the five.
+    fn parse(l: &str) -> Option<DiskSample> {
+        let w: Vec<&str> = l.strip_prefix('D')?.split_whitespace().collect();
+        if w.is_empty() || !w.len().is_multiple_of(6) {
+            return None;
+        }
+        let devices: Vec<(&str, Vec<u64>)> = w
+            .chunks(6)
+            .map(|c| {
+                Some((
+                    c[0],
+                    c[1..]
+                        .iter()
+                        .map(|x| x.parse().ok())
+                        .collect::<Option<_>>()?,
+                ))
+            })
+            .collect::<Option<_>>()?;
+        let part_of = |p: &str, d: &str| {
+            p.strip_prefix(d).is_some_and(|r| {
+                let r = r
+                    .strip_prefix('p')
+                    .filter(|_| d.ends_with(|c: char| c.is_ascii_digit()))
+                    .unwrap_or(r);
+                !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())
+            })
+        };
+        let mut s = DiskSample::default();
+        for (name, x) in &devices {
+            if devices.iter().any(|(d, _)| part_of(name, d)) {
+                continue;
+            }
+            s.writes += x[0];
+            s.sectors += x[1];
+            s.write_ms += x[2];
+            s.flushes += x[3];
+            s.flush_ms += x[4];
+        }
+        Some(s)
+    }
+}
+
+/// What the disk did between two looks (`Disk::sample`): the mean ms a
+/// flush and a write took (`None` where none completed) and the MiB
+/// written, and over a minute the seconds read, the totals, and the most of
+/// a second's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct DiskSpan {
+    n: u64,
+    writes: u64,
+    write_ms: u64,
+    flushes: u64,
+    flush_ms: u64,
+    flush_max: Option<f64>,
+    write_max: Option<f64>,
+    mib_max: f64,
+}
+
+/// The disk's looks as the run keeps them (`watch_memory`): the latest and
+/// when, the latest second's figures for `<run>-seconds.tsv`, and the
+/// minute's since its line took them. P6's run of 2026-11-28 under `--sync
+/// always` had its steady p99 by hour at 63-405 ms, each high minute one
+/// stall of 0.3-3.8 s while the server's own p99 was 27-69 ms, and nothing
+/// to say whether the disk or the server stalled: every write waits for
+/// its fsync under `always`.
+#[derive(Default)]
+struct Disk {
+    last: Option<(u64, DiskSample)>,
+    second: Option<(u64, Option<f64>, Option<f64>, f64)>,
+    minute: Option<DiskSpan>,
+}
+
+impl Disk {
+    fn sample(&mut self, t: u64, s: DiskSample) {
+        if let Some((_, p)) = self.last {
+            // Counters that fell were a VM started again: no span.
+            if s.writes >= p.writes
+                && s.sectors >= p.sectors
+                && s.write_ms >= p.write_ms
+                && s.flushes >= p.flushes
+                && s.flush_ms >= p.flush_ms
+            {
+                let mean = |ms: u64, n: u64| (n > 0).then(|| ms as f64 / n as f64);
+                let (w, wms) = (s.writes - p.writes, s.write_ms - p.write_ms);
+                let (f, fms) = (s.flushes - p.flushes, s.flush_ms - p.flush_ms);
+                let mib = (s.sectors - p.sectors) as f64 * 512.0 / 1048576.0;
+                let (fm, wm) = (mean(fms, f), mean(wms, w));
+                self.second = Some((t, fm, wm, mib));
+                let x = self.minute.get_or_insert_with(DiskSpan::default);
+                x.n += 1;
+                x.writes += w;
+                x.write_ms += wms;
+                x.flushes += f;
+                x.flush_ms += fms;
+                most(&mut x.flush_max, fm);
+                most(&mut x.write_max, wm);
+                x.mib_max = x.mib_max.max(mib);
+            }
+        }
+        self.last = Some((t, s));
     }
 }
 
@@ -3319,6 +3446,57 @@ struct CatchMax {
     whole: u64,
 }
 
+/// How long after a compact of the run's ends a read through the replica
+/// it held past its wait is still the compact's (`Shared::compact_504`),
+/// and the bound on the replica answering within its wait again after it
+/// (`Hold`). P6's run of 2026-11-28 under `--sync always` at 50% had its
+/// compact of minute 220 take 27.7 s on a loaded host (00:14:42-00:15:10Z),
+/// the replica applying at about half the primary's rate in its second
+/// half, 4.4-6.3 s behind from 00:14:56 to 00:15:16: 134 reads through the
+/// replica answered 504 -- sent from 9 s into the compact to about a second
+/// after its end -- and the replica held every change 6 s after it. Ten
+/// seconds is that catch-up and four to spare, the read's wait twice: a
+/// replica still past its wait then is slower than this run's twice over.
+const COMPACT_HOLD: u64 = 10_000_000_000;
+
+/// A compact of the run's as the reads through the replica met it
+/// (`Shared::compact_504`): its window, from its ask to its answer (`to`
+/// `u64::MAX` while it runs), in ns from `t0`, the minute it was asked in,
+/// the reads through the replica it held past their wait while the
+/// replica's change advanced -- sent in it or `COMPACT_HOLD` after its end
+/// -- and the latest one's send, and the send of the first read past that
+/// the replica held so too (`late`): the replica not back within its wait
+/// `COMPACT_HOLD` after the compact's end. Said once every read it could
+/// hold had its answer (`hold_look`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hold {
+    from: u64,
+    to: u64,
+    minute: u64,
+    held: u64,
+    last: u64,
+    late: Option<u64>,
+    said: bool,
+}
+
+impl Hold {
+    /// Whether a read sent at `s` is the compact's: in it, or within
+    /// `COMPACT_HOLD` of its end.
+    fn holds(&self, s: u64) -> bool {
+        s >= self.from && (self.to == u64::MAX || s <= self.to.saturating_add(COMPACT_HOLD))
+    }
+
+    /// How long after its end the replica answered within its wait again,
+    /// in ms: from the latest read it held, 0 where that was sent before
+    /// the end; -1 where one was held past `COMPACT_HOLD` (`late`).
+    fn back_ms(&self) -> i64 {
+        match self.late {
+            Some(_) => -1,
+            None => (self.last.saturating_sub(self.to) / 1_000_000) as i64,
+        }
+    }
+}
+
 /// The VM's clock as a probe read it (`clock_probe`, `CLOCK_PROBE`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Probe {
@@ -3575,6 +3753,15 @@ struct Shared {
     /// restart's only while it is within the read's wait (`catch_504`).
     r_read: Mutex<Option<(u64, u64)>>,
     r_advanced: AtomicU64,
+    /// Each compact of the run's as the reads through the replica met it
+    /// (`Hold`), the latest last, and since the minute's line took them the
+    /// reads through the replica a 504 answered that were a compact's, not
+    /// errors (`compact_504`).
+    holds: Mutex<Vec<Hold>>,
+    compact_504: AtomicU64,
+    /// The disk under Docker's VM a second (`DiskSample`, the replica's
+    /// memory watch), read apart from the servers.
+    disk: Mutex<Disk>,
     /// Each server's cgroup a second (`watch_memory`): the primary's, then
     /// the replica's.
     mem: [Mutex<Mem>; 2],
@@ -3698,6 +3885,9 @@ impl Shared {
             catching: AtomicBool::new(false),
             r_read: Mutex::new(None),
             r_advanced: AtomicU64::new(0),
+            holds: Mutex::new(Vec::new()),
+            compact_504: AtomicU64::new(0),
+            disk: Mutex::new(Disk::default()),
             deaths: Mutex::new(Vec::new()),
             mem: [Mutex::new(Mem::default()), Mutex::new(Mem::default())],
             behind: Mutex::new(Behind::default()),
@@ -3862,15 +4052,28 @@ impl Shared {
     /// and durable one -- said beside a read the replica answered 504, the
     /// second dry run of 2026-11-23's 40 errors, which nothing of the run
     /// could say the cause of.
-    fn replication_said(&self) -> String {
-        let Some(token) = self.repl_token.get() else {
-            return String::new();
-        };
+    fn replication_said(statuses: Option<&(String, String)>) -> String {
+        match statuses {
+            Some((p, r)) => format!("; the primary then {p}; the replica {r}"),
+            None => String::new(),
+        }
+    }
+
+    /// Both servers' `/_replication/status`, the primary's first, as
+    /// `replication_said` says them; `None` before the run has its token.
+    fn statuses(&self) -> Option<(String, String)> {
+        Some((self.status_of(&self.addr)?, self.status_of(&self.raddr)?))
+    }
+
+    /// One server's `/_replication/status`: its body's first 400
+    /// characters, or what kept it.
+    fn status_of(&self, addr: &str) -> Option<String> {
+        let token = self.repl_token.get()?;
         let auth = format!("Authorization: Bearer {token}\r\n");
-        let look = |addr: &str| -> String {
-            let Ok(mut c) = http::Http::try_connect(addr, Duration::from_secs(5)) else {
-                return "no connection".into();
-            };
+        let Ok(mut c) = http::Http::try_connect(addr, Duration::from_secs(5)) else {
+            return Some("no connection".into());
+        };
+        Some(
             match c.try_request_with("GET", "/_replication/status", "text/plain", &auth, b"") {
                 Ok((200, body)) => {
                     let t = String::from_utf8_lossy(body);
@@ -3878,12 +4081,7 @@ impl Shared {
                 }
                 Ok((status, _)) => format!("{status}"),
                 Err(e) => e.to_string(),
-            }
-        };
-        format!(
-            "; the primary then {}; the replica {}",
-            look(&self.addr),
-            look(&self.raddr)
+            },
         )
     }
 
@@ -4073,6 +4271,81 @@ impl Shared {
             x.moved_milli += milli;
         }
     }
+
+    /// A compact of the run's asked at `from` (`Side::compact`).
+    fn hold_open(&self, from: u64) {
+        self.holds.lock().unwrap().push(Hold {
+            from,
+            to: u64::MAX,
+            minute: from / 60_000_000_000 + 1,
+            held: 0,
+            last: 0,
+            late: None,
+            said: false,
+        });
+    }
+
+    /// The latest compact of the run's answered at `to`.
+    fn hold_close(&self, to: u64) {
+        if let Some(x) = self.holds.lock().unwrap().last_mut() {
+            x.to = to;
+        }
+    }
+
+    /// A read through the replica sent at `s` that the replica held past
+    /// its wait and answered 504, outside every restart's catch-up
+    /// (`catch_504`): a compact's where `s` falls in a compact of the
+    /// run's or `COMPACT_HOLD` after its end (`Hold::holds`) and the
+    /// replica's change advanced between two looks -- the change its 504
+    /// answered at (`answered`, the end of its wait) and its status read
+    /// after it (`then`), or, where those two are one, the status a
+    /// `CATCH_EVERY` later (`again`, read outside the lock) -- counted to
+    /// that compact and not an error, `Some((minute, true))`, the minute it
+    /// was asked in. A compact runs on a loaded host: P6's run of
+    /// 2026-11-28 had its replica apply at half the primary's rate in one
+    /// of 27.7 s and fall 6.3 s behind, past the 5 s a read waits, and
+    /// catch up 6 s after it, every 504 of its eight hours there. A replica
+    /// whose change stood still is not behind a backlog: `Some((minute,
+    /// false))`, an error. One outside every window, `None`, an error too,
+    /// and where it was sent within the wait after a window that held reads
+    /// (`late`), that compact's replica was not back within its wait in
+    /// `COMPACT_HOLD`.
+    fn compact_504(
+        &self,
+        s: u64,
+        answered: Option<u64>,
+        then: Option<u64>,
+        again: &mut dyn FnMut() -> Option<u64>,
+    ) -> Option<(u64, bool)> {
+        let wait = fennec_http::AFTER_WAIT.as_nanos() as u64;
+        let found = {
+            let mut h = self.holds.lock().unwrap();
+            let found = h.iter().rposition(|x| x.holds(s));
+            if found.is_none() {
+                if let Some(x) = h.iter_mut().rev().find(|x| {
+                    let past = x.to.saturating_add(COMPACT_HOLD);
+                    x.held > 0 && x.to != u64::MAX && s > past && s <= past + wait
+                }) {
+                    x.late.get_or_insert(s);
+                }
+            }
+            found.map(|i| (i, h[i].minute))
+        };
+        let (i, minute) = found?;
+        let advanced = match (answered, then) {
+            (Some(a), Some(t)) if t > a => true,
+            (Some(a), _) => again().is_some_and(|t| t > a),
+            (None, _) => false,
+        };
+        if advanced {
+            let mut h = self.holds.lock().unwrap();
+            let x = &mut h[i];
+            x.held += 1;
+            x.last = x.last.max(s);
+            self.compact_504.fetch_add(1, Ordering::SeqCst);
+        }
+        Some((minute, advanced))
+    }
 }
 
 /// What a request came to.
@@ -4213,20 +4486,44 @@ impl Worker<'_> {
                         return Answer::Refused(status);
                     }
                     // Any other: what each server said of replication as
-                    // it answered.
+                    // it answered -- and outside a catch-up, what tells a
+                    // replica behind a compact's backlog, its change
+                    // advancing, from one standing still (`compact_504`).
                     let sh = self.sh;
+                    let statuses = (replica && status == 504).then(|| sh.statuses()).flatten();
+                    let answered = json_num(&String::from_utf8_lossy(&body), "seq");
+                    let mut later = None;
+                    let held = match (&catch, &statuses) {
+                        (None, Some((_, r))) => {
+                            sh.compact_504(sent, answered, json_num(r, "seq"), &mut || {
+                                std::thread::sleep(CATCH_EVERY);
+                                later = sh.status_of(&sh.raddr).and_then(|r| json_num(&r, "seq"));
+                                later
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some((_, true)) = held {
+                        return Answer::Refused(status);
+                    }
                     self.sh.failed(t, false, || match replica && status == 504 {
                         true => format!(
                             "{}{}{}",
                             said(),
-                            match catch {
-                                Some((m, _)) => format!(
+                            match (catch, held) {
+                                (Some((m, _)), _) => format!(
                                     "; sent in the catch-up of minute {m}'s restart, the replica's change not seen to advance in the {} s before",
                                     fennec_http::AFTER_WAIT.as_secs()
                                 ),
-                                None => String::new(),
+                                (None, Some((m, _))) => format!(
+                                    "; sent in the compact asked at minute {m} or within {} s of its end, the replica's change standing still: {} as it answered, {} a quarter second after",
+                                    COMPACT_HOLD / 1_000_000_000,
+                                    answered.map_or("unknown".into(), |x| x.to_string()),
+                                    later.map_or("unread".into(), |x| x.to_string())
+                                ),
+                                (None, None) => String::new(),
                             },
-                            sh.replication_said()
+                            Shared::replication_said(statuses.as_ref())
                         ),
                         false => said(),
                     });
@@ -5215,7 +5512,8 @@ impl Doings {
 /// rarer still -- the last said of each kept. A restart's catch-up's, of
 /// which a minute may end two: their counts added, their times the worst
 /// kept -- -1, a bound passed (`catchup_replica_ms`), over any -- never a
-/// later one's over an earlier's.
+/// later one's over an earlier's; and so the compacts' that held reads
+/// through the replica (`hold_look`).
 fn figures_onto(doings: &Doings, v: &mut Vec<(&str, String)>) {
     let figures = std::mem::take(&mut *doings.figures.lock().unwrap());
     for (name, x) in figures {
@@ -5229,9 +5527,15 @@ fn figures_onto(doings: &Doings, v: &mut Vec<(&str, String)>) {
         });
         let num = |s: &str| s.parse::<i64>().unwrap_or(0);
         let x = match (name, was) {
-            ("catchup_down" | "catchup_moved", Some(w)) => (num(&w) + num(&x)).to_string(),
-            ("catchup_replica_ms", Some(w)) if num(&w) < 0 || num(&x) < 0 => "-1".into(),
-            ("catchup_replica_ms" | "catchup_on_ms", Some(w)) => num(&w).max(num(&x)).to_string(),
+            ("catchup_down" | "catchup_moved" | "compact_holds", Some(w)) => {
+                (num(&w) + num(&x)).to_string()
+            }
+            ("catchup_replica_ms" | "compact_r_back_ms", Some(w)) if num(&w) < 0 || num(&x) < 0 => {
+                "-1".into()
+            }
+            ("catchup_replica_ms" | "catchup_on_ms" | "compact_r_back_ms", Some(w)) => {
+                num(&w).max(num(&x)).to_string()
+            }
             _ => x,
         };
         v.push((name, x));
@@ -5470,6 +5774,7 @@ impl Side {
         let sh = &self.sh;
         sh.compact_to.store(u64::MAX, Ordering::SeqCst);
         sh.compact_from.store(sh.ns(), Ordering::SeqCst);
+        sh.hold_open(sh.ns());
         let first = Instant::now();
         let asked = sh.ns();
         loop {
@@ -5537,6 +5842,7 @@ impl Side {
             break;
         }
         sh.compact_to.store(sh.ns(), Ordering::SeqCst);
+        sh.hold_close(sh.ns());
     }
 
     /// A backup over the replication stream into an archive, restored into
@@ -6504,13 +6810,30 @@ const MEM_SCRIPT: &str = "cd /proc/1/root/sys/fs/cgroup || exit 0; \
       while read -r k v; do case $k in anon) a=$v;; file) f=$v;; \
         file_dirty) d=$v;; file_writeback) w=$v;; pgmajfault) j=$v;; esac; \
       done < memory.stat || exit 0; \
-      echo \"M $a $f $d $w $j\"; sleep 1; \
+      echo \"M $a $f $d $w $j\"; DISK sleep 1; \
     done";
 
+/// The disk under Docker's VM, read by the replica's memory watch each
+/// second in `MEM_SCRIPT`'s place `DISK` (`DiskSample`): `/proc/diskstats`,
+/// the VM's kernel's and no container's, its devices but loop, RAM,
+/// network, optical, mapped and RAID ones -- each a disk's writes
+/// completed, sectors written, ms writing, flushes completed and ms
+/// flushing (0 on a kernel that counts none), `D` and each device's six on
+/// one line, with the shell's built-ins alone. The servers' fsyncs are
+/// flushes of that disk: what it took for them, apart from the servers.
+const DISK_LOOK: &str = "s=''; \
+      while read -r ma mi n r1 r2 r3 r4 wn wm ws wt q io wq x1 x2 x3 x4 fl ft rest; do \
+        case $n in loop*|ram*|zram*|nbd*|sr*|dm-*|md*) ;; \
+          *) s=\"$s $n $wn $ws $wt ${fl:-0} ${ft:-0}\";; esac; \
+      done < /proc/diskstats; echo \"D$s\"; ";
+
 /// The memory watch's container on `server`: in its process namespace,
-/// reading another user's `/proc/1/root` a ptrace's right, on no network.
-fn mem_args(name: &str, server: &str) -> Vec<String> {
+/// reading another user's `/proc/1/root` a ptrace's right, on no network;
+/// the disk read beside its cgroup where `disk` (the replica's, never
+/// killed: the primary's ends at each kill).
+fn mem_args(name: &str, server: &str, disk: bool) -> Vec<String> {
     let pid = format!("--pid=container:{server}");
+    let script = MEM_SCRIPT.replace("DISK ", if disk { DISK_LOOK } else { "" });
     [
         "run",
         "--rm",
@@ -6526,7 +6849,7 @@ fn mem_args(name: &str, server: &str) -> Vec<String> {
         ALPINE,
         "sh",
         "-c",
-        MEM_SCRIPT,
+        &script,
     ]
     .map(String::from)
     .to_vec()
@@ -6548,7 +6871,7 @@ fn watch_memory(sh: &Shared, kit: &Kit, which: usize) {
         _ => kit.replica(),
     };
     let name = format!("{server}-mem");
-    let args = mem_args(&name, &server);
+    let args = mem_args(&name, &server, which == 1);
     while !sh.stop.load(Ordering::Relaxed) {
         docker(&["rm", "-f", &name]);
         let child = Command::new("docker")
@@ -6577,6 +6900,8 @@ fn watch_memory(sh: &Shared, kit: &Kit, which: usize) {
                         if let Some(s) = MemSample::parse(&l) {
                             let open = sh.r_since.load(Ordering::SeqCst) != u64::MAX;
                             sh.mem[which].lock().unwrap().sample(sh.ns(), s, open);
+                        } else if let Some(d) = DiskSample::parse(&l) {
+                            sh.disk.lock().unwrap().sample(sh.ns(), d);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -6600,7 +6925,8 @@ fn watch_memory(sh: &Shared, kit: &Kit, which: usize) {
 /// replica's (`Behind`); at the peak, the replica lane's schedule set to its
 /// share of what the pool answered in the second; and a line of
 /// `<run>-seconds.tsv` in `--logs` -- the lags, the window, both servers'
-/// memory, page cache and faults at their latest look -- which the minute's
+/// memory, page cache and faults at their latest look, and the disk's
+/// flush and write times and MiB written in its latest second -- which the minute's
 /// line sums up: dry run 6 had `behind_s` once a minute, and its one look
 /// inside a replica's compaction, 16 s into it, could not say how its
 /// queue grew.
@@ -6609,7 +6935,7 @@ fn seconds(sh: &Shared, log: Option<PathBuf>) {
     if let Some(f) = f.as_mut() {
         let _ = writeln!(
             f,
-            "s\tutc\tbehind_s\tr_behind_s\tr_compacting\tanon_mb\tdirty_mb\tfile_mb\tmajflt\tr_anon_mb\tr_dirty_mb\tr_file_mb\tr_majflt"
+            "s\tutc\tbehind_s\tr_behind_s\tr_compacting\tanon_mb\tdirty_mb\tfile_mb\tmajflt\tr_anon_mb\tr_dirty_mb\tr_file_mb\tr_majflt\tdisk_flush_ms\tdisk_write_ms\tdisk_mib"
         );
     }
     let lanes = sh.lane < sh.slots.len();
@@ -6663,9 +6989,16 @@ fn seconds(sh: &Shared, log: Option<PathBuf>) {
             }
         };
         let lag = |x: Option<f64>| x.map_or(String::new(), |x| format!("{x:.2}"));
+        // The disk's latest second, where it is this one's.
+        let disk = match sh.disk.lock().unwrap().second {
+            Some((t, fm, wm, mib)) if now.saturating_sub(t) < 2_000_000_000 => {
+                format!("{}\t{}\t{mib:.1}", lag(fm), lag(wm))
+            }
+            _ => "\t\t".into(),
+        };
         let _ = writeln!(
             f,
-            "{:.0}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{:.0}\t{}\t{}\t{}\t{}\t{}\t{}\t{disk}",
             now as f64 / 1e9,
             utc(sh.t0_wall + now),
             lag(b),
@@ -6701,6 +7034,9 @@ fn catch_up(sh: &Shared, kit: &Kit, doings: &Doings, max: CatchMax) {
         let stop = sh.stop.load(Ordering::Relaxed);
         for x in catch_look(sh, doings, max, wait, stop, &mut held) {
             say(catch_said(&x, max));
+        }
+        for x in hold_look(sh, doings, sh.ns(), stop) {
+            say(hold_said(&x));
         }
         if stop {
             break;
@@ -6848,6 +7184,71 @@ fn catch_said(x: &Catch, max: CatchMax) -> String {
         max.whole / 1_000_000_000,
         x.down,
         x.moved_milli / 1000
+    )
+}
+
+/// The compacts of the run's at `now` (`catch_up`'s look): each ended one
+/// not yet said whose every read it could hold has had its answer -- those
+/// sent within its `COMPACT_HOLD`, and those sent the wait after that,
+/// which say the replica was not back (`Hold::late`) -- or every one at the
+/// run's end (`stop`), handed back to be said. One that held reads past
+/// their wait gives its line the count (`compact_holds`) and how long after
+/// its end the replica answered within its wait again
+/// (`compact_r_back_ms`, -1 where it did not within `COMPACT_HOLD`).
+fn hold_look(sh: &Shared, doings: &Doings, now: u64, stop: bool) -> Vec<Hold> {
+    let wait = fennec_http::AFTER_WAIT.as_nanos() as u64;
+    let said: Vec<Hold> = sh
+        .holds
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .filter(|x| {
+            !x.said
+                && (stop
+                    || (x.to != u64::MAX && now >= x.to + COMPACT_HOLD + 2 * wait + 1_000_000_000))
+        })
+        .map(|x| {
+            x.said = true;
+            *x
+        })
+        .filter(|x| x.held > 0)
+        .collect();
+    // One the run's end cut has no end to be back after: said, not judged.
+    for x in said.iter().filter(|x| x.to != u64::MAX) {
+        doings.figure("compact_holds", "1".into());
+        doings.figure("compact_r_back_ms", x.back_ms().to_string());
+    }
+    said
+}
+
+/// A compact of the run's that held reads through the replica past their
+/// wait, on its line (`hold_look`).
+fn hold_said(x: &Hold) -> String {
+    let s = |a: u64, b: u64| a.saturating_sub(b) as f64 / 1e9;
+    if x.to == u64::MAX {
+        return format!(
+            "the compact asked at minute {}, cut by the run's end, held {} reads through the replica past their wait, the replica's change advancing: not judged",
+            x.minute, x.held
+        );
+    }
+    format!(
+        "the compact asked at minute {} ({:.1} s) held {} reads through the replica past their {} s wait, the replica's change advancing, counted with it and not as errors; {}",
+        x.minute,
+        s(x.to, x.from),
+        x.held,
+        fennec_http::AFTER_WAIT.as_secs(),
+        match x.late {
+            None => format!(
+                "the replica answered within its wait again {:.1} s after its end, the bound {} s",
+                s(x.last, x.to),
+                COMPACT_HOLD / 1_000_000_000
+            ),
+            Some(l) => format!(
+                "the replica NOT back within its wait {} s after its end: a read sent {:.1} s after it answered 504 too, an error",
+                COMPACT_HOLD / 1_000_000_000,
+                s(l, x.to)
+            ),
+        }
     )
 }
 
@@ -8380,12 +8781,20 @@ fn run(o: &Opts) {
         totals.1 += errors;
         totals.2 += mismatches;
         // The servers, as their processes and their metrics have them; and
-        // whether a backup streamed through the primary's look.
+        // whether a backup streamed through the primary's look. Each
+        // server's metrics are read as its look returns, its anonymous
+        // memory the look's last read (`Kit::look`): the report holds what
+        // is beyond the engine's own (`fennec_memory_bytes`), and read with
+        // the replica's look between them -- a container's run, seconds --
+        // the engine's step and the kernel's fell on different looks. P6's
+        // run of 2026-11-28 at 50% saw the engine's count step a minute
+        // after the anonymous memory 18 times and in the same minute 13,
+        // and one such look failed a life at +5.2%.
         let looked = sh.ns();
         let look = bench.look(&bench.server(), "soak.fennec");
+        let page = super::metrics_page(&addr).unwrap_or_default();
         let backing_up = streamed_at(*sh.backup_span.lock().unwrap(), (looked, sh.ns()));
         let rlook = bench.look(&bench.replica(), "replica.fennec");
-        let page = super::metrics_page(&addr).unwrap_or_default();
         let rpage = super::metrics_page(&raddr).unwrap_or_default();
         let status = bench.status(bench.replica_port).unwrap_or_default();
         if let Some(why) = refused(&status) {
@@ -8547,6 +8956,12 @@ fn run(o: &Opts) {
             ("r_compact_open", (open_ms.is_some() as u8).to_string()),
             ("r_watch", (watched as u8).to_string()),
             ("errors", errors.to_string()),
+            // A compact's reads through the replica held past their wait,
+            // the replica's change advancing: not errors (`compact_504`).
+            (
+                "compact_504",
+                sh.compact_504.swap(0, Ordering::SeqCst).to_string(),
+            ),
             ("refused", sh.refused.swap(0, Ordering::Relaxed).to_string()),
             ("down", down.to_string()),
             ("mismatches", mismatches.to_string()),
@@ -8712,6 +9127,25 @@ fn run(o: &Opts) {
                 v.extend([(k[6], s.faults.to_string()), (k[7], s.file.to_string())]);
             }
             peaks[i] = minute;
+        }
+        // The disk under Docker's VM a second in the minute (`Disk`), read
+        // apart from the servers: a flush's and a write's mean time over
+        // the minute and in its slowest second, and the most written in a
+        // second -- what tells a slow disk from a slow server.
+        if let Some(d) = sh.disk.lock().unwrap().minute.take() {
+            let mean = |ms: u64, n: u64| match n {
+                0 => "-1".to_string(),
+                n => format!("{:.2}", ms as f64 / n as f64),
+            };
+            let max = |x: Option<f64>| x.map_or("-1".to_string(), |x| format!("{x:.2}"));
+            v.extend([
+                ("disk_n", d.n.to_string()),
+                ("disk_flush_ms", mean(d.flush_ms, d.flushes)),
+                ("disk_flush_ms_max", max(d.flush_max)),
+                ("disk_write_ms", mean(d.write_ms, d.writes)),
+                ("disk_write_ms_max", max(d.write_max)),
+                ("disk_mib_max", format!("{:.1}", d.mib_max)),
+            ]);
         }
         // The open loop's lag each second of the minute, each lane's most,
         // and in a window of the replica's.
@@ -9214,6 +9648,11 @@ fn run(o: &Opts) {
         ("minutes", minutes_run.to_string()),
         ("ops", totals.0.to_string()),
         ("errors", totals.1.to_string()),
+        // Those answered after the last minute's line.
+        (
+            "compact_504",
+            sh.compact_504.swap(0, Ordering::SeqCst).to_string(),
+        ),
         ("mismatches", (totals.2 + tail + late).to_string()),
         ("reads_held", checker.reads.to_string()),
         ("writes_held", checker.writes.to_string()),
@@ -9520,7 +9959,7 @@ struct Judged {
     notes: Vec<String>,
 }
 
-pub const CRITERIA: [&str; 23] = [
+pub const CRITERIA: [&str; 24] = [
     "8 hours and an end line",
     "ran its planned minutes",
     "every minute has operations from every connection",
@@ -9544,6 +9983,7 @@ pub const CRITERIA: [&str; 23] = [
     "reads held by the replica's own compactions within their bound",
     "the replica's compactions watched as its counter counted them",
     "no replica compaction open past what its file plausibly takes",
+    "the replica within its wait 10 s after each compact holding reads",
 ];
 
 fn list(v: &[u64]) -> String {
@@ -9824,8 +10264,156 @@ fn feed_held(xs: &[Line], cap: f64, loaded: bool) -> Vec<f64> {
 
 /// Judges each run in a results file's text (or the one named) by the
 /// soak's exit criterion, each attempt of a run id apart and the latest
-/// judged.
+/// judged; the report's `judge_logged` with no log, as the tests call it.
+#[cfg(test)]
 fn judge(text: &str, only: Option<&str>) -> Vec<Judged> {
+    judge_logged(text, only, None)
+}
+
+/// What a run's log (`ycsb soak report --log`) said of the reads through
+/// the replica a 504 answered outside a restart's catch-up, by the minute
+/// whose line counted them: how many found the replica's change advancing
+/// -- its status, read after the 504, past the change the 504 answered at --
+/// and how many standing still. The harness says each such read on its log
+/// with both servers' statuses (`Shared::replication_said`); from the
+/// script's line beginning the run (`<date> <run>: <n> minutes at`), or the
+/// log's first where it names no run, to its report (`run <run> (`), the
+/// next run's line or a minute's line going back.
+fn log_504s(text: &str, run: &str) -> BTreeMap<u64, (u64, u64)> {
+    let lines: Vec<&str> = text.lines().collect();
+    // The run a line of the script's begins, `2026-11-28 23:34 <run>: 480
+    // minutes at 1454 a second, ...`.
+    let begins = |l: &str| -> Option<String> {
+        let b = l.as_bytes();
+        let dated = b.len() > 17 && b[4] == b'-' && b[10] == b' ' && b[13] == b':' && b[16] == b' ';
+        let (name, rest) = l.get(17..)?.split_once(": ")?;
+        (dated && rest.contains(" minutes at ")).then(|| name.to_string())
+    };
+    // A log naming runs but not this one holds none of its lines.
+    let from = match lines.iter().position(|l| begins(l).as_deref() == Some(run)) {
+        Some(i) => i + 1,
+        None if lines.iter().any(|l| begins(l).is_some()) => return BTreeMap::new(),
+        None => 0,
+    };
+    let mut out: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+    let (mut pending, mut last) = ((0u64, 0u64), 0u64);
+    for l in &lines[from..] {
+        if l.starts_with(&format!("run {run} (")) || begins(l).is_some() {
+            break;
+        }
+        let Some(said) = l.strip_prefix("soak: ") else {
+            continue;
+        };
+        // A minute's line: `soak:  221 min: ...`.
+        if let Some(m) = said
+            .trim_start()
+            .split_once(" min: ")
+            .and_then(|(m, _)| m.parse::<u64>().ok())
+        {
+            if m < last {
+                break;
+            }
+            last = m;
+            if pending != (0, 0) {
+                let x = out.entry(m).or_default();
+                x.0 += pending.0;
+                x.1 += pending.1;
+            }
+            pending = (0, 0);
+            continue;
+        }
+        // A 504 a catch-up or a compact already judged says so: not read.
+        let (Some((_, body)), Some((_, replica))) = (
+            said.split_once(": 504 {"),
+            said.split_once("; the replica {"),
+        ) else {
+            continue;
+        };
+        if said.contains("; sent in the ") {
+            continue;
+        }
+        let answered = json_num(&format!("{{{body}"), "seq");
+        match (answered, json_num(&format!("{{{replica}"), "seq")) {
+            (Some(a), Some(r)) if r > a => pending.0 += 1,
+            _ => pending.1 += 1,
+        }
+    }
+    out
+}
+
+/// A run's lines from before the harness told a compact's 504s from errors
+/// (no line has `compact_504`), judged again with its log (`log_504s`): a
+/// minute's reads through the replica a 504 answered with the replica's
+/// change advancing are a compact's where that line or the next counted a
+/// compact of the run's -- placed at the minute, their sends unknown, so
+/// `COMPACT_HOLD` is not checked -- moved from its errors (and the end
+/// line's) to `compact_504`. Each run of such lines is one compact's
+/// (`compact_holds` on its last), the replica back within its wait by the
+/// next line where that one said no 504 and counted no error
+/// (`compact_r_back_line`, 1 or 0). Lines that write `compact_504` are
+/// left as they are.
+fn from_log(cells: &mut HashMap<String, HashMap<String, f64>>, log: &BTreeMap<u64, (u64, u64)>) {
+    let minute_of = |c: &str| c.rsplit(':').next()?.strip_prefix('m')?.parse::<u64>().ok();
+    if cells.values().any(|m| m.contains_key("compact_504")) {
+        return;
+    }
+    let keys: BTreeMap<u64, String> = cells
+        .keys()
+        .filter_map(|c| Some((minute_of(c)?, c.clone())))
+        .collect();
+    let get = |cells: &HashMap<String, HashMap<String, f64>>, m: u64, k: &str| {
+        keys.get(&m)
+            .and_then(|c| cells[c].get(k).copied())
+            .unwrap_or(0.0)
+    };
+    let mut moved = 0.0;
+    let mut held: Vec<u64> = Vec::new();
+    for (&m, &(advancing, _)) in log {
+        let in_compact = get(cells, m, "compact") > 0.0 || get(cells, m + 1, "compact") > 0.0;
+        let errors = get(cells, m, "errors");
+        let n = (advancing as f64).min(errors);
+        if !in_compact || n == 0.0 {
+            continue;
+        }
+        let Some(c) = keys.get(&m) else {
+            continue;
+        };
+        let line = cells.get_mut(c).unwrap();
+        line.insert("errors".into(), errors - n);
+        line.insert("compact_504".into(), n);
+        moved += n;
+        held.push(m);
+    }
+    // Each run of lines one compact's, on its last.
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for m in held {
+        match runs.last_mut() {
+            Some(r) if r.1 + 1 == m => r.1 = m,
+            _ => runs.push((m, m)),
+        }
+    }
+    for (_, last) in runs {
+        let next_clean = keys.contains_key(&(last + 1))
+            && !log.contains_key(&(last + 1))
+            && get(cells, last + 1, "errors") == 0.0;
+        let line = cells.get_mut(&keys[&last]).unwrap();
+        line.insert("compact_holds".into(), 1.0);
+        line.insert("compact_r_back_line".into(), next_clean as u8 as f64);
+    }
+    if let Some(end) = cells
+        .iter_mut()
+        .find(|(c, _)| c.ends_with(":end"))
+        .map(|x| x.1)
+    {
+        if let Some(e) = end.get_mut("errors") {
+            *e = (*e - moved).max(0.0);
+        }
+    }
+}
+
+/// `judge`, a run's lines from before a compact's 504s were told from
+/// errors judged again with its log (`from_log`) where one is given.
+fn judge_logged(text: &str, only: Option<&str>, log: Option<&str>) -> Vec<Judged> {
     // run -> started -> cell -> metric -> value
     type Cells = HashMap<String, HashMap<String, f64>>;
     let mut runs: Vec<String> = Vec::new();
@@ -9882,7 +10470,20 @@ fn judge(text: &str, only: Option<&str>) -> Vec<Judged> {
     for run in runs {
         let attempts = &data[&run];
         let (_, cells) = attempts.iter().next_back().unwrap();
-        out.push(judge_run(&run, attempts.len(), cells));
+        let mut judged = match log {
+            Some(text) => {
+                let mut cells = cells.clone();
+                from_log(&mut cells, &log_504s(text, &run));
+                judge_run(&run, attempts.len(), &cells)
+            }
+            None => judge_run(&run, attempts.len(), cells),
+        };
+        if log.is_some() {
+            judged
+                .notes
+                .push("judged with its log: the 504s of lines from before a compact's were told from errors read from it, at the minute".into());
+        }
+        out.push(judged);
     }
     out
 }
@@ -10536,7 +11137,9 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     // compactions are said beside the verdict.
     let cap = settings.map_or(64, |s| s.replication_buffer) as f64 * 1048576.0;
     let mut grew = Vec::new();
-    let mut most = 0.0f64;
+    // The most a stretch rose as judged -- the lesser of its looks as read
+    // and aligned to the engine's step (below) -- and as read alone.
+    let (mut most, mut most_own) = (0.0f64, 0.0f64);
     let mut judged_lives = 0;
     // Each life's looks: quiet, settled, and those the server's own
     // compactions took (no compact of the run's in the minute) -- what a
@@ -10663,6 +11266,33 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
             judged = true;
             let (first, last) = (&p[..5], &p[p.len() - 5..]);
             let g = (at(last, 1) - at(first, 1)) / at(first, 0).max(1.0);
+            // The engine's count of the look after each look's own: what
+            // its anonymous memory steps by, the engine's tables growing,
+            // the engine's count can say a look late. P6's run of
+            // 2026-11-28 at 50% saw the engine's count step with the
+            // anonymous memory's +11-15 MB in the same minute 13 times and
+            // a minute later 18 times, so that one look -- the anonymous
+            // memory stepped, the engine's count not yet -- moved what is
+            // beyond by more than 5% of the life's memory: its life 4 rose
+            // +5.2% on minutes 137-139 (anonymous +7.3 and +8.8 MB, the
+            // engine's count +13.9 MB at 140), +3.9% aligned. The lesser
+            // of the two rises, as a backup is held to (below): a rise the
+            // engine's own count accounts for a look later is not a leak,
+            // and every look is judged, a step or not -- a leak that grows
+            // in steps the engine does not take shows in both.
+            let mem = |x: &Quiet| x.4 - x.2;
+            let aligned: Vec<f64> = (0..p.len())
+                .map(|i| match p.get(i + 1) {
+                    // Its anonymous memory less the feed, less the
+                    // engine's count of the next look.
+                    Some(next) => p[i].4 - mem(next),
+                    None => p[i].2,
+                })
+                .collect();
+            let n = aligned.len();
+            let ga = (median(&aligned[n - 5..]) - median(&aligned[..5])) / at(first, 0).max(1.0);
+            most_own = most_own.max(g);
+            let g = g.min(ga);
             most = most.max(g);
             if g >= 0.05 && !grew.contains(life) {
                 grew.push(*life);
@@ -10798,10 +11428,11 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
                 peaks_said("")
             ),
             _ => format!(
-                "{judged_lives} of {} lives of ten quiet looks between two compactions or more, the most {:+.1}% of a life's anonymous memory grown beyond what the server holds (its engine's own and its replication feed's, {:.0} MiB at most), from the median of a stretch's first five to its last five's{}{}{backed_said}{backups_said}{}",
+                "{judged_lives} of {} lives of ten quiet looks between two compactions or more, the most {:+.1}% of a life's anonymous memory grown beyond what the server holds (its engine's own and its replication feed's, {:.0} MiB at most), from the median of a stretch's first five to its last five's, the lesser of its looks as read ({:+.1}% at the most) and with the engine's count of the look after each{}{}{backed_said}{backups_said}{}",
                 lives.len(),
                 most * 100.0,
                 cap / 1048576.0,
+                most_own * 100.0,
                 match grew.is_empty() {
                     true => String::new(),
                     false => format!("; lives {}", list(&grew)),
@@ -11112,6 +11743,7 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     let steps = broke(&|m| get(m, "clock_step") == Some(1.0));
     // The end line's among them: the catch-ups said after the last minute's.
     let catch_down = total("catchup_down");
+    let compact_504 = total("compact_504");
     for (c, key) in [(CRITERIA[9], "errors"), (CRITERIA[10], "mismatches")] {
         let total = sum(key);
         let at_end = end
@@ -11122,7 +11754,7 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
             c,
             b.is_empty() && at_end == 0.0,
             format!(
-                "{:.0}{}{}{}{}{}",
+                "{:.0}{}{}{}{}{}{}",
                 total + at_end,
                 minutes_said(&b),
                 match at_end > 0.0 {
@@ -11147,8 +11779,81 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
                         "; {d:.0} reads through the replica a 504 answered in a restart's catch-up counted with it, as down"
                     ),
                     _ => String::new(),
+                },
+                // And a compact's, judged on their own line (`CRITERIA[23]`).
+                match (key, compact_504) {
+                    ("errors", d) if d > 0.0 => format!(
+                        "; {d:.0} reads through the replica a 504 answered in a compact of the run's or within {} s of its end, the replica's change advancing, counted with it (below)",
+                        COMPACT_HOLD / 1_000_000_000
+                    ),
+                    _ => String::new(),
                 }
             ),
+        ));
+    }
+    // The replica held behind a compact of the run's: the reads it held
+    // past their wait are the compact's only while it answers within its
+    // wait again `COMPACT_HOLD` after the compact's end. Lines from before
+    // that was measured, judged with the run's log (`from_log`), say only
+    // whether the next line was clean.
+    {
+        let holds = total("compact_holds");
+        let measured: Vec<(u64, f64)> = minutes
+            .iter()
+            .filter_map(|(k, m)| Some((*k, get(m, "compact_r_back_ms")?)))
+            .chain(
+                end.and_then(|m| get(m, "compact_r_back_ms"))
+                    .map(|x| (n + 1, x)),
+            )
+            .collect();
+        let logged: Vec<(u64, f64)> = minutes
+            .iter()
+            .filter_map(|(k, m)| Some((*k, get(m, "compact_r_back_line")?)))
+            .collect();
+        let late: Vec<u64> = measured
+            .iter()
+            .filter(|x| x.1 < 0.0)
+            .chain(logged.iter().filter(|x| x.1 == 0.0))
+            .map(|x| x.0)
+            .collect();
+        let most = measured.iter().map(|x| x.1).fold(-1.0f64, f64::max);
+        let bound = COMPACT_HOLD / 1_000_000_000;
+        v.push((
+            CRITERIA[23],
+            late.is_empty(),
+            match holds > 0.0 {
+                false => format!(
+                    "no compact of the run's held a read through the replica past its wait{}",
+                    match compact_504 > 0.0 {
+                        true => format!(" to its end ({compact_504:.0} counted to one cut by the run's end)"),
+                        false => String::new(),
+                    }
+                ),
+                true => format!(
+                    "{holds:.0} of the run's compacts held {compact_504:.0} reads through the replica past their wait, the replica's change advancing; {}{}{}",
+                    match measured.is_empty() {
+                        true => String::new(),
+                        false if most >= 0.0 => format!(
+                            "the replica within its wait again {:.1} s after a compact's end at the most, the bound {bound} s",
+                            most / 1000.0
+                        ),
+                        false => format!("the replica within its wait again within {bound} s of no compact's end"),
+                    },
+                    match logged.is_empty() {
+                        true => String::new(),
+                        false => format!(
+                            "{}read from the run's log at the minute (lines from before it was measured, the {bound} s bound not checked): the next line clean after {} of {}",
+                            if measured.is_empty() { "" } else { "; " },
+                            logged.iter().filter(|x| x.1 > 0.0).count(),
+                            logged.len()
+                        ),
+                    },
+                    match late.is_empty() {
+                        true => String::new(),
+                        false => format!("; NOT back within it at minutes {}", list(&late)),
+                    }
+                ),
+            },
         ));
     }
     let subs = settings.map_or(0.0, |s| s.subscriptions as f64);
@@ -12227,15 +12932,96 @@ fn notes(
             false => format!(" ({})", list(&vm)),
         }
     ));
+    out.push(disk_said(minutes));
     out
+}
+
+/// The steady p99 a minute is a stall in, us: P6's run of 2026-11-28 under
+/// `--sync always` had 2-10 such minutes an hour, each one stall of 0.3-3.8
+/// s, the servers' own p99 27-69 ms.
+const STALL_P99_US: f64 = 300_000.0;
+
+/// The disk under Docker's VM as the run read it a second at a time apart
+/// from the servers (`Disk`), and this host's free disk, said beside the
+/// verdicts and never judged: under `--sync always` every write waits for
+/// its fsync, and a minute's stall is the disk's where its slowest second's
+/// flushes were slow with it, the server's where they were not. A flush's
+/// time where the disk counts flushes, a write's where it counts none.
+fn disk_said(minutes: &[(u64, &HashMap<String, f64>)]) -> String {
+    let get = |m: &HashMap<String, f64>, k: &str| m.get(k).copied().filter(|x| *x >= 0.0);
+    let flushes = minutes
+        .iter()
+        .any(|(_, m)| get(m, "disk_flush_ms_max").is_some());
+    let (what, mean, max) = match flushes {
+        true => ("a flush", "disk_flush_ms", "disk_flush_ms_max"),
+        false => ("a write", "disk_write_ms", "disk_write_ms_max"),
+    };
+    let read: Vec<(u64, f64, f64, Option<f64>)> = minutes
+        .iter()
+        .filter_map(|(k, m)| Some((*k, get(m, mean)?, get(m, max)?, get(m, "p99"))))
+        .collect();
+    let disk = match read.iter().max_by(|a, b| a.2.total_cmp(&b.2)) {
+        None => "no line read it (lines from before it was read)".to_string(),
+        Some(&(at, _, top, _)) => {
+            // The slowest seconds of the minutes a stall was in, or not.
+            let col = |stall: bool| {
+                read.iter()
+                    .filter(|x| x.3.is_some_and(|p| (p >= STALL_P99_US) == stall))
+                    .map(|x| x.2)
+                    .collect::<Vec<_>>()
+            };
+            let (stalled, others) = (col(true), col(false));
+            format!(
+                "{what} {:.1} ms at the median minute, its slowest second {:.1} ms at the median and {top:.1} ms at the most (minute {at}); in the {} minutes whose steady p99 was {:.0} ms or more, the slowest second {} at the median, in the others {} -- a slow disk in both, a slow server in the p99 alone",
+                median(&read.iter().map(|x| x.1).collect::<Vec<_>>()),
+                median(&read.iter().map(|x| x.2).collect::<Vec<_>>()),
+                stalled.len(),
+                STALL_P99_US / 1e3,
+                match stalled.is_empty() {
+                    true => "none".to_string(),
+                    false => format!("{:.1} ms", median(&stalled)),
+                },
+                match others.is_empty() {
+                    true => "none".to_string(),
+                    false => format!("{:.1} ms", median(&others)),
+                }
+            )
+        }
+    };
+    let gib = |x: f64| x / 1073741824.0;
+    let free: Vec<(u64, f64)> = minutes
+        .iter()
+        .filter_map(|(k, m)| Some((*k, get(m, "host_free")?)))
+        .collect();
+    let host = match (
+        free.first(),
+        free.last(),
+        free.iter().min_by(|a, b| a.1.total_cmp(&b.1)),
+    ) {
+        (Some(a), Some(b), Some(least)) => format!(
+            "{:.1} GiB at minute {}, {:.1} at minute {}, the least {:.1} (minute {})",
+            gib(a.1),
+            a.0,
+            gib(b.1),
+            b.0,
+            gib(least.1),
+            least.0
+        ),
+        _ => "unknown".to_string(),
+    };
+    format!(
+        "the disk under Docker's VM, read a second at a time apart from the servers, not judged: {disk}; this host's free disk {host}"
+    )
 }
 
 /// Prints each run's verdicts: 0 when every run passed, 1 when one failed,
 /// 2 when the environment ended one (neither the server's pass nor its
-/// failure).
-fn report(path: &Path, only: Option<&str>) -> i32 {
+/// failure). With the run's log, its lines from before a compact's 504s
+/// were told from errors are judged again from it (`from_log`).
+fn report(path: &Path, only: Option<&str>, log: Option<&Path>) -> i32 {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    let runs = judge(&text, only);
+    let log = log.map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p:?}: {e}")));
+    let runs = judge_logged(&text, only, log.as_deref());
     if runs.is_empty() {
         println!("no soak run in {path:?}");
         return 1;
@@ -13709,6 +14495,19 @@ mod tests {
                     }
                 }),
                 vec![CRITERIA[22]],
+            ),
+            (
+                // Its reads held past their wait the compact's, the replica
+                // still behind `COMPACT_HOLD` after its end.
+                "a replica not back within its wait after a compact",
+                Box::new(|m, x| {
+                    if m == 221 {
+                        x.insert("compact_504", 134.0);
+                        x.insert("compact_holds", 1.0);
+                        x.insert("compact_r_back_ms", -1.0);
+                    }
+                }),
+                vec![CRITERIA[23]],
             ),
         ];
         for (name, tweak, want) in cases {
@@ -19053,6 +19852,492 @@ mod tests {
         let notes = judge(&synthetic(480, &|_, _| {}), None)[0].notes.join("\n");
         assert!(
             notes.contains("in the pool every operation shares"),
+            "{notes}"
+        );
+    }
+
+    /// P6's run of 2026-11-28 under `--sync always` at 50%: its compact of
+    /// minute 220 took 27.7 s, the replica fell 6.3 s behind and 134 reads
+    /// through it answered 504, each with the replica's status after it
+    /// past the change its 504 answered at. A compact's 504 is its own only
+    /// in it or `COMPACT_HOLD` after it, the replica's change advancing
+    /// between two looks; one standing still, or sent outside every
+    /// window, is an error, and one sent past a window that held reads
+    /// says the replica was not back within its wait.
+    #[test]
+    fn a_compacts_504_is_its_own_only_while_the_replica_advances_and_within_its_hold() {
+        let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
+        let s = 1_000_000_000u64;
+        let (from, to) = (13_182 * s, 13_210 * s);
+        let asked = std::cell::Cell::new(0);
+        let looked = &asked;
+        let again = |x: Option<u64>| {
+            move || {
+                looked.set(looked.get() + 1);
+                x
+            }
+        };
+        // No compact asked yet: an error.
+        assert_eq!(
+            sh.compact_504(from, Some(100), Some(112), &mut again(None)),
+            None
+        );
+        sh.hold_open(from);
+        let minute = from / (60 * s) + 1;
+        // The replica's status past the change its 504 answered at: the
+        // compact's, the second look never asked.
+        assert_eq!(
+            sh.compact_504(from + 9 * s, Some(100), Some(112), &mut again(None)),
+            Some((minute, true))
+        );
+        assert_eq!(looked.get(), 0);
+        // The two one: a quarter second later it moved, so it advanced.
+        assert_eq!(
+            sh.compact_504(from + 10 * s, Some(200), Some(200), &mut again(Some(204))),
+            Some((minute, true))
+        );
+        assert_eq!(looked.get(), 1);
+        // Standing still between the 504 and both looks after it: an error.
+        assert_eq!(
+            sh.compact_504(from + 11 * s, Some(300), Some(300), &mut again(Some(300))),
+            Some((minute, false))
+        );
+        // A 504 that said no change can tell nothing: an error.
+        assert_eq!(
+            sh.compact_504(from + 12 * s, None, Some(300), &mut again(Some(301))),
+            Some((minute, false))
+        );
+        sh.hold_close(to);
+        // Within its hold after the end: its own, the latest so far.
+        assert_eq!(
+            sh.compact_504(to + s, Some(400), Some(401), &mut again(None)),
+            Some((minute, true))
+        );
+        // Before the compact was asked, and long after it: errors, and the
+        // latter no word on the compact.
+        assert_eq!(
+            sh.compact_504(from - s, Some(1), Some(2), &mut again(None)),
+            None
+        );
+        assert_eq!(
+            sh.compact_504(to + 60 * s, Some(1), Some(2), &mut again(None)),
+            None
+        );
+        let h = sh.holds.lock().unwrap()[0];
+        assert_eq!((h.held, h.last, h.late), (3, to + s, None));
+        assert_eq!(sh.compact_504.load(Ordering::SeqCst), 3);
+        assert_eq!(h.back_ms(), 1_000);
+        // Said once every read it could hold had its answer: not before.
+        let doings = Doings::default();
+        let wait = fennec_http::AFTER_WAIT.as_nanos() as u64;
+        let due = to + COMPACT_HOLD + 2 * wait + s;
+        assert!(hold_look(&sh, &doings, due - 1, false).is_empty());
+        let said = hold_look(&sh, &doings, due, false);
+        assert_eq!(said.len(), 1);
+        assert_eq!(
+            hold_said(&said[0]),
+            format!(
+                "the compact asked at minute {minute} (28.0 s) held 3 reads through the replica past their 5 s wait, the replica's change advancing, counted with it and not as errors; the replica answered within its wait again 1.0 s after its end, the bound 10 s"
+            )
+        );
+        let mut v = Vec::new();
+        figures_onto(&doings, &mut v);
+        assert_eq!(
+            v,
+            vec![
+                ("compact_holds", "1".to_string()),
+                ("compact_r_back_ms", "1000".to_string())
+            ]
+        );
+        assert!(hold_look(&sh, &doings, due + 60 * s, true).is_empty());
+        // The next compact: its replica still past its wait a moment after
+        // its hold. That read is an error, and the compact's line says the
+        // replica was not back.
+        let (from, to) = (14_382 * s, 14_400 * s);
+        sh.hold_open(from);
+        sh.hold_close(to);
+        assert!(sh
+            .compact_504(to + 5 * s, Some(10), Some(11), &mut again(None))
+            .is_some_and(|x| x.1));
+        let past = to + COMPACT_HOLD + s / 10;
+        assert_eq!(
+            sh.compact_504(past, Some(20), Some(21), &mut again(None)),
+            None
+        );
+        let h = sh.holds.lock().unwrap()[1];
+        assert_eq!((h.held, h.late, h.back_ms()), (1, Some(past), -1));
+        let said = hold_look(&sh, &doings, to + 60 * s, false);
+        assert!(
+            hold_said(&said[0]).ends_with(
+                "the replica NOT back within its wait 10 s after its end: a read sent 10.1 s after it answered 504 too, an error"
+            ),
+            "{}",
+            hold_said(&said[0])
+        );
+        // Two said on one line: their counts added, -1 over any time.
+        let doings = Doings::default();
+        doings.figure("compact_holds", "1".into());
+        doings.figure("compact_r_back_ms", "2500".into());
+        doings.figure("compact_holds", "1".into());
+        doings.figure("compact_r_back_ms", "-1".into());
+        let mut v = Vec::new();
+        figures_onto(&doings, &mut v);
+        assert_eq!(
+            v,
+            vec![
+                ("compact_holds", "2".to_string()),
+                ("compact_r_back_ms", "-1".to_string())
+            ]
+        );
+    }
+
+    /// The report: a compact's reads held past their wait are not errors,
+    /// said on "no error" and on a line of their own, which fails a replica
+    /// not back within its wait `COMPACT_HOLD` after the compact's end.
+    #[test]
+    fn a_compacts_504s_are_judged_on_their_own_line() {
+        // Minute 221's shape: 134 of them, the replica back a second after
+        // the compact's end.
+        let shape = synthetic(480, &|m, x| {
+            if m == 221 {
+                x.insert("compact_504", 134.0);
+                x.insert("compact_holds", 1.0);
+                x.insert("compact_r_back_ms", 1_000.0);
+            }
+        });
+        assert_eq!(failing(&shape), Vec::<&str>::new());
+        let (ok, said) = verdict(&shape, CRITERIA[9]);
+        assert!(
+            ok && said.contains("; 134 reads through the replica a 504 answered in a compact of the run's or within 10 s of its end, the replica's change advancing, counted with it (below)"),
+            "{said}"
+        );
+        let (ok, said) = verdict(&shape, CRITERIA[23]);
+        assert!(ok, "{said}");
+        assert_eq!(
+            said,
+            "1 of the run's compacts held 134 reads through the replica past their wait, the replica's change advancing; the replica within its wait again 1.0 s after a compact's end at the most, the bound 10 s"
+        );
+        // The same reads counted as errors -- a replica standing still, or
+        // a 504 outside every compact's window -- fail "no error".
+        let errors = synthetic(480, &|m, x| {
+            if m == 221 {
+                x.insert("errors", 134.0);
+            }
+        });
+        assert_eq!(failing(&errors), vec![CRITERIA[9]]);
+        // The replica not back: its line fails, naming the minute.
+        let late = synthetic(480, &|m, x| {
+            if m == 221 {
+                x.insert("compact_504", 134.0);
+                x.insert("compact_holds", 1.0);
+                x.insert("compact_r_back_ms", -1.0);
+            }
+            if m == 222 {
+                x.insert("errors", 3.0);
+            }
+        });
+        assert_eq!(failing(&late), vec![CRITERIA[9], CRITERIA[23]]);
+        let (_, said) = verdict(&late, CRITERIA[23]);
+        assert!(
+            said.ends_with("; NOT back within it at minutes 221"),
+            "{said}"
+        );
+        // None held: said so.
+        let (ok, said) = verdict(&synthetic(480, &|_, _| {}), CRITERIA[23]);
+        assert!(
+            ok && said == "no compact of the run's held a read through the replica past its wait",
+            "{said}"
+        );
+    }
+
+    /// Lines from before a compact's 504s were told from errors, judged
+    /// again with the run's log: its 504 lines carry both servers'
+    /// statuses, and the replica's past the change the 504 answered at is
+    /// its change advancing.
+    #[test]
+    fn lines_from_before_are_judged_again_with_the_runs_log() {
+        let old = synthetic(480, &|m, x| {
+            if m == 221 {
+                x.insert("errors", 134.0);
+            }
+            if m == u64::MAX {
+                x.insert("errors", 134.0);
+            }
+        });
+        let line = |seq: u64, replica: u64| {
+            format!(
+                "soak: get usertable where id = $1: 504 {{\"error\":\"change {} has not reached this server in the wait\",\"seq\":{seq},\"history\":\"1-9a\"}}; the primary then {{\"role\":\"primary\",\"seq\":{},\"durable\":{}}}; the replica {{\"role\":\"replica\",\"seq\":{replica},\"connected\":true}}\n",
+                seq + 60,
+                seq + 3_800,
+                seq + 3_790
+            )
+        };
+        let log = |replica_moved: u64, at: u64| {
+            let mut t = String::from(
+                "2026-11-28 23:34 t1: 480 minutes at 1454 a second, 50% of the peak\n",
+            );
+            for m in 1..=480u64 {
+                if m == at {
+                    for i in 0..134 {
+                        t.push_str(&line(
+                            11_589_927 + 10 * i,
+                            11_589_927 + 10 * i + replica_moved,
+                        ));
+                    }
+                }
+                t.push_str(&format!("soak: {m:4} min: 1454 ops/s, p99 41157 us\n"));
+            }
+            t.push_str("run t1 (250:50): 480 minutes, finished\n");
+            t
+        };
+        assert_eq!(
+            log_504s(&log(12, 221), "t1"),
+            BTreeMap::from([(221, (134, 0))])
+        );
+        let judged = |log: &str| {
+            let j = judge_logged(&old, None, Some(log));
+            j[0].verdicts
+                .iter()
+                .filter(|v| !v.1)
+                .map(|v| v.0)
+                .collect::<Vec<_>>()
+        };
+        // Without the log, as before: errors.
+        assert_eq!(failing(&old), vec![CRITERIA[9]]);
+        // With it: the compact's, its line read at the minute.
+        assert_eq!(judged(&log(12, 221)), Vec::<&str>::new());
+        let j = judge_logged(&old, None, Some(&log(12, 221)));
+        let said = &j[0]
+            .verdicts
+            .iter()
+            .find(|v| v.0 == CRITERIA[23])
+            .unwrap()
+            .2;
+        assert_eq!(
+            said,
+            "1 of the run's compacts held 134 reads through the replica past their wait, the replica's change advancing; read from the run's log at the minute (lines from before it was measured, the 10 s bound not checked): the next line clean after 1 of 1"
+        );
+        // The replica's change standing still: errors still.
+        assert_eq!(
+            log_504s(&log(0, 221), "t1"),
+            BTreeMap::from([(221, (0, 134))])
+        );
+        assert_eq!(judged(&log(0, 221)), vec![CRITERIA[9]]);
+        // In a minute no compact of the run's was near: errors still.
+        let far = synthetic(480, &|m, x| {
+            if m == 230 || m == u64::MAX {
+                x.insert("errors", 134.0);
+            }
+        });
+        let j = judge_logged(&far, None, Some(&log(12, 230)));
+        assert!(!j[0].verdicts.iter().find(|v| v.0 == CRITERIA[9]).unwrap().1);
+        // The next line holding errors too: not back by it.
+        let next = synthetic(480, &|m, x| {
+            if m == 221 || m == 222 {
+                x.insert("errors", 134.0);
+            }
+            if m == u64::MAX {
+                x.insert("errors", 268.0);
+            }
+        });
+        let j = judge_logged(&next, None, Some(&log(12, 221)));
+        let failed: Vec<&str> = j[0].verdicts.iter().filter(|v| !v.1).map(|v| v.0).collect();
+        assert_eq!(failed, vec![CRITERIA[9], CRITERIA[23]]);
+        // A log's other run, and a 504 a catch-up already judged, are not
+        // read.
+        let other = log(12, 221)
+            .replace("t1:", "t2:")
+            .replace("run t1", "run t2");
+        assert_eq!(log_504s(&other, "t1"), BTreeMap::new());
+        // A log of the harness's own, naming no run: read from its start.
+        let own = log(12, 221).replace("2026-11-28 23:34 t1: 480 minutes at", "soak: at");
+        assert_eq!(log_504s(&own, "t1"), BTreeMap::from([(221, (134, 0))]));
+        let caught = log(12, 221).replace(
+            "; the primary then",
+            "; sent in the catch-up of minute 210's restart, the replica's change not seen to advance in the 5 s before; the primary then",
+        );
+        assert_eq!(log_504s(&caught, "t1"), BTreeMap::new());
+    }
+
+    /// The primary's memory beyond what it holds, when the engine's count
+    /// steps a look after its anonymous memory: P6's run of 2026-11-28 at
+    /// 50% failed its life 4 at +5.2% on it. A leak must still fail, in
+    /// steps the engine does not take and smoothly.
+    #[test]
+    fn the_engines_step_a_look_late_is_no_rise_and_a_leak_still_fails() {
+        let cap = 64.0 * 1048576.0;
+        let mb = 1048576.0;
+        // Each line's anonymous memory past the engine's count, and the
+        // engine's count grown, both in it.
+        let run = |extra: &dyn Fn(u64) -> (f64, f64)| {
+            synthetic(480, &|m, x| {
+                if m == 0 || m == u64::MAX {
+                    return;
+                }
+                let (life, i) = ((m - 1) / 30, ((m - 1) % 30) as f64);
+                let compacts = ((m - 1) / 20) as f64;
+                x.insert("file", 1.0e9 + 3e6 * m as f64 - 50e6 * compacts);
+                x.insert("seq", 3750.0 * m as f64);
+                let held = match life {
+                    0 => cap,
+                    _ => (3e6 * (i + 1.0)).min(cap),
+                };
+                let feed = held * (1.0 + 3750.0 / 3e6 * 48.0);
+                let (anon, engine) = extra(m);
+                x.insert("memory_bytes", 30e6 + engine);
+                x.insert("rss_anon", 15e6 + 30e6 + engine + feed + anon);
+            })
+        };
+        let memory = |text: &str| verdict(text, CRITERIA[5]);
+        // Life 2's stretch of lines 65-80 as life 4's of 125-140 was: the
+        // anonymous memory +7.3 MB at line 77 and +8.8 MB more at 79, the
+        // engine's count +16.1 MB at 80, its last.
+        let late = run(&|m| match m {
+            77..=78 => (7.3 * mb, 0.0),
+            79 => (16.1 * mb, 0.0),
+            80..=90 => (0.0, 16.1 * mb),
+            _ => (0.0, 0.0),
+        });
+        let (ok, said) = memory(&late);
+        assert!(ok, "{said}");
+        assert!(
+            said.contains("16 of 16 lives") && said.contains(", the most +0.0% of a life's"),
+            "{said}"
+        );
+        // Read each with its own count alone, it failed.
+        let own: f64 = said
+            .split("the lesser of its looks as read (+")
+            .nth(1)
+            .and_then(|r| r.split('%').next())
+            .and_then(|x| x.parse().ok())
+            .unwrap();
+        assert!(own > 5.0, "{said}");
+        // Its anonymous memory stepping +8 MB every five looks, the
+        // engine's count flat: a leak whichever way it is read.
+        let steps = run(&|m| (8.0 * mb * (((m - 1) % 30) / 5) as f64, 0.0));
+        let (ok, said) = memory(&steps);
+        assert!(!ok, "{said}");
+        // And growing smoothly, +6% of its memory over a stretch.
+        let smooth = run(&|m| (0.35 * mb * ((m - 1) % 30) as f64, 0.0));
+        let (ok, said) = memory(&smooth);
+        assert!(!ok, "{said}");
+        // The engine's own growing with the anonymous memory, the same
+        // look: what it holds, never a leak.
+        let held = run(&|m| (0.0, 0.6 * mb * ((m - 1) % 30) as f64));
+        let (ok, said) = memory(&held);
+        assert!(ok, "{said}");
+    }
+
+    /// The disk under Docker's VM, read by the replica's memory watch a
+    /// second at a time: its whole disks' writes and flushes, a
+    /// partition's in its disk's.
+    #[test]
+    fn the_disk_is_read_a_second_at_a_time_apart_from_the_servers() {
+        assert_eq!(
+            DiskSample::parse("D vda 10 100 50 4 8 vda1 10 100 50 4 8 vdb 1 2 3 0 0"),
+            Some(DiskSample {
+                writes: 11,
+                sectors: 102,
+                write_ms: 53,
+                flushes: 4,
+                flush_ms: 8
+            })
+        );
+        assert_eq!(
+            DiskSample::parse(
+                "D nvme0n1 5 6 7 8 9 nvme0n1p1 5 6 7 8 9 sda 1 1 1 1 1 sda2 1 1 1 1 1"
+            )
+            .map(|d| d.writes),
+            Some(6)
+        );
+        assert_eq!(DiskSample::parse("D"), None);
+        assert_eq!(DiskSample::parse("D vda 1 2 3"), None);
+        assert_eq!(DiskSample::parse("M 1 2 3 4 5"), None);
+        // Each second's mean flush and write, and the minute's most.
+        let mut d = Disk::default();
+        let at = |w: u64, sec: u64, wms: u64, f: u64, fms: u64| DiskSample {
+            writes: w,
+            sectors: sec,
+            write_ms: wms,
+            flushes: f,
+            flush_ms: fms,
+        };
+        d.sample(1, at(100, 0, 100, 50, 50));
+        assert_eq!(d.minute, None);
+        d.sample(2, at(200, 2048, 200, 100, 100));
+        // One stalled flush of 3 s among a second's ten.
+        d.sample(3, at(210, 4096, 3_210, 110, 3_100));
+        assert_eq!(d.second, Some((3, Some(300.0), Some(301.0), 1.0)));
+        // Counters that fell, a VM started again: no span.
+        d.sample(4, at(5, 0, 5, 1, 1));
+        let x = d.minute.take().unwrap();
+        assert_eq!((x.n, x.flushes, x.flush_ms), (2, 60, 3_050));
+        assert_eq!(
+            (x.flush_max, x.write_max, x.mib_max),
+            (Some(300.0), Some(301.0), 1.0)
+        );
+        // The watch's script, with the shell's built-ins alone: loop and
+        // optical devices left out, a kernel that counts no flushes 0.
+        let dir = std::env::temp_dir().join(format!("soak-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stats = dir.join("diskstats");
+        std::fs::write(
+            &stats,
+            "   7       0 loop0 5 0 10 0 0 0 0 0 0 4 0 0 0 0 0 0 0\n \
+             254       0 vda 900 10 7000 300 4000 200 90000 2500 0 3000 2800 0 0 0 0 1500 900\n \
+             254       1 vda1 800 10 6000 280 3900 200 89000 2400 0 2900 2700 0 0 0 0 0 0\n \
+              11       0 sr0 3 0 6 1 0 0 0 0 0 1 1\n \
+             254      16 vdb 10 0 80 2 20 0 160 9 0 11 11\n",
+        )
+        .unwrap();
+        let script = DISK_LOOK.replace("/proc/diskstats", stats.to_str().unwrap());
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            said.trim_end(),
+            "D vda 4000 90000 2500 1500 900 vda1 3900 89000 2400 0 0 vdb 20 160 9 0 0"
+        );
+        assert_eq!(
+            DiskSample::parse(said.trim_end()),
+            Some(at(4020, 90160, 2509, 1500, 900))
+        );
+        // The replica's watch reads it, the primary's -- ended at each
+        // kill -- does not.
+        let script_of = |disk: bool| mem_args("w", "s", disk).pop().unwrap();
+        assert!(
+            script_of(true).contains("/proc/diskstats")
+                && script_of(true).contains("echo \"D$s\"; sleep 1;")
+        );
+        assert!(
+            !script_of(false).contains("diskstats") && script_of(false).contains("$j\"; sleep 1;")
+        );
+        // Said beside the verdicts, never judged: a stalled minute's
+        // slowest second against the others'.
+        let text = synthetic(480, &|m, x| {
+            if m > 0 && m < u64::MAX {
+                x.insert("disk_n", 60.0);
+                x.insert("disk_flush_ms", 0.8);
+                x.insert("disk_flush_ms_max", if m == 300 { 2_900.0 } else { 3.0 });
+                x.insert("disk_write_ms", 0.5);
+                x.insert("disk_write_ms_max", 4.0);
+                x.insert("host_free", (17.5 - m as f64 / 160.0) * 1073741824.0);
+                x.insert("p99", if m == 300 { 3_100_000.0 } else { 40_000.0 });
+            }
+        });
+        assert_eq!(failing(&text), Vec::<&str>::new());
+        let notes = judge(&text, None)[0].notes.join("\n");
+        assert!(
+            notes.contains("the disk under Docker's VM, read a second at a time apart from the servers, not judged: a flush 0.8 ms at the median minute, its slowest second 3.0 ms at the median and 2900.0 ms at the most (minute 300); in the 1 minutes whose steady p99 was 300 ms or more, the slowest second 2900.0 ms at the median, in the others 3.0 ms -- a slow disk in both, a slow server in the p99 alone; this host's free disk 17.5 GiB at minute 1, 14.5 at minute 480, the least 14.5 (minute 480)"),
+            "{notes}"
+        );
+        let notes = judge(&synthetic(480, &|_, _| {}), None)[0].notes.join("\n");
+        assert!(
+            notes.contains("the disk under Docker's VM, read a second at a time apart from the servers, not judged: no line read it (lines from before it was read); this host's free disk unknown"),
             "{notes}"
         );
     }
