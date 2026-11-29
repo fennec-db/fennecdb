@@ -1032,13 +1032,13 @@ from id 1, 4 bytes a slot, and a map for ids past the gap from its end --
 so it leaked as that index did: a collection whose ids climb while its
 oldest rows go kept a slot in each for every id it ever gave. 500 live
 rows while 20 000 ids were given, one in and the oldest out, held 131 072
-bytes in each map where the live rows' slots take 2 000
-(`engine::doc_floor`, below). A graph rebuilt once its tombstones
-outnumber its live nodes starts a fresh map, which lays those ids out in
-its map past the gap, so its nodes' map leaked only between rebuilds; the
-text index's lengths leaked for the process's life, and so did a graph's
-where nothing rebuilt it: the browser module, a native database with no
-compactor.
+bytes in each map where the live rows' slots take 2 000; with the floor
+each held 4 192 to 7 072 (`engine::doc_floor`, below). A graph rebuilt
+once its tombstones outnumber its live nodes starts a fresh map, which
+lays those ids out in its map past the gap, so its nodes' map leaked only
+between rebuilds; the text index's lengths leaked for the process's life,
+and so did a graph's where nothing rebuilt it: a native database with no
+compactor, a page that never compacts.
 
 Now each map's array has a floor, the id floor's design where it fits.
 The array is a suffix of main's, ending where it ends: `dense[id -
@@ -1054,7 +1054,7 @@ writes land and taken on to the first held slot when a cut is asked
 cut. The array grows within main's room past the floor and a cut keeps
 its allocation only within it (`DocMap::grow`, `DocMap::cut`, `room`). An
 id written below the floor goes in a map of its own (`under`) until that
-map's box and buckets cost more than the floor's slots, 4 bytes each,
+map's buckets cost more than the floor's slots, 4 bytes each,
 asked at every write below it; then the floor drops to 1 in one step,
 main's array laid out in main's room (`DocMap::over_floor`,
 `DocMap::dropped`). The map takes 17 bytes a bucket, 19 to 39 an id, so
@@ -1084,7 +1084,53 @@ a hash probe each where main read a slot. Its ids are its index's
 documents, which are the store's, so its cuts follow the store's queue;
 where a field is in few rows, its own first half rules it.
 
-**What it costs.** COSTS
+**What it costs.** Memory is never above main's (below). A lookup
+subtracts the floor where main's subtracted 1, a load more, and a miss
+past the end asks whether either map holds an id before it probes one
+(`DocMap::get`); an insert or a delete into the first half adds or takes
+one from its count. A cut copies the live slots, 4 bytes each, once the
+first half is empty, so each slot moves once for each run of deletes as
+long as the live rows; a drop copies main's array whole, 40 MB at ten
+million slots, after a tenth to a fifth of the floor's ids were written
+below it. Ids below the floor kept in the sparse map would grow it past
+main's doubling, as they did the id index's (above), so they are kept
+apart here too. A cut asked at the delete that empties the first half would
+need no engine call, but a refused delete of the oldest rows put back
+would write each of them below the floor, and a drop would follow. A cut
+asked only where the id index cuts misses a map whose own first half
+empties first -- a field few rows hold, a row without it at the store's
+start -- and an open lays the id index out anew where the maps keep
+theirs.
+
+Timings, release builds on this M1, main's and this one in turns, each run
+begun under a load of 3 and one whose load rose past 3.3 dropped:
+`make search-bench`, 100 000 documents, the text index built by the first
+`match` in 141.0 to 146.6 ms, 141.5 the median of four, against main's
+140.4 to 141.7, 141.4 of five; `match limit 10` 0.054 to 0.055 ms a query
+against 0.056, and one run 0.072 whose `match` with `highlight()` beside
+it took 0.070, where the work is the same and more -- a core, not the
+code; `match` over the 2.5% a `@hash` filter keeps 0.162 to 0.164 against
+0.164 to 0.165. `make bench`, 100 000 vectors of 128 dimensions, its
+writes 4.68, 3.54 and 3.36 s against main's 4.84, 3.64 and 3.33 in the
+same turns, `near` at p50 0.109, 0.073 and 0.065 ms against 0.111, 0.078
+and 0.059: the machine's drift from turn to turn, not either build's.
+
+The browser module, every feature, is 872 209 bytes, 299 001 brotli
+(`make wasm-sizes JSON=1`), 2 752 and 962 more than main's 869 457 and
+298 039, 0.32% each: its code 2 641 bytes more, 1 782 of them the
+store's, the engine's call 250, the copies of hashbrown's and `Vec`'s
+generics the map below the floor and the cut take 547. `text` alone adds 2 461 bytes and 984 brotli more than it
+did, `vector` alone 2 572 and 809, and the module with none is main's to
+the byte raw, 8 bytes more brotli, panic locations' line numbers. The
+docs' figures of the module moved with it: 353 KB gzipped and 292 KB
+brotli where main's 351.9 and 291.1 were still quoted as 349 and 289,
+within the 1% the site's build allows, which this passed. `fennec-server` as this M1
+builds it (aarch64-apple-darwin, release) is main's 7 306 032 bytes, its
+code 4 864 bytes more within the pages it ends in and its unwind and
+exception tables 436; CI's build job holds the x86_64 musl one to its
+budget (`tools/size-budgets.json`). What the bytes buy: a
+climbing collection's text and vector indexes the size of their live
+rows, as its id index is.
 
 A `sessions`-like churn, a million ids given and 3 000 live at any time,
 in a queue and in `@ttl` sweeps of 55: main's map 4 194 304 bytes at its
@@ -1105,13 +1151,26 @@ cleared. After every write the map's bytes are at or under main's as
 main's at a floor of 1 and main's room past the floor above it, its sparse
 map main's to its room and its count main's; after each phase every id
 reads back from both and the map's entries are the model's. Its 40 seeds
-make 718 cuts, write 32 576 ids below a floor and drop 11 floors.
+make 3 474 cuts, write 37 096 ids below a floor and drop 10 floors, in 40
+s of a debug build; `FENNEC_DOC_FLOOR_SEEDS` runs more,
+`FENNEC_DOC_FLOOR_SEED` the one a failure names. Tests of their own hold
+a queue's cut and its drop in main's room, a sparse number the array grew
+over moved into the map below a floor raised past it, the oracle's
+reading of a churned map and the `sessions` churn above.
 `engine::doc_floor` holds the engine's side: no cut inside a block, a
 block put back after deletes that would have cut writing nothing below a
 floor, a replica cutting at no frame inside a refused record, a row
 written below the floor reading back from both maps, and the measure
 above, each map within four times the live rows' slots past the first
 cuts.
+
+Each of these, applied alone, fails them at the default seeds: growth
+past main's room (the property test), no drop and the drop's map counted
+at half its bytes (it and the queue's test), a cut keeping room past
+main's (it, the queue's, the `sessions` churn and the engine's measure).
+A sparse number left in the sparse map as its id goes below the floor
+passed the property test's seeds, which never wrote an id the array had
+grown over once the floor passed it; the test written for it fails.
 
 ### Dropped places
 
