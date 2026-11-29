@@ -179,10 +179,18 @@ clocks by the messages that waited behind no write: the hello that opens the
 stream, and the keep-alives a primary sends after two seconds with nothing
 to send, never one of them alone where an earlier one is at hand. A clock
 stepped on either side is followed within 20 seconds of a stream that has
-nothing to send, at the second keep-alive after a busy spell, or when the
-replica connects again. While the stream stays busy no such message comes,
-so a step reads as lag (or hides as much of it) until the next quiet moment
-or reconnect; run NTP on both machines.</p>
+nothing to send, or at the second keep-alive after a busy spell. At a
+reconnect a step forward is followed at once, and a step back at the first
+keep-alive after it, or, on a primary written more often than every two
+seconds, which sends none, at the second reconnect. While the stream stays
+busy no such message comes, so a step reads as lag (or hides as much of it)
+until then; run NTP on both machines. A hello or keep-alive held up on its
+way makes the figure read short by its own delay, for as long as the stream
+stays busy behind it, where it is the only one to compare by — on a
+replica's first connection after each start, until its first keep-alive —
+and two held up that confirm each other make it read short by the lesser
+of their delays (<a href="replication.html">Replication</a>, under the
+status).</p>
 </details>
 
 <h2 id="slow">Slow statements</h2>

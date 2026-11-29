@@ -933,12 +933,24 @@ an earlier one is at hand. So a difference between the clocks is not taken
 for lag, and a backlog, however long it lasts, is never taken for a
 difference between them. A clock stepped on either side is followed within
 20 seconds of a stream with nothing to send, at the second keep-alive after
-a busy spell, or when the replica connects again (at its first keep-alive,
-where the primary's clock went back). While the stream stays busy, the step
-reads as lag, or hides as much of it, until then. On a replica's first
-connection, until its first keep-alive, the hello is the only message to
-compare by: a hello held up on its way hides that much lag until
+a busy spell, or when the replica connects again: at once where the
+primary's clock went forward, and where it went back at the first
+keep-alive after the reconnect, or, on a primary written more often than
+every 2 seconds, which sends none, at the second reconnect. While the
+stream stays busy, the step reads as lag, or hides as much of it, until
 then.</p>
+
+<p>A hello or keep-alive held up on its way makes <code>lag_ms</code> read
+short by its own delay, for as long as the stream stays busy behind it,
+where nothing else is at hand to compare by. A replica's first connection
+— each start of the replica, and each open of a following tenant on a node
+— has only its hello until its first keep-alive, and a primary written more
+often than every 2 seconds sends none: with the hello 800 ms late, a
+3-second lag read 2.2 seconds an hour on. Two such messages, each held up,
+hide the lesser of their delays: a reconnect whose hello and first
+keep-alive both came 800 ms late read a 3-second lag as 2.2 seconds, and
+two keep-alives each 1.2 seconds late after a busy spell read a 4-second
+lag as 2.8.</p>
 </details>
 
 <h2>Flags</h2>
