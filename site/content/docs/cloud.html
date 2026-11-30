@@ -173,6 +173,17 @@ zone, <code>fennec-server</code> as a systemd service.</p>
 sudo mkdir -p /var/lib/fennecdb
 echo "UUID=$(sudo blkid -s UUID -o value /dev/nvme1n1) /var/lib/fennecdb ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab
 sudo mount -a</pre>
+    <p>Trim the volume on a timer rather than with the <code>discard</code>
+    mount option: <code>defaults</code> leaves it out, and
+    <code>sudo systemctl enable --now fstrim.timer</code> trims every
+    week. With <code>discard</code> a file's blocks are discarded as it
+    goes, and on a disk that discards slowly the reads and fsyncs queued
+    behind them wait: about a quarter of a second for each gigabyte freed,
+    measured in Docker Desktop's VM, which mounts its disk so. The server
+    lets go of a file a compact replaced, or a tenant deleted, a few
+    megabytes at a time, so its own pauses stay short there too; another
+    program freeing a large file on the same disk is not paced. To see
+    whether a mount discards, <code>findmnt -no OPTIONS /var/lib/fennecdb</code>.</p>
   </li>
   <li>
     <p>Install the programs (<a href="/docs/install#debian-and-fedora">a

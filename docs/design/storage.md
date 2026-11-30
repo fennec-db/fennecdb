@@ -542,7 +542,9 @@ took 3.0-3.3 s on this 8 GB Mac, the writer beside it at 11-15k, and its
 pages were out of memory again by the swap, the 2 s after it at 21-39k;
 asked for, 0.6-0.8 s and 90-150k; left to the readers, the read p50 went 2
 -> 100 us for two seconds), and the stores it replaces are dropped after the
-lock (their unmapping was 10-15 ms of it). Under the lock: the last few ids,
+lock (their unmapping was 10-15 ms of it); the file they mapped is let go
+of a step at a time once nothing maps it ([a replaced file let go of in
+steps](#a-replaced-file-let-go-of-in-steps)). Under the lock: the last few ids,
 the side file's fsync and the rename, 6.1-12.6 ms over a 1 GB file and
 13.7-15.7 durable (`make compact-bench`: 5M updates of a field over a
 million 1 KB records from one writer, buffered, the file 1.03 -> 2.1-3.0 ->
@@ -1725,6 +1727,115 @@ Leaving the pages to the kernel's dirty
 throttling, as main did: the 80 MiB above. The kernel counts the clean
 pages a cgroup could drop as room for dirty ones, and a compact reading
 the old file fills the cache with just those.
+
+### A replaced file let go of in steps
+
+**The file a rewrite replaced is emptied a step at a time, then closed**
+(`fs::release`, Linux and Android). A compact, a checkpoint or an image a
+replica adopts renames a new file over the database's, and the old one,
+unlinked, went with its last handle: the sink's, closed at the swap, or the
+last mapping of it, a store's dropped after the lock or a pin's. On a file
+system mounted with `discard` -- Docker Desktop's VM mounts its ext4 so
+(`/dev/vda1 /data ext4 rw,relatime,discard`), as some distributions and
+cloud images do -- that close freed every block at once, and ext4 sends
+their discards as the journal commits, the commit waiting on them
+(`submit_bio_wait`): every fsync behind that commit, and every read the
+disk queued behind the discards, waited. The P6 soak's `--sync always`
+server paused whole for 0.25 to 0.4 s, every connection on a futex behind
+the thread holding the write lock or the sink's disk, which sat in D state
+on a page fault (`folio_wait_bit_common`) or the sync log's fsync; 14 of
+16 compacts of its replica, on the same disk, ended within a second of a
+pause of the primary. In a bounded repro -- the server `--sync always` in
+512 MB, 600 000 records and a 20 000-row `@hnsw` collection, 1 000
+requests a second on 32 connections -- 1.5 GB freed on the same disk
+paused it 252-351 ms, 1 GB 257 ms, and the primary's own `compact
+usertable` (758 -> 630 MB), whose old file and side files went with 960
+MB of discards, 233 ms: about 0.25 s a gigabyte. RocksDB meets the same
+with its deleted files (`DeleteScheduler`, truncated by
+`bytes_max_delete_chunk`).
+
+Now the sink hands the old file's handle to `fs::release` at the swap, and
+one thread -- the system's (`pthread_create`, as a compact's steps'),
+detached, made when there is a file and ending when there is none -- cuts
+it `STEP` at a time with `ftruncate`, each step fsynced so that its
+discards go out in a commit of their own rather than with the next steps'
+at the database's next sync, `PACE` apart, one step a pace whatever the
+number of files, and closes it once a step is left -- at once where the
+volume has less room left than the file holds (`free_bytes`): a write
+refused for room is a storage error, which stops every write until the
+database is opened again, where a pause is a pause. Nothing is held
+across a step: the swap's push of the handle is a `statx`, a lock and a
+push under the write lock, where the close was. Where the thread cannot
+be made the file is closed as before; on macOS and Windows it always is
+-- APFS and NTFS issue no discard as a file goes, trimming later on their
+own.
+
+*Never under a mapping.* A page of a mapping past its file's end is the
+process's end to read (`SIGBUS`), and the old file stays mapped after the
+swap by whatever read it: the stores until they are dropped after the
+lock, a pin (`Database::pin`, [pinned reads](engine.md#pinned-reads)) --
+a long read, a stream's seed, an image a replica or a backup takes
+(`pin_image`) -- for as long as it runs. Each holds the mapping by an
+`Arc` (`store::Base`), and its last drop is the `munmap`; so every
+`Mapping` notes its file's device and inode in a list as it is made and
+takes them out after its `munmap` (`release::mapping`, `unmapped`), and the
+thread cuts nothing while the list names the file, looking again with a
+backoff to one look every 5 s. A pin held across a compact is the test
+(`tests/release.rs`): the thread looks and waits, the old file's length
+unchanged as `/proc/self/fd` shows it, the pin reads every page; once the
+pin goes, the file is cut in steps. With the wait taken out the pin's
+read was `SIGBUS`. Rejected: a token each mapping of the sink's file held,
+dropped with the last -- the side file's mapping, which the stores read
+after an image is adopted, is made before the file is the sink's, and a
+mapping made any other way (a read-only open, an archive's end) would
+have held none; and `/proc/self/maps`, which over overlayfs names the
+inode beneath the overlay, not the one the handle's `fstat` names.
+
+*Never under another open.* Another process may hold the old file too: a
+`fennec --read-only`, `fennec mcp --read-only` or `fennec types` maps it
+(they take no lock, [single writer](engine.md#single-writer)), and a `cp`
+of the file reads it -- cut, the first is `SIGBUS` and the second a copy
+cut short, where before both read the file as it stood. A write lease is
+granted only where no other open of the inode stands (`F_SETLEASE`,
+`F_WRLCK`: Linux 5.3's counts of the opens to read and to write, a
+mapping's open among them until it goes), so the thread takes one and
+lets it go at once, and cuts only after one was granted; nothing can open
+the file after, no name leading to it, but through `/proc/<pid>/fd`.
+Refused for 5 s once no mapping holds it, the file is closed as it is,
+its space then the other holder's to free, as before; a file system that
+grants none (NFS, FUSE), a file the server's user does not own, or leases
+turned off: closed as it is at once. A file a hard link still names
+(`st_nlink` above 0) is no file to free, and closed; one a step would
+take whole, too.
+
+*Every way a large file goes.* The compact's swap (`FileSink::swap_in`,
+which a checkpoint, a compact under the lock or beside the database, a
+replica's image adopted -- `Database::adopt`, `adopt_side`, a reseed's
+too -- and the native library's and a tenant's all take); a deleted
+tenant's file, a move's source after its flip among them
+(`fs::remove_in_steps`, which opens it before the unlink); a file `fennec
+restore`, `fennec backup` or `fennec unseal --force` renames over, and the
+shell's `.save` (`fs::rename_over`); a failed compact's side file and the
+scratch file of a compact in turn ([reading the file in
+turn](#reading-the-file-in-turn)), each as large as what it holds, through
+a copy of their descriptor; a leftover an open sweeps (`remove_left`: a
+`.compacting`, `.beside`, `.taking` or `.saving` as large as the
+database, which a node's tenant opened while the others serve would free
+on their disk); and an archive's pruned image. An archive's segment (64
+MiB at most) and the sync log (260 KB) go as they did.
+
+*A stop, a crash.* A stop abandons what is left: the server's one shutdown
+([durability.md](durability.md#the-one-shutdown)) neither waits for the
+thread nor asks it anything, and the process's end closes the handle, the
+rest of the file freed then in one go -- the moment no request is waiting.
+`fennec backup` and `fennec restore`, whose rename let go of a file a
+moment before they exit, wait for it, a minute at most
+(`fs::releases_settled`). A crash or a kill mid-release leaves an unlinked
+inode, which the kernel frees as the process ends, or the file system at
+its next mount after a power cut (ext4's orphan list); no name leads to it,
+and nothing opens it again.
+
+*Step and pace* (measurements below).
 
 ### Reading the file in turn
 

@@ -92,6 +92,27 @@ each points at the new file, a panic, a store refusing or a file the sink
 cannot map fails the database (`compact_unwound`, `repoint`); a refusal the
 server's compaction meets again is logged once and counted.
 
+The file a compact, a checkpoint or an adopted image replaced is [let go
+of in steps](../../../../docs/design/storage.md#a-replaced-file-let-go-of-in-steps)
+on Linux and Android (`fs::release`): the sink's handle of it goes to one
+thread, which cuts it 32 MiB a step, each `ftruncate` fsynced, 50 ms
+apart, and closes it -- never under a mapping, a read past the cut being
+`SIGBUS`: only once no `Mapping` of it is left (each notes its file as it
+is made and goes: the stores', a pin's, a seed's, an image going out),
+the file has no name left, and a write lease says no other open of it
+stands, here or in another process (`F_SETLEASE`, let go of at once;
+refused 5 s, it is closed as it is), and at once where the volume has
+less room left than it holds. A tenant's delete, a `--force`
+restore, backup or `.save`, a failed compact's side file, its scratch
+file, a leftover an open sweeps and a pruned archive image go the same
+way (`fs::remove_in_steps`, `fs::rename_over`), and so does a new way of
+letting go of a large file. Closed whole on a file system mounted with
+`discard`, its discards held every read and fsync on the volume, 0.25 s a
+gigabyte. A stop abandons it to the process's end, `fennec backup` and
+`restore` alone waiting (`fs::releases_settled`); a crash leaves an
+unlinked inode the file system frees. `fs::release`'s tests and
+`tests/release.rs` hold it, a pin held across a compact among them.
+
 A collection's id index sheds its dead ids alike, in memory: its array
 is a suffix of main's -- the array from id 1 that 0.2.0 kept -- ending
 where it ends, from a [floor](../../../../docs/design/storage.md#the-id-floor)
