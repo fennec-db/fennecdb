@@ -2908,9 +2908,7 @@ pub use release::{release, release_in, release_waited, released};
 /// Closes `file`: on Linux and Android a large unlinked one is let go of in
 /// steps ([`release`]), APFS and NTFS issuing no discard as a file goes.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub fn release(file: File) {
-    drop(file);
-}
+pub fn release(_: File) {}
 
 /// Waits until every file let go of in steps so far is, `within` at most:
 /// whether they were. A program about to exit calls it, or the rest of a
