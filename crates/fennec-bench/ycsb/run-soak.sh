@@ -30,7 +30,8 @@
 # A minute's line is appended to OUT (family `soak`) as the minute ends, so
 # a run cut short keeps what it measured; `ycsb soak report OUT <run>`
 # judges a run by the item's exit criterion, a line each, and the figures
-# the two bounds are read against, and is run at each soak's end. The runs
+# the two bounds are read against, and is run at each soak's end with the
+# run's seconds and minutes in LOGS (`--seconds`). The runs
 # are named <RUN>-s<sync>-peak and <RUN>-s<sync>-<fraction>.
 #
 # `--preflight`, in a window where the network may be used, says what must
@@ -347,7 +348,14 @@ for f in $FRACTIONS; do
     [ "$rc" = 0 ] || status=1
     [ -s "$ENV_MARKER" ] && env_failed "$run" "$sync:$f:env" "$(cat "$ENV_MARKER")"
     [ -s "$ENV_MARKER.hung" ] && hung "$run" "$sync:$f:hung" "$(cat "$ENV_MARKER.hung")"
-    "$YCSB" soak report "$OUT" "$run" || status=1
+    # Judged with its seconds and minutes (`--logs`): the hours' steady
+    # p99 apart from the minutes the host's disk stalled in on its own.
+    seconds="$LOGS/$NAME-$f-seconds.tsv"
+    if [ -s "$seconds" ]; then
+        "$YCSB" soak report "$OUT" "$run" --seconds "$seconds" || status=1
+    else
+        "$YCSB" soak report "$OUT" "$run" || status=1
+    fi
     stopped_at_once "$run"
 done
 echo "$(date '+%F %H:%M') done"

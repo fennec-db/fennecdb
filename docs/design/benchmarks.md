@@ -1018,8 +1018,95 @@ flush in the minutes whose steady p99 was 300 ms or more against the
 others' -- a slow disk shows in both, a slow server in the p99 alone. A
 timed write and fsync of a container's own would be a container more and
 a sample a look; the kernel's counters are every flush the disk took. The
-criterion stays as it was, and the disk floor too: the host had some 16
-GB free and a run needs 12 (`--disk-floor`, 3 GB).
+disk floor stays as it was: the host had some 16 GB free and a run needs
+12 (`--disk-floor`, 3 GB).
+
+**The host's disk set apart.** The next run under `--sync always`
+(`p6d-salways-50`, 2026-11-29, b1e208d2) failed the same half again, 65 798
+us in minutes 61-120 against 117 965 in the last hour, 1.79 times, every
+other criterion passing, and its seconds told the stalls apart. Outside
+the kills the loop fell a second or more behind 14 times: 11 with the VM's
+slowest flush 7-12 times its median second's 0.23 ms while it wrote 2.0-4.9
+MiB in those seconds against its median 5.2 -- writes waiting on a slow
+disk, not more of them -- the loop 0.5 s behind a second for 2-9 s and its
+backlog out in a burst after; 3 (minutes 167, 264 and 286) with the VM
+writing 4-56 times its median, the replica's own compactions and a backup's
+restore. The seconds whose flush took 4 times the median or longer while
+the VM wrote no more than the median, after no burst and in no minute of
+the schedule's or the servers' doings (below) -- 65 of the run's 28 811 --
+fell in a graph written once against 2.4 by chance, a graph rebuilt once
+against 0.9, a compact, a compaction of the replica's, a backup, a sweep
+or a restart never (1.4, 1.3, 0.5, 0.1 and 0.5 by chance); other processes
+on this host took 0.29 cores at their median minute against 0.34 over the
+run, the load was 9.6 against 9.7, this host's free disk rose from 16.0 GB
+to 17.9, and the server's log is silent at them, its answers' p99 22-68 ms
+a minute. They are the disk under Docker Desktop -- the VM's disk image on
+this host's APFS -- slowing on its own, and they set apart 7, 5, 6, 4, 2,
+4, 4 and 5 minutes by hour: no trend. Its run before (`p6c-salways-50`,
+1.68 times) predates the disk's columns.
+
+So the report judges the hours' steady p99 apart from them where a run's
+seconds are given (`--seconds <run>-seconds.tsv`, which `run-soak.sh`
+passes; `set_apart`, `steady_apart`). A second is the host's where its
+flush took 4 times the run's median second or longer (`HOST_FLUSH_X`)
+while the VM wrote no more MiB, and took no more flushes where they were
+counted (`disk_flushes`, now on every second), than the median second --
+a disk the servers asked more of is theirs -- with no second of 4 times
+the median MiB in the 30 s before it (`HEAVY_X`, `HEAVY_S`: the host may
+still be writing a burst back; the run's catch-ups after a stall wrote at
+most 1.7 times the median, its compacts, the replica's compactions and its
+backups' restores 12-108 times), in a minute whose line counts none of the
+schedule's or the servers' doings (`DOINGS`: a restart's operations or
+verify, a compact's, a backup or restore, a compaction of the replica's --
+each writes and flushes the disk itself). A minute is the host's where
+such a second is in it or in the 10 s before it (`SPILL_S`: the run's
+longest stall outside the kills lasted 9 s, its backlog falling in the
+next minute) and none of its doings is. The unit is the minute: a run
+keeps its latencies by the minute -- a second's are in no file, and an
+operation's due time in none past its histogram -- and an hour's p99 is a
+figure of its minutes' histograms, never of their p99s: estimated from
+each minute's p50, p99, p99.9 and max, the 2 290 hours of the P6 runs'
+lines read 0.22 to 1.19 times the `p99_hour` their lines said. So the
+harness writes each minute's steady histogram beside its seconds
+(`<run>-minutes.tsv`, a bucket and its count each, some 8 KB a minute),
+and the report merges the minutes each hour keeps, the whole hour first
+held to its line's `p99_hour`: a file of another attempt's is refused. The
+line says each hour's minutes set apart, each with its own p99, and the
+hour's p99 over them; with none set apart in either hour the hours are
+judged as they stand, the rule as before, and so is a run whose seconds
+are not given or hold no disk columns.
+
+Nothing passes for that alone. The last hour's minutes set apart are held
+to twice the reference hour's and two (`HOST_MORE`), so that a disk the
+server makes slower over the run, its stalls looking like the host's,
+fails as they grow: `p6d-salways-50`'s hours, each against every earlier
+one, pass so, and a host stalling at random as often all along (Poisson at
+its 4.6 an hour) would fail a sound run 6% of the time and catch a
+doubling 33% and a tripling 65% -- its hours spread less than that, their
+variance 2.3 against 4.6. Each hour keeps 45 minutes or more
+(`CALM_FLOOR`): past a quarter set apart the hour is the disk's, not the
+server's; that run's kept 53 at the least. A second the VM wrote or
+flushed more in, one after a burst, one in a minute of the run's doings
+and one whose flush took under 4 times the median stay judged, as does a
+server slower beside a calm disk, the minutes left saying it
+(`a_disk_the_servers_slow_is_never_the_hosts`,
+`the_hosts_share_growing_and_an_hour_mostly_set_apart_fail`,
+`a_server_slowing_beside_a_calm_disk_fails_as_it_did`); each condition
+removed or inverted fails one of them, and so does each bound moved a step
+(3 times the flush, 9 times the burst or 15 s of it, two more minutes
+plus one, a floor of 44).
+
+`p6d-salways-50` judged again with its seconds sets apart 5 minutes of
+minutes 61-120 (62, 87, 103, 111 and 115, their p99 26 ms to 1.5 s) and 5
+of the last hour (439, 450, 465, 468 and 477, 240 ms to 2.7 s), within
+both bounds; it kept no minute's histogram, so the hours' p99 over the
+minutes left is not known and it is judged as it stands: FAIL at 1.79
+times, as before. Estimated, they read some 54 and 61-79 ms -- 1.1 to 1.5
+times, on an estimate its own hours show off by 0.30-1.08 times: a next
+run decides. Its last hour keeps minutes at a p99 of 200-450 ms beside a
+disk no slower than 3.5 times its median (466 at 447 ms, its slowest flush
+0.81 ms; 479 at 204 ms), as the reference keeps 108 at 196 ms and 114 at
+238 ms: those are judged.
 
 **One checker.** `soak.rs` is the driver -- the mix, the schedule, the
 kills, the minute's line and the report -- and decides no answer: whether
@@ -1547,7 +1634,7 @@ in storage order would differ after either side compacted) on both once
 the replica is at the primary's change, its pages' bytes digested
 (`sessions` aside: time, not the position, decides its rows).
 
-**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>]]`, judges a run by the
+**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>] [--seconds <its seconds>]]`, judges a run by the
 item's exit criterion and what holds it, a line each with the minutes that
 broke it: 8 hours and an end line; the planned minutes run; every minute
 with operations from every connection (the dead-man: a minute nothing was
@@ -1557,7 +1644,8 @@ the earliest hour before it that holds the same schedule -- the same kills,
 one in a compact, the same compacts and backups at the same minutes of the
 hour: lines 61-120 of an 8-hour run, against 421-480 (`same_hour`), so
 that neither a restart's backlog nor a compact's tail weighs more in one
-than in the other -- and its compacts' p99, the last hour's median
+than in the other, each apart from the minutes the host's disk stalled in
+where its seconds are given (`--seconds`, [above](#the-soak)) -- and its compacts' p99, the last hour's median
 compact at most 1.25 times that same hour's (`compacts_judged`,
 `hour_compact`), the replica's own compactions, on no schedule, out of
 both figures; a two-hour run has no such hour and is not judged on it,
