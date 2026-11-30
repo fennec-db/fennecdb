@@ -1501,9 +1501,10 @@ impl Mem {
 
 /// The disk under Docker's VM at one look (`DISK_LOOK`): its disks'
 /// writes completed, sectors written, ms writing, flushes completed and ms
-/// flushing, summed -- a partition's counted in its disk's, so a device
-/// another listed one's name begins, a number after it (`vda1` of `vda`,
-/// `nvme0n1p1` of `nvme0n1`), is left out.
+/// flushing, discards completed, sectors discarded and ms discarding, and
+/// reads completed and ms reading, summed -- a partition's counted in its
+/// disk's, so a device another listed one's name begins, a number after it
+/// (`vda1` of `vda`, `nvme0n1p1` of `nvme0n1`), is left out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct DiskSample {
     writes: u64,
@@ -1511,17 +1512,22 @@ struct DiskSample {
     write_ms: u64,
     flushes: u64,
     flush_ms: u64,
+    discards: u64,
+    discard_sectors: u64,
+    discard_ms: u64,
+    reads: u64,
+    read_ms: u64,
 }
 
 impl DiskSample {
-    /// The watch's line, `D` and six a device: its name, then the five.
+    /// The watch's line, `D` and eleven a device: its name, then the ten.
     fn parse(l: &str) -> Option<DiskSample> {
         let w: Vec<&str> = l.strip_prefix('D')?.split_whitespace().collect();
-        if w.is_empty() || !w.len().is_multiple_of(6) {
+        if w.is_empty() || !w.len().is_multiple_of(11) {
             return None;
         }
         let devices: Vec<(&str, Vec<u64>)> = w
-            .chunks(6)
+            .chunks(11)
             .map(|c| {
                 Some((
                     c[0],
@@ -1551,6 +1557,11 @@ impl DiskSample {
             s.write_ms += x[2];
             s.flushes += x[3];
             s.flush_ms += x[4];
+            s.discards += x[5];
+            s.discard_sectors += x[6];
+            s.discard_ms += x[7];
+            s.reads += x[8];
+            s.read_ms += x[9];
         }
         Some(s)
     }
@@ -1573,8 +1584,22 @@ struct DiskSpan {
 }
 
 /// The disk's latest second as `<run>-seconds.tsv` says it: when, a
-/// flush's and a write's mean ms, the MiB written and the flushes taken.
-type Said = (u64, Option<f64>, Option<f64>, f64, u64);
+/// flush's and a write's mean ms, the MiB written and the flushes taken,
+/// the discards, the MiB they freed and a discard's mean ms, and the reads
+/// and a read's mean ms.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Said {
+    t: u64,
+    flush_ms: Option<f64>,
+    write_ms: Option<f64>,
+    mib: f64,
+    flushes: u64,
+    discards: u64,
+    discard_mib: f64,
+    discard_ms: Option<f64>,
+    reads: u64,
+    read_ms: Option<f64>,
+}
 
 /// The disk's looks as the run keeps them (`watch_memory`): the latest and
 /// when, the latest second's figures for `<run>-seconds.tsv` -- a flush's
@@ -1600,13 +1625,31 @@ impl Disk {
                 && s.write_ms >= p.write_ms
                 && s.flushes >= p.flushes
                 && s.flush_ms >= p.flush_ms
+                && s.discards >= p.discards
+                && s.discard_sectors >= p.discard_sectors
+                && s.discard_ms >= p.discard_ms
+                && s.reads >= p.reads
+                && s.read_ms >= p.read_ms
             {
                 let mean = |ms: u64, n: u64| (n > 0).then(|| ms as f64 / n as f64);
                 let (w, wms) = (s.writes - p.writes, s.write_ms - p.write_ms);
                 let (f, fms) = (s.flushes - p.flushes, s.flush_ms - p.flush_ms);
                 let mib = (s.sectors - p.sectors) as f64 * 512.0 / 1048576.0;
                 let (fm, wm) = (mean(fms, f), mean(wms, w));
-                self.second = Some((t, fm, wm, mib, f));
+                let x = s.discards - p.discards;
+                let r = s.reads - p.reads;
+                self.second = Some(Said {
+                    t,
+                    flush_ms: fm,
+                    write_ms: wm,
+                    mib,
+                    flushes: f,
+                    discards: x,
+                    discard_mib: (s.discard_sectors - p.discard_sectors) as f64 * 512.0 / 1048576.0,
+                    discard_ms: mean(s.discard_ms - p.discard_ms, x),
+                    reads: r,
+                    read_ms: mean(s.read_ms - p.read_ms, r),
+                });
                 let x = self.minute.get_or_insert_with(DiskSpan::default);
                 x.n += 1;
                 x.writes += w;
@@ -6924,13 +6967,18 @@ const MEM_SCRIPT: &str = "cd /proc/1/root/sys/fs/cgroup || exit 0; \
 /// the VM's kernel's and no container's, its devices but loop, RAM,
 /// network, optical, mapped and RAID ones -- each a disk's writes
 /// completed, sectors written, ms writing, flushes completed and ms
-/// flushing (0 on a kernel that counts none), `D` and each device's six on
-/// one line, with the shell's built-ins alone. The servers' fsyncs are
-/// flushes of that disk: what it took for them, apart from the servers.
+/// flushing, discards completed, sectors discarded and ms discarding (0 on
+/// a kernel that counts none), reads completed and ms reading, `D` and
+/// each device's eleven on one line, with the shell's built-ins alone. The
+/// servers' fsyncs are flushes of that disk: what it took for them, apart
+/// from the servers. Docker Desktop mounts the VM's ext4 `discard`: a
+/// compaction or a restore freeing a 2 GB file sends 2 GB of discards at
+/// once, and the other server's fsyncs and faults wait 0.25-0.4 s behind
+/// them -- a second that, its discards unread, looks the host's.
 const DISK_LOOK: &str = "s=''; \
       while read -r ma mi n r1 r2 r3 r4 wn wm ws wt q io wq x1 x2 x3 x4 fl ft rest; do \
         case $n in loop*|ram*|zram*|nbd*|sr*|dm-*|md*) ;; \
-          *) s=\"$s $n $wn $ws $wt ${fl:-0} ${ft:-0}\";; esac; \
+          *) s=\"$s $n $wn $ws $wt ${fl:-0} ${ft:-0} ${x1:-0} ${x3:-0} ${x4:-0} $r1 $r4\";; esac; \
       done < /proc/diskstats; echo \"D$s\"; ";
 
 /// The memory watch's container on `server`: in its process namespace,
@@ -7041,7 +7089,7 @@ fn seconds(sh: &Shared, log: Option<PathBuf>) {
     if let Some(f) = f.as_mut() {
         let _ = writeln!(
             f,
-            "s\tutc\tbehind_s\tr_behind_s\tr_compacting\tanon_mb\tdirty_mb\tfile_mb\tmajflt\tr_anon_mb\tr_dirty_mb\tr_file_mb\tr_majflt\tdisk_flush_ms\tdisk_write_ms\tdisk_mib\tdisk_flushes"
+            "s\tutc\tbehind_s\tr_behind_s\tr_compacting\tanon_mb\tdirty_mb\tfile_mb\tmajflt\tr_anon_mb\tr_dirty_mb\tr_file_mb\tr_majflt\tdisk_flush_ms\tdisk_write_ms\tdisk_mib\tdisk_flushes\tdisk_discards\tdisk_discard_mib\tdisk_discard_ms\tdisk_reads\tdisk_read_ms"
         );
     }
     let lanes = sh.lane < sh.slots.len();
@@ -7095,14 +7143,25 @@ fn seconds(sh: &Shared, log: Option<PathBuf>) {
             }
         };
         let lag = |x: Option<f64>| x.map_or(String::new(), |x| format!("{x:.2}"));
-        // The disk's latest second, where it is this one's: its flushes
-        // counted too, so that the report tells a disk slow on its own from
-        // one the servers asked more of (`set_apart`).
+        // The disk's latest second, where it is this one's: its flushes,
+        // discards and reads counted too, so that the report tells a disk
+        // slow on its own from one the servers asked more of (`set_apart`)
+        // -- a file freed sends its discards to the disk at once, ext4
+        // mounted `discard` in Docker Desktop's VM.
         let disk = match sh.disk.lock().unwrap().second {
-            Some((t, fm, wm, mib, n)) if now.saturating_sub(t) < 2_000_000_000 => {
-                format!("{}\t{}\t{mib:.1}\t{n}", lag(fm), lag(wm))
-            }
-            _ => "\t\t\t".into(),
+            Some(d) if now.saturating_sub(d.t) < 2_000_000_000 => format!(
+                "{}\t{}\t{:.1}\t{}\t{}\t{:.1}\t{}\t{}\t{}",
+                lag(d.flush_ms),
+                lag(d.write_ms),
+                d.mib,
+                d.flushes,
+                d.discards,
+                d.discard_mib,
+                lag(d.discard_ms),
+                d.reads,
+                lag(d.read_ms)
+            ),
+            _ => "\t\t\t\t\t\t\t\t".into(),
         };
         let _ = writeln!(
             f,
@@ -10339,9 +10398,10 @@ fn compact_p99s(minutes: &[Line]) -> Vec<(u64, f64, f64)> {
 /// at 50%. With two, either one alone would decide the hour: the slower,
 /// a busy host's tail -- what the hours' p99s failed on -- or the quicker,
 /// passing an hour whose other compact is slow. Their mean weighs both:
-/// one slowed half again beside one as quick as the reference hour's puts
-/// the hour at 1.25 times it, and one doubled fails it. One compact is
-/// one tail, and an hour with one is not judged.
+/// one five times as slow beside one as quick as the reference's puts the
+/// hour at 3 times it and fails it (`COMPACT_X`), where the quicker alone
+/// would pass. One compact is one tail, and an hour with one is not
+/// judged.
 fn hour_compact(p99s: &[f64]) -> Option<f64> {
     let mut s = p99s.to_vec();
     s.sort_by(f64::total_cmp);
@@ -10823,14 +10883,16 @@ const DOINGS: [&str; 18] = [
 const DOINGS_NEXT: [&str; 1] = ["r_compact_ops"];
 
 /// One second of `<run>-seconds.tsv` as `set_apart` reads it: the VM's
-/// mean flush, the MiB it wrote and the flushes it took (a run's from
-/// before they were counted has none), and the major faults each server
-/// took since the second before -- a disk the servers read from is theirs.
+/// mean flush, the MiB it wrote, the flushes and the discards it took (a
+/// run's from before they were counted has none), and the major faults
+/// each server took since the second before -- a disk the servers read
+/// from, or freed a file on, is theirs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct DiskSecond {
     flush_ms: Option<f64>,
     mib: Option<f64>,
     flushes: Option<f64>,
+    discards: Option<f64>,
     majflt: Option<f64>,
     r_majflt: Option<f64>,
 }
@@ -10887,7 +10949,12 @@ fn read_seconds(text: &str) -> Result<BTreeMap<u64, DiskSecond>, String> {
     let (Some(s), Some(fl), Some(mib)) = (col("s"), col("disk_flush_ms"), col("disk_mib")) else {
         return Err("no disk columns: a run's from before the disk was read".into());
     };
-    let (n, mf, rmf) = (col("disk_flushes"), col("majflt"), col("r_majflt"));
+    let (n, x, mf, rmf) = (
+        col("disk_flushes"),
+        col("disk_discards"),
+        col("majflt"),
+        col("r_majflt"),
+    );
     let step = |now: Option<f64>, before: Option<f64>| match (now, before) {
         (Some(a), Some(b)) if a >= b => Some(a - b),
         _ => None,
@@ -10907,6 +10974,7 @@ fn read_seconds(text: &str) -> Result<BTreeMap<u64, DiskSecond>, String> {
                 flush_ms: num(Some(fl)),
                 mib: num(Some(mib)),
                 flushes: num(n),
+                discards: num(x),
                 majflt: step(faults.0, before.0),
                 r_majflt: step(faults.1, before.1),
             },
@@ -10950,13 +11018,20 @@ fn unmerge(h: &mut Hist, o: &Hist) {
 ///
 /// A second is the host's where its flush took `HOST_FLUSH_X` times the
 /// run's usual (the median second's) or longer while the VM wrote no more
-/// MiB, and took no more flushes where they were counted, than the usual
-/// second, and neither server took more major faults than its usual
-/// second -- a disk the servers asked more of, writing or reading, is
-/// theirs -- with no burst of `HEAVY_X` times the usual MiB in the
-/// `HEAVY_S` before it, and both minutes it may be in (`DISK_LATE_S`)
-/// quiet: no line counting one of the schedule's or the servers' doings
-/// (`DOINGS`, and `DOINGS_NEXT` on the line after). A minute is the
+/// MiB, and took no more flushes, than the usual second, nor more discards
+/// in it or the second before -- each where they were counted -- and
+/// neither server took more major faults than its usual second: a disk the
+/// servers asked more of, writing, reading or freeing a file, is theirs.
+/// Docker Desktop mounts the VM's ext4 `discard`, and a compaction's or a
+/// restore's freed file of some 2 GB stalls the other server's fsyncs and
+/// faults 0.25-0.4 s as one burst of discards -- in P6's run of 2026-11-29
+/// 14 of the replica's 16 compactions ended within a second of a pause of
+/// the primary's; and the replica's compaction is to free its old file in
+/// 64 MB steps over a few seconds after its swap, past its minute. Nor is
+/// there a burst of `HEAVY_X` times the usual MiB in the `HEAVY_S` before
+/// it, and both minutes it may be in (`DISK_LATE_S`) are quiet: no line
+/// counting one of the schedule's or the servers' doings (`DOINGS`, and
+/// `DOINGS_NEXT` on the line after). A minute is the
 /// host's where such a second's line is in it or in the `SPILL_S` before
 /// it, whose stall its operations wait out, and it is quiet. The unit is
 /// the minute: a run keeps each minute's latencies and none of a second's
@@ -10974,7 +11049,7 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
     let (Some(uf), Some(um)) = (usual(&|d| d.flush_ms), usual(&|d| d.mib)) else {
         return "its seconds hold no flush: its hours judged as they stand".into();
     };
-    let un = usual(&|d| d.flushes);
+    let (un, ux) = (usual(&|d| d.flushes), usual(&|d| d.discards));
     let (uf_p, uf_r) = (usual(&|d| d.majflt), usual(&|d| d.r_majflt));
     let lines: BTreeMap<u64, String> = cells
         .keys()
@@ -11007,6 +11082,8 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
                 && d.flush_ms.is_some_and(|x| x >= HOST_FLUSH_X * uf)
                 && d.mib.is_some_and(|x| x <= um)
                 && at_most(d.flushes, un)
+                && (s.saturating_sub(1)..=s)
+                    .all(|t| at_most(secs.get(&t).and_then(|x| x.discards), ux))
                 && at_most(d.majflt, uf_p)
                 && at_most(d.r_majflt, uf_r)
                 && !(s.saturating_sub(HEAVY_S)..s).any(|t| heavy(&t))
@@ -11122,8 +11199,9 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
         .map(|h| host.range(h * 60 + 1..=h * 60 + 60).count().to_string())
         .collect();
     format!(
-        "judged with its seconds: a flush {uf:.2} ms, {um:.1} MiB written{}{} at the usual second; {} seconds the host's disk's -- a flush {HOST_FLUSH_X}x the usual or slower, the VM writing no more than usual and neither server faulting more, no burst of {HEAVY_X}x in the {HEAVY_S} s before, nothing of the schedule's or the servers' in its minute or the one before -- setting apart {} minutes, by hour {}; {kept}",
+        "judged with its seconds: a flush {uf:.2} ms, {um:.1} MiB written{}{}{} at the usual second; {} seconds the host's disk's -- a flush {HOST_FLUSH_X}x the usual or slower, the VM writing, flushing and discarding no more than usual and neither server faulting more, no burst of {HEAVY_X}x in the {HEAVY_S} s before, nothing of the schedule's or the servers' in its minute or the one before -- setting apart {} minutes, by hour {}; {kept}",
         un.map_or(String::new(), |u| format!(" and {u:.0} flushes")),
+        ux.map_or(String::new(), |u| format!(", {u:.0} discards")),
         match (uf_p, uf_r) {
             (Some(p), Some(r)) => format!(", {p:.0} and {r:.0} major faults"),
             _ => String::new(),
@@ -21610,24 +21688,33 @@ mod tests {
     #[test]
     fn the_disk_is_read_a_second_at_a_time_apart_from_the_servers() {
         assert_eq!(
-            DiskSample::parse("D vda 10 100 50 4 8 vda1 10 100 50 4 8 vdb 1 2 3 0 0"),
+            DiskSample::parse(
+                "D vda 10 100 50 4 8 2 64 3 7 9 vda1 10 100 50 4 8 2 64 3 7 9 vdb 1 2 3 0 0 0 0 0 1 1"
+            ),
             Some(DiskSample {
                 writes: 11,
                 sectors: 102,
                 write_ms: 53,
                 flushes: 4,
-                flush_ms: 8
+                flush_ms: 8,
+                discards: 2,
+                discard_sectors: 64,
+                discard_ms: 3,
+                reads: 8,
+                read_ms: 10,
             })
         );
         assert_eq!(
             DiskSample::parse(
-                "D nvme0n1 5 6 7 8 9 nvme0n1p1 5 6 7 8 9 sda 1 1 1 1 1 sda2 1 1 1 1 1"
+                "D nvme0n1 5 6 7 8 9 0 0 0 0 0 nvme0n1p1 5 6 7 8 9 0 0 0 0 0 sda 1 1 1 1 1 0 0 0 0 0 sda2 1 1 1 1 1 0 0 0 0 0"
             )
             .map(|d| d.writes),
             Some(6)
         );
         assert_eq!(DiskSample::parse("D"), None);
         assert_eq!(DiskSample::parse("D vda 1 2 3"), None);
+        // A line of the watch before its discards and reads: no sample.
+        assert_eq!(DiskSample::parse("D vda 10 100 50 4 8"), None);
         assert_eq!(DiskSample::parse("M 1 2 3 4 5"), None);
         // Each second's mean flush and write, and the minute's most.
         let mut d = Disk::default();
@@ -21637,13 +21724,39 @@ mod tests {
             write_ms: wms,
             flushes: f,
             flush_ms: fms,
+            ..DiskSample::default()
         };
         d.sample(1, at(100, 0, 100, 50, 50));
         assert_eq!(d.minute, None);
         d.sample(2, at(200, 2048, 200, 100, 100));
-        // One stalled flush of 3 s among a second's ten.
-        d.sample(3, at(210, 4096, 3_210, 110, 3_100));
-        assert_eq!(d.second, Some((3, Some(300.0), Some(301.0), 1.0, 10)));
+        // One stalled flush of 3 s among a second's ten, beside four
+        // discards freeing 2 MiB and five reads.
+        d.sample(
+            3,
+            DiskSample {
+                discards: 4,
+                discard_sectors: 4096,
+                discard_ms: 100,
+                reads: 5,
+                read_ms: 50,
+                ..at(210, 4096, 3_210, 110, 3_100)
+            },
+        );
+        assert_eq!(
+            d.second,
+            Some(Said {
+                t: 3,
+                flush_ms: Some(300.0),
+                write_ms: Some(301.0),
+                mib: 1.0,
+                flushes: 10,
+                discards: 4,
+                discard_mib: 2.0,
+                discard_ms: Some(25.0),
+                reads: 5,
+                read_ms: Some(10.0),
+            })
+        );
         // Counters that fell, a VM started again: no span.
         d.sample(4, at(5, 0, 5, 1, 1));
         let x = d.minute.take().unwrap();
@@ -21660,7 +21773,7 @@ mod tests {
         std::fs::write(
             &stats,
             "   7       0 loop0 5 0 10 0 0 0 0 0 0 4 0 0 0 0 0 0 0\n \
-             254       0 vda 900 10 7000 300 4000 200 90000 2500 0 3000 2800 0 0 0 0 1500 900\n \
+             254       0 vda 900 10 7000 300 4000 200 90000 2500 0 3000 2800 12 3 4096 40 1500 900\n \
              254       1 vda1 800 10 6000 280 3900 200 89000 2400 0 2900 2700 0 0 0 0 0 0\n \
               11       0 sr0 3 0 6 1 0 0 0 0 0 1 1\n \
              254      16 vdb 10 0 80 2 20 0 160 9 0 11 11\n",
@@ -21676,11 +21789,18 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
             said.trim_end(),
-            "D vda 4000 90000 2500 1500 900 vda1 3900 89000 2400 0 0 vdb 20 160 9 0 0"
+            "D vda 4000 90000 2500 1500 900 12 4096 40 900 300 vda1 3900 89000 2400 0 0 0 0 0 800 280 vdb 20 160 9 0 0 0 0 0 10 2"
         );
         assert_eq!(
             DiskSample::parse(said.trim_end()),
-            Some(at(4020, 90160, 2509, 1500, 900))
+            Some(DiskSample {
+                discards: 12,
+                discard_sectors: 4096,
+                discard_ms: 40,
+                reads: 910,
+                read_ms: 302,
+                ..at(4020, 90160, 2509, 1500, 900)
+            })
         );
         // The replica's watch reads it, the primary's -- ended at each
         // kill -- does not.
@@ -22042,6 +22162,7 @@ mod tests {
                     flush_ms: Some(f),
                     mib: Some(mib),
                     flushes: Some(n),
+                    discards: Some(0.0),
                     majflt: Some(10.0),
                     r_majflt: Some(10.0),
                 };
@@ -22127,7 +22248,7 @@ mod tests {
         );
         let note = noted(&text, &disk);
         assert!(
-            note.starts_with("judged with its seconds: a flush 0.20 ms, 5.0 MiB written and 900 flushes, 10 and 10 major faults at the usual second; 11 seconds the host's disk's")
+            note.starts_with("judged with its seconds: a flush 0.20 ms, 5.0 MiB written and 900 flushes, 0 discards, 10 and 10 major faults at the usual second; 11 seconds the host's disk's")
                 && note.ends_with("setting apart 11 minutes, by hour 0, 2, 0, 2, 0, 2, 0, 5; each minute's histogram read, the p99 of each of 421 hours they hold whole as its line said it"),
             "{note}"
         );
@@ -22223,6 +22344,23 @@ mod tests {
                 }
             }
             fails(&disk, &text, "more faults");
+        }
+        // A burst of discards, a file freed beside the stalled flush, in
+        // its second or the one before: the servers'. Two seconds before,
+        // it is over.
+        for (back, theirs) in [(0, true), (1, true), (2, false)] {
+            let (text, mut disk) = host_run(&shape, &disk_at(&LAST_AT, HOST), &none);
+            for m in LAST_AT {
+                let s = (m - 1) * 60 + 30 - back;
+                disk.seconds.as_mut().unwrap().get_mut(&s).unwrap().discards = Some(300.0);
+            }
+            match theirs {
+                true => fails(&disk, &text, "discards"),
+                false => {
+                    let (_, said) = steady_with(&text, Some(&disk));
+                    assert!(said.contains("5 of the last hour (425 at"), "{said}");
+                }
+            }
         }
         // A burst the host may still be writing back: 40 MiB in a second
         // 20 s before each stall.
