@@ -10195,7 +10195,7 @@ pub const CRITERIA: [&str; 24] = [
     "8 hours and an end line",
     "ran its planned minutes",
     "every minute has operations from every connection",
-    "last hour's p99, steady and in compacts, against hours like it",
+    "last hour's p50 and p99, steady and in compacts, against hours like it",
     "file <= 2.2x live every minute",
     "primary's memory beyond what it holds < +5% within each life",
     "replica's memory beyond its engine's < +5% after the first hour",
@@ -10328,13 +10328,14 @@ const AS_BEFORE_X: f64 = 1.25;
 /// at 2x -- 26%, 12%, 4.7% and 2.4% drawn from the runs' hours pooled --
 /// where one hour against one fails 12 of 48 at 1.25x. A drift growing
 /// linearly over the run to +25%, +50% and +100% by the last hour reads
-/// only 1.11x, 1.22x and 1.36x against the middle hour of three, and 2x
+/// only 1.12x, 1.22x and 1.36x against the middle hour of three, and 2x
 /// catches 4%, 8% and 15% of them (1.25x: 37%, 46%, 60%, at a 26% false
 /// fail): the hours' p99 on this host -- the length of their worst 2 s,
 /// a few pauses each -- spreads twice over in a sound run, and no
 /// threshold holds the false fails to 5% with useful power. 2x is the one
 /// at 5% or under; it catches a server whose p99 doubles in the last hour
-/// against the run's middle.
+/// against the run's middle -- a gross regression of the tail, no more: a
+/// drift is `DRIFT_X`'s to catch.
 const STEADY_X: f64 = 2.0;
 /// The last hour's median compact is held to this many times the median
 /// of the hours like it, calibrated as `STEADY_X`: a sound run's last
@@ -10342,8 +10343,34 @@ const STEADY_X: f64 = 2.0;
 /// none at 2.5x (25%, 17%, 11%, 5.2% and 0.7% pooled; one hour against one,
 /// as before, 14 of 48 at 1.25x) -- an hour's median of some three
 /// compacts spreads as widely as its p99 -- and 2.5x catches 2%, 5% and 9%
-/// of the drifts above.
+/// of the drifts above. No central figure of the compactions does better
+/// beside `DRIFT_X`: the lines keep no compact's p50, and the compactions'
+/// own median time (`compact_ms`) against the first hour like the last, at
+/// its best 1.4x, catches 39% of a drift to +50% alone but takes the
+/// criterion's false fails from 5.0% to 6.8% for 4 points of its power,
+/// the steady p50 catching a server slowing everywhere already.
 const COMPACT_X: f64 = 2.5;
+/// The last hour's central latency -- the median of its kept minutes' p50,
+/// the open loop's from each operation's due time (`drift_judged`) -- is
+/// held to this many times the first hour like it, lines 61-120 of an
+/// 8-hour run. An hour's p99 is its worst 2 s and cannot see a server
+/// getting slower; its median minute's p50 moves 1.1-1.5 times over a
+/// sound run's hours, where its p99 moves twice over and more. Calibrated
+/// as `STEADY_X`, on the same runs and hours, each ordered pair of a run's
+/// four hours like the last taken as the first and the last (48), pooled
+/// two at a time:
+/// 1.2x fails 2 of 48 sound pairs (5.1% pooled), 1.25x 2 (2.3%), 1.3x 1
+/// (1.1%), every one `--sync 250` at 80%'s, whose p50 moved 4.4-6.4 ms by
+/// hour; a drift to +25%, +50% and +100% by the last hour is caught 29%,
+/// 81% and 99% of the time at 1.25x. Against the median of the hours like
+/// the last, as the tail is held, the drift reads only 1.12x, 1.22x and
+/// 1.36x -- their median the run's middle -- and no threshold at 5% or
+/// under catches more than 58% of the +50%; the first hour, at a fifth of
+/// the run, reads 1.19x, 1.36x and 1.67x. The server's own p50 and p99
+/// (`own_p50`, `own_p99`) and the median minute's p99 spread more, `own_p99`
+/// under `--sync 250` is the syncer's 250 ms, and one figure judged alone
+/// catches a drift of the centre that leaves the tail as it was.
+const DRIFT_X: f64 = 1.25;
 
 /// How much CPU this host's other processes may take, in cores, before a
 /// minute is named as one they kept busy (`others_host`).
@@ -11216,9 +11243,9 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
 /// line; its steady p99 as it stands (`p99_hour`); where the run's seconds
 /// were read (`set_apart`), its minutes set apart as the host's disk's,
 /// each with its own p99 (`None` where no line says), and the share of its
-/// seconds that carried the disk's flush; and where the run kept its
-/// minutes' histograms, its p99 over the minutes kept and over those set
-/// apart.
+/// seconds that carried the disk's flush; where the run kept its minutes'
+/// histograms, its p99 over the minutes kept and over those set apart;
+/// and each minute's p50 (`drift_judged`).
 struct Hour {
     a: u64,
     whole: f64,
@@ -11226,6 +11253,7 @@ struct Hour {
     disk: f64,
     calm: Option<f64>,
     host: Option<f64>,
+    p50s: Vec<(u64, f64)>,
 }
 
 impl Hour {
@@ -11256,12 +11284,99 @@ impl Hour {
                 / 3600.0,
             calm: end.get("p99_hour_calm").copied(),
             host: end.get("p99_hour_host").copied(),
+            p50s: lines
+                .iter()
+                .filter_map(|(k, m)| Some((*k, m.get("p50").copied().filter(|x| *x > 0.0)?)))
+                .collect(),
         })
     }
 
     fn set(&self) -> u64 {
         self.apart.as_ref().map_or(0, Vec::len) as u64
     }
+}
+
+/// Why the hours `all` are judged as they stand, the minutes the host's
+/// disk stalled in kept with the rest: the run's seconds not read for one
+/// of them (said as nothing), or the disk's flush read in fewer than
+/// `DISK_KEPT` of one's seconds -- a sampler silent in a reference hour
+/// sets none of its stalls apart while the last hour's are; `None` where
+/// they are set apart.
+fn as_they_stand(all: &[&Hour]) -> Option<String> {
+    if all.iter().any(|h| h.apart.is_none()) {
+        return Some(String::new());
+    }
+    let thin: Vec<u64> = all
+        .iter()
+        .filter(|h| h.disk < DISK_KEPT)
+        .map(|h| h.a)
+        .collect();
+    (!thin.is_empty()).then(|| {
+        format!(
+            ", judged as they stand: the disk's flush read in fewer than {:.0}% of the seconds of {}",
+            DISK_KEPT * 100.0,
+            hours_named(&thin)
+        )
+    })
+}
+
+/// The drift half of the last hour's criterion: the median of the last
+/// hour's minutes' p50 -- the open loop's, from each operation's due time
+/// -- against the same of `first`, the first hour from minute 61 holding
+/// its schedule (`same_hours`), at most `DRIFT_X` times it, the minutes
+/// the host's disk stalled in set apart where the steady half would set
+/// them apart in these two hours (`as_they_stand`). Its purpose is to catch
+/// a server getting slower over the run, which an hour's p99 -- its worst
+/// 2 s, a few pauses -- cannot see. With no such hour, or no minute's p50
+/// in either, it is NOT JUDGED, and fails.
+fn drift_judged(first: Option<&Hour>, last: &Hour) -> (bool, String) {
+    let Some(first) = first else {
+        return (
+            false,
+            "drift NOT JUDGED: no hour from minute 61 before the last holds its schedule"
+                .to_string(),
+        );
+    };
+    let apart = as_they_stand(&[first, last]).is_none();
+    let kept = |h: &Hour| -> Vec<f64> {
+        let out: Vec<u64> = match (apart, &h.apart) {
+            (true, Some(xs)) => xs.iter().map(|x| x.0).collect(),
+            _ => Vec::new(),
+        };
+        h.p50s
+            .iter()
+            .filter(|(k, _)| !out.contains(k))
+            .map(|x| x.1)
+            .collect()
+    };
+    let named = hours_named(&[first.a]);
+    let (v0, v1) = (kept(first), kept(last));
+    if v0.is_empty() || v1.is_empty() {
+        return (
+            false,
+            format!("drift NOT JUDGED: no minute's p50 in {named} or in the last hour"),
+        );
+    }
+    let (p0, p1) = (mid(&v0), mid(&v1));
+    let ok = p1 <= DRIFT_X * p0;
+    (
+        ok,
+        format!(
+            "drift: p50 {p0:.0} us to {p1:.0} us ({:.2}x), the median of {named}'s {} minutes and the last hour's {}, held to {DRIFT_X}x{}{}",
+            p1 / p0,
+            v0.len(),
+            v1.len(),
+            match apart && first.set() + last.set() > 0 {
+                true => format!(
+                    ", {} and {} set apart as the host's disk's",
+                    first.set(),
+                    last.set()
+                ),
+                false => String::new(),
+            },
+            if ok { "" } else { " -- SLOWER: the server's latency drifting up over the run" }
+        ),
+    )
 }
 
 /// The middle of `v`, the mean of the middle two where they are even.
@@ -11326,23 +11441,8 @@ fn steady_judged(last: &Hour, refs: &[Hour], x: f64) -> (bool, String) {
     let as_is = format!("steady {s0:.0} us to {s1:.0} us ({:.2}x{each})", s1 / s0);
     let plain = s1 <= x * s0;
     let all: Vec<&Hour> = refs.iter().chain([last]).collect();
-    if all.iter().any(|h| h.apart.is_none()) {
-        return (plain, as_is);
-    }
-    let thin: Vec<u64> = all
-        .iter()
-        .filter(|h| h.disk < DISK_KEPT)
-        .map(|h| h.a)
-        .collect();
-    if !thin.is_empty() {
-        return (
-            plain,
-            format!(
-                "{as_is}, judged as they stand: the disk's flush read in fewer than {:.0}% of the seconds of {}",
-                DISK_KEPT * 100.0,
-                hours_named(&thin)
-            ),
-        );
+    if let Some(why) = as_they_stand(&all) {
+        return (plain, format!("{as_is}{why}"));
     }
     if all.iter().all(|h| h.set() == 0) {
         return (
@@ -12074,6 +12174,9 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     // with fewer such hours is held to one, as before (`same_hour`).
     let same = settings.and_then(|s| same_hour(n, &s));
     let robust = settings.map_or(Vec::new(), |s| same_hours(n, &s));
+    // The drift's reference: the first of them, lines 61-120 of an 8-hour
+    // run, never the first hour, the servers' warming (`DRIFT_X`).
+    let first_like = robust.first().copied();
     let (refs, x_steady, x_compact, fewer) = match robust.len() >= SAME_HOURS {
         true => (robust, STEADY_X, COMPACT_X, String::new()),
         false => (
@@ -12124,11 +12227,15 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
             // run's seconds were read (`set_apart`); its hours as they
             // stand where they were not.
             let (s_ok, s_said) = steady_judged(&last, &rs, x_steady);
+            // The centre beside the tail: a server getting slower moves
+            // the hours' median p50 well inside the spread of their p99s.
+            let first = first_like.and_then(|a| Hour::of(&minutes, a));
+            let (d_ok, d_said) = drift_judged(first.as_ref(), &last);
             v.push((
                 CRITERIA[3],
-                s_ok && c_ok,
+                d_ok && s_ok && c_ok,
                 format!(
-                    "{} against the last hour{fewer}, held to {x_steady}x their {} steady and {x_compact}x in compacts: {s_said}, {c_said}{}",
+                    "{d_said}; tail: {} against the last hour{fewer}, held to {x_steady}x their {} steady and {x_compact}x in compacts: {s_said}, {c_said}{}",
                     hours_named(&refs),
                     match refs.len() {
                         1 => "hour's",
@@ -14685,6 +14792,7 @@ mod tests {
                 ("idle_workers", 0.0),
                 ("steady_ops", 50_000.0),
                 ("behind_s", 0.0),
+                ("p50", 1_000.0),
                 ("p99_hour", 2_000.0),
                 ("p99_compact_hour", 5_000.0),
                 ("file", 2.0e9),
@@ -18105,7 +18213,7 @@ mod tests {
         assert!(ok, "{said}");
         assert_eq!(
             said,
-            "minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 3103785 us to 3405775 us (1.10x; the hours' 3103785, 1652556 and 4529848 us), in compacts the last hour's median compact 1619001 us against 2164261 us, the median of minutes 61-120, 181-240 and 301-360's 1686110, 2164261 and 2298479 us (0.75x; each compact's p99, 3 of the schedule's compacts in the last hour and 3, 3 and 3 in minutes 61-120, 181-240 and 301-360); other processes took a core or more of this host in the compacts of minutes 441, judged as they are"
+            "drift: p50 1000 us to 1000 us (1.00x), the median of minutes 61-120's 60 minutes and the last hour's 60, held to 1.25x; tail: minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 3103785 us to 3405775 us (1.10x; the hours' 3103785, 1652556 and 4529848 us), in compacts the last hour's median compact 1619001 us against 2164261 us, the median of minutes 61-120, 181-240 and 301-360's 1686110, 2164261 and 2298479 us (0.75x; each compact's p99, 3 of the schedule's compacts in the last hour and 3, 3 and 3 in minutes 61-120, 181-240 and 301-360); other processes took a core or more of this host in the compacts of minutes 441, judged as they are"
         );
         let (ok, said) = verdict(&run(&P6_50, at50, &same), CRITERIA[3]);
         assert!(
@@ -22237,13 +22345,13 @@ mod tests {
         let (text, disk) = host_run(&shape, &disk_at(&HOST_AT, HOST), &none);
         let (ok, said) = steady_with(&text, None);
         assert!(
-            !ok && said.starts_with("minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 20054 us to 2000000 us (99.73x; the hours' 20054, 20054 and 20054 us), in compacts"),
+            !ok && said.starts_with("drift: p50 1000 us to 1000 us (1.00x), the median of minutes 61-120's 60 minutes and the last hour's 60, held to 1.25x; tail: minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 20054 us to 2000000 us (99.73x; the hours' 20054, 20054 and 20054 us), in compacts"),
             "{said}"
         );
         let (ok, said) = steady_with(&text, Some(&disk));
         assert!(ok, "{said}");
         assert!(
-            said.starts_with("minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 20054 us to 2000000 us (99.73x; the hours' 20054, 20054 and 20054 us) as they stand; set apart as the host's disk's, 2 of minutes 61-120 (65 at 2000 ms, 75 at 2000 ms; their p99 2000000 us), 2 of minutes 181-240 (185 at 2000 ms, 195 at 2000 ms; their p99 2000000 us), 2 of minutes 301-360 (305 at 2000 ms, 315 at 2000 ms; their p99 2000000 us), 5 of the last hour (425 at 2000 ms, 435 at 2000 ms, 445 at 2000 ms, 455 at 2000 ms, 465 at 2000 ms; their p99 2000000 us), the last held to 6 and 45 left in each; the minutes left 10027 us to 10027 us (1.00x; the hours' 10027, 10027 and 10027 us), judged by them; the minutes set apart 2000000 us to 2000000 us (1.00x), in compacts"),
+            said.starts_with("drift: p50 1000 us to 1000 us (1.00x), the median of minutes 61-120's 58 minutes and the last hour's 55, held to 1.25x, 2 and 5 set apart as the host's disk's; tail: minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 20054 us to 2000000 us (99.73x; the hours' 20054, 20054 and 20054 us) as they stand; set apart as the host's disk's, 2 of minutes 61-120 (65 at 2000 ms, 75 at 2000 ms; their p99 2000000 us), 2 of minutes 181-240 (185 at 2000 ms, 195 at 2000 ms; their p99 2000000 us), 2 of minutes 301-360 (305 at 2000 ms, 315 at 2000 ms; their p99 2000000 us), 5 of the last hour (425 at 2000 ms, 435 at 2000 ms, 445 at 2000 ms, 455 at 2000 ms, 465 at 2000 ms; their p99 2000000 us), the last held to 6 and 45 left in each; the minutes left 10027 us to 10027 us (1.00x; the hours' 10027, 10027 and 10027 us), judged by them; the minutes set apart 2000000 us to 2000000 us (1.00x), in compacts"),
             "{said}"
         );
         let note = noted(&text, &disk);
@@ -22740,7 +22848,7 @@ mod tests {
         };
         let (ok, said) = verdict(&text(2_400.0), CRITERIA[3]);
         assert!(
-            ok && said.starts_with("minutes 61-120 against the last hour (one hour, as before: 2 of the hours from minute 61 hold the last's schedule, 3 needed for their median), held to 1.25x their hour's steady and 1.25x in compacts: steady 2000 us to 2400 us (1.20x), in compacts"),
+            ok && said.starts_with("drift: p50 1000 us to 1000 us (1.00x), the median of minutes 61-120's 60 minutes and the last hour's 60, held to 1.25x; tail: minutes 61-120 against the last hour (one hour, as before: 2 of the hours from minute 61 hold the last's schedule, 3 needed for their median), held to 1.25x their hour's steady and 1.25x in compacts: steady 2000 us to 2400 us (1.20x), in compacts"),
             "{said}"
         );
         let (ok, said) = verdict(&text(2_600.0), CRITERIA[3]);
@@ -22770,6 +22878,125 @@ mod tests {
             cpus: 0,
         };
         assert_eq!(same_hours(240, &empty), (61..=121).collect::<Vec<u64>>());
+    }
+
+    /// The drift half (`drift_judged`, `DRIFT_X`): a server whose every
+    /// latency grows by half over the run, its hours' p99 as they were --
+    /// the tail passes -- fails by its p50, 1.34x against lines 61-120,
+    /// where against the median of the hours like the last, the run's
+    /// middle, it reads 1.21x, and against the last of them 1.09x.
+    #[test]
+    fn a_server_slowing_over_the_run_fails_by_its_p50() {
+        let verdict = |text: &str| verdict(text, CRITERIA[3]);
+        let slowing = synthetic(480, &|m, x| {
+            if (1..=480).contains(&m) {
+                x.insert("p50", 1_000.0 * (1.0 + 0.5 * (m - 1) as f64 / 479.0));
+            }
+        });
+        let (ok, said) = verdict(&slowing);
+        assert!(
+            !ok && said.starts_with("drift: p50 1093 us to 1469 us (1.34x), the median of minutes 61-120's 60 minutes and the last hour's 60, held to 1.25x -- SLOWER: the server's latency drifting up over the run; tail: minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 2000 us to 2000 us (1.00x;"),
+            "{said}"
+        );
+        assert_eq!(failing(&slowing), vec![CRITERIA[3]]);
+        // The last hour's p50 against the rest: 1.22x passes, 1.28x fails.
+        for (r, holds) in [(1.22, true), (1.28, false)] {
+            let text = synthetic(480, &move |m, x| {
+                if m > 420 {
+                    x.insert("p50", 1_000.0 * r);
+                }
+            });
+            let (ok, said) = verdict(&text);
+            assert!(
+                ok == holds
+                    && said.starts_with(&format!(
+                        "drift: p50 1000 us to {:.0} us ({r:.2}x)",
+                        1_000.0 * r
+                    )),
+                "{r}: {said}"
+            );
+        }
+        // No minute's p50 in the first hour like the last, or none above
+        // nothing: not judged, and failed.
+        for gone in [None, Some(0.0)] {
+            let text = synthetic(480, &move |m, x| {
+                if (61..=120).contains(&m) {
+                    match gone {
+                        None => x.remove("p50"),
+                        Some(p) => x.insert("p50", p),
+                    };
+                }
+            });
+            let (ok, said) = verdict(&text);
+            assert!(
+                !ok && said.starts_with("drift NOT JUDGED: no minute's p50 in minutes 61-120 or in the last hour; tail: "),
+                "{gone:?}: {said}"
+            );
+        }
+        // No hour from minute 61 like the last -- 150 minutes, nothing on
+        // the schedule: the tail held to the first hour, the servers'
+        // warming, as before; the drift not judged, and failed.
+        let short = synthetic(150, &|m, x| {
+            if m == 0 {
+                for k in [
+                    "kill_every",
+                    "kill_in_compact_every",
+                    "compact_every",
+                    "backup_every",
+                ] {
+                    x.insert(k, 0.0);
+                }
+            }
+        });
+        let (ok, said) = verdict(&short);
+        assert!(
+            !ok && said.starts_with("drift NOT JUDGED: no hour from minute 61 before the last holds its schedule; tail: minutes 1-60 against the last hour (one hour, as before: 0 of the hours"),
+            "{said}"
+        );
+    }
+
+    /// The drift over the minutes the host's disk left: the last hour's 55
+    /// kept, 28 at 1 ms and 27 at 2 ms, its five stalls' minutes at 50 ms
+    /// -- 1 ms over the kept, 2 ms over all 60 -- against lines 61-120's 1
+    /// ms; over all where the hours are judged as they stand.
+    #[test]
+    fn the_drift_is_judged_over_the_minutes_the_hosts_disk_left() {
+        let shape = |m: u64| match HOST_AT.contains(&m) {
+            true => stalled(),
+            false => calm(10),
+        };
+        let kept: Vec<u64> = (421..=480).filter(|m| !LAST_AT.contains(m)).collect();
+        let tweak = move |m: u64, x: &mut HashMap<&'static str, f64>| {
+            if LAST_AT.contains(&m) {
+                x.insert("p50", 50_000.0);
+            } else if kept[..27].contains(&m) {
+                x.insert("p50", 2_000.0);
+            }
+        };
+        let (text, mut disk) = host_run(&shape, &disk_at(&HOST_AT, HOST), &tweak);
+        let (ok, said) = steady_with(&text, Some(&disk));
+        assert!(
+            ok && said.starts_with("drift: p50 1000 us to 1000 us (1.00x), the median of minutes 61-120's 58 minutes and the last hour's 55, held to 1.25x, 2 and 5 set apart as the host's disk's; tail: "),
+            "{said}"
+        );
+        let all = "drift: p50 1000 us to 2000 us (2.00x), the median of minutes 61-120's 60 minutes and the last hour's 60, held to 1.25x -- SLOWER";
+        let (ok, said) = steady_with(&text, None);
+        assert!(!ok && said.starts_with(all), "{said}");
+        // Minutes 61-120's flush read in under 99% of its seconds: the
+        // drift's hours as they stand, as the steady half's.
+        for s in 60 * 60 + 1..=60 * 60 + 37 {
+            disk.seconds.as_mut().unwrap().get_mut(&s).unwrap().flush_ms = None;
+        }
+        let (ok, said) = steady_with(&text, Some(&disk));
+        assert!(!ok && said.starts_with(all), "{said}");
+        // Its seconds read and none set apart: said as nothing.
+        let quiet_disk = |_: u64| (0.2, 5.0, 900.0);
+        let (text, disk) = host_run(&|_: u64| calm(10), &quiet_disk, &none);
+        let (ok, said) = steady_with(&text, Some(&disk));
+        assert!(
+            ok && said.starts_with("drift: p50 1000 us to 1000 us (1.00x), the median of minutes 61-120's 60 minutes and the last hour's 60, held to 1.25x; tail: "),
+            "{said}"
+        );
     }
 
     #[test]
