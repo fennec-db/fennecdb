@@ -1731,7 +1731,7 @@ the old file fills the cache with just those.
 ### A replaced file let go of in steps
 
 **The file a rewrite replaced is emptied a step at a time, then closed**
-(`fs::release`, Linux and Android). A compact, a checkpoint or an image a
+(`fs::release`, Linux and Android, on ext4, XFS, Btrfs and F2FS). A compact, a checkpoint or an image a
 replica adopts renames a new file over the database's, and the old one,
 unlinked, went with its last handle: the sink's, closed at the swap, or the
 last mapping of it, a store's dropped after the lock or a pin's. On a file
@@ -1760,15 +1760,39 @@ detached, made when there is a file and ending when there is none -- cuts
 it `STEP` at a time with `ftruncate`, each step fsynced so that its
 discards go out in a commit of their own rather than with the next steps'
 at the database's next sync, `PACE` apart, one step a pace whatever the
-number of files, and closes it once a step is left -- at once where the
-volume has less room left than the file holds (`free_bytes`): a write
-refused for room is a storage error, which stops every write until the
-database is opened again, where a pause is a pause. Nothing is held
-across a step: the swap's push of the handle is a `statx`, a lock and a
-push under the write lock, where the close was. Where the thread cannot
-be made the file is closed as before; on macOS and Windows it always is
--- APFS and NTFS issue no discard as a file goes, trimming later on their
-own.
+number of files, and closes it once a step is left. Nothing is held
+across a step: the swap's push of the handle is a `statx`, a `statfs`, a
+lock and a push under the write lock, where the close was. Where the
+thread cannot be made the file is closed as before, and said; on macOS
+and Windows it always is -- APFS and NTFS issue no discard as a file
+goes, trimming later on their own.
+
+*Room.* What the files waiting hold on a volume is judged against the
+room it has left, together, once a look (`fstatfs`, `Room`): where they
+hold more, they are closed at once, the oldest first, until what is left
+fits -- a write refused for room is a storage error, which stops every
+write until the database is opened again, where a pause is a pause.
+Judged against the one file taking the step, as it first was, a thousand
+deleted tenants of 100 MB each passed on a disk with room for any one of
+them, and the queue held 100 GB back for the 160 s it takes at 640 MiB a
+second -- on the nearly full disk that is often why tenants are deleted.
+And past `HELD_MOST`, 8 GiB, a file is closed as it is unless it is the
+only one: a compact's file, the case all this is for, goes in steps
+whatever its size, and the queue holds no more than 13 s of steps and,
+every file in it past a step, 256 descriptors -- a quarter of the 1 024
+a shell gives a process, the share `accept`'s held refusals keep to. A
+file past it goes as it went before, each delete's discards with its
+own request rather than in one burst. The room is asked through
+`fstatfs` on every target, `fstatfs64` on a 32-bit glibc or bionic one,
+whose plain call has 32-bit counts: 32-bit Android asks it too, where
+the first version asked `fstatvfs` on 64-bit targets alone.
+
+*Errors.* A step's `ftruncate` or fsync that fails, a lease refused
+otherwise than by another open, a thread that cannot be made: the file
+is closed as it stands, the database going on as it did before any of
+this, and a line on stderr says so, the same line once. None is counted
+in `/_metrics`: no counter there is about a file let go of, and a new
+name is a surface 1.x keeps ([compatibility.md](compatibility.md)).
 
 *Never under a mapping.* A page of a mapping past its file's end is the
 process's end to read (`SIGBUS`), and the old file stays mapped after the
@@ -1802,11 +1826,49 @@ mapping's open among them until it goes), so the thread takes one and
 lets it go at once, and cuts only after one was granted; nothing can open
 the file after, no name leading to it, but through `/proc/<pid>/fd`.
 Refused for 5 s once no mapping holds it, the file is closed as it is,
-its space then the other holder's to free, as before; a file system that
-grants none (NFS, FUSE), a file the server's user does not own, or leases
-turned off: closed as it is at once. A file a hard link still names
-(`st_nlink` above 0) is no file to free, and closed; one a step would
-take whole, too.
+its space then the other holder's to free, as before; a file the
+server's user does not own, or leases turned off: closed as it is at
+once. A file a hard link still names (`st_nlink` above 0) is no file to
+free, and closed; one a step would take whole, too.
+
+*Only where the lease counts every open.* A lease counts the opens of
+the inode it is asked on, and a mapping counts as the open it was made
+through for as long as it lives -- on a file system whose mapping holds
+that file. Overlayfs does not: it points a mapping at the file beneath
+it, so a reader that mapped the file and closed its descriptor, as
+`open_read_only` did, is in no count of the overlay's inode. An
+independent review's repro (Docker, kernel 6.12.72): a child opened the
+file to read, mapped it and closed the descriptor; the parent unlinked it
+and asked for the lease. On overlay it was granted and the child died of
+`SIGBUS` at the first `ftruncate`; on ext4 and tmpfs it was refused, and
+on overlay too while the child kept its descriptor. Its Rust test, a
+mapping noted nowhere made through an open since closed, took 0 steps on
+ext4 and 7 then `SIGBUS` on overlay. So both sides changed:
+
+- a file is cut only on a file system whose lease is known to count
+  every open and mapping of it, by `fstatfs`'s `f_type` (`counted`):
+  ext2/3/4, XFS, Btrfs and F2FS (Android's `/data`), block file systems
+  whose mapping holds the file it was made through. An allow-list, not
+  a deny-list of overlayfs: a file system that stacks on another or
+  keeps its own counts (NFS, FUSE, SMB, 9p, virtiofs) may grant a lease
+  beside a reader, and the next nobody named would be cut under its
+  readers; one left off is closed as it is, which costs a pause on a
+  `discard` mount and never a reader. tmpfs is left off too: it
+  discards nothing, so a step there only holds memory back. A file
+  removed or renamed over is asked before it is opened to write
+  (`to_release`): on overlayfs that open would copy a lower layer's file
+  up whole;
+- a read-only open keeps its descriptor for as long as its mapping lives
+  (`Mapping::reading`), so a lease sees it wherever leases are granted.
+
+`fs::release`'s tests hold both, run in Docker on its overlay root and on
+an ext4 volume: a mapping noted nowhere is never cut under (ext4: the
+lease refused, the file closed as it is after 5 s; overlay: closed at
+once), and a read-only open's descriptor stands beside its mapping and
+the lease is refused while it lives. The same tests passed on XFS, Btrfs
+and F2FS loop mounts and on tmpfs in a privileged container (kernel
+6.12.72): on each of the three the lease was refused beside the mapping
+noted nowhere, and the file closed as it was after 5 s.
 
 *Every way a large file goes.* The compact's swap (`FileSink::swap_in`,
 which a checkpoint, a compact under the lock or beside the database, a

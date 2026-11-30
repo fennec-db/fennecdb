@@ -180,10 +180,11 @@ sudo mount -a</pre>
     goes, and on a disk that discards slowly the reads and fsyncs queued
     behind them wait: about a quarter of a second for each gigabyte freed,
     measured in Docker Desktop's VM, which mounts its disk so. The server
-    lets go of a file a compact replaced, or a tenant deleted, a few
-    megabytes at a time, so its own pauses stay short there too; another
-    program freeing a large file on the same disk is not paced. To see
-    whether a mount discards, <code>findmnt -no OPTIONS /var/lib/fennecdb</code>.</p>
+    lets go of a file a compact replaced, or a tenant deleted, 32 MB at
+    a time on ext4, XFS, Btrfs and F2FS, so its own pauses stay short
+    there too; another program freeing a large file on the same disk is
+    not paced. To see whether a mount discards,
+    <code>findmnt -no OPTIONS /var/lib/fennecdb</code>.</p>
   </li>
   <li>
     <p>Install the programs (<a href="/docs/install#debian-and-fedora">a
