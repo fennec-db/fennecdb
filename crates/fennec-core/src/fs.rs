@@ -408,7 +408,10 @@ pub fn remove_left(side: &Path) -> Option<Swept> {
     let kept =
         !meta.file_type().is_symlink() && std::fs::symlink_metadata(beside(side, "lock")).is_ok();
     if !kept {
-        std::fs::remove_file(side).ok()?;
+        // As large as the database: let go of in steps where the open runs
+        // beside others on the disk, a node's tenant opened while the rest
+        // serve.
+        remove_in_steps(side).ok()?;
     }
     Some(Swept {
         path: side.to_path_buf(),
@@ -1019,7 +1022,11 @@ impl FileSink {
                 let len = f.metadata().map_or(0, |m| m.len());
                 #[cfg(unix)]
                 disk.tail.reset(len);
-                disk.file = f;
+                // The file replaced, renamed over and so unlinked, is let go
+                // of in steps once nothing maps it ([`release`]): closed
+                // here, its last mapping's `munmap` sent every block's
+                // discard at once.
+                release(std::mem::replace(&mut disk.file, f));
                 disk.written = self.appended;
                 disk.synced = self.appended;
                 disk.inherited = false;
@@ -1772,6 +1779,11 @@ pub struct Mapping {
     reserved: usize,
     /// How much of it the file holds, as far as a reader looks.
     len: std::sync::atomic::AtomicUsize,
+    /// The device and inode of the file mapped, noted while the mapping
+    /// lives: a file let go of in steps is cut only once none maps it
+    /// ([`release`]).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    of: (u64, u64),
 }
 
 /// The room a database's file is mapped with past its end: the file's own
@@ -1935,10 +1947,22 @@ impl Mapping {
         if ptr as isize == -1 {
             return Err(std::io::Error::last_os_error().into());
         }
+        // Noted once mapped, so a mapping refused is never noted.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let of = match release::mapping(file) {
+            Ok(of) => of,
+            Err(e) => {
+                // SAFETY: what `mmap` just made, which nothing else holds.
+                unsafe { munmap(ptr, reserved) };
+                return Err(e.into());
+            }
+        };
         Ok(Mapping {
             ptr,
             reserved,
             len: std::sync::atomic::AtomicUsize::new(len),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            of,
         })
     }
 
@@ -2030,6 +2054,9 @@ impl Drop for Mapping {
         // SAFETY: `ptr` and `reserved` are what `mmap` made, unmapped once,
         // here; a slice of it borrows `self`, so none outlives the drop.
         unsafe { munmap(self.ptr, self.reserved) };
+        // After the `munmap`: from here a step may cut the file.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        release::unmapped(self.of);
     }
 }
 
@@ -2681,6 +2708,21 @@ impl Scratch {
     }
 }
 
+/// Unlinked as it was made, it goes with its last handle: as large as the
+/// collection it dealt, let go of in steps ([`release`]) through a copy of
+/// its descriptor, the scratch file's own closed as it drops.
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_pointer_width = "64"
+))]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Ok(copy) = self.file.try_clone() {
+            release(copy);
+        }
+    }
+}
+
 /// The bytes the volume `file` is on gives this process: `f_bavail` blocks
 /// of `f_frsize` on Linux and Android (`fstatvfs`, whose first eleven
 /// fields are eight bytes each on a 64-bit target, glibc's, musl's and
@@ -2815,7 +2857,17 @@ impl ImageOut for SideFile {
 impl Drop for SideFile {
     fn drop(&mut self) {
         if !self.adopted {
+            // A failed compact's, as large as the file it would replace:
+            // let go of in steps, through a copy of its descriptor -- the
+            // handle it was written through closes with it, and the stores
+            // built over it may still map it.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let copy = self.out.w.get_ref().try_clone();
             let _ = std::fs::remove_file(&self.path);
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if let Ok(copy) = copy {
+                release(copy);
+            }
         }
     }
 }
@@ -2845,6 +2897,78 @@ pub fn sync_dir(path: &Path) -> Result<()> {
 
 #[cfg(not(any(unix, windows)))]
 pub fn sync_dir(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod release;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use release::{release, release_in, release_waited, released};
+
+/// Closes `file`: on Linux and Android a large unlinked one is let go of in
+/// steps ([`release`]), APFS and NTFS issuing no discard as a file goes.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn release(file: File) {
+    drop(file);
+}
+
+/// Waits until every file let go of in steps so far is, `within` at most:
+/// whether they were. A program about to exit calls it, or the rest of a
+/// file goes in one go as the process ends; a server's stop never does
+/// (crates/fennec-server/CLAUDE.md, the one shutdown) and leaves it so.
+pub fn releases_settled(within: std::time::Duration) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return release::settled(within);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = within;
+        true
+    }
+}
+
+/// The regular file at `path`, opened to be let go of in steps once its
+/// name is gone: through no link, to write, as a step cuts it; `None` for
+/// anything else, or a file a step would take whole, and the removal or
+/// the rename lets go of it as before.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn to_release(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_file() || m.len() <= release::least() {
+        return None;
+    }
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(NOFOLLOW)
+        .open(path)
+        .ok()?;
+    f.metadata().ok()?.is_file().then_some(f)
+}
+
+/// Removes the file at `path`, let go of in steps once nothing holds it
+/// ([`release`]): a deleted tenant's, a leftover beside a database.
+pub fn remove_in_steps(path: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let held = to_release(path);
+    std::fs::remove_file(path)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Some(f) = held {
+        release(f);
+    }
+    Ok(())
+}
+
+/// Renames `from` over `to`, the file it replaces let go of in steps
+/// ([`release`]): a restore's, a backup's or a `.save`'s with `--force`.
+pub fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let held = to_release(to);
+    std::fs::rename(from, to)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Some(f) = held {
+        release(f);
+    }
     Ok(())
 }
 
