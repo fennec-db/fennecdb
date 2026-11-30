@@ -10364,11 +10364,11 @@ const COMPACT_X: f64 = 2.5;
 /// drift of the server's own time to +25%, +50% and +100% by the last hour
 /// is caught 34%, 77% and 100% of the time at 1.25x. The open loop's p50,
 /// from each operation's due time, held so before: its 1.2-2.2 ms above
-/// `own_p50` -- some 45% of it in every sound run -- is the loop's and the
-/// client's, flat whatever the server does, so a drift of the server's
-/// own time moves it by little more than half: at 1.25x it caught 15%, 36%
-/// and 86% (2.3% pooled), 29%, 81% and 99% only where every latency, the
-/// loop's too, drifts alike. Either of the two past 1.3x catches 24%, 66%
+/// `own_p50` -- 31-49% of it in the four sound runs -- is the loop's and
+/// the client's, flat whatever the server does, so a drift of the server's
+/// own time moves it by half to two thirds as much: at 1.25x it caught
+/// 15%, 36% and 86% (2.3% pooled), 29%, 81% and 99% only where every
+/// latency, the loop's too, drifts alike. Either of the two past 1.3x catches 24%, 66%
 /// and 98% at 2.3%. Against the median of the hours like the last, as the
 /// tail is held, a drift reads only 1.12x, 1.22x and 1.36x -- their
 /// median the run's middle -- the first hour, at a fifth of the run,
@@ -23100,7 +23100,7 @@ mod tests {
 
     /// The drift is the server's own p50, from each operation's send: the
     /// open loop's, from its due time, carries the loop's and the client's
-    /// 1.5-2.1 ms, some 45% of it, that a slower server does not move. The
+    /// 1.2-2.2 ms, 31-49% of it, that a slower server does not move. The
     /// server's own time doubled in the last hour reads 1.2x by the loop's
     /// p50 and fails; the loop's alone slower passes the drift.
     #[test]
