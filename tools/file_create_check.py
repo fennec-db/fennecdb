@@ -21,7 +21,8 @@ literals of their length, every item a `#[cfg(test)]` is on left out. It
 finds each way a file or a directory is made or renamed into a place:
 `File::create`, `File::create_new`, `fs::write`, `.create(..)` and
 `.create_new(..)` given `true` or a name, `create_dir`, `create_dir_all`,
-`DirBuilder`, `fs::copy`, `fs::rename`, Apple's `clonefile`,
+`DirBuilder`, `fs::copy`, `fs::rename` -- fennec_core's `fs::rename_over`,
+which lets go of the file it replaces in steps, a rename too --, Apple's `clonefile`,
 `clonefileat` and `fclonefileat` (a call, not a declaration),
 `UnixListener::bind` and `UnixDatagram::bind`; a function of `std::fs` imported by its name, or
 under another (`use std::fs::{write, rename as moved}`), is found where it
@@ -49,7 +50,7 @@ SKIPPED = ("fennec-bench", "fennec-fuzz")
 
 MAKES = re.compile(
     r"\bFile\s*::\s*create(?:_new)?\s*\("
-    r"|\bfs\s*::\s*(?:write|copy|rename)\s*\("
+    r"|\bfs\s*::\s*(?:write|copy|rename(?:_over)?)\s*\("
     r"|\.\s*create(?:_new)?\s*\(\s*(?:true|!?\s*(?!false\b)[A-Za-z_][\w.]*)\s*\)"
     r"|\bcreate_dir(?:_all)?\s*\("
     r"|\bDirBuilder\b"
@@ -80,6 +81,11 @@ ALLOWED = {
         "DirBuilder": (2, "the helpers themselves: create_dir_private and create_dir_new, mode 0700 on the mkdir"),
         ".create(path)": (2, "the same helpers' DirBuilder::create, the mode set on the builder"),
         ".create(true)": (1, "create_private on Windows, where a file takes its folder's access list"),
+        "fs::rename(": (
+            1,
+            "rename_over itself, whose callers are held to the mode as a rename is (MAKES): it opens the file "
+            "it replaces, to let go of in steps, and renames",
+        ),
         "fclonefileat(": (
             1,
             "copy_private's clone on Apple's systems: CLONE_NOFOLLOW, of an image its owner's alone, the clone "
@@ -206,7 +212,7 @@ def kind_of(text):
     """A match's kind: its spaces dropped, an aliased module's call by
     `fs`'s name."""
     kind = re.sub(r"\s+", "", text)
-    return re.sub(r"^\w+::(write|copy|rename)\($", r"fs::\1(", kind)
+    return re.sub(r"^\w+::(write|copy|rename)(?:_over)?\($", r"fs::\1(", kind)
 
 
 def findings(src):
@@ -320,6 +326,9 @@ CASES = [
     # A rename into a place keeps the mode where its function gives it,
     # and only there.
     ("fn f() { std::fs::rename(&tmp, &path)?; }", ["fs::rename("]),
+    # fennec_core's rename that lets go of what it replaces in steps is one.
+    ("fn f() { fennec_core::fs::rename_over(&tmp, &path)?; }", ["fs::rename("]),
+    ("fn f() { let f = create_like(&tmp, &path)?;\n fennec_core::fs::rename_over(&tmp, &path) }", []),
     ("fn f() { let f = create_like(&tmp, &path)?;\n f.sync_all()?;\n fs::rename(&tmp, &path) }", []),
     ("fn f(f: &File) { fennec_core::fs::mode_like(f, out)?; fs::rename(&tmp, out)?; }", []),
     (

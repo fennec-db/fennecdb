@@ -2078,7 +2078,9 @@ impl Archive {
         fennec_core::fs::forget_sync_log(out)?;
         crate::instance::put_away_beside(given)?;
         crate::tenant_hooks::put_away_beside(given)?;
-        fs::rename(&tmp, out)?;
+        // A file replaced (`--force`) let go of in steps
+        // (`fennec_core::fs::rename_over`), as a compact's is.
+        fennec_core::fs::rename_over(&tmp, out)?;
         // Durable once it returns: lost to a crash, the file a server is
         // started on next was whatever was there before.
         sync_dir_of(out)?;
@@ -2365,8 +2367,10 @@ impl Archive {
         // with no sync of its own, and `began`. Lost to a crash after the
         // files before it went, nothing before the next image restored.
         self.sync_dir()?;
+        // An image is as large as the database: let go of in steps
+        // (`fennec_core::fs::remove_in_steps`), a segment at most 64 MiB.
         for &(seq, time) in &images[..base] {
-            fs::remove_file(self.image_path(seq, time))?;
+            fennec_core::fs::remove_in_steps(&self.image_path(seq, time))?;
         }
         // The images gone for good before a segment goes: one a crash
         // brought back, the segments after it gone, began changes no segment
@@ -2876,7 +2880,7 @@ pub fn backup(upstream: &Upstream, out: &Path, key: Option<&Key>) -> io::Result<
         // a record's (`renamed`).
         #[cfg(unix)]
         fennec_core::fs::still_named(&f, &tmp)?;
-        fs::rename(&tmp, out)?;
+        fennec_core::fs::rename_over(&tmp, out)?;
         sync_dir_of(out)?;
     }
     Ok(seq)
@@ -2923,7 +2927,7 @@ pub fn unseal(sealed: &Path, key: &Key, out: &Path) -> io::Result<u64> {
     crate::tenant_hooks::put_away_beside(given)?;
     #[cfg(unix)]
     fennec_core::fs::still_named(&f, &tmp)?;
-    fs::rename(&tmp, out)?;
+    fennec_core::fs::rename_over(&tmp, out)?;
     sync_dir_of(out)?;
     Ok(seq)
 }
@@ -3169,6 +3173,38 @@ mod tests {
             false => record.to_vec(),
         };
         a.take(w, w.at + 1, &[now_ms()], &record)
+    }
+
+    /// A restore with `--force` over a database lets go of the file it
+    /// replaced in steps (`fennec_core::fs::rename_over`), as a compact
+    /// lets go of its: renamed over whole, its last close sent every
+    /// block's discard at once.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_restore_over_a_file_lets_go_of_it_in_steps() {
+        use std::os::unix::fs::MetadataExt;
+        use std::time::{Duration, Instant};
+        fennec_core::fs::release_in(Some(64 << 10), Some(Duration::from_millis(1)));
+        let dir = std::env::temp_dir().join(format!("fennec-archive-over-{}", fresh_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let a = Archive::new(dir.join("archive")).unwrap();
+        let mut p = Source::new();
+        p.run("create collection notes (n int)");
+        p.run("put notes {n: 1}");
+        a.add_image(p.db.change_seq(), &p.image(false)).unwrap();
+        let out = dir.join("db.fennec");
+        fs::write(&out, vec![7u8; 2 << 20]).unwrap();
+        let ino = fs::metadata(&out).unwrap().ino();
+        a.restore(&out, Target::End).unwrap();
+        assert_ne!(fs::metadata(&out).unwrap().ino(), ino, "renamed over");
+        let t = Instant::now();
+        while fennec_core::fs::released(ino).is_none() {
+            assert!(t.elapsed() < Duration::from_secs(60), "never let go of");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (steps, _) = fennec_core::fs::released(ino).unwrap();
+        assert!(steps > 10, "{steps} steps");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The archive restored to `to`, opened: its change and its rows.

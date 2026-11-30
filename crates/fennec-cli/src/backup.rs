@@ -589,6 +589,11 @@ pub fn main(command: &str, args: &[String]) -> Code {
             }),
         _ => unreachable!("dispatched by main"),
     };
+    // A file `--force` replaced, or an image a prune let go of, is cut a
+    // step at a time on a thread (`fennec_core::fs::release`): waited for,
+    // a minute at most, or the exit closes the rest in one go -- on a disk
+    // mounted with `discard`, a pause for whatever else runs on it.
+    fennec_core::fs::releases_settled(std::time::Duration::from_secs(60));
     match result {
         Ok(()) => Code::Ok,
         Err(e) => {
