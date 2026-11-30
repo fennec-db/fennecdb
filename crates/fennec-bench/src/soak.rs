@@ -10662,9 +10662,10 @@ const HOST_FLUSH_X: f64 = 4.0;
 /// of the servers' or the run's -- a compact's, a replica's compaction's,
 /// a backup's restore -- and a slow flush within `HEAVY_S` after it is
 /// theirs: the host may still be writing it back. That run wrote 5.2 MiB
-/// at its median second, at most 1.7 times that in 97% of its seconds and
-/// in the loop's catch-ups after a stall, and 12-108 times that in its
-/// compacts' and backups' seconds.
+/// at its median second and at most 1.7 times that in 97% of its seconds;
+/// the loop's catch-ups after its stalls wrote 2.3 times it at the most,
+/// half the bound, and its compacts, the replica's compactions and its
+/// backups' restores up to 108 times.
 const HEAVY_X: f64 = 4.0;
 const HEAVY_S: u64 = 30;
 /// The seconds before a minute whose stall its operations still wait out:

@@ -1053,9 +1053,10 @@ while the VM wrote no more MiB, and took no more flushes where they were
 counted (`disk_flushes`, now on every second), than the median second --
 a disk the servers asked more of is theirs -- with no second of 4 times
 the median MiB in the 30 s before it (`HEAVY_X`, `HEAVY_S`: the host may
-still be writing a burst back; the run's catch-ups after a stall wrote at
-most 1.7 times the median, its compacts, the replica's compactions and its
-backups' restores 12-108 times), in a minute whose line counts none of the
+still be writing a burst back; 97% of the run's seconds wrote at most 1.7
+times the median, the loop's catch-ups after its stalls 2.3 times at the
+most, its compacts, the replica's compactions and its backups' restores up
+to 108 times), in a minute whose line counts none of the
 schedule's or the servers' doings (`DOINGS`: a restart's operations or
 verify, a compact's, a backup or restore, a compaction of the replica's --
 each writes and flushes the disk itself). A minute is the host's where
