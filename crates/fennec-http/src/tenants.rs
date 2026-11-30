@@ -3984,7 +3984,7 @@ mod tests {
     #[test]
     fn a_deleted_tenants_file_is_let_go_of_in_steps() {
         use std::os::unix::fs::MetadataExt;
-        fennec_core::fs::release_in(Some(64 << 10), Some(Duration::from_millis(1)));
+        fennec_core::fs::release_in(Some(256 << 10), Some(Duration::from_millis(1)));
         let dir = scratch("delete-steps");
         let reg = Tenants::new(&dir).unwrap();
         let t = reg.create("t").unwrap();
@@ -4003,7 +4003,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         let (steps, _) = fennec_core::fs::released(ino).unwrap();
-        assert!(steps > 10, "{steps} steps");
+        assert!(steps > 4, "{steps} steps");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

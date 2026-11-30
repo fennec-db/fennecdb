@@ -30,10 +30,10 @@ fn dir(tag: &str) -> PathBuf {
     d
 }
 
-/// Steps of 64 KiB a millisecond apart: a file of a few megabytes takes
+/// Steps of 256 KiB a millisecond apart: a file of a few megabytes takes
 /// dozens. Every test of the binary sets the same.
 fn small_steps() {
-    release_in(Some(64 << 10), Some(Duration::from_millis(1)));
+    release_in(Some(256 << 10), Some(Duration::from_millis(1)));
 }
 
 /// Waits for `what`, 60 s at most: an event, never a time.
@@ -112,7 +112,7 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     until("the old file let go of", || released(old.1).is_some());
     let (steps, mapped) = released(old.1).unwrap();
     assert!(
-        steps > 10 && mapped > 0,
+        steps > 4 && mapped > 0,
         "{steps} steps, {mapped} looks found it mapped"
     );
     assert_eq!(held_len(old), None, "closed once cut");
@@ -144,7 +144,7 @@ fn an_adopted_image_lets_go_of_the_file_it_replaced_in_steps() {
     assert_ne!(key(&path), old);
     until("the old file let go of", || released(old.1).is_some());
     let (steps, _) = released(old.1).unwrap();
-    assert!(steps > 10, "{steps} steps");
+    assert!(steps > 4, "{steps} steps");
     drop(db);
     let _ = std::fs::remove_dir_all(d);
 }

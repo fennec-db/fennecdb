@@ -3184,7 +3184,7 @@ mod tests {
     fn a_restore_over_a_file_lets_go_of_it_in_steps() {
         use std::os::unix::fs::MetadataExt;
         use std::time::{Duration, Instant};
-        fennec_core::fs::release_in(Some(64 << 10), Some(Duration::from_millis(1)));
+        fennec_core::fs::release_in(Some(256 << 10), Some(Duration::from_millis(1)));
         let dir = std::env::temp_dir().join(format!("fennec-archive-over-{}", fresh_id()));
         fs::create_dir_all(&dir).unwrap();
         let a = Archive::new(dir.join("archive")).unwrap();
@@ -3203,7 +3203,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         let (steps, _) = fennec_core::fs::released(ino).unwrap();
-        assert!(steps > 10, "{steps} steps");
+        assert!(steps > 4, "{steps} steps");
         let _ = fs::remove_dir_all(&dir);
     }
 

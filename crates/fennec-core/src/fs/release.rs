@@ -201,10 +201,16 @@ fn alone(file: &File) -> Option<bool> {
 /// lock and a push, and once in a while the thread made.
 pub fn release(file: File) {
     let Ok(m) = file.metadata() else { return };
+    let mut r = locked(&RELEASING);
+    // What an earlier file of this inode's number was let go of in is
+    // another file's: a freed inode's number is the next file's, and a
+    // test asking `released` read the last one's steps as its own.
+    r.done.retain(|d| d.0 != m.ino());
     if !m.is_file() || m.nlink() != 0 || m.len() <= step() {
+        // Closed after the lock is let go of.
+        drop(r);
         return;
     }
-    let mut r = locked(&RELEASING);
     r.files.push(Old {
         file,
         dev: m.dev(),
@@ -413,9 +419,9 @@ mod tests {
         }
     }
 
-    /// Steps of 64 KiB a millisecond apart, every test of the binary alike.
+    /// Steps of 256 KiB a millisecond apart, every test of the binary alike.
     fn small_steps() {
-        release_in(Some(64 << 10), Some(Duration::from_millis(1)));
+        release_in(Some(256 << 10), Some(Duration::from_millis(1)));
     }
 
     /// Mapped, a file is looked at and left whole -- every page of the
@@ -425,8 +431,8 @@ mod tests {
     #[test]
     fn a_file_is_cut_only_once_no_mapping_holds_it() {
         small_steps();
-        let (path, f) = made("mapped", 1 << 20);
-        let m = super::super::Mapping::of(&f, 1 << 20).unwrap();
+        let (path, f) = made("mapped", 2 << 20);
+        let m = super::super::Mapping::of(&f, 2 << 20).unwrap();
         let ino = f.metadata().unwrap().ino();
         std::fs::remove_file(&path).unwrap();
         let waited = release_waited();
@@ -439,7 +445,7 @@ mod tests {
         drop(m);
         until("its release", || released(ino).is_some());
         let (steps, mapped) = released(ino).unwrap();
-        assert!(steps > 10 && mapped > 0, "{steps} steps, {mapped} mapped");
+        assert!(steps > 4 && mapped > 0, "{steps} steps, {mapped} mapped");
     }
 
     /// Open elsewhere -- another process's open is the same to the lease;
@@ -448,7 +454,7 @@ mod tests {
     #[test]
     fn a_file_another_open_holds_is_cut_only_once_that_one_closes() {
         small_steps();
-        let (path, f) = made("opened", 1 << 20);
+        let (path, f) = made("opened", 2 << 20);
         let other = File::open(&path).unwrap();
         let ino = f.metadata().unwrap().ino();
         std::fs::remove_file(&path).unwrap();
@@ -456,25 +462,25 @@ mod tests {
         release(f);
         until("a look finding it open", || release_waited() >= waited + 3);
         assert_eq!(released(ino), None);
-        assert_eq!(other.metadata().unwrap().len(), 1 << 20);
+        assert_eq!(other.metadata().unwrap().len(), 2 << 20);
         drop(other);
         until("its release", || released(ino).is_some());
         let (steps, _) = released(ino).unwrap();
-        assert!(steps > 10, "{steps} steps");
+        assert!(steps > 4, "{steps} steps");
     }
 
     /// A name another link gives it keeps the file whole: closed as it is.
     #[test]
     fn a_file_another_name_holds_is_closed_as_it_is() {
         small_steps();
-        let (path, f) = made("linked", 1 << 20);
+        let (path, f) = made("linked", 2 << 20);
         let link = path.with_extension("link");
         let _ = std::fs::remove_file(&link);
         std::fs::hard_link(&path, &link).unwrap();
         std::fs::remove_file(&path).unwrap();
         let ino = f.metadata().unwrap().ino();
         release(f);
-        assert_eq!(std::fs::metadata(&link).unwrap().len(), 1 << 20);
+        assert_eq!(std::fs::metadata(&link).unwrap().len(), 2 << 20);
         assert_eq!(released(ino), None, "never taken");
         std::fs::remove_file(&link).unwrap();
     }
