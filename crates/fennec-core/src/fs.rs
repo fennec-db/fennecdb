@@ -1784,6 +1784,10 @@ pub struct Mapping {
     /// ([`release`]).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     of: (u64, u64),
+    /// A reader's descriptor of the file, kept while the mapping lives
+    /// ([`Mapping::reading`]): the open another process's lease counts.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    _open: Option<File>,
 }
 
 /// The room a database's file is mapped with past its end: the file's own
@@ -1862,10 +1866,25 @@ impl Mapping {
     /// while the reader walks it, and a page of a mapping wholly past a
     /// file's end is the process's end to read (`SIGBUS`); bytes read are
     /// the reader's whatever happens to the file after.
+    ///
+    /// Its descriptor is kept while the mapping lives (Linux and Android):
+    /// a server letting go of the file in steps cuts it only once a write
+    /// lease says no other open of it stands ([`release`]), and overlayfs,
+    /// which maps the file beneath it, counts a mapping whose descriptor
+    /// was closed as no open -- the lease granted, this reader was `SIGBUS`
+    /// at the first cut. Elsewhere the mapping is counted with or without.
     fn reading(file: &File, len: usize) -> Result<(Mapping, crate::engine::Survey)> {
         use std::os::unix::fs::FileExt;
         let (survey, uncut) = crate::engine::surveyed(&mut |buf, at| file.read_at(buf, at), len)?;
-        let m = Mapping::of(file, len)?;
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "android")),
+            allow(unused_mut)
+        )]
+        let mut m = Mapping::of(file, len)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            m._open = Some(file.try_clone()?);
+        }
         // Nothing an open cuts: no page of the mapping ends up past the
         // file's end, the last one's part past it zeros as ever, and the
         // file is mapped whole -- a page rounded down to was up to 64 KiB
@@ -1963,6 +1982,8 @@ impl Mapping {
             len: std::sync::atomic::AtomicUsize::new(len),
             #[cfg(any(target_os = "linux", target_os = "android"))]
             of,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            _open: None,
         })
     }
 
@@ -2903,7 +2924,7 @@ pub fn sync_dir(_path: &Path) -> Result<()> {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod release;
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub use release::{release, release_in, release_waited, released};
+pub use release::{release, release_in, release_steps_on, release_waited, released};
 
 /// Closes `file`: on Linux and Android a large unlinked one is let go of in
 /// steps ([`release`]), APFS and NTFS issuing no discard as a file goes.
@@ -2926,13 +2947,24 @@ pub fn releases_settled(within: std::time::Duration) -> bool {
 
 /// The regular file at `path`, opened to be let go of in steps once its
 /// name is gone: through no link, to write, as a step cuts it; `None` for
-/// anything else, or a file a step would take whole, and the removal or
-/// the rename lets go of it as before.
+/// anything else, a file a step would take whole or one on a file system
+/// files are not let go of in steps on, and the removal or the rename lets
+/// go of it as before.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn to_release(path: &Path) -> Option<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let m = std::fs::symlink_metadata(path).ok()?;
     if !m.is_file() || m.len() <= release::least() {
+        return None;
+    }
+    // Its file system asked through an open to read first: on overlayfs,
+    // off the list, an open to write copies a lower layer's file up whole.
+    let looked = OpenOptions::new()
+        .read(true)
+        .custom_flags(NOFOLLOW)
+        .open(path)
+        .ok()?;
+    if !release_steps_on(&looked) {
         return None;
     }
     let f = OpenOptions::new()

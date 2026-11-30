@@ -3197,6 +3197,13 @@ mod tests {
         let ino = fs::metadata(&out).unwrap().ino();
         a.restore(&out, Target::End).unwrap();
         assert_ne!(fs::metadata(&out).unwrap().ino(), ino, "renamed over");
+        // Off the list (overlayfs, tmpfs), renamed over as it was: never
+        // taken.
+        if !fennec_core::fs::release_steps_on(&fs::File::open(&dir).unwrap()) {
+            assert_eq!(fennec_core::fs::released(ino), None, "taken off the list");
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
         let t = Instant::now();
         while fennec_core::fs::released(ino).is_none() {
             assert!(t.elapsed() < Duration::from_secs(60), "never let go of");

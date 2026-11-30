@@ -24,12 +24,13 @@
 //! image going out among them -- cut under a mapping, a read of a page past
 //! the new end is `SIGBUS`), and no open of it in this process but this
 //! one, nor in another -- a `fennec --read-only`, a copy by `cp` -- which a
-//! write lease is refused while one stands ([`alone`]). And only a file
-//! with no name left (`st_nlink` 0): one a hard link still names is
-//! another's file, closed as it is. A crash or a kill partway leaves an
-//! unlinked inode alone, which the file system frees -- at the process's
-//! end, or at the next mount after a power cut -- and nothing reopens it:
-//! no name leads to it.
+//! write lease is refused while one stands ([`alone`]), on a file system
+//! whose lease is known to count every open and mapping of the file
+//! ([`counted`]). And only a file with no name left (`st_nlink` 0): one a
+//! hard link still names is another's file, closed as it is. A crash or a
+//! kill partway leaves an unlinked inode alone, which the file system frees
+//! -- at the process's end, or at the next mount after a power cut -- and
+//! nothing reopens it: no name leads to it.
 
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -60,6 +61,18 @@ const ALONE_WITHIN: Duration = Duration::from_secs(5);
 /// thread then wakes 20 times a second for nothing.
 const LOOKS_MOST: u32 = 100;
 
+/// The most the files waiting to be let go of may hold together: a file
+/// that would take them past it is closed as it is, unless it is the only
+/// one -- a compact's file, the case all this is for, is let go of in steps
+/// whatever its size. One step a pace gives back 640 MiB a second, so what
+/// this holds goes in 13 s; a file is queued only past a step, so it holds
+/// 256 descriptors at most, a quarter of the 1 024 a shell gives a process,
+/// as `accept`'s held refusals keep to. Deleting a thousand tenants of 100
+/// MB queued all of them: 100 GB held back for 160 s and a thousand
+/// descriptors. Past it a file's discards go at once, as before, each
+/// delete's with its own request rather than one burst.
+const HELD_MOST: u64 = 8 << 30;
+
 /// The mappings alive in this process, by the device and inode of the
 /// file each maps: what a file's release waits for. Rarely touched -- a
 /// mapping is made at an open, a rewrite and a handover past the room --
@@ -69,6 +82,7 @@ static MAPPED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 /// The files being let go of, and whether the thread doing it runs.
 static RELEASING: Mutex<Releasing> = Mutex::new(Releasing {
     files: Vec::new(),
+    looking: 0,
     running: false,
     done: Vec::new(),
 });
@@ -84,11 +98,23 @@ static WAITED: AtomicU64 = AtomicU64::new(0);
 
 struct Releasing {
     files: Vec<Old>,
+    /// What the files the thread took for its look hold: out of `files`
+    /// meanwhile, and still held.
+    looking: u64,
     running: bool,
     /// The last files let go of -- their inode, the steps each took (0 for
     /// one closed as it was) and the looks that found it mapped -- for
     /// [`released`]; 64 at most.
     done: Vec<(u64, u32, u32)>,
+}
+
+impl Releasing {
+    fn note(&mut self, ino: u64, steps: u32, mapped: u32) {
+        if self.done.len() == 64 {
+            self.done.remove(0);
+        }
+        self.done.push((ino, steps, mapped));
+    }
 }
 
 /// A file being let go of: its handle, the only one left in this process,
@@ -109,6 +135,29 @@ struct Old {
     /// Known to be alone: nothing can open or map it after that, no name
     /// leading to it and its one handle this one.
     alone: bool,
+}
+
+/// What the files of one look hold on a volume, and the room it has left
+/// (`u64::MAX` where it cannot be asked).
+struct Room {
+    dev: u64,
+    held: u64,
+    free: u64,
+}
+
+impl Room {
+    /// Whether what the steps hold back on the volume is more than it has
+    /// left: then a file goes at once, as many as it takes.
+    fn short(&self) -> bool {
+        self.held > self.free
+    }
+
+    /// A file of `len` bytes closed: no longer held, and given back --
+    /// as far as this look knows; the next asks the volume again.
+    fn gave(&mut self, len: u64) {
+        self.held = self.held.saturating_sub(len);
+        self.free = self.free.saturating_add(len);
+    }
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -168,16 +217,74 @@ extern "C" {
         arg: *mut u8,
     ) -> i32;
     fn pthread_detach(thread: usize) -> i32;
+    // 64-bit counts on every target: `fstatfs64` where a 32-bit `fstatfs`
+    // has 32-bit ones (glibc's; bionic's are the same struct either way),
+    // musl's `fstatfs` having 64-bit counts and no other name.
+    #[cfg_attr(
+        all(target_pointer_width = "32", not(target_env = "musl")),
+        link_name = "fstatfs64"
+    )]
+    fn fstatfs(fd: i32, buf: *mut [u64; 32]) -> i32;
+}
+
+/// The volume `file` is on: its kind (`statfs`'s `f_type`) and the bytes
+/// it gives this process (`f_bavail` blocks of `f_frsize`, of `f_bsize`
+/// where a kernel gives none); `None` where it cannot be asked. On a 64-bit
+/// target every field is eight bytes; on a 32-bit one the kind and the
+/// block size are four and the counts eight from byte 8 on, the fragment
+/// size four at byte 60 (the kernel's `statfs64`, which glibc's, musl's and
+/// bionic's lay out alike), read as a little-endian target lays it, as
+/// every 32-bit one this ships for is. Where a kind is four bytes before
+/// four of the block size -- a 32-bit big-endian target, s390x -- the kind
+/// read is the block size, on no list, and nothing is cut.
+fn volume(file: &File) -> Option<(u32, u64)> {
+    // Larger than any of the structs (120 bytes), 8-aligned as they are.
+    let mut b = [0u64; 32];
+    // SAFETY: the descriptor is open across the call, and `b` is a writable
+    // buffer longer than the struct the call fills; it keeps no pointer.
+    if unsafe { fstatfs(file.as_raw_fd(), &mut b) } != 0 {
+        return None;
+    }
+    #[cfg(target_pointer_width = "64")]
+    let (kind, block, avail, fragment) = (b[0] as u32, b[1], b[4], b[9]);
+    #[cfg(not(target_pointer_width = "64"))]
+    let (kind, block, avail, fragment) = (b[0] as u32, b[0] >> 32, b[3], b[7] >> 32);
+    let unit = match fragment {
+        0 => block,
+        f => f,
+    };
+    Some((kind, avail.saturating_mul(unit)))
+}
+
+/// Whether a write lease on a file of this kind of file system counts every
+/// open and every mapping of it: ext2/3/4, XFS, Btrfs and F2FS, block file
+/// systems whose mapping holds the file it was made through, and so that
+/// file's count, until it goes -- each seen refusing the lease beside a
+/// mapping whose descriptor was closed (this module's tests, kernel 6.12,
+/// the last three on loop mounts). An allow-list, not a deny-list: overlayfs
+/// points a mapping at the file beneath it, so a reader that mapped the
+/// file and closed its descriptor counts on neither inode the lease asks
+/// about -- Docker's root, kernel 6.12: the lease granted and the reader
+/// `SIGBUS` at the first cut -- and a file system that keeps its own counts
+/// (NFS, FUSE, a share) may grant one beside another machine's open. The
+/// next such file system nobody named would be cut under its readers; one
+/// left off this list is closed as it is, which costs a pause on a
+/// `discard` mount, never a reader.
+fn counted(kind: u32) -> bool {
+    const EXT4: u32 = 0xEF53;
+    const XFS: u32 = 0x5846_5342;
+    const BTRFS: u32 = 0x9123_683E;
+    const F2FS: u32 = 0xF2F5_2010;
+    matches!(kind, EXT4 | XFS | BTRFS | F2FS)
 }
 
 /// Whether `file` is the only open of its inode, in this process and every
 /// other: a write lease is granted only then (`F_SETLEASE`, `F_WRLCK`,
 /// Linux 5.3's count of the opens to read and to write), and let go of at
 /// once -- a lease is no lock anything here keeps. `None` where none can be
-/// asked for -- a file system that keeps none (NFS, FUSE), a file this user
-/// does not own, leases turned off -- and the file is closed as it is.
-/// No open can come between the grant and the cut but one through
-/// `/proc/<pid>/fd`, no name leading to the file.
+/// asked for -- leases turned off, a file this user does not own -- and the
+/// file is closed as it is. No open can come between the grant and the cut
+/// but one through `/proc/<pid>/fd`, no name leading to the file.
 fn alone(file: &File) -> Option<bool> {
     const F_SETLEASE: i32 = 1024;
     const F_WRLCK: i32 = 1;
@@ -189,25 +296,60 @@ fn alone(file: &File) -> Option<bool> {
         unsafe { fcntl(file.as_raw_fd(), F_SETLEASE, F_UNLCK) };
         return Some(true);
     }
-    match std::io::Error::last_os_error().kind() {
-        std::io::ErrorKind::WouldBlock => Some(false),
-        _ => None,
+    match std::io::Error::last_os_error() {
+        e if e.kind() == std::io::ErrorKind::WouldBlock => Some(false),
+        e => {
+            said("a write lease", &e);
+            None
+        }
+    }
+}
+
+/// A release that failed, on stderr: the file is then closed as it stands,
+/// as it was before files were let go of in steps -- its discards at once,
+/// the database going on -- and the same line is said once, not for every
+/// file it happens to.
+#[cold]
+fn said(what: &str, e: &std::io::Error) {
+    use std::io::Write;
+    static SAID: Mutex<Option<String>> = Mutex::new(None);
+    let line = format!(
+        "a file being let go of in steps was closed as it stood, {what} having failed: {e}"
+    );
+    let mut said = locked(&SAID);
+    if said.as_deref() != Some(line.as_str()) {
+        let _ = std::io::stderr().write_all(format!("{line}\n").as_bytes());
+        *said = Some(line);
     }
 }
 
 /// Lets go of `file` a step at a time ([`self`]) where it is an unlinked
-/// regular file of more than a step; else closes it here, as a drop would.
-/// Cheap enough for the write lock a rewrite's swap holds: a `statx`, a
-/// lock and a push, and once in a while the thread made.
+/// regular file of more than a step on a file system whose lease counts
+/// every open of it ([`counted`]), and the files waiting hold little enough
+/// ([`HELD_MOST`]); else closes it here, as a drop would. Cheap enough for
+/// the write lock a rewrite's swap holds: a `statx`, a `statfs`, a lock and
+/// a push, and once in a while the thread made.
 pub fn release(file: File) {
     let Ok(m) = file.metadata() else { return };
+    let large = m.is_file() && m.len() > step();
+    // Asked before the lock, and only of a file a step could cut.
+    let cut = large && m.nlink() == 0 && volume(&file).is_some_and(|v| counted(v.0));
     let mut r = locked(&RELEASING);
     // What an earlier file of this inode's number was let go of in is
     // another file's: a freed inode's number is the next file's, and a
     // test asking `released` read the last one's steps as its own.
     r.done.retain(|d| d.0 != m.ino());
-    if !m.is_file() || m.nlink() != 0 || m.len() <= step() {
+    if !large {
         // Closed after the lock is let go of.
+        drop(r);
+        return;
+    }
+    let held = r
+        .files
+        .iter()
+        .fold(r.looking, |n, o| n.saturating_add(o.len));
+    if !cut || (held > 0 && held.saturating_add(m.len()) > HELD_MOST) {
+        r.note(m.ino(), 0, 0);
         drop(r);
         return;
     }
@@ -244,7 +386,12 @@ pub fn release(file: File) {
                 r.running = true;
             }
             // No thread: closed here, as before.
-            _ => drop(r.files.pop()),
+            e => {
+                let old = r.files.pop();
+                drop(r);
+                drop(old);
+                said("making its thread", &std::io::Error::from_raw_os_error(e));
+            }
         }
     }
 }
@@ -255,26 +402,53 @@ pub fn release(file: File) {
 extern "C" fn releasing(_: *mut u8) -> *mut u8 {
     loop {
         std::thread::sleep(pace());
-        let files = std::mem::take(&mut locked(&RELEASING).files);
+        let files = {
+            let mut r = locked(&RELEASING);
+            r.looking = r.files.iter().fold(0, |n, o| n.saturating_add(o.len));
+            std::mem::take(&mut r.files)
+        };
+        // The room each volume has, asked once a look against all its
+        // files hold: judged against one file's length, a thousand deleted
+        // tenants each passed on a disk with room for any one of them.
+        let mut rooms: Vec<Room> = Vec::new();
+        let files: Vec<(Old, usize)> = files
+            .into_iter()
+            .map(|o| match rooms.iter().position(|r| r.dev == o.dev) {
+                Some(i) => {
+                    rooms[i].held = rooms[i].held.saturating_add(o.len);
+                    (o, i)
+                }
+                None => {
+                    rooms.push(Room {
+                        dev: o.dev,
+                        held: o.len,
+                        free: volume(&o.file).map_or(u64::MAX, |v| v.1),
+                    });
+                    (o, rooms.len() - 1)
+                }
+            })
+            .collect();
         // No lock held across a step: its fsync waits for the discards, and
         // a swap's `release` under the write lock would wait for it.
         let mut stepped = false;
         let (mut kept, mut gone) = (Vec::new(), Vec::new());
-        for mut o in files {
-            match o.look(&mut stepped) {
+        for (mut o, i) in files {
+            let keep = match rooms.get_mut(i) {
+                Some(room) => o.look(room, &mut stepped),
+                None => true,
+            };
+            match keep {
                 true => kept.push(o),
                 false => gone.push(o),
             }
         }
         let mut r = locked(&RELEASING);
+        r.looking = 0;
         // The files kept first, in the order they came: the oldest is cut.
         kept.append(&mut r.files);
         r.files = kept;
         for o in &gone {
-            if r.done.len() == 64 {
-                r.done.remove(0);
-            }
-            r.done.push((o.ino, o.steps, o.mapped));
+            r.note(o.ino, o.steps, o.mapped);
         }
         drop(r);
         // Closed once their records are kept: a file given a closed one's
@@ -291,7 +465,17 @@ extern "C" fn releasing(_: *mut u8) -> *mut u8 {
 impl Old {
     /// One look: whether the file is kept for the next. A step at most
     /// across the files of a look (`stepped`).
-    fn look(&mut self, stepped: &mut bool) -> bool {
+    fn look(&mut self, room: &mut Room, stepped: &mut bool) -> bool {
+        // A volume with less room left than the files waiting on it hold
+        // has them back at once, the oldest first, until what is left fits:
+        // a write refused for room is a storage error, which stops every
+        // write until the database is opened again, where a pause is a
+        // pause. Asked of a file a mapping holds too: closed, it goes as
+        // the mapping does.
+        if room.short() {
+            room.gave(self.len);
+            return false;
+        }
         if self.skip > 0 {
             self.skip -= 1;
             return true;
@@ -317,14 +501,6 @@ impl Old {
         if std::mem::replace(stepped, true) {
             return true;
         }
-        // A volume with less room left than the file holds has it back at
-        // once: a write refused for room is a storage error, which stops
-        // every write until the database is opened again, where a pause
-        // is a pause.
-        #[cfg(target_pointer_width = "64")]
-        if super::free_bytes(&self.file).is_some_and(|free| free < self.len) {
-            return false;
-        }
         // The last step is the close: at most a step's blocks.
         let to = self.len.saturating_sub(step());
         if to == 0 {
@@ -334,12 +510,8 @@ impl Old {
         // now and alone: left to the next commit -- every 250 ms under
         // buffered writes, or the journal's 5 s -- the steps' discards
         // went out together. A failure closes it as it is.
-        if self
-            .file
-            .set_len(to)
-            .and_then(|_| self.file.sync_all())
-            .is_err()
-        {
+        if let Err(e) = self.file.set_len(to).and_then(|_| self.file.sync_all()) {
+            said("a step", &e);
             return false;
         }
         self.len = to;
@@ -361,8 +533,10 @@ pub fn release_in(step: Option<u64>, pace: Option<Duration>) {
 }
 
 /// How many steps the file of inode `ino` was let go of in, once it was --
-/// 0 for one closed as it was -- and how many looks found it mapped first;
-/// `None` while it is not (yet): a test's look, of the last 64.
+/// 0 for one closed as it was, on a file system off the list or past what
+/// the queue may hold among them -- and how many looks found it mapped
+/// first; `None` while it is not (yet), or for a file no step could cut: a
+/// test's look, of the last 64.
 #[doc(hidden)]
 pub fn released(ino: u64) -> Option<(u32, u32)> {
     let r = locked(&RELEASING);
@@ -373,6 +547,13 @@ pub fn released(ino: u64) -> Option<(u32, u32)> {
 #[doc(hidden)]
 pub fn release_waited() -> u64 {
     WAITED.load(Ordering::Relaxed)
+}
+
+/// Whether the volume `file` is on is one whose files are let go of in
+/// steps ([`counted`]): a test's, where what it holds depends on it.
+#[doc(hidden)]
+pub fn release_steps_on(file: &File) -> bool {
+    volume(file).is_some_and(|v| counted(v.0))
 }
 
 /// Waits until every file let go of so far is, `within` at most: whether
@@ -428,9 +609,18 @@ mod tests {
         release_in(Some(256 << 10), Some(Duration::from_millis(1)));
     }
 
+    /// Whether the tests' directory is on a file system files are let go
+    /// of in steps on: where it is not (overlayfs, tmpfs), what holds there
+    /// is that every file is closed as it is.
+    fn steps_here() -> bool {
+        release_steps_on(&File::open(std::env::temp_dir()).unwrap())
+    }
+
     /// Mapped, a file is looked at and left whole -- every page of the
     /// mapping read after the looks, which a cut would have made `SIGBUS`
-    /// -- and cut in steps once the mapping goes.
+    /// -- and cut in steps once the mapping goes. The look waited on ends
+    /// at the file's release too, so that a releaser that never waits on a
+    /// mapping fails here at once.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn a_file_is_cut_only_once_no_mapping_holds_it() {
@@ -439,17 +629,24 @@ mod tests {
         let m = super::super::Mapping::of(&f, 2 << 20).unwrap();
         let ino = f.metadata().unwrap().ino();
         std::fs::remove_file(&path).unwrap();
+        let steps = steps_here();
         let waited = release_waited();
         release(f);
-        until("a look finding it mapped", || {
-            release_waited() >= waited + 3
+        until("a look finding it mapped, or its release", || {
+            release_waited() >= waited + 3 || released(ino).is_some()
         });
-        assert_eq!(released(ino), None);
+        assert_eq!(released(ino), (!steps).then_some((0, 0)), "under a mapping");
         assert!(AsRef::<[u8]>::as_ref(&m).iter().all(|&b| b == 7));
         drop(m);
         until("its release", || released(ino).is_some());
-        let (steps, mapped) = released(ino).unwrap();
-        assert!(steps > 4 && mapped > 0, "{steps} steps, {mapped} mapped");
+        let (stepped, mapped) = released(ino).unwrap();
+        match steps {
+            true => assert!(
+                stepped > 4 && mapped > 0,
+                "{stepped} steps, {mapped} mapped"
+            ),
+            false => assert_eq!((stepped, mapped), (0, 0)),
+        }
     }
 
     /// Open elsewhere -- another process's open is the same to the lease;
@@ -462,15 +659,18 @@ mod tests {
         let other = File::open(&path).unwrap();
         let ino = f.metadata().unwrap().ino();
         std::fs::remove_file(&path).unwrap();
+        let steps = steps_here();
         let waited = release_waited();
         release(f);
-        until("a look finding it open", || release_waited() >= waited + 3);
-        assert_eq!(released(ino), None);
+        until("a look finding it open, or its release", || {
+            release_waited() >= waited + 3 || released(ino).is_some()
+        });
+        assert_eq!(released(ino), (!steps).then_some((0, 0)), "under an open");
         assert_eq!(other.metadata().unwrap().len(), 2 << 20);
         drop(other);
         until("its release", || released(ino).is_some());
-        let (steps, _) = released(ino).unwrap();
-        assert!(steps > 4, "{steps} steps");
+        let (stepped, _) = released(ino).unwrap();
+        assert!(stepped > 4 || !steps, "{stepped} steps");
     }
 
     /// A name another link gives it keeps the file whole: closed as it is.
@@ -485,7 +685,209 @@ mod tests {
         let ino = f.metadata().unwrap().ino();
         release(f);
         assert_eq!(std::fs::metadata(&link).unwrap().len(), 2 << 20);
-        assert_eq!(released(ino), None, "never taken");
+        assert_eq!(released(ino), Some((0, 0)), "closed as it is");
         std::fs::remove_file(&link).unwrap();
+    }
+
+    /// A mapping no `Mapping` noted -- made through an open since closed,
+    /// as another process's read-only open left one before it kept its
+    /// descriptor -- is never cut under: on a file system on the list its
+    /// mapping is an open the lease counts, refused until the file is
+    /// closed as it is; on overlayfs, whose lease counts no mapping, the
+    /// file is closed as it is at once. Taken off the list, overlayfs cut
+    /// it 7 steps and the read below was `SIGBUS`.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_mapping_noted_nowhere_is_never_cut_under() {
+        const PROT_READ: i32 = 1;
+        const MAP_SHARED: i32 = 1;
+        small_steps();
+        let len = 2 << 20;
+        let (path, f) = made("unnoted", len);
+        let ptr = {
+            let reader = File::open(&path).unwrap();
+            // SAFETY: no address asked for; the descriptor open across the
+            // call, the mapping keeping the file and not the descriptor.
+            unsafe {
+                super::super::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    PROT_READ,
+                    MAP_SHARED,
+                    reader.as_raw_fd(),
+                    0,
+                )
+            }
+        };
+        assert_ne!(ptr as isize, -1, "mapped");
+        let ino = f.metadata().unwrap().ino();
+        std::fs::remove_file(&path).unwrap();
+        release(f);
+        until("its release", || released(ino).is_some());
+        assert_eq!(released(ino), Some((0, 0)), "cut under a mapping");
+        // SAFETY: `len` bytes from `ptr` are the mapping just made, unmapped
+        // below, after the slice's last use.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert!(bytes.iter().all(|&b| b == 7), "the mapping reads the file");
+        // SAFETY: what `mmap` made above, which nothing else holds.
+        unsafe { super::super::munmap(ptr, len) };
+    }
+
+    /// A read-only open -- `fennec --read-only`, `fennec types` -- keeps its
+    /// file's descriptor while its mapping lives, so a lease is refused
+    /// beside it wherever leases are granted: overlayfs counts no mapping,
+    /// only an open, and cut there, its reader was `SIGBUS`.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_read_only_opens_mapping_refuses_the_lease() {
+        let dir = std::env::temp_dir().join(format!("fennecdb-release-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ro.fennec");
+        {
+            // A collection with a row: the reader's store keeps the
+            // mapping, which an empty database lets go of at its load.
+            use crate::query::{Expr, Statement};
+            use crate::schema::{Field, Schema};
+            use crate::value::{DataType, Value};
+            let mut db = super::super::open(&path).unwrap();
+            let schema = Schema::new("t", vec![Field::new("a", DataType::Text)]).unwrap();
+            db.execute(&Statement::CreateCollection {
+                schema,
+                if_not_exists: false,
+            })
+            .unwrap();
+            db.execute(&Statement::Put {
+                collection: "t".into(),
+                docs: vec![vec![("a".into(), Expr::Lit(Value::Text("one".into())))]],
+                docs_param: None,
+                insert: false,
+                if_absent: false,
+                else_set: None,
+                require: None,
+                pick: None,
+            })
+            .unwrap();
+        }
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let key = {
+            let m = writer.metadata().unwrap();
+            (m.dev(), m.ino())
+        };
+        // This process's descriptors of the file, through `/proc/self/fd`,
+        // which opens nothing.
+        let opens = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .filter_map(|e| std::fs::metadata(e.path()).ok())
+                .filter(|m| (m.dev(), m.ino()) == key)
+                .count()
+        };
+        assert_eq!(opens(), 1, "the writer's alone");
+        assert_ne!(alone(&writer), Some(false), "alone before the reader");
+        let reader = super::super::open_read_only(&path).unwrap();
+        assert_ne!(alone(&writer), Some(true), "a lease beside a reader");
+        assert_eq!(opens(), 2, "the reader keeps its descriptor");
+        drop(reader);
+        assert_eq!(opens(), 1, "the reader's descriptor goes with it");
+        assert_ne!(alone(&writer), Some(false), "alone once the reader went");
+        drop(writer);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the files waiting hold on a volume is judged against the room
+    /// it has left, together: two files of 2 MiB with 3 MiB left, the
+    /// first goes at once and the second is kept. Judged one file at a
+    /// time, each fit, and a thousand deleted tenants held back 100 GB of
+    /// a nearly full disk.
+    #[test]
+    fn the_room_left_is_judged_against_every_file_waiting() {
+        small_steps();
+        let old = |tag| {
+            let (path, f) = made(tag, 2 << 20);
+            let m = f.metadata().unwrap();
+            std::fs::remove_file(path).unwrap();
+            Old {
+                file: f,
+                dev: m.dev(),
+                ino: m.ino(),
+                len: m.len(),
+                steps: 0,
+                mapped: 0,
+                unmapped: None,
+                skip: 0,
+                skipped: 0,
+                alone: false,
+            }
+        };
+        let (mut a, mut b) = (old("room-a"), old("room-b"));
+        let mut room = Room {
+            dev: a.dev,
+            held: a.len + b.len,
+            free: 3 << 20,
+        };
+        // A step already taken this look: the second is looked at, not cut.
+        let mut stepped = true;
+        assert!(!a.look(&mut room, &mut stepped), "the first kept");
+        assert!(b.look(&mut room, &mut stepped), "the second let go of");
+        assert_eq!((room.held, room.free), (2 << 20, 5 << 20));
+        let mut roomy = Room {
+            dev: b.dev,
+            held: b.len,
+            free: 2 << 20,
+        };
+        assert!(b.look(&mut roomy, &mut stepped), "a file the room holds");
+    }
+
+    /// Past what the files waiting may hold together, a file is closed as
+    /// it is; alone, one is queued whatever its size. A sparse file stands
+    /// for a large one.
+    #[test]
+    fn a_file_past_what_the_queue_may_hold_is_closed_as_it_is() {
+        small_steps();
+        if !steps_here() {
+            return;
+        }
+        let (path, f) = made("first", 2 << 20);
+        let m = super::super::Mapping::of(&f, 2 << 20).unwrap();
+        let first = f.metadata().unwrap().ino();
+        std::fs::remove_file(&path).unwrap();
+        release(f);
+        let (path, big) = made("past", 1);
+        big.set_len(HELD_MOST).unwrap();
+        let ino = big.metadata().unwrap().ino();
+        std::fs::remove_file(&path).unwrap();
+        release(big);
+        assert_eq!(released(ino), Some((0, 0)), "queued past the most");
+        assert_eq!(released(first), None, "the first waits on its mapping");
+        drop(m);
+        until("the first's release", || released(first).is_some());
+    }
+
+    /// The list: block file systems whose mapping holds the file it was
+    /// made through, and nothing that maps another file or counts its own.
+    #[test]
+    fn leases_are_trusted_on_the_listed_file_systems_alone() {
+        for kind in [0xEF53, 0x5846_5342, 0x9123_683E, 0xF2F5_2010] {
+            assert!(counted(kind), "{kind:#x}");
+        }
+        // overlayfs, tmpfs, NFS, FUSE, SMB2, 9p, virtiofs, squashfs.
+        for kind in [
+            0x794C_7630,
+            0x0102_1994,
+            0x6969,
+            0x6573_5546,
+            0xFE53_4D42,
+            0x0102_1997,
+            0x6A65_6A62,
+            0x7371_7368,
+        ] {
+            assert!(!counted(kind), "{kind:#x}");
+        }
     }
 }

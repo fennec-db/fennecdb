@@ -12,7 +12,7 @@
 ))]
 
 use fennec_core::engine::ImageOut;
-use fennec_core::fs::{release_in, release_waited, released, SideFile};
+use fennec_core::fs::{release_in, release_steps_on, release_waited, released, SideFile};
 use fennec_core::prelude::*;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,12 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
         assert!(t.elapsed() < Duration::from_secs(60), "never: {what}");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Whether `dir` is on a file system files are let go of in steps on:
+/// elsewhere (overlayfs, tmpfs) each is closed as it is.
+fn steps_in(dir: &Path) -> bool {
+    release_steps_on(&std::fs::File::open(dir).unwrap())
 }
 
 fn key(path: &Path) -> (u64, u64) {
@@ -78,12 +84,14 @@ fn seeded(db: &mut Database) {
 /// A pin taken before a compact holds the file it replaced, mapped: the
 /// releaser looks at it and waits, its length as it was and every row the
 /// pin reads there; once the pin goes it is cut in many steps. Cut at once,
-/// the pin's read was the test's end (`SIGBUS`), and the look's count says
-/// it never waited.
+/// the file was let go of before the looks this waits for, which ends the
+/// wait as a failure, or the pin's read was the test's end (`SIGBUS`). On a
+/// file system off the list the file is closed as it is.
 #[test]
 fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     small_steps();
     let d = dir("pinned");
+    let steps = steps_in(&d);
     let path = d.join("db.fennec");
     let mut db = fennec_core::fs::open(&path).unwrap();
     seeded(&mut db);
@@ -97,11 +105,18 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     exec(&mut db, "compact");
     assert_ne!(key(&path), old, "a compact renames a new file over");
     let waited = release_waited();
-    until("the releaser waiting on a mapped file", || {
-        release_waited() >= waited + 3
-    });
-    assert_eq!(released(old.1), None, "let go of under a pin");
-    assert_eq!(held_len(old), Some(len), "cut under a pin");
+    until(
+        "the releaser waiting on a mapped file, or its release",
+        || release_waited() >= waited + 3 || released(old.1).is_some(),
+    );
+    assert_eq!(
+        released(old.1),
+        (!steps).then_some((0, 0)),
+        "let go of under a pin"
+    );
+    if steps {
+        assert_eq!(held_len(old), Some(len), "cut under a pin");
+    }
     let answered = pin.query(&read, &[]).expect("a read the pin holds");
     assert_eq!(
         answered.unwrap(),
@@ -110,10 +125,10 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     );
     drop(pin);
     until("the old file let go of", || released(old.1).is_some());
-    let (steps, mapped) = released(old.1).unwrap();
+    let (stepped, mapped) = released(old.1).unwrap();
     assert!(
-        steps > 4 && mapped > 0,
-        "{steps} steps, {mapped} looks found it mapped"
+        (stepped > 4 && mapped > 0) || (!steps && (stepped, mapped) == (0, 0)),
+        "{stepped} steps, {mapped} looks found it mapped"
     );
     assert_eq!(held_len(old), None, "closed once cut");
     drop(db);
@@ -143,8 +158,8 @@ fn an_adopted_image_lets_go_of_the_file_it_replaced_in_steps() {
     db.adopt_side(fresh, side).unwrap();
     assert_ne!(key(&path), old);
     until("the old file let go of", || released(old.1).is_some());
-    let (steps, _) = released(old.1).unwrap();
-    assert!(steps > 4, "{steps} steps");
+    let (stepped, _) = released(old.1).unwrap();
+    assert!(stepped > 4 || !steps_in(&d), "{stepped} steps");
     drop(db);
     let _ = std::fs::remove_dir_all(d);
 }

@@ -3997,6 +3997,12 @@ mod tests {
         drop(t);
         let ino = std::fs::metadata(dir.join("t.fennec")).unwrap().ino();
         reg.delete("t").unwrap();
+        // Off the list (overlayfs, tmpfs), removed as it was: never taken.
+        if !fennec_core::fs::release_steps_on(&std::fs::File::open(&dir).unwrap()) {
+            assert_eq!(fennec_core::fs::released(ino), None, "taken off the list");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
         let end = Instant::now() + Duration::from_secs(60);
         while fennec_core::fs::released(ino).is_none() {
             assert!(Instant::now() < end, "never let go of");
