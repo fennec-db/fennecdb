@@ -7097,7 +7097,7 @@ fn seconds(sh: &Shared, log: Option<PathBuf>) {
         let lag = |x: Option<f64>| x.map_or(String::new(), |x| format!("{x:.2}"));
         // The disk's latest second, where it is this one's: its flushes
         // counted too, so that the report tells a disk slow on its own from
-        // one the servers asked more of (`host_slow`).
+        // one the servers asked more of (`set_apart`).
         let disk = match sh.disk.lock().unwrap().second {
             Some((t, fm, wm, mib, n)) if now.saturating_sub(t) < 2_000_000_000 => {
                 format!("{}\t{}\t{mib:.1}\t{n}", lag(fm), lag(wm))
@@ -10136,7 +10136,7 @@ pub const CRITERIA: [&str; 24] = [
     "8 hours and an end line",
     "ran its planned minutes",
     "every minute has operations from every connection",
-    "last hour's p99, steady and in compacts, <= 1.25x an hour like it",
+    "last hour's p99, steady and in compacts, against hours like it",
     "file <= 2.2x live every minute",
     "primary's memory beyond what it holds < +5% within each life",
     "replica's memory beyond its engine's < +5% after the first hour",
@@ -10220,6 +10220,72 @@ fn same_hour(n: u64, s: &Settings) -> Option<u64> {
     (1..=last - 60).find(|&a| hour_doings(a, n, s) == want)
 }
 
+/// The first line of every hour from minute 61 before the last, and apart
+/// from it, that holds the last hour's schedule, a kill alike whether or
+/// not it lands in a compact: the hours the last is held to the median
+/// of. `same_hour`'s, the kill in a compact among what must match, finds
+/// one on P6's schedule -- its kills in a compact every 90 minutes and its
+/// backups every 120 repeat every 360 -- and one hour against one is close
+/// to a coin toss (`STEADY_X`). A kill in a compact cuts it, its
+/// operations the restart's, held apart from the steady figure as the
+/// compact's are, and the hours so found, lines 61-120, 181-240 and
+/// 301-360 of an 8-hour run, hold the same kills, compacts and backups at
+/// the same minutes. The first hour, the servers' warming, is none.
+fn same_hours(n: u64, s: &Settings) -> Vec<u64> {
+    if n < 120 {
+        return Vec::new();
+    }
+    let alike = |a: u64| -> Vec<(u64, Doing)> {
+        hour_doings(a, n, s)
+            .into_iter()
+            .map(|(i, d)| match d {
+                Doing::Kill { .. } => (i, Doing::Kill { in_compact: false }),
+                d => (i, d),
+            })
+            .collect()
+    };
+    let last = n - 59;
+    let want = alike(last);
+    (61..=last.saturating_sub(60))
+        .filter(|&a| alike(a) == want)
+        .collect()
+}
+
+/// The fewest hours holding the last's schedule (`same_hours`) that the
+/// last is held to the median of; with fewer it is held to one
+/// (`same_hour`) at `AS_BEFORE_X`, as before, and the line says so.
+const SAME_HOURS: usize = 3;
+/// One hour against one: the rule before the hours' median, for a run
+/// with fewer than `SAME_HOURS` hours like its last.
+const AS_BEFORE_X: f64 = 1.25;
+/// The last hour's steady p99 is held to this many times the median of
+/// the hours like it. Calibrated on every 8-hour run sound on every other
+/// criterion -- P6's runs at `--sync 250` of 2026-11-26 (50%) and
+/// 2026-11-28 (80%) and under `--sync always` of 2026-11-28 and 2026-11-29
+/// -- by each line's `p99_hour`, the hours' exact steady p99, each of a
+/// run's four hours like the last (lines 61, 181, 301 and 421) taken in
+/// turn as its last, the other three its reference: a sound run's last
+/// hour fails 4 of those 16 times at 1.25x, 2 at 1.5x, 1 at 1.75x and none
+/// at 2x -- 26%, 12%, 4.7% and 2.4% drawn from the runs' hours pooled --
+/// where one hour against one fails 12 of 48 at 1.25x. A drift growing
+/// linearly over the run to +25%, +50% and +100% by the last hour reads
+/// only 1.11x, 1.22x and 1.36x against the middle hour of three, and 2x
+/// catches 4%, 8% and 15% of them (1.25x: 37%, 46%, 60%, at a 26% false
+/// fail): the hours' p99 on this host -- the length of their worst 2 s,
+/// a few pauses each -- spreads twice over in a sound run, and no
+/// threshold holds the false fails to 5% with useful power. 2x is the one
+/// at 5% or under; it catches a server whose p99 doubles in the last hour
+/// against the run's middle.
+const STEADY_X: f64 = 2.0;
+/// The last hour's median compact is held to this many times the median
+/// of the hours like it, calibrated as `STEADY_X`: a sound run's last
+/// hour fails 5 of 16 times at 1.25x, 3 at 1.5x, 2 at 1.75x, 1 at 2x and
+/// none at 2.5x (25%, 17%, 11%, 5.2% and 0.7% pooled; one hour against one,
+/// as before, 14 of 48 at 1.25x) -- an hour's median of some three
+/// compacts spreads as widely as its p99 -- and 2.5x catches 2%, 5% and 9%
+/// of the drifts above.
+const COMPACT_X: f64 = 2.5;
+
 /// How much CPU this host's other processes may take, in cores, before a
 /// minute is named as one they kept busy (`others_host`).
 const HOST_BUSY: f64 = 1.0;
@@ -10288,43 +10354,50 @@ fn hour_compact(p99s: &[f64]) -> Option<f64> {
 
 /// The compacts' half of the last hour's criterion over `n` lines: the
 /// last hour's compact (`hour_compact` over the p99s of `compact_p99s`'s
-/// compacts whose first line is from `n - 59`) against the compact of the
-/// hour from line `a` -- the steady half's, the earliest holding the last
-/// hour's schedule (`same_hour`), lines 61-120 of an 8-hour run -- at most
-/// 1.25 times it; and what it says. Its purpose is to catch compactions
-/// that degrade over the run. An hour's p99 in compacts is its worst
-/// compact's tail -- some three compacts an hour -- and P6's run of
-/// 2026-11-27 at 80% held the last hour's, 6.34 s, from one compact at
-/// minute 440 while other processes took 1.6 cores of this host, against
-/// minutes 61-120's 1.75 s: 3.62x and failed, its hours' 8.4, 1.75, 2.6,
-/// 4.6, 9.1, 2.3, 4.6 and 6.3 s no trend, its compacts 14.5-23.4 s
-/// throughout. The hours' median compacts move with what most of their
-/// compacts do, never with one: that run's 1.62 s against 1.69 s, 0.96x.
-/// Against the median of every compact from minute 61 to the last hour,
-/// as the half first was, the busy compacts of minutes 241-401 lifted the
-/// reference to 2.30 s, and every last-hour compact made 1.75 times
-/// slower passed at 1.23x; against minutes 61-120's, one made 1.5 times
-/// slower fails at 1.44x, as does a drift of +50% from minute 61 to the
-/// end, at 1.35x. The compacts in minutes other processes kept this host
-/// busy in are named, and judged as they are, in either hour. `scheduled`,
-/// whether the hours' schedule asks a compact: where it asks none, there
-/// is nothing to judge; where an hour has fewer than two, it is NOT
-/// JUDGED, and fails.
+/// compacts whose first line is from `n - 59`) against the median of the
+/// compacts of the hours from the lines `refs` -- the steady half's, those
+/// holding the last hour's schedule (`same_hours`: lines 61-120, 181-240
+/// and 301-360 of an 8-hour run), or the earliest (`same_hour`) where
+/// fewer than `SAME_HOURS` do -- at most `x` times it (`COMPACT_X`, or
+/// `AS_BEFORE_X` against one hour); and what it says. Its purpose is to
+/// catch compactions that degrade over the run. An hour's p99 in compacts
+/// is its worst compact's tail -- some three compacts an hour -- and P6's
+/// run of 2026-11-27 at 80% held the last hour's, 6.34 s, from one compact
+/// at minute 440 while other processes took 1.6 cores of this host,
+/// against minutes 61-120's 1.75 s: 3.62x and failed, its hours' 8.4,
+/// 1.75, 2.6, 4.6, 9.1, 2.3, 4.6 and 6.3 s no trend, its compacts
+/// 14.5-23.4 s throughout. The hours' median compacts move with what most
+/// of their compacts do, never with one: that run's 1.62 s against 1.69
+/// s, 0.96x. Against the median of every compact from minute 61 to the
+/// last hour, as the half first was, the busy compacts of minutes 241-401
+/// lifted the reference to 2.30 s; against one hour's, a sound run's last
+/// hour failed 14 of 48 times at 1.25x (`COMPACT_X`). The compacts in
+/// minutes other processes kept this host busy in are named, and judged
+/// as they are, in every hour. `scheduled`, whether the hours' schedule
+/// asks a compact: where it asks none, there is nothing to judge; a
+/// reference hour with fewer than two is left out of the median, and
+/// where the last hour or every reference hour has fewer than two, it is
+/// NOT JUDGED, and fails.
 fn compacts_judged(
     compacts: &[(u64, f64, f64)],
     n: u64,
-    a: u64,
+    refs: &[u64],
+    x: f64,
     scheduled: bool,
 ) -> (bool, String) {
     let from = n.saturating_sub(59).max(1);
-    let first: Vec<&(u64, f64, f64)> = compacts
-        .iter()
-        .filter(|c| (a..=a + 59).contains(&c.0))
-        .collect();
+    let hour = |a: u64| -> Vec<&(u64, f64, f64)> {
+        compacts
+            .iter()
+            .filter(|c| (a..=a + 59).contains(&c.0))
+            .collect()
+    };
+    let first: Vec<Vec<&(u64, f64, f64)>> = refs.iter().map(|&a| hour(a)).collect();
     let last: Vec<&(u64, f64, f64)> = compacts.iter().filter(|c| c.0 >= from).collect();
     let p99s = |xs: &[&(u64, f64, f64)]| xs.iter().map(|c| c.1).collect::<Vec<_>>();
     let busy: Vec<u64> = first
         .iter()
+        .flatten()
         .chain(&last)
         .filter(|c| c.2 >= HOST_BUSY)
         .map(|c| c.0)
@@ -10336,29 +10409,43 @@ fn compacts_judged(
             list(&busy)
         ),
     };
+    let named = hours_named(refs);
     if !scheduled {
         return (
             true,
-            format!(
-                "no compact on the schedule of minutes {a}-{} or the last hour",
-                a + 59
-            ),
+            format!("no compact on the schedule of {named} or the last hour"),
         );
     }
     let counts = format!(
-        "{} of the schedule's compacts in the last hour and {} in minutes {a}-{}",
+        "{} of the schedule's compacts in the last hour and {} in {named}",
         last.len(),
-        first.len(),
-        a + 59
+        joined(
+            &first
+                .iter()
+                .map(|f| f.len().to_string())
+                .collect::<Vec<_>>()
+        )
     );
-    match (hour_compact(&p99s(&first)), hour_compact(&p99s(&last))) {
+    let hours: Vec<f64> = first
+        .iter()
+        .filter_map(|f| hour_compact(&p99s(f)))
+        .collect();
+    let c0 = (!hours.is_empty()).then(|| mid(&hours));
+    let two = first.iter().any(|f| f.len() == 2) || last.len() == 2;
+    match (c0, hour_compact(&p99s(&last))) {
         (Some(c0), Some(c1)) => (
-            c1 <= 1.25 * c0,
+            c1 <= x * c0,
             format!(
-                "in compacts the last hour's median compact {c1:.0} us against minutes {a}-{}'s {c0:.0} us ({:.2}x; each compact's p99, {counts}{}){busy_said}",
-                a + 59,
+                "in compacts the last hour's median compact {c1:.0} us against {} ({:.2}x; each compact's p99, {counts}{}){busy_said}",
+                match refs {
+                    [a] => format!("minutes {a}-{}'s {c0:.0} us", a + 59),
+                    _ => format!(
+                        "{c0:.0} us, the median of {named}'s {} us",
+                        joined(&hours.iter().map(|c| format!("{c:.0}")).collect::<Vec<_>>())
+                    ),
+                },
                 c1 / c0.max(1.0),
-                match first.len() == 2 || last.len() == 2 {
+                match two {
                     true => ", two weighed by their mean",
                     false => "",
                 }
@@ -10367,7 +10454,11 @@ fn compacts_judged(
         _ => (
             false,
             format!(
-                "compacts NOT JUDGED, too few: {counts}, two in each needed -- one compact is its own tail{busy_said}"
+                "compacts NOT JUDGED, too few: {counts}, two in {} needed -- one compact is its own tail{busy_said}",
+                match refs.len() {
+                    1 => "each",
+                    _ => "the last hour and in a reference hour",
+                }
             ),
         ),
     }
@@ -10653,7 +10744,7 @@ fn from_log(cells: &mut HashMap<String, HashMap<String, f64>>, log: &BTreeMap<u6
 // ------------------------------------------------------- the host's disk
 
 /// A second whose flush took this many times the run's usual or longer
-/// may be the host's disk's stall (`host_slow`): P6's run under `--sync
+/// may be the host's disk's stall (`set_apart`): P6's run under `--sync
 /// always` of 2026-11-29 flushed in 0.23 ms at its median second, and each
 /// stall the loop fell a second or more behind in outside the kills came
 /// with a slowest second of 1.6-3.4 ms.
@@ -10672,23 +10763,42 @@ const HEAVY_S: u64 = 30;
 /// that run's longest stall outside the kills lasted 9 s, the loop back on
 /// its schedule after it.
 const SPILL_S: u64 = 10;
+/// How late a second's disk figures may be: `<run>-seconds.tsv` writes at
+/// its second `s` the disk's latest second read within the 2 s before it
+/// (`seconds`), so the second they describe ended in `s - 2..=s` -- in the
+/// minute before, for a line in a minute's first two seconds. A second is
+/// the host's only where both minutes it may be in are quiet; it sets
+/// apart the minute its line is in, never the one before, so that the
+/// mapping's slack keeps minutes judged and never sets one apart.
+const DISK_LATE_S: u64 = 2;
 /// The fewest minutes an hour keeps to be judged apart from the host's:
 /// three quarters of it. That run set apart 2-7 minutes an hour.
 const CALM_FLOOR: u64 = 45;
-/// The last hour's host minutes are held to twice the reference hour's
-/// and `HOST_MORE`: that run's eight hours set apart 7, 5, 6, 4, 2, 4, 4
-/// and 5 minutes, and every later hour of it passes against every earlier
-/// one so -- a host that stalls as often all along -- while a last hour
-/// with more than 2.4 times the reference's 5 fails: a disk the server
-/// makes slower over the run shows here, as stalls that look like the
-/// host's growing.
+/// The last hour's host minutes are held to twice the reference hours'
+/// median and `HOST_MORE`: that run's eight hours set apart 7, 5, 6, 4, 2,
+/// 4, 4 and 5 minutes, and every later hour of it passes against every
+/// earlier one so -- a host that stalls as often all along -- while a last
+/// hour with more than 2.4 times a reference of 5 fails: a disk the
+/// server makes slower over the run shows here, as stalls that look like
+/// the host's growing.
 const HOST_MORE: u64 = 2;
+/// The share of an hour's seconds that carry the disk's flush for its
+/// minutes to be set apart: a reference hour whose sampler fell silent
+/// would set none apart, and a last hour beside it could pass with its
+/// own set apart. P6's run of 2026-11-29 had the flush in 99.97-100% of
+/// each hour's seconds -- a second no flush ended in has none, the second
+/// of its longest stall among them.
+const DISK_KEPT: f64 = 0.99;
 
 /// What a line counts that the schedule or the servers did in its minute:
 /// a minute with any is never the host's, whatever its disk did -- a
-/// restart's verify and open, a compact, a backup's restore and a
-/// replica's compaction write and flush the disk themselves.
-const DOINGS: [&str; 12] = [
+/// restart's verify and open, a compact, a backup's restore, a sweep after
+/// a restart, the server's own compactions and a replica's compaction
+/// write and flush the disk themselves. P6's run of 2026-11-29 set apart
+/// minutes 233 and 346 with the replica compacting at 70-341 MiB/s, its
+/// look (`r_compacting`, `r_compact_open`) on their lines and its
+/// operations (`r_compact_ops`) on the next: `DOINGS_NEXT`.
+const DOINGS: [&str; 18] = [
     "kill",
     "verify",
     "compact",
@@ -10701,16 +10811,28 @@ const DOINGS: [&str; 12] = [
     "restart_behind_ops",
     "compact_ops",
     "r_compact_ops",
+    "compacting",
+    "auto_compacts",
+    "swept",
+    "r_compacting",
+    "r_compact_open",
+    "r_auto_compacts",
 ];
+/// What a line counts that its minute's predecessor did: the operations a
+/// replica's compaction held land on the line after the minute it ran in.
+const DOINGS_NEXT: [&str; 1] = ["r_compact_ops"];
 
 /// One second of `<run>-seconds.tsv` as `set_apart` reads it: the VM's
 /// mean flush, the MiB it wrote and the flushes it took (a run's from
-/// before they were counted has none).
+/// before they were counted has none), and the major faults each server
+/// took since the second before -- a disk the servers read from is theirs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct DiskSecond {
     flush_ms: Option<f64>,
     mib: Option<f64>,
     flushes: Option<f64>,
+    majflt: Option<f64>,
+    r_majflt: Option<f64>,
 }
 
 /// A run's seconds (`ycsb soak report --seconds`) and its minutes' steady
@@ -10722,8 +10844,10 @@ struct HostDisk {
 }
 
 impl HostDisk {
+    /// A file that cannot be read is said, and the run judged as it
+    /// stands: the report runs at each soak's end, and a run's lines are
+    /// judged whatever its logs kept.
     fn read(path: &Path) -> HostDisk {
-        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let hists = match name.strip_suffix("-seconds.tsv") {
             None => Err(format!("{name} is no <run>-seconds.tsv")),
@@ -10736,43 +10860,65 @@ impl HostDisk {
             }
         };
         HostDisk {
-            seconds: read_seconds(&text),
+            seconds: std::fs::read_to_string(path)
+                .map_err(|e| format!("{path:?}: {e}"))
+                .and_then(|t| read_seconds(&t)),
             hists,
         }
     }
 }
 
-/// `<run>-seconds.tsv`'s disk columns by its header's names, by second.
+/// `text` less a last line cut off mid-write -- one with no newline after
+/// it, a run stopped as it wrote: never read with the columns it lost.
+fn whole_lines(text: &str) -> &str {
+    match text.ends_with('\n') {
+        true => text,
+        false => &text[..text.rfind('\n').map_or(0, |i| i + 1)],
+    }
+}
+
+/// `<run>-seconds.tsv`'s disk columns by its header's names, by second,
+/// and each server's major faults since the second before (the file has
+/// their counts).
 fn read_seconds(text: &str) -> Result<BTreeMap<u64, DiskSecond>, String> {
-    let mut lines = text.lines();
+    let mut lines = whole_lines(text).lines();
     let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
     let col = |k: &str| head.iter().position(|h| *h == k);
     let (Some(s), Some(fl), Some(mib)) = (col("s"), col("disk_flush_ms"), col("disk_mib")) else {
         return Err("no disk columns: a run's from before the disk was read".into());
     };
-    let n = col("disk_flushes");
+    let (n, mf, rmf) = (col("disk_flushes"), col("majflt"), col("r_majflt"));
+    let step = |now: Option<f64>, before: Option<f64>| match (now, before) {
+        (Some(a), Some(b)) if a >= b => Some(a - b),
+        _ => None,
+    };
     let mut out = BTreeMap::new();
+    let mut before = (None, None);
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
         let num = |i: Option<usize>| f.get(i?)?.parse::<f64>().ok();
         let Some(at) = f.get(s).and_then(|x| x.parse::<u64>().ok()) else {
             return Err(format!("a line not a second's: {l:?}"));
         };
+        let faults = (num(mf), num(rmf));
         out.insert(
             at,
             DiskSecond {
                 flush_ms: num(Some(fl)),
                 mib: num(Some(mib)),
                 flushes: num(n),
+                majflt: step(faults.0, before.0),
+                r_majflt: step(faults.1, before.1),
             },
         );
+        before = faults;
     }
     Ok(out)
 }
 
 /// `<run>-minutes.tsv` read: each minute's steady histogram.
 fn read_minutes(text: &str) -> Result<BTreeMap<u64, Hist>, String> {
-    let mut lines = text.lines();
+    let mut lines = whole_lines(text).lines();
     if lines.next() != Some("m\tn\tmax_ns\tbuckets") {
         return Err("no minutes file's header".into());
     }
@@ -10792,9 +10938,10 @@ fn unmerge(h: &mut Hist, o: &Hist) {
 
 /// The minutes of a run's lines the host's disk stalled in, set apart from
 /// its hours' steady p99 (`--seconds`, `judge_run`): each minute line
-/// marked `host` 1 or 0, with its own seconds the host's (`host_slow_s`),
-/// and where the run kept its minutes' histograms each line's hour's p99
-/// over the minutes left (`p99_hour_calm`) and over those set apart
+/// marked `host` 1 or 0, with its own seconds the host's (`host_slow_s`)
+/// and those that carried the disk's flush (`host_disk_s`), and where the
+/// run kept its minutes' histograms each line's hour's p99 over the
+/// minutes left (`p99_hour_calm`) and over those set apart
 /// (`p99_hour_host`). Under `--sync always` every write waits for its
 /// fsync, and P6's run of 2026-11-29 failed its 1.25 times at 1.79: each
 /// stall the loop fell a second or more behind in, in both hours it
@@ -10804,15 +10951,17 @@ fn unmerge(h: &mut Hist, o: &Hist) {
 /// A second is the host's where its flush took `HOST_FLUSH_X` times the
 /// run's usual (the median second's) or longer while the VM wrote no more
 /// MiB, and took no more flushes where they were counted, than the usual
-/// second -- a disk the servers asked more of is theirs -- with no burst
-/// of `HEAVY_X` times the usual MiB in the `HEAVY_S` before it, in a
-/// minute none of the schedule's or the servers' doings were in
-/// (`DOINGS`). A minute is the host's where such a second is in it or in
-/// the `SPILL_S` before it, whose stall its operations wait out, and none
-/// of its doings. The
-/// unit is the minute: a run keeps each minute's latencies and none of a
-/// second's or an operation's, and an hour's p99 is a figure of its
-/// minutes' histograms, never of their p99s.
+/// second, and neither server took more major faults than its usual
+/// second -- a disk the servers asked more of, writing or reading, is
+/// theirs -- with no burst of `HEAVY_X` times the usual MiB in the
+/// `HEAVY_S` before it, and both minutes it may be in (`DISK_LATE_S`)
+/// quiet: no line counting one of the schedule's or the servers' doings
+/// (`DOINGS`, and `DOINGS_NEXT` on the line after). A minute is the
+/// host's where such a second's line is in it or in the `SPILL_S` before
+/// it, whose stall its operations wait out, and it is quiet. The unit is
+/// the minute: a run keeps each minute's latencies and none of a second's
+/// or an operation's, and an hour's p99 is a figure of its minutes'
+/// histograms, never of their p99s.
 fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk) -> String {
     let secs = match &disk.seconds {
         Ok(s) => s,
@@ -10826,21 +10975,25 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
         return "its seconds hold no flush: its hours judged as they stand".into();
     };
     let un = usual(&|d| d.flushes);
+    let (uf_p, uf_r) = (usual(&|d| d.majflt), usual(&|d| d.r_majflt));
     let lines: BTreeMap<u64, String> = cells
         .keys()
         .filter_map(|c| Some((line_minute(c)?, c.clone())))
         .collect();
-    let quiet: BTreeSet<u64> = lines
-        .iter()
-        .filter(|(_, c)| {
-            DOINGS
-                .iter()
-                .all(|k| cells[*c].get(*k).is_none_or(|v| *v == 0.0))
+    let none_of = |m: u64, keys: &[&str]| {
+        lines.get(&m).is_none_or(|c| {
+            keys.iter()
+                .all(|k| cells[c].get(*k).is_none_or(|v| *v == 0.0))
         })
-        .map(|(m, _)| *m)
+    };
+    let quiet: BTreeSet<u64> = lines
+        .keys()
+        .filter(|&&m| none_of(m, &DOINGS) && none_of(m + 1, &DOINGS_NEXT))
+        .copied()
         .collect();
     let quiet = |m: u64| quiet.contains(&m);
     let minute_of = |s: u64| s.saturating_sub(1) / 60 + 1;
+    let at_most = |x: Option<f64>, u: Option<f64>| x.zip(u).is_none_or(|(x, u)| x <= u);
     let slow: Vec<u64> = secs
         .iter()
         .filter(|(&s, d)| {
@@ -10850,9 +11003,12 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
                     .is_some_and(|x| x >= HEAVY_X * um)
             };
             quiet(minute_of(s))
+                && quiet(minute_of(s.saturating_sub(DISK_LATE_S)))
                 && d.flush_ms.is_some_and(|x| x >= HOST_FLUSH_X * uf)
                 && d.mib.is_some_and(|x| x <= um)
-                && d.flushes.zip(un).is_none_or(|(x, u)| x <= u)
+                && at_most(d.flushes, un)
+                && at_most(d.majflt, uf_p)
+                && at_most(d.r_majflt, uf_r)
                 && !(s.saturating_sub(HEAVY_S)..s).any(|t| heavy(&t))
         })
         .map(|(&s, _)| s)
@@ -10865,9 +11021,14 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
         if is {
             host.insert(m);
         }
+        let read = secs
+            .range(from..=to)
+            .filter(|(_, d)| d.flush_ms.is_some())
+            .count();
         let x = cells.get_mut(c).unwrap();
         x.insert("host".into(), is as u8 as f64);
         x.insert("host_slow_s".into(), own as f64);
+        x.insert("host_disk_s".into(), read as f64);
     }
     // Each line's hour, the minutes left and those set apart, where every
     // minute of it kept its histogram: the whole hour's p99 the line's own
@@ -10936,6 +11097,9 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
         }
     };
     let kept = match &hists {
+        Ok(f) if f.is_empty() => {
+            "its minutes' histograms read, but no hour whose every minute they hold: no hour's p99 apart from them".to_string()
+        }
         Ok(f) => {
             for (m, calm, apart) in f {
                 let x = cells.get_mut(&lines[m]).unwrap();
@@ -10945,7 +11109,10 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
                     }
                 }
             }
-            "each minute's histogram read, every hour's p99 as its line said it".to_string()
+            format!(
+                "each minute's histogram read, the p99 of each of {} hours they hold whole as its line said it",
+                f.len()
+            )
         }
         Err(why) => {
             format!("its minutes' histograms not read ({why}): no hour's p99 apart from them")
@@ -10955,89 +11122,234 @@ fn set_apart(cells: &mut HashMap<String, HashMap<String, f64>>, disk: &HostDisk)
         .map(|h| host.range(h * 60 + 1..=h * 60 + 60).count().to_string())
         .collect();
     format!(
-        "judged with its seconds: a flush {uf:.2} ms, {um:.1} MiB written{} at the usual second; {} seconds the host's disk's -- a flush {HOST_FLUSH_X}x the usual or slower, the VM writing no more than usual, no burst of {HEAVY_X}x in the {HEAVY_S} s before, no restart, compact, backup or replica compaction in its minute -- setting apart {} minutes, by hour {}; {kept}",
+        "judged with its seconds: a flush {uf:.2} ms, {um:.1} MiB written{}{} at the usual second; {} seconds the host's disk's -- a flush {HOST_FLUSH_X}x the usual or slower, the VM writing no more than usual and neither server faulting more, no burst of {HEAVY_X}x in the {HEAVY_S} s before, nothing of the schedule's or the servers' in its minute or the one before -- setting apart {} minutes, by hour {}; {kept}",
         un.map_or(String::new(), |u| format!(" and {u:.0} flushes")),
+        match (uf_p, uf_r) {
+            (Some(p), Some(r)) => format!(", {p:.0} and {r:.0} major faults"),
+            _ => String::new(),
+        },
         slow.len(),
         host.len(),
         hours.join(", ")
     )
 }
 
-/// The steady half of the last hour against minutes `a` to `a + 59`,
-/// where the run's seconds were read (`set_apart`): `None` where no line
-/// says whether it is the host's. Each hour's minutes the host's disk
-/// stalled in are set apart, said with their own p99s; the last hour's
-/// held to twice the reference's and `HOST_MORE` -- a disk the server
-/// makes slower shows as such stalls growing -- and each hour keeping
-/// `CALM_FLOOR` minutes. The hours' p99 over the minutes left decides
-/// where the run kept their histograms, the hours' as they stand where
-/// it did not; with none set apart the two are one.
-fn steady_apart(
-    minutes: &[Line],
+/// One hour of the last hour's criterion as its lines say it: its first
+/// line; its steady p99 as it stands (`p99_hour`); where the run's seconds
+/// were read (`set_apart`), its minutes set apart as the host's disk's,
+/// each with its own p99 (`None` where no line says), and the share of its
+/// seconds that carried the disk's flush; and where the run kept its
+/// minutes' histograms, its p99 over the minutes kept and over those set
+/// apart.
+struct Hour {
     a: u64,
-    n: u64,
-    plain: (f64, f64),
-    calm: Option<(f64, f64)>,
-    apart: (Option<f64>, Option<f64>),
-) -> Option<(bool, String)> {
-    let hour = |lo: u64| -> Option<Vec<(u64, f64)>> {
+    whole: f64,
+    apart: Option<Vec<(u64, f64)>>,
+    disk: f64,
+    calm: Option<f64>,
+    host: Option<f64>,
+}
+
+impl Hour {
+    /// Lines `a` to `a + 59`, `None` where its last line has no steady p99
+    /// -- an hour with no operation on its schedule.
+    fn of(minutes: &[Line], a: u64) -> Option<Hour> {
         let lines: Vec<&Line> = minutes
             .iter()
-            .filter(|(k, _)| (lo..lo + 60).contains(k))
+            .filter(|(k, _)| (a..a + 60).contains(k))
             .collect();
+        let end = lines.iter().find(|(k, _)| *k == a + 59)?.1;
+        let whole = end.get("p99_hour").copied().filter(|x| *x > 0.0)?;
         let flagged = lines.iter().any(|(_, m)| m.contains_key("host"));
-        flagged.then(|| {
-            lines
+        Some(Hour {
+            a,
+            whole,
+            apart: flagged.then(|| {
+                lines
+                    .iter()
+                    .filter(|(_, m)| m.get("host") == Some(&1.0))
+                    .map(|(k, m)| (*k, m.get("p99").copied().unwrap_or(0.0)))
+                    .collect()
+            }),
+            disk: lines
                 .iter()
-                .filter(|(_, m)| m.get("host") == Some(&1.0))
-                .map(|(k, m)| (*k, m.get("p99").copied().unwrap_or(0.0)))
-                .collect()
+                .map(|(_, m)| m.get("host_disk_s").copied().unwrap_or(0.0))
+                .sum::<f64>()
+                / 3600.0,
+            calm: end.get("p99_hour_calm").copied(),
+            host: end.get("p99_hour_host").copied(),
         })
-    };
-    let (h0, h1) = (hour(a)?, hour(n - 59)?);
-    let (s0, s1) = plain;
-    let as_is = format!("steady {s0:.0} us to {s1:.0} us ({:.2}x)", s1 / s0);
-    if h0.is_empty() && h1.is_empty() {
-        return Some((
-            s1 <= 1.25 * s0,
-            format!("{as_is}, no minute of either the host's disk's (its seconds read)"),
-        ));
     }
-    let bound = 2 * h0.len() as u64 + HOST_MORE;
-    let grew = h1.len() as u64 > bound;
-    let (c0, c1) = (60 - h0.len() as u64, 60 - h1.len() as u64);
-    let few = c0 < CALM_FLOOR || c1 < CALM_FLOOR;
-    let said = |h: &[(u64, f64)], p99: Option<f64>, of: &str| {
-        let each = h
+
+    fn set(&self) -> u64 {
+        self.apart.as_ref().map_or(0, Vec::len) as u64
+    }
+}
+
+/// The middle of `v`, the mean of the middle two where they are even.
+fn mid(v: &[f64]) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    match s.len() {
+        0 => 0.0,
+        n if n % 2 == 0 => (s[n / 2 - 1] + s[n / 2]) / 2.0,
+        n => s[n / 2],
+    }
+}
+
+/// `a, b and c`.
+fn joined(each: &[String]) -> String {
+    match each.split_last() {
+        None => String::new(),
+        Some((one, [])) => one.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The hours a reference is drawn from, as the line names them.
+fn hours_named(refs: &[u64]) -> String {
+    let each: Vec<String> = refs.iter().map(|a| format!("{a}-{}", a + 59)).collect();
+    format!("minutes {}", joined(&each))
+}
+
+/// The steady half of the last hour against its reference hours, held to
+/// `x` times their median (`STEADY_X`, or one hour at 1.25 times where
+/// fewer than `SAME_HOURS` hold the last's schedule). Where the run's
+/// seconds were read (`set_apart`) and carried the disk's flush in
+/// `DISK_KEPT` of every judged hour's seconds, each hour's minutes the
+/// host's disk stalled in are set apart, said with their own p99s; the
+/// last hour's held to twice the reference hours' median and `HOST_MORE`
+/// -- a disk the server makes slower shows as such stalls growing in
+/// number -- each hour keeping `CALM_FLOOR` minutes, and where the run
+/// kept its minutes' histograms the last hour's set-apart minutes' own p99
+/// held to `x` times the reference hours' median -- such stalls growing
+/// in length. The hours' p99 over the minutes left decides where the run
+/// kept their histograms, the hours' as they stand where it did not; with
+/// none set apart the two are one.
+fn steady_judged(last: &Hour, refs: &[Hour], x: f64) -> (bool, String) {
+    let of = |f: &dyn Fn(&Hour) -> Option<f64>| -> Option<f64> {
+        let v: Vec<f64> = refs.iter().filter_map(f).collect();
+        (!v.is_empty()).then(|| mid(&v))
+    };
+    let us = |f: &dyn Fn(&Hour) -> f64| -> String {
+        joined(
+            &refs
+                .iter()
+                .map(|h| format!("{:.0}", f(h)))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let s0 = of(&|h| Some(h.whole)).unwrap_or(0.0);
+    let s1 = last.whole;
+    let each = match refs.len() {
+        1 => String::new(),
+        _ => format!("; the hours' {} us", us(&|h| h.whole)),
+    };
+    let as_is = format!("steady {s0:.0} us to {s1:.0} us ({:.2}x{each})", s1 / s0);
+    let plain = s1 <= x * s0;
+    let all: Vec<&Hour> = refs.iter().chain([last]).collect();
+    if all.iter().any(|h| h.apart.is_none()) {
+        return (plain, as_is);
+    }
+    let thin: Vec<u64> = all
+        .iter()
+        .filter(|h| h.disk < DISK_KEPT)
+        .map(|h| h.a)
+        .collect();
+    if !thin.is_empty() {
+        return (
+            plain,
+            format!(
+                "{as_is}, judged as they stand: the disk's flush read in fewer than {:.0}% of the seconds of {}",
+                DISK_KEPT * 100.0,
+                hours_named(&thin)
+            ),
+        );
+    }
+    if all.iter().all(|h| h.set() == 0) {
+        return (
+            plain,
+            format!("{as_is}, no minute of any the host's disk's (its seconds read)"),
+        );
+    }
+    let bound = (2.0 * of(&|h| Some(h.set() as f64)).unwrap_or(0.0)).floor() as u64 + HOST_MORE;
+    let grew = last.set() > bound;
+    let few = all.iter().any(|h| 60 - h.set() < CALM_FLOOR);
+    let said = |h: &Hour, of: &str| {
+        let xs = h.apart.as_deref().unwrap_or_default();
+        let each = xs
             .iter()
             .map(|(k, p)| format!("{k} at {:.0} ms", p / 1e3))
             .collect::<Vec<_>>()
             .join(", ");
-        match (h.len(), p99) {
+        match (xs.len(), h.host) {
             (0, _) => format!("none of {of}"),
             (k, Some(p)) => format!("{k} of {of} ({each}; their p99 {p:.0} us)"),
             (k, None) => format!("{k} of {of} ({each})"),
         }
     };
-    let (r0, r1, by_rest) = match calm {
-        Some((x0, x1)) if x0 > 0.0 && x1 > 0.0 => (x0, x1, true),
-        _ => (s0, s1, false),
+    let set: Vec<String> = refs
+        .iter()
+        .map(|h| said(h, &format!("minutes {}-{}", h.a, h.a + 59)))
+        .chain([said(last, "the last hour")])
+        .collect();
+    let calm = match (
+        all.iter().all(|h| h.calm.is_some_and(|c| c > 0.0)),
+        last.calm,
+    ) {
+        (true, Some(r1)) => of(&|h| h.calm).map(|r0| (r0, r1)),
+        _ => None,
     };
-    let ok = r1 <= 1.25 * r0 && !grew && !few;
-    Some((
-        ok,
+    // The set-apart minutes' own p99: held to the reference hours' where
+    // the last hour set some apart and a reference hour did too -- with
+    // none of theirs, how long the host's stalls are is not known, and the
+    // hours are judged as they stand.
+    let longer = match (calm, last.set() > 0, last.host, of(&|h| h.host)) {
+        (Some(_), true, Some(h1), Some(h0)) => Some((h0, h1, h1 > x * h0)),
+        _ => None,
+    };
+    let unheld = calm.is_some() && last.set() > 0 && longer.is_none();
+    let (by, judged) = match (calm, unheld) {
+        (Some((r0, r1)), false) => (
+            r1 <= x * r0,
+            format!(
+                "the minutes left {r0:.0} us to {r1:.0} us ({:.2}x{}), judged by them{}",
+                r1 / r0,
+                match refs.len() {
+                    1 => String::new(),
+                    _ => format!("; the hours' {} us", us(&|h| h.calm.unwrap_or(0.0))),
+                },
+                match longer {
+                    Some((h0, h1, l)) => format!(
+                        "; the minutes set apart {h0:.0} us to {h1:.0} us ({:.2}x){}",
+                        h1 / h0,
+                        if l { " -- LONGER: the host's stalls growing over the run" } else { "" }
+                    ),
+                    None => String::new(),
+                }
+            ),
+        ),
+        (Some(_), true) => (
+            plain,
+            "no reference hour's minutes set apart to hold the last's to: judged as they stand"
+                .to_string(),
+        ),
+        (None, _) => (
+            plain,
+            "the minutes left not known, the run keeping no minute's histogram: judged as they stand"
+                .to_string(),
+        ),
+    };
+    let longer = longer.is_some_and(|l| l.2);
+    (
+        by && !grew && !few && !longer,
         format!(
-            "{as_is} as they stand; set apart as the host's disk's, {} and {}, the last held to {bound}{} and {CALM_FLOOR} left in each{}; {}",
-            said(&h0, apart.0, &format!("minutes {a}-{}", a + 59)),
-            said(&h1, apart.1, "the last hour"),
+            "{as_is} as they stand; set apart as the host's disk's, {}, the last held to {bound}{} and {CALM_FLOOR} left in each{}; {judged}",
+            set.join(", "),
             if grew { " -- MORE: a disk slowing over the run" } else { "" },
             if few { " -- FEWER: too little left to judge" } else { "" },
-            match by_rest {
-                true => format!("the minutes left {r0:.0} us to {r1:.0} us ({:.2}x), judged by them", r1 / r0),
-                false => "the minutes left not known, the run keeping no minute's histogram: judged as they stand".to_string(),
-            }
         ),
-    ))
+    )
 }
 
 /// `judge`, a run's lines from before a compact's 504s were told from
@@ -11676,68 +11988,74 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
             }
         ),
     ));
-    // The last hour against the earliest one holding its schedule: the
-    // restarts' and compacts' operations apart from the steady ones, the
-    // steady held to the same hour's, so that neither a schedule's backlog
-    // nor a compact's tail decides the verdict.
     let line = |k: u64| minutes.iter().find(|(m, _)| *m == k).map(|x| x.1);
+    // The last hour against the hours holding its schedule: the restarts'
+    // and compacts' operations apart from the steady ones, the steady held
+    // to their median, so that neither a schedule's backlog nor a
+    // compact's tail decides the verdict, nor one hour's pauses. A run
+    // with fewer such hours is held to one, as before (`same_hour`).
     let same = settings.and_then(|s| same_hour(n, &s));
-    let pair = |k: &str| -> Option<(f64, f64)> {
-        let a = same?;
-        Some((get(line(a + 59)?, k)?, get(minutes.last()?.1, k)?))
+    let robust = settings.map_or(Vec::new(), |s| same_hours(n, &s));
+    let (refs, x_steady, x_compact, fewer) = match robust.len() >= SAME_HOURS {
+        true => (robust, STEADY_X, COMPACT_X, String::new()),
+        false => (
+            same.into_iter().collect::<Vec<u64>>(),
+            AS_BEFORE_X,
+            AS_BEFORE_X,
+            format!(
+                " (one hour, as before: {} of the hours from minute 61 hold the last's schedule, {SAME_HOURS} needed for their median)",
+                robust.len()
+            ),
+        ),
     };
+    let hours = (|| {
+        let last = Hour::of(&minutes, minutes.last()?.0.checked_sub(59)?)?;
+        let rs: Option<Vec<Hour>> = refs.iter().map(|&a| Hour::of(&minutes, a)).collect();
+        Some((last, rs?))
+    })();
     // The compacts are held apart from the hour's operations, the last
-    // hour's median compact against the same hour's (`compacts_judged`):
+    // hour's median compact against the same hours' (`compacts_judged`):
     // an hour's p99 in compacts is its worst compact's tail, and one
     // compact decided the verdict.
-    match (same, pair("p99_hour")) {
+    match (refs.is_empty(), hours) {
+        (true, _) => v.push((
+            CRITERIA[3],
+            false,
+            format!("not judged: no hour of {n} minutes before the last holds the last's schedule"),
+        )),
         // An hour with no operation on its schedule has no steady p99 --
         // the loop behind it, every operation a restart's or a compact's
         // backlog -- and is not held to one: the line wrote none (0 before,
         // which a last hour behind its schedule passed against any).
-        (Some(a), None) => v.push((
+        (false, None) => v.push((
             CRITERIA[3],
             false,
             format!(
-                "not judged: no operation on its schedule in minutes {a}-{} or in the last hour, the open loop behind it",
-                a + 59
+                "not judged: no operation on its schedule in {} or in the last hour, the open loop behind it",
+                hours_named(&refs)
             ),
         )),
-        (Some(a), Some((s0, s1))) if s0 > 0.0 && s1 > 0.0 => {
-            // Whether the hours' schedule asks a compact at all: the hour
-            // from `a` holds the last's (`same_hour`).
+        (false, Some((last, rs))) => {
+            // Whether the hours' schedule asks a compact at all: the hours
+            // hold the last's.
             let scheduled = settings
-                .is_some_and(|s| hour_doings(a, n, &s).iter().any(|d| d.1 == Doing::Compact));
-            let (c_ok, c_said) = compacts_judged(&compact_p99s(&minutes), n, a, scheduled);
+                .is_some_and(|s| hour_doings(refs[0], n, &s).iter().any(|d| d.1 == Doing::Compact));
+            let (c_ok, c_said) =
+                compacts_judged(&compact_p99s(&minutes), n, &refs, x_compact, scheduled);
             // The minutes the host's disk stalled in set apart, where the
             // run's seconds were read (`set_apart`); its hours as they
             // stand where they were not.
-            let apart = |k: &str| {
-                (
-                    line(a + 59).and_then(|m| get(m, k)),
-                    minutes.last().and_then(|x| get(x.1, k)),
-                )
-            };
-            let (s_ok, s_said) = steady_apart(
-                &minutes,
-                a,
-                n,
-                (s0, s1),
-                pair("p99_hour_calm"),
-                apart("p99_hour_host"),
-            )
-            .unwrap_or_else(|| {
-                (
-                    s1 <= 1.25 * s0,
-                    format!("steady {s0:.0} us to {s1:.0} us ({:.2}x)", s1 / s0),
-                )
-            });
+            let (s_ok, s_said) = steady_judged(&last, &rs, x_steady);
             v.push((
                 CRITERIA[3],
                 s_ok && c_ok,
                 format!(
-                    "minutes {a}-{} against the last hour: {s_said}, {c_said}{}",
-                    a + 59,
+                    "{} against the last hour{fewer}, held to {x_steady}x their {} steady and {x_compact}x in compacts: {s_said}, {c_said}{}",
+                    hours_named(&refs),
+                    match refs.len() {
+                        1 => "hour's",
+                        _ => "median",
+                    },
                     // The replica's own compactions are on no schedule:
                     // said, never held to another hour's.
                     minutes
@@ -11749,11 +12067,6 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
                 ),
             ));
         }
-        _ => v.push((
-            CRITERIA[3],
-            false,
-            format!("not judged: no hour of {n} minutes before the last holds the last's schedule"),
-        )),
     }
     let big = broke(&|m| match (get(m, "file"), get(m, "live")) {
         (Some(f), Some(l)) => f > 2.2 * l,
@@ -14647,6 +14960,12 @@ mod tests {
         .unwrap();
         assert_eq!(same_hour(480, &s), Some(61));
         assert_eq!(same_hour(120, &s), None);
+        // The hours whose median it is held to: those with the same kills,
+        // compacts and backups at the same minutes from minute 61, a kill
+        // alike in a compact or not -- one hour of P6's 8 has its schedule
+        // to the kill in a compact (`same_hour`), three to the kill.
+        assert_eq!(same_hours(480, &s), vec![61, 181, 301]);
+        assert_eq!(same_hours(120, &s), Vec::<u64>::new());
         type Tweak = Box<dyn Fn(u64, &mut HashMap<&'static str, f64>)>;
         let cases: Vec<(&str, Tweak, Vec<&str>)> = vec![
             (
@@ -14680,7 +14999,7 @@ mod tests {
                 "the tail drifting",
                 Box::new(|m, x| {
                     if m > 420 && m < u64::MAX {
-                        x.insert("p99_hour", 2_600.0);
+                        x.insert("p99_hour", 4_100.0);
                     }
                 }),
                 vec![CRITERIA[3]],
@@ -14701,7 +15020,7 @@ mod tests {
                 "the compacts' tail drifting",
                 Box::new(|m, x| {
                     if m > 420 && m < u64::MAX && x.contains_key("p99_compact") {
-                        x.insert("p99_compact", 7_000.0);
+                        x.insert("p99_compact", 12_600.0);
                     }
                 }),
                 vec![CRITERIA[3]],
@@ -17474,7 +17793,7 @@ mod tests {
         }));
         assert!(
             !ok && said.contains(
-                "compacts NOT JUDGED, too few: 0 of the schedule's compacts in the last hour and 3 in minutes 61-120, two in each needed -- one compact is its own tail"
+                "compacts NOT JUDGED, too few: 0 of the schedule's compacts in the last hour and 3, 3 and 3 in minutes 61-120, 181-240 and 301-360, two in the last hour and in a reference hour needed -- one compact is its own tail"
             ),
             "{said}"
         );
@@ -17486,13 +17805,14 @@ mod tests {
             }
         }));
         assert!(
-            !ok && said.contains("steady 2000 us to 3000 us (1.50x)")
+            !ok && said
+                .contains("steady 2000 us to 3000 us (1.50x; the hours' 2000, 2000 and 2000 us)")
                 && said.contains("compacts NOT JUDGED"),
             "{said}"
         );
         // A compact the server's own turned away wrote nothing of the
         // run's and is none: two of minutes 61-120's, one left -- one
-        // compact is one tail, not judged.
+        // compact is one tail, and the hour is left out of the median.
         let away = |x: &mut HashMap<&'static str, f64>| {
             if x.remove("compact").is_some() {
                 x.insert("compact_busy", 1.0);
@@ -17505,7 +17825,17 @@ mod tests {
             }
         }));
         assert!(
-            !ok && said.contains("3 of the schedule's compacts in the last hour and 1 in minutes 61-120, two in each needed"),
+            ok && said.contains("against 5000 us, the median of minutes 61-120, 181-240 and 301-360's 5000 and 5000 us (1.00x; each compact's p99, 3 of the schedule's compacts in the last hour and 1, 3 and 3 in minutes 61-120, 181-240 and 301-360)"),
+            "{said}"
+        );
+        // Every reference hour so: not judged.
+        let (ok, said) = verdict(&synthetic(480, &|m, x| {
+            if [61, 101, 201, 221, 301, 341].contains(&m) {
+                away(x);
+            }
+        }));
+        assert!(
+            !ok && said.contains("3 of the schedule's compacts in the last hour and 1, 1 and 1 in minutes 61-120, 181-240 and 301-360, two in the last hour and in a reference hour needed"),
             "{said}"
         );
         // The first hour's compacts aside: judged.
@@ -17516,14 +17846,14 @@ mod tests {
         }));
         assert!(
             ok && said.contains(
-                "in compacts the last hour's median compact 5000 us against minutes 61-120's 5000 us (1.00x; each compact's p99, 3 of the schedule's compacts in the last hour and 3 in minutes 61-120)"
+                "in compacts the last hour's median compact 5000 us against 5000 us, the median of minutes 61-120, 181-240 and 301-360's 5000, 5000 and 5000 us (1.00x; each compact's p99, 3 of the schedule's compacts in the last hour and 3, 3 and 3 in minutes 61-120, 181-240 and 301-360)"
             ),
             "{said}"
         );
         // Two in the last hour, one turned away: their mean. A quick one
-        // never passes a slow one's hour -- one twice as slow beside it
-        // fails it at 1.50x, where the quicker of the two would pass it --
-        // and one 1.4 times as slow passes at 1.20x, where the slower
+        // never passes a slow one's hour -- one five times as slow beside
+        // it fails it at 3.00x, where the quicker of the two would pass it
+        // -- and one 3.8 times as slow passes at 2.40x, where the slower
         // alone would fail it.
         let two = |slow: f64| {
             synthetic(480, &move |m, x| match m {
@@ -17534,20 +17864,38 @@ mod tests {
                 _ => {}
             })
         };
-        let (ok, said) = verdict(&two(2.0));
+        let (ok, said) = verdict(&two(5.0));
         assert!(
             !ok && said.contains(
-                "median compact 7500 us against minutes 61-120's 5000 us (1.50x; each compact's p99, 2 of the schedule's compacts in the last hour and 3 in minutes 61-120, two weighed by their mean)"
+                "median compact 15000 us against 5000 us, the median of minutes 61-120, 181-240 and 301-360's 5000, 5000 and 5000 us (3.00x; each compact's p99, 2 of the schedule's compacts in the last hour and 3, 3 and 3 in minutes 61-120, 181-240 and 301-360, two weighed by their mean)"
             ),
             "{said}"
         );
-        let (ok, said) = verdict(&two(1.4));
-        assert!(ok && said.contains("(1.20x;"), "{said}");
+        let (ok, said) = verdict(&two(3.8));
+        assert!(ok && said.contains("(2.40x;"), "{said}");
+        // Against one hour, where fewer than three hold the last's
+        // schedule: at 1.25x, as before.
+        let (ok, said) = compacts_judged(
+            &[
+                (61, 5_000.0, 0.0),
+                (81, 5_000.0, 0.0),
+                (421, 6_500.0, 0.0),
+                (441, 6_500.0, 0.0),
+            ],
+            480,
+            &[61],
+            AS_BEFORE_X,
+            true,
+        );
+        assert!(
+            !ok && said == "in compacts the last hour's median compact 6500 us against minutes 61-120's 5000 us (1.30x; each compact's p99, 2 of the schedule's compacts in the last hour and 2 in minutes 61-120, two weighed by their mean)",
+            "{said}"
+        );
         assert_eq!(hour_compact(&[3.0, 1.0, 2.0, 9.0]), Some(2.5));
         assert_eq!(hour_compact(&[4.0]), None);
         // No compact on the hours' schedule: nothing to judge.
         assert_eq!(
-            compacts_judged(&[], 480, 61, false),
+            compacts_judged(&[], 480, &[61], AS_BEFORE_X, false),
             (
                 true,
                 "no compact on the schedule of minutes 61-120 or the last hour".to_string()
@@ -17590,13 +17938,13 @@ mod tests {
     /// the run's quietest hour, against the last hour's 6.34 s from one
     /// compact at minute 440 while other processes took 1.59 cores: held
     /// hour to hour it failed at 3.62x, its hours' p99s without a trend.
-    /// The last hour's median compact against minutes 61-120's passes it at
-    /// 0.96x, and its run at 50% at 0.99x. Against the median of every
-    /// compact from minute 61, as the half was first, the busy compacts of
-    /// minutes 241-401 lifted that run's reference to 2.30 s: the last
-    /// hour's compacts slowed by three quarters passed at 1.23x, and a
-    /// drift of +50% from minute 61 to the end at 1.17x. Both fail now, as
-    /// does a slowdown by half and a doubling over the run.
+    /// The last hour's median compact against minutes 61-120's passed it at
+    /// 0.96x, and its run at 50% at 0.99x. Against the median of the hours
+    /// like the last -- minutes 61-120, 181-240 and 301-360 -- at 2.5x it
+    /// passes at 0.75x and 0.99x; a slowdown of the last hour's compacts
+    /// three and a half times fails, of three passes, and a doubling over
+    /// the run reads 1.35x and passes: one hour against one at 1.25x failed
+    /// a sound run's last hour 14 times of 48 (`COMPACT_X`).
     #[test]
     fn the_last_hours_compacts_are_held_to_the_same_hours() {
         const P6: [(u64, f64, f64); 23] = [
@@ -17650,8 +17998,8 @@ mod tests {
             (461, 379585.0, 0.03),
         ];
         // A run's lines from its table, each compact's p99 times `slow` at
-        // its minute, and the hours' p99s: steady, then in compacts, for
-        // minutes 61-120 and the last hour.
+        // its minute, and the hours' steady p99s as their lines wrote them
+        // for minutes 61-120, 181-240, 301-360 and the last hour.
         let run = |table: &[(u64, f64, f64)], hours: [f64; 4], slow: &dyn Fn(u64) -> f64| {
             synthetic(480, &|m, x| {
                 match table.iter().find(|c| c.0 == m) {
@@ -17666,50 +18014,42 @@ mod tests {
                         }
                     }
                 }
-                match m {
-                    61..=120 => {
-                        x.insert("p99_hour", hours[0]);
-                        x.insert("p99_compact_hour", hours[2]);
-                    }
-                    421..=480 => {
-                        x.insert("p99_hour", hours[1]);
-                        x.insert("p99_compact_hour", hours[3]);
-                    }
-                    _ => {}
+                if let Some(i) = [120, 240, 360, 480].iter().position(|&e| e == m) {
+                    x.insert("p99_hour", hours[i]);
                 }
             })
         };
-        let at80 = [3_103_785.0, 3_405_775.0, 1_753_219.0, 6_341_788.0];
-        let at50 = [274_727.0, 278_921.0, 708_837.0, 421_528.0];
+        let at80 = [3_103_785.0, 1_652_556.0, 4_529_848.0, 3_405_775.0];
+        let at50 = [274_727.0, 304_087.0, 299_892.0, 278_921.0];
         let same = |_: u64| 1.0;
         let p6 = run(&P6, at80, &same);
         let (ok, said) = verdict(&p6, CRITERIA[3]);
         assert!(ok, "{said}");
         assert_eq!(
             said,
-            "minutes 61-120 against the last hour: steady 3103785 us to 3405775 us (1.10x), in compacts the last hour's median compact 1619001 us against minutes 61-120's 1686110 us (0.96x; each compact's p99, 3 of the schedule's compacts in the last hour and 3 in minutes 61-120); other processes took a core or more of this host in the compacts of minutes 441, judged as they are"
+            "minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 3103785 us to 3405775 us (1.10x; the hours' 3103785, 1652556 and 4529848 us), in compacts the last hour's median compact 1619001 us against 2164261 us, the median of minutes 61-120, 181-240 and 301-360's 1686110, 2164261 and 2298479 us (0.75x; each compact's p99, 3 of the schedule's compacts in the last hour and 3, 3 and 3 in minutes 61-120, 181-240 and 301-360); other processes took a core or more of this host in the compacts of minutes 441, judged as they are"
         );
         let (ok, said) = verdict(&run(&P6_50, at50, &same), CRITERIA[3]);
         assert!(
-            ok && said
-                .contains("median compact 379585 us against minutes 61-120's 383779 us (0.99x;")
-                && said.ends_with("in the compacts of minutes 61, 81, judged as they are"),
+            ok && said.contains("steady 299892 us to 278921 us (0.93x;")
+                && said.contains("median compact 379585 us against 383779 us, the median of minutes 61-120, 181-240 and 301-360's 383779, 394264 and 379585 us (0.99x;")
+                && said.ends_with("in the compacts of minutes 61, 81, 321, judged as they are"),
             "{said}"
         );
-        // The last hour's compacts slowed: by three quarters, by half.
-        for (slow, x) in [(1.75, "(1.68x;"), (1.5, "(1.44x;")] {
+        // The last hour's compacts slowed: three and a half times fails,
+        // three times passes -- an hour's median compact spreads 2.4 times
+        // over the hours of a sound run (`COMPACT_X`).
+        for (slow, x, holds) in [(3.5, "(2.62x;", false), (3.0, "(2.24x;", true)] {
             let text = run(&P6, at80, &move |m| if m > 420 { slow } else { 1.0 });
             let (ok, said) = verdict(&text, CRITERIA[3]);
-            assert!(!ok && said.contains(x), "{slow}: {said}");
-            assert_eq!(failing(&text), vec![CRITERIA[3]]);
+            assert!(ok == holds && said.contains(x), "{slow}: {said}");
+            if !holds {
+                assert_eq!(failing(&text), vec![CRITERIA[3]]);
+            }
         }
-        // A drift of +50% from minute 61 to the end.
-        let drift = run(&P6, at80, &|m| {
-            1.0 + 0.5 * m.saturating_sub(61) as f64 / 419.0
-        });
-        let (ok, said) = verdict(&drift, CRITERIA[3]);
-        assert!(!ok && said.contains("(1.35x;"), "{said}");
-        // Doubling steadily over the run.
+        // Doubling steadily over the run reads 1.35x against the median of
+        // the hours like the last, the middle of the run, and passes: what
+        // the hours' spread costs (`COMPACT_X`).
         let doubling = synthetic(480, &|m, x| {
             if x.contains_key("p99_compact") {
                 x.insert("p99_compact", 5_000.0 * (1.0 + (m - 1) as f64 / 479.0));
@@ -17717,7 +18057,7 @@ mod tests {
         });
         let (ok, said) = verdict(&doubling, CRITERIA[3]);
         assert!(
-            !ok && said.contains("median compact 9593 us against minutes 61-120's 5835 us (1.64x;"),
+            ok && said.contains("median compact 9593 us against 7088 us, the median of minutes 61-120, 181-240 and 301-360's 5835, 7088 and 8340 us (1.35x;"),
             "{said}"
         );
         // One compact of the last hour's three slowed three times over by
@@ -17736,19 +18076,19 @@ mod tests {
                 && said.ends_with("in the compacts of minutes 441, judged as they are"),
             "{said}"
         );
-        // A host busy through the last hour, its compacts half again as
+        // A host busy through the last hour, its compacts three times as
         // slow: failed, the busy compacts named.
         let busy = synthetic(480, &|m, x| {
             if (421..=480).contains(&m) {
                 x.insert("others_host", 1.4);
                 if x.contains_key("p99_compact") {
-                    x.insert("p99_compact", 7_500.0);
+                    x.insert("p99_compact", 15_000.0);
                 }
             }
         });
         let (ok, said) = verdict(&busy, CRITERIA[3]);
         assert!(
-            !ok && said.contains("(1.50x;")
+            !ok && said.contains("(3.00x;")
                 && said.ends_with("in the compacts of minutes 421, 441, 461, judged as they are"),
             "{said}"
         );
@@ -21702,6 +22042,8 @@ mod tests {
                     flush_ms: Some(f),
                     mib: Some(mib),
                     flushes: Some(n),
+                    majflt: Some(10.0),
+                    r_majflt: Some(10.0),
                 };
                 (s, d)
             })
@@ -21739,13 +22081,31 @@ mod tests {
         }
     }
 
-    /// Two quiet minutes of the reference hour and five of the last that
-    /// the disk alone stalled in, 10 times its usual flush, the VM
-    /// writing and flushing less as it waited.
-    const HOST_AT: [u64; 7] = [65, 75, 425, 435, 445, 455, 465];
+    /// Two quiet minutes of each reference hour -- minutes 61-120, 181-240
+    /// and 301-360 -- and five of the last that the disk alone stalled in,
+    /// 10 times its usual flush, the VM writing and flushing less as it
+    /// waited.
+    const HOST_AT: [u64; 11] = [65, 75, 185, 195, 305, 315, 425, 435, 445, 455, 465];
     const HOST: (f64, f64, f64) = (2.0, 2.0, 300.0);
+    /// The last hour's stalls alone.
+    const LAST_AT: [u64; 5] = [425, 435, 445, 455, 465];
 
     fn none(_: u64, _: &mut HashMap<&'static str, f64>) {}
+
+    /// A minute stalled `ms` long: 10 000 of its operations waiting it out.
+    fn stalled_for(ms: u64) -> Vec<(u64, u64)> {
+        vec![(4, 40_000), (ms, 10_000)]
+    }
+
+    /// The seconds' note `judge_logged` gives with `disk`.
+    fn noted(text: &str, disk: &HostDisk) -> String {
+        let j = judge_logged(text, None, None, Some(disk));
+        j[0].notes
+            .iter()
+            .find(|n| n.starts_with("judged with its seconds") || n.starts_with("its seconds"))
+            .cloned()
+            .unwrap_or_default()
+    }
 
     #[test]
     fn the_hosts_disk_stalls_are_set_apart_from_the_hours_steady_p99() {
@@ -21756,21 +22116,20 @@ mod tests {
         let (text, disk) = host_run(&shape, &disk_at(&HOST_AT, HOST), &none);
         let (ok, said) = steady_with(&text, None);
         assert!(
-            !ok && said.starts_with("minutes 61-120 against the last hour: steady 20054 us to 2000000 us (99.73x), in compacts"),
+            !ok && said.starts_with("minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 20054 us to 2000000 us (99.73x; the hours' 20054, 20054 and 20054 us), in compacts"),
             "{said}"
         );
         let (ok, said) = steady_with(&text, Some(&disk));
         assert!(ok, "{said}");
         assert!(
-            said.starts_with("minutes 61-120 against the last hour: steady 20054 us to 2000000 us (99.73x) as they stand; set apart as the host's disk's, 2 of minutes 61-120 (65 at 2000 ms, 75 at 2000 ms; their p99 2000000 us) and 5 of the last hour (425 at 2000 ms, 435 at 2000 ms, 445 at 2000 ms, 455 at 2000 ms, 465 at 2000 ms; their p99 2000000 us), the last held to 6 and 45 left in each; the minutes left 10027 us to 10027 us (1.00x), judged by them, in compacts"),
+            said.starts_with("minutes 61-120, 181-240 and 301-360 against the last hour, held to 2x their median steady and 2.5x in compacts: steady 20054 us to 2000000 us (99.73x; the hours' 20054, 20054 and 20054 us) as they stand; set apart as the host's disk's, 2 of minutes 61-120 (65 at 2000 ms, 75 at 2000 ms; their p99 2000000 us), 2 of minutes 181-240 (185 at 2000 ms, 195 at 2000 ms; their p99 2000000 us), 2 of minutes 301-360 (305 at 2000 ms, 315 at 2000 ms; their p99 2000000 us), 5 of the last hour (425 at 2000 ms, 435 at 2000 ms, 445 at 2000 ms, 455 at 2000 ms, 465 at 2000 ms; their p99 2000000 us), the last held to 6 and 45 left in each; the minutes left 10027 us to 10027 us (1.00x; the hours' 10027, 10027 and 10027 us), judged by them; the minutes set apart 2000000 us to 2000000 us (1.00x), in compacts"),
             "{said}"
         );
-        let j = judge_logged(&text, None, None, Some(&disk));
+        let note = noted(&text, &disk);
         assert!(
-            j[0].notes.iter().any(|n| n.starts_with("judged with its seconds: a flush 0.20 ms, 5.0 MiB written and 900 flushes at the usual second; 7 seconds the host's disk's")
-                && n.ends_with("setting apart 7 minutes, by hour 0, 2, 0, 0, 0, 0, 0, 5; each minute's histogram read, every hour's p99 as its line said it")),
-            "{:?}",
-            j[0].notes
+            note.starts_with("judged with its seconds: a flush 0.20 ms, 5.0 MiB written and 900 flushes, 10 and 10 major faults at the usual second; 11 seconds the host's disk's")
+                && note.ends_with("setting apart 11 minutes, by hour 0, 2, 0, 2, 0, 2, 0, 5; each minute's histogram read, the p99 of each of 421 hours they hold whole as its line said it"),
+            "{note}"
         );
         // A run that kept no minute's histogram -- every run before this
         // one -- says what it set apart and is judged as it stands.
@@ -21790,56 +22149,88 @@ mod tests {
             seconds: disk.seconds.clone(),
             hists: other.hists,
         };
-        let j = judge_logged(&text, None, None, Some(&mixed));
-        let v = j[0].verdicts.iter().find(|v| v.0 == CRITERIA[3]).unwrap();
-        assert!(!v.1 && v.2.contains("judged as they stand"), "{}", v.2);
+        let (ok, said) = steady_with(&text, Some(&mixed));
+        assert!(!ok && said.contains("judged as they stand"), "{said}");
+        let note = noted(&text, &mixed);
         assert!(
-            j[0].notes.iter().any(|n| n.contains("its minutes' histograms not read (not this attempt's: minute 65's hour reads 10027 us, its line 20054 us)")),
-            "{:?}",
-            j[0].notes
+            note.ends_with("its minutes' histograms not read (not this attempt's: minute 65's hour reads 10027 us, its line 20054 us): no hour's p99 apart from them"),
+            "{note}"
         );
         // Seconds from before the disk was read: judged as before.
         let early = HostDisk {
             seconds: read_seconds("s\tutc\tbehind_s\n1\t00:00:01Z\t0.0\n"),
             hists: Err("none".into()),
         };
-        let j = judge_logged(&text, None, None, Some(&early));
-        assert!(!j[0].verdicts.iter().find(|v| v.0 == CRITERIA[3]).unwrap().1);
+        assert!(!steady_with(&text, Some(&early)).0);
+        assert_eq!(
+            noted(&text, &early),
+            "its seconds not read (no disk columns: a run's from before the disk was read): its hours judged as they stand"
+        );
+        // A seconds file that is not there: said, and judged as before --
+        // never a panic at a soak's end.
+        let gone = HostDisk::read(Path::new("/nonexistent/p6x-always-1-50-seconds.tsv"));
+        assert!(!steady_with(&text, Some(&gone)).0);
+        let note = noted(&text, &gone);
         assert!(
-            j[0].notes.iter().any(|n| n == "its seconds not read (no disk columns: a run's from before the disk was read): its hours judged as they stand"),
-            "{:?}",
-            j[0].notes
+            note.starts_with(
+                "its seconds not read (\"/nonexistent/p6x-always-1-50-seconds.tsv\": "
+            ) && note.ends_with("): its hours judged as they stand"),
+            "{note}"
         );
     }
 
     #[test]
     fn a_disk_the_servers_slow_is_never_the_hosts() {
-        const AT: [u64; 5] = [425, 435, 445, 455, 465];
-        let shape = |m: u64| match AT.contains(&m) {
+        let shape = |m: u64| match LAST_AT.contains(&m) {
             true => stalled(),
             false => calm(10),
         };
-        let fails = |second: &dyn Fn(u64) -> (f64, f64, f64),
-                     tweak: &dyn Fn(u64, &mut HashMap<&'static str, f64>),
-                     why: &str| {
-            let (text, disk) = host_run(&shape, second, tweak);
-            let (ok, said) = steady_with(&text, Some(&disk));
+        let fails = |disk: &HostDisk, text: &str, why: &str| {
+            let (ok, said) = steady_with(text, Some(disk));
             assert!(
-                !ok && said.starts_with("minutes 61-120 against the last hour: steady 10027 us to 2000000 us (199.46x), no minute of either the host's disk's (its seconds read), in compacts"),
+                !ok && said.contains("steady 10027 us to 2000000 us (199.46x; the hours' 10027, 10027 and 10027 us), no minute of any the host's disk's (its seconds read), in compacts"),
                 "{why}: {said}"
             );
         };
+        let run = |second: &dyn Fn(u64) -> (f64, f64, f64),
+                   tweak: &dyn Fn(u64, &mut HashMap<&'static str, f64>),
+                   why: &str| {
+            let (text, disk) = host_run(&shape, second, tweak);
+            fails(&disk, &text, why);
+        };
         // The slow second wrote more than the usual second, or flushed
         // more: the servers asked it.
-        fails(&disk_at(&AT, (2.0, 8.0, 300.0)), &none, "more written");
-        fails(&disk_at(&AT, (2.0, 2.0, 1_200.0)), &none, "more flushed");
+        run(&disk_at(&LAST_AT, (2.0, 8.0, 300.0)), &none, "more written");
+        run(
+            &disk_at(&LAST_AT, (2.0, 2.0, 1_200.0)),
+            &none,
+            "more flushed",
+        );
+        // Either server faulting more than its usual second: a disk the
+        // servers read from.
+        for which in [0, 1] {
+            let (text, mut disk) = host_run(&shape, &disk_at(&LAST_AT, HOST), &none);
+            for m in LAST_AT {
+                let d = disk
+                    .seconds
+                    .as_mut()
+                    .unwrap()
+                    .get_mut(&((m - 1) * 60 + 30))
+                    .unwrap();
+                match which {
+                    0 => d.majflt = Some(11.0),
+                    _ => d.r_majflt = Some(11.0),
+                }
+            }
+            fails(&disk, &text, "more faults");
+        }
         // A burst the host may still be writing back: 40 MiB in a second
         // 20 s before each stall.
         let burst = |s: u64| match (s - 1) % 60 {
-            9 if AT.contains(&((s - 1) / 60 + 1)) => (0.2, 40.0, 900.0),
-            _ => disk_at(&AT, HOST)(s),
+            9 if LAST_AT.contains(&((s - 1) / 60 + 1)) => (0.2, 40.0, 900.0),
+            _ => disk_at(&LAST_AT, HOST)(s),
         };
-        fails(&burst, &none, "a burst before");
+        run(&burst, &none, "a burst before");
         // Stalls in minutes a compact, a replica's compaction or a restart
         // wrote in.
         let busy = |m: u64, x: &mut HashMap<&'static str, f64>| match m {
@@ -21854,64 +22245,137 @@ mod tests {
             }
             _ => {}
         };
-        fails(&disk_at(&AT, HOST), &busy, "the run's doings");
+        run(&disk_at(&LAST_AT, HOST), &busy, "the run's doings");
+        // A flush under four times the usual is no stall of the host's.
+        run(
+            &disk_at(&LAST_AT, (0.7, 2.0, 300.0)),
+            &none,
+            "a flush 3.5 times",
+        );
         // A stall late in a quiet minute before a compact's: the compact's
         // minute its backlog falls in stays judged.
-        let (text, disk) = host_run(
-            &|m| match m {
-                425 => stalled(),
-                _ => calm(10),
-            },
-            &|s| match s == 424 * 60 - 4 {
-                true => HOST,
-                false => (0.2, 5.0, 900.0),
-            },
-            &|m, x| {
-                if m == 425 {
-                    x.insert("compact_ops", 100.0);
-                }
-            },
-        );
-        let (ok, said) = steady_with(&text, Some(&disk));
+        let one = |stall_s: u64, at: u64, doing: u64| {
+            host_run(
+                &move |m| match m == at {
+                    true => stalled(),
+                    false => calm(10),
+                },
+                &move |s| match s == stall_s {
+                    true => HOST,
+                    false => (0.2, 5.0, 900.0),
+                },
+                &move |m, x| {
+                    if m == doing {
+                        x.insert("compact_ops", 100.0);
+                    }
+                },
+            )
+        };
+        let (text, disk) = one(424 * 60 - 4, 425, 425);
+        let (_, said) = steady_with(&text, Some(&disk));
         assert!(
-            !ok && said.contains("(2.00x) as they stand; set apart as the host's disk's, none of minutes 61-120 and 1 of the last hour (424 at 10 ms;"),
+            said.contains("as they stand; set apart as the host's disk's, none of minutes 61-120, none of minutes 181-240, none of minutes 301-360, 1 of the last hour (424 at 10 ms;"),
             "{said}"
         );
         // A stall late in a compact's minute is the compact's, its backlog
         // in the quiet minute after it too.
-        let (text, disk) = host_run(
-            &|m| match m {
-                426 => stalled(),
-                _ => calm(10),
-            },
-            &|s| match s == 425 * 60 - 4 {
-                true => HOST,
-                false => (0.2, 5.0, 900.0),
-            },
-            &|m, x| {
-                if m == 425 {
-                    x.insert("compact_ops", 100.0);
-                }
-            },
-        );
-        let (ok, said) = steady_with(&text, Some(&disk));
+        let (text, disk) = one(425 * 60 - 4, 426, 425);
+        let (_, said) = steady_with(&text, Some(&disk));
         assert!(
-            !ok && said.contains("(2.00x), no minute of either the host's disk's"),
+            said.contains(
+                "(2.00x; the hours' 10027, 10027 and 10027 us), no minute of any the host's disk's"
+            ),
             "{said}"
         );
-        // A flush under four times the usual is no stall of the host's.
-        fails(&disk_at(&AT, (0.7, 2.0, 300.0)), &none, "a flush 3.5 times");
+        // A second's figures may be the 2 s before its line's: one in the
+        // first two seconds of a quiet minute after a compact's may be the
+        // compact's, and stays judged; at its third it is the minute's own.
+        let (text, disk) = one(425 * 60 + 2, 426, 425);
+        let (_, said) = steady_with(&text, Some(&disk));
+        assert!(
+            said.contains("no minute of any the host's disk's"),
+            "{said}"
+        );
+        let (text, disk) = one(425 * 60 + 3, 426, 425);
+        let (_, said) = steady_with(&text, Some(&disk));
+        assert!(
+            said.contains("1 of the last hour (426 at 2000 ms;"),
+            "{said}"
+        );
+        // A minute's last second is its own: the line at second 60m is
+        // minute m's, quiet beside a compact's minute after it.
+        let (text, disk) = one(425 * 60, 425, 426);
+        let (_, said) = steady_with(&text, Some(&disk));
+        assert!(
+            said.contains("1 of the last hour (425 at 2000 ms;"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn every_doing_of_a_minute_keeps_it_judged() {
+        // Each thing a line counts of the schedule's or the servers' in
+        // its minute -- a restart's, a compact's, a backup's, a sweep, the
+        // servers' own compactions and the replica's -- alone in the last
+        // hour's stalled minutes: none set apart.
+        let shape = |m: u64| match LAST_AT.contains(&m) {
+            true => stalled(),
+            false => calm(10),
+        };
+        let every = [
+            "kill",
+            "verify",
+            "compact",
+            "compact_busy",
+            "backup",
+            "restore",
+            "backing_up",
+            "restart_ops",
+            "restart_replica_ops",
+            "restart_behind_ops",
+            "compact_ops",
+            "r_compact_ops",
+            "compacting",
+            "auto_compacts",
+            "swept",
+            "r_compacting",
+            "r_compact_open",
+            "r_auto_compacts",
+        ];
+        for (k, next) in every.iter().map(|k| (*k, 0)).chain([("r_compact_ops", 1)]) {
+            let (text, disk) = host_run(&shape, &disk_at(&LAST_AT, HOST), &|m, x| {
+                if LAST_AT.contains(&m.wrapping_sub(next)) {
+                    x.insert(k, 1.0);
+                }
+            });
+            let (_, said) = steady_with(&text, Some(&disk));
+            assert!(
+                said.contains("no minute of any the host's disk's"),
+                "{k} on the line {next} after: {said}"
+            );
+        }
+        // And only those: a line's other counts leave it quiet.
+        let (text, disk) = host_run(&shape, &disk_at(&LAST_AT, HOST), &|m, x| {
+            if LAST_AT.contains(&m) {
+                x.insert("compactions", 1.0);
+            }
+        });
+        let (_, said) = steady_with(&text, Some(&disk));
+        assert!(said.contains("5 of the last hour (425 at"), "{said}");
     }
 
     #[test]
     fn a_stall_s_backlog_in_the_next_minute_is_set_apart_with_it() {
         // The disk stalled in minute 425's last seconds, the backlog its
-        // operations met falling in minute 426.
+        // operations met falling in minute 426; each reference hour with a
+        // stall of its own.
         let shape = |m: u64| match m {
-            426 => stalled(),
+            65 | 185 | 305 | 426 => stalled(),
             _ => calm(10),
         };
-        let second = |s: u64| match s == 425 * 60 - 4 {
+        let second = |s: u64| match s == 425 * 60 - 4
+            || [65, 185, 305].contains(&((s - 1) / 60 + 1)) && (s - 1) % 60 == 29
+        {
             true => HOST,
             false => (0.2, 5.0, 900.0),
         };
@@ -21921,6 +22385,27 @@ mod tests {
             ok && said.contains(
                 "2 of the last hour (425 at 10 ms, 426 at 2000 ms; their p99 2000000 us)"
             ),
+            "{said}"
+        );
+        // A stall in a minute's first seconds sets that minute apart, never
+        // the one before it.
+        let second = |s: u64| match s == 424 * 60 + 5
+            || [65, 185, 305].contains(&((s - 1) / 60 + 1)) && (s - 1) % 60 == 29
+        {
+            true => HOST,
+            false => (0.2, 5.0, 900.0),
+        };
+        let (text, disk) = host_run(
+            &|m| match m {
+                65 | 185 | 305 | 425 => stalled(),
+                _ => calm(10),
+            },
+            &second,
+            &none,
+        );
+        let (_, said) = steady_with(&text, Some(&disk));
+        assert!(
+            said.contains("1 of the last hour (425 at 2000 ms; their p99 2000000 us)"),
             "{said}"
         );
     }
@@ -21936,7 +22421,11 @@ mod tests {
                 .collect()
         };
         let judged = |r: usize, l: usize| {
-            let at: Vec<u64> = quiet(61, r).into_iter().chain(quiet(421, l)).collect();
+            let at: Vec<u64> = [61, 181, 301]
+                .into_iter()
+                .flat_map(|a| quiet(a, r))
+                .chain(quiet(421, l))
+                .collect();
             let shape = |m: u64| match at.contains(&m) {
                 true => stalled(),
                 false => calm(10),
@@ -21944,11 +22433,12 @@ mod tests {
             let (text, disk) = host_run(&shape, &disk_at(&at, HOST), &none);
             steady_with(&text, Some(&disk))
         };
-        // Twice the reference's five and two more: P6's run of 2026-11-29
-        // set apart 2-7 minutes an hour, the reference's 5.
+        // Twice the reference hours' median and two more: P6's run of
+        // 2026-11-29 set apart 2-7 minutes an hour, 4-6 in the hours like
+        // its last.
         let (ok, said) = judged(5, 12);
         assert!(
-            ok && said.contains("the last held to 12 and 45 left in each; the minutes left 10027 us to 10027 us (1.00x)"),
+            ok && said.contains("the last held to 12 and 45 left in each; the minutes left 10027 us to 10027 us (1.00x"),
             "{said}"
         );
         let (ok, said) = judged(5, 13);
@@ -21975,10 +22465,94 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_stalls_growing_longer_fail() {
+        // As many stalls in the last hour as in the hours like it, each
+        // ten times as long: the minutes left pass, the minutes set apart
+        // fail.
+        let shape = |long: u64| {
+            move |m: u64| match HOST_AT.contains(&m) {
+                true if m > 420 => stalled_for(long),
+                true => stalled(),
+                false => calm(10),
+            }
+        };
+        let judged = |long: u64| {
+            let (text, disk) = host_run(&shape(long), &disk_at(&HOST_AT, HOST), &none);
+            steady_with(&text, Some(&disk))
+        };
+        let (ok, said) = judged(20_000);
+        assert!(
+            !ok && said.contains("the minutes left 10027 us to 10027 us (1.00x; the hours' 10027, 10027 and 10027 us), judged by them; the minutes set apart 2000000 us to 19998441 us (10.00x) -- LONGER: the host's stalls growing over the run"),
+            "{said}"
+        );
+        let (ok, said) = judged(3_900);
+        assert!(
+            ok && said.contains("the minutes set apart 2000000 us to 39"),
+            "{said}"
+        );
+        let (ok, said) = judged(4_100);
+        assert!(
+            !ok && said.contains("the minutes set apart 2000000 us to 4"),
+            "{said}"
+        );
+        // A last hour's stalls with none in the hours like it to hold them
+        // to: judged as they stand.
+        let (text, disk) = host_run(
+            &|m| match m {
+                425 | 435 => stalled_for(20_000),
+                _ => calm(10),
+            },
+            &disk_at(&[425, 435], HOST),
+            &none,
+        );
+        let (_, said) = steady_with(&text, Some(&disk));
+        assert!(
+            said.contains("2 of the last hour (425 at 19998 ms, 435 at 19998 ms; their p99 19998441 us), the last held to 2 and 45 left in each; no reference hour's minutes set apart to hold the last's to: judged as they stand"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn an_hour_without_the_disks_flush_is_judged_as_it_stands() {
+        // The reference hours' sampler silent in one of them: its stalls
+        // unseen, none of its minutes set apart, while the last hour's
+        // are -- judged as they stand.
+        let shape = |m: u64| match HOST_AT.contains(&m) {
+            true => stalled(),
+            false => calm(10),
+        };
+        let (text, mut disk) = host_run(&shape, &disk_at(&HOST_AT, HOST), &none);
+        for s in 180 * 60 + 1..=180 * 60 + 36 {
+            disk.seconds.as_mut().unwrap().get_mut(&s).unwrap().flush_ms = None;
+        }
+        let (ok, said) = steady_with(&text, Some(&disk));
+        assert!(ok, "36 s of 3600 silent: {said}");
+        disk.seconds
+            .as_mut()
+            .unwrap()
+            .get_mut(&(180 * 60 + 37))
+            .unwrap()
+            .flush_ms = None;
+        let (ok, said) = steady_with(&text, Some(&disk));
+        assert!(
+            !ok && said.contains("judged as they stand: the disk's flush read in fewer than 99% of the seconds of minutes 181-240"),
+            "37 s of 3600 silent: {said}"
+        );
+        for s in 180 * 60 + 1..=240 * 60 {
+            disk.seconds.as_mut().unwrap().get_mut(&s).unwrap().flush_ms = None;
+        }
+        let (ok, said) = steady_with(&text, Some(&disk));
+        assert!(
+            !ok && said.contains("(99.73x; the hours' 20054, 20054 and 20054 us), judged as they stand: the disk's flush read in fewer than 99% of the seconds of minutes 181-240, in compacts"),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn a_server_slowing_beside_a_calm_disk_fails_as_it_did() {
-        // No stall anywhere: the hours as they stand, 1.2 and 1.3 times.
+        // No stall anywhere: the hours as they stand, 1.9 and 2.1 times.
         let quiet_disk = |_: u64| (0.2, 5.0, 900.0);
-        for (p, holds) in [(12, true), (13, false)] {
+        for (p, holds) in [(19, true), (21, false)] {
             let shape = move |m: u64| match m {
                 421.. => calm(p),
                 _ => calm(10),
@@ -21988,24 +22562,112 @@ mod tests {
             let (ok, said) = steady_with(&text, Some(&disk));
             assert_eq!((ok, plain.0), (holds, holds), "{said}");
             assert!(
-                said.contains("no minute of either the host's disk's (its seconds read)"),
+                said.contains("no minute of any the host's disk's (its seconds read)"),
                 "{said}"
             );
         }
-        // The host's stalls beside a server 1.3 times slower: the minutes
+        // The host's stalls beside a server 2.1 times slower: the minutes
         // left say it.
         let shape = |m: u64| match m {
             _ if HOST_AT.contains(&m) => stalled(),
-            421.. => calm(13),
+            421.. => calm(21),
             _ => calm(10),
         };
         let (text, disk) = host_run(&shape, &disk_at(&HOST_AT, HOST), &none);
         let (ok, said) = steady_with(&text, Some(&disk));
         assert!(
             !ok && said.contains(
-                "the last held to 6 and 45 left in each; the minutes left 10027 us to 13"
+                "the last held to 6 and 45 left in each; the minutes left 10027 us to 21"
             ),
             "{said}"
+        );
+    }
+
+    #[test]
+    fn fewer_than_three_hours_like_the_last_hold_it_to_one_as_before() {
+        // Four hours, no backup and no kill in a compact on its schedule:
+        // two hours from minute 61 like the last, held to the first at
+        // 1.25x and said so.
+        let text = |last: f64| {
+            synthetic(240, &move |m, x| match m {
+                0 => {
+                    x.insert("kill_in_compact_every", 0.0);
+                    x.insert("backup_every", 0.0);
+                }
+                240 => {
+                    x.insert("p99_hour", last);
+                }
+                _ => {}
+            })
+        };
+        let (ok, said) = verdict(&text(2_400.0), CRITERIA[3]);
+        assert!(
+            ok && said.starts_with("minutes 61-120 against the last hour (one hour, as before: 2 of the hours from minute 61 hold the last's schedule, 3 needed for their median), held to 1.25x their hour's steady and 1.25x in compacts: steady 2000 us to 2400 us (1.20x), in compacts"),
+            "{said}"
+        );
+        let (ok, said) = verdict(&text(2_600.0), CRITERIA[3]);
+        assert!(
+            !ok && said.contains("steady 2000 us to 2600 us (1.30x)"),
+            "{said}"
+        );
+        // Nothing on the schedule: every whole hour from minute 61 before
+        // the last is like it, never the first, the servers' warming.
+        let empty = Settings {
+            minutes: 240,
+            kill_every: 0,
+            kill_in_compact_every: 0,
+            compact_every: 0,
+            backup_every: 0,
+            backup_at: 0,
+            loss_ms: 0,
+            restart_max: 0,
+            replica_back_max: 0,
+            lag_max: 0,
+            catchup_max: 0,
+            recall_min: 0.0,
+            subscriptions: 0,
+            threads: 0,
+            replica_threads: 0,
+            replication_buffer: 0,
+            cpus: 0,
+        };
+        assert_eq!(same_hours(240, &empty), (61..=121).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn an_hours_p99_is_read_from_its_own_minutes_alone() {
+        // Each minute's p99 at its most, 10 ms, the bucket's middle above
+        // it: an hour's p99 is its most, never that of a minute that left
+        // the window -- minute 5's stall of 2 s.
+        let shape = |m: u64| match m {
+            5 => stalled(),
+            _ => vec![(4, 49_000), (10, 1_000)],
+        };
+        let quiet_disk = |_: u64| (0.2, 5.0, 900.0);
+        let (text, disk) = host_run(&shape, &quiet_disk, &none);
+        assert!(
+            noted(&text, &disk)
+                .ends_with("each minute's histogram read, the p99 of each of 421 hours they hold whole as its line said it"),
+            "{}",
+            noted(&text, &disk)
+        );
+        // A minute the file lacks: the hours holding it are not read, the
+        // others are.
+        let (_, mut gap) = host_run(&shape, &quiet_disk, &none);
+        gap.hists.as_mut().unwrap().remove(&200);
+        assert!(
+            noted(&text, &gap)
+                .ends_with("each minute's histogram read, the p99 of each of 361 hours they hold whole as its line said it"),
+            "{}",
+            noted(&text, &gap)
+        );
+        // Under an hour of them: said, none read apart.
+        let (_, mut short) = host_run(&shape, &quiet_disk, &none);
+        short.hists.as_mut().unwrap().retain(|m, _| *m <= 30);
+        assert!(
+            noted(&text, &short).ends_with("its minutes' histograms read, but no hour whose every minute they hold: no hour's p99 apart from them"),
+            "{}",
+            noted(&text, &short)
         );
     }
 
@@ -22029,6 +22691,29 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+        // A last line cut off mid-write -- no newline after it -- is
+        // skipped, never read short.
+        assert_eq!(
+            read_minutes(&format!("m\tn\tmax_ns\tbuckets\n{l}\n8\t5\t2000"))
+                .unwrap()
+                .len(),
+            1
+        );
+        let head =
+            "s\tutc\tmajflt\tr_majflt\tdisk_flush_ms\tdisk_write_ms\tdisk_mib\tdisk_flushes\n";
+        let secs = read_seconds(&format!(
+            "{head}1\t00:00:01Z\t100\t7\t0.2\t0.2\t5.0\t900\n2\t00:00:02Z\t130\t7\t0.3\t0.2\t4.0\t800\n3\t00:00:03Z\t20\t9\t0.2\t0.2\t5.0\t900\n4\t00:00:04Z\t25\t9\t2.0"
+        ))
+        .unwrap();
+        assert_eq!(secs.len(), 3);
+        // Faults are counts; a second's are its step from the one before,
+        // none across a restart's fall.
+        assert_eq!(
+            secs.values()
+                .map(|d| (d.majflt, d.r_majflt))
+                .collect::<Vec<_>>(),
+            vec![(None, None), (Some(30.0), Some(0.0)), (None, Some(2.0))]
         );
     }
 }
