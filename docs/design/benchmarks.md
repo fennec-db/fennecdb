@@ -1005,7 +1005,11 @@ from a slow server. The replica's memory watch -- never killed, the
 primary's ends with each kill -- now reads the VM's `/proc/diskstats`
 each second beside its cgroup, with the shell's built-ins alone and no
 container more (`DISK_LOOK`): its disks' writes, sectors written, time
-writing, flushes and time flushing, a partition counted in its disk's and
+writing, flushes and time flushing -- and since #708 their discards,
+sectors discarded and time discarding, and reads and time reading,
+`<run>-seconds.tsv`'s `disk_discards`, `disk_discard_mib`,
+`disk_discard_ms`, `disk_reads` and `disk_read_ms` -- a partition counted
+in its disk's and
 loop, RAM, network, optical, mapped and RAID devices left out. The
 servers' fsyncs are flushes of that disk, timed by its kernel apart from
 the servers. Each minute's line says a flush's and a write's mean time
@@ -1018,8 +1022,486 @@ flush in the minutes whose steady p99 was 300 ms or more against the
 others' -- a slow disk shows in both, a slow server in the p99 alone. A
 timed write and fsync of a container's own would be a container more and
 a sample a look; the kernel's counters are every flush the disk took. The
-criterion stays as it was, and the disk floor too: the host had some 16
-GB free and a run needs 12 (`--disk-floor`, 3 GB).
+disk floor stays as it was: the host had some 16 GB free and a run needs
+12 (`--disk-floor`, 3 GB).
+
+**The host's disk set apart.** The next run under `--sync always`
+(`p6d-salways-50`, 2026-11-29, b1e208d2) failed the same half again, 65 798
+us in minutes 61-120 against 117 965 in the last hour, 1.79 times, every
+other criterion passing, and its seconds told the stalls apart. Outside
+the kills the loop fell a second or more behind 14 times: 11 with the VM's
+slowest flush 7-12 times its median second's 0.23 ms while it wrote 2.0-4.9
+MiB in those seconds against its median 5.2 -- writes waiting on a slow
+disk, not more of them -- the loop 0.5 s behind a second for 2-9 s and its
+backlog out in a burst after; 3 (minutes 167, 264 and 286) with the VM
+writing 4-56 times its median, the replica's own compactions and a backup's
+restore. The seconds whose flush took 4 times the median or longer while
+the VM wrote no more than the median, after no burst and in no minute of
+the schedule's or the servers' doings (below) -- 65 of the run's 28 811 --
+fell in a graph the primary wrote and one the replica wrote once each,
+against 2.4 by chance each, in a graph the primary rebuilt once and one
+the replica rebuilt never, against 0.9, and in a compact, a compaction of
+the replica's, a backup, a sweep or a restart never (1.4, 1.3, 0.5, 0.1
+and 0.5 by chance); other processes
+on this host took 0.29 cores at their median minute against 0.34 over the
+run, the load was 9.6 against 9.7, this host's free disk rose from 16.0 GB
+to 17.9, and the server's log is silent at them, its answers' p99 22-68 ms
+a minute. They are the disk under Docker Desktop -- the VM's disk image on
+this host's APFS -- slowing on its own, and they set apart 7, 5, 6, 4, 2,
+4, 4 and 5 minutes by hour: no trend. Its run before (`p6c-salways-50`,
+1.68 times) predates the disk's columns.
+
+So the report judges the hours' steady p99 apart from them where a run's
+seconds are given (`--seconds <run>-seconds.tsv`, which `run-soak.sh`
+passes; `set_apart`, `steady_judged`). A second is the host's where its
+flush took 4 times the run's median second or longer (`HOST_FLUSH_X`)
+while the VM wrote no more MiB, and took no more flushes where they were
+counted (`disk_flushes`, now on every second), than the median second,
+nor more discards, nor more MiB of them, in it or the second before
+(`disk_discards`, `disk_discard_mib`), and
+neither server took more major faults than its median second (the steps
+of the file's `majflt` and `r_majflt`) -- a disk the servers asked more
+of, writing, reading or freeing a file, is theirs -- with no second of 4 times the
+median MiB in the 30 s before it (`HEAVY_X`, `HEAVY_S`: the host may
+still be writing a burst back; 97% of the run's seconds wrote at most 1.7
+times the median, the loop's catch-ups after its stalls 2.3 times at the
+most, its compacts, the replica's compactions and its backups' restores up
+to 108 times), and both minutes it may be in quiet: no line counting one
+of the schedule's or the servers' doings (`DOINGS`: a restart's
+operations, verify or sweep, a compact's, a backup or restore, the
+primary's own compaction, and the replica's compaction at the look, open
+or counted -- each writes and flushes the disk itself), nor the next line
+the operations a replica's compaction held (`DOINGS_NEXT`:
+`r_compact_ops` lands on the line after the minute the compaction ran in;
+a review found minutes 233 and 346 of that run set apart with the replica
+compacting at 70-341 MiB/s, its look on their lines and its operations on
+the next). A second's disk figures are the disk's latest second read in
+the 2 s before the line's second (`DISK_LATE_S`), so in a minute's first
+two seconds they may be the minute before's: both minutes must be quiet,
+and a second sets apart only the minute its line is in -- the mapping's
+slack keeps a minute judged, never sets one apart. A minute is the host's
+where such a second is in it or in the 10 s before it (`SPILL_S`: the
+run's longest stall outside the kills lasted 9 s, its backlog falling in
+the next minute) and it is quiet. The unit is the minute: a run keeps its
+latencies by the minute -- a second's are in no file, and an operation's
+due time in none past its histogram -- and an hour's p99 is a figure of
+its minutes' histograms, never of their p99s: estimated from each
+minute's p50, p99, p99.9 and max, the 2 290 hours of the P6 runs' lines
+read 0.22 to 1.19 times the `p99_hour` their lines said. So the harness
+writes each minute's steady histogram beside its seconds
+(`<run>-minutes.tsv`, a bucket and its count each, some 8 KB a minute),
+and the report merges the minutes each hour keeps, the whole hour first
+held to its line's `p99_hour`: a file of another attempt's is refused. The
+line says each hour's minutes set apart, each with its own p99, and the
+hour's p99 over them; with none set apart in any judged hour the hours
+are judged as they stand, and so is a run whose seconds are not given,
+cannot be read or hold no disk columns -- said, never a panic at a soak's
+end -- and a run any judged hour of which has the disk's flush in fewer
+than 99% of its seconds (`DISK_KEPT`; that run had it in 99.97-100% of
+each hour's): a review blanked the reference hour's flush, so that it set
+none apart while the last hour set its own apart, made the last hour's
+calm minutes 1.6 times slower, and it passed. A seconds or minutes file's
+last line with no newline after it, a run stopped as it wrote, is skipped.
+
+**A freed file's discards.** Docker Desktop mounts the VM's ext4 with
+`discard`: a compaction or a backup's restore that frees a file of some 2
+GB sends 2 GB of discards to the shared disk in one burst, and the other
+server's fsyncs and page-fault reads wait 0.25-0.4 s behind them -- in
+`p6d-salways-50`, 14 of the replica's 16 compactions ended within a
+second of a pause of the primary's. The watch read no discards and no
+reads then, so such a second read as a slow flush with little written:
+the host's, by the rule above. A compaction's end in the minute it is
+seen in is a doing already (`r_compacting`, `r_compact_open`), but the
+replica's compaction is to free its old file in 64 MB steps over a few
+seconds after its swap, so that its discards may fall in the next
+minute. So the watch reads them each second, and a host second takes no
+more discards than the median second -- none, where most take none -- in
+it or the second before, the burst's discards completing before the
+fsyncs they held up (`a_disk_the_servers_slow_is_never_the_hosts`), and
+no more MiB of them: a review found that a 2 GB file freed in a few
+large discards passed wherever the usual second took as many small ones,
+the column recorded and never read. A stall's second, or the one before,
+discarding the usual second's four at 2 000 MiB, or at 0.5 MiB against
+its 0.4, is the servers'; at 0.4 MiB it may be the host's. A
+second's reads and their mean time are said beside them and not judged:
+the servers' major faults stand for what they read. The runs so far have
+no discard columns, and are judged without the test.
+
+Nothing passes for that alone. The last hour's minutes set apart are held
+to twice the reference hours' median and three (`HOST_MORE`), so that a
+disk the server makes slower over the run, its stalls looking like the
+host's, fails as they grow (`MORE`); each hour keeps 45 minutes or more
+(`CALM_FLOOR`: past a quarter set apart the hour is the disk's, not the
+server's; `FEWER`); and they are held by their length, not their count
+alone: a review made the last hour's five host minutes 20 s stalls against
+the reference's 2 s, and the rule passed, as it would a server whose
+fsyncs stall longer and no more often. Where the run kept its minutes'
+histograms, the last hour's set-apart minutes' own p99 (`p99_hour_host`)
+is held to 4 times the reference hours' median (`HOST_LONGER_X`,
+`LONGER`), in one hour against one too -- the host's stalls are no
+schedule's; where no reference hour set a minute apart, the last's have
+nothing to be held to and the hours are judged as they stand. A flush's
+time cannot stand for a stall's length: in a long stall a second no flush
+ended in has no flush figure (that run's second 7238, 3.16 s behind).
+
+No run has kept its minutes' histograms, so neither `LONGER` nor the hours
+over the minutes left had run on data, and a review put `LONGER` at twice
+the reference, as it then was, near 12% false fails by a rough proxy. Each
+is calibrated now as well as the runs allow, on `p6d-salways-50`, the one
+run with its seconds' disk columns, by its 22 minutes set apart (2, 3, 4,
+2, 2, 3, 2 and 4 by hour). An hour's p99 over some of its minutes is
+estimated from their p50, p99, p99.9, most and count, each minute's tail
+interpolated in log-log and the minutes' tails summed; held to every
+rolling `p99_hour` the lines say exactly, the estimate reads 0.71-0.87
+times it at a run's median (log sd 0.22-0.40), too loose to stand for a
+figure, so each check is calibrated on a ratio of two estimates over
+nearly the same minutes, or on an estimate's spread across hours:
+
+- **The minutes left** (`p99_hour_calm`, at `STEADY_X` or one hour's
+  1.25x). Each hour's exact `p99_hour` times its estimate over the minutes
+  kept against its estimate over all: 0.72-0.94 of the hour's p99. Its
+  four hours like the last, drawn four at a time, fail none at 1.75x or
+  2x, where the hours as they stand fail 7.8% at 1.75x. Where nothing is
+  set apart the two are one, and the steady half's calibration below
+  holds; with stalls set apart the minutes left spread less. A proxy and
+  one run: `STEADY_X`'s 2.4% is taken as their bound.
+- **The stalls' length** (`LONGER`). The set-apart minutes' estimated p99,
+  hour by hour from minute 61: 328, 276, 569, 976, 401, 386 and 782 ms,
+  their log sd 0.47 -- the host's stalls are no schedule's, so all seven
+  hours are drawn, not only the four like the last. A sound last hour
+  against the median of three fails 18% at 2x, 11.5% at 2.5x, 3.6% at 3x
+  and none at 4x drawn four at a time (the four like the last alone: 12.5%,
+  3.9%, 0 and 0); as a lognormal of that spread, 11%, 2.5% and 0.7% at 2x,
+  3x and 4x, and 1.8% at 4x one hour against one. The longest set-apart
+  minute's p99, the review's proxy, spreads more (22.7%, 8.5% and 3.6% at
+  2x, 3x and 4x over the seven hours). One run's seven hours and an
+  estimate: 4x is where the model puts it under 1%, and it still fails the
+  review's tenfold stalls.
+- **Their count** (`MORE`). The seven hours' counts, 3, 4, 2, 2, 3, 2 and
+  4, fail no draw of four at +1 or more. Drawn as a host stalling at random
+  as often all along -- Poisson at the run's 2.9 an hour, or at 4.6, its
+  count by the rule before the faults and the doings -- a sound last hour
+  fails 3.3% (2.6%) at +2, 1.4% (1.3%) at +3 and 0.6% (0.6%) at +4: an
+  upper bound, the hours spreading less than that (their variance 0.8
+  against a mean of 2.9; 2.3 against 4.6 before). +3 holds it near 1%, and
+  a last hour that triples a reference of three is still caught about two
+  times in five.
+- **The floor** (`FEWER`). Sixteen of an hour's minutes set apart, at the
+  former rule's 4.6 an hour, in one of four hours: 0.01% of runs. It stays.
+
+A second the VM wrote, flushed or faulted more in, one after a
+burst, one that may be in a minute of the run's doings and one whose
+flush took under 4 times the median stay judged, as does a server slower
+beside a calm disk, the minutes left saying it
+(`a_disk_the_servers_slow_is_never_the_hosts`,
+`every_doing_of_a_minute_keeps_it_judged`,
+`the_hosts_share_growing_and_an_hour_mostly_set_apart_fail`,
+`the_hosts_stalls_growing_longer_fail`,
+`one_hour_against_one_holds_its_minutes_left_and_its_stalls`,
+`an_hour_without_the_disks_flush_is_judged_as_it_stands`,
+`a_server_slowing_beside_a_calm_disk_fails_as_it_did`); each condition
+removed or inverted fails one of them, and so does each bound moved a step
+(3 times the flush, 9 times the burst or 15 s of it, `HOST_MORE` two or
+four, `HOST_LONGER_X` 3 or 5, a floor of 44, 98% of the seconds, 0 or 3 s late, the discards of the second alone or of two
+before, their MiB at twice the usual), each doing dropped from the list,
+and the review's: an hour's most not read again from its own minutes, the
+minute of a second one late, the spill forward into the minute before, the
+window's missing minutes not checked, the stalls' length held to the
+reference hours' longest or shortest rather than their median, and the
+minutes left held to `STEADY_X` in one hour against one; with the hours'
+median's below (its most or its first hour for it, each threshold a step
+either way, three hours to two or four, the hours from minute 1, a kill in
+a compact unlike one outside) and the drift's (below).
+
+**The last hour's two halves.** The criterion asks two things of the
+last hour against the hours before it, on one line (`judge`): that its
+centre did not drift up -- the drift half, the median of its minutes'
+`own_p50`, and of the replica's reads' `replica_p50`, against the first
+hour like it (below) -- and that its tail did not grow
+grossly -- the tail half, its steady p99 and its median compact against
+the median of the hours like it. The tail half came first; its
+calibration showed it cannot see a drift, and the drift half was added
+for that.
+
+**The hours like the last.** One hour against one at 1.25 times is close
+to a coin toss on this host. An hour's steady p99 is the length of its
+worst 2 s of operations or so, set by a few pauses -- kills' backlogs,
+compacts, the host's disk, graph rebuilds -- and within one sound run
+under `--sync always` the rolling `p99_hour` went from 35 to 450 ms
+(`p6d-salways-50`) and from 31 to 459 ms (`p6c-salways-50`); minutes
+61-120 were `p6d-salways-50`'s calmest hour. So the last hour is held to
+the median of every earlier hour from minute 61 that holds its schedule
+(`same_hours`, `steady_judged`): the same kills, compacts and backups at
+the same minutes of the hour, a kill alike whether it lands in a compact
+or not -- a kill in a compact cuts it, its operations the restart's, held
+apart from the steady figure as a compact's are. Held to the kill in a
+compact too, as `same_hour` holds it, P6's schedule -- a kill in a compact
+every 90 minutes, a backup every 120 -- repeats every 360 minutes, and an
+8-hour run has one such hour; counted so, it has three: lines 61-120,
+181-240 and 301-360. The hours with a backup, slower under `--sync always`
+(p6d's 146, 333 and 100 ms against 66-118 ms, p6c's 287, 92 and 405 ms
+against 77-158 ms), stay apart. With fewer than three such hours
+(`SAME_HOURS`) the last is held to one, the earliest with its schedule to
+the kill in a compact, at 1.25 times, as before, and the line says so.
+
+The thresholds are calibrated on every 8-hour run sound on every other
+criterion: P6's at `--sync 250` of 2026-11-26 (50%) and 2026-11-28 (80%)
+and under `--sync always` of 2026-11-28 and 2026-11-29 (the first's 134
+errors are a compact's 504s its log tells apart; `p6b-s250-80`, whose kill
+of minute 360 found no compact writing, is left out, and with it the
+steady half's figures are the same but for one more sound hour failed at
+1.25x). Each line's `p99_hour` is the exact steady p99 of the hour ending
+at it, before any minute is set apart. A run's four hours like the last
+(lines 61, 181, 301 and 421) are taken as exchangeable, each in turn as
+the last and the other three as its reference, 16 trials in all; for a
+rate finer than a sixteenth, each hour's log deviation from its run's mean
+(scaled by the square root of 4/3, the mean being of four) is pooled over
+the runs and drawn four at a time, 200 000 times. A drift is injected
+growing linearly over the run to +25%, +50% and +100% by the last hour,
+each hour scaled at its middle minute:
+
+| steady p99 against the hours' median | 1.25x | 1.5x | 1.75x | 2x | 2.5x |
+|---|---|---|---|---|---|
+| sound last hours failed, of 16 | 4 | 2 | 1 | 0 | 0 |
+| pooled | 26% | 12% | 4.7% | 2.4% | 0.2% |
+| a drift to +25% caught, pooled | 37% | 21% | 9% | 4% | 1% |
+| to +50% | 46% | 28% | 15% | 8% | 2% |
+| to +100% | 60% | 42% | 25% | 15% | 4% |
+
+One hour against one, as before, fails 12 of the 48 ordered pairs of those
+hours at 1.25x, 3 at 2x. A drift to +100% by the last hour reads only
+1.36x against the median of hours at a fifth, a half and three quarters
+of the run (+25%: 1.12x; +50%: 1.22x), and a sound run's hours spread
+twice over: no threshold holds the false fails to 5% with useful power.
+2x (`STEADY_X`) is the one at 5% or under in both counts, and catches a
+last hour that doubled against the run's middle; 1.75x fails one sound
+hour of 16 (`p6c-salways-50`'s minutes 181-240 at 1.92x). It bounds a
+gross regression of the tail and no more -- 4%, 8% and 15% of the drifts
+caught -- and a drift is the drift half's (below).
+
+The compacts' half is held the same way (`compacts_judged`): an hour's
+median of some three compacts spreads as widely -- `p6c-salways-50`'s
+four hours 140, 131, 123 and 209 ms, `p6d-salways-50`'s 219, 392, 292 and
+137 ms. A reference hour with fewer than two compacts is left out of the
+median; one hour against one failed 14 of 48 at 1.25x.
+
+| median compact against the hours' median | 1.25x | 1.5x | 1.75x | 2x | 2.5x |
+|---|---|---|---|---|---|
+| sound last hours failed, of 16 | 5 | 3 | 2 | 1 | 0 |
+| pooled | 25% | 17% | 11% | 5.2% | 0.7% |
+| drifts to +25%, +50%, +100% caught, pooled | 34, 45, 61% | 21, 26, 38% | 15, 18, 24% | 10, 13, 18% | 2, 5, 9% |
+
+2.5x (`COMPACT_X`) is the threshold at 5% or under; 2x fails
+`p6c-s250-80`'s minutes 301-360 at 2.37x. Like the steady p99 at 2x, it
+bounds a gross regression of the compacts' tail and no more.
+
+No central figure of the compactions does better. The lines keep each
+compact's operations' p99 (`p99_compact`) and none of their p50; the one
+central figure of a compaction is its own time (`compact_ms`, from its ask
+to its answer). The hour's median compaction time against the first hour
+like the last fails 1 of 48 sound pairs at 1.4x (2.0% pooled; 1.3x: 3 and
+5.9%) and catches 17%, 39% and 86% of the drifts, where the median compact
+at 2.5x catches 2%, 5% and 9%; against the hours' median, 0 of 16 at 1.25x
+(4.8%) and 22%, 42% and 72%. But a server getting slower everywhere is the
+drift's to catch already (below): beside it as first calibrated, the
+compactions' time took the criterion's false fails from 5.0% to 6.8% for
+4 points of the +50% drift (81% to 85%), and a compaction's time is not an operation's latency -- it
+grows with its file. It is not judged; the median compact at 2.5x stays.
+
+**The drift.** The criterion exists to catch a server whose latency
+drifts up over a run, and an hour's p99, its worst 2 s, cannot: a drift
+to +100% by the last hour is caught 15% of the time at 2x. The hours'
+central figures are far quieter. Over hours 2-8 of the four sound runs
+(`p6-s250-50`, `p6c-s250-80`, `p6c-salways-50`, `p6d-salways-50`), the
+hour's median minute's p50 -- the open loop's, from each operation's due
+time -- moved 1.08, 1.47, 1.16 and 1.08 times from its least hour to its
+most; the server's own p50, from each operation's send (`own_p50`), 1.14,
+1.33, 1.30 and 1.14 times; its own p99 (`own_p99`) 1.04, 1.06, 1.48 and
+1.24 times; and the median minute's p99 1.03, 2.99, 2.40 and 1.50 times --
+the hour's p99 twice over and more. So the last hour's median minute's
+`own_p50` is held to 1.25 times the first hour's like it, lines 61-120 of
+an 8-hour run (`drift_judged`, `DRIFT_X`; `same_hours`' first, never the
+first hour, the servers' warming). Each hour's minutes the host's disk
+stalled in are set apart where the steady half would set them apart in
+those two hours (`as_they_stand`), and the line says both figures, their
+ratio, the minutes each median is of and how many were set apart. With no
+hour from minute 61 like the last, or no minute's figure in either, it is
+not judged, and fails, as the tail half does.
+
+The drift was first the open loop's p50, calibrated by a drift that
+scaled every latency alike. A review found that it overstated the
+power where only the server gets slower: the open loop's p50 is 1.2-2.2
+ms above `own_p50` in every hour of the four runs (by run 1.5, 1.6, 2.1
+and 1.8 ms at the mean, 31-49% of it) -- the loop's and the client's
+share, flat whatever the server does -- so a drift of the server's own
+time moves it by `own_p50`'s share alone, and a probe of `own_p50` doubled
+in the last hour, the loop's p50 at 1.20x, passed the run. It is
+calibrated now under both models: every latency drifting alike, and the
+server's own time alone, the p50 moving by `own_p50`'s share of it (0.53,
+0.69, 0.51 and 0.55 by run) and `own_p50` by all of it. Each ordered pair
+of a run's four hours like the last is taken as the first and the last
+(48), and the hours' log deviations from their run's mean (scaled by the
+square root of 4/3) are pooled and drawn two at a time exactly, 16 by 16,
+the first at a fifth of the run; a drift grows linearly to +25%, +50% and
++100% by the last hour:
+
+| figure | at | sound pairs failed, of 48 | pooled | every latency: +25 / +50 / +100% caught | the server's own time alone |
+|---|---|---|---|---|---|
+| p50 | 1.2x | 2 | 5.1% | 45 / 88 / 100% | 21 / 52 / 94% |
+| p50 (as first chosen) | 1.25x | 2 | 2.3% | 29 / 81 / 99% | 15 / 36 / 86% |
+| p50 | 1.3x | 1 | 1.2% | 18 / 71 / 99% | 9 / 23 / 77% |
+| `own_p50` | 1.2x | 4 | 7.0% | 45 / 86 / 100% | 45 / 86 / 100% |
+| **`own_p50`** | **1.25x** | **2** | **3.1%** | **34 / 77 / 100%** | **34 / 77 / 100%** |
+| `own_p50` | 1.3x | 1 | 1.6% | 23 / 66 / 98% | 23 / 66 / 98% |
+| `own_p50` | 1.35x | 0 | 0.4% | 15 / 55 / 96% | 15 / 55 / 96% |
+| p50 or `own_p50` | 1.3x | 2 | 2.3% | 27 / 74 / 99% | 24 / 66 / 98% |
+| p50 at 1.3x or `own_p50` at 1.25x | | 2 | 3.1% | 35 / 80 / 100% | 34 / 77 / 100% |
+| p50 at 1.25x or `own_p50` at 1.3x | | 3 | 3.1% | 32 / 82 / 99% | 25 / 66 / 98% |
+
+The choice is by the server's own time alone: a soak is there to catch
+the server, and the loop's and the client's share is no server's.
+`own_p50` at 1.25x catches 77% of a +50% drift of it where the p50 at the
+same threshold caught 36%, for 3.1% false fails pooled against 2.3%. At
+1.3x it is 1.6% for 66%; the aim was 80% of a +50% drift at 5% or under,
+and 1.25x is the step nearest it. Two figures together buy nothing here:
+the p50 past 1.3x beside it fails no more sound pairs in these 16 hours,
+but adds only what the loop's own drift would show, and the p50 at 1.25x
+beside `own_p50` at 1.3x catches less of the server's drift than
+`own_p50` at 1.25x. Its two sound pairs failed are `p6c-s250-80`'s
+minutes 301-360 against 181-240 (1.25x; its own p50 moved from 3.1 to 3.9
+ms by hour) and `p6c-salways-50`'s 181-240 against 61-120 (1.30x). The
+rate's spread, by a
+run bootstrap -- four runs drawn with replacement, their pairs pooled
+again, 4 000 times -- is 3.1% at the median, 7.0% at the 90th percentile
+and 10.9% at the 95th (the p50 at 1.25x: 2.3%, 5.5% and 8.2%): four runs
+pin it loosely. The sound runs' last hours read 0.93x, 0.89x, 1.22x and
+1.06x of their first (1.08x with `p6d-salways-50`'s stalls kept). The
+first hour like the last, not their median: the hours like the last sit at
+a fifth, a half and three quarters of an 8-hour run, so their median is
+its middle, and a drift to +25%, +50% and +100% by the last hour reads
+1.12x, 1.22x and 1.36x against it, 1.19x, 1.36x and 1.67x against the
+first; against the median, no figure at 5% or under catches more than 58%
+of the +50% drift (as first calibrated, every latency drifting: the
+p50 at 1.2x 2.0% pooled and 20, 58 and 89% caught, `own_p50` at 1.2x 3.0%
+and 25, 58 and 86%). The server's own p99 under `--sync 250` is the
+syncer's 250 ms wait, which the server's own work growing does not move,
+and the median minute's p99 is past 5% at every threshold up to 1.4x.
+
+**The replica's drift.** The reads through the replica, 4% of the mix on
+a lane of their own, were held to no hour: nothing judged
+`replica_p50` or `replica_p99`, and the median minute's replica p99 over
+`p6d-salways-50`'s hours like the last went 28.4, 31.5, 39.1 and 38.5 ms
+(1.35x), over `p6c-salways-50`'s 19.3, 41.4, 26.6 and 37.0 ms (1.92x). The
+lane is held as the drift is, on the same line: the median of the last
+hour's kept minutes' `replica_p50`, each read from its send, at most 1.25
+times the first hour like it's (`REPLICA_X`), not judged -- and failed --
+where either hour read nothing through it. Calibrated as the drift, a
+drift of the replica's own time:
+
+| figure | at | sound pairs failed, of 48 | pooled | +25 / +50 / +100% caught |
+|---|---|---|---|---|
+| `replica_p50` | 1.2x | 1 | 1.2% | 43 / 94 / 100% |
+| **`replica_p50`** | **1.25x** | **0** | **0.4%** | **21 / 88 / 100%** |
+| `replica_p50` | 1.3x | 0 | 0.0% | 12 / 79 / 100% |
+| `replica_p99` | 1.5x | 3 | 6.6% | 19 / 36 / 66% |
+| `replica_p99` | 2x | 1 | 0.8% | 3 / 8 / 22% |
+
+Its spread by the run bootstrap: 0.4% at the median, 1.6% at the 90th
+percentile, 3.5% at the 95th. The sound runs' last hours read 0.99x,
+0.99x, 1.15x and 1.02x of their first. The p99 spreads too far to hold at
+a threshold that catches anything. Under `--sync 250` a read through the
+replica waits out the primary's next sync, some 200 ms of its 200-290: there
+the figure is the primary's syncer, and the replica's own work drifting
+moves it by little; under `--sync always` it is the replica's, 1.3-1.6 ms.
+
+**What the drift misses.** A drift of the tail alone, the centre as it
+was, the drift catches no more often than it fails a sound run (3%). The
+tail half holds such a drift only grossly: the steady p99 at 2x the hours'
+median catches 4%, 8% and 15% of the drifts above, the median compact at
+2.5x 2%, 5% and 9%, and a last hour's set-apart stalls four times as long
+as the reference hours' fail (`LONGER`); the restarts' and the replica's
+other criteria hold their bounds whatever the hours did. So a server whose
+fsyncs alone grow slower over the run, its p50 as it was, passes unless
+its last hour's p99 doubles the run's middle hours'.
+
+Nor does a median of minutes see a drift in fewer than half of them. On
+the four runs' own minutes, the five after each of the last hour's kills
+and compacts (minutes 0-4, 20-24, 30-34 and 40-44 of the hour, a third of
+it) made 10 times slower read 1.11x, 1.48x, 1.21x and 1.18x by the p50
+and 1.14x, 1.21x, 1.42x and 1.30x by `own_p50`; a review's probe with the
+p50's minutes so and the hour's p99 at 1.9x passed the run. It is named,
+not judged. A check of its own was calibrated -- the median over those
+minutes against the same in the first hour like the last -- and costs
+false fails for little: by `own_p50` it fails 6.6% pooled at 1.25x, 3.1%
+at 1.3x and 0.8% at 1.4x, where at 1.4x it catches 39% of a +50% drift
+of the server's own time even confined to those minutes; by the p50, 0.8%
+at 1.3x for 23%. The criterion whole already fails a sound run 7.5% of
+the time (below). What bounds such a drift: the operations due from each
+kill until the loop is back on its schedule are the restart's, held to
+its bound (7 s at the p99 under `--sync always`) whatever the hours did;
+a compact's operations are the compacts half's, at 2.5x; the replica's
+compactions' reads to their own bound; and the minutes after them are
+steady, held by the tail at 2x -- a third of an hour 10 times slower
+moves its worst 2 s far past twice the run's middle unless their tail
+stays as it was, as the probe set it by hand.
+
+**The criterion whole.** Each hour drawn whole -- its every figure's log
+deviation from its run's mean, so that what moves together in an hour
+moves together -- four at a time, exactly (16 to the fourth), the drift
+and the replica against the first of them and the tail against the
+median of the first three: a sound run fails 5.5% of the time (the drift
+3.1%, the replica 0.4%, the steady tail 2.4%, the compacts 0.7%). The
+host's checks only `p6d-salways-50` speaks to, and they are folded in as
+independent at the bounds above: `LONGER` at 0.7%, `MORE` at 1.4% and
+`FEWER` at 0.01%, the minutes left within the steady tail's. Every check
+that can fail it counted, a sound run fails the criterion 7.5% of the
+time; its spread by the run bootstrap is 8.0% at the median, 14.7% at the
+90th percentile and 19.1% at the 95th. It catches 39%, 90% and 100% of
+the drifts where both servers' own time drifts, or every latency does,
+and 35%, 77% and 100% where the primary's alone does; the criterion as
+first calibrated caught 31%, 81% and 99% of every latency drifting and 18%, 38%
+and 87% of the primary's own time alone. Its 5.0% left out the host's
+checks and the replica.
+
+**Judged again** from copies of the results and the seconds, against
+main's binary (b1e208d2's report, which neither changed), every run of
+`soak.tsv`, with `--seconds` where the run kept them: three verdicts flip,
+all this criterion's, as before the drift was the server's own.
+`p6b-s250-80` fails it by its drift -- its own p50 3 096 us in the last
+hour against 2 277 in minutes 61-120, 1.36x, its hours 6-7 a host
+disturbance -- where main passed it; the run failed already, its kill of
+minute 360 finding no compact writing. The sound runs' drift reads 0.93x,
+0.89x, 1.22x and 1.06x by `own_p50` (`p6-s250-50`, `p6c-s250-80`,
+`p6c-salways-50`, `p6d-salways-50`; 1.08x without its seconds, which set
+3 and 4 minutes apart), and the replica's 0.99x, 0.99x, 1.15x and 1.02x.
+`p6d-salways-50` passes it -- its steady p99 117 965 us against the median
+of 65 798, 102 236 and 107 479, 1.15x; its median compact 137 363 us
+against the median of 219 152, 392 167 and 291 504, 0.47x -- and with it
+the run, with its seconds or without. They set apart 2, 3, 4, 2, 2, 3, 2
+and 4 minutes by hour (22 of the 37 before: the faults' test keeps 18 of
+the 65 host seconds judged, most a few faults above the median, and the
+doings 12, in minutes 22, 233 and 346 of the replica's compactions), 4 in
+the last hour against 3, 2 and 3, within both bounds (9 since `HOST_MORE`
+is three). It kept no minute's histogram, so the hours over the minutes
+left and the set-apart minutes' own p99 are not known: the rule decides
+from the hours as they stand, and cannot say whether the last hour's calm
+minutes or its stalls' length grew. `p6c-salways-50` passes it too, its
+own p50 1.22x, its replica 1.15x, 1.57x steady (against the median of
+77 070, 158 335 and 82 313 us) and 1.60x in compacts, its seconds holding
+no disk columns; the run still fails on its 134 errors without its log.
+Every other verdict of the 20 runs is main's.
+
+The drift's and the replica's mutations each fail a test: the open loop's
+p50 read for `own_p50`, the drift's or the replica's verdict left out of
+the line's, both bounds removed or inverted, the replica's alone removed
+or inverted, each threshold a step either way (1.2x, 1.3x), the replica
+not judged passed, its p99 read for its p50 and a figure of nothing
+counted (`a_slower_server_is_told_by_its_own_p50_not_the_loops`,
+`the_replica_drifting_up_over_the_run_fails`); and those before:
+the middle, the last or the tail's first hour for the reference, each
+case not judged passed, the minutes set apart
+kept or set apart where the hours stand as they are, their count said
+where none was, and the seconds not read no longer judged as they stand.
 
 **One checker.** `soak.rs` is the driver -- the mix, the schedule, the
 kills, the minute's line and the report -- and decides no answer: whether
@@ -1547,25 +2029,34 @@ in storage order would differ after either side compacted) on both once
 the replica is at the primary's change, its pages' bytes digested
 (`sessions` aside: time, not the position, decides its rows).
 
-**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>]]`, judges a run by the
+**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>] [--seconds <its seconds>]]`, judges a run by the
 item's exit criterion and what holds it, a line each with the minutes that
 broke it: 8 hours and an end line; the planned minutes run; every minute
 with operations from every connection (the dead-man: a minute nothing was
 answered in, a worker stuck, or a soak the guard stopped as hung); the last
-hour's steady p99 at most 1.25 times that of
-the earliest hour before it that holds the same schedule -- the same kills,
-one in a compact, the same compacts and backups at the same minutes of the
-hour: lines 61-120 of an 8-hour run, against 421-480 (`same_hour`), so
-that neither a restart's backlog nor a compact's tail weighs more in one
-than in the other -- and its compacts' p99, the last hour's median
-compact at most 1.25 times that same hour's (`compacts_judged`,
-`hour_compact`), the replica's own compactions, on no schedule, out of
-both figures; a two-hour run has no such hour and is not judged on it,
-and neither is an hour with no operation on its schedule, which has no
-steady p99 (written as 0, a last hour behind its schedule passed against
-any); the compacts' half has nothing to judge where the hours' schedule
-asks no compact, and where either hour holds fewer than two it is NOT
-JUDGED and fails.
+hour's median minute's `own_p50` and its reads through the replica's
+`replica_p50` at most 1.25 times the first hour's like it (`drift_judged`,
+`DRIFT_X`, `REPLICA_X`, "The drift", above), and its steady p99 at most 2
+times the median of the hours before it from
+minute 61 that hold the same schedule -- the same kills, in a compact or
+not, the same compacts and backups at the same minutes of the hour: lines
+61-120, 181-240 and 301-360 of an 8-hour run, against 421-480
+(`same_hours`, `STEADY_X`), so that neither a restart's backlog nor a
+compact's tail weighs more in one than in the others, and no one hour's
+pauses decide it; with fewer than three such hours the earliest holding
+the kill in a compact too, at 1.25 times, as before (`same_hour`); each
+apart from the minutes the host's disk stalled in where its seconds are
+given (`--seconds`, "The hours like the last", [above](#the-soak)) -- and
+its compacts' p99, the last hour's median compact at most 2.5 times the
+median of those hours' (`compacts_judged`, `hour_compact`, `COMPACT_X`),
+the replica's own compactions, on no schedule, out of both figures; a
+two-hour run has no such hour and is not judged on it, and neither is an
+hour with no operation on its schedule, which has no steady p99 (written
+as 0, a last hour behind its schedule passed against any); the compacts'
+half has nothing to judge where the hours' schedule asks no compact, a
+reference hour holding fewer than two is left out of the median, and
+where the last hour or every reference hour holds fewer than two it is
+NOT JUDGED and fails.
 A compact is a run of lines with compact operations, one of which counted
 a compact ended (`compact_p99s`: one the server's own turned away wrote
 nothing of the run's, and the compact a kill lands in has its operations
@@ -1591,10 +2082,15 @@ host: that run's busy compacts of minutes 241-401 (2.2-9.3 s, other
 processes at 0.5-1.2 cores) lifted it to 2.30 s, where the median of its
 quiet ones (under 0.3 cores) is 1.85 s, so that every last-hour compact made 1.75 times
 slower still passed at 1.23x and a drift of +50% from minute 61 to the
-end at 1.17x. Against minutes 61-120's, the hour the steady half holds
-the last to, a slowdown of the last hour's compacts by half fails at
+end at 1.17x. Against minutes 61-120's, the hour the steady half then
+held the last to, a slowdown of the last hour's compacts by half failed at
 1.44x, three quarters at 1.68x, the +50% drift at 1.35x and a doubling
-over the run at 1.64x (`the_last_hours_compacts_are_held_to_the_same_hours`).
+over the run at 1.64x -- but a sound run's last hour failed one hour
+against one 14 times of 48 at 1.25x ("The hours like the last", above).
+Against the median of the hours like the last at 2.5 times, as the half
+is now, that run passes at 0.75x, a slowdown three and a half times fails
+at 2.62x, three times passes at 2.24x, and a doubling over the run passes
+at 1.35x (`the_last_hours_compacts_are_held_to_the_same_hours`).
 The review measured the other ways too: the last two hours against hours
 2-3 fail that run at 2.69x, and a trend over every compact from minute 61
 reads 2.08x on the same host's load. An hour holds some three compacts,
@@ -1602,12 +2098,13 @@ and the server's own compaction turns one away now and then (two of the
 23 at 50%, minutes 180 and 360); with two, the hour's compact is their
 mean (`hour_compact`, the median's middle two): the slower alone would
 hold it by one tail, a busy host's, and the quicker alone would pass an
-hour whose other compact is slow -- one twice as slow beside one at the
-reference fails at 1.50x, one 1.4 times as slow passes at 1.20x. One
-compact is one tail, and an hour with one or none is not judged; the half
-then fails, as the other criteria do on too few looks. The compacts in
+hour whose other compact is slow -- one five times as slow beside one at
+the reference fails at 3.00x, one 3.8 times as slow passes at 2.40x. One
+compact is one tail, and a reference hour with one or none is left out of
+the median; a last hour so, or every reference hour, is not judged, and
+the half then fails, as the other criteria do on too few looks. The compacts in
 minutes another process took a core or more of this host in are named on
-the line and judged as they are, in either hour: a busy host slows the
+the line and judged as they are, in every hour: a busy host slows the
 compacts it is in, so a busy last hour can fail a run and a busy
 reference hour can lift the bar -- with three compacts in an hour one of
 them decides nothing, and the line names them for a reader to weigh. The
