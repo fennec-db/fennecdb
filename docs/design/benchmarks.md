@@ -1034,9 +1034,11 @@ writing 4-56 times its median, the replica's own compactions and a backup's
 restore. The seconds whose flush took 4 times the median or longer while
 the VM wrote no more than the median, after no burst and in no minute of
 the schedule's or the servers' doings (below) -- 65 of the run's 28 811 --
-fell in a graph written once against 2.4 by chance, a graph rebuilt once
-against 0.9, a compact, a compaction of the replica's, a backup, a sweep
-or a restart never (1.4, 1.3, 0.5, 0.1 and 0.5 by chance); other processes
+fell in a graph the primary wrote and one the replica wrote once each,
+against 2.4 by chance each, in a graph the primary rebuilt once and one
+the replica rebuilt never, against 0.9, and in a compact, a compaction of
+the replica's, a backup, a sweep or a restart never (1.4, 1.3, 0.5, 0.1
+and 0.5 by chance); other processes
 on this host took 0.29 cores at their median minute against 0.34 over the
 run, the load was 9.6 against 9.7, this host's free disk rose from 16.0 GB
 to 17.9, and the server's log is silent at them, its answers' p99 22-68 ms
