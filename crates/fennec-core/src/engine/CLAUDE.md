@@ -108,13 +108,16 @@ the file, an allow-list by `fstatfs`'s kind, never a deny-list
 descriptor closed, its reader `SIGBUS`), elsewhere the file closed as it
 is; and a read-only open keeps its descriptor while its mapping lives
 (`Mapping::reading`). Where a volume has less room left than the files
-waiting on it hold together, they go at once until the rest fits, and a
-file that would take the queue past 8 GiB is closed as it is unless it
-is alone (`HELD_MOST`). A failure closes the file as it stands, said once
-on stderr, and never fails the database. A tenant's delete, a `--force`
-restore, backup or `.save`, a failed compact's side file, its scratch
-file, a leftover an open sweeps and a pruned archive image go the same
-way (`fs::remove_in_steps`, `fs::rename_over`), and so does a new way of
+waiting on it hold together and 1 GiB beside (`RESERVE`: the writes'
+room between two looks), they go at once until the rest fits, the room
+asked again after each close, never credited with the file's length (a
+file another open holds frees nothing); and a file that would take the
+queue past 8 GiB is closed as it is unless it is alone (`HELD_MOST`). A
+failure closes the file as it stands, said once on stderr, and never
+fails the database. A tenant's delete, a `--force` restore, backup or
+`.save`, a failed compact's side file, its scratch file, a leftover an
+open sweeps and a pruned archive image go the same way
+(`fs::remove_in_steps`, `fs::rename_over`), and so does a new way of
 letting go of a large file. Closed whole on a file system mounted with
 `discard`, its discards held every read and fsync on the volume, 0.25 s a
 gigabyte. A stop abandons it to the process's end, `fennec backup` and

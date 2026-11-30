@@ -73,6 +73,17 @@ const LOOKS_MOST: u32 = 100;
 /// delete's with its own request rather than one burst.
 const HELD_MOST: u64 = 8 << 30;
 
+/// The room a volume keeps beyond what the files waiting on it hold: with
+/// less, they go at once. It is what the database's writes have to land in
+/// between two looks -- a pace, a step's fsync, the closes of the look
+/// before -- without a refusal: a gigabyte is about half a second of a
+/// sequential write on an NVMe disk. With none, the queue could hold back
+/// all but the volume's last bytes (80 MB free, 70 held), and a write past
+/// them is a storage error, which stops every write until the database is
+/// opened again, where closing the files at once costs a pause. A volume
+/// with less than this to spare lets its files go as they always did.
+const RESERVE: u64 = 1 << 30;
+
 /// The mappings alive in this process, by the device and inode of the
 /// file each maps: what a file's release waits for. Rarely touched -- a
 /// mapping is made at an open, a rewrite and a handover past the room --
@@ -137,27 +148,42 @@ struct Old {
     alone: bool,
 }
 
-/// What the files of one look hold on a volume, and the room it has left
-/// (`u64::MAX` where it cannot be asked).
+/// What the files of one look still hold on a volume, and the room it has
+/// left (`u64::MAX` where it cannot be asked). A volume is its device
+/// number: Btrfs gives each subvolume its own, and its own `f_fsid` too
+/// (the subvolume's id folded in), so the files on two subvolumes of one
+/// pool are judged apart, each against the whole pool's room -- together
+/// they may hold up to twice what it has to spare. Unfolding the pool's id
+/// takes the subvolume's, from an ioctl of Btrfs' own or Linux 6.10's
+/// `statx`: no key a `statfs` gives alone.
 struct Room {
     dev: u64,
     held: u64,
     free: u64,
+    /// A file on it closed since `free` was asked: asked again, through the
+    /// next file on the volume, before that one is judged. Credited with the
+    /// closed file's length instead, a look counted room no close gave: a
+    /// file another open still holds frees nothing as it is closed here --
+    /// on a 290 MB ext4 volume with 109 MiB free, two 40 MiB files closed
+    /// under another's open left the free space as it was, and that look
+    /// counted 80 MiB back. A file system that frees a closed file's blocks
+    /// some time after the close shows them to a later look: meanwhile
+    /// more files go at once than had to, a pause rather than a refusal.
+    stale: bool,
 }
 
 impl Room {
-    /// Whether what the steps hold back on the volume is more than it has
-    /// left: then a file goes at once, as many as it takes.
+    /// Whether the volume has less than [`RESERVE`] left beyond what the
+    /// steps hold back on it: then a file goes at once, as many as it takes.
     fn short(&self) -> bool {
-        self.held > self.free
+        self.held.saturating_add(RESERVE) > self.free
     }
+}
 
-    /// A file of `len` bytes closed: no longer held, and given back --
-    /// as far as this look knows; the next asks the volume again.
-    fn gave(&mut self, len: u64) {
-        self.held = self.held.saturating_sub(len);
-        self.free = self.free.saturating_add(len);
-    }
+/// The room `file`'s volume gives this process, `u64::MAX` where it cannot
+/// be asked: a volume that cannot say is never short.
+fn free(file: &File) -> u64 {
+    volume(file).map_or(u64::MAX, |v| v.1)
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -422,39 +448,19 @@ extern "C" fn releasing(_: *mut u8) -> *mut u8 {
                     rooms.push(Room {
                         dev: o.dev,
                         held: o.len,
-                        free: volume(&o.file).map_or(u64::MAX, |v| v.1),
+                        free: free(&o.file),
+                        stale: false,
                     });
                     (o, rooms.len() - 1)
                 }
             })
             .collect();
-        // No lock held across a step: its fsync waits for the discards, and
-        // a swap's `release` under the write lock would wait for it.
-        let mut stepped = false;
-        let (mut kept, mut gone) = (Vec::new(), Vec::new());
-        for (mut o, i) in files {
-            let keep = match rooms.get_mut(i) {
-                Some(room) => o.look(room, &mut stepped),
-                None => true,
-            };
-            match keep {
-                true => kept.push(o),
-                false => gone.push(o),
-            }
-        }
+        let mut kept = looked(files, &mut rooms);
         let mut r = locked(&RELEASING);
         r.looking = 0;
         // The files kept first, in the order they came: the oldest is cut.
         kept.append(&mut r.files);
         r.files = kept;
-        for o in &gone {
-            r.note(o.ino, o.steps, o.mapped);
-        }
-        drop(r);
-        // Closed once their records are kept: a file given a closed one's
-        // inode number then forgets that record as it comes (`release`).
-        drop(gone);
-        let mut r = locked(&RELEASING);
         if r.files.is_empty() {
             r.running = false;
             return std::ptr::null_mut();
@@ -462,18 +468,47 @@ extern "C" fn releasing(_: *mut u8) -> *mut u8 {
     }
 }
 
+/// One look at `files`, each on the volume of `rooms` its index names: the
+/// files kept for the next, in their order. A file let go of is closed here,
+/// its record kept first -- a file given a closed one's inode number then
+/// forgets that record as it comes (`release`) -- and the next file on its
+/// volume asks the room again before it is judged. No lock held across a
+/// step: its fsync waits for the discards, and a swap's `release` under
+/// the write lock would wait for it.
+fn looked(files: Vec<(Old, usize)>, rooms: &mut [Room]) -> Vec<Old> {
+    let mut stepped = false;
+    let mut kept = Vec::new();
+    for (mut o, i) in files {
+        let Some(room) = rooms.get_mut(i) else {
+            kept.push(o);
+            continue;
+        };
+        if std::mem::take(&mut room.stale) {
+            room.free = free(&o.file);
+        }
+        if o.look(room, &mut stepped) {
+            kept.push(o);
+            continue;
+        }
+        room.held = room.held.saturating_sub(o.len);
+        room.stale = true;
+        locked(&RELEASING).note(o.ino, o.steps, o.mapped);
+        drop(o);
+    }
+    kept
+}
+
 impl Old {
     /// One look: whether the file is kept for the next. A step at most
     /// across the files of a look (`stepped`).
-    fn look(&mut self, room: &mut Room, stepped: &mut bool) -> bool {
-        // A volume with less room left than the files waiting on it hold
-        // has them back at once, the oldest first, until what is left fits:
-        // a write refused for room is a storage error, which stops every
-        // write until the database is opened again, where a pause is a
-        // pause. Asked of a file a mapping holds too: closed, it goes as
-        // the mapping does.
+    fn look(&mut self, room: &Room, stepped: &mut bool) -> bool {
+        // A volume with less room left than the files waiting on it hold,
+        // and `RESERVE`, has them back at once, the oldest first, until
+        // what is left fits: a write refused for room is a storage error,
+        // which stops every write until the database is opened again, where
+        // a pause is a pause. Asked of a file a mapping holds too: closed,
+        // it goes as the mapping does.
         if room.short() {
-            room.gave(self.len);
             return false;
         }
         if self.skip > 0 {
@@ -800,48 +835,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An unlinked file of 2 MiB waiting to be let go of, which a look
+    /// keeps unless its volume is short: it skips the look, as a file a
+    /// mapping holds does, and the room is judged first.
+    fn waiting(tag: &str) -> Old {
+        let (path, f) = made(tag, 2 << 20);
+        let m = f.metadata().unwrap();
+        std::fs::remove_file(path).unwrap();
+        Old {
+            file: f,
+            dev: m.dev(),
+            ino: m.ino(),
+            len: m.len(),
+            steps: 0,
+            mapped: 0,
+            unmapped: None,
+            skip: 1,
+            skipped: 1,
+            alone: false,
+        }
+    }
+
+    fn room(dev: u64, held: u64, free: u64) -> Room {
+        Room {
+            dev,
+            held,
+            free,
+            stale: false,
+        }
+    }
+
+    /// A volume keeps [`RESERVE`] beyond what waits on it: 70 MB waiting
+    /// with 80 MB left is short, and the files go, where the queue held
+    /// back all but 10 MB and a write past them stopped every write.
+    #[test]
+    fn a_volume_keeps_a_reserve_beyond_what_waits_on_it() {
+        const MB: u64 = 1_000_000;
+        let mut stepped = false;
+        let mut a = waiting("reserve");
+        assert!(
+            !a.look(&room(a.dev, 70 * MB, 80 * MB), &mut stepped),
+            "70 MB held of 80 MB left"
+        );
+        assert!(
+            a.look(&room(a.dev, 70 * MB, 70 * MB + RESERVE), &mut stepped),
+            "the reserve left beyond what is held"
+        );
+        assert!(!stepped, "a file kept waiting takes no step");
+    }
+
     /// What the files waiting hold on a volume is judged against the room
-    /// it has left, together: two files of 2 MiB with 3 MiB left, the
-    /// first goes at once and the second is kept. Judged one file at a
-    /// time, each fit, and a thousand deleted tenants held back 100 GB of
-    /// a nearly full disk.
+    /// it has left, together: two files of 2 MiB with 3 MiB left beyond
+    /// the reserve, the first goes at once. Judged one file at a time, each
+    /// fit, and a thousand deleted tenants held back 100 GB of a nearly
+    /// full disk.
     #[test]
     fn the_room_left_is_judged_against_every_file_waiting() {
-        small_steps();
-        let old = |tag| {
-            let (path, f) = made(tag, 2 << 20);
-            let m = f.metadata().unwrap();
-            std::fs::remove_file(path).unwrap();
-            Old {
-                file: f,
-                dev: m.dev(),
-                ino: m.ino(),
-                len: m.len(),
-                steps: 0,
-                mapped: 0,
-                unmapped: None,
-                skip: 0,
-                skipped: 0,
-                alone: false,
-            }
-        };
-        let (mut a, mut b) = (old("room-a"), old("room-b"));
-        let mut room = Room {
-            dev: a.dev,
-            held: a.len + b.len,
-            free: 3 << 20,
-        };
-        // A step already taken this look: the second is looked at, not cut.
-        let mut stepped = true;
-        assert!(!a.look(&mut room, &mut stepped), "the first kept");
-        assert!(b.look(&mut room, &mut stepped), "the second let go of");
-        assert_eq!((room.held, room.free), (2 << 20, 5 << 20));
-        let mut roomy = Room {
-            dev: b.dev,
-            held: b.len,
-            free: 2 << 20,
-        };
-        assert!(b.look(&mut roomy, &mut stepped), "a file the room holds");
+        let mut stepped = false;
+        let (mut a, mut b) = (waiting("room-a"), waiting("room-b"));
+        let both = room(a.dev, a.len + b.len, RESERVE + (3 << 20));
+        assert!(!a.look(&both, &mut stepped), "the first kept");
+        let one = room(b.dev, b.len, RESERVE + (3 << 20));
+        assert!(b.look(&one, &mut stepped), "a file the room holds");
+    }
+
+    /// Once a file is closed, the room is asked of the volume again before
+    /// the next file is judged, never credited with the closed file's
+    /// length: a file another open still holds frees nothing as it is
+    /// closed. A look that began with the volume full closes the first
+    /// file; the volume, asked again, has room for the second, which stays.
+    /// Credited, the 2 MiB the first held were all the room the second
+    /// was judged against, and it went too.
+    #[test]
+    fn the_room_is_asked_again_after_a_close() {
+        let (a, b) = (waiting("asked-a"), waiting("asked-b"));
+        let (first, second, dev) = (a.ino, b.ino, a.dev);
+        let left = free(&b.file);
+        let mut rooms = [room(dev, a.len + b.len, 0)];
+        let kept: Vec<u64> = looked(vec![(a, 0), (b, 0)], &mut rooms)
+            .iter()
+            .map(|o| o.ino)
+            .collect();
+        // Not asked of `released`: another test's file may take the closed
+        // one's inode number, and its record with it, before it is read.
+        assert!(!kept.contains(&first), "the first closed");
+        // Only where the volume has the room: a test's volume with less
+        // than the reserve to spare closes the second too.
+        if left > RESERVE + (64 << 20) {
+            assert_eq!(kept, [second], "the second kept");
+            assert_eq!(rooms[0].held, 2 << 20);
+            assert!(rooms[0].free > RESERVE, "the room asked again");
+        }
     }
 
     /// Past what the files waiting may hold together, a file is closed as

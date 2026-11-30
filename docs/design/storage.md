@@ -1769,13 +1769,34 @@ goes, trimming later on their own.
 
 *Room.* What the files waiting hold on a volume is judged against the
 room it has left, together, once a look (`fstatfs`, `Room`): where they
-hold more, they are closed at once, the oldest first, until what is left
-fits -- a write refused for room is a storage error, which stops every
-write until the database is opened again, where a pause is a pause.
-Judged against the one file taking the step, as it first was, a thousand
-deleted tenants of 100 MB each passed on a disk with room for any one of
-them, and the queue held 100 GB back for the 160 s it takes at 640 MiB a
-second -- on the nearly full disk that is often why tenants are deleted.
+hold more than it has left but `RESERVE`, 1 GiB, they are closed at
+once, the oldest first, until what is left fits -- a write refused for
+room is a storage error, which stops every write until the database is
+opened again, where a pause is a pause. Judged against the one file
+taking the step, as it first was, a thousand deleted tenants of 100 MB
+each passed on a disk with room for any one of them, and the queue held
+100 GB back for the 160 s it takes at 640 MiB a second -- on the nearly
+full disk that is often why tenants are deleted. Judged with no reserve,
+as the second version was, the queue could hold back all but the
+volume's last bytes (70 MB waiting with 80 MB left), and a fast writer
+could fill those between two looks -- a pace, a step's fsync and the
+closes before it. The reserve is that room: a gigabyte is about half a
+second of a sequential write on an NVMe disk. A volume with less to
+spare lets its files go as they went before any of this, a pause rather
+than a refusal. After a close the next file on its volume asks the room
+again before it is judged: credited with the closed file's length
+instead, a look counted room no close gave, a file another open still
+holds freeing nothing as it is closed here -- on a 290 MB ext4 loop
+mount with 109 MiB free and four files of 40 MiB waiting, the two
+oldest were closed under another's open, the free space stayed as it
+was, and that look counted 80 MiB back. A volume is its device number,
+which Btrfs gives each subvolume of a pool, and its `f_fsid` too, the
+subvolume's id folded in (seen on a loop mount: its top level and two
+subvolumes, three devices, three ids, one free count): files on two
+subvolumes of one pool are judged apart, each against the whole pool's
+room, and may hold back up to twice what it has to spare. The pool's
+own id takes the subvolume's to unfold, from an ioctl of Btrfs' own or
+Linux 6.10's `statx`; no key a `statfs` gives alone, so it is left so.
 And past `HELD_MOST`, 8 GiB, a file is closed as it is unless it is the
 only one: a compact's file, the case all this is for, goes in steps
 whatever its size, and the queue holds no more than 13 s of steps and,
