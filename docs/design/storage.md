@@ -1851,6 +1851,30 @@ in about 3.5 s, near the 3 s of the diagnosis's prototype (64 MiB every
 70), a step's discards half of its; a smaller step bought nothing the
 noise shows and holds the space longer.
 
+*Measured* (the repro above, `docker run --memory 512m`, each compact of
+its file 655-663 MB into 626-631, on Docker Desktop's VM disk mounted with `discard`; beside it a second
+server, as a replica on the same disk is, `--sync 250 --auto-compact
+off`, 1.2 million rows of which nine in ten were then deleted, a 1.24 GB
+file compacted into 127 MB; the second's `compact usertable` 20 s into the load and the
+primary's own four times, 60 s apart; this machine running nothing else,
+main and this change in ABAB turns). The most the load's sends fell
+behind their schedule in the 8 s after each compact answered: the
+second's free of its 1.24 GB file 535 and 613 ms on main, 56 and 26 with
+this change; the primary's own compacts 251-396 ms on main (eight), 11-88
+with this change (eight), against at most 26-80 ms outside every compact
+in the same runs. The device's time discarding was the same (main
+357-702 ms a compact, this change 282-631), spread over 2.6-3.7 s from the
+swap rather than one burst; diskstats counted more sectors discarded with
+the steps (3.1-3.9 GB a compact against 1.2-1.4), in the same time. The
+compacts themselves took as long: the primary's 3.5-6.7 s on main and
+3.9-5.3 with this change, the second's 1.9-2.1. With the second's file at
+1.50 GB (1.45 million rows, compacted into 153 MB), its free 406 ms on
+main and the primary's compacts 243-317; with this change 62, 255 and 65
+ms, the primary's 22-117 -- three runs other programs' load shared, the
+lag outside every compact up to 209-581 ms against 26-80 in the quiet
+runs; in the 255 ms the device spent 342 ms of 800 discarding: a device
+slowed by the rest of the machine meets even 32 MiB steps.
+
 ### Reading the file in turn
 
 **A compact of a file past the page cache reads it in turn, and writes
