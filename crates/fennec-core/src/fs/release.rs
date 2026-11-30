@@ -255,28 +255,32 @@ pub fn release(file: File) {
 extern "C" fn releasing(_: *mut u8) -> *mut u8 {
     loop {
         std::thread::sleep(pace());
-        let mut files = std::mem::take(&mut locked(&RELEASING).files);
+        let files = std::mem::take(&mut locked(&RELEASING).files);
         // No lock held across a step: its fsync waits for the discards, and
         // a swap's `release` under the write lock would wait for it.
         let mut stepped = false;
-        let mut done = Vec::new();
-        files.retain_mut(|o| {
-            let keep = o.look(&mut stepped);
-            if !keep {
-                done.push((o.ino, o.steps, o.mapped));
+        let (mut kept, mut gone) = (Vec::new(), Vec::new());
+        for mut o in files {
+            match o.look(&mut stepped) {
+                true => kept.push(o),
+                false => gone.push(o),
             }
-            keep
-        });
+        }
         let mut r = locked(&RELEASING);
         // The files kept first, in the order they came: the oldest is cut.
-        files.append(&mut r.files);
-        r.files = files;
-        for d in done {
+        kept.append(&mut r.files);
+        r.files = kept;
+        for o in &gone {
             if r.done.len() == 64 {
                 r.done.remove(0);
             }
-            r.done.push(d);
+            r.done.push((o.ino, o.steps, o.mapped));
         }
+        drop(r);
+        // Closed once their records are kept: a file given a closed one's
+        // inode number then forgets that record as it comes (`release`).
+        drop(gone);
+        let mut r = locked(&RELEASING);
         if r.files.is_empty() {
             r.running = false;
             return std::ptr::null_mut();

@@ -1835,7 +1835,21 @@ inode, which the kernel frees as the process ends, or the file system at
 its next mount after a power cut (ext4's orphan list); no name leads to it,
 and nothing opens it again.
 
-*Step and pace* (measurements below).
+*Step and pace.* Chosen in the repro above, a 1.5 GB file written on the
+same disk and let go of from a shell beside the server a step at a time,
+each an `ftruncate` and an fsync (`dd seek=... conv=fsync`), as the thread
+does: once, and in steps of 64, 32 and 16 MiB 50 ms apart, three of each
+in turns, on a machine running nothing else. The most the load's sends
+fell behind their schedule while it went: freed at once 62-136 ms;
+stepped 19-27 ms (64 MiB, 1.6 s for the 1.5 GB), 20-28 (32 MiB, 2.8 s)
+and 26-36 (16 MiB, 5.2 s), against 30 at the most outside the frees --
+each at the run's own noise. An earlier run beside another agent's
+benchmark had the same order: at once 82-636 ms, stepped 28-37, 20-201
+(the 201 in a write's wake) and 10-30. So 32 MiB every 50 ms: 2 GB goes
+in about 3.5 s, near the 3 s of the diagnosis's prototype (64 MiB every
+100 ms, no fsync of its own, the server behind by 112 ms; every 50 ms,
+70), a step's discards half of its; a smaller step bought nothing the
+noise shows and holds the space longer.
 
 ### Reading the file in turn
 

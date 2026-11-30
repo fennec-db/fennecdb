@@ -639,8 +639,8 @@ at every compact, its deleted entries growing until a quieter one.</p>
 <p>The file a compact replaced is given back to the disk a step at a time
 on Linux: emptied 32 MB every 50 ms by a thread of its own once no read
 still uses it -- a long read, a stream's first answer or a backup going
-out keeps it whole until it ends -- and nothing else has it open, about
-three seconds for 2 GB. Freed at once, on a file system mounted with
+out keeps it whole until it ends -- and nothing else has it open, a
+gigabyte in about two seconds. Freed at once, on a file system mounted with
 <code>discard</code> its blocks' discards held the server's reads and
 fsyncs behind them for about a quarter of a second a gigabyte
 (<a href="/docs/cloud#vm">trim on a timer</a> rather than mount with
