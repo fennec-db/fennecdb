@@ -920,19 +920,27 @@ comes, before its counter can say, so a 504 is counted to it as it comes
 and, where the window settles as none -- unmoved, unread, its end
 unseen, or cut by a worker's held, its watch's absence or its bound --
 taken back as an error, as a refused compact's are (`held_back`). One
-still open at the run's end is so too: a compact of the run's the end
-cut ran, and is said and not judged, but a window of the replica's whose
-end the watch did not see has no counter's word that it was a
-compaction, so the watch's end cuts it (`Edge::Cut`) and its 504s are
-errors, said at the end's look and counted on the end line, which now
-takes whatever was counted after the last minute's line -- before, an
-error counted then, a read in flight as the load stopped or one taken
-back, was on no line. A window is settled as one only on a counter read
-as it began and as it ended (`Count::fresh`): on a base read before it
-(`stale`, the read as it began failed) the counter may count a
-compaction the watch missed between the two, which would excuse 504s in
-a window where none ran -- the reads' classes take its word, the 504s do
-not. The primary's own compactions stay no window: the harness sees
+still open as the load stops is watched on (`CompactWatch::runs_on`):
+the replica stays up through the end's reads, minutes after, and a
+window cut at the stop would take back 504s its counter would have
+settled -- in `p6e-salways-80` 1 of the replica's 19 compactions of its
+own held reads, and the run's end falling in one would fail a right run
+on "no error". The watch goes on while it is open, up to `COMPACT_HOLD`
+after the stop -- the bound its 504s are held to -- and an end first
+seen by then until it is sure; one ended so is settled by its counter as
+any other, said once the watch has ended and judged on its line. One
+still at work past that is cut (`Edge::Cut`): a compact of the run's
+the end cut ran, and is said and not judged, but a window of the
+replica's whose end the watch did not see has no counter's word that it
+was a compaction, so its 504s are errors, counted on the end line
+(`end_take`), which takes whatever was counted after the last minute's
+line -- before, an error counted then, a read in flight as the load
+stopped or one taken back, was on no line. A window is settled as one
+only on a counter read as it began and as it ended (`Count::fresh`): on
+a base read before it (`stale`, the read as it began failed) the counter
+may count a compaction the watch missed between the two, which would
+excuse 504s in a window where none ran -- the reads' classes take its
+word, the 504s do not. The primary's own compactions stay no window: the harness sees
 them only at the minute's look. Ten seconds is the compact's bound and
 holds here: no read sent after the compaction's end was held past its
 wait. The run's lines from before were judged again from its log and its
@@ -980,8 +988,16 @@ not; a catch-up's advance is the replica's change before the read
 (`catch_504`), which no row holds, and every other class -- and every
 window's span and settling -- stays the run's. Each line's errors,
 window counts and classes move by what that changed, the end line's
-errors by all of it, and the report says how many it classed again and
-the lines whose classes the file does not hold as they say. The cost is
+errors by all of it, and the report says how many it classed again, the
+lines whose classes the file does not hold as they say, and those whose
+classes count 504s the file holds no row of: only lines with rows are
+compared, so a file that lost rows would pass unsaid. Every row is
+written whole with its newline, so a last row without one is what a run
+stopped mid-write leaves: it is skipped and said -- a number in it may
+read cut short -- and a bad row anywhere else refuses the file. A file
+the run cannot create or write on is said once on its log and written
+no more, the run going on with its lines' counts (`R504Log`): written on
+after a failure, a row could be missing from its middle. The cost is
 off the workers' path: a 504 pushes its row, 96 bytes, onto a list under
 the lock its count already takes, and the minute's line writes the
 minute's rows through one buffered write and a flush --
