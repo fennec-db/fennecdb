@@ -368,7 +368,7 @@ const HELP: &str = "ycsb soak --sync 250|always (--rate <ops/s> [--label 50] | -
     [--samples 3] [--disk-floor 3g] [--replication-buffer 64] [--out soak.tsv] [--run-id <id>]
     [--image fennecdb-ycsb] [--tools p6-tools] [--name p6] [--progress <file>]
     [--kept <file>] [--logs <dir>] [--load-before <load>]
-ycsb soak report <soak.tsv> [<run-id> [--log <the run's log>]]";
+ycsb soak report <soak.tsv> [<run-id> [--log <the run's log>] [--seconds <its <name>-seconds.tsv>]]";
 
 impl Opts {
     fn parse(args: &[String]) -> Opts {
@@ -3544,9 +3544,11 @@ struct CatchMax {
 const COMPACT_HOLD: u64 = 10_000_000_000;
 
 /// A compact of the run's as the reads through the replica met it
-/// (`Shared::compact_504`): its window, from its ask to its answer (`to`
+/// (`Shared::compact_504`), or a compaction of the replica's own
+/// (`Shared::r_compact_504`, `window` its reads' window's number, 0 for a
+/// compact of the run's): its window, from its ask to its answer (`to`
 /// `u64::MAX` while it runs), in ns from `t0`, the minute the schedule asked
-/// it at (`Job::Compact`, the line it follows),
+/// it at (`Job::Compact`, the line it follows) or the replica's began in,
 /// the reads through the replica it held past their wait while the
 /// replica's change advanced -- sent in it or `COMPACT_HOLD` after its end
 /// -- and the latest one's send, and the send of the first read past that
@@ -3559,6 +3561,7 @@ struct Hold {
     from: u64,
     to: u64,
     minute: u64,
+    window: u64,
     held: u64,
     last: u64,
     late: Option<u64>,
@@ -3848,6 +3851,12 @@ struct Shared {
     /// errors (`compact_504`).
     holds: Mutex<Vec<Hold>>,
     compact_504: AtomicU64,
+    /// Each compaction of the replica's own as the reads through it met
+    /// it, by its reads' window (`Hold::window`), the latest last, and since
+    /// the minute's line took them the reads through the replica a 504
+    /// answered that were one's, not errors (`r_compact_504`).
+    r_holds: Mutex<Vec<Hold>>,
+    r_compact_504: AtomicU64,
     /// The disk under Docker's VM a second (`DiskSample`, the replica's
     /// memory watch), read apart from the servers.
     disk: Mutex<Disk>,
@@ -3976,6 +3985,8 @@ impl Shared {
             r_advanced: AtomicU64::new(0),
             holds: Mutex::new(Vec::new()),
             compact_504: AtomicU64::new(0),
+            r_holds: Mutex::new(Vec::new()),
+            r_compact_504: AtomicU64::new(0),
             disk: Mutex::new(Disk::default()),
             deaths: Mutex::new(Vec::new()),
             mem: [Mutex::new(Mem::default()), Mutex::new(Mem::default())],
@@ -4369,6 +4380,7 @@ impl Shared {
             from,
             to: u64::MAX,
             minute,
+            window: 0,
             held: 0,
             last: 0,
             late: None,
@@ -4411,14 +4423,25 @@ impl Shared {
                 None => return,
             }
         };
+        self.held_back(
+            &self.compact_504,
+            held,
+            format!("the compact asked at minute {minute} before the server turned it away"),
+        );
+    }
+
+    /// `held` reads through the replica a 504 answered, counted to a window
+    /// (`counter`) that turned out to be none, errors after all: taken back
+    /// from `counter` where a minute's line has not taken them yet, and
+    /// counted as errors either way, so that a line may count one twice but
+    /// never as no error.
+    fn held_back(&self, counter: &AtomicU64, held: u64, what: String) {
         if held == 0 {
             return;
         }
-        let _ = self
-            .compact_504
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                Some(n.saturating_sub(held))
-            });
+        let _ = counter.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            Some(n.saturating_sub(held))
+        });
         // Under the lock the minute's line takes the errors with, as
         // `failed` counts them.
         {
@@ -4426,8 +4449,63 @@ impl Shared {
             self.errors.fetch_add(held, Ordering::SeqCst);
         }
         self.note(format!(
-            "{held} reads through the replica a 504 answered, counted to the compact asked at minute {minute} before the server turned it away: errors"
+            "{held} reads through the replica a 504 answered, counted to {what}: errors"
         ));
+    }
+
+    /// The replica's own compaction as its reads' window `id` opened at
+    /// `from` (`replica_compaction`): a window for the reads through it a
+    /// 504 answers (`r_compact_504`), one only once its counter settles it
+    /// (`r_hold_settle`).
+    fn r_hold_open(&self, id: u64, from: u64) {
+        self.r_holds.lock().unwrap().push(Hold {
+            from,
+            to: u64::MAX,
+            minute: from / 60_000_000_000 + 1,
+            window: id,
+            held: 0,
+            last: 0,
+            late: None,
+            said: false,
+            refused: false,
+        });
+    }
+
+    /// The replica's window `id` settled at `to`: a compaction whose end
+    /// the watch saw and its counter counted (`one`), the 504s it held its
+    /// own from here; or anything else -- its counter unmoved, unread or
+    /// read across nothing, its end unseen, cut by a worker's held, its
+    /// watch's absence or its bound -- no window: the 504s counted to it
+    /// while it was open are errors after all (`held_back`). The watch
+    /// opens a window wherever the thread is at work half a second, and a
+    /// read of the server's files waiting on its lock is one; the reads'
+    /// classes take the watch's word where its counter has none
+    /// (`Count::was`), an excuse for an error takes the counter's alone.
+    fn r_hold_settle(&self, id: u64, to: u64, one: bool) {
+        let (held, minute) = {
+            let mut h = self.r_holds.lock().unwrap();
+            match h
+                .iter_mut()
+                .rev()
+                .find(|x| x.window == id && x.to == u64::MAX && !x.refused)
+            {
+                Some(x) if one => {
+                    x.to = to;
+                    return;
+                }
+                Some(x) => {
+                    x.refused = true;
+                    x.said = true;
+                    (std::mem::take(&mut x.held), x.minute)
+                }
+                None => return,
+            }
+        };
+        self.held_back(
+            &self.r_compact_504,
+            held,
+            format!("the replica's window of minute {minute}, which its counter did not settle as a compaction"),
+        );
     }
 
     /// A read through the replica sent at `s` that the replica held past
@@ -4455,9 +4533,49 @@ impl Shared {
         then: Option<u64>,
         again: &mut dyn FnMut() -> Option<u64>,
     ) -> Option<(u64, bool)> {
+        self.held_504(&self.holds, &self.compact_504, s, answered, then, again)
+    }
+
+    /// [`Shared::compact_504`] for a compaction of the replica's own: a
+    /// read through the replica a 504 answered, outside every catch-up and
+    /// every compact of the run's, sent in the replica's own compaction as
+    /// its watch saw it or `COMPACT_HOLD` after its end, the replica's
+    /// change advancing between the same two looks -- counted to it and not
+    /// an error, `Some((minute, true))`, the minute it began in -- and only
+    /// while the replica answers within its wait again `COMPACT_HOLD` after
+    /// its end (`late`), as a compact of the run's is held. The 80% run of
+    /// P6 under `--sync always` (2026-12-01) had its replica compact on its
+    /// own for 64.9 s in minutes 273-274 with 2.2 cores of this host taken by
+    /// other processes: it fell 5-6 s behind, past the 5 s a read waits,
+    /// applying at about the primary's rate throughout, and 864 reads
+    /// through it answered 504, all sent in the watch's window, none after
+    /// its end; each of the 200 printed found its change advancing. One
+    /// counted while its window is open, which its counter may yet settle
+    /// as none, is taken back then (`r_hold_settle`).
+    fn r_compact_504(
+        &self,
+        s: u64,
+        answered: Option<u64>,
+        then: Option<u64>,
+        again: &mut dyn FnMut() -> Option<u64>,
+    ) -> Option<(u64, bool)> {
+        self.held_504(&self.r_holds, &self.r_compact_504, s, answered, then, again)
+    }
+
+    /// A 504 sent at `s` judged against `holds`, counted to `counter` where
+    /// it is one's (`compact_504`, `r_compact_504`).
+    fn held_504(
+        &self,
+        holds: &Mutex<Vec<Hold>>,
+        counter: &AtomicU64,
+        s: u64,
+        answered: Option<u64>,
+        then: Option<u64>,
+        again: &mut dyn FnMut() -> Option<u64>,
+    ) -> Option<(u64, bool)> {
         let wait = fennec_http::AFTER_WAIT.as_nanos() as u64;
         let found = {
-            let mut h = self.holds.lock().unwrap();
+            let mut h = holds.lock().unwrap();
             let found = h.iter().rposition(|x| x.holds(s));
             if found.is_none() {
                 if let Some(x) = h.iter_mut().rev().find(|x| {
@@ -4476,15 +4594,16 @@ impl Shared {
             (None, _) => false,
         };
         if advanced {
-            let mut h = self.holds.lock().unwrap();
+            let mut h = holds.lock().unwrap();
             let x = &mut h[i];
-            // Turned away while the replica was looked at: no window.
+            // Turned away, or settled as none, while the replica was
+            // looked at: no window.
             if x.refused {
                 return None;
             }
             x.held += 1;
             x.last = x.last.max(s);
-            self.compact_504.fetch_add(1, Ordering::SeqCst);
+            counter.fetch_add(1, Ordering::SeqCst);
         }
         Some((minute, advanced))
     }
@@ -4630,21 +4749,33 @@ impl Worker<'_> {
                     // Any other: what each server said of replication as
                     // it answered -- and outside a catch-up, what tells a
                     // replica behind a compact's backlog, its change
-                    // advancing, from one standing still (`compact_504`).
+                    // advancing, from one standing still (`compact_504`),
+                    // and then one behind its own compaction's
+                    // (`r_compact_504`). The status a quarter second later
+                    // is read once, whichever asks.
                     let sh = self.sh;
                     let statuses = (replica && status == 504).then(|| sh.statuses()).flatten();
                     let answered = json_num(&String::from_utf8_lossy(&body), "seq");
-                    let mut later = None;
+                    let mut later: Option<Option<u64>> = None;
+                    let mut own = false;
                     let held = match (&catch, &statuses) {
                         (None, Some((_, r))) => {
-                            sh.compact_504(sent, answered, json_num(r, "seq"), &mut || {
-                                std::thread::sleep(CATCH_EVERY);
-                                later = sh.status_of(&sh.raddr).and_then(|r| json_num(&r, "seq"));
-                                later
-                            })
+                            let then = json_num(r, "seq");
+                            let mut again = || {
+                                *later.get_or_insert_with(|| {
+                                    std::thread::sleep(CATCH_EVERY);
+                                    sh.status_of(&sh.raddr).and_then(|r| json_num(&r, "seq"))
+                                })
+                            };
+                            sh.compact_504(sent, answered, then, &mut again)
+                                .or_else(|| {
+                                    own = true;
+                                    sh.r_compact_504(sent, answered, then, &mut again)
+                                })
                         }
                         _ => None,
                     };
+                    let later = later.flatten();
                     if let Some((_, true)) = held {
                         return Answer::Refused(status);
                     }
@@ -4658,7 +4789,11 @@ impl Worker<'_> {
                                     fennec_http::AFTER_WAIT.as_secs()
                                 ),
                                 (None, Some((m, _))) => format!(
-                                    "; sent in the compact asked at minute {m} or within {} s of its end, the replica's change standing still: {} as it answered, {} a quarter second after",
+                                    "; sent in {} {m} or within {} s of its end, the replica's change standing still: {} as it answered, {} a quarter second after",
+                                    match own {
+                                        false => "the compact asked at minute",
+                                        true => "the replica's own compaction of minute",
+                                    },
                                     COMPACT_HOLD / 1_000_000_000,
                                     answered.map_or("unknown".into(), |x| x.to_string()),
                                     later.map_or("unread".into(), |x| x.to_string())
@@ -5669,15 +5804,21 @@ fn figures_onto(doings: &Doings, v: &mut Vec<(&str, String)>) {
         });
         let num = |s: &str| s.parse::<i64>().unwrap_or(0);
         let x = match (name, was) {
-            ("catchup_down" | "catchup_moved" | "compact_holds", Some(w)) => {
+            ("catchup_down" | "catchup_moved" | "compact_holds" | "r_compact_holds", Some(w)) => {
                 (num(&w) + num(&x)).to_string()
             }
-            ("catchup_replica_ms" | "compact_r_back_ms", Some(w)) if num(&w) < 0 || num(&x) < 0 => {
+            ("catchup_replica_ms" | "compact_r_back_ms" | "r_compact_r_back_ms", Some(w))
+                if num(&w) < 0 || num(&x) < 0 =>
+            {
                 "-1".into()
             }
-            ("catchup_replica_ms" | "catchup_on_ms" | "compact_r_back_ms", Some(w)) => {
-                num(&w).max(num(&x)).to_string()
-            }
+            (
+                "catchup_replica_ms"
+                | "catchup_on_ms"
+                | "compact_r_back_ms"
+                | "r_compact_r_back_ms",
+                Some(w),
+            ) => num(&w).max(num(&x)).to_string(),
             _ => x,
         };
         v.push((name, x));
@@ -7233,6 +7374,9 @@ fn catch_up_by(
         for x in hold_look(sh, doings, sh.ns(), stop) {
             say(hold_said(&x));
         }
+        for x in r_hold_look(sh, doings, sh.ns(), stop) {
+            say(r_hold_said(&x));
+        }
         if stop {
             break;
         }
@@ -7400,6 +7544,39 @@ fn catch_said(x: &Catch, max: CatchMax) -> String {
 /// Said at a time alone, 21 s after its end, a later 504 was lost from its
 /// line -- and one saying the replica not back passed it.
 fn hold_look(sh: &Shared, doings: &Doings, now: u64, stop: bool) -> Vec<Hold> {
+    holds_look(
+        sh,
+        &sh.holds,
+        doings,
+        now,
+        stop,
+        ["compact_holds", "compact_r_back_ms"],
+    )
+}
+
+/// [`hold_look`] of the replica's own compactions that held reads through
+/// it past their wait (`Shared::r_compact_504`), on their line as
+/// `r_compact_holds` and `r_compact_r_back_ms`.
+fn r_hold_look(sh: &Shared, doings: &Doings, now: u64, stop: bool) -> Vec<Hold> {
+    holds_look(
+        sh,
+        &sh.r_holds,
+        doings,
+        now,
+        stop,
+        ["r_compact_holds", "r_compact_r_back_ms"],
+    )
+}
+
+/// [`hold_look`] of `holds`, its figures named `names`.
+fn holds_look(
+    sh: &Shared,
+    holds: &Mutex<Vec<Hold>>,
+    doings: &Doings,
+    now: u64,
+    stop: bool,
+    names: [&'static str; 2],
+) -> Vec<Hold> {
     let wait = fennec_http::AFTER_WAIT.as_nanos() as u64;
     let oldest = sh
         .slots
@@ -7407,8 +7584,7 @@ fn hold_look(sh: &Shared, doings: &Doings, now: u64, stop: bool) -> Vec<Hold> {
         .map(|s| s.inflight.load(Ordering::SeqCst))
         .min()
         .unwrap_or(u64::MAX);
-    let said: Vec<Hold> = sh
-        .holds
+    let said: Vec<Hold> = holds
         .lock()
         .unwrap()
         .iter_mut()
@@ -7426,8 +7602,8 @@ fn hold_look(sh: &Shared, doings: &Doings, now: u64, stop: bool) -> Vec<Hold> {
         .collect();
     // One the run's end cut has no end to be back after: said, not judged.
     for x in said.iter().filter(|x| x.to != u64::MAX) {
-        doings.figure("compact_holds", "1".into());
-        doings.figure("compact_r_back_ms", x.back_ms().to_string());
+        doings.figure(names[0], "1".into());
+        doings.figure(names[1], x.back_ms().to_string());
     }
     said
 }
@@ -7444,6 +7620,37 @@ fn hold_said(x: &Hold) -> String {
     }
     format!(
         "the compact asked at minute {} ({:.1} s) held {} reads through the replica past their {} s wait, the replica's change advancing, counted with it and not as errors; {}",
+        x.minute,
+        s(x.to, x.from),
+        x.held,
+        fennec_http::AFTER_WAIT.as_secs(),
+        match x.late {
+            None => format!(
+                "the replica answered within its wait again {:.1} s after its end, the bound {} s",
+                s(x.last, x.to),
+                COMPACT_HOLD / 1_000_000_000
+            ),
+            Some(l) => format!(
+                "the replica NOT back within its wait {} s after its end: a read sent {:.1} s after it answered 504 too, an error",
+                COMPACT_HOLD / 1_000_000_000,
+                s(l, x.to)
+            ),
+        }
+    )
+}
+
+/// A compaction of the replica's own that held reads through it past their
+/// wait, on its line (`r_hold_look`).
+fn r_hold_said(x: &Hold) -> String {
+    let s = |a: u64, b: u64| a.saturating_sub(b) as f64 / 1e9;
+    if x.to == u64::MAX {
+        return format!(
+            "the replica's own compaction of minute {}, cut by the run's end, held {} reads through the replica past their wait, the replica's change advancing: not judged",
+            x.minute, x.held
+        );
+    }
+    format!(
+        "the replica's own compaction of minute {} ({:.1} s as its watch saw it) held {} reads through the replica past their {} s wait, the replica's change advancing, counted with it and not as errors; {}",
         x.minute,
         s(x.to, x.from),
         x.held,
@@ -8187,6 +8394,7 @@ fn cut_r_window(sh: &Shared, id: u64, t: u64, why: Cut) -> bool {
         }
     }
     drop(win);
+    sh.r_hold_settle(id, t, false);
     let since = match sh.r_since.load(Ordering::SeqCst) {
         u64::MAX => from,
         s => s,
@@ -8341,6 +8549,7 @@ fn replica_compaction(sh: &Shared, edge: Option<Edge>, count: Count) {
             *win = (id + 1, from, u64::MAX);
             sh.r_since.store(from, Ordering::SeqCst);
             drop(win);
+            sh.r_hold_open(id + 1, from);
             say(format!(
                 "the replica began a compaction of its own in minute {}",
                 minute(from)
@@ -8378,6 +8587,9 @@ fn replica_compaction(sh: &Shared, edge: Option<Edge>, count: Count) {
             verdict(true);
         }
         drop(win);
+        // Its reads keep the watch's word; a 504 is excused by its counter
+        // alone, which an end not seen leaves unread.
+        sh.r_hold_settle(id, to, false);
         say(format!(
             "the replica's compaction of its own from minute {} {} in minute {}, {:.1} s on, its end not seen: not counted{}",
             minute(since),
@@ -8418,6 +8630,9 @@ fn replica_compaction(sh: &Shared, edge: Option<Edge>, count: Count) {
         verdict(was);
     }
     drop(win);
+    // Its 504s the compaction's where its counter counted it: not where
+    // the watch's word stood for an unread one.
+    sh.r_hold_settle(id, to, held && count != Count::Unread);
     if overlong && !settled {
         cut_r_window(sh, id, to, Cut::Overlong);
     }
@@ -9194,6 +9409,11 @@ fn run(o: &Opts) {
                 "compact_504",
                 sh.compact_504.swap(0, Ordering::SeqCst).to_string(),
             ),
+            // And a compaction of the replica's own's (`r_compact_504`).
+            (
+                "r_compact_504",
+                sh.r_compact_504.swap(0, Ordering::SeqCst).to_string(),
+            ),
             ("refused", sh.refused.swap(0, Ordering::Relaxed).to_string()),
             ("down", down.to_string()),
             ("mismatches", mismatches.to_string()),
@@ -9885,6 +10105,10 @@ fn run(o: &Opts) {
             "compact_504",
             sh.compact_504.swap(0, Ordering::SeqCst).to_string(),
         ),
+        (
+            "r_compact_504",
+            sh.r_compact_504.swap(0, Ordering::SeqCst).to_string(),
+        ),
         ("mismatches", (totals.2 + tail + late).to_string()),
         ("reads_held", checker.reads.to_string()),
         ("writes_held", checker.writes.to_string()),
@@ -10191,7 +10415,7 @@ struct Judged {
     notes: Vec<String>,
 }
 
-pub const CRITERIA: [&str; 24] = [
+pub const CRITERIA: [&str; 25] = [
     "8 hours and an end line",
     "ran its planned minutes",
     "every minute has operations from every connection",
@@ -10216,6 +10440,7 @@ pub const CRITERIA: [&str; 24] = [
     "the replica's compactions watched as its counter counted them",
     "no replica compaction open past what its file plausibly takes",
     "the replica within its wait 10 s after each compact holding reads",
+    "the replica within its wait 10 s after its own compactions holding reads",
 ];
 
 fn list(v: &[u64]) -> String {
@@ -10788,10 +11013,15 @@ fn line_minute(cell: &str) -> Option<u64> {
 /// (`compact_holds` on its last), the replica back within its wait by the
 /// next line where that one said no 504 and counted no error
 /// (`compact_r_back_line`, 1 or 0). Lines that write `compact_504` are
-/// left as they are.
-fn from_log(cells: &mut HashMap<String, HashMap<String, f64>>, log: &BTreeMap<u64, (u64, u64)>) {
+/// left as they are. What it moved, by minute: no line's 504 is moved twice
+/// (`r_from_log`).
+fn from_log(
+    cells: &mut HashMap<String, HashMap<String, f64>>,
+    log: &BTreeMap<u64, (u64, u64)>,
+) -> BTreeMap<u64, f64> {
+    let mut by_minute = BTreeMap::new();
     if cells.values().any(|m| m.contains_key("compact_504")) {
-        return;
+        return by_minute;
     }
     let keys: BTreeMap<u64, String> = cells
         .keys()
@@ -10818,6 +11048,7 @@ fn from_log(cells: &mut HashMap<String, HashMap<String, f64>>, log: &BTreeMap<u6
         line.insert("errors".into(), errors - n);
         line.insert("compact_504".into(), n);
         moved += n;
+        by_minute.insert(m, n);
         held.push(m);
     }
     // Each run of lines one compact's, on its last.
@@ -10845,6 +11076,120 @@ fn from_log(cells: &mut HashMap<String, HashMap<String, f64>>, log: &BTreeMap<u6
             *e = (*e - moved).max(0.0);
         }
     }
+    by_minute
+}
+
+/// The replica's own compactions as `<run>-seconds.tsv` says its watch saw
+/// them: each run of seconds whose `r_compacting` is 1, `(first, last)` in
+/// seconds of the run, a second the file lacks ending none.
+fn r_windows(seconds: &BTreeMap<u64, DiskSecond>) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    let mut open: Option<(u64, u64)> = None;
+    for (&at, d) in seconds {
+        match (d.r_compacting, open.as_mut()) {
+            (Some(true), Some(w)) => w.1 = at,
+            (Some(true), None) => open = Some((at, at)),
+            (Some(false), _) => out.extend(open.take()),
+            (None, _) => {}
+        }
+    }
+    out.extend(open);
+    out
+}
+
+/// A run's lines from before the harness told a replica's own compaction's
+/// 504s from errors (no line has `r_compact_504`), judged again with its
+/// log (`log_504s`) and its seconds (`r_windows`): a minute's reads through
+/// the replica a 504 answered with the replica's change advancing, less
+/// those `from_log` moved to a compact (`moved`), are the replica's own
+/// compaction's where one its watch saw, and its counter counted -- the
+/// line of its end's minute or the next saying one seen to end
+/// (`r_compacts_watched`) -- was open, or ended within `COMPACT_HOLD`,
+/// in the seconds the line's 504s could have been sent in: from the wait
+/// before the minute began to its end. Placed at the minute, their sends
+/// unknown, so the bound is not checked past that; moved from its errors
+/// (and the end line's) to `r_compact_504`, each run of such lines one
+/// compaction's (`r_compact_holds` on its last), the replica back within
+/// its wait by the next line where that one said no 504 and counted no
+/// error (`r_compact_r_back_line`). No more is moved from a line than its
+/// log printed: the harness prints its first 200 notes alone, and an error
+/// past them says nothing of what it was. Lines that write
+/// `r_compact_504` are left as they are.
+fn r_from_log(
+    cells: &mut HashMap<String, HashMap<String, f64>>,
+    log: &BTreeMap<u64, (u64, u64)>,
+    moved: &BTreeMap<u64, f64>,
+    windows: &[(u64, u64)],
+) -> f64 {
+    if cells.values().any(|m| m.contains_key("r_compact_504")) {
+        return 0.0;
+    }
+    let keys: BTreeMap<u64, String> = cells
+        .keys()
+        .filter_map(|c| Some((line_minute(c)?, c.clone())))
+        .collect();
+    let get = |cells: &HashMap<String, HashMap<String, f64>>, m: u64, k: &str| {
+        keys.get(&m)
+            .and_then(|c| cells[c].get(k).copied())
+            .unwrap_or(0.0)
+    };
+    let wait = fennec_http::AFTER_WAIT.as_secs();
+    let hold = COMPACT_HOLD / 1_000_000_000;
+    let counted: Vec<(u64, u64)> = windows
+        .iter()
+        .copied()
+        .filter(|&(_, to)| {
+            let m = to.div_ceil(60);
+            get(cells, m, "r_compacts_watched") > 0.0
+                || get(cells, m + 1, "r_compacts_watched") > 0.0
+        })
+        .collect();
+    let mut total = 0.0;
+    let mut held: Vec<u64> = Vec::new();
+    for (&m, &(advancing, _)) in log {
+        let (lo, hi) = (((m.max(1) - 1) * 60).saturating_sub(wait), m * 60);
+        let open = counted.iter().any(|&(f, t)| f <= hi && t + hold >= lo);
+        let errors = get(cells, m, "errors");
+        let n = (advancing as f64 - moved.get(&m).copied().unwrap_or(0.0))
+            .max(0.0)
+            .min(errors);
+        if !open || n == 0.0 {
+            continue;
+        }
+        let Some(c) = keys.get(&m) else {
+            continue;
+        };
+        let line = cells.get_mut(c).unwrap();
+        line.insert("errors".into(), errors - n);
+        line.insert("r_compact_504".into(), n);
+        total += n;
+        held.push(m);
+    }
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for m in held {
+        match runs.last_mut() {
+            Some(r) if r.1 + 1 == m => r.1 = m,
+            _ => runs.push((m, m)),
+        }
+    }
+    for (_, last) in runs {
+        let next_clean = keys.contains_key(&(last + 1))
+            && !log.contains_key(&(last + 1))
+            && get(cells, last + 1, "errors") == 0.0;
+        let line = cells.get_mut(&keys[&last]).unwrap();
+        line.insert("r_compact_holds".into(), 1.0);
+        line.insert("r_compact_r_back_line".into(), next_clean as u8 as f64);
+    }
+    if let Some(end) = cells
+        .iter_mut()
+        .find(|(c, _)| c.ends_with(":end"))
+        .map(|x| x.1)
+    {
+        if let Some(e) = end.get_mut("errors") {
+            *e = (*e - total).max(0.0);
+        }
+    }
+    total
 }
 
 // ------------------------------------------------------- the host's disk
@@ -10961,6 +11306,9 @@ struct DiskSecond {
     discard_mib: Option<f64>,
     majflt: Option<f64>,
     r_majflt: Option<f64>,
+    /// Whether the replica's compaction window was open (`r_compacting`):
+    /// what `r_windows` reads its own compactions from.
+    r_compacting: Option<bool>,
 }
 
 /// A run's seconds (`ycsb soak report --seconds`) and its minutes' steady
@@ -11015,12 +11363,13 @@ fn read_seconds(text: &str) -> Result<BTreeMap<u64, DiskSecond>, String> {
     let (Some(s), Some(fl), Some(mib)) = (col("s"), col("disk_flush_ms"), col("disk_mib")) else {
         return Err("no disk columns: a run's from before the disk was read".into());
     };
-    let (n, x, xm, mf, rmf) = (
+    let (n, x, xm, mf, rmf, rc) = (
         col("disk_flushes"),
         col("disk_discards"),
         col("disk_discard_mib"),
         col("majflt"),
         col("r_majflt"),
+        col("r_compacting"),
     );
     let step = |now: Option<f64>, before: Option<f64>| match (now, before) {
         (Some(a), Some(b)) if a >= b => Some(a - b),
@@ -11045,6 +11394,7 @@ fn read_seconds(text: &str) -> Result<BTreeMap<u64, DiskSecond>, String> {
                 discard_mib: num(xm),
                 majflt: step(faults.0, before.0),
                 r_majflt: step(faults.1, before.1),
+                r_compacting: num(rc).map(|x| x == 1.0),
             },
         );
         before = faults;
@@ -11690,12 +12040,23 @@ fn judge_logged(
             log_504s(text, &run, &p99s)
         });
         let mut cells = cells.clone();
+        // A replica's own compaction's 504s read from the log and the
+        // seconds both, after a compact's took theirs.
+        let mut r_moved = 0.0;
         if let Some(Ok(said)) = &read {
-            from_log(&mut cells, said);
+            let moved = from_log(&mut cells, said);
+            if let Some(Ok(seconds)) = disk.map(|d| &d.seconds) {
+                r_moved = r_from_log(&mut cells, said, &moved, &r_windows(seconds));
+            }
         }
         let apart = disk.map(|d| set_apart(&mut cells, d));
         let mut judged = judge_run(&run, attempts.len(), &cells);
         judged.notes.extend(apart);
+        if r_moved > 0.0 {
+            judged.notes.push(format!(
+                "judged with its log and seconds: {r_moved:.0} 504s of lines from before a replica's own compaction's were told from errors, at the minute"
+            ));
+        }
         match read {
             Some(Ok(_)) => judged
                 .notes
@@ -13036,6 +13397,7 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     // The end line's among them: the catch-ups said after the last minute's.
     let catch_down = total("catchup_down");
     let compact_504 = total("compact_504");
+    let r_compact_504 = total("r_compact_504");
     for (c, key) in [(CRITERIA[9], "errors"), (CRITERIA[10], "mismatches")] {
         let total = sum(key);
         let at_end = end
@@ -13046,7 +13408,7 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
             c,
             b.is_empty() && at_end == 0.0,
             format!(
-                "{:.0}{}{}{}{}{}{}",
+                "{:.0}{}{}{}{}{}{}{}",
                 total + at_end,
                 minutes_said(&b),
                 match at_end > 0.0 {
@@ -13079,6 +13441,14 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
                         COMPACT_HOLD / 1_000_000_000
                     ),
                     _ => String::new(),
+                },
+                // And a compaction of the replica's own's (`CRITERIA[24]`).
+                match (key, r_compact_504) {
+                    ("errors", d) if d > 0.0 => format!(
+                        "; {d:.0} reads through the replica a 504 answered in its own compaction or within {} s of its end, its change advancing, counted with it (below)",
+                        COMPACT_HOLD / 1_000_000_000
+                    ),
+                    _ => String::new(),
                 }
             ),
         ));
@@ -13087,20 +13457,39 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     // past their wait are the compact's only while it answers within its
     // wait again `COMPACT_HOLD` after the compact's end. Lines from before
     // that was measured, judged with the run's log (`from_log`), say only
-    // whether the next line was clean.
-    {
-        let holds = total("compact_holds");
+    // whether the next line was clean. And so behind a compaction of its
+    // own, on a line of its own (`r_compact_504`, `r_from_log`).
+    for (c, p, count, what, ends, none_ended) in [
+        (
+            CRITERIA[23],
+            "",
+            compact_504,
+            "of the run's compacts",
+            "a compact's end",
+            "compact's end",
+        ),
+        (
+            CRITERIA[24],
+            "r_",
+            r_compact_504,
+            "of the replica's own compactions",
+            "one's end",
+            "compaction's end",
+        ),
+    ] {
+        let key = |k: &str| format!("{p}{k}");
+        let holds = total(&key("compact_holds"));
         let measured: Vec<(u64, f64)> = minutes
             .iter()
-            .filter_map(|(k, m)| Some((*k, get(m, "compact_r_back_ms")?)))
+            .filter_map(|(k, m)| Some((*k, get(m, &key("compact_r_back_ms"))?)))
             .chain(
-                end.and_then(|m| get(m, "compact_r_back_ms"))
+                end.and_then(|m| get(m, &key("compact_r_back_ms")))
                     .map(|x| (n + 1, x)),
             )
             .collect();
         let logged: Vec<(u64, f64)> = minutes
             .iter()
-            .filter_map(|(k, m)| Some((*k, get(m, "compact_r_back_line")?)))
+            .filter_map(|(k, m)| Some((*k, get(m, &key("compact_r_back_line"))?)))
             .collect();
         let late: Vec<u64> = measured
             .iter()
@@ -13111,25 +13500,29 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
         let most = measured.iter().map(|x| x.1).fold(-1.0f64, f64::max);
         let bound = COMPACT_HOLD / 1_000_000_000;
         v.push((
-            CRITERIA[23],
+            c,
             late.is_empty(),
             match holds > 0.0 {
                 false => format!(
-                    "no compact of the run's held a read through the replica past its wait{}",
-                    match compact_504 > 0.0 {
-                        true => format!(" to its end ({compact_504:.0} counted to one cut by the run's end)"),
+                    "no {} held a read through the replica past its wait{}",
+                    match p {
+                        "" => "compact of the run's",
+                        _ => "compaction of the replica's own",
+                    },
+                    match count > 0.0 {
+                        true => format!(" to its end ({count:.0} counted to one cut by the run's end)"),
                         false => String::new(),
                     }
                 ),
                 true => format!(
-                    "{holds:.0} of the run's compacts held {compact_504:.0} reads through the replica past their wait, the replica's change advancing; {}{}{}",
+                    "{holds:.0} {what} held {count:.0} reads through the replica past their wait, the replica's change advancing; {}{}{}",
                     match measured.is_empty() {
                         true => String::new(),
                         false if most >= 0.0 => format!(
-                            "the replica within its wait again {:.1} s after a compact's end at the most, the bound {bound} s",
+                            "the replica within its wait again {:.1} s after {ends} at the most, the bound {bound} s",
                             most / 1000.0
                         ),
-                        false => format!("the replica within its wait again within {bound} s of no compact's end"),
+                        false => format!("the replica within its wait again within {bound} s of no {none_ended}"),
                     },
                     match logged.is_empty() {
                         true => String::new(),
@@ -13834,7 +14227,18 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
             "no figure of their own on this run's lines: nothing judged".to_string(),
         ),
     };
-    v.push((CRITERIA[20], rc_ok, rc_said + &rc_figures(&minutes, end)));
+    // The reads a 504 answered past their wait in one, its own, are not
+    // among the operations it held -- an answer the wait cut short --
+    // and are judged on a line of their own (`CRITERIA[24]`): said.
+    let rc_504 = match total("r_compact_504") {
+        0.0 => String::new(),
+        n => format!("; {n:.0} more a 504 answered past their wait, judged on a line of their own"),
+    };
+    v.push((
+        CRITERIA[20],
+        rc_ok,
+        rc_said + &rc_504 + &rc_figures(&minutes, end),
+    ));
     // The watch on the replica's compaction thread against its counter
     // (`fennec_auto_compactions_total`): a compaction is counted where its
     // end was seen as the thread going back to sleep and the counter moved
@@ -21373,6 +21777,359 @@ mod tests {
         );
     }
 
+    /// P6's run of 2026-12-01 at 80% under `--sync always`: the replica
+    /// compacted on its own for 64.9 s in minutes 273-274 with 2.2 cores of
+    /// this host taken, fell 5-6 s behind applying at about the primary's
+    /// rate, and 864 reads through it answered 504, every one sent in the
+    /// watch's window. A 504 in a replica's own compaction or
+    /// `COMPACT_HOLD` after its end is that compaction's where the
+    /// replica's change advanced and its counter settled the window as a
+    /// compaction; one standing still, sent before it or past its hold, or
+    /// in a window its counter did not count, is an error, and one sent
+    /// past a window that held reads says the replica was not back within
+    /// its wait.
+    #[test]
+    fn a_replicas_own_compactions_504_is_its_own_only_while_it_advances_and_within_its_hold() {
+        let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
+        let s = 1_000_000_000u64;
+        let ms = 1_000_000u64;
+        let one = Count::Read {
+            moved: true,
+            stale: false,
+        };
+        let (from, to) = (16_372 * s + 687 * ms, 16_436 * s + 688 * ms);
+        // No window yet: an error.
+        assert_eq!(sh.r_compact_504(from, Some(1), Some(2), &mut || None), None);
+        replica_compaction(&sh, Some(Edge::Began(from)), Count::Unread);
+        let minute = 273;
+        // Sent in it, the replica's status after the 504 past the change
+        // the 504 answered at: its own, while it is open.
+        assert_eq!(
+            sh.r_compact_504(
+                from + 17 * s,
+                Some(23_584_416),
+                Some(23_584_444),
+                &mut || None
+            ),
+            Some((minute, true))
+        );
+        // Standing still through both looks: an error.
+        assert_eq!(
+            sh.r_compact_504(from + 18 * s, Some(300), Some(300), &mut || Some(300)),
+            Some((minute, false))
+        );
+        // Sent before the watch saw it begin: an error.
+        assert_eq!(
+            sh.r_compact_504(from - s, Some(1), Some(2), &mut || None),
+            None
+        );
+        replica_compaction(&sh, Some(Edge::Ended(to)), one);
+        // Within its hold after the end: its own, the latest.
+        assert_eq!(
+            sh.r_compact_504(to + 4 * s, Some(10), Some(11), &mut || None),
+            Some((minute, true))
+        );
+        // Past its hold: an error, and the compaction's replica not back.
+        let past = to + COMPACT_HOLD + s / 10;
+        assert_eq!(
+            sh.r_compact_504(past, Some(20), Some(21), &mut || None),
+            None
+        );
+        let h = sh.r_holds.lock().unwrap()[0];
+        assert_eq!(
+            (h.window, h.held, h.last, h.late),
+            (1, 2, to + 4 * s, Some(past))
+        );
+        assert_eq!(sh.r_compact_504.load(Ordering::SeqCst), 2);
+        // A compact of the run's knows none of it.
+        assert!(sh.holds.lock().unwrap().is_empty());
+        // Said once every read it could hold had its answer: not before.
+        let doings = Doings::default();
+        let wait = fennec_http::AFTER_WAIT.as_nanos() as u64;
+        let due = to + COMPACT_HOLD + 2 * wait + s;
+        assert!(r_hold_look(&sh, &doings, due - 1, false).is_empty());
+        let said = r_hold_look(&sh, &doings, due, false);
+        assert_eq!(said.len(), 1);
+        assert_eq!(
+            r_hold_said(&said[0]),
+            "the replica's own compaction of minute 273 (64.0 s as its watch saw it) held 2 reads through the replica past their 5 s wait, the replica's change advancing, counted with it and not as errors; the replica NOT back within its wait 10 s after its end: a read sent 10.1 s after it answered 504 too, an error"
+        );
+        let mut v = Vec::new();
+        figures_onto(&doings, &mut v);
+        assert_eq!(
+            v,
+            vec![
+                ("r_compact_holds", "1".to_string()),
+                ("r_compact_r_back_ms", "-1".to_string())
+            ]
+        );
+        assert!(r_hold_look(&sh, &doings, due + 60 * s, true).is_empty());
+        // The next, its replica back within its wait: said so.
+        let (from, to) = (17_572 * s, 17_610 * s);
+        replica_compaction(&sh, Some(Edge::Began(from)), Count::Unread);
+        assert_eq!(
+            sh.r_compact_504(from + s, Some(1), Some(2), &mut || None),
+            Some((293, true))
+        );
+        replica_compaction(&sh, Some(Edge::Ended(to)), one);
+        let said = r_hold_look(&sh, &doings, to + 60 * s, false);
+        assert!(
+            r_hold_said(&said[0]).ends_with(
+                "the replica answered within its wait again 0.0 s after its end, the bound 10 s"
+            ),
+            "{}",
+            r_hold_said(&said[0])
+        );
+        let mut v = Vec::new();
+        figures_onto(&doings, &mut v);
+        assert_eq!(v[1], ("r_compact_r_back_ms", "0".to_string()));
+        // A window its counter did not settle as a compaction -- it did not
+        // move, it was not read and the watch's word stood for it, or the
+        // window was cut before its end -- holds nothing: a 504 counted to
+        // it while it was open is an error after all, and none after it
+        // counts.
+        // Each way a window ends, given its number and its end.
+        type End<'a> = &'a dyn Fn(u64, u64);
+        let ends: [(&str, End); 3] = [
+            ("unmoved", &|id, t| {
+                replica_compaction(
+                    &sh,
+                    Some(Edge::Ended(t)),
+                    Count::Read {
+                        moved: false,
+                        stale: false,
+                    },
+                );
+                assert_eq!(sh.r_verdict(id), Some(false));
+            }),
+            ("unread", &|id, t| {
+                replica_compaction(&sh, Some(Edge::Ended(t)), Count::Unread);
+                // The reads' class keeps the watch's word.
+                assert_eq!(sh.r_verdict(id), Some(true));
+            }),
+            ("cut", &|id, t| {
+                assert!(cut_r_window(&sh, id, t, Cut::Held));
+                replica_compaction(&sh, Some(Edge::Ended(t + s)), one);
+            }),
+        ];
+        for (i, (how, end)) in ends.iter().enumerate() {
+            let id = 3 + i as u64;
+            let from = (20_000 + 1_000 * i as u64) * s;
+            replica_compaction(&sh, Some(Edge::Began(from)), Count::Unread);
+            let (errors, counted) = (
+                sh.errors.load(Ordering::SeqCst),
+                sh.r_compact_504.load(Ordering::SeqCst),
+            );
+            assert!(
+                sh.r_compact_504(from + s, Some(1), Some(2), &mut || None)
+                    .is_some_and(|x| x.1),
+                "{how}"
+            );
+            end(id, from + 30 * s);
+            assert_eq!(sh.errors.load(Ordering::SeqCst), errors + 1, "{how}");
+            assert_eq!(sh.r_compact_504.load(Ordering::SeqCst), counted, "{how}");
+            assert_eq!(
+                sh.r_compact_504(from + 31 * s, Some(1), Some(2), &mut || None),
+                None,
+                "{how}"
+            );
+        }
+    }
+
+    /// The report: a replica's own compaction's reads held past their wait
+    /// are not errors, said on "no error" and on a line of their own, which
+    /// fails a replica not back within its wait `COMPACT_HOLD` after the
+    /// compaction's end.
+    #[test]
+    fn a_replicas_own_compactions_504s_are_judged_on_their_own_line() {
+        let shape = synthetic(480, &|m, x| {
+            if m == 274 {
+                x.insert("r_compact_504", 864.0);
+                x.insert("r_compact_holds", 1.0);
+                x.insert("r_compact_r_back_ms", 0.0);
+            }
+        });
+        assert_eq!(failing(&shape), Vec::<&str>::new());
+        let (ok, said) = verdict(&shape, CRITERIA[9]);
+        assert!(
+            ok && said.contains("; 864 reads through the replica a 504 answered in its own compaction or within 10 s of its end, its change advancing, counted with it (below)"),
+            "{said}"
+        );
+        let (ok, said) = verdict(&shape, CRITERIA[24]);
+        assert!(ok, "{said}");
+        assert_eq!(
+            said,
+            "1 of the replica's own compactions held 864 reads through the replica past their wait, the replica's change advancing; the replica within its wait again 0.0 s after one's end at the most, the bound 10 s"
+        );
+        // A compact of the run's line is its own.
+        let (ok, said) = verdict(&shape, CRITERIA[23]);
+        assert!(
+            ok && said == "no compact of the run's held a read through the replica past its wait",
+            "{said}"
+        );
+        // The replica not back: its line fails, naming the minute.
+        let late = synthetic(480, &|m, x| {
+            if m == 274 {
+                x.insert("r_compact_504", 864.0);
+                x.insert("r_compact_holds", 1.0);
+                x.insert("r_compact_r_back_ms", -1.0);
+            }
+            if m == 275 {
+                x.insert("errors", 3.0);
+            }
+        });
+        assert_eq!(failing(&late), vec![CRITERIA[9], CRITERIA[24]]);
+        let (_, said) = verdict(&late, CRITERIA[24]);
+        assert!(
+            said.ends_with("; NOT back within it at minutes 274"),
+            "{said}"
+        );
+        // None held: said so.
+        let (ok, said) = verdict(&synthetic(480, &|_, _| {}), CRITERIA[24]);
+        assert!(
+            ok && said == "no compaction of the replica's own held a read through the replica past its wait",
+            "{said}"
+        );
+    }
+
+    /// Lines from before a replica's own compaction's 504s were told from
+    /// errors, judged again with the run's log and seconds: p6e-salways-80's
+    /// minute 274, its 504 lines each with the replica's change past the
+    /// one its 504 answered at, the seconds saying the replica's window open
+    /// from 16 372 to 16 436 and the line its counter counting one.
+    #[test]
+    fn lines_from_before_are_judged_again_with_the_runs_log_and_seconds() {
+        let p99 = 41_157.0;
+        let lines = |errors: &'static [(u64, f64)], watched: u64| {
+            synthetic(480, &move |m, x| {
+                if m > 0 && m < u64::MAX {
+                    x.insert("p99", p99);
+                }
+                if m == watched {
+                    x.insert("r_compacts_watched", 1.0);
+                    x.insert("r_auto_compacts", 1.0);
+                }
+                if let Some((_, n)) = errors.iter().find(|e| e.0 == m) {
+                    x.insert("errors", *n);
+                }
+            })
+        };
+        // The script's log: `n` 504 lines before minute `at`'s line, the
+        // replica's change `moved` past each one's.
+        let log = |n: u64, at: u64, moved: u64| {
+            let mut t = String::from(
+                "2026-12-01 07:40 t1: 480 minutes at 2504 a second, 80% of the peak\n",
+            );
+            for m in 1..=480u64 {
+                if m == at {
+                    for i in 0..n {
+                        let seq = 23_584_416 + 70 * i;
+                        t.push_str(&format!(
+                            "soak: get usertable where id = $1: 504 {{\"error\":\"change {} has not reached this server in the wait\",\"seq\":{seq},\"history\":\"1-ee\"}}; the primary then {{\"role\":\"primary\",\"seq\":{}}}; the replica {{\"role\":\"replica\",\"seq\":{},\"behind\":0,\"lag_ms\":5043}}\n",
+                            seq + 13,
+                            seq + 5_845,
+                            seq + moved
+                        ));
+                    }
+                }
+                t.push_str(&format!(
+                    "soak: {m:4} min: 2504 ops/s, p99 {p99} us, p99.9 90000, max 120 ms; 0 errors\n"
+                ));
+            }
+            t.push_str("run t1 (always:80): 480 minutes, finished\n");
+            t
+        };
+        let seconds = |open: (u64, u64)| HostDisk {
+            seconds: Ok((1..=480 * 60)
+                .map(|at| {
+                    let d = DiskSecond {
+                        r_compacting: Some(at >= open.0 && at <= open.1),
+                        ..DiskSecond::default()
+                    };
+                    (at, d)
+                })
+                .collect()),
+            hists: Err("none".into()),
+        };
+        let run = |lines: &str, log: &str, disk: Option<&HostDisk>| {
+            let j = judge_logged(lines, None, Some(log), disk);
+            let failing: Vec<&str> = j[0].verdicts.iter().filter(|v| !v.1).map(|v| v.0).collect();
+            let said = j[0]
+                .verdicts
+                .iter()
+                .find(|v| v.0 == CRITERIA[24])
+                .unwrap()
+                .2
+                .clone();
+            (failing, said, j[0].notes.join("\n"))
+        };
+        let window = seconds((16_372, 16_436));
+        let old = lines(&[(274, 200.0), (u64::MAX, 200.0)], 274);
+        // Without the seconds, as before: errors.
+        assert_eq!(run(&old, &log(200, 274, 28), None).0, vec![CRITERIA[9]]);
+        // With them: the replica's own compaction's, read at the minute.
+        let (failing, said, notes) = run(&old, &log(200, 274, 28), Some(&window));
+        assert_eq!(failing, Vec::<&str>::new());
+        assert_eq!(
+            said,
+            "1 of the replica's own compactions held 200 reads through the replica past their wait, the replica's change advancing; read from the run's log at the minute (lines from before it was measured, the 10 s bound not checked): the next line clean after 1 of 1"
+        );
+        assert!(
+            notes.contains("judged with its log and seconds: 200 504s of lines from before a replica's own compaction's were told from errors, at the minute"),
+            "{notes}"
+        );
+        // The replica's change standing still: errors still.
+        assert_eq!(
+            run(&old, &log(200, 274, 0), Some(&window)).0,
+            vec![CRITERIA[9]]
+        );
+        // A window its counter did not count: errors still.
+        let uncounted = lines(&[(274, 200.0), (u64::MAX, 200.0)], 0);
+        assert_eq!(
+            run(&uncounted, &log(200, 274, 28), Some(&window)).0,
+            vec![CRITERIA[9]]
+        );
+        // A window that ended more than `COMPACT_HOLD` before the wait
+        // before the line's minute: errors still; one within it, the
+        // compaction's.
+        let ended = |last: u64| {
+            let lines = lines(&[(276, 200.0), (u64::MAX, 200.0)], 275);
+            run(&lines, &log(200, 276, 28), Some(&seconds((16_372, last)))).0
+        };
+        assert_eq!(ended(16_484), vec![CRITERIA[9]]);
+        assert_eq!(ended(16_485), Vec::<&str>::new());
+        // The next line holding errors too: not back by it.
+        let next = lines(&[(274, 200.0), (275, 3.0), (u64::MAX, 203.0)], 274);
+        assert_eq!(
+            run(&next, &log(200, 274, 28), Some(&window)).0,
+            vec![CRITERIA[9], CRITERIA[24]]
+        );
+        // More errors on the line than its log printed -- the harness says
+        // its first 200 notes alone -- and the rest stays errors: nothing
+        // in the log says what they were.
+        let unprinted = lines(&[(274, 864.0), (u64::MAX, 864.0)], 274);
+        let (failing, said, _) = run(&unprinted, &log(200, 274, 28), Some(&window));
+        assert_eq!(failing, vec![CRITERIA[9]]);
+        assert!(
+            said.starts_with("1 of the replica's own compactions held 200 reads"),
+            "{said}"
+        );
+        // Lines that count them already are left as they are.
+        let counted = synthetic(480, &|m, x| {
+            if m > 0 && m < u64::MAX {
+                x.insert("p99", p99);
+                x.insert("r_compact_504", 0.0);
+            }
+            if m == 274 || m == u64::MAX {
+                x.insert("errors", 200.0);
+            }
+        });
+        assert_eq!(
+            run(&counted, &log(200, 274, 28), Some(&window)).0,
+            vec![CRITERIA[9]]
+        );
+    }
+
     /// Lines from before a compact's 504s were told from errors, judged
     /// again with the run's log: its 504 lines carry both servers'
     /// statuses, and the replica's past the change the 504 answered at is
@@ -22361,6 +23118,7 @@ mod tests {
                     discard_mib: Some(0.0),
                     majflt: Some(10.0),
                     r_majflt: Some(10.0),
+                    r_compacting: Some(false),
                 };
                 (s, d)
             })
