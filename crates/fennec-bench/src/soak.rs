@@ -2631,6 +2631,55 @@ impl Checker {
 
 // ---------------------------------------------------------------- workers
 
+/// How often the checker passes over what the run logged between two
+/// minutes' looks (`check_pass`): six times a minute, each pass a sixth of
+/// the minute's events.
+const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How far into its minute the sample is taken (`sample`): midway between
+/// two looks and their checker's passes.
+const SAMPLE_AT: Duration = Duration::from_secs(35);
+
+/// One pass of the checker: what the workers, the readers and the streams
+/// logged since the last taken in, then every read that ended before the
+/// earliest operation in flight held, what no later read needs let go of,
+/// past the window a kill could still take back (`Checker::hold`). The
+/// kills first: a write taken in is the restart sweep's when it ended in
+/// the 10 s before one. Its time, ns from `t0`.
+fn check_pass(checker: &mut Checker, sh: &Shared, loss: u64) -> u64 {
+    let now_ns = sh.ns();
+    let safe = sh
+        .slots
+        .iter()
+        .map(|s| s.inflight.load(Ordering::SeqCst))
+        .chain(sh.readers.iter().map(|r| r.inflight.load(Ordering::SeqCst)))
+        .min()
+        .unwrap_or(u64::MAX)
+        .min(now_ns);
+    checker.regs.kills.at = sh.kills();
+    for s in &sh.slots {
+        checker.take(std::mem::take(&mut *s.log.lock().unwrap()));
+    }
+    for r in &sh.readers {
+        checker.take(std::mem::take(&mut *r.log.lock().unwrap()));
+    }
+    for (i, st) in sh.streams.iter().enumerate() {
+        let evs = std::mem::take(&mut *st.log.lock().unwrap());
+        checker.spending.extend(evs.into_iter().map(|e| (i, e)));
+    }
+    let open: Vec<(u64, u64)> = sh
+        .streams
+        .iter()
+        .map(|s| {
+            (
+                s.open_since.load(Ordering::SeqCst),
+                s.seen.load(Ordering::SeqCst),
+            )
+        })
+        .collect();
+    checker.hold(safe, safe.saturating_sub(loss + HELD_FOR), now_ns, &open);
+    now_ns
+}
+
 /// The slowest `n` minutes in a row of the peak's (minute, operations,
 /// seconds), as the minute they start at and their operations over their
 /// time; `None` where there are fewer than `n`. What the soak's rate is a
@@ -9117,17 +9166,63 @@ fn run(o: &Opts) {
     // The kills the schedule meant that found the server dead, the death
     // standing for them (`kill_died`).
     let kill_died = AtomicU64::new(0);
+    // The checker's count as the last line took it, its passes in the
+    // minute's wait between (`check_pass`); and the minute's sample where
+    // the wait took it.
+    let mut checked = 0;
+    let mut sampled: Option<Option<Sample>> = None;
     for m in 1..=o.minutes {
         let at = sh.t0 + Duration::from_secs(60 * m);
+        // The minute's look -- the checker over the minute's events, both
+        // servers' looks and metrics, the sample -- took about a fifth of
+        // what the pool completes for some 5 s at each minute's start: P6's
+        // run at 80% under `--sync always` (2026-12-01) had the loop 1.1 s
+        // behind at the p90 of its fifth second, back by its eleventh, the
+        // cause of 86 of its 219 minutes over 300 ms from the schedule; at
+        // 50% it was 0.03 s. Timed step by step on a bounded run at 80%,
+        // one after the other: the checker 1.1-2.3 s, each server's look
+        // container 0.4-0.6 s, and the sample 0.3 s at first and 4.9 s by
+        // the eighth minute, reading the docs from a file growing past
+        // memory. So the checker passes over what was logged every
+        // `CHECK_EVERY` of the wait, the look's own pass left the last
+        // seconds' events, and the sample is taken at `SAMPLE_AT` into the
+        // minute, apart from both: what each measures is the same, its line
+        // the same minute's. A wait shorter than them -- a minute that began
+        // late behind a kill's restart -- leaves them to the look, as
+        // before.
+        let start = at.checked_sub(Duration::from_secs(60)).unwrap_or(at);
+        let mut passes: VecDeque<Instant> = (1..60 / CHECK_EVERY.as_secs() as u32)
+            .map(|k| start + CHECK_EVERY * k)
+            .filter(|t| *t > Instant::now())
+            .collect();
+        let mut sample_at = (o.samples > 0 && !o.peak)
+            .then_some(start + SAMPLE_AT)
+            .filter(|t| *t > Instant::now());
         // The minute waited out on Docker's events: a death of the
         // primary between two minutes is found as it happens -- its `die`
         // -- and the server started again at once.
         loop {
-            let left = at.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            let left = at.saturating_duration_since(now);
             if left.is_zero() {
                 break;
             }
-            match events.recv_timeout(left) {
+            if passes.front().is_some_and(|t| now >= *t) {
+                passes.pop_front();
+                check_pass(&mut checker, &sh, loss);
+                continue;
+            }
+            if sample_at.is_some_and(|t| now >= t) {
+                sample_at = None;
+                sampled = Some(sample(&sh, &mut sample_rng, o.samples));
+                continue;
+            }
+            let wake = [passes.front().copied(), sample_at]
+                .into_iter()
+                .flatten()
+                .fold(at, Instant::min);
+            let wait = wake.saturating_duration_since(now);
+            match events.recv_timeout(wait) {
                 Ok(ev) => {
                     evs.push(ev);
                     if !ev.die {
@@ -9155,11 +9250,8 @@ fn run(o: &Opts) {
                         prev_oom = 0;
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    std::thread::sleep(left);
-                    break;
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(wait),
             }
         }
         // And by its state, where Docker's events said nothing: died
@@ -9233,44 +9325,11 @@ fn run(o: &Opts) {
         let ops = sh.ops.swap(0, Ordering::Relaxed);
         let lane_ops = sh.lane_ops.swap(0, Ordering::Relaxed);
         let lane_dropped = sh.lane_dropped_milli.swap(0, Ordering::Relaxed);
-        // The checker: every read that ended before the earliest
-        // operation in flight, what no later read needs let go of, past
-        // the window a kill could still take back.
-        let now_ns = sh.ns();
-        let safe = sh
-            .slots
-            .iter()
-            .map(|s| s.inflight.load(Ordering::SeqCst))
-            .chain(sh.readers.iter().map(|r| r.inflight.load(Ordering::SeqCst)))
-            .min()
-            .unwrap_or(u64::MAX)
-            .min(now_ns);
-        // The kills first: a write taken in is the restart sweep's when
-        // it ended in the 10 s before one.
-        checker.regs.kills.at = sh.kills();
-        for s in &sh.slots {
-            checker.take(std::mem::take(&mut *s.log.lock().unwrap()));
-        }
-        for r in &sh.readers {
-            checker.take(std::mem::take(&mut *r.log.lock().unwrap()));
-        }
-        for (i, st) in sh.streams.iter().enumerate() {
-            let evs = std::mem::take(&mut *st.log.lock().unwrap());
-            checker.spending.extend(evs.into_iter().map(|e| (i, e)));
-        }
-        let open: Vec<(u64, u64)> = sh
-            .streams
-            .iter()
-            .map(|s| {
-                (
-                    s.open_since.load(Ordering::SeqCst),
-                    s.seen.load(Ordering::SeqCst),
-                )
-            })
-            .collect();
-        let before = checker.mismatches;
-        checker.hold(safe, safe.saturating_sub(loss + HELD_FOR), now_ns, &open);
-        let mismatches = checker.mismatches - before;
+        // The checker's last pass of the minute, and what its passes found
+        // since the last line.
+        let now_ns = check_pass(&mut checker, &sh, loss);
+        let mismatches = checker.mismatches - checked;
+        checked = checker.mismatches;
         if mismatches > 0 {
             bench.keep_data(&format!("{mismatches} mismatches at minute {m}"));
         }
@@ -9395,9 +9454,10 @@ fn run(o: &Opts) {
                     .join(", ")
             ));
         }
-        let sample = match o.samples > 0 && !o.peak {
-            true => sample(&sh, &mut sample_rng, o.samples),
-            false => None,
+        let sample = match (sampled.take(), o.samples > 0 && !o.peak) {
+            (Some(x), _) => x,
+            (None, true) => sample(&sh, &mut sample_rng, o.samples),
+            (None, false) => None,
         };
         sh.doc_writes
             .lock()
@@ -9516,7 +9576,11 @@ fn run(o: &Opts) {
             ("events", sh.events.swap(0, Ordering::Relaxed).to_string()),
             (
                 "streams",
-                open.iter().filter(|x| x.0 != u64::MAX).count().to_string(),
+                sh.streams
+                    .iter()
+                    .filter(|s| s.open_since.load(Ordering::SeqCst) != u64::MAX)
+                    .count()
+                    .to_string(),
             ),
             (
                 "live",
@@ -9761,6 +9825,7 @@ fn run(o: &Opts) {
         }
         let cell = format!("{}:{}:m{m:04}", o.sync, o.label);
         append_values(&o.out, "soak", &o.run_id, &cell, &v);
+
         let tail = match (h.steady.n, loop_behind) {
             (0, Some(b)) => format!("no operation on its schedule, the loop {b:.0} s behind"),
             (0, None) => "no steady operation".to_string(),

@@ -982,9 +982,45 @@ takes the most (`r_lag_ms_max`) and says it beside its `lag_s`. The read
 is one GET a second, answered in some 260 bytes of JSON under the
 database's read lock and the follower's state lock for an instant each,
 and no container: a `docker` call a second is what the memory watch was
-built to avoid. On a bounded run at 80% under `--sync always` the read
-took 1.2 ms at the median, 2.9 at the p90 and 11.9 at the most, and the
-replica's `lag_ms` was 0-301 ms.
+built to avoid. On a bounded run at 80% under `--sync always` ("The
+minute's look, spread over its minute") the read took 1.2 ms at the
+median, 2.9 at the p90 and 11.9 at the most, and the replica's `lag_ms`
+was 0-301 ms.
+
+**The minute's look, spread over its minute.** At each minute's start
+the harness looked at the servers one step after another -- the checker
+over the minute's events, each server's look container and metrics, the
+replica's status, the clock probe, `ps`, the sample of `match` and
+`near` -- and in `p6e-salways-80` the open loop's pool queued behind it:
+1.1 s behind at the p90 of the minute's fifth second, back by its
+eleventh, and the look the cause of 86 of the run's 219 minutes over 300
+ms from the schedule; at 50% it cost 0.03 s. A bounded run (2026-12-01:
+a 6-minute peak, then 8 minutes at 80% of its slowest three, 2 709 a
+second, `--sync always`, 1M records under `--memory 512m`) timed each
+step: the checker 1.1-2.3 s on this host's CPU, each look container
+0.4-0.6 s, metrics, status, probe and `ps` 0.1 s together, and the
+sample 0.3 s in the first minute and 4.9 s by the eighth, its read of
+the 20 000 docs from a file growing past memory. So the checker now
+passes over what was logged every 10 s of the minute's wait
+(`check_pass`, `CHECK_EVERY`), the look's own pass taking the last
+seconds' events, and the sample is taken 35 s into the minute
+(`SAMPLE_AT`), apart from both; the look containers and metrics stay at
+the minute, where the memory criteria read them together. Nothing
+measured moves: the checker holds the same reads by the same rules, the
+sample asks the same queries and its figures stay on the minute's line;
+a wait cut short -- a minute that began late behind a kill's restart --
+leaves what it did not reach to the look, as before. The same bounded
+run again (2 549 a second, 80% of a peak that `clippy` beside it
+lowered; ANECompilerService took 0.5-1 core in four of its eight
+minutes) does not show a clear gain: the pool's most behind in a look's
+first 16 seconds was 0.18 s at the median look before and 0.10 s after
+(seven looks each, 0.02-1.32 s and 0.04-0.77 s), but the sample's own
+burst, now at 35-45 s, put the pool 2.0 s behind once, and the minutes'
+p99 was no lower (60 ms to 1.3 s before, 77 ms to 2.0 s after). The
+sample is what grows: its docs' read is the server's, from a file past
+memory, and spreading it over the minute would leave more of its
+comparisons skipped for a doc written while it ran; the runs at 80% are
+short of what would tell the two apart on this host.
 
 **The engine's count a look late.** The same run failed the primary's
 memory at +5.2% in its life 4: from minutes 137 to 139 its anonymous
