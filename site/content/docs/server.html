@@ -636,6 +636,22 @@ the next compact, rather than every write held while the compact links
 them, and the log line says so. A sustained ingest of vectors can keep it
 at every compact, its deleted entries growing until a quieter one.</p>
 
+<p>The file a compact replaced is given back to the disk a step at a time
+on Linux's ext4, XFS, Btrfs and F2FS: emptied 32 MB every 50 ms by a
+thread of its own once no read still uses it -- a long read, a stream's
+first answer or a backup going out keeps it whole until it ends -- and
+nothing else has it open, a gigabyte in about two seconds. Freed at once,
+on a file system mounted with <code>discard</code> its blocks' discards
+held the server's reads and fsyncs behind them for about a quarter of a
+second a gigabyte (<a href="/docs/cloud#vm">trim on a timer</a> rather
+than mount with <code>discard</code>). A deleted tenant's file goes the
+same way, and so does one a <code>fennec restore --force</code> replaces.
+Such files go at once where the volume has less room left than they hold
+together, and on other file systems -- a container's own overlay layer,
+NFS, a FUSE mount -- whose leases cannot tell whether another program
+still reads the file; on macOS and Windows, whose file systems discard
+nothing as a file goes, too.</p>
+
 <p>A vector index is rebuilt on its own too, without a compact. Every
 document whose vector is written over or deleted leaves a deleted entry in
 the index, its vector and its links kept in memory and in the index's

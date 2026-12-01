@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-core's prepared blocks and pinned reads (`Database::prepare` in `prepared.rs`, `Database::pin` in `pinned.rs`), the handover, maintenance beside the database and compaction (`handover.rs`, `maintenance.rs`, `garbage.rs`) and the floors of the id index and the documents' maps (`IdIndex`, `DocMap` in `store.rs`) -- for code in `crates/fennec-core/src/engine/`; the rest of fennec-core's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-core's prepared blocks and pinned reads (`Database::prepare` in `prepared.rs`, `Database::pin` in `pinned.rs`), the handover, maintenance beside the database and compaction (`handover.rs`, `maintenance.rs`, `garbage.rs`) the floors of the id index and the documents' maps (`IdIndex`, `DocMap` in `store.rs`) and a replaced file's release in steps (`fs/release.rs`, its helpers in `fs.rs`) -- for code in `crates/fennec-core/src/engine/`; the rest of fennec-core's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -91,6 +91,41 @@ refusing one made by other places. From the first store it changes until
 each points at the new file, a panic, a store refusing or a file the sink
 cannot map fails the database (`compact_unwound`, `repoint`); a refusal the
 server's compaction meets again is logged once and counted.
+
+The file a compact, a checkpoint or an adopted image replaced is [let go
+of in steps](../../../../docs/design/storage.md#a-replaced-file-let-go-of-in-steps)
+on Linux and Android (`fs::release`, `fs.rs`'s helpers): the sink's
+handle of it goes to one thread, which cuts it 32 MiB a step, each
+`ftruncate` fsynced, 50 ms apart, and closes it -- never under a mapping,
+a read past the cut being `SIGBUS`: only once no `Mapping` of it is left
+(each notes its file as it is made and goes: the stores', a pin's, a
+seed's, an image going out), the file has no name left, and a write lease
+says no other open of it stands, here or in another process (`F_SETLEASE`,
+let go of at once; refused 5 s, it is closed as it is). The lease is
+trusted only on a file system known to count every open and mapping of
+the file, an allow-list by `fstatfs`'s kind, never a deny-list
+(`counted`: ext2/3/4, XFS, Btrfs, F2FS; overlayfs counts no mapping whose
+descriptor closed, its reader `SIGBUS`), elsewhere the file closed as it
+is; and a read-only open keeps its descriptor while its mapping lives
+(`Mapping::reading`). Where a volume has less room left than the files
+waiting on it hold together and 1 GiB beside (`RESERVE`: the writes'
+room between two looks), they go at once until the rest fits, the room
+asked again after each close, never credited with the file's length (a
+file another open holds frees nothing); and a file that would take the
+queue past 8 GiB is closed as it is unless it is alone (`HELD_MOST`). A
+failure closes the file as it stands, said once on stderr, and never
+fails the database. A tenant's delete, a `--force` restore, backup or
+`.save`, a failed compact's side file, its scratch file, a leftover an
+open sweeps and a pruned archive image go the same way
+(`fs::remove_in_steps`, `fs::rename_over`), and so does a new way of
+letting go of a large file. Closed whole on a file system mounted with
+`discard`, its discards held every read and fsync on the volume, 0.25 s a
+gigabyte. A stop abandons it to the process's end, `fennec backup` and
+`restore` alone waiting (`fs::releases_settled`), their lock let go of
+first; a crash leaves an unlinked inode the file system frees.
+`fs::release`'s tests and `tests/release.rs` hold it, a pin held across a
+compact, a mapping noted nowhere and a read-only open among them, run in
+Docker on overlayfs and on ext4 where the list changes.
 
 A collection's id index sheds its dead ids alike, in memory: its array
 is a suffix of main's -- the array from id 1 that 0.2.0 kept -- ending

@@ -73,6 +73,7 @@ mod quant;
 mod query_json;
 mod queues_docs;
 mod redis_docs;
+mod release;
 mod replica;
 mod require;
 mod returning;

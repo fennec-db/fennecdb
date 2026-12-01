@@ -2848,7 +2848,11 @@ impl Tenants {
         // keeps no birth time, which the next file there may be given.
         // Kept, the delete is refused.
         self.put_away(name)?;
-        std::fs::remove_file(&path)
+        // Let go of in steps once its database and every mapping of it
+        // are gone (`fennec_core::fs::release`): on a disk mounted with
+        // `discard`, removed whole it held every tenant's reads and fsyncs
+        // behind its discards, 0.25 s a gigabyte.
+        fennec_core::fs::remove_in_steps(&path)
             .map_err(|e| Refused(500, format!("could not remove tenant `{name}`: {e}")))?;
         // Once the file is gone: a delete that failed is no departure --
         // noted before, a removal refused had the archive say the tenant
@@ -2865,7 +2869,7 @@ impl Tenants {
                 .unwrap_or_else(|e| e.into_inner())
                 .note(name, at);
         }
-        let _ = std::fs::remove_file(path.with_extension("fennec.compacting"));
+        let _ = fennec_core::fs::remove_in_steps(&path.with_extension("fennec.compacting"));
         // The sync log beside it (`fennec_core::fs`): a log names the
         // file it was written for, and is kept from a tenant made
         // again under the name that way too.
@@ -3969,6 +3973,44 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(killed);
+    }
+
+    /// A deleted tenant's file -- a move's source's too, deleted after the
+    /// flip -- is let go of in steps once its database is gone
+    /// (`fennec_core::fs::remove_in_steps`): removed whole, on a disk
+    /// mounted with `discard` it held every other tenant's reads and
+    /// fsyncs behind its discards.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_deleted_tenants_file_is_let_go_of_in_steps() {
+        use std::os::unix::fs::MetadataExt;
+        fennec_core::fs::release_in(Some(256 << 10), Some(Duration::from_millis(1)));
+        let dir = scratch("delete-steps");
+        let reg = Tenants::new(&dir).unwrap();
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection c (body text)");
+        let row = format!("{{body: \"{}\"}}", "b".repeat(1000));
+        let rows = vec![row; 100].join(", ");
+        for _ in 0..20 {
+            run(&t, &format!("put c [{rows}]"));
+        }
+        drop(t);
+        let ino = std::fs::metadata(dir.join("t.fennec")).unwrap().ino();
+        reg.delete("t").unwrap();
+        // Off the list (overlayfs, tmpfs), removed as it was: never taken.
+        if !fennec_core::fs::release_steps_on(&std::fs::File::open(&dir).unwrap()) {
+            assert_eq!(fennec_core::fs::released(ino), None, "taken off the list");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let end = Instant::now() + Duration::from_secs(60);
+        while fennec_core::fs::released(ino).is_none() {
+            assert!(Instant::now() < end, "never let go of");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (steps, _) = fennec_core::fs::released(ino).unwrap();
+        assert!(steps > 4, "{steps} steps");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A delete is a departure only on a node that replicates its tenants,

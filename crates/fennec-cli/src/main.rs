@@ -960,7 +960,8 @@ fn save(db: &Database, path: &str) -> std::result::Result<(), String> {
         f.write_all(&db.snapshot())?;
         f.sync_all()?;
         fennec_core::fs::forget_sync_log(&path)?;
-        std::fs::rename(&side, &path)
+        // The file it replaces let go of in steps, behind the prompt.
+        fennec_core::fs::rename_over(&side, &path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&side);

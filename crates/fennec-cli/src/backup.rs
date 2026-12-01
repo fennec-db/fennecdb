@@ -509,7 +509,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // app with the file open -- whose writes would go on into the file
     // renamed away, and whose log would be gone -- refuses it and is
     // refused while it is written. An archive's directory is not one.
-    let _held = match command {
+    let held = match command {
         "backup" if !Path::new(b).is_dir() => Some(b),
         "restore" => Some(b),
         _ => None,
@@ -523,7 +523,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // Asked under the lock, so nothing makes the file between the asking
     // and the rename. Renamed over unasked, a restore or a backup into the
     // name of a database replaced it whole and exited 0.
-    if _held.is_some() && !force && Path::new(b).exists() {
+    if held.is_some() && !force && Path::new(b).exists() {
         fail(&format!(
             "fennec {command}: {b} is there already, and a {command} never writes over a \
              database unasked: name a new file, or give --force to replace it"
@@ -589,6 +589,17 @@ pub fn main(command: &str, args: &[String]) -> Code {
             }),
         _ => unreachable!("dispatched by main"),
     };
+    // The file written and renamed into place: a server may open it from
+    // here, not a minute later, once success is said.
+    drop(held);
+    // A file `--force` replaced is cut a step at a time on a thread
+    // (`fennec_core::fs::release`): waited for, a minute at most, or the
+    // exit closes the rest in one go -- on a disk mounted with `discard`, a
+    // pause for whatever else runs on it. Not an archive's, which stops
+    // when interrupted, what is left closed as it ends.
+    if matches!(command, "backup" | "restore") {
+        fennec_core::fs::releases_settled(std::time::Duration::from_secs(60));
+    }
     match result {
         Ok(()) => Code::Ok,
         Err(e) => {

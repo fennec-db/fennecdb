@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-core's invariants, for code in `crates/fennec-core/`. The engine's lock and blocks -- prepared blocks and pinned reads -- and the storage rules of its handover, maintenance beside the database and compaction are in [src/engine/AGENTS.md](src/engine/AGENTS.md), beside their code; the text index's words -- the tokenizer's fold and the table of words -- in [src/text/AGENTS.md](src/text/AGENTS.md): read it before changing `text.rs` or `text/`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-core's invariants, for code in `crates/fennec-core/`. The engine's prepared blocks and pinned reads and the storage rules of its handover, maintenance beside the database, compaction and a replaced file's release (`fs/release.rs`) are in [src/engine/AGENTS.md](src/engine/AGENTS.md); the text index's words -- the tokenizer's fold and the table of words -- in [src/text/AGENTS.md](src/text/AGENTS.md): read it before changing `text.rs` or `text/`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 

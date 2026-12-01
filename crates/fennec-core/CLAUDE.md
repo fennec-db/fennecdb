@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-core's invariants, for code in `crates/fennec-core/`. The engine's lock and blocks -- prepared blocks and pinned reads -- and the storage rules of its handover, maintenance beside the database and compaction are in [src/engine/CLAUDE.md](src/engine/CLAUDE.md), beside their code; the text index's words -- the tokenizer's fold and the table of words -- in [src/text/CLAUDE.md](src/text/CLAUDE.md): read it before changing `text.rs` or `text/`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
+fennec-core's invariants, for code in `crates/fennec-core/`. The engine's prepared blocks and pinned reads and the storage rules of its handover, maintenance beside the database, compaction and a replaced file's release (`fs/release.rs`) are in [src/engine/CLAUDE.md](src/engine/CLAUDE.md); the text index's words -- the tokenizer's fold and the table of words -- in [src/text/CLAUDE.md](src/text/CLAUDE.md): read it before changing `text.rs` or `text/`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
 
 ## Invariants
 
