@@ -16021,13 +16021,9 @@ fn disk_said(minutes: &[(u64, &HashMap<String, f64>)]) -> String {
     )
 }
 
-/// Prints each run's verdicts: 0 when every run passed, 1 when one failed,
-/// 2 when the environment ended one (neither the server's pass nor its
-/// failure). With the run's log, its lines from before a compact's 504s
-/// were told from errors are judged again from it (`from_log`).
 /// A verdict as the report prints it: the criteria in a column as wide as
 /// the longest, so that every PASS and FAIL stands under the one before --
-/// a column of 66 left the two past it, of 70 and 72 characters, out of
+/// a column of 66 left the four past it, of 70 to 118 characters, out of
 /// line.
 fn verdict_line(what: &str, ok: bool, detail: &str) -> String {
     let w = CRITERIA
@@ -16041,6 +16037,11 @@ fn verdict_line(what: &str, ok: bool, detail: &str) -> String {
     )
 }
 
+/// Prints each run's verdicts: 0 when every run passed, 1 when one failed,
+/// 2 when the environment ended one (neither the server's pass nor its
+/// failure). With the run's log, its lines from before a compact's 504s
+/// were told from errors are judged again from it (`from_log`); with its
+/// 504s file, the reads it classed as a window's (`from_504s`).
 fn report(
     path: &Path,
     only: Option<&str>,
@@ -24702,7 +24703,7 @@ mod tests {
     }
 
     /// The report's verdicts stand in one column whatever a criterion's
-    /// name: two are past 66 characters.
+    /// name: four are past 66 characters.
     #[test]
     fn the_reports_verdicts_stand_in_one_column() {
         let at: Vec<usize> = CRITERIA
