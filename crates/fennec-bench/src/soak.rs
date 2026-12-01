@@ -190,8 +190,10 @@ const REPLICA_HOUR_LOOKS: usize = 10;
 /// and the slope's Theil-Sen ignores its last bins as it does its first,
 /// so a leak from minute 450 of a 480-minute run passed at 60 MB an hour
 /// (+1.2%), one from 455 at 120 (+0.0%). The median of these minutes is
-/// their 15th's: a leak that starts in the last 15 minutes is seen by no
-/// leg at any rate. On P6's seven runs the last 30 minutes read -2.9% to
+/// their middle look's: on P6's seven runs those minutes held 17-24
+/// settled quiet looks, so a leak that starts in the last 15-20 minutes --
+/// from minute 461-466 of 480 -- is seen by no leg at any rate, 6 000 MB
+/// an hour among them. On P6's seven runs the last 30 minutes read -2.9% to
 /// +0.5%, every half hour from line 121 -6.2% to +0.9%; drawn again it
 /// adds no false fail to the rise's and the slope's (0.4% pooled, 0.0%
 /// same-run), and catches a leak from minute 450 of 20 MB an hour half the
@@ -207,9 +209,12 @@ const REPLICA_TAIL: u64 = 30;
 /// zero because a sound life reads below zero: its anonymous memory
 /// follows the engine's own count only part of the way, either way
 /// (benchmarks.md, "The primary's lives pooled"), and P6's seven 8-hour
-/// runs read -13.4 to -16.1% an hour. Calibrated by lives drawn again,
-/// 16 a run: 1.1-1.2% of sound runs fail; a leak in every life is caught
-/// 36% of the time at 5 MB an hour, 91-96% at 10, always from 20.
+/// runs read -13.4 to -16.1% an hour. Calibrated by P6's 112 lives drawn
+/// again, 16 a run, 10 000 draws (pooled / one run's own), the whole rule
+/// with `PRIMARY_LIFE` and `PRIMARY_FOLLOWS`: 0.65 / 1.41% of sound runs
+/// fail and 0.00 / 0.43% are NOT JUDGED for their share, 0.7% more by the
+/// tail of `PRIMARY_LIFE` -- 1.4 / 2.6% in all; a leak in every life is
+/// caught 34-36% of the time at 5 MB an hour, 92-95% at 10, always from 20.
 const PRIMARY_SLOPE: f64 = -0.10;
 
 /// The primary's second leg: the same median of what is beyond what the
@@ -223,23 +228,37 @@ const PRIMARY_RISING: f64 = 0.03;
 
 /// A life of the primary's on its own: the median of its own pairs' lesser
 /// rise, as `PRIMARY_SLOPE`'s, at or over this fails the run whatever the
-/// pool says. A leak set off by an event -- recovery after a kill in a
-/// compaction, a backup -- is in some lives only, and the pool's median
-/// passed main's 1 MB a minute in life 3 (+56.1% in it), +120 MB in one
-/// life (+187.5%) and 40 MB an hour in lives 1, 5, 9 and 13 at any rate.
-/// P6's 112 lives read -34.2% to +21.2% (p6c-s250-80's life 8), +10.3% at
-/// the 99th percentile; drawn again no sound run reaches this, and an
-/// exponential tail fitted to the top 5% of lives puts one of 16 past it
-/// in some 1.8% of runs. It catches 120 MB an hour in one life always, 60
-/// MB 27-29% of the time -- a life's own median sits anywhere in that
-/// spread -- and adds to the pool's 40 MB an hour in four lives (64-66% to
-/// 69-72%) (benchmarks.md, "The primary's lives pooled").
-const PRIMARY_LIFE: f64 = 0.35;
+/// pool says, for a life of `PRIMARY_LIFE_LOOKS` quiet looks or more. A
+/// leak set off by an event -- recovery after a kill in a compaction, a
+/// backup -- is in some lives only, and the pool's median passed main's 1
+/// MB a minute in life 3 (+56.1% in it) and +120 MB in one life (+187.5%)
+/// at any rate. P6's 112 lives read -34.2% to +21.2% (p6c-s250-80's life
+/// 8), +17.7% the next and +10.3% the third; drawn again no sound run
+/// reaches this, and exponential tails fitted to the top 5%, 10% and 20%
+/// of lives put one of 16 past it in 0.29%, 0.72% and 0.19% of runs. At
+/// +35% the top 10%'s fit put it at 3.2%, the whole rule's false fails
+/// past 3% (`PRIMARY_SLOPE`). It catches 120 MB an hour in one life
+/// always, 90 MB 61-62% of the time, 60 MB 12% -- a life's own median sits
+/// anywhere in that spread -- and adds little to the pool's 40 MB an hour
+/// in four lives (65-69%); on a flat synthetic run 40 MB an hour reads
+/// +40.3% and passes (benchmarks.md, "The primary's lives pooled").
+const PRIMARY_LIFE: f64 = 0.50;
+
+/// Quiet looks a life of the primary's needs to be held to `PRIMARY_LIFE`
+/// on its own: P6's 112 lives, the tail's calibration, held 19-25 each,
+/// and a life cut to its first 10, 12 or 15 reads at or over +35% in 3.6%,
+/// 1.8% and 0.9% of lives, over this in 0.9%, 0.9% and none -- a run that
+/// ends inside a life, or kills more often -- where cut to 18 none reads
+/// over +22.6%. A shorter life of `PRIMARY_LOOKS` or more joins the pool
+/// alone, the line saying how many.
+const PRIMARY_LIFE_LOOKS: usize = 19;
 
 /// The share of its engine's own count the primary's anonymous memory less
 /// the feed followed where the count rose (the median over the pooled
 /// pairs whose count rose 1 MB or more) that `PRIMARY_SLOPE` was
-/// calibrated over: outside it a pass is NOT JUDGED. Where that share is
+/// calibrated over: outside it a pass is NOT JUDGED -- over it named as a
+/// leak or an allocator the calibration does not cover, under it as the
+/// latter, a leak only raising the share. Where that share is
 /// higher a sound run's lesser sits higher -- drawn again, the draws at
 /// 0.90-0.95 failed 3-36%, a synthetic sawtooth reads -10.9% at 0.81 and
 /// -2.8% at 0.95 -- and a leak lifts the share too, by its rate over the
@@ -252,12 +271,21 @@ const PRIMARY_LIFE: f64 = 0.35;
 /// hour reads 1.05 and passed both legs, at +2.8% -- while up to it what
 /// is beyond falls no faster than the count's rise leaves, and the second
 /// leg reads a leak nearly as it is. A fail outside it stays a fail, the
-/// share said beside it.
+/// share said beside it. Nothing a leak leaves alone guards the low end:
+/// on that sawtooth a leak of L MB an hour at a share s is the sound one at
+/// s + L/60, but for 0.25 MB a compaction at 15 MB an hour, so the share
+/// where the count fell and a fit's time term read the two alike. Leaks
+/// that pass there: at 0.60 (sound NOT JUDGED) 5-20 MB an hour, at 0.65
+/// up to 20, at 0.70 up to 15, at 0.75 up to 10 -- the second leg's, as
+/// the synthetic's two legs read alike; on P6's lives no share's bound ever
+/// decided, and 8 MB an hour in every life failed all seven runs.
 const PRIMARY_FOLLOWS: (f64, f64) = (0.65, 1.0);
 
 /// Lives of `PRIMARY_LOOKS` quiet looks or more the primary's memory needs
-/// judged: at `PRIMARY_SLOPE`, 16 lives fail 0.8-1.1% of sound runs, 12
-/// 1.9-2.3%, 8 4.5-4.9% and 4 -- a run of two hours -- 12-13%.
+/// judged: by the whole rule (`PRIMARY_SLOPE`), 16 lives fail 0.65 / 1.84%
+/// of sound runs (pooled / one run's own, NOT JUDGED for the share among
+/// them), 12 2.0 / 3.8%, 8 5.7 / 6.4% and 4 -- a run of two hours --
+/// 13.7 / 15.5%, each with the tail of `PRIMARY_LIFE` beside it.
 const PRIMARY_LIVES: usize = 12;
 
 /// Quiet looks from its fifth line a life needs to join the primary's
@@ -10311,7 +10339,7 @@ pub const CRITERIA: [&str; 24] = [
     "every minute has operations from every connection",
     "last hour's p50 and p99, steady and in compacts, against hours like it",
     "file <= 2.2x live every minute",
-    "primary's memory, its lives pooled: lesser rise < -10% an hour or beyond alone < +3%, each life < +35%",
+    "primary's memory, its lives pooled: lesser rise < -10% an hour or beyond alone < +3%, each life < +50%",
     "replica's memory: lesser rise < +3% from lines 61-120 to the last hour and its last 30 minutes, < +1% an hour from 121",
     "threads less connections within 2, a life's too",
     "descriptors less connections within 2, a life's too",
@@ -10356,6 +10384,13 @@ fn median(v: &[f64]) -> f64 {
     let mut s = v.to_vec();
     s.sort_by(|a, b| a.total_cmp(b));
     s.get(s.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Whether a figure is at or over its bound: unless it is under it, so
+/// that a NaN -- a look whose memory read so -- fails the bound rather
+/// than passing it, as `>=` would.
+fn reached(x: f64, bound: f64) -> bool {
+    x.partial_cmp(&bound) != Some(std::cmp::Ordering::Less)
 }
 
 /// The Theil-Sen slope of `(x, y)` points: the median of the slopes of
@@ -10442,7 +10477,8 @@ fn life_slopes(
 /// are held to the rise's bound too: the last hour's median and the
 /// slope's Theil-Sen both pass a leak that starts in its last half hour.
 /// A run without an hour from line 61 before its last -- a dry run's 120
-/// lines -- is NOT JUDGED, and fails the line so, as its p99's is.
+/// lines -- is NOT JUDGED, and fails the line so, as its p99's is; a leg
+/// with too few looks or bins is NOT JUDGED only where no other leg fails.
 fn replica_memory(minutes: &[Line], peaks: &str) -> (bool, String) {
     let get = |m: &HashMap<String, f64>, k: &str| m.get(k).copied();
     // Each settled quiet look: its minute, its anonymous memory and that
@@ -10481,27 +10517,32 @@ fn replica_memory(minutes: &[Line], peaks: &str) -> (bool, String) {
         within(last - 59, last),
         within(last + 1 - REPLICA_TAIL, last),
     );
-    if hour2.len() < REPLICA_HOUR_LOOKS
-        || hour.len() < REPLICA_HOUR_LOOKS
-        || tail.len() < REPLICA_HOUR_LOOKS
-    {
-        return not(format!(
-            "too few looks: {}, {} and {} settled quiet looks in lines 61-120, the last hour and its last {REPLICA_TAIL} minutes, {REPLICA_HOUR_LOOKS} needed in each",
-            hour2.len(),
-            hour.len(),
-            tail.len()
-        ));
+    let few = |xs: &[(u64, f64, f64)]| xs.len() < REPLICA_HOUR_LOOKS;
+    let too_few = format!(
+        "too few looks: {}, {} and {} settled quiet looks in lines 61-120, the last hour and its last {REPLICA_TAIL} minutes, {REPLICA_HOUR_LOOKS} needed in each",
+        hour2.len(),
+        hour.len(),
+        tail.len()
+    );
+    // Lines 61-120 are every leg's base: without them none is judged.
+    if few(&hour2) {
+        return not(too_few);
     }
     let of = |xs: &[(u64, f64, f64)], f: fn(&(u64, f64, f64)) -> f64| {
         median(&xs.iter().map(f).collect::<Vec<_>>())
     };
     let (anon, beyond) = (|x: &(u64, f64, f64)| x.1, |x: &(u64, f64, f64)| x.2);
     let (a0, b0) = (of(&hour2, anon), of(&hour2, beyond));
-    let (a1, b1) = (of(&hour, anon), of(&hour, beyond));
-    let (a2, b2) = (of(&tail, anon), of(&tail, beyond));
     let base = a0.max(1.0);
-    let rise = (b1 - b0).min(a1 - a0) / base;
-    let late = (b2 - b0).min(a2 - a0) / base;
+    // Each leg that has its looks: its lesser rise and the two medians it
+    // came from, (rise, anonymous, beyond).
+    let lesser_to = |xs: &[(u64, f64, f64)]| {
+        (!few(xs)).then(|| {
+            let (a, b) = (of(xs, anon), of(xs, beyond));
+            ((b - b0).min(a - a0) / base, a, b)
+        })
+    };
+    let (rise, late) = (lesser_to(&hour), lesser_to(&tail));
     // The ten-minute medians from line 121: their middle in hours, the
     // anonymous memory and what is beyond the engine's.
     let bins: Vec<(f64, f64, f64)> = (121..=last)
@@ -10517,39 +10558,47 @@ fn replica_memory(minutes: &[Line], peaks: &str) -> (bool, String) {
             })
         })
         .collect();
-    if bins.len() < REPLICA_BINS {
-        return not(format!(
-            "too few bins: {} ten-minute medians of {REPLICA_BIN_LOOKS} settled quiet looks or more from line 121, {REPLICA_BINS} needed",
-            bins.len()
-        ));
-    }
     let slope = |f: fn(&(f64, f64, f64)) -> f64| {
         theil_sen(&bins.iter().map(|b| (b.0, f(b))).collect::<Vec<_>>())
     };
-    let (sa, sb) = (slope(|b| b.1), slope(|b| b.2));
-    let per_hour = sb.min(sa) / base;
+    // (the lesser an hour, anonymous, beyond), MB an hour the last two.
+    let per_hour = (bins.len() >= REPLICA_BINS).then(|| {
+        let (sa, sb) = (slope(|b| b.1), slope(|b| b.2));
+        (sb.min(sa) / base, sa, sb)
+    });
+    // A leg that could be judged fails the run at its bound whether or not
+    // the others could: a leak that lifts the last hour is no less one for
+    // a compaction in the last half hour (`reached`: a NaN fails).
+    let at = |x: Option<(f64, f64, f64)>, bound: f64| x.is_some_and(|x| reached(x.0, bound));
     let over = [
-        (rise >= REPLICA_RISE, "the rise"),
-        (per_hour >= REPLICA_SLOPE, "the slope"),
-        (late >= REPLICA_RISE, "the last minutes"),
+        (at(rise, REPLICA_RISE), "the rise"),
+        (at(per_hour, REPLICA_SLOPE), "the slope"),
+        (at(late, REPLICA_RISE), "the last minutes"),
     ]
     .iter()
     .filter(|x| x.0)
     .map(|x| x.1)
     .collect::<Vec<_>>();
+    if over.is_empty() {
+        if rise.is_none() || late.is_none() {
+            return not(too_few);
+        }
+        if per_hour.is_none() {
+            return not(format!(
+                "too few bins: {} ten-minute medians of {REPLICA_BIN_LOOKS} settled quiet looks or more from line 121, {REPLICA_BINS} needed",
+                bins.len()
+            ));
+        }
+    }
     let named = match over.split_last() {
         Some((last, [])) => last.to_string(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => String::new(),
     };
     let mb = |x: f64| x / 1048576.0;
-    (
-        over.is_empty(),
-        format!(
-            "lines 61-120 at {:.1} MB beyond its engine's and {:.1} MB anonymous (the medians of {} settled quiet looks), the last hour at {:.1} and {:.1} ({}): {:+.1} and {:+.1} MB, the lesser {:+.1}% of {:.1} MB ({:+.0}% the bound), its last {REPLICA_TAIL} minutes at {:.1} and {:.1} ({}): the lesser {:+.1}% (the same bound); from line 121 the Theil-Sen slopes of {} ten-minute medians {:+.2} and {:+.2} MB an hour, the lesser {:+.2}% of it an hour ({:+.0}% the bound); {} settled quiet looks, the {REPLICA_SETTLE} after each of its compactions left out{}{peaks}",
-            mb(b0),
-            mb(a0),
-            hour2.len(),
+    let rise_said = match rise {
+        Some((rise, a1, b1)) => format!(
+            "the last hour at {:.1} and {:.1} ({}): {:+.1} and {:+.1} MB, the lesser {:+.1}% of {:.1} MB ({:+.0}% the bound)",
             mb(b1),
             mb(a1),
             hour.len(),
@@ -10558,15 +10607,48 @@ fn replica_memory(minutes: &[Line], peaks: &str) -> (bool, String) {
             rise * 100.0,
             mb(a0),
             REPLICA_RISE * 100.0,
+        ),
+        None => format!(
+            "the last hour not judged, {} settled quiet looks of the {REPLICA_HOUR_LOOKS} it needs ({:+.0}% of {:.1} MB the bound)",
+            hour.len(),
+            REPLICA_RISE * 100.0,
+            mb(a0),
+        ),
+    };
+    let late_said = match late {
+        Some((late, a2, b2)) => format!(
+            "its last {REPLICA_TAIL} minutes at {:.1} and {:.1} ({}): the lesser {:+.1}% (the same bound)",
             mb(b2),
             mb(a2),
             tail.len(),
             late * 100.0,
+        ),
+        None => format!(
+            "its last {REPLICA_TAIL} minutes not judged, {} settled quiet looks of the {REPLICA_HOUR_LOOKS} they need",
+            tail.len()
+        ),
+    };
+    let slope_said = match per_hour {
+        Some((per_hour, sa, sb)) => format!(
+            "from line 121 the Theil-Sen slopes of {} ten-minute medians {:+.2} and {:+.2} MB an hour, the lesser {:+.2}% of it an hour ({:+.0}% the bound)",
             bins.len(),
             mb(sb),
             mb(sa),
             per_hour * 100.0,
             REPLICA_SLOPE * 100.0,
+        ),
+        None => format!(
+            "from line 121 no slope, {} ten-minute medians of {REPLICA_BIN_LOOKS} settled quiet looks or more of the {REPLICA_BINS} it needs",
+            bins.len()
+        ),
+    };
+    (
+        over.is_empty(),
+        format!(
+            "lines 61-120 at {:.1} MB beyond its engine's and {:.1} MB anonymous (the medians of {} settled quiet looks), {rise_said}, {late_said}; {slope_said}; {} settled quiet looks, the {REPLICA_SETTLE} after each of its compactions left out{}{peaks}",
+            mb(b0),
+            mb(a0),
+            hour2.len(),
             rq.len(),
             match over.is_empty() {
                 true => String::new(),
@@ -12737,8 +12819,9 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     // left caught more of an even leak but failed a compaction's kept heap
     // 10 MB larger in every life 89-96% of the time, which the lesser
     // passes. A leak set off by an event is in some lives only, and the
-    // pool's median passes it at any rate: each life is held on its own
-    // too, to its own median (`PRIMARY_LIFE`).
+    // pool's median passes it at any rate: each life of
+    // `PRIMARY_LIFE_LOOKS` quiet looks or more is held on its own too, to
+    // its own median (`PRIMARY_LIFE`).
     //
     // The stretches' rise this replaced -- each stretch of ten quiet looks
     // between two compactions, its first five's median to its last five's,
@@ -12754,7 +12837,9 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     // pooled, and each life judged: its own median lesser and its
     // anonymous memory.
     let (mut lesser, mut beyond, mut follows) = (Vec::new(), Vec::new(), Vec::new());
-    let mut pooled: Vec<(u64, f64, f64)> = Vec::new();
+    // Each pooled life: its number, its own median lesser, its anonymous
+    // memory and its quiet looks.
+    let mut pooled: Vec<(u64, f64, f64, usize)> = Vec::new();
     // Each life's looks: quiet, settled, and those the server's own
     // compactions took (no compact of the run's in the minute) -- what a
     // life too few looks were left in says.
@@ -12869,7 +12954,7 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
         ));
         if quiet.len() >= PRIMARY_LOOKS {
             let (own, base) = life_slopes(&quiet, &mut lesser, &mut beyond, &mut follows);
-            pooled.push((*life, own, base));
+            pooled.push((*life, own, base, quiet.len()));
         }
         // Each backup counted in this life: the five quiet looks before its
         // stream and the five after it in the life.
@@ -12915,7 +13000,7 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     let unjudged = pick(&|i, b| b.span.is_some() && !judged_at(i));
     let unplaced = pick(&|_, b| b.span.is_none());
     let unseen = pick(&|i, b| !b.seen && judged_at(i));
-    let rose = pick(&|i, _| rises.iter().any(|r| r.0 == i && r.1 >= 0.05));
+    let rose = pick(&|i, _| rises.iter().any(|r| r.0 == i && reached(r.1, 0.05)));
     let backups_ok = counted_all.is_empty() || (!rises.is_empty() && rose.is_empty());
     let unplaced_said = match unplaced.len() {
         0 => String::new(),
@@ -12984,10 +13069,18 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
     );
     let pooled_lives = pooled.len();
     let (slope, alone) = (median(&lesser), median(&beyond));
-    let rising = slope >= PRIMARY_SLOPE && alone >= PRIMARY_RISING;
+    // A NaN -- a look whose `rss_anon` read so -- fails each bound rather
+    // than passing it (`reached`).
+    let rising = reached(slope, PRIMARY_SLOPE) && reached(alone, PRIMARY_RISING);
     // A life on its own: a leak in some lives only, which the pool's median
-    // passes at any rate (`PRIMARY_LIFE`).
-    let over: Vec<&(u64, f64, f64)> = pooled.iter().filter(|x| x.1 >= PRIMARY_LIFE).collect();
+    // passes at any rate (`PRIMARY_LIFE`); a life of fewer looks than the
+    // tail was calibrated on is in the pool alone (`PRIMARY_LIFE_LOOKS`).
+    let (guarded, short): (Vec<&(u64, f64, f64, usize)>, Vec<_>) =
+        pooled.iter().partition(|x| x.3 >= PRIMARY_LIFE_LOOKS);
+    let over: Vec<&&(u64, f64, f64, usize)> = guarded
+        .iter()
+        .filter(|x| reached(x.1, PRIMARY_LIFE))
+        .collect();
     // The share of its engine's rise the anonymous memory followed, where
     // the count rose 1 MB or more between two looks: measured only where a
     // quarter of the pairs or more did, as 46-57% did on P6's runs (30% in
@@ -13026,13 +13119,15 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
                     true => format!("{low:.0}"),
                     false => format!("{low:.0}-{high:.0}"),
                 };
-                let by_own = |a: &&(u64, f64, f64), b: &&(u64, f64, f64)| a.1.total_cmp(&b.1);
+                let by_own = |a: &&(u64, f64, f64, usize), b: &&(u64, f64, f64, usize)| {
+                    a.1.total_cmp(&b.1)
+                };
                 let (least, most) = (
                     pooled.iter().min_by(by_own).unwrap(),
                     pooled.iter().max_by(by_own).unwrap(),
                 );
                 let said = format!(
-                    "{pooled_lives} of {} lives of {PRIMARY_LOOKS} quiet looks or more ({PRIMARY_LIVES} needed), their anonymous memory at their first five {bases} MB: over {} pairs of a life's quiet looks, all lives pooled, the median of each pair's lesser rise, of what is beyond what the server holds (its engine's own and its replication feed's, {:.0} MiB at most) and of its anonymous memory less the feed, {:+.1}% of the life's anonymous memory an hour ({:+.0}% the bound, a sound run's below it), of what is beyond alone {:+.1}% ({:+.0}% the bound), failing at or over both; the lives' own lesser from {:+.1}% (life {}) to {:+.1}% (life {}), each failing at or over {:+.0}%; {}{}{}{}{backed_said}{backups_said}{}",
+                    "{pooled_lives} of {} lives of {PRIMARY_LOOKS} quiet looks or more ({PRIMARY_LIVES} needed), their anonymous memory at their first five {bases} MB: over {} pairs of a life's quiet looks, all lives pooled, the median of each pair's lesser rise, of what is beyond what the server holds (its engine's own and its replication feed's, {:.0} MiB at most) and of its anonymous memory less the feed, {:+.1}% of the life's anonymous memory an hour ({:+.0}% the bound, a sound run's below it), of what is beyond alone {:+.1}% ({:+.0}% the bound), failing at or over both; the lives' own lesser from {:+.1}% (life {}) to {:+.1}% (life {}), each of {PRIMARY_LIFE_LOOKS} quiet looks or more failing at or over {:+.0}%{}; {}{}{}{}{backed_said}{backups_said}{}",
                     lives.len(),
                     lesser.len(),
                     cap / 1048576.0,
@@ -13045,6 +13140,22 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
                     pct(most.1),
                     most.0,
                     pct(PRIMARY_LIFE),
+                    match short.is_empty() {
+                        true => String::new(),
+                        false => format!(
+                            ", {} of fewer in the pool alone ({} {})",
+                            short.len(),
+                            match short.len() {
+                                1 => "life",
+                                _ => "lives",
+                            },
+                            short
+                                .iter()
+                                .map(|x| x.0.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    },
                     match follow {
                         Some(k) => format!(
                             "its anonymous memory less the feed followed {k:.2} of its engine's own where that rose ({share_low:.2}-{share_high:.2} the share the bounds were calibrated over)"
@@ -13080,12 +13191,22 @@ fn judge_run(run: &str, attempts: usize, cells: &HashMap<String, HashMap<String,
                 // A pass where its anonymous memory followed the engine's
                 // count by a share the bounds were not calibrated over says
                 // nothing: a sound run's lesser sits higher there, and a
-                // leak lifts the share. A fail stays one.
-                match failed || covered {
-                    true => said,
-                    false => format!(
-                        "NOT JUDGED, the share it followed outside the calibration's: {said}"
+                // leak lifts the share -- so over the range the line names
+                // a leak as one cause, under it only the allocator. A fail
+                // stays one.
+                match follow {
+                    Some(k) if !failed && !covered => format!(
+                        "NOT JUDGED, its anonymous memory less the feed rose {k:.2}x its engine's own count where that rose, {}: {said}",
+                        match k < share_low {
+                            true => format!(
+                                "under the {share_low:.2} the bounds were calibrated from: an allocator the calibration does not cover, a leak only raising the share"
+                            ),
+                            false => format!(
+                                "over the {share_high:.2} the bounds were calibrated to: a leak, or an allocator the calibration does not cover"
+                            ),
+                        }
                     ),
+                    _ => said,
                 }
             }
         },
@@ -19334,7 +19455,7 @@ mod tests {
         let (ok, said) = memory(&flat(&|_, _| 100e6));
         assert!(
             ok && said.starts_with("16 of 16 lives of 10 quiet looks or more (12 needed), their anonymous memory at their first five 95 MB: over ")
-                && said.contains(" +0.0% of the life's anonymous memory an hour (-10% the bound, a sound run's below it), of what is beyond alone +0.0% (+3% the bound), failing at or over both; the lives' own lesser from +0.0% (life 0) to +0.0% (life 15), each failing at or over +35%; its engine's own rose 1 MB or more in 0 of the pairs, under a quarter, so no share of it is judged; "),
+                && said.contains(" +0.0% of the life's anonymous memory an hour (-10% the bound, a sound run's below it), of what is beyond alone +0.0% (+3% the bound), failing at or over both; the lives' own lesser from +0.0% (life 0) to +0.0% (life 15), each of 19 quiet looks or more failing at or over +50%; its engine's own rose 1 MB or more in 0 of the pairs, under a quarter, so no share of it is judged; "),
             "{said}"
         );
         // 10 MB an hour from each start: every life rising.
@@ -19457,7 +19578,7 @@ mod tests {
         assert!(alone > 8.6, "{said}");
         // A leak in some lives only, the pool's median passing it: each
         // life on its own. 1 MB a minute in life 3; 4 MB a minute, +120 MB,
-        // in life 3; 40 MB an hour in lives 1, 5, 9 and 13.
+        // in life 3; 60 MB an hour in lives 1, 5, 9 and 13.
         for (name, anon, lives) in [
             (
                 "1 MB a minute in life 3",
@@ -19476,9 +19597,9 @@ mod tests {
                 "3 (+",
             ),
             (
-                "40 MB an hour in lives 1, 5, 9 and 13",
+                "60 MB an hour in lives 1, 5, 9 and 13",
                 &|m: u64, i: u64| match [1, 5, 9, 13].contains(&((m - 1) / 30)) {
-                    true => 100e6 + i as f64 * 40.0 * MIB / 60.0,
+                    true => 100e6 + i as f64 * 60.0 * MIB / 60.0,
                     false => 100e6,
                 },
                 "1 (+",
@@ -19492,6 +19613,51 @@ mod tests {
                 "{name}: {said}"
             );
         }
+        // Under the bound, which keeps the tail of 16 sound lives' own
+        // medians under 1% of runs: 40 MB an hour in four lives reads +40%
+        // in each, and passes, as it passes the pool.
+        let (ok, said) = memory(&flat(
+            &|m, i| match [1, 5, 9, 13].contains(&((m - 1) / 30)) {
+                true => 100e6 + i as f64 * 40.0 * MIB / 60.0,
+                false => 100e6,
+            },
+        ));
+        assert!(
+            ok && said.contains(
+                " to +40.3% (life 13), each of 19 quiet looks or more failing at or over +50%;"
+            ),
+            "{said}"
+        );
+        // A life of fewer quiet looks than the tail was calibrated on is in
+        // the pool alone: its own median of a few pairs sits further out --
+        // a real life cut to its first ten looks reads +50% in 0.9% of
+        // lives. Life 3, the server compacting on its own through ten of
+        // its lines, leaking 4 MB a minute, passes, and is said.
+        let (ok, said) = memory(&synthetic(480, &|m, x| {
+            if m == 0 || m == u64::MAX || (m - 1) / 30 != 3 {
+                return;
+            }
+            let i = (m - 1) % 30;
+            if (4..14).contains(&i) {
+                x.insert("compacting", 1.0);
+            }
+            x.insert("rss_anon", 100e6 + i as f64 * 4e6);
+        }));
+        assert!(
+            ok && said.contains(" to +146.3% (life 3), each of 19 quiet looks or more failing at or over +50%, 1 of fewer in the pool alone (life 3); "),
+            "{said}"
+        );
+        // A look whose `rss_anon` reads NaN fails its bound rather than
+        // passing it: life 3's own median.
+        let (ok, said) = memory(&flat(&|m, _| match (m - 1) / 30 == 3 {
+            true => f64::NAN,
+            false => 100e6,
+        }));
+        assert!(
+            !ok && said.contains("; RISING in a life on its own: 3 (")
+                && !said.contains("RISING over all lives"),
+            "{said}"
+        );
         // How much of the engine's own rise the anonymous memory takes: a
         // sawtooth that takes `up` of each minute's 1 MB and 0.64 of each
         // compaction's fall. Its share sets where a sound run's lesser sits,
@@ -19533,10 +19699,34 @@ mod tests {
         let (_, said) = memory(&ratchet(0.7, 20.0));
         assert!(
             said.starts_with(
-                "NOT JUDGED, the share it followed outside the calibration's: 16 of 16 lives"
+                "NOT JUDGED, its anonymous memory less the feed rose 1.05x its engine's own count where that rose, over the 1.00 the bounds were calibrated to: a leak, or an allocator the calibration does not cover: 16 of 16 lives"
             ) && said.contains(" +2.8% of the life's anonymous memory an hour")
                 && said.contains("followed 1.05 of its engine's own"),
             "{said}"
+        );
+        // Under the range a sound run is NOT JUDGED, and named so -- but a
+        // leak lifts the share into it, and on this sawtooth a leak of L MB
+        // an hour at 0.60 reads as the sound one at 0.60 + L/60: 15 MB an
+        // hour passes as the sound sawtooth at 0.85 does, within a point.
+        let lesser = |said: &str| -> f64 {
+            said.split(" of the life's anonymous memory an hour")
+                .next()
+                .and_then(|x| x.rsplit(' ').next())
+                .and_then(|x| x.trim_end_matches('%').parse().ok())
+                .unwrap()
+        };
+        let (ok, said) = memory(&ratchet(0.6, 0.0));
+        assert!(
+            !ok && said.starts_with(
+                "NOT JUDGED, its anonymous memory less the feed rose 0.60x its engine's own count where that rose, under the 0.65 the bounds were calibrated from: an allocator the calibration does not cover, a leak only raising the share: 16 of 16 lives"
+            ),
+            "{said}"
+        );
+        let (ok, leaking) = memory(&ratchet(0.6, 15.0));
+        let (sound_ok, sound) = memory(&ratchet(0.85, 0.0));
+        assert!(
+            ok && sound_ok && (lesser(&leaking) - lesser(&sound)).abs() < 1.0,
+            "{leaking}\n{sound}"
         );
         // A run of two hours: four lives, not judged.
         let (ok, said) = memory(&synthetic(120, &|_, _| {}));
@@ -19683,6 +19873,45 @@ mod tests {
         }));
         assert!(
             !ok && said.ends_with("; at or over its bound: the slope"),
+            "{said}"
+        );
+        // A compaction of its own through lines 455-470 leaves its last 30
+        // minutes 9 settled quiet looks: that leg is not judged, and a
+        // sound run is NOT JUDGED for it -- but the legs that have their
+        // looks still fail a leak of 2 MB an hour from minute 61.
+        let compacting = |leak: f64| {
+            synthetic(480, &move |m, x| {
+                if m > 0 && m < u64::MAX {
+                    if (455..=470).contains(&m) {
+                        x.insert("r_compacting", 1.0);
+                    }
+                    x.insert(
+                        "r_rss_anon",
+                        90e6 + m.saturating_sub(60) as f64 * leak / 60.0,
+                    );
+                    x.insert("r_memory_bytes", 30e6);
+                }
+            })
+        };
+        let (ok, said) = memory(&compacting(0.0));
+        assert!(
+            !ok && said.starts_with(
+                "NOT JUDGED, too few looks: 60, 39 and 9 settled quiet looks in lines 61-120, the last hour and its last 30 minutes, 10 needed in each"
+            ),
+            "{said}"
+        );
+        let (ok, said) = memory(&compacting(2.0 * MIB));
+        assert!(
+            !ok && said.contains(
+                ", its last 30 minutes not judged, 9 settled quiet looks of the 10 they need; "
+            ) && said.ends_with("; at or over its bound: the rise and the slope"),
+            "{said}"
+        );
+        // A NaN fails each bound rather than passing it.
+        let (ok, said) = memory(&run(&|_| (f64::NAN, 30e6)));
+        assert!(
+            !ok && said
+                .ends_with("; at or over its bound: the rise, the slope and the last minutes"),
             "{said}"
         );
         // Two hours: not judged.
