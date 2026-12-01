@@ -909,92 +909,24 @@ page cache and faults.
 memory at +5.2% in its life 4: from minutes 137 to 139 its anonymous
 memory stepped +7.3 and +8.8 MB and the engine's count
 (`fennec_memory_bytes`) +13.9 MB at 140 alone, so that three of the
-stretch's last five looks stood higher beyond what the server holds. Of
-its 16 lives 13 fell; the engine's count stepped with the anonymous
+stretch's last five looks stood higher beyond what the server holds; of
+its 16 lives 13 fell, and the engine's count stepped with the anonymous
 memory's +11-15 MB steps in the same minute 13 times, a minute later 18
-times, and +7 MB alone 23 times: one look moved what is beyond by more
-than the 6.3 MB the bound was. No order of the two reads makes such a
-step: the look read `RssAnon` first and the metrics seconds later, the
-replica's look -- a container's run -- between them, which could only
-have the engine's count take in what it grew by after the anonymous
-memory was read, and look early. Each server's metrics are now read as
-its look returns, its `RssAnon` the look's last read, which narrows that
-and no more. The steps a look late are the engine's own accounting:
-`fennec_memory_bytes` is computed as the metrics are read (fennec-http's
-`metrics.rs`), from what the engine holds, so what it takes while it
-builds a structure it does not yet hold -- life 4's docs graph, rebuilt in
-minute 139, the count's step at 140 -- is anonymous memory a look before
-it is counted. So a stretch's rise is the lesser of its looks as read and
-with each look credited the engine's step at the look after it -- the
-last look of the stretch as read -- as a backup is held to the lesser of
-two rises (below); but only the part of that step its anonymous memory,
-less the feed, did not take at that same look, and no more than the look
-took ahead of the count: the lesser of what its anonymous memory, less
-the feed, and what is beyond rose by over the three looks up to it --
-life 4's +7.3 and +8.8 MB came two looks before the count's step. A step
-the anonymous memory took with the count was on time, and credited to
-the look before it hid what else that look's memory took: credited
-whole, a leak riding the engine's own steps passed -- +3 MB at each of
-three +6 MB steps read +0.0% (+9.4% as read), four steps of +4 MB with
-+3 MB beside each +3.1% (+9.4%), and +2.5 MB three times between two
-+8 MB steps +3.9% (+7.8%). Bounded by the step alone, a credit reached a
-running minimum of two looks, so that a leak hid behind two dips of the
-count's own in a stretch's last five looks where as read it takes three:
-the count up 6 MB at lines 77 and 79 with the anonymous memory flat, and
-down again, passed a 6 MB leak at +0.0% (+9.4%) and a 9 MB one at +0.0%
-(+14.0%), the count up at 77-78 the same, and up 6 MB at 78 with the
-anonymous memory +3 MB at +4.7% (+9.4%). The anonymous memory's rise
-bounds each of those, but alone it still passed a staircase -- the count
-up 6 MB at 77 and 79, the anonymous memory catching up at 78 and 80 -- at
-+0.0% (+9.4%): the count's step at 79 was credited to 78, whose
-anonymous memory had risen to meet the count's earlier step, not ahead
-of it. What is beyond did not rise over those looks, so the lesser of the
-two credits nothing there; what is beyond's rise alone would pass the
-count up 6 MB at 76 and back at 77, then up at 80, the anonymous memory
-flat -- what is beyond rose with nothing taken. Each fails now. The
-run's most reads +3.7% so (+4.1% bounded by the step alone, +5.2% as
-read), and every life passes; of the 18 runs judged again, no verdict
-moves, and no line of their reports differs from the anonymous memory's
-bound alone. Every look is judged, a step or not: judging only the looks where
-nothing stepped would never see a leak that grows in steps. A leak still
-fails both ways: the anonymous memory +8 MB every five looks with the
-engine's count flat reads the same aligned, and so does a smooth +6% of a
-stretch; the engine's own growth the same look, what it holds, passes
-(`the_engines_step_a_look_late_is_no_rise_and_a_leak_still_fails`). The
-bound stays 5%.
-
-Still open, at a minute's resolution: two dips of what is beyond the
-server's figure in a stretch's last five looks, each the count stepping
-before the anonymous memory, and one look between them credited,
-wherever the leak lands. Landing before the dips: the count up 6 MB at
-line 76, the anonymous memory catching up at 77, up 6 MB more at 80, the
-stretch's last -- that is, the anonymous memory taking 6 MB at 77 that
-the count says three looks late, as life 4's did two. The look of 79 is
-credited, and a 6 MB leak passes at +0.0% (+9.4%) behind the dips of 76
-and 80. Landing inside them, a leak pays for its own credit: the count
-up 6 MB at 76 with the anonymous memory flat, the anonymous memory
-taking that step and a 9 MB leak at 77, the count's step at 80 not taken
--- what 79 rose by over the three looks up to it is the leak's and the
-step's, so it is credited the step, and the leak passes at +4.7%
-(+14.0%), as a 15 MB one does behind 12 MB steps (+23.4%). A window of
-four or five looks closes the first shape alone. Neither hides a leak by
-more than one credit: the judged rise is at least the rise as read, less
-the largest credit among the last five looks -- a credit only lowers its
-own look's figure, so the first five's median falls with theirs and the
-last five's by no more than the largest -- and a credit is never more
-than the count's next step. So a leak the credit hides stays under one
-count step plus 5% of the life's memory: behind 6 MB steps a 10 MB leak
-fails, behind 12 MB steps a 16 MB one. In life 4, of 126 MB at the
-stretch's start, the count's steps of +7-15 MB would let a leak of some
-13-21 MB pass so. The real run never stepped the count before the
-anonymous memory twice in a stretch's last five looks: it stepped in the
-same minute 13 times and a minute late 18 times. The test holds both
-shapes as they stand, every one judged before any is asserted, so that a
-change closing one says so and names the other still open. One shape
-outside the credit hides a leak as read: the count catching up 18 MB
-with the anonymous memory flat over a stretch's first looks pulls the
-as-read baseline, the median of its first five, down 12 MB, so a 9 MB
-leak reads +4.7%, with the credit or without.
+times, and +7 MB alone 23 times. No order of the two reads makes such a
+step: the count is computed as the metrics are read, from what the engine
+holds, so what it takes while it builds a structure it does not yet hold
+-- life 4's docs graph, rebuilt in minute 139 -- is anonymous memory a
+look before it is counted. Each server's metrics are read as its look
+returns, its `RssAnon` the look's last read, which narrows the early case
+and no more. #705 credited each look of a stretch the engine's step at the
+next, bounded by what the look took ahead of the count, and named two
+shapes a leak could still hide behind; judged over every pair of a run's
+lives pooled ("The primary's lives pooled", below), a look a step late is
+in 2 of a life's ~22 looks' pairs and the credit moved the pooled medians
+-0.5 to +0.6 points against a margin of 3.4, so it went with the
+stretches' rise, its open shapes with it
+(`the_engines_step_a_look_late_is_no_rise_and_a_leak_still_fails`: the
+late step in every life passes, leaks in every life fail).
 
 **The disk apart from the servers.** Under `--sync always` every write
 waits for its fsync. The same run's steady p99 by hour was 63, 77, 287,
@@ -2110,25 +2042,28 @@ reference hour can lift the bar -- with three compacts in an hour one of
 them decides nothing, and the line names them for a reader to weigh. The
 reference hour of P6's run at 50% held two (minutes 61 and 81, at 1.01
 and 1.03 cores), its median the quiet one's of minute 101, 0.38 s. The file at most 2.2 times the live bytes every minute; the primary's
-`rss_anon` beyond what the server holds by its own account grown less
-than 5% of its `rss_anon` within each life (it is killed every 30
-minutes) and between two compactions, from the median of a stretch's
-first five quiet looks from the life's fifth line to the median of its
-last five, the lesser of that and the same with each look credited the
-engine's step at the look after, less what its anonymous memory took at
-that look, up to what it took ahead of the count over the three looks
-before ("The engine's count a look late", above) -- what it holds being its engine's
+memory, killed every 30 minutes so that a leak starts again with each
+life: over every pair of a life's quiet looks from its fifth line, all
+lives pooled, the median of each pair's lesser rise -- of its `rss_anon`
+beyond what the server holds by its own account and of its `rss_anon`
+less the feed, a share of the life's `rss_anon` an hour -- under -10%, or
+the same of what is beyond alone under +3%, twelve lives of ten quiet
+looks judged at least (`life_slopes`, "The primary's lives pooled",
+below) -- what it holds being its engine's
 tables and indexes (`memory_bytes`) and its replication feed
 (`feed_held`): the records appended since the open, up to
 `--replication-buffer`, and the feed's index of them (three `u64`s a
 record in vectors grown by doubling, 48 bytes at most, the records counted
 by `seq`), a minute's appends its file's growth and a compacted minute the
 life's median, the life the records were loaded in full from its first
-line -- and the replica's, never killed and its feed full by the first
-hour's end, beyond its engine's own (`r_memory_bytes`), from the median of
-its first five settled quiet looks from minute 60 to the median of every
-five in a row after between two of its compactions, against 5% of its
-`r_rss_anon` at the first five -- each line saying beside it, not
+line -- and the replica's, never killed: the lesser of two rises from the
+median of its settled quiet looks in lines 61-120 to the median of the
+last hour's, beyond its engine's own (`r_memory_bytes`) and of its
+`r_rss_anon`, under 3% of its `r_rss_anon` in lines 61-120, and the
+lesser of the two Theil-Sen slopes over the ten-minute medians of those
+looks from line 121 on, under 1% of it an hour (`replica_memory`, "The
+replica's step", below), a run without an hour from line 61 before its
+last not judged -- each line saying beside it, not
 judged, the most its looks a second found: the most anonymous memory and
 dirty pages and the minute whose two came nearest `--memory` (`peaks`;
 the criterion holds growth, and a server the limit killed fails its own
@@ -2262,16 +2197,13 @@ are there to prevent. The line says how many looks it left out, and
 which, how many of the backups it counted it judged and the most one
 rose, and names those at 5% or more, those judged from the minute they
 were asked alone and those not judged.
-The replica's are not left out: the backup reads the primary. The third dry
-run of 2026-11-24's replica stood 65-72 MB beyond its engine's through
-the second hour and 73-75 MB in the two to four looks after each of its
-three compactions, its engine's own down from 50-60 MB to 26-31 at each;
-read in fives across one -- minutes 104-107 with 114-116, and 105 a
-minute its engine's own dipped 10 MB -- it failed at +6.6% of its 118 MB,
-its last five settled looks at +2.5%. Settled and between compactions,
-the most was +4.9% (minutes 81-85), within the bound by 0.1 MB: the
-engine's own figure moves 10-15 MB from one minute to the next, and three
-low minutes in a row (42-44 MB, 82-84) move the line nearly as far.
+The replica's are not left out: the backup reads the primary. The
+replica's memory was first judged in fives against its first five
+settled looks from minute 60, and its third dry run of 2026-11-24 failed
+at +6.6% of 118 MB on five looks read across one of its compactions
+(minutes 104-107 and 114-116), its engine's own figure moving 10-15 MB
+from one minute to the next: whence `REPLICA_SETTLE`, and the hours'
+medians of "The replica's step" (below).
 Judged on `rss_anon` alone, the dry run of 2026-11-22 failed
 every life of the primary, the most +75.9%: the feed starts empty at each
 open and fills to its 64 MiB at the file's append rate, 3 MB a minute at
@@ -2289,14 +2221,14 @@ beyond what was held flat at 12-16 MB through minutes 65-80, 26 MB after
 the compaction of minutes 81-86 -- the engine's own down from some 60 MB
 to 40-48 at it -- and flat again; the other lives' compactions moved it
 5 MB at most, and the replica's, never killed, settled at 70-78 MB beyond
-its engine's through four compactions of its own. A leak grows inside a
-stretch; the largest step across a compaction is said beside the verdict,
-where one a compaction of every life made would show. A life with no
-stretch of ten quiet looks between two compactions
-is not judged, and a run none of whose lives has ten -- the server's own
+its engine's through four compactions of its own. So the primary's
+lives were judged between compactions, and are now pooled ("The
+primary's lives pooled", below), the largest step across a compaction
+said beside the verdict; a run with fewer than twelve lives of ten quiet
+looks from their fifth line -- a dry run's four, or the server's own
 compactions taking most minutes, which depends on the data and the memory
--- fails the line as "NOT JUDGED, too few quiet looks", each life's quiet
-and settled looks and those the server's own compactions took beside it,
+-- fails the line as "NOT JUDGED, too few lives", each life's quiet and
+settled looks and those the server's own compactions took beside it,
 never as a leak; threads and descriptors less the
 connections open within 2 of their run's median, for both, and the
 primary's within 2 from the median of a life's first five looks to its last
@@ -2433,6 +2365,217 @@ passed. Each criterion has a synthetic run of lines that passes it and one
 that breaks it alone, and each finding of the reviews a run that breaks it
 or a right server's run it passes
 (`the_report_passes_a_good_run_and_fails_each_criterion_alone`).
+
+**The replica's step.** P6's run of 2026-11-30 at 50% (p6e-salways-50)
+failed the replica's memory at +12.4% of 119 MB, judged then from the
+median of its first five settled quiet looks from minute 60 to the median
+of every five in a row after between two of its compactions, against 5%.
+Every replica of P6's seven runs steps once, +13 to +25 MB beyond its
+engine's, at the first compaction or replacement of its file where its
+engine's own falls 10-17 MB and the allocator keeps the heap -- that
+heap's high-water mark, which later compactions reuse -- and is flat
+after it; its anonymous memory does not step with it (-1.9 MB at p6e's,
+the +3 to +8 MB at the minute-30 steps hour 1's loading). Six came at
+minutes 29-61, before or at that base; p6e's came at minute 91, at the
+primary's kill, the replica's file from 1 524 to 1 069 MB and its
+engine's own from 59.6 to 32.6 MB with neither `r_compacting` nor
+`r_auto_compacts` set, so the base passed or failed a run on the step's
+timing: drawn again by hour blocks (below) it failed 17-28% of sound
+runs. The replica is now held to the lesser of two rises from the median
+of its settled quiet looks in lines 61-120 -- #708's reference hour, the
+replica fed by then -- to the median of the last hour's: of what is beyond
+its engine's own and of its `r_rss_anon`, as #703 holds a backup of the
+primary's. The step raises the first and not the second, the engine's own
+growth the second and not the first, and a leak both. A step or a look
+a minute late moves an hour's median by a rank of some 47, so #705's
+credit is not taken: applied, it moved the rise 0.3 points at most and
+the slope 0.04 MB an hour, and no verdict. Beside it, growth that goes on
+is held by the lesser of the two Theil-Sen slopes over the ten-minute
+medians of those looks from line 121 on (three looks a bin, six bins at
+least), which a step in the first 29% of its window does not move:
+`REPLICA_RISE` 3% of the anonymous memory in lines 61-120, `REPLICA_SLOPE`
+1% of it an hour (`replica_memory`,
+`the_replicas_memory_is_its_lesser_rise_from_lines_61_120_and_its_slope_after`).
+A pseudo-run is one real run's lines 61-120, its warm-up as it came, and
+six plateau hours drawn with replacement -- from every run (pooled) or
+from that run's own -- laid on that run's plateau, the six 8-hour runs
+and p6e-salways-80's complete hours 2-4 giving 7 warm-ups and 38 plateau
+hours; a leak of r MB an hour is added from minute 61 to both figures,
+1 000-2 000 draws each (pooled / same run):
+
+| rule | sound runs failed | 1 MB/h caught | 2 MB/h | 5, 10 MB/h | a late step, p6e's / p6c-s250-80's |
+|---|---|---|---|---|---|
+| then: fives against minutes 60-64, 5% | 27.6 / 16.6% | 89 / 97% | 100% | 100% | any after the base |
+| beyond alone, lines 61-120 to the last hour, 5% | 0.5 / 0.0% | 32 / 33% | 100% | 100% | 100 / 100% |
+| the lesser rise, 5% | 0.0 / 0.0% | 12 / 7% | 98 / 94% | 100% | 0.0 / 2.2% |
+| the lesser rise, 4% | 0.0 / 0.0% | 39 / 44% | 99.7 / 97.6% | 100% | 0.6 / 3.1% |
+| the lesser rise, 3% | 0.2 / 0.0% | 63 / 69% | 100% | 100% | 1.2 / 7.3% |
+| the lesser rise 3% or the lesser slope 1% an hour | 0.2-0.6 / 0.0% | 64-66 / 69-70% | 100% | 100% | 1.4 / 9.2% |
+
+The rule takes the last row: 0.5 MB an hour is caught 5-7% of the time,
+1 MB 65-70%, 1.5 MB 97-98%, 2 MB and more always; with the slope a leak
+of 2 MB an hour from minute 240 is caught 93% of the time, by the rise
+alone 79%. Over the 126 ordered pairs of real hours 2-8 of the six runs,
+taken as reference and last, the lesser rise is +0.8% at the most, where
+what is beyond alone reaches 3% at 6 of the 36 pairs of lines 61-120 and a
+later hour, all p6e's. A late step is the
+open risk: moved to minutes 180-400, a step whose anonymous memory rises
+with it, as p6c-s250-80's (+12.9 MB beyond, +1.6 anonymous), fails 9.2%
+of runs at the worst of four places; none of the seven runs stepped after
+minute 91, so at the 95% bound of none in seven (some 35%) that is 3.2%
+of runs at worst, about 1% at Laplace's one in nine. The lesser gives up
+a leak by however much the engine's own count falls between the two
+hours where that fall is heap the allocator handed back (8 MB in p6e's,
+hour 2 to hour 8), as a leak first served from kept heap does not raise
+the anonymous memory; from hour 3 on the engine's own holds at 40-50 MB
+in every run. Out of reach: a leak under about 1 MB an hour -- seven
+hours of it are 7 MB against hours whose medians move some ±1 MB beyond
+the engine's and ±2-3 MB anonymous -- though 1 MB an hour, a third of
+the time missed, is 24 MB a day (19% of the plateau) and 168 MB a week.
+What the replica covers is the code the two servers share: the engine's
+structures and every index's writes through `apply` at the primary's
+write rate, the append and its own compactions, and the HTTP read path,
+so a leak a write in shared engine code shows at 1-1.5 MB an hour (some
+0.3-0.5 B a write at 50%), a leak a read at the 1/11 of the primary's
+reads that go through it. Not done here: settling the looks after a
+replacement of the replica's file no flag marks (`r_file` 15% smaller),
+which moves the rise 0.4 points at most and no verdict, and costs some
+runs 10-20% of their looks. A dry run's 120 lines have no hour from line
+61 before their last, and are not judged, as their p99 is not. Judged
+again from the results, every 8-hour run passes, p6e-salways-50 at -1.5%
+(what is beyond alone +3.9%) and +0.01% an hour, the seven at -2.6 to
++0.2% and -0.31 to +0.06% an hour.
+
+**The primary's lives pooled.** P6's run of 2026-12-01 at 80%
+(p6e-salways-80) failed the primary's memory, judged then within each
+life between compactions -- each stretch of ten quiet looks or more, the
+median of its first five to its last five's, the most over the lives
+against 5%, the lesser of that and #705's credit -- at +6.4% in its life 4:
+the anonymous memory +14 MB at minute 131 (130.2 to 144.2 MB) with the
+engine's count flat, after the count's own +8.6 MB at 129, and held
+through the compaction of minute 137. One stretch of 97 decided it: drawn
+again by lives -- 16 a run, with replacement, from every run (pooled) or
+from one run's own, 2 000 draws, the six 8-hour runs and p6e-salways-80's
+complete lives 105 in all -- the stretches failed 12.4-13.7% of sound
+runs, 47% with that step put in one life of 16 at a random minute, and
+caught a leak in every life of 10 MB an hour 31-39% of the time, of 20 MB
+35-44%: a stretch is 10-16 looks, its two medians 5-11 minutes apart. A
+kill starts a new process, so a leak starts again with each life and is in
+every life, where a step of the allocator's is in one. So every pair of a
+life's quiet looks from its fifth line, all lives pooled -- some 4 000-4 800
+a run -- gives its rise as a share of the life's anonymous memory (the
+median of its first five quiet looks) an hour, and the run fails where
+the median of each pair's lesser rise, of what is beyond what the server
+holds and of its anonymous memory less the feed, is at or over -10% an
+hour and the same of what is beyond alone at or over +3%
+(`PRIMARY_SLOPE`, `PRIMARY_RISING`, `life_slopes`,
+`the_primarys_lives_are_pooled_so_a_leak_in_every_life_fails_and_one_lifes_step_passes`).
+What is beyond is a sawtooth in a sound life: within a stretch the engine's
+own grows back into heap the allocator kept and what is beyond falls, -10.4
+MB an hour at the median of 219 stretches (the runs' -6.5 to -23), the
+anonymous memory less the feed rising +64.8 MB an hour; across a compaction
+what is beyond steps up +3.4 MB and the anonymous memory less the feed
+falls 8.6 MB (128 compactions); the feed is 67.9-68.0 MB at every quiet
+look of every P6 run, and moves no slope. Held to what is beyond alone,
+pooled, sound runs read +0.8 to +5.7% an hour, the pairs across each
+life's first compaction -- the new process's high-water mark -- lifting
+it, and a compaction's step 5 MB larger in every life fails it 84.5% of the
+time (10 MB 91.6%, 20 MB 95.5%); the lesser of the two pooled medians is
+what is beyond's on every run, the anonymous memory's (+5.4 to +15.6% an
+hour) never under it. Each pair's lesser takes the anonymous memory's fall
+across a compaction instead.
+
+The lesser reads below zero in a sound life, so its bound is below zero.
+What is beyond being the anonymous memory less the feed and the engine's
+own, a pair's lesser is what is beyond plus whatever the engine's own fell
+between the two looks: where the count rose, what is beyond; where it
+fell, the anonymous memory less the feed. And that memory follows the
+engine's own count only part of the way, either way -- the engine grows
+back into heap the allocator kept, and the allocator keeps part of what it
+lets go of: over every pair of a life's quiet looks whose count moved 1 MB
+or more, the median of the anonymous memory's move over the count's is
+0.74 across the seven runs' 112 lives, 0.81 where the count rose and 0.64
+where it fell, 111 of the lives between 0 and 1. With the anonymous memory
+k of the count, a pair's lesser is (k - 1) times the count's rise or k
+times its fall: below zero wherever the count moved. Pooled over the seven
+runs, the pairs whose count rose within a stretch (39% of them) read -13.7%
+an hour, across a compaction (16%) -1.8%, those whose count fell within a
+stretch (10%) -26.3% and across one (35%) -22.2%, so the runs read -13.4
+to -16.1% an hour. It is the lives' shape and not the looks' noise: each
+stretch replaced by its Theil-Sen lines reads -9.7 to -12.7%, the looks
+shuffled within each life -17.9 to -21.6%, and the anonymous memory made
+to follow the count whole 0. A memory flat in every respect reads 0 too,
+over the bound -- hence the second leg, what is beyond alone under +3%,
+which passes it. In P6's runs what is beyond reads 14.7-21.0 points over
+the lesser, so a leak that lifts the lesser to -10% has lifted what is
+beyond past +3% and the first leg decides; a run whose lives read the two
+alike -- its pairs within a stretch, where what is beyond falls,
+outnumbering those across a compaction -- would be held by the second, as
+the synthetic sawtooth whose anonymous memory is 0.75 of its count both
+ways is: it reads -20.8% on both, and passes 10 MB an hour in every life
+at -6.2% where 20 MB fails. A change that made the anonymous memory follow
+the count whole, an allocator handing back what the engine lets go, would
+move a sound run's lesser to about 0, over the bound, its verdict then the
+second leg's.
+
+The bounds are the least that keep false fails at or under 3% in both
+schemes, the first set on a round figure, by lives drawn again as above,
+a leak of L MB an hour added to the anonymous memory from each life's
+first line (pooled / same run):
+
+| over the 16 lives | bound | sound runs failed | caught at 1, 2, 5, 10, 20, 40 MB/h |
+|---|---|---|---|
+| then: the most of the stretches' rises | 5% | 13.7 / 12.4% | 14 15 14 39 44 100 / 11 13 12 31 35 82% |
+| what is beyond alone, pooled | +8.6%/h | 2.1 / 2.8% | 3 7 36 95 100 100 / 6 14 43 87 100 100% |
+| each pair's lesser, pooled | -10.8%/h | 1.9 / 2.9% | 5 11 53 99 100 100 / 7 14 50 96 100 100% |
+| each pair's lesser, and what is beyond alone at +3%/h | -10%/h | 1.1 / 1.2% | 2 5 36 96 100 100 / 3 7 36 91 100 100% |
+
+-10 rather than -10.8: seven runs is few, and the nearest sits 2.6 points
+from -10.8; with 12 lives -10 fails 1.9-2.3% of sound runs; the shapes
+below fare 1-8 points worse at -10.5; and 10 MB an hour is caught 91-96%
+of the time against 96-99%. Half the runs are caught at about 6 MB an
+hour (3 MB 12-15%, 4 MB 20-24%, 8 MB 77-83%); a leak a write, 2 B a write
+56% of the time at 50% of the peak and 89% at 80%, 3 B 95-100%. Fewer
+lives fail more sound runs -- 16 lives 0.8-1.1%, 12 1.9-2.3%, 8 4.5-4.9%,
+4 12-13% -- so a run with fewer than 12 is not judged: a dry run's four,
+as its p99 is not. Shapes no leak makes, 1 200 draws of one run's lives
+(the stretches then / what is beyond alone, pooled, at +8.6% / this rule):
+
+| shape | then | beyond alone | this rule |
+|---|---|---|---|
+| none | 13.2% | 5.8% | 1.4% |
+| +14 MB anonymous, the engine flat, in 1 / 2 / 4 lives of 16 | 46.9 / 65.8 / 83.9% | 9.5 / 20.0 / 43.4% | 4.5 / 8.4 / 24.5% |
+| a compaction's step 5 / 10 / 20 MB larger in every life | 13.8 / 9.5 / 11.1% | 84.5 / 91.6 / 95.5% | 10.5 / 13.8 / 12.9% |
+
+A step in 8 or 16 of 16 lives fails it 80-100% of the time: a leak of one
+event a life. A step taken once early in each life and held passes -- a
+third of a life's pairs cross a step at its tenth line, and the median is
+the others' -- as memory a process takes once does: recovery after `kill
+-9`, `fennec verify`, the first reads' warming, constant within a life and
+bounded, once a process. #705's credit moved the pooled medians -0.5 to
++0.6 points on the 8-hour runs, against a margin of 3.4, and was dropped
+with the stretches. Out of reach with lives of 30 minutes: a leak under
+about 5 MB an hour, 4% an hour -- 3 MB is caught 12-15% of the time, 2 MB
+at the rate sound runs fail -- as a life gives some 25 minutes of quiet
+looks, 2 MB an hour adds under 1 MB against a sawtooth of ±10 MB, and the
+sound runs' centre moves 2.6 points (3.3 MB an hour) between runs; yet
+5 MB an hour is 120 MB a day, the primary's whole plateau again each day.
+The replica's rule reaches 1-1.5 MB an hour in the code the two share
+("The replica's step"); what the primary alone runs -- the HTTP writes and
+the commit path ahead of the sink, the replication feed and the backup's
+stream, the 64 subscriptions, `match` and `near`, the `@ttl` sweeps and
+each kill's open and recovery -- the pooled rule's 5-6 MB alone. The
+recommended follow-up, not done here: a cell of its own of the same 8
+hours with `--kill-every 0` and `--kill-in-compact-every 0`, its primary
+judged by the replica's rule -- the lesser of what is beyond what it holds
+and of its anonymous memory less the feed, from lines 61-120 to the last
+hour under 3%, and the slope from line 121 under 1% an hour -- which
+consecutive lives standing for a primary never killed bring to some 2-3 MB
+an hour over four hours and 1 MB over six; its cost one more 8-hour run a
+round, or one a week, and no change to P6's kills. Judged again from the
+results, every 8-hour run passes at -13.4 to -16.1% an hour (what is
+beyond alone +0.8 to +5.7%), p6e-salways-80 at -16.1% (+4.5%) over 16
+lives, and p6c-s250-80 now judges 16 lives where its stretches judged 8.
 
 Not measured: the servers outside Docker's VM (the soak's kill, cgroup and
 `/proc` looks are Linux containers'), a primary under a failover (P5's),
