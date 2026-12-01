@@ -2047,8 +2047,10 @@ life: over every pair of a life's quiet looks from its fifth line, all
 lives pooled, the median of each pair's lesser rise -- of its `rss_anon`
 beyond what the server holds by its own account and of its `rss_anon`
 less the feed, a share of the life's `rss_anon` an hour -- under -10%, or
-the same of what is beyond alone under +3%, twelve lives of ten quiet
-looks judged at least (`life_slopes`, "The primary's lives pooled",
+the same of what is beyond alone under +3%, and each life's own median of
+it under +35%, twelve lives of ten quiet looks judged at least and a pass
+whose `rss_anon` less the feed followed its engine's own rise by a share
+outside 0.65-1.00 NOT JUDGED (`life_slopes`, "The primary's lives pooled",
 below) -- what it holds being its engine's
 tables and indexes (`memory_bytes`) and its replication feed
 (`feed_held`): the records appended since the open, up to
@@ -2061,9 +2063,10 @@ median of its settled quiet looks in lines 61-120 to the median of the
 last hour's, beyond its engine's own (`r_memory_bytes`) and of its
 `r_rss_anon`, under 3% of its `r_rss_anon` in lines 61-120, and the
 lesser of the two Theil-Sen slopes over the ten-minute medians of those
-looks from line 121 on, under 1% of it an hour (`replica_memory`, "The
-replica's step", below), a run without an hour from line 61 before its
-last not judged -- each line saying beside it, not
+looks from line 121 on, under 1% of it an hour, and the lesser rise to
+the median of its last 30 minutes under the same 3% (`replica_memory`,
+"The replica's step", below), a run without an hour from line 61 before
+its last NOT JUDGED -- each line saying beside it, not
 judged, the most its looks a second found: the most anonymous memory and
 dirty pages and the minute whose two came nearest `--memory` (`peaks`;
 the criterion holds growth, and a server the limit killed fails its own
@@ -2396,6 +2399,15 @@ least), which a step in the first 29% of its window does not move:
 `REPLICA_RISE` 3% of the anonymous memory in lines 61-120, `REPLICA_SLOPE`
 1% of it an hour (`replica_memory`,
 `the_replicas_memory_is_its_lesser_rise_from_lines_61_120_and_its_slope_after`).
+Neither sees a leak that starts in the last half hour: the last hour's
+median is the look of its 30th minute, minute 450 of an 8-hour run, and
+the Theil-Sen slope leaves out its last 29% of bins as its first, so a
+review's leak of 60 MB an hour from minute 450 passed at +1.2%, of 120 MB
+from 455 at +0.0%, and from 440 it took some 15 MB an hour to fail. So
+the median of the last 30 minutes' settled quiet looks (`REPLICA_TAIL`)
+is held to the same lesser rise against lines 61-120 and the same 3%. On
+the seven runs it reads -2.9% to +0.5%, and every half hour from line
+121 taken as the last -6.2% to +0.9%.
 A pseudo-run is one real run's lines 61-120, its warm-up as it came, and
 six plateau hours drawn with replacement -- from every run (pooled) or
 from that run's own -- laid on that run's plateau, the six 8-hour runs
@@ -2411,6 +2423,27 @@ hours; a leak of r MB an hour is added from minute 61 to both figures,
 | the lesser rise, 4% | 0.0 / 0.0% | 39 / 44% | 99.7 / 97.6% | 100% | 0.6 / 3.1% |
 | the lesser rise, 3% | 0.2 / 0.0% | 63 / 69% | 100% | 100% | 1.2 / 7.3% |
 | the lesser rise 3% or the lesser slope 1% an hour | 0.2-0.6 / 0.0% | 64-66 / 69-70% | 100% | 100% | 1.4 / 9.2% |
+| the same, or the last 30 minutes' lesser rise 3% | 0.4 / 0.0% | 74 / 74% | 100% | 100% | |
+
+The last row's draws are p6e-salways-80's complete eight hours with the
+six, 1 000 a scheme; the last 30 minutes' leg fails no draw the rise or
+the slope did not, and a late step's anonymous +1.6 MB is under its
+bound. A leak that starts late, caught before the leg and with it
+(pooled / same run):
+
+| a leak from minute | 5 MB/h | 10 MB/h | 20 MB/h | 40 MB/h | 60 MB/h | 120 MB/h |
+|---|---|---|---|---|---|---|
+| 420 | 2 to 33 / 29% | 55 to 85 / 90% | 99 to 100% | 100% | 100% | 100% |
+| 440 | 1 to 3 / 0% | 2 to 37 / 38% | 24 to 90 / 94% | 79 to 100% | 96 to 100% | 100% |
+| 450 | 1 to 2 / 0% | 1 to 4 / 0% | 2 to 50 / 51% | 9 to 92 / 94% | 23 to 100 / 96% | 38 to 100% |
+| 460 | 1 / 0% | 1 to 2 / 0% | 1 to 4 / 0% | 2 to 16 / 18% | 2 to 38 / 45% | 2 to 67 / 62% |
+
+The median of the last 30 minutes is the look of their 15th, so a leak
+that starts in a run's last 15 minutes is seen by no leg at any rate;
+half the runs are caught at some 7 MB an hour from minute 420, 13 MB from
+440, 20 MB from 450 and 80 MB from 460. A bound of 2% would catch more --
+5 MB an hour from 420 53-60% of the time -- at 1.3% of pooled draws
+failed.
 
 The rule takes the last row: 0.5 MB an hour is caught 5-7% of the time,
 1 MB 65-70%, 1.5 MB 97-98%, 2 MB and more always; with the slope a leak
@@ -2441,10 +2474,11 @@ reads that go through it. Not done here: settling the looks after a
 replacement of the replica's file no flag marks (`r_file` 15% smaller),
 which moves the rise 0.4 points at most and no verdict, and costs some
 runs 10-20% of their looks. A dry run's 120 lines have no hour from line
-61 before their last, and are not judged, as their p99 is not. Judged
+61 before their last, and are NOT JUDGED, as their p99 is not. Judged
 again from the results, every 8-hour run passes, p6e-salways-50 at -1.5%
 (what is beyond alone +3.9%) and +0.01% an hour, the seven at -2.6 to
-+0.2% and -0.31 to +0.06% an hour.
++0.2% and -0.31 to +0.06% an hour, their last 30 minutes at -2.9 to
++0.5%.
 
 **The primary's lives pooled.** P6's run of 2026-12-01 at 80%
 (p6e-salways-80) failed the primary's memory, judged then within each
@@ -2552,7 +2586,10 @@ event a life. A step taken once early in each life and held passes -- a
 third of a life's pairs cross a step at its tenth line, and the median is
 the others' -- as memory a process takes once does: recovery after `kill
 -9`, `fennec verify`, the first reads' warming, constant within a life and
-bounded, once a process. #705's credit moved the pooled medians -0.5 to
+bounded, once a process. Where the step lands moves the pool's median
+only where half its pairs or more cross it, a narrow window: on the flat
+synthetic run +8 MB at every life's 15th line passes and at its 22nd
+fails. #705's credit moved the pooled medians -0.5 to
 +0.6 points on the 8-hour runs, against a margin of 3.4, and was dropped
 with the stretches. Out of reach with lives of 30 minutes: a leak under
 about 5 MB an hour, 4% an hour -- 3 MB is caught 12-15% of the time, 2 MB
@@ -2576,6 +2613,81 @@ round, or one a week, and no change to P6's kills. Judged again from the
 results, every 8-hour run passes at -13.4 to -16.1% an hour (what is
 beyond alone +0.8 to +5.7%), p6e-salways-80 at -16.1% (+4.5%) over 16
 lives, and p6c-s250-80 now judges 16 lives where its stretches judged 8.
+
+**Each life on its own, and the share it follows.** The pool's median
+holds a leak in every life, and passes one in some lives at any rate: a
+review's synthetic runs passed main's leak of 1 MB a minute in life 3 at
++0.0% pooled, the life reading +56.1% an hour on its own, +120 MB in one
+life (+187.5%), and 40 MB an hour in lives 1, 5, 9 and 13 -- and a leak
+set off by an event, recovery after a kill in a compaction or a backup,
+is in some lives only. So each life is held on its own too, to the median
+of its own pairs' lesser rise, failing at +35% an hour (`PRIMARY_LIFE`).
+P6's 112 lives read -34.2% to +21.2% (p6c-s250-80's life 8; +17.7% the
+next, +10.3% the 99th percentile), p6e-salways-80's life 4 under +0.3%;
+no draw of sound lives reaches +35%, and an exponential tail fitted to
+the top 5% of lives puts a life past it at 0.12%, 1.8% of 16-life runs.
+A leak in some lives, caught (the pool alone / with each life on its own;
+pooled / same run):
+
+| leak | the pool | with each life |
+|---|---|---|
+| 20 MB/h in 1 life of 16 | 2.6 / 4.0% | 3.6 / 5.2% |
+| 40 MB/h in 1 life | 4.6 / 6.8% | 9.2 / 10.3% |
+| 60 MB/h in 1 life | 5.7 / 6.4% | 32.3 / 31.0% |
+| 120 MB/h in 1 life | 9.3 / 10.3% | 100% |
+| 20 MB/h in 4 lives | 27.2 / 29.7% | 28.9 / 30.9% |
+| 40 MB/h in 4 lives | 66.1 / 64.5% | 72.0 / 69.4% |
+| 60 MB/h in 4 lives | 85.7 / 82.1% | 95.9 / 92.6% |
+
+A life's own median sits anywhere from -34% to +21% sound, so a leak in
+one life is caught surely from some 90 MB an hour (70% of a life's
+anonymous memory), and under 40 MB an hour little more than the pool
+does. On the review's synthetic runs, flat but for the leak, each life on
+its own fails all three.
+
+Where a sound run's lesser sits rests on how much of the engine's own
+rise its anonymous memory takes: a synthetic sawtooth that takes `k` of
+each minute's 1 MB and 0.64 of each compaction's fall reads -10.9% at 0.81,
+-7.4% at 0.87 and -2.8% at 0.95, over -10% from about 0.83, where the
+verdict is the second leg's alone, which 5 of the 7 runs read over +3%.
+On P6's runs the share where the count rose (the median, over the pooled
+pairs whose count rose 1 MB or more, of the anonymous memory less the
+feed's move over the count's) is 0.70-0.86, 0.65-0.96 over the draws
+(0.5th to 99.5th percentiles), and the draws' lesser rises with it: -19%
+at 0.65-0.70, -15% at 0.80-0.85, -11% at 0.90-0.95 (pooled), where 3-36%
+of sound draws fail. A leak lifts the share too, by its rate over the count's --
+0.08 for 5 MB an hour, 0.15 for 10 -- so no bound that follows the share
+can hold a leak: a sawtooth at 0.95 is one at 0.81 leaking 8 MB an hour,
+to the byte but for the compactions' minutes. Fitting the share to the
+run and judging what is left, the median over every pair of the anonymous
+memory less the feed's move less the share of the count's, catches more
+of a leak in every life (5 MB an hour 51-56%, 10 MB 99-100%, at its 97th
+percentile, +8% an hour) but is held by nothing across a compaction: the
+heap a compaction let go of 5 MB larger in every life fails it 61-83% of
+the time at +8 to +10% an hour, 10 MB 89-96%, where the lesser fails
+8-13% (600 draws of one run's lives); fitting the share into the lesser
+instead, what is beyond that share of the count, loses power (10 MB an
+hour 80%) and fails the same steps 41-82%. So the share is
+measured and said, and a pass outside 0.65-1.00 is NOT JUDGED
+(`PRIMARY_FOLLOWS`): below it a leak needs more to lift the lesser, and
+above the whole rise the anonymous memory grows by more than the engine
+counts -- the sawtooth taking 0.7 of it and leaking 20 MB an hour reads
+1.05, and passed both legs at +2.8%. Up to 1.00, what is beyond falls no
+faster than the count's rise leaves, and the second leg reads a leak
+nearly as it is; the sawtooth at 0.95 passes, by it. A fail stays a fail
+at any share. The share is measured where a quarter of the pooled pairs
+or more saw the count rise 1 MB, as 46-57% did on each run (30% in a life
+at least): a count that steps up and back once a life gives the share of
+its passing step. The rule, over the same draws -- the complete
+p6e-salways-80 among them, 1 000-2 000 a scheme (pooled / same run):
+
+| | sound runs failed | caught at 5, 10, 20 MB/h in every life |
+|---|---|---|
+| the pool's two legs | 1.4 / 1.1% | 33.5 / 35.4%, 96.5 / 91.0%, 100% |
+| and each life under +35%, and a pass at a share outside 0.65-1.00 NOT JUDGED | 1.4 / 1.6% | the same |
+
+with each life's tail's 1.8% beside it. Sound runs NOT JUDGED for their
+share: none pooled, 0.4% of a run's own lives drawn.
 
 Not measured: the servers outside Docker's VM (the soak's kill, cgroup and
 `/proc` looks are Linux containers'), a primary under a failover (P5's),
