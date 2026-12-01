@@ -845,9 +845,11 @@ the evidence's: the 504s of minute 221 were sent from 9 s into the
 compact to about a second after its end, and the replica held every
 change 6 s after it, so 10 s is that catch-up and four to spare, the
 read's wait twice -- a replica still past its wait then is slower than
-this run's twice over. The server's own compactions (`--auto-compact`)
+this run's twice over. The primary's own compactions (`--auto-compact`)
 are no window: the harness sees them only at the minute's look, and a
-504 in one stays an error, said with both statuses. The run's lines from
+504 in one stays an error, said with both statuses. The replica's own
+are, for the reads through it (below): its watch sees each every 100 ms
+and its counter settles it. The run's lines from
 before were judged again from its log (`ycsb soak report soak.tsv <run>
 --log <its log>`, `from_log`): the 504 lines between two minutes' lines
 are the later's, and those whose replica's status was past their change
@@ -877,6 +879,132 @@ attempt's lines say no p99, and the report says so. The run then passes
 "no error" and its compact's line, its 480 minutes each in its log at
 the p99 its line says; without the log it fails as it did.
 
+**A replica's own compaction's backlog.** P6's run at 80% under `--sync
+always` (2026-12-01, `p6e-salways-80`) failed "no error" on 864 reads
+through the replica in its minute 274, each answered 504 past its wait:
+the replica compacted on its own for 64.9 s as its watch saw it
+(09:13:52-09:14:56Z, 2 073 MB to 1 066), with 2.2 cores of this host
+taken by other processes -- its 18 other compactions of the phase took
+33-57 s with 0.05-0.74 cores beside them, and the replica answered the
+reads through it in them in 2.1 s at the p99 at the most, from their
+send -- and fell 5-6 s behind by its own `lag_ms`, past the 5 s a read
+waits, applying at about the primary's rate throughout. All 864 were
+answered between the looks of minutes 273 and 274, so sent in the
+watch's window; none after its end; each of the 200 the log printed
+found the replica's change past the one its 504 answered at. It is a
+compact's backlog with no compact of the run's to excuse it: the server
+answered its documented 504 while it applied, and the design already
+lets a replica's own compaction hold reads for its whole length,
+bounding them by that length and two seconds ("The replica's compactions
+judged on their own"), so the same reads passed that criterion and
+failed "no error". So a read through the replica a 504 answers outside
+every catch-up and every compact of the run's is its own compaction's
+(`Shared::r_compact_504`) where it was sent in the watch's window or
+within `COMPACT_HOLD` of its end, the replica's change advancing between
+the same two looks as a compact's (`compact_504`) -- counted with it
+(`r_compact_504` on the minute's line), not as an error -- and only
+while the replica answers within its wait again `COMPACT_HOLD` after the
+end: a read sent past that, within the wait, that a 504 answers is an
+error and marks the compaction not back. Each that held reads is said
+once every read it could hold had its answer and judged on a line of its
+own ("the replica within its wait 10 s after its own compactions holding
+reads", `r_compact_holds`, `r_compact_r_back_ms`), as a compact is. A
+window counts only where its counter settles it as a compaction: its end
+seen and the counter risen in it (`Shared::r_hold_settle`). The watch
+opens one wherever the thread is at work half a second, and the server's
+look at its files waiting on the lock is one; the reads' classes take
+the watch's word where the counter was not read (`Count::Unread`) and
+keep it for a window whose end the watch did not see, but an excuse for
+an error takes the counter's alone. The window is open while a 504
+comes, before its counter can say, so a 504 is counted to it as it comes
+and, where the window settles as none -- unmoved, unread, its end
+unseen, or cut by a worker's held, its watch's absence or its bound --
+taken back as an error, as a refused compact's are (`held_back`). One
+still open as the load stops is watched on (`CompactWatch::runs_on`):
+the replica stays up through the end's reads, minutes after, and a
+window cut at the stop would take back 504s its counter would have
+settled -- in `p6e-salways-80` 1 of the replica's 19 compactions of its
+own held reads, and the run's end falling in one would fail a right run
+on "no error". The watch goes on while it is open, up to `COMPACT_HOLD`
+after the stop -- the bound its 504s are held to -- and an end first
+seen by then until it is sure; one ended so is settled by its counter as
+any other, said once the watch has ended and judged on its line. One
+still at work past that is cut (`Edge::Cut`): a compact of the run's
+the end cut ran, and is said and not judged, but a window of the
+replica's whose end the watch did not see has no counter's word that it
+was a compaction, so its 504s are errors, counted on the end line
+(`end_take`), which takes whatever was counted after the last minute's
+line -- before, an error counted then, a read in flight as the load
+stopped or one taken back, was on no line. A window is settled as one
+only on a counter read as it began and as it ended (`Count::fresh`): on
+a base read before it (`stale`, the read as it began failed) the counter
+may count a compaction the watch missed between the two, which would
+excuse 504s in a window where none ran -- the reads' classes take its
+word, the 504s do not. The primary's own compactions stay no window: the harness sees
+them only at the minute's look. Ten seconds is the compact's bound and
+holds here: no read sent after the compaction's end was held past its
+wait. The run's lines from before were judged again from its log and its
+seconds (`--log` and `--seconds`, `r_from_log`): a line's 504s with the
+replica's change advancing, less those a compact's took (`from_log`),
+are a replica's own compaction's where one the seconds say open
+(`r_compacting`), and a line from its end's minute to the next says
+counted (`r_compacts_watched`), was open or ended within `COMPACT_HOLD`
+in the seconds the line's 504s could have been sent in -- from the wait
+before its minute to its end -- the replica held to the next line clean;
+and no more is moved from a line than its log printed. The harness
+prints its first 200 notes alone (`Shared::note`), and the other 664 of
+minute 274 say nothing of what they were: judged again, the run fails
+"no error" on those 664, and a run with the harness counting them as
+they come judges every one.
+
+**Every 504 through the replica, by class.** A line's `errors` did not
+say what they were, and the log says the run's first 200 notes alone:
+`p6e-salways-80`'s 664 other 504s of minute 274 can be classed from
+nothing it kept. So each read through the replica a 504 answered is
+classed as it comes (`Class504`, `class_504`) -- held in a window (a
+restart's catch-up, a compact of the run's or the replica's own
+compaction, the replica's change advancing), standing still in one,
+outside every one, late (within the wait after the hold of one that held
+reads) or taken back (counted to a window that settled as none) -- and
+each line counts them by class (`r504_held`, `r504_still`,
+`r504_outside`, `r504_late`, `r504_back`), taken under the lock it takes
+its errors with, so that a line's error classes add up to its 504
+errors. `--logs` keeps every one in `<run>-504s.tsv`, uncapped: the line
+that counted it (`end` for the end line), its send in ns from the start,
+the change its 504 answered at, the replica's change in the status read
+after it and a quarter second later (read only where the first did not
+advance), the replica's `lag_ms` in that status (or the second's read's,
+where none was read), its class and the window the class names
+(`catchup:<minute>`, `compact:<ask, from 1>`, `own:<window>`). A read
+counted to a window yet to settle keeps its row there too; where the
+window settles as none, a row no line took is dropped and each comes
+again as `back` on the line that counts it an error -- a line may count
+one twice, as its counters may, never as no error. The report judges
+the 504s again from the file (`ycsb soak report soak.tsv <run> --504s
+<its 504s>`, `from_504s`): a read the run counted in a compact's window
+or the replica's own, held or standing still, is the window's where its
+row's two changes say the replica advanced and an error where they do
+not; a catch-up's advance is the replica's change before the read
+(`catch_504`), which no row holds, and every other class -- and every
+window's span and settling -- stays the run's. Each line's errors,
+window counts and classes move by what that changed, the end line's
+errors by all of it, and the report says how many it classed again, the
+lines whose classes the file does not hold as they say, and those whose
+classes count 504s the file holds no row of: only lines with rows are
+compared, so a file that lost rows would pass unsaid. Every row is
+written whole with its newline, so a last row without one is what a run
+stopped mid-write leaves: it is skipped and said -- a number in it may
+read cut short -- and a bad row anywhere else refuses the file. A file
+the run cannot create or write on is said once on its log and written
+no more, the run going on with its lines' counts (`R504Log`): written on
+after a failure, a row could be missing from its middle. The cost is
+off the workers' path: a 504 pushes its row, 96 bytes, onto a list under
+the lock its count already takes, and the minute's line writes the
+minute's rows through one buffered write and a flush --
+`p6e-salways-80`'s 8 hours had 1 227 504s (864 errors, 363 a catch-up's),
+some 70 KB, and its busiest minute's 864 rows, 48 KB, are written in
+0.4 ms on this host (a release build, the best of 20).
+
 **Each server's memory a second.** The minute's look is one sample a
 minute: the long run's primary read 304 MB of anonymous memory at its
 minute 300, and the requested compact that then took about 130 MB more
@@ -904,6 +1032,57 @@ loop's lag in each lane is read too, its minute's most on the line
 `<run>-seconds.tsv` in `--logs`: both lags, whether a compaction of the
 replica's was open, and both servers' anonymous memory, dirty pages,
 page cache and faults.
+
+**The replica's own lag a second.** The minute's `lag_s` reads the
+replica's `behind`, the changes the primary told it it made durable less
+those it holds, at the look: in `p6e-salways-80`'s minute 274 it read
+0-1 while the replica was 5-6 s behind by its own `lag_ms` -- the
+backlog sat in the sockets, the primary's `sent` 5 794-13 248 changes
+past the replica's change -- and every line said "lag 0.0 s", so the
+seconds could not say how the replica fell behind. Its
+`/_replication/status` is now read once a second (`watch_lag`) on a
+thread of its own, over one connection kept open, its timeouts 2 s, and
+`<run>-seconds.tsv` takes its `lag_ms`, its change from the same answer
+(`r_lag_ms`, `r_seq`) and how long the read took (`r_status_ms`), each
+left empty where the latest read is not the second's; the minute's line
+takes the most (`r_lag_ms_max`) and says it beside its `lag_s`. The read
+is one GET a second, answered in some 260 bytes of JSON under the
+database's read lock and the follower's state lock for an instant each,
+and no container: a `docker` call a second is what the memory watch was
+built to avoid. On a bounded run at 80% under `--sync always` the read
+took 1.2 ms at the median, 2.9 at the p90 and 11.9 at the most, and the
+replica's `lag_ms` was 0-301 ms.
+
+**The minute's look spread over the minute, tried and dropped.** At 80%
+under `--sync always` the pool's lag rose in each minute's first ten
+seconds -- its p90 by second of the minute 1.12 s at second 5, back
+under 0.1 s from second 11, and the same profile under 0.03 s at 50% --
+and 86 of `p6e-salways-80`'s 219 minutes over 300 ms from the schedule
+had their worst lag there: at the minute's start the harness runs the
+checker, both servers' look containers and metrics, the replica's status,
+the clock probe, `ps` and the sample, one after another. A bounded run
+timed each: the checker 1.1-2.3 s of this host's CPU, each look container
+0.4-0.6 s, the metrics, status, probe and `ps` 0.1 s together, and the
+sample 0.3 s in the first minute and 4.9 s by the eighth -- it reads
+20 000 docs from a file outgrowing memory, its cost the server's,
+growing with the file. So the checker was made to pass over what was
+logged every 10 s of the minute's wait, the look taking only the last
+seconds', and the sample was moved to 35 s into the minute, the look
+containers and metrics left at the minute, where the memory criteria
+read them together. Two bounded runs, a 6-minute peak and 8 minutes at
+80% of its slowest three, `--sync always`, before and after: the median
+look's most behind in its first 16 s fell from 0.18 s to 0.10 s (range
+0.02-1.32 s before, 0.04-0.77 s after), but the moved sample put the pool
+2.0 s behind once at 40-45 s, the minutes' p99 from the schedule was not
+lower (60 ms-1.3 s before, 77 ms-2.0 s after), and another process took
+1.0-1.3 cores in four minutes of the after run. That does not show a
+gain, and the change was dropped: the look stays at the minute's start.
+P6's `--sync 250` phases were judged with it there, and the modes keep
+one look so that they compare like for like. A proof would take runs at
+80% long enough for the file to pass 1.5 GB, where the sample takes
+seconds, with nothing else building on this host -- and spreading the
+sample's doc read over the minute would leave more of its comparisons
+skipped for a doc written while it ran.
 
 **The engine's count a look late.** The same run failed the primary's
 memory at +5.2% in its life 4: from minutes 137 to 139 its anonymous
@@ -1894,7 +2073,14 @@ of the run's or within `COMPACT_HOLD` of its end, its change advancing,
 and a compact's `compact_holds` and `compact_r_back_ms` once said ("A
 compact's backlog on the replica", above), two of a minute's adding
 their counts and keeping their worst, those after the last minute on
-`:end` with the rest of `compact_504`; the disk under Docker's VM
+`:end` with the rest of `compact_504`; `r_compact_504`,
+`r_compact_holds` and `r_compact_r_back_ms` the same of the replica's
+own compactions ("A replica's own compaction's backlog"); `r504_held`,
+`r504_still`, `r504_outside`, `r504_late` and `r504_back`, the reads
+through the replica a 504 answered by class, `:end`'s those counted
+after the last minute's line ("Every 504 through the replica, by
+class"); the disk
+under Docker's VM
 (`disk_n`, `disk_flush_ms`, `disk_flush_ms_max`, `disk_write_ms`,
 `disk_write_ms_max`, `disk_mib_max`, "The disk apart from the servers");
 `mismatches`, `lost_writes`, `lost_ms_max`, `backup_differs`; the streams'
@@ -1911,7 +2097,9 @@ writes beside it), and `live`, `fennec_data_bytes`; `compactions` so far,
 (`mem_n`, `anon_peak`, `dirty_peak`, `file_min`, `anon_peak_life`,
 `dirty_peak_life`, the replica's `r_`-named alike);
 `lag` (`/_replication/status`'s `behind`), `lag_s` (those writes at the
-minute's write rate) and `r_connected`; the sample's `match_n`,
+minute's write rate), `r_lag_ms_max` (the replica's own `lag_ms`, read a
+second, at its most in the minute; -1 none read) and `r_connected`;
+the sample's `match_n`,
 `match_differs`, `near_n`, `exact_differs`, `recall_sum` and
 `sample_skipped`; `host_free` and `vm_free`, the disk on each side; the
 run's doings in the minute (`kill`, `kill_died`, `verify`,
@@ -1961,7 +2149,7 @@ in storage order would differ after either side compacted) on both once
 the replica is at the primary's change, its pages' bytes digested
 (`sessions` aside: time, not the position, decides its rows).
 
-**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>] [--seconds <its seconds>]]`, judges a run by the
+**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>] [--seconds <its seconds>] [--504s <its 504s>]]`, judges a run by the
 item's exit criterion and what holds it, a line each with the minutes that
 broke it: 8 hours and an end line; the planned minutes run; every minute
 with operations from every connection (the dead-man: a minute nothing was
@@ -2280,10 +2468,14 @@ within one is `down`, and so is one a death cut before it was found,
 said (`death_down`), and a read through the replica a 504 answered in a
 restart's catch-up while the replica's change advanced (`catchup_down`,
 the end line's among them), or in a compact of the run's or within 10 s
-of its end while it advanced (`compact_504`), said; the replica within
+of its end while it advanced (`compact_504`), or in the replica's own
+compaction or within 10 s of its end while it advanced, its counter
+counting it (`r_compact_504`), said; the replica within
 its wait again 10 s after the end of each compact of the run's that held
 its reads past their wait (`compact_r_back_ms`, -1 not; from the log, the
-next line clean), on a line of its own; no mismatch (and the minutes the VM's clock stepped
+next line clean), on a line of its own, and after each of its own
+compactions that did (`r_compact_r_back_ms`), on another; no mismatch
+(and the minutes the VM's clock stepped
 said beside it); every stream held and all 64 open each minute; the
 replica connected each minute and within 5 s of the primary, its first
 follow within 1 800 s, back after each restart within `--replica-back-max`
