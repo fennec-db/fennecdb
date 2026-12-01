@@ -3865,6 +3865,22 @@ struct Shared {
     mem: [Mutex<Mem>; 2],
     /// The open loop's lag each second (`seconds`).
     behind: Mutex<Behind>,
+    /// The replica's own lag a second (`watch_lag`): its latest read, and
+    /// the most since the minute's line took it, in ms and one more (0 for
+    /// none read).
+    r_lag: Mutex<Option<RLag>>,
+    r_lag_max: AtomicU64,
+}
+
+/// One read of the replica's `/_replication/status` by `watch_lag`: when
+/// it began (ns from `t0`), its `lag_ms`, its change where the body said
+/// one, and how long the read took, in µs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RLag {
+    at: u64,
+    lag_ms: u64,
+    seq: Option<u64>,
+    took_us: u64,
 }
 
 impl Shared {
@@ -3991,6 +4007,8 @@ impl Shared {
             deaths: Mutex::new(Vec::new()),
             mem: [Mutex::new(Mem::default()), Mutex::new(Mem::default())],
             behind: Mutex::new(Behind::default()),
+            r_lag: Mutex::new(None),
+            r_lag_max: AtomicU64::new(0),
         }
     }
 
@@ -7230,7 +7248,7 @@ fn seconds(sh: &Shared, log: Option<PathBuf>) {
     if let Some(f) = f.as_mut() {
         let _ = writeln!(
             f,
-            "s\tutc\tbehind_s\tr_behind_s\tr_compacting\tanon_mb\tdirty_mb\tfile_mb\tmajflt\tr_anon_mb\tr_dirty_mb\tr_file_mb\tr_majflt\tdisk_flush_ms\tdisk_write_ms\tdisk_mib\tdisk_flushes\tdisk_discards\tdisk_discard_mib\tdisk_discard_ms\tdisk_reads\tdisk_read_ms"
+            "s\tutc\tbehind_s\tr_behind_s\tr_compacting\tanon_mb\tdirty_mb\tfile_mb\tmajflt\tr_anon_mb\tr_dirty_mb\tr_file_mb\tr_majflt\tdisk_flush_ms\tdisk_write_ms\tdisk_mib\tdisk_flushes\tdisk_discards\tdisk_discard_mib\tdisk_discard_ms\tdisk_reads\tdisk_read_ms\tr_lag_ms\tr_seq\tr_status_ms"
         );
     }
     let lanes = sh.lane < sh.slots.len();
@@ -7304,9 +7322,20 @@ fn seconds(sh: &Shared, log: Option<PathBuf>) {
             ),
             _ => "\t\t\t\t\t\t\t\t".into(),
         };
+        // The replica's own lag, where its latest read is this second's
+        // (`watch_lag`), with how long that read took.
+        let r_lag = match *sh.r_lag.lock().unwrap() {
+            Some(x) if now.saturating_sub(x.at) < 2_000_000_000 => format!(
+                "{}\t{}\t{:.1}",
+                x.lag_ms,
+                x.seq.map_or(String::new(), |q| q.to_string()),
+                x.took_us as f64 / 1e3
+            ),
+            _ => "\t\t".into(),
+        };
         let _ = writeln!(
             f,
-            "{:.0}\t{}\t{}\t{}\t{}\t{}\t{}\t{disk}",
+            "{:.0}\t{}\t{}\t{}\t{}\t{}\t{}\t{disk}\t{r_lag}",
             now as f64 / 1e9,
             utc(sh.t0_wall + now),
             lag(b),
@@ -7315,6 +7344,59 @@ fn seconds(sh: &Shared, log: Option<PathBuf>) {
             look(0),
             look(1)
         );
+    }
+}
+
+/// The replica's own lag a second: its `/_replication/status`'s `lag_ms`
+/// -- how far behind the primary's stream it is by the stream's own stamps
+/// -- and its change from the same read, for `<run>-seconds.tsv` and the
+/// minute's most (`r_lag_ms_max`). The minute's `lag_s` reads `behind`,
+/// the changes the primary told the replica it made durable less those it
+/// holds: P6's run at 80% under `--sync always` (2026-12-01) had its
+/// replica 5-6 s behind by `lag_ms` through its own compaction of minute
+/// 274 with `behind` 0-1, the backlog in the sockets -- the primary's
+/// `sent` 5 794-13 248 changes past the replica's -- and every minute's
+/// line said "lag 0.0 s". One GET a second on a connection kept open, its
+/// answer some 260 bytes of JSON, which the server writes under its database's
+/// read lock and its follower's state lock for an instant each: no
+/// container and no `docker` call. On a thread of its own, its timeouts 2
+/// s: a replica slow to answer holds this read, never the seconds' line
+/// or the lane's schedule (`seconds`), and its second is left empty.
+fn watch_lag(sh: &Shared) {
+    let mut c: Option<http::Http> = None;
+    let mut next = Instant::now();
+    while !sh.stop.load(Ordering::Relaxed) {
+        next = (next + Duration::from_secs(1)).max(Instant::now());
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        let Some(token) = sh.repl_token.get() else {
+            continue;
+        };
+        if c.is_none() {
+            c = http::Http::try_connect(&sh.raddr, Duration::from_secs(2)).ok();
+        }
+        let Some(conn) = c.as_mut() else {
+            continue;
+        };
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let at = sh.ns();
+        match conn.try_request_with("GET", "/_replication/status", "text/plain", &auth, b"") {
+            Ok((200, body)) => {
+                let took_us = sh.ns().saturating_sub(at) / 1_000;
+                let t = String::from_utf8_lossy(body);
+                if let Some(lag_ms) = json_num(&t, "lag_ms") {
+                    let seq = json_num(&t, "seq");
+                    *sh.r_lag.lock().unwrap() = Some(RLag {
+                        at,
+                        lag_ms,
+                        seq,
+                        took_us,
+                    });
+                    sh.r_lag_max.fetch_max(lag_ms + 1, Ordering::Relaxed);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => c = None,
+        }
     }
 }
 
@@ -8935,6 +9017,10 @@ fn run(o: &Opts) {
             .map(|d| d.join(format!("{}-seconds.tsv", o.name)));
         handles.push(std::thread::spawn(move || seconds(&sh, log)));
     }
+    {
+        let sh = Arc::clone(&sh);
+        handles.push(std::thread::spawn(move || watch_lag(&sh)));
+    }
     let (events_tx, events) = mpsc::channel::<DockerEv>();
     {
         let (sh, kit) = (Arc::clone(&sh), bench.0.clone());
@@ -9267,6 +9353,9 @@ fn run(o: &Opts) {
         // About half the mix writes: the replica's lag in seconds of them.
         let write_rate = ops as f64 / secs * 0.5;
         let lag_s = behind.map_or(-1.0, |b| b as f64 / write_rate.max(1.0));
+        // The replica's own lag at its most in the minute, read a second
+        // (`watch_lag`): `behind` misses a backlog in the sockets.
+        let r_lag_max = sh.r_lag_max.swap(0, Ordering::Relaxed).checked_sub(1);
         let (load1, load5) = load_average();
         let clock = clock_probe(&addr, &sh);
         let stepped = match (clock_prev, clock) {
@@ -9460,6 +9549,10 @@ fn run(o: &Opts) {
             ),
             ("lag", behind.map_or(-1, |b| b as i64).to_string()),
             ("lag_s", format!("{lag_s:.2}")),
+            (
+                "r_lag_ms_max",
+                r_lag_max.map_or("-1".into(), |x| x.to_string()),
+            ),
             (
                 "r_connected",
                 (status.contains("\"connected\":true") as u8).to_string(),
@@ -9726,7 +9819,7 @@ fn run(o: &Opts) {
             None => String::new(),
         };
         say(format!(
-            "{m:>4} min: {:.0} ops/s, {tail}; {errors} errors, {down} at a restart, {mismatches} mismatches; file {} MB, live {} MB, anon {} MB{}, the replica's {} MB{}, lag {lag_s:.1} s, load {load1:.1}",
+            "{m:>4} min: {:.0} ops/s, {tail}; {errors} errors, {down} at a restart, {mismatches} mismatches; file {} MB, live {} MB, anon {} MB{}, the replica's {} MB{}, lag {lag_s:.1} s{}, load {load1:.1}",
             ops as f64 / secs,
             look.map(|l| l.file >> 20).unwrap_or(0),
             metric_sum(page.as_bytes(), "fennec_data_bytes") >> 20,
@@ -9734,6 +9827,10 @@ fn run(o: &Opts) {
             peak_said(peaks[0]),
             rlook.map(|l| l.rss_anon >> 20).unwrap_or(0),
             peak_said(peaks[1]),
+            match r_lag_max {
+                Some(x) => format!(" ({:.1} s by its own clock at the most)", x as f64 / 1e3),
+                None => String::new(),
+            },
         ));
         if let Some(why) = &env_failed {
             say(format!("the environment failed the run: {why}"));

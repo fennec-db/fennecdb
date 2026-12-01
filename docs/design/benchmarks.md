@@ -966,6 +966,26 @@ loop's lag in each lane is read too, its minute's most on the line
 replica's was open, and both servers' anonymous memory, dirty pages,
 page cache and faults.
 
+**The replica's own lag a second.** The minute's `lag_s` reads the
+replica's `behind`, the changes the primary told it it made durable less
+those it holds, at the look: in `p6e-salways-80`'s minute 274 it read
+0-1 while the replica was 5-6 s behind by its own `lag_ms` -- the
+backlog sat in the sockets, the primary's `sent` 5 794-13 248 changes
+past the replica's change -- and every line said "lag 0.0 s", so the
+seconds could not say how the replica fell behind. Its
+`/_replication/status` is now read once a second (`watch_lag`) on a
+thread of its own, over one connection kept open, its timeouts 2 s, and
+`<run>-seconds.tsv` takes its `lag_ms`, its change from the same answer
+(`r_lag_ms`, `r_seq`) and how long the read took (`r_status_ms`), each
+left empty where the latest read is not the second's; the minute's line
+takes the most (`r_lag_ms_max`) and says it beside its `lag_s`. The read
+is one GET a second, answered in some 260 bytes of JSON under the
+database's read lock and the follower's state lock for an instant each,
+and no container: a `docker` call a second is what the memory watch was
+built to avoid. On a bounded run at 80% under `--sync always` the read
+took 1.2 ms at the median, 2.9 at the p90 and 11.9 at the most, and the
+replica's `lag_ms` was 0-301 ms.
+
 **The engine's count a look late.** The same run failed the primary's
 memory at +5.2% in its life 4: from minutes 137 to 139 its anonymous
 memory stepped +7.3 and +8.8 MB and the engine's count
@@ -2043,7 +2063,9 @@ writes beside it), and `live`, `fennec_data_bytes`; `compactions` so far,
 (`mem_n`, `anon_peak`, `dirty_peak`, `file_min`, `anon_peak_life`,
 `dirty_peak_life`, the replica's `r_`-named alike);
 `lag` (`/_replication/status`'s `behind`), `lag_s` (those writes at the
-minute's write rate) and `r_connected`; the sample's `match_n`,
+minute's write rate), `r_lag_ms_max` (the replica's own `lag_ms`, read a
+second, at its most in the minute; -1 none read) and `r_connected`;
+the sample's `match_n`,
 `match_differs`, `near_n`, `exact_differs`, `recall_sum` and
 `sample_skipped`; `host_free` and `vm_free`, the disk on each side; the
 run's doings in the minute (`kill`, `kill_died`, `verify`,
