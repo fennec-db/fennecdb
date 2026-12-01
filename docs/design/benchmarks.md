@@ -1037,6 +1037,37 @@ built to avoid. On a bounded run at 80% under `--sync always` the read
 took 1.2 ms at the median, 2.9 at the p90 and 11.9 at the most, and the
 replica's `lag_ms` was 0-301 ms.
 
+**The minute's look spread over the minute, tried and dropped.** At 80%
+under `--sync always` the pool's lag rose in each minute's first ten
+seconds -- its p90 by second of the minute 1.12 s at second 5, back
+under 0.1 s from second 11, and the same profile under 0.03 s at 50% --
+and 86 of `p6e-salways-80`'s 219 minutes over 300 ms from the schedule
+had their worst lag there: at the minute's start the harness runs the
+checker, both servers' look containers and metrics, the replica's status,
+the clock probe, `ps` and the sample, one after another. A bounded run
+timed each: the checker 1.1-2.3 s of this host's CPU, each look container
+0.4-0.6 s, the metrics, status, probe and `ps` 0.1 s together, and the
+sample 0.3 s in the first minute and 4.9 s by the eighth -- it reads
+20 000 docs from a file outgrowing memory, its cost the server's,
+growing with the file. So the checker was made to pass over what was
+logged every 10 s of the minute's wait, the look taking only the last
+seconds', and the sample was moved to 35 s into the minute, the look
+containers and metrics left at the minute, where the memory criteria
+read them together. Two bounded runs, a 6-minute peak and 8 minutes at
+80% of its slowest three, `--sync always`, before and after: the median
+look's most behind in its first 16 s fell from 0.18 s to 0.10 s (range
+0.02-1.32 s before, 0.04-0.77 s after), but the moved sample put the pool
+2.0 s behind once at 40-45 s, the minutes' p99 from the schedule was not
+lower (60 ms-1.3 s before, 77 ms-2.0 s after), and another process took
+1.0-1.3 cores in four minutes of the after run. That does not show a
+gain, and the change was dropped: the look stays at the minute's start.
+P6's `--sync 250` phases were judged with it there, and the modes keep
+one look so that they compare like for like. A proof would take runs at
+80% long enough for the file to pass 1.5 GB, where the sample takes
+seconds, with nothing else building on this host -- and spreading the
+sample's doc read over the minute would leave more of its comparisons
+skipped for a doc written while it ran.
+
 **The engine's count a look late.** The same run failed the primary's
 memory at +5.2% in its life 4: from minutes 137 to 139 its anonymous
 memory stepped +7.3 and +8.8 MB and the engine's count
