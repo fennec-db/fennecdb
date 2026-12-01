@@ -919,9 +919,20 @@ an error takes the counter's alone. The window is open while a 504
 comes, before its counter can say, so a 504 is counted to it as it comes
 and, where the window settles as none -- unmoved, unread, its end
 unseen, or cut by a worker's held, its watch's absence or its bound --
-taken back as an error, as a refused compact's are (`held_back`); one
-still open at the run's end is said and not judged, as a compact the end
-cut is. The primary's own compactions stay no window: the harness sees
+taken back as an error, as a refused compact's are (`held_back`). One
+still open at the run's end is so too: a compact of the run's the end
+cut ran, and is said and not judged, but a window of the replica's whose
+end the watch did not see has no counter's word that it was a
+compaction, so the watch's end cuts it (`Edge::Cut`) and its 504s are
+errors, said at the end's look and counted on the end line, which now
+takes whatever was counted after the last minute's line -- before, an
+error counted then, a read in flight as the load stopped or one taken
+back, was on no line. A window is settled as one only on a counter read
+as it began and as it ended (`Count::fresh`): on a base read before it
+(`stale`, the read as it began failed) the counter may count a
+compaction the watch missed between the two, which would excuse 504s in
+a window where none ran -- the reads' classes take its word, the 504s do
+not. The primary's own compactions stay no window: the harness sees
 them only at the minute's look. Ten seconds is the compact's bound and
 holds here: no read sent after the compaction's end was held past its
 wait. The run's lines from before were judged again from its log and its
@@ -937,6 +948,46 @@ prints its first 200 notes alone (`Shared::note`), and the other 664 of
 minute 274 say nothing of what they were: judged again, the run fails
 "no error" on those 664, and a run with the harness counting them as
 they come judges every one.
+
+**Every 504 through the replica, by class.** A line's `errors` did not
+say what they were, and the log says the run's first 200 notes alone:
+`p6e-salways-80`'s 664 other 504s of minute 274 can be classed from
+nothing it kept. So each read through the replica a 504 answered is
+classed as it comes (`Class504`, `class_504`) -- held in a window (a
+restart's catch-up, a compact of the run's or the replica's own
+compaction, the replica's change advancing), standing still in one,
+outside every one, late (within the wait after the hold of one that held
+reads) or taken back (counted to a window that settled as none) -- and
+each line counts them by class (`r504_held`, `r504_still`,
+`r504_outside`, `r504_late`, `r504_back`), taken under the lock it takes
+its errors with, so that a line's error classes add up to its 504
+errors. `--logs` keeps every one in `<run>-504s.tsv`, uncapped: the line
+that counted it (`end` for the end line), its send in ns from the start,
+the change its 504 answered at, the replica's change in the status read
+after it and a quarter second later (read only where the first did not
+advance), the replica's `lag_ms` in that status (or the second's read's,
+where none was read), its class and the window the class names
+(`catchup:<minute>`, `compact:<ask, from 1>`, `own:<window>`). A read
+counted to a window yet to settle keeps its row there too; where the
+window settles as none, a row no line took is dropped and each comes
+again as `back` on the line that counts it an error -- a line may count
+one twice, as its counters may, never as no error. The report judges
+the 504s again from the file (`ycsb soak report soak.tsv <run> --504s
+<its 504s>`, `from_504s`): a read the run counted in a compact's window
+or the replica's own, held or standing still, is the window's where its
+row's two changes say the replica advanced and an error where they do
+not; a catch-up's advance is the replica's change before the read
+(`catch_504`), which no row holds, and every other class -- and every
+window's span and settling -- stays the run's. Each line's errors,
+window counts and classes move by what that changed, the end line's
+errors by all of it, and the report says how many it classed again and
+the lines whose classes the file does not hold as they say. The cost is
+off the workers' path: a 504 pushes its row, 96 bytes, onto a list under
+the lock its count already takes, and the minute's line writes the
+minute's rows through one buffered write and a flush --
+`p6e-salways-80`'s 8 hours had 1 227 504s (864 errors, 363 a catch-up's),
+some 70 KB, and its busiest minute's 864 rows, 48 KB, are written in
+0.4 ms on this host (a release build, the best of 20).
 
 **Each server's memory a second.** The minute's look is one sample a
 minute: the long run's primary read 304 MB of anonymous memory at its
@@ -2045,7 +2096,11 @@ compact's backlog on the replica", above), two of a minute's adding
 their counts and keeping their worst, those after the last minute on
 `:end` with the rest of `compact_504`; `r_compact_504`,
 `r_compact_holds` and `r_compact_r_back_ms` the same of the replica's
-own compactions ("A replica's own compaction's backlog"); the disk
+own compactions ("A replica's own compaction's backlog"); `r504_held`,
+`r504_still`, `r504_outside`, `r504_late` and `r504_back`, the reads
+through the replica a 504 answered by class, `:end`'s those counted
+after the last minute's line ("Every 504 through the replica, by
+class"); the disk
 under Docker's VM
 (`disk_n`, `disk_flush_ms`, `disk_flush_ms_max`, `disk_write_ms`,
 `disk_write_ms_max`, `disk_mib_max`, "The disk apart from the servers");
@@ -2115,7 +2170,7 @@ in storage order would differ after either side compacted) on both once
 the replica is at the primary's change, its pages' bytes digested
 (`sessions` aside: time, not the position, decides its rows).
 
-**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>] [--seconds <its seconds>]]`, judges a run by the
+**The report**, `ycsb soak report soak.tsv [<run> [--log <its log>] [--seconds <its seconds>] [--504s <its 504s>]]`, judges a run by the
 item's exit criterion and what holds it, a line each with the minutes that
 broke it: 8 hours and an end line; the planned minutes run; every minute
 with operations from every connection (the dead-man: a minute nothing was

@@ -368,7 +368,8 @@ const HELP: &str = "ycsb soak --sync 250|always (--rate <ops/s> [--label 50] | -
     [--samples 3] [--disk-floor 3g] [--replication-buffer 64] [--out soak.tsv] [--run-id <id>]
     [--image fennecdb-ycsb] [--tools p6-tools] [--name p6] [--progress <file>]
     [--kept <file>] [--logs <dir>] [--load-before <load>]
-ycsb soak report <soak.tsv> [<run-id> [--log <the run's log>] [--seconds <its <name>-seconds.tsv>]]";
+ycsb soak report <soak.tsv> [<run-id> [--log <the run's log>] [--seconds <its <name>-seconds.tsv>]
+    [--504s <its <name>-504s.tsv>]]";
 
 impl Opts {
     fn parse(args: &[String]) -> Opts {
@@ -521,20 +522,21 @@ impl Opts {
 
 pub fn main(args: &[String]) {
     if args.first().map(String::as_str) == Some("report") {
-        const USAGE: &str = "ycsb soak report <soak.tsv> [<run-id> [--log <the run's log>] [--seconds <its <name>-seconds.tsv>]]";
+        const USAGE: &str = "ycsb soak report <soak.tsv> [<run-id> [--log <the run's log>] [--seconds <its <name>-seconds.tsv>] [--504s <its <name>-504s.tsv>]]";
         let path = args.get(1).expect(USAGE);
         let only = args.get(2).map(String::as_str);
-        let (mut log, mut seconds) = (None, None);
+        let (mut log, mut seconds, mut r504s) = (None, None, None);
         for pair in args.get(3..).unwrap_or_default().chunks(2) {
             match pair {
                 [flag, x] if flag == "--log" && log.is_none() => log = Some(Path::new(x)),
                 [flag, x] if flag == "--seconds" && seconds.is_none() => {
                     seconds = Some(Path::new(x))
                 }
+                [flag, x] if flag == "--504s" && r504s.is_none() => r504s = Some(Path::new(x)),
                 _ => panic!("{USAGE}"),
             }
         }
-        std::process::exit(report(Path::new(path), only, log, seconds));
+        std::process::exit(report(Path::new(path), only, log, seconds, r504s));
     }
     if args.iter().any(|a| a == "--help") {
         println!("{HELP}");
@@ -3545,8 +3547,8 @@ const COMPACT_HOLD: u64 = 10_000_000_000;
 
 /// A compact of the run's as the reads through the replica met it
 /// (`Shared::compact_504`), or a compaction of the replica's own
-/// (`Shared::r_compact_504`, `window` its reads' window's number, 0 for a
-/// compact of the run's): its window, from its ask to its answer (`to`
+/// (`Shared::r_compact_504`, `window` its reads' window's number; a
+/// compact of the run's its ask's, from 1): its window, from its ask to its answer (`to`
 /// `u64::MAX` while it runs), in ns from `t0`, the minute the schedule asked
 /// it at (`Job::Compact`, the line it follows) or the replica's began in,
 /// the reads through the replica it held past their wait while the
@@ -3587,6 +3589,288 @@ impl Hold {
             None => (self.last.saturating_sub(self.to) / 1_000_000) as i64,
         }
     }
+}
+
+/// Where a read through the replica a 504 answered, sent at a time, fell
+/// among a kind's windows (`Shared::held_504`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Met {
+    /// Outside every window; `late` the one (`Hold::window`) it was sent
+    /// within the wait after the hold of, a window that held reads.
+    Outside { late: Option<u64> },
+    /// In the window `window` asked or begun at `minute`: `advanced`
+    /// whether the replica's change advanced, `open` whether the window was
+    /// yet to settle as it was counted to it -- a compact not yet answered,
+    /// a compaction its counter has not yet said.
+    In {
+        minute: u64,
+        window: u64,
+        advanced: bool,
+        open: bool,
+    },
+}
+
+impl Met {
+    /// As `compact_504` and `r_compact_504` say it.
+    fn held(self) -> Option<(u64, bool)> {
+        match self {
+            Met::In {
+                minute, advanced, ..
+            } => Some((minute, advanced)),
+            Met::Outside { .. } => None,
+        }
+    }
+}
+
+/// What a read through the replica a 504 answered came to: the minute's
+/// line counts each class (`r504_*`, `r504_figures`) and `<name>-504s.tsv`
+/// keeps every read with its class. Before, the line counted the errors
+/// alone and the log said the first 200 notes of the run: P6's run at 80%
+/// under `--sync always` (2026-12-01) had 864 504s in a minute, and 664 of
+/// them could not be classed again from anything it kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class504 {
+    /// In a window -- a restart's catch-up, a compact of the run's, the
+    /// replica's own compaction -- the replica's change advancing: the
+    /// window's, no error.
+    Held,
+    /// In a window, the replica's change standing still: an error.
+    Still,
+    /// Outside every window: an error.
+    Outside,
+    /// Outside every window, sent within the wait after the hold of one
+    /// that held reads: an error, and that window's replica not back.
+    Late,
+    /// Counted to a window that settled as none -- a compact the server
+    /// turned away, a compaction its counter did not count -- taken back:
+    /// an error after all, on the line that took it back.
+    Back,
+}
+
+/// The classes in the order the line and the file say them.
+const CLASSES_504: [(Class504, &str); 5] = [
+    (Class504::Held, "held"),
+    (Class504::Still, "still"),
+    (Class504::Outside, "outside"),
+    (Class504::Late, "late"),
+    (Class504::Back, "back"),
+];
+
+impl Class504 {
+    fn name(self) -> &'static str {
+        CLASSES_504.iter().find(|x| x.0 == self).unwrap().1
+    }
+
+    fn of(name: &str) -> Option<Class504> {
+        CLASSES_504.iter().find(|x| x.1 == name).map(|x| x.0)
+    }
+
+    /// Whether the read is an error.
+    fn error(self) -> bool {
+        self != Class504::Held
+    }
+}
+
+/// The window a 504's class names: a restart's catch-up by its minute, a
+/// compact of the run's by its ask's number from 1, the replica's own
+/// compaction by its reads' window's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Win504 {
+    Catchup(u64),
+    Compact(u64),
+    Own(u64),
+}
+
+impl Win504 {
+    fn said(self) -> String {
+        match self {
+            Win504::Catchup(m) => format!("catchup:{m}"),
+            Win504::Compact(n) => format!("compact:{n}"),
+            Win504::Own(n) => format!("own:{n}"),
+        }
+    }
+
+    fn of(s: &str) -> Option<Win504> {
+        let (kind, n) = s.split_once(':')?;
+        let n = n.parse().ok()?;
+        match kind {
+            "catchup" => Some(Win504::Catchup(n)),
+            "compact" => Some(Win504::Compact(n)),
+            "own" => Some(Win504::Own(n)),
+            _ => None,
+        }
+    }
+}
+
+/// A read through the replica a 504 answered, as `<name>-504s.tsv` keeps
+/// it: its send (ns from the start), the change its 504 answered at, the
+/// replica's change in its status read after it and a `CATCH_EVERY` later
+/// (read only where the first did not say it advanced), the replica's
+/// `lag_ms` in that status (or `watch_lag`'s latest, where no status was
+/// read), its class and the window that class names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Row504 {
+    sent: u64,
+    answered: Option<u64>,
+    then: Option<u64>,
+    later: Option<u64>,
+    lag_ms: Option<u64>,
+    class: Class504,
+    window: Option<Win504>,
+}
+
+impl Row504 {
+    /// Whether the replica's change advanced past the one the 504 answered
+    /// at, by the two looks after it, as `Shared::held_504` judges it.
+    fn advanced(&self) -> bool {
+        match (self.answered, self.then, self.later) {
+            (Some(a), Some(t), _) if t > a => true,
+            (Some(a), _, Some(l)) => l > a,
+            _ => false,
+        }
+    }
+}
+
+/// The class of a read through the replica a 504 answered, and the window
+/// it names: a restart's catch-up's (`catch`, `catch_504`) where it fell in
+/// one, else where it fell among the compacts of the run's and the
+/// replica's own compactions (`met`, `held_504`; `own` whether the latter
+/// said it), else late after the hold of `late`'s or outside every one.
+fn class_504(
+    catch: Option<(u64, bool)>,
+    met: Option<Met>,
+    own: bool,
+    late: Option<Win504>,
+) -> (Class504, Option<Win504>) {
+    let held = |advanced: bool| match advanced {
+        true => Class504::Held,
+        false => Class504::Still,
+    };
+    match (catch, met) {
+        (Some((m, advanced)), _) => (held(advanced), Some(Win504::Catchup(m))),
+        (
+            None,
+            Some(Met::In {
+                window, advanced, ..
+            }),
+        ) => (
+            held(advanced),
+            Some(match own {
+                false => Win504::Compact(window),
+                true => Win504::Own(window),
+            }),
+        ),
+        _ if late.is_some() => (Class504::Late, late),
+        _ => (Class504::Outside, None),
+    }
+}
+
+/// `<name>-504s.tsv`'s header: the minute whose line counted the read
+/// (`end` for the end line) and `Row504`'s fields.
+const R504_HEADER: &str = "line\tsent_ns\tanswered\tthen\tlater\tlag_ms\tclass\twindow";
+
+/// A row of `<name>-504s.tsv`, its line `None` for the end line's.
+fn r504_line(line: Option<u64>, r: &Row504) -> String {
+    let n = |x: Option<u64>| x.map_or(String::new(), |x| x.to_string());
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        line.map_or("end".into(), |m| m.to_string()),
+        r.sent,
+        n(r.answered),
+        n(r.then),
+        n(r.later),
+        n(r.lag_ms),
+        r.class.name(),
+        r.window.map_or(String::new(), Win504::said)
+    )
+}
+
+/// `<name>-504s.tsv` read back (`ycsb soak report --504s`), by its header's
+/// names: each read with the line that counted it.
+fn read_504s(text: &str) -> Result<Vec<(Option<u64>, Row504)>, String> {
+    let mut lines = text.lines();
+    let head: Vec<&str> = lines.next().ok_or("empty")?.split('\t').collect();
+    let col = |name: &str| {
+        head.iter()
+            .position(|h| *h == name)
+            .ok_or(format!("no column {name}"))
+    };
+    let at = [
+        col("line")?,
+        col("sent_ns")?,
+        col("answered")?,
+        col("then")?,
+        col("later")?,
+        col("lag_ms")?,
+        col("class")?,
+        col("window")?,
+    ];
+    let mut out = Vec::new();
+    for (i, l) in lines.enumerate() {
+        let f: Vec<&str> = l.split('\t').collect();
+        let get = |k: usize| f.get(at[k]).copied().unwrap_or("");
+        let num = |k: usize| match get(k) {
+            "" => Ok(None),
+            x => x
+                .parse::<u64>()
+                .map(Some)
+                .map_err(|_| format!("row {}: {x}", i + 2)),
+        };
+        let line = match get(0) {
+            "end" => None,
+            x => Some(x.parse().map_err(|_| format!("row {}: line {x}", i + 2))?),
+        };
+        let class = Class504::of(get(6)).ok_or(format!("row {}: class {}", i + 2, get(6)))?;
+        let window = match get(7) {
+            "" => None,
+            x => Some(Win504::of(x).ok_or(format!("row {}: window {x}", i + 2))?),
+        };
+        out.push((
+            line,
+            Row504 {
+                sent: num(1)?.ok_or(format!("row {}: no send", i + 2))?,
+                answered: num(2)?,
+                then: num(3)?,
+                later: num(4)?,
+                lag_ms: num(5)?,
+                class,
+                window,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// A line's counts of its reads through the replica a 504 answered, by
+/// class (`r504_held` ... `r504_back`).
+fn r504_figures(rows: &[Row504]) -> Vec<(&'static str, String)> {
+    const NAMES: [&str; 5] = [
+        "r504_held",
+        "r504_still",
+        "r504_outside",
+        "r504_late",
+        "r504_back",
+    ];
+    CLASSES_504
+        .iter()
+        .zip(NAMES)
+        .map(|((c, _), name)| {
+            (
+                name,
+                rows.iter().filter(|r| r.class == *c).count().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The reads through the replica a 504 answered since the minute's line
+/// took them (`rows`, `Shared::take_errors`), and those counted to a
+/// window not yet settled (`open`), kept until it settles: as one, they
+/// are its; as none, each is taken back (`Class504::Back`).
+#[derive(Default)]
+struct R504s {
+    rows: Vec<Row504>,
+    open: Vec<Row504>,
 }
 
 /// The VM's clock as a probe read it (`clock_probe`, `CLOCK_PROBE`).
@@ -3857,6 +4141,10 @@ struct Shared {
     /// answered that were one's, not errors (`r_compact_504`).
     r_holds: Mutex<Vec<Hold>>,
     r_compact_504: AtomicU64,
+    /// Every read through the replica a 504 answered, by class, until the
+    /// minute's line takes them (`R504s`), under `cut_errors`'s lock taken
+    /// first: a line's errors and its classes are taken together.
+    r504: Mutex<R504s>,
     /// The disk under Docker's VM a second (`DiskSample`, the replica's
     /// memory watch), read apart from the servers.
     disk: Mutex<Disk>,
@@ -4003,6 +4291,7 @@ impl Shared {
             compact_504: AtomicU64::new(0),
             r_holds: Mutex::new(Vec::new()),
             r_compact_504: AtomicU64::new(0),
+            r504: Mutex::new(R504s::default()),
             disk: Mutex::new(Disk::default()),
             deaths: Mutex::new(Vec::new()),
             mem: [Mutex::new(Mem::default()), Mutex::new(Mem::default())],
@@ -4155,14 +4444,62 @@ impl Shared {
         n
     }
 
-    /// The minute's errors and `down`, taken for its line.
-    fn take_errors(&self) -> (u64, u64) {
+    /// The minute's errors and `down`, taken for its line, and its reads
+    /// through the replica a 504 answered (`R504s`), under the one lock.
+    fn take_errors(&self) -> (u64, u64, Vec<Row504>) {
         let mut v = self.cut_errors.lock().unwrap();
         v.clear();
         (
             self.errors.swap(0, Ordering::SeqCst),
             self.down.swap(0, Ordering::SeqCst),
+            std::mem::take(&mut self.r504.lock().unwrap().rows),
         )
+    }
+
+    /// A read through the replica a 504 answered that was a window's, its
+    /// row kept for the minute's line; and, where the window has yet to
+    /// settle (`open`), for its taking back should it settle as none
+    /// (`held_back`). A push under a lock: the file is written at the
+    /// minute's line, off the worker's path.
+    fn held_504_row(&self, row: Row504, open: bool) {
+        let _taking = self.cut_errors.lock().unwrap();
+        let mut r = self.r504.lock().unwrap();
+        r.rows.push(row);
+        if open {
+            r.open.push(row);
+        }
+    }
+
+    /// [`Shared::failed`] of a read through the replica a 504 answered
+    /// that is an error: counted with its row, under the lock the minute's
+    /// line takes both with.
+    fn failed_504(&self, row: Row504, what: impl FnOnce() -> String) {
+        {
+            let _taking = self.cut_errors.lock().unwrap();
+            self.errors.fetch_add(1, Ordering::SeqCst);
+            self.r504.lock().unwrap().rows.push(row);
+        }
+        self.note(what());
+    }
+
+    /// [`Shared::failed`] (not of a restart's kind), or of a read through
+    /// the replica a 504 answered, with its row (`failed_504`).
+    fn failed_or_504(&self, t: u64, row: Option<Row504>, what: impl FnOnce() -> String) {
+        match row {
+            Some(r) => self.failed_504(r, what),
+            None => self.failed(t, false, what),
+        }
+    }
+
+    /// The window `w` settled as one: the rows kept for its taking back
+    /// are its for good.
+    fn r504_settled(&self, w: Win504) {
+        let _taking = self.cut_errors.lock().unwrap();
+        self.r504
+            .lock()
+            .unwrap()
+            .open
+            .retain(|x| x.window != Some(w));
     }
 
     /// Both servers' `/_replication/status` as they are now: the replica's
@@ -4392,13 +4729,16 @@ impl Shared {
 
     /// The compact of the run's the schedule asked at `minute`, sent at
     /// `from` (`Side::compact`): each ask of it a window of its own, one
-    /// the server turns away dropped (`hold_refused`).
+    /// the server turns away dropped (`hold_refused`), numbered from 1 for
+    /// the 504s' rows (`Win504::Compact`).
     fn hold_open(&self, minute: u64, from: u64) {
-        self.holds.lock().unwrap().push(Hold {
+        let mut h = self.holds.lock().unwrap();
+        let window = h.len() as u64 + 1;
+        h.push(Hold {
             from,
             to: u64::MAX,
             minute,
-            window: 0,
+            window,
             held: 0,
             last: 0,
             late: None,
@@ -4410,10 +4750,15 @@ impl Shared {
     /// The latest compact of the run's answered at `to`, unless the server
     /// turned it away.
     fn hold_close(&self, to: u64) {
-        if let Some(x) = self.holds.lock().unwrap().last_mut() {
-            if !x.refused {
+        let closed = match self.holds.lock().unwrap().last_mut() {
+            Some(x) if !x.refused => {
                 x.to = to;
+                Some(x.window)
             }
+            _ => None,
+        };
+        if let Some(w) = closed {
+            self.r504_settled(Win504::Compact(w));
         }
     }
 
@@ -4430,13 +4775,13 @@ impl Shared {
     /// line has not taken it yet, and counted an error either way, so that
     /// a line may count it twice but never as no error.
     fn hold_refused(&self) {
-        let (held, minute) = {
+        let (held, minute, window) = {
             let mut h = self.holds.lock().unwrap();
             match h.last_mut().filter(|x| x.to == u64::MAX && !x.refused) {
                 Some(x) => {
                     x.refused = true;
                     x.said = true;
-                    (std::mem::take(&mut x.held), x.minute)
+                    (std::mem::take(&mut x.held), x.minute, x.window)
                 }
                 None => return,
             }
@@ -4444,6 +4789,7 @@ impl Shared {
         self.held_back(
             &self.compact_504,
             held,
+            Win504::Compact(window),
             format!("the compact asked at minute {minute} before the server turned it away"),
         );
     }
@@ -4452,8 +4798,10 @@ impl Shared {
     /// (`counter`) that turned out to be none, errors after all: taken back
     /// from `counter` where a minute's line has not taken them yet, and
     /// counted as errors either way, so that a line may count one twice but
-    /// never as no error.
-    fn held_back(&self, counter: &AtomicU64, held: u64, what: String) {
+    /// never as no error. Their rows (`R504s`, the window `w`'s) the same:
+    /// one no line took yet is dropped, and each comes again as taken back
+    /// (`Class504::Back`) on the line that counts it an error.
+    fn held_back(&self, counter: &AtomicU64, held: u64, w: Win504, what: String) {
         if held == 0 {
             return;
         }
@@ -4465,6 +4813,17 @@ impl Shared {
         {
             let _taking = self.cut_errors.lock().unwrap();
             self.errors.fetch_add(held, Ordering::SeqCst);
+            let mut r = self.r504.lock().unwrap();
+            let (back, open): (Vec<Row504>, Vec<Row504>) = std::mem::take(&mut r.open)
+                .into_iter()
+                .partition(|x| x.window == Some(w));
+            r.open = open;
+            r.rows
+                .retain(|x| !(x.class == Class504::Held && x.window == Some(w)));
+            r.rows.extend(back.into_iter().map(|x| Row504 {
+                class: Class504::Back,
+                ..x
+            }));
         }
         self.note(format!(
             "{held} reads through the replica a 504 answered, counted to {what}: errors"
@@ -4500,7 +4859,7 @@ impl Shared {
     /// classes take the watch's word where its counter has none
     /// (`Count::was`), an excuse for an error takes the counter's alone.
     fn r_hold_settle(&self, id: u64, to: u64, one: bool) {
-        let (held, minute) = {
+        let held_minute = {
             let mut h = self.r_holds.lock().unwrap();
             match h
                 .iter_mut()
@@ -4509,19 +4868,24 @@ impl Shared {
             {
                 Some(x) if one => {
                     x.to = to;
-                    return;
+                    None
                 }
                 Some(x) => {
                     x.refused = true;
                     x.said = true;
-                    (std::mem::take(&mut x.held), x.minute)
+                    Some((std::mem::take(&mut x.held), x.minute))
                 }
                 None => return,
             }
         };
+        let Some((held, minute)) = held_minute else {
+            self.r504_settled(Win504::Own(id));
+            return;
+        };
         self.held_back(
             &self.r_compact_504,
             held,
+            Win504::Own(id),
             format!("the replica's window of minute {minute}, which its counter did not settle as a compaction"),
         );
     }
@@ -4543,7 +4907,9 @@ impl Shared {
     /// false))`, an error. One outside every window, `None`, an error too,
     /// and where it was sent within the wait after a window that held reads
     /// (`late`), that compact's replica was not back within its wait in
-    /// `COMPACT_HOLD`.
+    /// `COMPACT_HOLD`. The worker asks `held_504` itself, which names the
+    /// window and its row's class too (`Met`).
+    #[cfg(test)]
     fn compact_504(
         &self,
         s: u64,
@@ -4551,7 +4917,14 @@ impl Shared {
         then: Option<u64>,
         again: &mut dyn FnMut() -> Option<u64>,
     ) -> Option<(u64, bool)> {
-        self.held_504(&self.holds, &self.compact_504, s, answered, then, again)
+        self.held_504(
+            &self.holds,
+            &self.compact_504,
+            Win504::Compact,
+            (s, answered, then, None),
+            again,
+        )
+        .held()
     }
 
     /// [`Shared::compact_504`] for a compaction of the replica's own: a
@@ -4569,7 +4942,9 @@ impl Shared {
     /// through it answered 504, all sent in the watch's window, none after
     /// its end; each of the 200 printed found its change advancing. One
     /// counted while its window is open, which its counter may yet settle
-    /// as none, is taken back then (`r_hold_settle`).
+    /// as none, is taken back then (`r_hold_settle`). The worker asks
+    /// `held_504` itself, as of a compact.
+    #[cfg(test)]
     fn r_compact_504(
         &self,
         s: u64,
@@ -4577,53 +4952,90 @@ impl Shared {
         then: Option<u64>,
         again: &mut dyn FnMut() -> Option<u64>,
     ) -> Option<(u64, bool)> {
-        self.held_504(&self.r_holds, &self.r_compact_504, s, answered, then, again)
+        self.held_504(
+            &self.r_holds,
+            &self.r_compact_504,
+            Win504::Own,
+            (s, answered, then, None),
+            again,
+        )
+        .held()
     }
 
-    /// A 504 sent at `s` judged against `holds`, counted to `counter` where
-    /// it is one's (`compact_504`, `r_compact_504`).
+    /// A 504 judged against `holds` (`Met`), counted to `counter` where it
+    /// is one's (`compact_504`, `r_compact_504`) -- its row kept under the
+    /// lock it is counted under (`held_504_row`), so that a window settling
+    /// as none takes back every read it counted. `read` is its send, the
+    /// change its 504 answered at, the replica's in the status after it and
+    /// that status's `lag_ms`; `kind` names the window for the row.
     fn held_504(
         &self,
         holds: &Mutex<Vec<Hold>>,
         counter: &AtomicU64,
-        s: u64,
-        answered: Option<u64>,
-        then: Option<u64>,
+        kind: fn(u64) -> Win504,
+        read: (u64, Option<u64>, Option<u64>, Option<u64>),
         again: &mut dyn FnMut() -> Option<u64>,
-    ) -> Option<(u64, bool)> {
+    ) -> Met {
+        let (s, answered, then, lag_ms) = read;
         let wait = fennec_http::AFTER_WAIT.as_nanos() as u64;
         let found = {
             let mut h = holds.lock().unwrap();
-            let found = h.iter().rposition(|x| x.holds(s));
-            if found.is_none() {
-                if let Some(x) = h.iter_mut().rev().find(|x| {
+            let Some(i) = h.iter().rposition(|x| x.holds(s)) else {
+                let late = h.iter_mut().rev().find(|x| {
                     let past = x.to.saturating_add(COMPACT_HOLD);
                     !x.refused && x.held > 0 && x.to != u64::MAX && s > past && s <= past + wait
-                }) {
-                    x.late.get_or_insert(s);
-                }
-            }
-            found.map(|i| (i, h[i].minute))
+                });
+                return Met::Outside {
+                    late: late.map(|x| {
+                        x.late.get_or_insert(s);
+                        x.window
+                    }),
+                };
+            };
+            (i, h[i].minute, h[i].window)
         };
-        let (i, minute) = found?;
+        let (i, minute, window) = found;
+        let mut later = None;
         let advanced = match (answered, then) {
             (Some(a), Some(t)) if t > a => true,
-            (Some(a), _) => again().is_some_and(|t| t > a),
+            (Some(a), _) => {
+                later = again();
+                later.is_some_and(|t| t > a)
+            }
             (None, _) => false,
         };
+        let mut open = false;
         if advanced {
             let mut h = holds.lock().unwrap();
             let x = &mut h[i];
             // Turned away, or settled as none, while the replica was
             // looked at: no window.
             if x.refused {
-                return None;
+                return Met::Outside { late: None };
             }
             x.held += 1;
             x.last = x.last.max(s);
+            open = x.to == u64::MAX;
             counter.fetch_add(1, Ordering::SeqCst);
+            self.held_504_row(
+                Row504 {
+                    sent: s,
+                    answered,
+                    then,
+                    later,
+                    lag_ms,
+                    class: Class504::Held,
+                    window: Some(kind(window)),
+                },
+                open,
+            );
         }
-        Some((minute, advanced))
+        Met::In {
+            minute,
+            window,
+            advanced,
+            open,
+        }
     }
 }
 
@@ -4761,7 +5173,29 @@ impl Worker<'_> {
                         true => self.sh.catch_504(sent),
                         false => None,
                     };
+                    let sh = self.sh;
+                    let answered = json_num(&String::from_utf8_lossy(&body), "seq");
+                    // Its row (`Row504`), the replica's lag the latest
+                    // read's where no status is read after it.
+                    let row = |then, later, lag_ms, class, window| Row504 {
+                        sent,
+                        answered,
+                        then,
+                        later,
+                        lag_ms,
+                        class,
+                        window,
+                    };
+                    let lag_now = || {
+                        sh.r_lag
+                            .lock()
+                            .unwrap()
+                            .filter(|x| sh.ns().saturating_sub(x.at) < 2_000_000_000)
+                            .map(|x| x.lag_ms)
+                    };
                     if let Some((_, true)) = catch {
+                        let (class, window) = class_504(catch, None, false, None);
+                        sh.held_504_row(row(None, None, lag_now(), class, window), false);
                         return Answer::Refused(status);
                     }
                     // Any other: what each server said of replication as
@@ -4771,33 +5205,63 @@ impl Worker<'_> {
                     // and then one behind its own compaction's
                     // (`r_compact_504`). The status a quarter second later
                     // is read once, whichever asks.
-                    let sh = self.sh;
                     let statuses = (replica && status == 504).then(|| sh.statuses()).flatten();
-                    let answered = json_num(&String::from_utf8_lossy(&body), "seq");
+                    let then = statuses.as_ref().and_then(|(_, r)| json_num(r, "seq"));
+                    let lag_ms = statuses
+                        .as_ref()
+                        .and_then(|(_, r)| json_num(r, "lag_ms"))
+                        .or_else(lag_now);
                     let mut later: Option<Option<u64>> = None;
                     let mut own = false;
-                    let held = match (&catch, &statuses) {
-                        (None, Some((_, r))) => {
-                            let then = json_num(r, "seq");
+                    // The window it came within the wait after the hold
+                    // of: the replica not back (`Hold::late`).
+                    let mut late: Option<Win504> = None;
+                    let met = match (&catch, &statuses) {
+                        (None, Some(_)) => {
                             let mut again = || {
                                 *later.get_or_insert_with(|| {
                                     std::thread::sleep(CATCH_EVERY);
                                     sh.status_of(&sh.raddr).and_then(|r| json_num(&r, "seq"))
                                 })
                             };
-                            sh.compact_504(sent, answered, then, &mut again)
-                                .or_else(|| {
+                            let read = (sent, answered, then, lag_ms);
+                            let met = match sh.held_504(
+                                &sh.holds,
+                                &sh.compact_504,
+                                Win504::Compact,
+                                read,
+                                &mut again,
+                            ) {
+                                Met::Outside { late: l } => {
+                                    late = l.map(Win504::Compact);
                                     own = true;
-                                    sh.r_compact_504(sent, answered, then, &mut again)
-                                })
+                                    sh.held_504(
+                                        &sh.r_holds,
+                                        &sh.r_compact_504,
+                                        Win504::Own,
+                                        read,
+                                        &mut again,
+                                    )
+                                }
+                                x => x,
+                            };
+                            if let Met::Outside { late: Some(l) } = met {
+                                late = late.or(Some(Win504::Own(l)));
+                            }
+                            Some(met)
                         }
                         _ => None,
                     };
                     let later = later.flatten();
+                    let held = met.and_then(Met::held);
+                    // Its row kept as it was counted (`held_504`).
                     if let Some((_, true)) = held {
                         return Answer::Refused(status);
                     }
-                    self.sh.failed(t, false, || match replica && status == 504 {
+                    let class =
+                        (replica && status == 504).then(|| class_504(catch, met, own, late));
+                    let kept = class.map(|(class, window)| row(then, later, lag_ms, class, window));
+                    sh.failed_or_504(t, kept, || match replica && status == 504 {
                         true => format!(
                             "{}{}{}",
                             said(),
@@ -7722,12 +8186,16 @@ fn hold_said(x: &Hold) -> String {
 }
 
 /// A compaction of the replica's own that held reads through it past their
-/// wait, on its line (`r_hold_look`).
+/// wait, on its line (`r_hold_look`). One still open at the run's end is
+/// not a compact the end cut, which ran: its end is unseen and its counter
+/// unread, so nothing says it was a compaction, and the watch's end takes
+/// its reads back as errors (`Edge::Cut`, `r_hold_settle`) onto the end
+/// line.
 fn r_hold_said(x: &Hold) -> String {
     let s = |a: u64, b: u64| a.saturating_sub(b) as f64 / 1e9;
     if x.to == u64::MAX {
         return format!(
-            "the replica's own compaction of minute {}, cut by the run's end, held {} reads through the replica past their wait, the replica's change advancing: not judged",
+            "the replica's own compaction of minute {}, open at the run's end, held {} reads through the replica past their wait, the replica's change advancing: its end unseen and its counter unread, they are taken back as errors as its watch ends",
             x.minute, x.held
         );
     }
@@ -8367,8 +8835,9 @@ enum Count {
     /// Lower at its end than at its start: the replica started again in
     /// it, its compaction thread numbered as before -- judged by the count
     /// since it started (`since`), all of it the window's. Taken as moved
-    /// (`n != b`), it turned a window none into a compaction.
-    Reset { since: u64 },
+    /// (`n != b`), it turned a window none into a compaction. `stale` as
+    /// `Read`'s.
+    Reset { since: u64, stale: bool },
     /// Not read at its end, or not at all: the watch's word.
     Unread,
 }
@@ -8379,8 +8848,24 @@ impl Count {
     fn was(self) -> bool {
         match self {
             Count::Read { moved, .. } => moved,
-            Count::Reset { since } => since > 0,
+            Count::Reset { since, .. } => since > 0,
             Count::Unread => true,
+        }
+    }
+
+    /// Whether it was a compaction by a counter read as the window began
+    /// and as it ended: what alone excuses a 504 (`r_hold_settle`).
+    fn fresh(self) -> bool {
+        match self {
+            Count::Read {
+                moved,
+                stale: false,
+            } => moved,
+            Count::Reset {
+                since,
+                stale: false,
+            } => since > 0,
+            _ => false,
         }
     }
 }
@@ -8421,7 +8906,10 @@ impl Counter {
             Some(Edge::Ended(_)) => {
                 let n = read();
                 let count = match (self.base, n) {
-                    (Some(b), Some(n)) if n < b => Count::Reset { since: n },
+                    (Some(b), Some(n)) if n < b => Count::Reset {
+                        since: n,
+                        stale: self.stale,
+                    },
                     (Some(b), Some(n)) => Count::Read {
                         moved: n > b,
                         stale: self.stale,
@@ -8670,7 +9158,8 @@ fn replica_compaction(sh: &Shared, edge: Option<Edge>, count: Count) {
         }
         drop(win);
         // Its reads keep the watch's word; a 504 is excused by its counter
-        // alone, which an end not seen leaves unread.
+        // alone, which an end not seen leaves unread: those counted to it
+        // are taken back as errors, the run's end's on the end line.
         sh.r_hold_settle(id, to, false);
         say(format!(
             "the replica's compaction of its own from minute {} {} in minute {}, {:.1} s on, its end not seen: not counted{}",
@@ -8712,9 +9201,12 @@ fn replica_compaction(sh: &Shared, edge: Option<Edge>, count: Count) {
         verdict(was);
     }
     drop(win);
-    // Its 504s the compaction's where its counter counted it: not where
-    // the watch's word stood for an unread one.
-    sh.r_hold_settle(id, to, held && count != Count::Unread);
+    // Its 504s the compaction's where its counter counted it, read as it
+    // began and as it ended: not where the watch's word stood for an
+    // unread one, nor on a base read before it began -- a compaction the
+    // watch missed between the two would excuse 504s in a window where
+    // none ran.
+    sh.r_hold_settle(id, to, held && count.fresh());
     if overlong && !settled {
         cut_r_window(sh, id, to, Cut::Overlong);
     }
@@ -9085,6 +9577,17 @@ fn run(o: &Opts) {
         writeln!(f, "m\tn\tmax_ns\tbuckets").ok()?;
         Some(f)
     });
+    // Every read through the replica a 504 answered, with its class, in
+    // `<name>-504s.tsv`, uncapped: the run's log says the first 200 notes
+    // alone, and the report judges the reads again from it (`--504s`,
+    // `from_504s`). Written at the minute's line, off the workers' path.
+    let mut r504_log = o.logs.as_ref().and_then(|d| {
+        let f = File::create(d.join(format!("{}-504s.tsv", o.name))).ok()?;
+        let mut f = std::io::BufWriter::new(f);
+        writeln!(f, "{R504_HEADER}").ok()?;
+        f.flush().ok()?;
+        Some(f)
+    });
     let mut prev_majflt = None;
     let mut r_prev_majflt = None;
     // Each server's minute of looks a second, for the minute's say line.
@@ -9299,7 +9802,13 @@ fn run(o: &Opts) {
         } else {
             checker.touched.clear();
         }
-        let (errors, down) = sh.take_errors();
+        let (errors, down, r504) = sh.take_errors();
+        if let Some(f) = r504_log.as_mut() {
+            for r in &r504 {
+                let _ = writeln!(f, "{}", r504_line(Some(m), r));
+            }
+            let _ = f.flush();
+        }
         totals.0 += ops;
         totals.1 += errors;
         totals.2 += mismatches;
@@ -9742,6 +10251,8 @@ fn run(o: &Opts) {
             v.push((name, n.swap(0, Ordering::Relaxed).to_string()));
         }
         figures_onto(&doings, &mut v);
+        // Its reads through the replica a 504 answered, by class.
+        v.extend(r504_figures(&r504));
         v.push(("r_died", (!rup as u8).to_string()));
         // The replica, kept from reads after a restart until it said it
         // held the newest change: looked at again each minute.
@@ -10096,6 +10607,20 @@ fn run(o: &Opts) {
     fence(&jobs, &sh.doing, WAIT_MAX, "the end");
     drop(jobs);
     side.join().unwrap();
+    // What was counted after the last minute's line took its errors: the
+    // reads in flight as the load stopped, and those taken back after it
+    // -- a window of the replica's still open at the run's end, as its
+    // watch ended (`r_hold_settle`), a compact the server turned away --
+    // before, on no line at all. The end line's errors are the run's, its
+    // classes those after the last minute's line.
+    let (after, _, r504_end) = sh.take_errors();
+    totals.1 += after;
+    if let Some(f) = r504_log.as_mut() {
+        for r in &r504_end {
+            let _ = writeln!(f, "{}", r504_line(None, r));
+        }
+        let _ = f.flush();
+    }
     say("the side jobs ended; every read held next, then every key read back".into());
     for s in &sh.slots {
         checker.take(std::mem::take(&mut *s.log.lock().unwrap()));
@@ -10243,6 +10768,7 @@ fn run(o: &Opts) {
     // What was said after the last minute's line: the catch-ups the run's
     // end cut or that ended within their wait of it (`catch_look`).
     figures_onto(&doings, &mut v);
+    v.extend(r504_figures(&r504_end));
     if let Some(ms) = checker.lost_ms_max.take() {
         v.push(("lost_ms_max", ms.to_string()));
     }
@@ -10959,7 +11485,7 @@ fn feed_held(xs: &[Line], cap: f64, loaded: bool) -> Vec<f64> {
 /// judged; the report's `judge_logged` with no log, as the tests call it.
 #[cfg(test)]
 fn judge(text: &str, only: Option<&str>) -> Vec<Judged> {
-    judge_logged(text, only, None, None)
+    judge_logged(text, only, None, None, None)
 }
 
 /// What a run's log (`ycsb soak report --log`) said of the reads through
@@ -11174,6 +11700,124 @@ fn from_log(
         }
     }
     by_minute
+}
+
+/// A run's lines judged again from its `<name>-504s.tsv` (`--504s`), each
+/// read through the replica a 504 answered on the line that counted it,
+/// uncapped -- the log says the run's first 200 notes alone. A read the
+/// run counted in a compact's window or the replica's own compaction's,
+/// held or standing still, is the window's where the replica's change
+/// advanced by its row's two looks (`Row504::advanced`) and an error where
+/// it did not; a catch-up's is judged by the change's advance before it
+/// (`catch_504`), which no row holds, and every other class stays as the
+/// run said it: a window's span and how it settled are the run's. Each
+/// line's errors, `compact_504`, `r_compact_504` and classes (`r504_*`)
+/// move by what that changed, the end line's errors -- the run's -- by all
+/// of it. Said: how many it classed again, and the lines whose classes
+/// the file does not hold as they say.
+fn from_504s(
+    cells: &mut HashMap<String, HashMap<String, f64>>,
+    rows: &[(Option<u64>, Row504)],
+) -> Vec<String> {
+    let rejudged = |r: &Row504| match (r.class, r.window) {
+        (Class504::Held | Class504::Still, Some(Win504::Compact(_) | Win504::Own(_))) => {
+            match r.advanced() {
+                true => Class504::Held,
+                false => Class504::Still,
+            }
+        }
+        _ => r.class,
+    };
+    let held_in = |rows: &[&Row504], class: &dyn Fn(&Row504) -> Class504, own: bool| {
+        rows.iter()
+            .filter(|r| class(r) == Class504::Held)
+            .filter(|r| match r.window {
+                Some(Win504::Own(_)) => own,
+                Some(Win504::Compact(_)) => !own,
+                _ => false,
+            })
+            .count() as f64
+    };
+    let mut by_line: BTreeMap<Option<u64>, Vec<&Row504>> = BTreeMap::new();
+    for (line, r) in rows {
+        by_line.entry(*line).or_default().push(r);
+    }
+    let cell_of = |cells: &HashMap<String, HashMap<String, f64>>, line: Option<u64>| {
+        cells
+            .keys()
+            .find(|c| match line {
+                Some(m) => line_minute(c) == Some(m),
+                None => c.ends_with(":end"),
+            })
+            .cloned()
+    };
+    let (mut to_held, mut to_still, mut differ, mut total) = (0, 0, Vec::new(), 0.0);
+    for (line, rs) in &by_line {
+        let Some(c) = cell_of(cells, *line) else {
+            continue;
+        };
+        let was = |r: &Row504| r.class;
+        let errors = |class: &dyn Fn(&Row504) -> Class504| {
+            rs.iter().filter(|r| class(r).error()).count() as f64
+        };
+        let delta = errors(&rejudged) - errors(&was);
+        let d_compact = held_in(rs, &rejudged, false) - held_in(rs, &was, false);
+        let d_own = held_in(rs, &rejudged, true) - held_in(rs, &was, true);
+        for r in rs {
+            match (r.class, rejudged(r)) {
+                (Class504::Still, Class504::Held) => to_held += 1,
+                (Class504::Held, Class504::Still) => to_still += 1,
+                _ => {}
+            }
+        }
+        let m = cells.get_mut(&c).unwrap();
+        let figures = r504_figures(&rs.iter().map(|r| **r).collect::<Vec<_>>());
+        if figures
+            .iter()
+            .any(|(k, x)| m.get(*k).is_some_and(|y| x.parse::<f64>().ok() != Some(*y)))
+        {
+            differ.push(line.map_or("the end".into(), |x| x.to_string()));
+        }
+        let again: Vec<Row504> = rs
+            .iter()
+            .map(|r| Row504 {
+                class: rejudged(r),
+                ..**r
+            })
+            .collect();
+        for (k, x) in r504_figures(&again) {
+            m.insert(k.into(), x.parse().unwrap_or(0.0));
+        }
+        let add = |m: &mut HashMap<String, f64>, k: &str, d: f64| {
+            if d != 0.0 {
+                let x = m.get(k).copied().unwrap_or(0.0);
+                m.insert(k.into(), (x + d).max(0.0));
+            }
+        };
+        add(m, "compact_504", d_compact);
+        add(m, "r_compact_504", d_own);
+        // The end line's errors are the run's: moved with every line's.
+        add(m, "errors", delta);
+        if line.is_some() {
+            total += delta;
+        }
+    }
+    if let Some(c) = cell_of(cells, None) {
+        let m = cells.get_mut(&c).unwrap();
+        let x = m.get("errors").copied().unwrap_or(0.0);
+        m.insert("errors".into(), (x + total).max(0.0));
+    }
+    let mut said = vec![format!(
+        "judged with its 504s file: {} reads through the replica a 504 answered, {to_held} the run counted as errors now a window's by their changes and {to_still} the other way",
+        rows.len()
+    )];
+    if !differ.is_empty() {
+        said.push(format!(
+            "its 504s file and its lines' classes differ at {}: judged by the file",
+            differ.join(", ")
+        ));
+    }
+    said
 }
 
 /// The replica's own compactions as `<run>-seconds.tsv` says its watch saw
@@ -12063,14 +12707,17 @@ fn steady_judged(last: &Hour, refs: &[Hour], x: f64) -> (bool, String) {
 }
 
 /// `judge`, a run's lines from before a compact's 504s were told from
-/// errors judged again with its log (`from_log`) where one is given, and
-/// its hours' steady p99 apart from the minutes the host's disk stalled in
-/// where its seconds are (`set_apart`).
+/// errors judged again with its log (`from_log`) where one is given, its
+/// hours' steady p99 apart from the minutes the host's disk stalled in
+/// where its seconds are (`set_apart`), and its reads through the replica
+/// a 504 answered judged again from its 504s file where that is
+/// (`from_504s`).
 fn judge_logged(
     text: &str,
     only: Option<&str>,
     log: Option<&str>,
     disk: Option<&HostDisk>,
+    r504s: Option<&str>,
 ) -> Vec<Judged> {
     // run -> started -> cell -> metric -> value
     type Cells = HashMap<String, HashMap<String, f64>>;
@@ -12146,9 +12793,17 @@ fn judge_logged(
                 r_moved = r_from_log(&mut cells, said, &moved, &r_windows(seconds));
             }
         }
+        let again = r504s.map(|t| read_504s(t).map(|rows| from_504s(&mut cells, &rows)));
         let apart = disk.map(|d| set_apart(&mut cells, d));
         let mut judged = judge_run(&run, attempts.len(), &cells);
         judged.notes.extend(apart);
+        match again {
+            Some(Ok(said)) => judged.notes.extend(said),
+            Some(Err(why)) => judged.notes.push(format!(
+                "its 504s file not read ({why}): its reads through the replica a 504 answered judged from its lines alone"
+            )),
+            None => {}
+        }
         if r_moved > 0.0 {
             judged.notes.push(format!(
                 "judged with its log and seconds: {r_moved:.0} 504s of lines from before a replica's own compaction's were told from errors, at the minute"
@@ -14811,11 +15466,34 @@ fn disk_said(minutes: &[(u64, &HashMap<String, f64>)]) -> String {
 /// 2 when the environment ended one (neither the server's pass nor its
 /// failure). With the run's log, its lines from before a compact's 504s
 /// were told from errors are judged again from it (`from_log`).
-fn report(path: &Path, only: Option<&str>, log: Option<&Path>, seconds: Option<&Path>) -> i32 {
+/// A verdict as the report prints it: the criteria in a column as wide as
+/// the longest, so that every PASS and FAIL stands under the one before --
+/// a column of 66 left the two past it, of 70 and 72 characters, out of
+/// line.
+fn verdict_line(what: &str, ok: bool, detail: &str) -> String {
+    let w = CRITERIA
+        .iter()
+        .map(|c| c.chars().count())
+        .max()
+        .unwrap_or(0);
+    format!(
+        "  {what:<w$} {:<4} {detail}",
+        if ok { "PASS" } else { "FAIL" }
+    )
+}
+
+fn report(
+    path: &Path,
+    only: Option<&str>,
+    log: Option<&Path>,
+    seconds: Option<&Path>,
+    r504s: Option<&Path>,
+) -> i32 {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     let log = log.map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p:?}: {e}")));
     let disk = seconds.map(HostDisk::read);
-    let runs = judge_logged(&text, only, log.as_deref(), disk.as_ref());
+    let r504s = r504s.map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p:?}: {e}")));
+    let runs = judge_logged(&text, only, log.as_deref(), disk.as_ref(), r504s.as_deref());
     if runs.is_empty() {
         println!("no soak run in {path:?}");
         return 1;
@@ -14843,11 +15521,7 @@ fn report(path: &Path, only: Option<&str>, log: Option<&Path>, seconds: Option<&
             continue;
         }
         for (what, ok, detail) in &j.verdicts {
-            println!(
-                "  {:<66} {:<4} {detail}",
-                what,
-                if *ok { "PASS" } else { "FAIL" }
-            );
+            println!("{}", verdict_line(what, *ok, detail));
             if !ok {
                 code = code.max(1);
             }
@@ -22149,7 +22823,7 @@ mod tests {
             hists: Err("none".into()),
         };
         let run = |lines: &str, log: &str, disk: Option<&HostDisk>| {
-            let j = judge_logged(lines, None, Some(log), disk);
+            let j = judge_logged(lines, None, Some(log), disk, None);
             let failing: Vec<&str> = j[0].verdicts.iter().filter(|v| !v.1).map(|v| v.0).collect();
             let said = j[0]
                 .verdicts
@@ -22227,6 +22901,458 @@ mod tests {
         );
     }
 
+    /// A window of the replica's own whose end the watch did not see -- its
+    /// thread gone with the replica's process (`Edge::Cut`), lost by its
+    /// watch (`Edge::Lost`), or still at work as the run ended -- is no
+    /// compaction its counter counted: the 504s counted to it while it was
+    /// open are taken back as errors, each its row's `back`, and none after
+    /// it counts. At the run's end the look says so before the watch's end
+    /// takes them back, and the take after the last minute's line holds
+    /// them for the end line.
+    #[test]
+    fn a_replicas_own_window_whose_end_is_unseen_takes_its_504s_back_as_errors() {
+        let s = 1_000_000_000u64;
+        let unseen: [(&str, &dyn Fn(u64) -> Edge); 2] =
+            [("cut", &Edge::Cut), ("lost", &Edge::Lost)];
+        for (how, edge) in unseen {
+            let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
+            let from = 100 * s;
+            replica_compaction(&sh, Some(Edge::Began(from)), Count::Unread);
+            assert_eq!(
+                sh.r_compact_504(from + s, Some(1), Some(2), &mut || None),
+                Some((2, true)),
+                "{how}"
+            );
+            assert_eq!(sh.r_compact_504.load(Ordering::SeqCst), 1, "{how}");
+            replica_compaction(&sh, Some(edge(from + 30 * s)), Count::Unread);
+            assert_eq!(sh.r_compact_504.load(Ordering::SeqCst), 0, "{how}");
+            assert_eq!(
+                sh.r_compact_504(from + 31 * s, Some(1), Some(2), &mut || None),
+                None,
+                "{how}"
+            );
+            let (errors, _, rows) = sh.take_errors();
+            assert_eq!(errors, 1, "{how}");
+            // Its row, no line having taken it as held: back alone.
+            assert_eq!(
+                rows.iter().map(|r| (r.class, r.window)).collect::<Vec<_>>(),
+                vec![(Class504::Back, Some(Win504::Own(1)))],
+                "{how}"
+            );
+        }
+        // The run's end, as `run` meets it: the minute's line took the 504
+        // as held, the look at the end says the window and what is done,
+        // the watch's end cuts it, and the take after the last minute's
+        // line holds the error and its row.
+        let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
+        let from = 100 * s;
+        let mut counter = Counter::default();
+        let mut read = || None::<u64>;
+        counter.edge(&sh, Some(Edge::Began(from)), &mut read);
+        assert_eq!(
+            sh.r_compact_504(from + s, Some(1), Some(2), &mut || None),
+            Some((2, true))
+        );
+        let (errors, _, rows) = sh.take_errors();
+        assert_eq!((errors, rows.len(), rows[0].class), (0, 1, Class504::Held));
+        assert_eq!(sh.r_compact_504.swap(0, Ordering::SeqCst), 1);
+        let doings = Doings::default();
+        let said: Vec<String> = r_hold_look(&sh, &doings, from + 2 * s, true)
+            .iter()
+            .map(r_hold_said)
+            .collect();
+        assert_eq!(
+            said,
+            vec!["the replica's own compaction of minute 2, open at the run's end, held 1 reads through the replica past their wait, the replica's change advancing: its end unseen and its counter unread, they are taken back as errors as its watch ends".to_string()]
+        );
+        // Said, not judged: no figure.
+        let mut v = Vec::new();
+        figures_onto(&doings, &mut v);
+        assert!(v.is_empty(), "{v:?}");
+        let mut w = CompactWatch {
+            open: true,
+            ..CompactWatch::default()
+        };
+        counter.edge(&sh, w.stop(from + 3 * s), &mut read);
+        let (errors, _, rows) = sh.take_errors();
+        assert_eq!(errors, 1);
+        assert_eq!(
+            rows.iter().map(|r| (r.class, r.window)).collect::<Vec<_>>(),
+            vec![(Class504::Back, Some(Win504::Own(1)))]
+        );
+        assert_eq!(r504_figures(&rows)[4], ("r504_back", "1".to_string()));
+        // The watch's end first: nothing left for the look to say.
+        let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
+        let mut counter = Counter::default();
+        counter.edge(&sh, Some(Edge::Began(from)), &mut read);
+        sh.r_compact_504(from + s, Some(1), Some(2), &mut || None);
+        let mut w = CompactWatch {
+            open: true,
+            ..CompactWatch::default()
+        };
+        counter.edge(&sh, w.stop(from + 3 * s), &mut read);
+        assert!(r_hold_look(&sh, &doings, from + 4 * s, true).is_empty());
+        assert_eq!(sh.take_errors().0, 1);
+    }
+
+    /// A counter read on a base from before its window -- the read as it
+    /// began failed, the last one stood for it (`stale`) -- may count a
+    /// compaction the watch missed between the two: the reads' class takes
+    /// its word, but no 504 is excused by it. Nor by a reset judged on
+    /// one. A fresh read that rose settles the window as one.
+    #[test]
+    fn a_stale_counter_read_excuses_no_504() {
+        let s = 1_000_000_000u64;
+        let counts = [
+            (
+                "stale",
+                Count::Read {
+                    moved: true,
+                    stale: true,
+                },
+                false,
+            ),
+            (
+                "stale reset",
+                Count::Reset {
+                    since: 1,
+                    stale: true,
+                },
+                false,
+            ),
+            (
+                "fresh reset",
+                Count::Reset {
+                    since: 1,
+                    stale: false,
+                },
+                true,
+            ),
+            (
+                "fresh",
+                Count::Read {
+                    moved: true,
+                    stale: false,
+                },
+                true,
+            ),
+        ];
+        for (how, count, excused) in counts {
+            let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
+            let from = 100 * s;
+            replica_compaction(&sh, Some(Edge::Began(from)), Count::Unread);
+            assert_eq!(
+                sh.r_compact_504(from + s, Some(1), Some(2), &mut || None),
+                Some((2, true)),
+                "{how}"
+            );
+            replica_compaction(&sh, Some(Edge::Ended(from + 30 * s)), count);
+            // The reads' class takes the counter's word either way.
+            assert_eq!(sh.r_verdict(1), Some(true), "{how}");
+            assert_eq!(
+                sh.r_compact_504.load(Ordering::SeqCst),
+                excused as u64,
+                "{how}"
+            );
+            assert_eq!(
+                sh.r_compact_504(from + 31 * s, Some(1), Some(2), &mut || None)
+                    .is_some(),
+                excused,
+                "{how}"
+            );
+            let (errors, _, rows) = sh.take_errors();
+            assert_eq!(errors, !excused as u64, "{how}");
+            let classes: Vec<Class504> = rows.iter().map(|r| r.class).collect();
+            match excused {
+                true => assert_eq!(classes, vec![Class504::Held; 2], "{how}"),
+                false => assert_eq!(classes, vec![Class504::Back], "{how}"),
+            }
+        }
+    }
+
+    /// Every read through the replica a 504 answered is classed -- held in a
+    /// window, standing still in one, outside every one, late after one's
+    /// hold, taken back -- counted by class on the line that counts its
+    /// error, and kept whole in `<name>-504s.tsv`, read back column for
+    /// column.
+    #[test]
+    fn every_504_through_the_replica_is_classed_on_its_line_and_in_its_file() {
+        let s = 1_000_000_000u64;
+        // Its class, by where it fell.
+        let met = |advanced, window| Met::In {
+            minute: 3,
+            window,
+            advanced,
+            open: false,
+        };
+        assert_eq!(
+            class_504(Some((270, true)), None, false, None),
+            (Class504::Held, Some(Win504::Catchup(270)))
+        );
+        assert_eq!(
+            class_504(Some((270, false)), None, false, None),
+            (Class504::Still, Some(Win504::Catchup(270)))
+        );
+        assert_eq!(
+            class_504(None, Some(met(false, 4)), false, None),
+            (Class504::Still, Some(Win504::Compact(4)))
+        );
+        assert_eq!(
+            class_504(None, Some(met(true, 5)), true, None),
+            (Class504::Held, Some(Win504::Own(5)))
+        );
+        assert_eq!(
+            class_504(
+                None,
+                Some(Met::Outside { late: Some(2) }),
+                true,
+                Some(Win504::Compact(2))
+            ),
+            (Class504::Late, Some(Win504::Compact(2)))
+        );
+        assert_eq!(
+            class_504(None, Some(Met::Outside { late: None }), true, None),
+            (Class504::Outside, None)
+        );
+        // A compact of the run's, its 504s counted as they come: numbered
+        // from 1, and held, its row kept for its taking back until its
+        // answer.
+        let sh = Shared::new(&opts(), "127.0.0.1:1".into(), "127.0.0.1:1".into(), &[]);
+        let from = 600 * s;
+        sh.hold_open(10, from);
+        let read = (from + s, Some(10), Some(10), Some(5_043));
+        assert_eq!(
+            sh.held_504(
+                &sh.holds,
+                &sh.compact_504,
+                Win504::Compact,
+                read,
+                &mut || Some(12)
+            ),
+            Met::In {
+                minute: 10,
+                window: 1,
+                advanced: true,
+                open: true
+            }
+        );
+        assert_eq!(sh.r504.lock().unwrap().open.len(), 1);
+        sh.hold_close(from + 20 * s);
+        assert!(sh.r504.lock().unwrap().open.is_empty());
+        // Late: within the wait after its hold.
+        let late = from + 20 * s + COMPACT_HOLD + s;
+        assert_eq!(
+            sh.held_504(
+                &sh.holds,
+                &sh.compact_504,
+                Win504::Compact,
+                (late, Some(1), Some(2), None),
+                &mut || None
+            ),
+            Met::Outside { late: Some(1) }
+        );
+        let row = |sent, class, window| Row504 {
+            sent,
+            answered: Some(1),
+            then: Some(1),
+            later: None,
+            lag_ms: None,
+            class,
+            window,
+        };
+        sh.failed_504(
+            row(late, Class504::Late, Some(Win504::Compact(1))),
+            String::new,
+        );
+        sh.failed_504(row(late + s, Class504::Outside, None), String::new);
+        sh.failed_504(
+            row(from + 2 * s, Class504::Still, Some(Win504::Compact(1))),
+            String::new,
+        );
+        let (errors, _, rows) = sh.take_errors();
+        assert_eq!(errors, 3);
+        assert_eq!(
+            rows[0],
+            Row504 {
+                sent: from + s,
+                answered: Some(10),
+                then: Some(10),
+                later: Some(12),
+                lag_ms: Some(5_043),
+                class: Class504::Held,
+                window: Some(Win504::Compact(1)),
+            }
+        );
+        // One taken back: a compact the server turned away.
+        sh.hold_open(11, from + 60 * s);
+        sh.held_504(
+            &sh.holds,
+            &sh.compact_504,
+            Win504::Compact,
+            (from + 61 * s, Some(1), Some(2), None),
+            &mut || None,
+        );
+        sh.hold_refused();
+        let (errors, _, back) = sh.take_errors();
+        assert_eq!(errors, 1);
+        let mut all = rows.clone();
+        all.extend(back);
+        // On the line, every class.
+        assert_eq!(
+            r504_figures(&all),
+            vec![
+                ("r504_held", "1".to_string()),
+                ("r504_still", "1".to_string()),
+                ("r504_outside", "1".to_string()),
+                ("r504_late", "1".to_string()),
+                ("r504_back", "1".to_string()),
+            ]
+        );
+        // In the file, read back column for column, the end line's too.
+        let mut text = format!("{R504_HEADER}\n");
+        let mut kept = Vec::new();
+        for (i, r) in all.iter().enumerate() {
+            let line = (i < 4).then_some(274);
+            text.push_str(&r504_line(line, r));
+            text.push('\n');
+            kept.push((line, *r));
+        }
+        assert_eq!(read_504s(&text), Ok(kept));
+        assert!(read_504s("line\tsent_ns\n").is_err());
+    }
+
+    /// The report judges a run's 504s again from its file (`--504s`): a read
+    /// in a compact's window or the replica's own compaction's is the
+    /// window's where its row's changes say the replica advanced, an error
+    /// where they do not, whatever the run said; every other class stays.
+    /// Each line's errors, its windows' counts and its classes move with
+    /// it, the end line's errors too.
+    #[test]
+    fn a_runs_504s_are_judged_again_from_its_file() {
+        let lines = synthetic(480, &|m, x| {
+            if m == 274 {
+                x.insert("errors", 3.0);
+                x.insert("r_compact_504", 2.0);
+                x.insert("r_compact_holds", 1.0);
+                x.insert("r_compact_r_back_ms", 0.0);
+                x.insert("r504_held", 2.0);
+                x.insert("r504_still", 2.0);
+                x.insert("r504_outside", 1.0);
+                x.insert("r504_late", 0.0);
+                x.insert("r504_back", 0.0);
+            }
+            if m == u64::MAX {
+                x.insert("errors", 3.0);
+            }
+        });
+        // The run's classes: two held, two standing still, one outside.
+        let file = |still_then: u64| {
+            let row = |a, then: Option<u64>, later: Option<u64>, class, window| {
+                r504_line(
+                    Some(274),
+                    &Row504 {
+                        sent: 16_400_000_000_000,
+                        answered: Some(a),
+                        then,
+                        later,
+                        lag_ms: Some(5_500),
+                        class,
+                        window,
+                    },
+                )
+            };
+            [
+                R504_HEADER.to_string(),
+                row(10, Some(11), None, Class504::Held, Some(Win504::Own(1))),
+                row(10, Some(10), Some(12), Class504::Held, Some(Win504::Own(1))),
+                row(
+                    10,
+                    Some(still_then),
+                    Some(10),
+                    Class504::Still,
+                    Some(Win504::Own(1)),
+                ),
+                row(
+                    10,
+                    Some(10),
+                    Some(10),
+                    Class504::Still,
+                    Some(Win504::Catchup(270)),
+                ),
+                row(10, Some(11), None, Class504::Outside, None),
+            ]
+            .join("\n")
+        };
+        let run = |file: &str| {
+            let j = judge_logged(&lines, None, None, None, Some(file));
+            let failing: Vec<&str> = j[0].verdicts.iter().filter(|v| !v.1).map(|v| v.0).collect();
+            let said = j[0]
+                .verdicts
+                .iter()
+                .find(|v| v.0 == CRITERIA[9])
+                .unwrap()
+                .2
+                .clone();
+            (failing, said, j[0].notes.join("\n"))
+        };
+        // As the run judged it: the same, said so.
+        let (failing, said, notes) = run(&file(10));
+        assert_eq!(failing, vec![CRITERIA[9]]);
+        assert!(said.starts_with("3; minutes 274;"), "{said}");
+        assert!(
+            notes.contains("judged with its 504s file: 5 reads through the replica a 504 answered, 0 the run counted as errors now a window's by their changes and 0 the other way"),
+            "{notes}"
+        );
+        assert!(!notes.contains("differ"), "{notes}");
+        // The replica's change past the 504's in the row the run called
+        // standing still: its compaction's, one error fewer -- a catch-up's
+        // standing still and the one outside stay errors.
+        let (failing, said, notes) = run(&file(11));
+        assert_eq!(failing, vec![CRITERIA[9]]);
+        assert!(said.starts_with("2; minutes 274;"), "{said}");
+        assert!(
+            said.contains("; 3 reads through the replica a 504 answered in its own compaction"),
+            "{said}"
+        );
+        assert!(
+            notes.contains(", 1 the run counted as errors now a window's"),
+            "{notes}"
+        );
+        // Lines whose classes the file does not hold as they say: said.
+        let other = lines.replace("r504_outside\t1", "r504_outside\t2");
+        assert_ne!(other, lines);
+        let j = judge_logged(&other, None, None, None, Some(&file(10)));
+        assert!(
+            j[0].notes
+                .iter()
+                .any(|n| n
+                    == "its 504s file and its lines' classes differ at 274: judged by the file"),
+            "{:?}",
+            j[0].notes
+        );
+        // A file it cannot read: said, the lines judged alone.
+        let j = judge_logged(&lines, None, None, None, Some("nothing"));
+        assert!(
+            j[0].notes
+                .iter()
+                .any(|n| n.starts_with("its 504s file not read")),
+            "{:?}",
+            j[0].notes
+        );
+    }
+
+    /// The report's verdicts stand in one column whatever a criterion's
+    /// name: two are past 66 characters.
+    #[test]
+    fn the_reports_verdicts_stand_in_one_column() {
+        let at: Vec<usize> = CRITERIA
+            .iter()
+            .map(|c| verdict_line(c, true, "x").find("PASS").unwrap())
+            .collect();
+        assert!(at.iter().all(|&x| x == at[0]), "{at:?}");
+        assert!(CRITERIA.iter().any(|c| c.len() > 66));
+    }
+
     /// Lines from before a compact's 504s were told from errors, judged
     /// again with the run's log: its 504 lines carry both servers'
     /// statuses, and the replica's past the change the 504 answered at is
@@ -22284,7 +23410,7 @@ mod tests {
             Ok(BTreeMap::from([(221, (134, 0))]))
         );
         let judged = |lines: &str, log: &str| {
-            let j = judge_logged(lines, None, Some(log), None);
+            let j = judge_logged(lines, None, Some(log), None, None);
             j[0].verdicts
                 .iter()
                 .filter(|v| !v.1)
@@ -22295,7 +23421,7 @@ mod tests {
         assert_eq!(failing(&old), vec![CRITERIA[9]]);
         // With it: the compact's, its line read at the minute.
         assert_eq!(judged(&old, &log(12, 221)), Vec::<&str>::new());
-        let j = judge_logged(&old, None, Some(&log(12, 221)), None);
+        let j = judge_logged(&old, None, Some(&log(12, 221)), None, None);
         let said = &j[0]
             .verdicts
             .iter()
@@ -22413,7 +23539,7 @@ mod tests {
         assert_eq!(judged(&both, &first), vec![CRITERIA[9]]);
         // A log no part of which is the attempt judged is not read, and the
         // report says so.
-        let j = judge_logged(&both, None, Some(&log(12, 221)), None);
+        let j = judge_logged(&both, None, Some(&log(12, 221)), None, None);
         assert!(!j[0].verdicts.iter().find(|v| v.0 == CRITERIA[9]).unwrap().1);
         assert!(
             j[0].notes.iter().any(|n| n
@@ -22455,7 +23581,7 @@ mod tests {
         );
         short.push_str("run t1 (250:50): 1 minutes, stopped\n");
         assert!(log_504s(&short, "t1", &p99s(41_157.0)).is_err());
-        let j = judge_logged(&three, None, Some(&short), None);
+        let j = judge_logged(&three, None, Some(&short), None, None);
         assert!(!j[0].verdicts.iter().find(|v| v.0 == CRITERIA[9]).unwrap().1);
         // Every minute but one the attempt's, that one's p99 a bucket
         // off: another attempt's.
@@ -23228,7 +24354,7 @@ mod tests {
     }
 
     fn steady_with(text: &str, disk: Option<&HostDisk>) -> (bool, String) {
-        let j = judge_logged(text, None, None, disk);
+        let j = judge_logged(text, None, None, disk, None);
         let v = j[0].verdicts.iter().find(|v| v.0 == CRITERIA[3]).unwrap();
         (v.1, v.2.clone())
     }
@@ -23271,7 +24397,7 @@ mod tests {
 
     /// The seconds' note `judge_logged` gives with `disk`.
     fn noted(text: &str, disk: &HostDisk) -> String {
-        let j = judge_logged(text, None, None, Some(disk));
+        let j = judge_logged(text, None, None, Some(disk), None);
         j[0].notes
             .iter()
             .find(|n| n.starts_with("judged with its seconds") || n.starts_with("its seconds"))
