@@ -1420,6 +1420,14 @@ the ring (`Feed::file`, `FileTimes`, taken under the ring's lock, never
 before it), the ring is main's, and
 `push_stays_within_128_bytes_of_the_ring_lock` holds what a write touches
 within 128 bytes of the lock: the writer put back in the ring fails it.
+Paired again with main's build (Docker, `--cpus=3`, the same cell, six
+pairs each begun under a 1-minute load below 2, the side going first
+alternating), under `--sync 250` the change wrote 29 028-30 196 rows a
+second against main's 29 426-30 733, 0.8% fewer on average and more in
+three of the six pairs (from 4.9% fewer to 2.2% more), its p50 164-167 us
+against 158-169; under `--sync always` 19 554-20 560 against
+19 961-20 835, 0.5% fewer on average and more in one pair (from 2.0%
+fewer to 2.3% more).
 
 A reader past the ring: the file mapped, the
 entries back to its place (16 bytes each, at most a megabyte at the
