@@ -43,15 +43,18 @@ changed (`Tails::all_changed`) and [ends a
 compact](../../../../docs/design/storage.md#an-image-ends-a-compact) at its
 next look, read with no lock held (`Replaced`): its stop in the graph
 phase, before each collection of its rewrite and every `ASK_EVERY` bytes
-of one, every megabyte a copy in turn walks of the old file (`Asked`,
-`ImageOut::go_on`, never taken for a scratch file that failed), after the
-side file's sync and each step of reading it in (`fs::touch`'s stop), each
-round and the swap -- its side file removed, the stores it took of the old file
-let go of, the database not failed. Under the read lock it takes only what it
-reads from and its tail's token, never a document out of the file: a
-build's store as a pin takes it (`Store::pinned`), charged to the pins'
-budget only while it is read (`Taken`), a compact's graph by graph; a
-rewrite's cloned, its records in the file shared, uncharged -- the store
+it reads, copies or writes -- a long write in pieces (`Asked`), a copy in
+turn's walk of the old file and read back of each bucket
+(`ImageOut::go_on`, never taken for a scratch file that failed), a round's
+chunks -- around each sync, before each step of reading the side file in
+(`fs::touch`'s stop), each round and the swap: its side file removed, the
+stores it took of the old file let go of, the database not failed, told
+by what it returns (`ended_by_image`), never by an image adopted since. A
+look costs a compare where no image came. Under the read lock it takes
+only what it reads from and its tail's token, never a document out of the
+file: a build's store as a pin takes it (`Store::pinned`), charged to the
+pins' budget only while it is read (`Taken`), a compact's graph by graph;
+a rewrite's cloned, its records in the file shared, uncharged -- the store
 the swap puts in place, held the whole rewrite. The copy is read with no
 lock held (`IndexCopy::read`), and the writes made meanwhile during a
 graph's build or a file's rewrite are caught up in rounds, looked up
@@ -84,9 +87,9 @@ graph, whatever it names. Whatever lets the database go stops a rebuild
 at its next step, placing no graph (`rebuild_worn_until`), and a host's
 compact in its graph phase, which then writes nothing and never begins
 its rewrite (`compact_when_due_until`) -- a rewrite begun runs to its end,
-but for an image adopted meanwhile -- each stop latched in `graphs_online`, a word taken back holding: the
-`Compactor`'s drop, a tenant's release, a shutdown (`held::let_go`,
-`held::stops`).
+but for an image adopted meanwhile -- each stop latched in
+`graphs_online`, a word taken back holding: the `Compactor`'s drop, a
+tenant's release, a shutdown (`held::let_go`, `held::stops`).
 
 **[A file compacts itself once half of it is dead](../../../../docs/design/storage.md#compaction)**
 and 64 MB: `CompactPolicy` is the one rule, run beside the database by
