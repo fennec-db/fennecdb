@@ -746,7 +746,8 @@ run before the lane had 96 at one kill. So each restart has a catch-up
 (`Catch`, `catch_up`): from its window's start until the loop is back on
 its schedule (`ON_SCHEDULE_S`, the pool's lag) with reads going through
 the replica again, and the replica holds the newest change answered
-then -- looked at four times a second (`CATCH_EVERY`), the replica's
+then and is within half its wait of the primary (`CATCH_LAG_MS`, "A
+catch-up's end" below) -- looked at four times a second (`CATCH_EVERY`), the replica's
 `/_replication/status` asked from the window's start, before the loop is
 back too, until every read sent in it had its wait. A read through the
 replica sent in it that a 504 answers is the restart's, `down`
@@ -790,6 +791,65 @@ counts and keeping their worst -- -1 over any time, the longer time --
 rather than the later's (`figures_onto`), and those said after the last
 minute's line, a catch-up the run's end cut or one that ended within its
 wait of it, on the end line, which the verdicts read with the minutes'.
+
+**A catch-up's end, within half the replica's wait.** It ended where the
+replica held the newest change answered as the loop came back. P6's run
+at 80% under `--sync always` (2026-12-02, `p6f-salways-80`, from
+4c7f1e14) failed "no error" on 571 reads through the replica answered
+504 and "the replica followed" at the looks of minutes 361 and 391, and
+248 of the 504s and both looks were a restart's: at every one of its 15
+restarts the replica was sent a whole image (the feed, cleared at the
+primary's open, serves only a replica at the reopened change, and one cut
+a message short is behind it), took 10-20 s with nothing applied, and
+held the change of the loop's return with the loop's backlog still ahead
+of it -- 5.4-13.8 s behind the primary as 6 of the 15 catch-ups closed
+(`p6e-salways-80` 3 of 15 at 5.5-6.9 s; `p6f-salways-50` none, 1.7 s at
+the most). The lane's 128 connections, its reads going through the
+replica again, then sent their wave: 128 504s after the catch-up of
+minute 360 closed 13.8 s behind and 120 after that of minute 390, while
+the replica was within its 5 s again 8-11 s later. So the catch-up ends
+once the replica also says, in the same status read, that it is within
+half its wait of the primary (`lag_ms`, how far behind the primary's
+clock the newest write it holds is): a read sent then names a change at
+most half the wait ahead of the replica, and is answered within its wait
+while the replica applies at half the primary's rate or more -- what the
+compact of minute 220 on a loaded host left it (above). At the whole wait
+a read sent at the end would have no room for the replica to slow at
+all; a 504 past the end at half of it is the replica's own falling below
+half the primary's rate, which another window explains or nothing does.
+Its bounds are as they were: `--replica-back-max` from the loop's return
+and `--catchup-max` from the server answering again, so a replica that
+never comes within half its wait fails its restart (`catchup_replica_ms`
+-1) and its 504s from there are errors; its line says the replica's lag
+as it ended, against the half. A minute's look begun while one is open
+(`lag_catchup`) is the catch-up's to judge, by those bounds, not by
+`--lag-max`: the replica is behind the loop's backlog by design until it
+ends, and the look of minute 361 above, 13.2 s behind, fell in one. The
+run's lines from before were judged again from its log and seconds
+(`--log` and `--seconds`, `catch_from_seconds`): each catch-up the log
+said over ends at the first second, from the one the replica held its
+change in, whose `r_lag_ms` is within half the wait -- read a second by
+`watch_lag` since #711 -- within the same bounds; a 504 the run counted
+outside every window, sent from the second before the old end to the new
+with the replica's `r_seq` advancing over its wait, is the restart's, and
+each look in it the catch-up's. In `p6f-salways-80` all 15 ended 1-13 s
+later, 4.5-26.9 s after the loop's return against the bound of 60, and
+the 248 504s and the two looks were theirs; a run whose seconds have no
+`r_lag_ms` (`p6e` and before) is judged as it ended them.
+
+**The replica's `--sync`.** `start_replica` passed none, so every run's
+replica ran fennec-server's default, `--sync 250`, whatever the
+primary's; it is passed now (`REPLICA_SYNC`) and said on the run's first
+line beside the primary's (`--sync always (the replica's 250, the primary
+alone killed)`). It stays 250 in both modes: the soak kills the primary
+alone, so the replica's own durability is not what it tests, and what it
+does test of the replica -- following, coming back, catching up, holding
+the rows -- is the primary's disk and the replica's apply, which an
+fsync a message under `--sync always` would only slow: the windows above
+and below judge the replica's apply rate, at 80% one thread's fault
+latency already (`p6f-salways-80`'s replica applied 2 557 changes a
+second at the median with a backlog of 2 s or more and no compaction of
+its own beside, at 0.4-0.8 major faults a change).
 
 **A compact's backlog on the replica.** P6's run of 2026-11-28 under
 `--sync always` at 50% failed "no error" on 134 reads through the replica
@@ -846,8 +906,10 @@ compact to about a second after its end, and the replica held every
 change 6 s after it, so 10 s is that catch-up and four to spare, the
 read's wait twice -- a replica still past its wait then is slower than
 this run's twice over. The primary's own compactions (`--auto-compact`)
-are no window: the harness sees them only at the minute's look, and a
-504 in one stays an error, said with both statuses. The replica's own
+were no window then: the harness saw them only at the minute's look, and
+a 504 in one stayed an error, said with both statuses; they are now,
+watched as the replica's are ("A primary's own compaction's backlog",
+below). The replica's own
 are, for the reads through it (below): its watch sees each every 100 ms
 and its counter settles it. The run's lines from
 before were judged again from its log (`ycsb soak report soak.tsv <run>
@@ -940,8 +1002,8 @@ only on a counter read as it began and as it ended (`Count::fresh`): on
 a base read before it (`stale`, the read as it began failed) the counter
 may count a compaction the watch missed between the two, which would
 excuse 504s in a window where none ran -- the reads' classes take its
-word, the 504s do not. The primary's own compactions stay no window: the harness sees
-them only at the minute's look. Ten seconds is the compact's bound and
+word, the 504s do not. The primary's own compactions stayed no window, the harness
+seeing them only at the minute's look (since watched, below). Ten seconds is the compact's bound and
 holds here: no read sent after the compaction's end was held past its
 wait. The run's lines from before were judged again from its log and its
 seconds (`--log` and `--seconds`, `r_from_log`): a line's 504s with the
@@ -957,13 +1019,74 @@ minute 274 say nothing of what they were: judged again, the run fails
 "no error" on those 664, and a run with the harness counting them as
 they come judges every one.
 
+**A primary's own compaction's backlog.** P6's run at 80% under `--sync
+always` (2026-12-02, `p6f-salways-80`) had its other 323 504s through
+the replica in minute 36, as the primary compacted on its own for 29.6 s
+(2 060 MB to 1 054) on a slow disk: the VM's flushes took 2.45 ms at the
+mean in its write phase, against 0.52-0.98 ms in the run's 23 others,
+then 15-23 ms at the new file's fsync and 6-33 ms a discard as 8 GiB of
+the old file were let go in 9 s. The replica applies what is on the
+primary's disk, on the same disk: it applied some 70% of the primary's
+rate through the write phase and a fifth of it through the discards,
+fell 8.5 s behind with its change advancing throughout, and was within
+its wait again 9 s after the end. Every 504 was sent from 19 s into the
+compaction to 1.5 s after its end and found the replica's change past the
+one it answered at. No window covered it: the harness saw the primary's
+own compactions only at the minute's look. So the primary's compaction
+thread is watched as the replica's is (`watch_compactions`, the
+`<name>-server-watch` container in the primary's process namespace, its
+`CompactWatch` and its counter, the primary's
+`fennec_auto_compactions_total` read at each window's edges), and a read
+through the replica a 504 answers outside every catch-up, every compact
+of the run's and every compaction of the replica's own -- that order, the
+first window a read falls in its own -- is the primary's own compaction's
+(`p_compact_504`) where it was sent in the watch's window or within
+`COMPACT_HOLD` of its end, the replica's change advancing between the
+same two looks, and only while the replica answers within its wait again
+`COMPACT_HOLD` after the end -- a read sent past that, within the wait,
+that a 504 answers is an error and marks the compaction not back -- each
+that held reads said once every read it could hold had its answer and
+judged on a line of its own ("the replica within its wait 10 s after the
+primary's own compactions holding reads", `p_compact_holds`,
+`p_compact_r_back_ms`). Its rules are a compact's: the change advancing,
+so a stall is an error; the replica back within its wait 10 s after,
+the evidence's 9 s and the compact's bound; and a bound on its length,
+what a compaction of the primary's file plausibly takes (`plausible_ms`
+of its file at the latest look, as the replica's own: 500 s a GB, four
+times the run's slowest compact a GB, ten minutes at the least,
+`p_bound_ms`) -- a window open past it at a minute's look is cut
+(`bound_p_window`), and one that ended past it is none: a thread that
+never sleeps again excuses nothing. As the replica's own, a window is
+one only where its counter, read as it began and as it ended, rose and
+its end was seen: one cut by a kill (the watch's container ends with the
+primary's process namespace and is started again every 5 s until the
+primary runs, the thread it watched gone), lost, unmoved or read stale is none, its 504s
+taken back as errors (`held_back`, `Class504::Back`). Its reads' other
+classes are untouched: a compaction of the primary's own is judged with
+the steady minutes, as before, and with the run's p99 in compacts. The
+watch is said where it goes outside a restart's window alone -- it goes
+at every kill. A run's lines from before were judged again from its 504s
+file and its primary's log, read beside its seconds (`<name>-server.log`,
+kept with them; `p_from_log`): each `<file>: compacted, ... in <s>s` line
+-- said as the counter counts one -- is a window from its end less its
+time to its end, by the seconds' time of day, and a 504 the run counted
+outside every window (and no catch-up took) sent in it or within
+`COMPACT_HOLD` of its end, its row's two changes advancing, is its own,
+where it took no longer than what its file plausibly takes (the run's
+slowest compact from the same log) and no read sent within the wait
+after its hold was a 504 too, which marks it not back. `p6f-salways-80`'s
+323 were the compaction of minute 36's, the replica within its wait again
+1.5 s after its end by the latest of them; its 23 other compactions of
+its own held none, and at 50% the primary never compacts on its own (the
+schedule's compacts keep the file at 2.0 times live at the most).
+
 **Every 504 through the replica, by class.** A line's `errors` did not
 say what they were, and the log says the run's first 200 notes alone:
 `p6e-salways-80`'s 664 other 504s of minute 274 can be classed from
 nothing it kept. So each read through the replica a 504 answered is
 classed as it comes (`Class504`, `class_504`) -- held in a window (a
-restart's catch-up, a compact of the run's or the replica's own
-compaction, the replica's change advancing), standing still in one,
+restart's catch-up, a compact of the run's, the replica's own compaction
+or the primary's own, the replica's change advancing), standing still in one,
 outside every one, late (within the wait after the hold of one that held
 reads) or taken back (counted to a window that settled as none) -- and
 each line counts them by class (`r504_held`, `r504_still`,
@@ -975,14 +1098,15 @@ the change its 504 answered at, the replica's change in the status read
 after it and a quarter second later (read only where the first did not
 advance), the replica's `lag_ms` in that status (or the second's read's,
 where none was read), its class and the window the class names
-(`catchup:<minute>`, `compact:<ask, from 1>`, `own:<window>`). A read
+(`catchup:<minute>`, `compact:<ask, from 1>`, `own:<window>`,
+`primary:<window>`). A read
 counted to a window yet to settle keeps its row there too; where the
 window settles as none, a row no line took is dropped and each comes
 again as `back` on the line that counts it an error -- a line may count
 one twice, as its counters may, never as no error. The report judges
 the 504s again from the file (`ycsb soak report soak.tsv <run> --504s
 <its 504s>`, `from_504s`): a read the run counted in a compact's window
-or the replica's own, held or standing still, is the window's where its
+or a server's own compaction's, held or standing still, is the window's where its
 row's two changes say the replica advanced and an error where they do
 not; a catch-up's advance is the replica's change before the read
 (`catch_504`), which no row holds, and every other class -- and every
@@ -2075,7 +2199,9 @@ compact's backlog on the replica", above), two of a minute's adding
 their counts and keeping their worst, those after the last minute on
 `:end` with the rest of `compact_504`; `r_compact_504`,
 `r_compact_holds` and `r_compact_r_back_ms` the same of the replica's
-own compactions ("A replica's own compaction's backlog"); `r504_held`,
+own compactions ("A replica's own compaction's backlog"), and
+`p_compact_504`, `p_compact_holds` and `p_compact_r_back_ms` of the
+primary's own ("A primary's own compaction's backlog"); `r504_held`,
 `r504_still`, `r504_outside`, `r504_late` and `r504_back`, the reads
 through the replica a 504 answered by class, `:end`'s those counted
 after the last minute's line ("Every 504 through the replica, by
@@ -2098,7 +2224,8 @@ writes beside it), and `live`, `fennec_data_bytes`; `compactions` so far,
 `dirty_peak_life`, the replica's `r_`-named alike);
 `lag` (`/_replication/status`'s `behind`), `lag_s` (those writes at the
 minute's write rate), `r_lag_ms_max` (the replica's own `lag_ms`, read a
-second, at its most in the minute; -1 none read) and `r_connected`;
+second, at its most in the minute; -1 none read), `r_connected` and
+`lag_catchup` (1 where the look began in a restart's open catch-up);
 the sample's `match_n`,
 `match_differs`, `near_n`, `exact_differs`, `recall_sum` and
 `sample_skipped`; `host_free` and `vm_free`, the disk on each side; the
@@ -2113,7 +2240,7 @@ wait (`kill_ms`), the verify (`verify_ms`) and the server's own part,
 `replica_back_ms`; a restart's catch-up ("A restart's
 catch-up" above) -- `catchup_on_ms` from the server answering again to
 the loop on its schedule, `catchup_replica_ms` from there to the replica
-holding the change answered then (-1 past `--replica-back-max` from there
+holding the change answered then within half its wait of the primary (-1 past `--replica-back-max` from there
 or `--catchup-max` from the server answering again), and, once every read
 sent in it had its wait, `catchup_down` and `catchup_moved` -- two of a
 minute's adding their counts and keeping their worst, those said after
@@ -2470,16 +2597,21 @@ restart's catch-up while the replica's change advanced (`catchup_down`,
 the end line's among them), or in a compact of the run's or within 10 s
 of its end while it advanced (`compact_504`), or in the replica's own
 compaction or within 10 s of its end while it advanced, its counter
-counting it (`r_compact_504`), said; the replica within
+counting it (`r_compact_504`), or so in the primary's own, within its
+bound (`p_compact_504`), said; the replica within
 its wait again 10 s after the end of each compact of the run's that held
 its reads past their wait (`compact_r_back_ms`, -1 not; from the log, the
-next line clean), on a line of its own, and after each of its own
-compactions that did (`r_compact_r_back_ms`), on another; no mismatch
+next line clean), on a line of its own, after each of its own
+compactions that did (`r_compact_r_back_ms`), on another, and after each
+of the primary's own that did (`p_compact_r_back_ms`), on a third; no mismatch
 (and the minutes the VM's clock stepped
 said beside it); every stream held and all 64 open each minute; the
-replica connected each minute and within 5 s of the primary, its first
+replica connected each minute and within 5 s of the primary, but at a
+look in a restart's open catch-up, which the catch-up's bounds judge
+(`lag_catchup`), its first
 follow within 1 800 s, back after each restart within `--replica-back-max`
-and holding the change answered as the loop came back on its schedule
+and holding the change answered as the loop came back on its schedule,
+within half its wait of the primary,
 within it of that and within `--catchup-max` of the server answering
 again (`catchup_replica_ms`, the end line's too), caught up at the end within 300
 s, and holding the primary's rows; every
