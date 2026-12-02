@@ -86,7 +86,9 @@ fn seeded(db: &mut Database) {
 /// pin reads there; once the pin goes it is cut in many steps. Cut at once,
 /// the file was let go of before the looks this waits for, which ends the
 /// wait as a failure, or the pin's read was the test's end (`SIGBUS`). On a
-/// file system off the list the file is closed as it is.
+/// file system off the list the file is closed as it is. The looks waited
+/// on are the old file's: counted across every file, the looks at another
+/// test's could end the wait before any look at this one.
 #[test]
 fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     small_steps();
@@ -104,10 +106,9 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     let len = std::fs::metadata(&path).unwrap().len();
     exec(&mut db, "compact");
     assert_ne!(key(&path), old, "a compact renames a new file over");
-    let waited = release_waited();
     until(
         "the releaser waiting on a mapped file, or its release",
-        || release_waited() >= waited + 3 || released(old.1).is_some(),
+        || release_waited(old.1) >= Some(3) || released(old.1).is_some(),
     );
     assert_eq!(
         released(old.1),
