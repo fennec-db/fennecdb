@@ -13560,6 +13560,8 @@ fn advanced_over(seconds: &BTreeMap<u64, DiskSecond>, sent: u64, answered: Optio
     let Some((k, a)) = first else {
         return false;
     };
+    // The scan ends past the wait's last key; each row's own answer, its
+    // key and its time, is held to the wait in `any`.
     answered.is_some_and(|x| x > a)
         || seconds
             .range(k + 1..)
@@ -14059,12 +14061,8 @@ fn p_from_log(
             }
         ));
     }
-    // Without a 504s file only their bounds are judged: a count of the
-    // 504s they held would say none where none could be read.
     for m in cells.values_mut().filter(|m| m.contains_key("lag_s")) {
-        if with_504s {
-            m.entry("p_compact_504".into()).or_insert(0.0);
-        }
+        m.entry("p_compact_504".into()).or_insert(0.0);
         m.entry("p_compacts_overlong".into()).or_insert(0.0);
     }
     let past = match over.is_empty() {
