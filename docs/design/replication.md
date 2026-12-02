@@ -1389,17 +1389,17 @@ mapping (`Feed::note` hands a run of one millisecond over as one), no
 system call: the I/O gate counts nothing new. Measured in Docker
 (`--cpus=4`: a primary, a replica following it and 8 writers of
 100-byte rows, 20 s after 5 s of warm-up, each run begun under a
-1-minute load of 2.5, base and head in turns), the primary wrote under
-`--sync always` 15 501-20 393 rows a second, a median of 17 437 in six
-runs, against main's 12 493-19 879 and 15 508 in five; under `--sync
-250`, 34 521-42 694 and 41 318 in seven against 28 750-43 786 and
-41 750 in eight; p50 156-196 us against 151-228, p99 524-682 us against
-518-846. Both sides fell into a lower mode in some runs as other builds
-came and went on the machine. The runs span three builds of this change,
-each doing less: the first noted at every write-behind ask, a second lock
-of the ring a write, and the later ones only where a write runs, the last
-handing a millisecond's run over as one. The last's runs fall among the
-others'. A reader past the ring: the file mapped, the
+1-minute load of 2.5, main and this change in turns), under `--sync
+always` this change wrote 15 501-20 539 rows a second against main's
+15 508-20 335, five pairs none apart by more than 5% either way. Under
+`--sync 250` it wrote 40 798-42 292 against main's 42 281-43 363, lower
+in each of six pairs by 1.6-5.9% -- about 3%, its p50 157-163 us against
+152-156 -- and the primary's binary made the gap: a replica of this
+change behind a primary of main's was not slower. The primary's write
+path in process -- a put, `write_behind` and its write, a feed beside
+it, a million writes -- took 622-644 ns a write against main's 623-678,
+six pairs. Where the 3% comes from is not found: a build with the notes
+compiled out was cut short by other work on the machine. A reader past the ring: the file mapped, the
 entries back to its place (16 bytes each, at most a megabyte at the
 default) and a message's bytes. Opened as a primary, a 766 MB file of
 3.6 million records took 0.48-0.51 s against main's 0.83-0.88 s, three
