@@ -176,6 +176,18 @@ data.fennec</code>) reads it with what the log holds put back and writes
 neither; a raw copy of the file taken after a power loss lacks those writes
 until the database is opened, so open it before you copy it. The file's format is the
 same with it or without.</p>
+
+<p>A server that feeds replicas or <code>/_changes</code> keeps
+<code>&lt;file&gt;.times</code> beside the file: when each record it
+appended was appended, so that after a restart it can send its replicas
+the records the file holds with their times (<a
+href="/docs/replication">Replication</a>). It is a head naming the file
+-- its device, inode and a hash of its first 4 KiB -- and a ring of entries
+of 40 bytes, 2.5 MiB at the default buffer, written in place and never
+synced on its own. Beside another file, a copy or a file renamed into the
+place, it is ignored, and a restore or an import removes it. Deleting it
+loses nothing but those times: a replica behind at the next restart is
+sent an image.</p>
 </details>
 
 <h2>The graph record</h2>

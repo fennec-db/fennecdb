@@ -496,7 +496,9 @@ left that looked successful to the client but never reached the disk. On
 Linux the file is then synced and its sync log (<code>&lt;file&gt;.sync</code>,
 <a href="/docs/file-format">File format</a>) removed, each open tenant's on
 a node too, so a stopped server leaves its file and
-<code>&lt;file&gt;.lock</code> and no log. Under <code>kill -9</code> you get
+<code>&lt;file&gt;.lock</code> and no log — and, with a replication token
+or <code>--cdc</code>, <code>&lt;file&gt;.times</code>, the times of its
+writes (<a href="/docs/file-format">File format</a>). Under <code>kill -9</code> you get
 exactly what the chosen policy promised, and no more; the log stays beside
 the file, and the next open puts back what it holds.</p>
 
