@@ -2058,15 +2058,21 @@ impl Store {
     /// store at it ([`Self::relocate_live`]), so that only the documents
     /// written again are held in memory meanwhile, and only once a drop.
     /// Every place stays where it is, and the documents read as they did.
-    pub fn reclaim(&mut self) -> Result<()> {
+    /// `ask` is told before each document the payload bytes read so far,
+    /// its error ending the walk where it stands: what a compact beside a
+    /// database an image then replaced ends at (`maintenance::Replaced`).
+    pub fn reclaim(&mut self, mut ask: impl FnMut(u64) -> Result<()>) -> Result<()> {
         if !self.reclaims() {
             return Ok(());
         }
         let mut out = Vec::new();
+        let mut read = 0u64;
         for id in self.index.ids() {
             let Some(loc) = self.index.get(id) else {
                 continue;
             };
+            ask(read)?;
+            read += loc.len as u64;
             let payload = self.payload(loc)?;
             if crate::schema::reclaims(&self.dropped, payload)
                 && crate::schema::reclaim(&self.dropped, payload, &mut out)
@@ -3325,15 +3331,17 @@ impl Store {
     /// The image the file gets is written from the store afterwards; one
     /// built here too was a second copy of the live data, thrown away.
     pub fn compact(&mut self) -> Result<()> {
-        *self = self.compacted()?;
+        *self = self.compacted(|_| Ok(()))?;
         Ok(())
     }
 
     /// The live records in a fresh store, the dead ones left behind, each
     /// value at a dropped place a `null` ([`Self::reclaim`]) -- and `self`
     /// untouched, so the database goes on using it while a maintenance
-    /// builds beside it.
-    pub fn compacted(&self) -> Result<Store> {
+    /// builds beside it. `ask` is told before each document the payload
+    /// bytes copied so far, as [`Self::reclaim`]'s is: a compact beside a
+    /// database held in memory copies it whole here.
+    pub fn compacted(&self, mut ask: impl FnMut(u64) -> Result<()>) -> Result<Store> {
         let mut fresh = Store::new();
         fresh.next_id = self.next_id;
         fresh.dropped.clone_from(&self.dropped);
@@ -3341,7 +3349,10 @@ impl Store {
         let reclaims = self.reclaims();
         let mut out = Vec::new();
         fresh.reserve(self.index.len());
+        let mut copied = 0u64;
         for (id, loc) in self.index.walk(0) {
+            ask(copied)?;
+            copied += loc.len as u64;
             let payload = self.payload(loc)?;
             // The walk that copies nothing first, natively: the browser
             // module compacts when its page asks, and is smaller without it.
@@ -3618,7 +3629,7 @@ mod tests {
             &mut nothing
         ));
         assert!(nothing.is_empty());
-        let compacted = st.compacted().unwrap();
+        let compacted = st.compacted(|_| Ok(())).unwrap();
         assert_eq!(compacted.raw(1).unwrap().unwrap(), reclaimed);
         assert_eq!(compacted.raw(2).unwrap().unwrap(), payload);
         assert!(!compacted.reclaims());
@@ -4249,7 +4260,7 @@ mod tests {
         assert_eq!(st.index.sparse.len(), 16);
         check(&st, "taken over");
         // Compacted, the order holds.
-        let st = st.compacted().unwrap();
+        let st = st.compacted(|_| Ok(())).unwrap();
         check(&st, "compacted");
         assert_eq!(stages.len(), 4);
     }
@@ -4383,7 +4394,7 @@ mod tests {
         let held = |st: &Store, what: &str| {
             assert_eq!(st.live_bytes(), st.live_len(), "{what}");
             assert_eq!(
-                st.compacted().unwrap().total_bytes(),
+                st.compacted(|_| Ok(())).unwrap().total_bytes(),
                 st.live_bytes(),
                 "{what}"
             );

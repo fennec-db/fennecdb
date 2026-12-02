@@ -428,7 +428,7 @@ impl Store {
                 while p < bytes.len() {
                     if walked + p as u64 >= look {
                         look = walked + p as u64 + LOOK_EVERY;
-                        out.go_on()?;
+                        out.go_on("dealt")?;
                     }
                     let Some((op, id, from, len)) = frame_at(bytes, &mut p) else {
                         return Ok(false);
@@ -448,7 +448,7 @@ impl Store {
             while p < bytes.len() {
                 if walked + p as u64 >= look {
                     look = walked + p as u64 + LOOK_EVERY;
-                    out.go_on()?;
+                    out.go_on("dealt")?;
                 }
                 let Some((op, id, from, len)) = frame_at(bytes, &mut p) else {
                     return Ok(false);
@@ -529,7 +529,7 @@ impl Store {
         let sums = match self.deal(t, buckets, &mut scratch, broken, out) {
             Ok(Some(sums)) => sums,
             Ok(None) => return Ok(false),
-            Err(e) => match out.go_on() {
+            Err(e) => match out.go_on("deal failed") {
                 // Told to end where it stands, not a scratch file that
                 // failed: no walk by id after it.
                 Err(ended) => return Err(ended),
@@ -540,6 +540,11 @@ impl Store {
         let mut dest = vec![0u8; most as usize];
         let mut read = Vec::with_capacity(READ);
         for (k, b) in buckets.iter().enumerate() {
+            // Asked before each bucket is read back, 16 MiB at most, and
+            // every megabyte of it -- its write asked by the out as it goes
+            // -- and ended as the out says, never taken for a scratch file
+            // that failed.
+            out.go_on("bucket")?;
             let end = buckets.get(k + 1).map_or(DocId::MAX, |n| n.first);
             let dest = &mut dest[..b.len as usize];
             let back = match broken {
@@ -549,12 +554,18 @@ impl Store {
             }
             .and_then(|()| {
                 let places = self.places(b.first, end, sparse);
-                self.read_back(&scratch, b, places, &mut read, dest, sums[k])
+                self.read_back(&scratch, b, places, &mut read, dest, sums[k], &*out)
             });
             match back {
                 Ok(()) => {}
-                // Nothing of the new file written yet.
-                Err(e) if k == 0 => return Ok(walked_by_id(&t.temp, &e)),
+                // Nothing of the new file written yet -- unless the out said
+                // to end, which is no scratch file that failed.
+                Err(e) if k == 0 => {
+                    return match out.go_on("read failed") {
+                        Err(ended) => Err(ended),
+                        Ok(()) => Ok(walked_by_id(&t.temp, &e)),
+                    };
+                }
                 Err(e) => return Err(e),
             }
             scratch.let_go(b.at, b.len);
@@ -631,8 +642,10 @@ impl Store {
         let whole = met && !astray && buckets.iter().zip(&put).all(|(b, &p)| p == b.len);
         // Its last step on disk and let go of before the read back fills the
         // side file's first: left dirty, the two held two steps of a cgroup
-        // that cannot reclaim them. One not whole is closed, never read.
+        // that cannot reclaim them. One not whole is closed, never read. The
+        // out asked first: the settle is an fdatasync of up to a step.
         if whole {
+            out.go_on("settle")?;
             scratch.settle()?;
         }
         Ok(whole.then_some(sums))
@@ -640,7 +653,8 @@ impl Store {
 
     /// Bucket `b`'s stretch of `scratch` read back through `read`, each
     /// frame put at its place in `dest`, and held to the sum it was dealt
-    /// with.
+    /// with; `out` asked whether to go on every [`LOOK_EVERY`] bytes read.
+    #[allow(clippy::too_many_arguments)]
     fn read_back(
         &self,
         scratch: &Scratch,
@@ -649,6 +663,7 @@ impl Store {
         read: &mut Vec<u8>,
         dest: &mut [u8],
         sum: u32,
+        out: &dyn ImageOut,
     ) -> Result<()> {
         read.clear();
         let mut region = Region {
@@ -660,7 +675,15 @@ impl Store {
             sum: 0,
         };
         let mut done = Ok(());
+        let mut look = b.at + LOOK_EVERY;
         for _ in 0..b.n {
+            if region.at >= look {
+                look = region.at + LOOK_EVERY;
+                done = out.go_on("read back");
+                if done.is_err() {
+                    break;
+                }
+            }
             done = region.frame(self, &mut places, dest);
             if done.is_err() {
                 break;
@@ -991,7 +1014,7 @@ mod tests {
             fn patch(&mut self, _: u64, _: &[u8]) -> Result<()> {
                 unreachable!("a walk patches nothing")
             }
-            fn go_on(&self) -> Result<()> {
+            fn go_on(&self, _: &'static str) -> Result<()> {
                 self.asked.set(self.asked.get() + 1);
                 match self.asked.get() < self.refused_at {
                     true => Ok(()),
@@ -1046,6 +1069,48 @@ mod tests {
         });
         assert_eq!(r, Err(Error::Query("told to end".into())));
         assert_eq!((out.asked.get(), seen), (3, 0));
+        // A replica's writes since its open are in its segments, walked
+        // after the file and asked through alike: each record written a
+        // third time there, every record of the file then dead.
+        for id in 1..=300u64 {
+            st.append(OP_PUT, id, &[b'c'; 100]);
+        }
+        let held: u64 = st.segments.iter().map(|s| s.data.len() as u64).sum();
+        assert!(held > 3 * LOOK_EVERY);
+        let out = Looking {
+            asked: Default::default(),
+            refused_at: usize::MAX,
+        };
+        let mut first = None;
+        let met = st
+            .each_standing(&out, |_, payload| {
+                assert_eq!(payload, [b'c'; 100], "a dead record met");
+                first.get_or_insert(out.asked.get());
+                Ok(())
+            })
+            .unwrap();
+        assert!(met);
+        let file = first.expect("a record of the segments met");
+        let asked = out.asked.get() - file;
+        assert!(
+            asked as u64 >= held / LOOK_EVERY - 1,
+            "{asked} looks in the segments' {held} bytes"
+        );
+        // Refused at a look in the segments: ended there.
+        let out = Looking {
+            asked: Default::default(),
+            refused_at: file + 2,
+        };
+        let mut seen = 0;
+        let r = st.each_standing(&out, |_, _| {
+            seen += 1;
+            Ok(())
+        });
+        assert_eq!(r, Err(Error::Query("told to end".into())));
+        assert!(
+            seen > 0 && seen < 300,
+            "{seen} of the segments' records met"
+        );
     }
 
     /// A test's directory, removed as the test ends, failing or not.

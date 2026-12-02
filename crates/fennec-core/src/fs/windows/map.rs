@@ -550,6 +550,8 @@ pub fn touch(m: &crate::store::Base, stop: &dyn Fn() -> bool) {
         if stop() {
             break;
         }
+        #[cfg(test)]
+        super::super::touched_step();
         let to = (from + super::super::TOUCH_STEP).min(bytes.len());
         let range = Range {
             at: bytes.as_ptr().wrapping_add(from) as *mut c_void,

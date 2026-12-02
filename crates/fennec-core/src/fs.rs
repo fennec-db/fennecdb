@@ -1841,6 +1841,25 @@ const MADV_WILLNEED: i32 = 3;
 #[cfg(all(any(unix, windows), target_pointer_width = "64"))]
 const TOUCH_STEP: usize = 16 << 20;
 
+#[cfg(all(test, any(unix, windows), target_pointer_width = "64"))]
+thread_local! {
+    /// The steps [`touch`] read on this thread: how a test sees a compact
+    /// stop reading its side file in.
+    static TOUCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The steps [`touch`] read on this thread so far ([`TOUCHED`]).
+#[cfg(all(test, any(unix, windows), target_pointer_width = "64"))]
+pub(crate) fn touched() -> usize {
+    TOUCHED.with(|t| t.get())
+}
+
+/// A step [`touch`] read ([`TOUCHED`]).
+#[cfg(all(test, any(unix, windows), target_pointer_width = "64"))]
+fn touched_step() {
+    TOUCHED.with(|t| t.set(t.get() + 1));
+}
+
 #[cfg(all(unix, target_pointer_width = "64"))]
 impl Mapping {
     /// The first `len` bytes of `file`. A mapping cannot be empty; a file
@@ -2023,6 +2042,8 @@ pub fn touch(m: &crate::store::Base, stop: &dyn Fn() -> bool) {
         if stop() {
             break;
         }
+        #[cfg(test)]
+        touched_step();
         let to = (from + TOUCH_STEP).min(bytes.len());
         // Advice: a refusal leaves the reads below to fault the pages in.
         // SAFETY: `from` is inside `bytes`, so the pointer is in bounds, and
@@ -3330,23 +3351,6 @@ mod tests {
     /// in place, under every slice a reader took: what `Mapping::as_ref`
     /// says never happens. The cut's mark goes past what it covers, and the
     /// appends after the mark.
-    /// A touch asks its stop before each step, and once told reads no
-    /// step more: a compact whose database an image replaced leaves its
-    /// side file's pages there.
-    #[cfg(all(unix, target_pointer_width = "64"))]
-    #[test]
-    fn a_touch_asks_its_stop_before_each_step() {
-        let base: crate::store::Base = Arc::new(vec![1u8; 3 * TOUCH_STEP]);
-        for (stop_at, asked) in [(usize::MAX, 3), (1, 1), (2, 2)] {
-            let looks = std::cell::Cell::new(0);
-            touch(&base, &|| {
-                looks.set(looks.get() + 1);
-                looks.get() >= stop_at
-            });
-            assert_eq!(looks.get(), asked, "told at look {stop_at}");
-        }
-    }
-
     #[cfg(all(unix, target_pointer_width = "64"))]
     #[test]
     fn a_cut_takes_the_bytes_past_it_out_of_the_mapping() {
@@ -3374,6 +3378,30 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap()[108..], [1, 2, 3]);
         drop(sink);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A touch asks its stop before each step, and once told reads no
+    /// step more: a compact whose database an image replaced leaves its
+    /// side file's pages there. On both platforms' touch, Windows's asking
+    /// `PrefetchVirtualMemory`.
+    #[cfg(all(any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn a_touch_asks_its_stop_before_each_step() {
+        let base: crate::store::Base = Arc::new(vec![1u8; 3 * TOUCH_STEP]);
+        for (stop_at, asked, read) in [(usize::MAX, 3, 3), (1, 1, 0), (2, 2, 1)] {
+            let looks = std::cell::Cell::new(0);
+            let before = touched();
+            touch(&base, &|| {
+                looks.set(looks.get() + 1);
+                looks.get() >= stop_at
+            });
+            assert_eq!(looks.get(), asked, "told at look {stop_at}");
+            assert_eq!(
+                touched() - before,
+                read,
+                "steps read, told at look {stop_at}"
+            );
+        }
     }
 
     /// What a power cut leaves of a file at every step of an open's cut

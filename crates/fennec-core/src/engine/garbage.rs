@@ -309,9 +309,10 @@ pub fn compact_when_due_in(
 /// placed: `None` then, as when nothing was due. Its graph phase rebuilds
 /// every graph with a tombstone, worn or not, each as long as a rebuild
 /// takes, which a close let go of a host's compact would otherwise wait
-/// out; a rewrite begun runs to its end, its file in place or none. What
-/// the [`Compactor`] runs, and a server's compacter, told by what lets a
-/// tenant go.
+/// out; a rewrite begun runs to its end, its file in place or none, but
+/// for an image a replica adopts meanwhile, which ends it at its next look
+/// (`ended_by_image`). What the [`Compactor`] runs, and a server's
+/// compacter, told by what lets a tenant go.
 pub fn compact_when_due_until(
     db: &RwLock<Database>,
     policy: &CompactPolicy,
@@ -336,9 +337,10 @@ pub fn compact_when_due_until(
 /// while it looks, and stops when dropped or once the database is: a
 /// rebuild under way, and a compact still rebuilding its graphs, give up
 /// at their next step, the graphs and the file as they stood, and a
-/// compact rewriting the file finishes first, its file in place -- the
-/// drop is a close's, on an app's UI thread as it goes to the background,
-/// and a rebuild of 20 000 x 768 takes seconds on a phone.
+/// compact rewriting the file finishes first, its file in place, unless an
+/// image adopted meanwhile ended it -- the drop is a close's, on an app's
+/// UI thread as it goes to the background, and a rebuild of 20 000 x 768
+/// takes seconds on a phone.
 pub struct Compactor {
     stop: Arc<(Mutex<bool>, std::sync::Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,

@@ -83,6 +83,8 @@ pub use garbage::{
     Compactor, Garbage, Memory, AUTO_COMPACT_EVERY, AUTO_COMPACT_FLOOR, AUTO_COMPACT_RATIO,
     ROOM_SHARE,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use maintenance::ended_by_image;
 pub use maintenance::{Holds, KeptFor, KeptGraph};
 
 pub const MAGIC: &[u8; 8] = b"FENECDB\x01";
@@ -1416,8 +1418,8 @@ impl ImageOut for Summed<'_> {
         self.out.settle()
     }
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
-    fn go_on(&self) -> Result<()> {
-        self.out.go_on()
+    fn go_on(&self, at: &'static str) -> Result<()> {
+        self.out.go_on(at)
     }
     fn write_kept(&mut self, kept: Kept) -> Result<()> {
         self.sum = crc32c(self.sum, kept.bytes());
@@ -2772,9 +2774,10 @@ pub trait ImageOut {
     /// walks the old file ([`crate::store::InTurn`]), which writes nothing
     /// here while it deals the records into its scratch file. Every out
     /// goes on but a compact's side file beside a database an image then
-    /// replaced (`maintenance::Asked`).
+    /// replaced (`maintenance::Asked`). `at` names the look to a test.
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
-    fn go_on(&self) -> Result<()> {
+    fn go_on(&self, at: &'static str) -> Result<()> {
+        let _ = at;
         Ok(())
     }
 }
@@ -16108,7 +16111,7 @@ impl Database {
             let c = self.collections.get_mut(name).unwrap();
             let r = match mapped {
                 false => c.store.compact(),
-                true => c.store.reclaim(),
+                true => c.store.reclaim(|_| Ok(())),
             };
             // A damaged location, which no write makes, put where a test
             // asks for one.
