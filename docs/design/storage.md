@@ -633,15 +633,28 @@ write path pays nothing. The compact asks:
   the write lock before a graph is placed -- and where a graph's
   collection is gone as its copy is taken, which an image may have taken
   with it;
+- as the rewrite begins, under the read lock, before each graph's record
+  is taken (`Database::begin_beside`): an adoption waiting on the write
+  lock the graph phase placed its last graph under gets it first, and the
+  graphs of the image's database -- 75 MB of the soak's -- were written out
+  before the first look after;
 - in the rewrite, before each collection and every `ASK_EVERY` (1 MiB) of
   what it reads, copies or writes: a collection's dropped values
   reclaimed, or one held in memory copied whole (`Store::reclaim`,
-  `Store::compacted`, told the bytes read); the records, and each graph's
-  record, written into the side file, a long write in pieces up to each
-  look (`Asked`) -- the P6 soak's worn graph was one write of 75 MB;
-- in a copy in turn, every `LOOK_EVERY` (1 MiB) of the old file it walks,
-  dead records or live, which writes nothing into the side file while it
-  deals into its scratch file (`ImageOut::go_on`, `Store::each_standing`),
+  `Store::compacted`, told the bytes read); a collection's records written
+  into the side file through one `Asked`, which looks every `ASK_EVERY`
+  bytes whichever record they fall in and writes a long one in pieces up
+  to each look -- the index of their frames, about 4 bytes a document (40
+  MB at 10 million) written once its walk in memory is done, the data, and
+  each graph's record, the P6 soak's worn graph one write of 75 MB. An
+  `Asked` made anew for each record let two looks come as much as 2 MiB
+  apart, and the index went out unasked;
+- in a copy in turn, before its scratch file is made and the side file
+  settled for the deal -- past the page cache on Linux that settle is the
+  side file's sync, which waits for the step under way and syncs up to 64
+  MiB more -- every `LOOK_EVERY` (1 MiB) of the old file it walks, dead
+  records or live, which writes nothing into the side file while it deals
+  into its scratch file (`ImageOut::go_on`, `Store::each_standing`),
   before the scratch file's sync, before each bucket is read back from it
   and every megabyte of the read back;
 - around the side file's sync -- past the page cache seconds of it, after
@@ -679,7 +692,17 @@ compact ended at it, and every point just before a look by one that finds
 the next look ended it
 (`an_image_adopted_while_a_replica_compacts_ends_the_compact_at_its_next_look`
 and the two beside it, `link::tests`, `store::in_turn::tests`): each look
-taken out, its test fails.
+taken out, its test fails. The unit tests look every 4 KiB, a few of their
+records, so that the looks are met; the shipped mebibyte of `ASK_EVERY`
+and `LOOK_EVERY` is held by tests that ask for it (`store::ship_looks`):
+a rewrite of 4 MiB looks exactly a mebibyte apart, from its first record
+to its last (`a_rewrite_looks_every_mebibyte_it_writes_as_shipped`), and
+a walk of 6.3 MiB six times, three of them before its first live record.
+A test adopting at a look taken under a lock -- `copy` under the read
+lock, `swap` and the last writes' `framed` and `copied` under the write
+lock -- finds the lock taken: `copy` and `swap` are held by the point
+before each, and the last writes' looks are the rounds' own, which no
+image passes once `swap` has.
 
 Measured with a program (not kept) adopting an image, as a replica's
 follower does (`adopt_side`), into a mapped, following file of 1.2 GB --
@@ -703,7 +726,10 @@ and 20 000-34 000 such faults. The rest were found by a review that
 followed each stretch between two looks: a round of catching up copied
 and synced every change applied while the side file was written, a copy
 in turn read a bucket back and synced its scratch file unasked, and a
-graph's record was one write. A compact no image ends runs as before:
+graph's record was one write; a second found the index of the frames
+written unasked, the side file settled unasked before a deal, and every
+graph of the image's database written out as the rewrite began. A
+compact no image ends runs as before:
 eight runs each way of the same file, no image, by id 0.102 s of user CPU
 at the median before and 0.108 after (0.100-0.117 and 0.100-0.120), 0.209
 and 0.205 of system, and in turn 0.262 and 0.260 of user, 0.367 and 0.370

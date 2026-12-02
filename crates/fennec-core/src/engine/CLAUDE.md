@@ -42,12 +42,14 @@ change meanwhile fails it, and an image adopted meanwhile marks every tail
 changed (`Tails::all_changed`) and [ends a
 compact](../../../../docs/design/storage.md#an-image-ends-a-compact) at its
 next look, read with no lock held (`Replaced`): its stop in the graph
-phase, before each collection of its rewrite and every `ASK_EVERY` bytes
-it reads, copies or writes -- a long write in pieces (`Asked`), a copy in
-turn's walk of the old file and read back of each bucket
-(`ImageOut::go_on`, never taken for a scratch file that failed), a round's
-chunks -- around each sync, before each step of reading the side file in
-(`fs::touch`'s stop), each round and the swap: its side file removed, the
+phase, as its rewrite begins (`begin_beside`), before each collection and
+every `ASK_EVERY` bytes it reads, copies or writes -- a collection's
+records through one `Asked`, a long write in pieces, a copy in turn's
+walk of the old file and read back of each bucket (`ImageOut::go_on`,
+never taken for a scratch file that failed), a round's chunks -- around
+each sync or settle, before each step of reading the side file in
+(`fs::touch`'s stop), each round and the swap, the shipped cadence held
+by tests of its own (`store::ship_looks`): its side file removed, the
 stores it took of the old file let go of, the database not failed, told
 by what it returns (`ended_by_image`), never by an image adopted since. A
 look costs a compare where no image came. Under the read lock it takes
