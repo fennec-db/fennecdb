@@ -1029,8 +1029,8 @@ the old file were let go in 9 s. The replica applies what is on the
 primary's disk, on the same disk: it applied some 70% of the primary's
 rate through the write phase and a fifth of it through the discards,
 fell 8.5 s behind with its change advancing throughout, and was within
-its wait again 9 s after the end. Every 504 was sent from 19 s into the
-compaction to 1.5 s after its end and found the replica's change past the
+its wait again 9 s after the end. Every 504 was sent from 20 s into the
+compaction to 2.3 s after its end and found the replica's change past the
 one it answered at. No window covered it: the harness saw the primary's
 own compactions only at the minute's look. So the primary's compaction
 thread is watched as the replica's is (`watch_compactions`, the
@@ -1061,9 +1061,9 @@ one only where its counter, read as it began and as it ended, rose and
 its end was seen: one cut by a kill (the watch's container ends with the
 primary's process namespace and is started again every 5 s until the
 primary runs, the thread it watched gone), lost, unmoved or read stale is none, its 504s
-taken back as errors (`held_back`, `Class504::Back`). Its reads' other
-classes are untouched: a compaction of the primary's own is judged with
-the steady minutes, as before, and with the run's p99 in compacts. The
+taken back as errors (`held_back`, `Class504::Back`). Nothing else of
+the run changes with the window: its operations are classed, and its
+minutes judged, as before. The
 watch is said where it goes outside a restart's window alone -- it goes
 at every kill. A run's lines from before were judged again from its 504s
 file and its primary's log, read beside its seconds (`<name>-server.log`,
@@ -1075,8 +1075,8 @@ outside every window (and no catch-up took) sent in it or within
 where it took no longer than what its file plausibly takes (the run's
 slowest compact from the same log) and no read sent within the wait
 after its hold was a 504 too, which marks it not back. `p6f-salways-80`'s
-323 were the compaction of minute 36's, the replica within its wait again
-1.5 s after its end by the latest of them; its 23 other compactions of
+323 were that compaction's (begun in minute 35), the replica within its wait again
+2.3 s after its end by the latest of them; its 23 other compactions of
 its own held none, and at 50% the primary never compacts on its own (the
 schedule's compacts keep the file at 2.0 times live at the most).
 

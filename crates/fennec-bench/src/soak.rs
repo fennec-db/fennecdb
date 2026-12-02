@@ -9776,9 +9776,8 @@ fn replica_compaction(sh: &Shared, edge: Option<Edge>, count: Count) {
 /// compaction of the primary's file plausibly takes (`p_bound_ms`, held at
 /// each look by `bound_p_window`) -- anything else is no window, its 504s
 /// taken back as errors -- and while the replica answers within its wait
-/// again `COMPACT_HOLD` after its end (`Hold::late`). Its other reads keep
-/// their classes: a compaction of the primary's own is judged with the
-/// steady minutes, as before.
+/// again `COMPACT_HOLD` after its end (`Hold::late`). Its 504s alone: the
+/// run's operations are classed, and its minutes judged, as before.
 fn primary_compaction(sh: &Shared, edge: Option<Edge>, count: Count) {
     let minute = |t: u64| t / 60_000_000_000 + 1;
     let mut win = sh.p_window.lock().unwrap();
