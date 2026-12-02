@@ -29119,5 +29119,29 @@ mod tests {
             _ => 1_000.0,
         };
         assert_eq!(check(&dip, "dip"), (true, false, false));
+        // Within it from second 6 081: a read the seconds key there may
+        // have been begun half a second after it (`SECOND_READ`), past
+        // `--replica-back-max` from the loop's earliest return, 6 021.5 --
+        // the read keyed 6 029, which found the change not held, begun 2.5 s
+        // before its second. The harness looking four times a second ended
+        // it within its bound here; the edge is judged where it could not
+        // have, the false-FAIL side.
+        let edge = |t: f64| if t < 6_081.0 { 12_000.0 } else { 1_000.0 };
+        let disk = HostDisk {
+            seconds: Ok((1..=480 * 60)
+                .map(|at| {
+                    let d = DiskSecond {
+                        r_lag_ms: Some(edge(at as f64)),
+                        r_seq: Some(seq(at as f64)),
+                        ..DiskSecond::default()
+                    };
+                    (at, d)
+                })
+                .collect()),
+            hists: Err("none".into()),
+            server: Err("none".into()),
+        };
+        let j = judge_logged(&lines, None, Some(&log), Some(&disk), Some(&file));
+        assert_eq!(failed(&j), vec![CRITERIA[12]], "{:?}", j[0].notes);
     }
 }
