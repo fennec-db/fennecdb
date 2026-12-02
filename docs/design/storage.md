@@ -636,8 +636,9 @@ and after it -- past the page cache seconds of it, after which every page
 of the side file was read in for nothing -- before each 16 MB step of
 that reading in (`fs::touch`'s stop: 600 MB of it ran 0.3-0.4 s past
 an image adopted as it began), before each round and the handover, and
-under the write lock before the swap. The sync alone runs to its end. A deal ended so is never taken for a scratch file that failed: the
-walk by id that follows one would copy the old file all over again. The
+under the write lock before the swap. The sync alone runs to its end. A
+deal ended so is never taken for a scratch file that failed: the walk by
+id that follows one would copy the old file all over again. The
 graph phase's look is the stop's own, so a compact told to stop and one
 whose database was replaced end at the same places; told by the image, it
 says so (`replaced_while_compacted`) rather than end in silence as a
