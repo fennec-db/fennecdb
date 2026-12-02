@@ -739,7 +739,10 @@ of system. `fennec-server`'s code grew 7.3 KB (5 004.5 -> 5 011.8 KB,
 native copy of `Store::compacted` and `Store::reclaim`, which take what
 they ask -- its stripped binary 32 bytes; the browser module, which
 compacts under the lock and asks nothing, 72 bytes raw, its gzip and
-brotli inside the noise (+117, -76).
+brotli inside the noise (+117, -76). With the second review's looks the
+stripped `fennec-server` is still 32 bytes over main's (7 322 576 ->
+7 322 608, both built here with the pinned 1.100.0); they are code of the
+side file's rewrite alone, which the browser module does not build.
 
 Rejected: reading the tails at those looks, under the read lock -- the
 graph phase asks its stop under the write lock as well, where a read lock
