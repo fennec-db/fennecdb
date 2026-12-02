@@ -83,8 +83,43 @@ const BUCKETS_MOST: usize = if cfg!(test) {
 /// The bytes of the old file a copy in turn walks between two looks at
 /// whether its out goes on ([`ImageOut::go_on`]): a compact beside a
 /// database an image then replaced ends at the next. A few milliseconds
-/// read from the disk, a compare a frame; the unit tests' a few records.
-const LOOK_EVERY: u64 = if cfg!(test) { 4 << 10 } else { 1 << 20 };
+/// read from the disk, a compare a frame ([`look_every`]).
+const LOOK_EVERY: u64 = 1 << 20;
+
+/// [`LOOK_EVERY`] -- in a unit test 4 KiB, a few of its records, so that its
+/// looks are met, unless it holds the shipped value to its promise
+/// ([`ship_looks`]).
+#[inline]
+fn look_every() -> u64 {
+    #[cfg(test)]
+    if !looks_shipped() {
+        return 4 << 10;
+    }
+    LOOK_EVERY
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether a compact's looks on this thread come as often as shipped:
+    /// every [`LOOK_EVERY`] bytes a copy in turn walks, and every
+    /// `maintenance::ASK_EVERY` its rewrite writes ([`ship_looks`]).
+    static SHIPPED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Has a compact on this thread look as often as shipped, `on`, or every
+/// 4 KiB, as a unit test's do but where one holds the shipped value to its
+/// promise: a few of its records, so that its looks are met.
+#[cfg(test)]
+pub(crate) fn ship_looks(on: bool) {
+    SHIPPED.with(|s| s.set(on));
+}
+
+/// Whether a compact on this thread looks as often as shipped
+/// ([`ship_looks`]).
+#[cfg(test)]
+pub(crate) fn looks_shipped() -> bool {
+    SHIPPED.with(|s| s.get())
+}
 
 /// What a bucket is read back through, a read at a time: the unit tests'
 /// a few records long, so that frames cross from one read to the next.
@@ -417,7 +452,8 @@ impl Store {
         let mut met = 0usize;
         // The bytes walked before the stretch or segment under way, and
         // where in the walk the next look is.
-        let (mut walked, mut look) = (0u64, LOOK_EVERY);
+        let every = look_every();
+        let (mut walked, mut look) = (0u64, every);
         if let Some((base, stretches)) = &self.base {
             let file: &[u8] = (**base).as_ref();
             for &(at, len) in stretches {
@@ -427,7 +463,7 @@ impl Store {
                 let mut p = 0;
                 while p < bytes.len() {
                     if walked + p as u64 >= look {
-                        look = walked + p as u64 + LOOK_EVERY;
+                        look = walked + p as u64 + every;
                         out.go_on("dealt")?;
                     }
                     let Some((op, id, from, len)) = frame_at(bytes, &mut p) else {
@@ -447,7 +483,7 @@ impl Store {
             let mut p = 0;
             while p < bytes.len() {
                 if walked + p as u64 >= look {
-                    look = walked + p as u64 + LOOK_EVERY;
+                    look = walked + p as u64 + every;
                     out.go_on("dealt")?;
                 }
                 let Some((op, id, from, len)) = frame_at(bytes, &mut p) else {
@@ -516,6 +552,11 @@ impl Store {
         out: &mut dyn ImageOut,
     ) -> Result<bool> {
         let total = buckets.last().map_or(0, |b| b.at + b.len);
+        // Asked first, before a scratch file is made and the new file
+        // settled below: past the page cache on Linux that settle is the
+        // side file's sync, which waits for the step under way and syncs up
+        // to 64 MiB more.
+        out.go_on("scratch")?;
         let Some(mut scratch) = Scratch::create(&t.temp, 2 * total + MARGIN, t.step) else {
             return Ok(false);
         };
@@ -675,10 +716,11 @@ impl Store {
             sum: 0,
         };
         let mut done = Ok(());
-        let mut look = b.at + LOOK_EVERY;
+        let every = look_every();
+        let mut look = b.at + every;
         for _ in 0..b.n {
             if region.at >= look {
-                look = region.at + LOOK_EVERY;
+                look = region.at + every;
                 done = out.go_on("read back");
                 if done.is_err() {
                     break;
@@ -997,7 +1039,8 @@ mod tests {
     /// record of which is dead as often as through the live ones, where a
     /// look at each bucket's buffer written met none, and a refusal ends
     /// the walk where it is asked. A compact beside a database an image
-    /// replaced so ends a megabyte of its walk after the image.
+    /// replaced so ends a megabyte of its walk after the image -- held to
+    /// that at the shipped [`LOOK_EVERY`] too.
     #[test]
     fn a_walk_in_turn_asks_its_out_through_dead_records_too() {
         struct Looking {
@@ -1036,7 +1079,7 @@ mod tests {
         st.replay_mapped(&base, 0, bytes.len() as u64, &mut |_| {})
             .unwrap();
         let dead = (bytes.len() / 2) as u64;
-        assert!(dead > 3 * LOOK_EVERY);
+        assert!(dead > 3 * look_every());
         let out = Looking {
             asked: Default::default(),
             refused_at: usize::MAX,
@@ -1053,10 +1096,10 @@ mod tests {
         let (id, asked) = first.expect("a live record met");
         assert_eq!(id, 1);
         assert!(
-            asked as u64 >= dead / LOOK_EVERY,
+            asked as u64 >= dead / look_every(),
             "{asked} looks in the dead half"
         );
-        assert!(out.asked.get() as u64 >= 2 * dead / LOOK_EVERY - 1);
+        assert!(out.asked.get() as u64 >= 2 * dead / look_every() - 1);
         // Refused at its third look, still in the dead half: no record met.
         let out = Looking {
             asked: Default::default(),
@@ -1076,7 +1119,7 @@ mod tests {
             st.append(OP_PUT, id, &[b'c'; 100]);
         }
         let held: u64 = st.segments.iter().map(|s| s.data.len() as u64).sum();
-        assert!(held > 3 * LOOK_EVERY);
+        assert!(held > 3 * look_every());
         let out = Looking {
             asked: Default::default(),
             refused_at: usize::MAX,
@@ -1093,7 +1136,7 @@ mod tests {
         let file = first.expect("a record of the segments met");
         let asked = out.asked.get() - file;
         assert!(
-            asked as u64 >= held / LOOK_EVERY - 1,
+            asked as u64 >= held / look_every() - 1,
             "{asked} looks in the segments' {held} bytes"
         );
         // Refused at a look in the segments: ended there.
@@ -1111,6 +1154,36 @@ mod tests {
             seen > 0 && seen < 300,
             "{seen} of the segments' records met"
         );
+        // As shipped, a look every mebibyte walked -- the blocks above look
+        // every 4 KiB, a few of their records: 3 200 records of a kibibyte
+        // written twice, 3.1 MiB dead before the first live record and
+        // 6.3 MiB in all.
+        let mut written = Store::new();
+        for pass in 0..2u8 {
+            for id in 1..=3_200u64 {
+                written.append(OP_PUT, id, &[b'a' + pass; 1024]);
+            }
+        }
+        let bytes = written.image();
+        assert_eq!((bytes.len() / 2) >> 20, 3);
+        let base: Base = std::sync::Arc::new(bytes.clone());
+        let mut st = Store::new();
+        st.replay_mapped(&base, 0, bytes.len() as u64, &mut |_| {})
+            .unwrap();
+        let out = Looking {
+            asked: Default::default(),
+            refused_at: usize::MAX,
+        };
+        let mut first = None;
+        ship_looks(true);
+        let met = st.each_standing(&out, |_, _| {
+            first.get_or_insert(out.asked.get());
+            Ok(())
+        });
+        ship_looks(false);
+        assert!(met.unwrap());
+        assert_eq!(first, Some(3), "looks before the first live record");
+        assert_eq!(out.asked.get(), 6, "looks in the whole walk");
     }
 
     /// A test's directory, removed as the test ends, failing or not.

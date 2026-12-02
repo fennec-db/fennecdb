@@ -235,8 +235,12 @@ thread_local! {
     /// A writer gets through there, and its writes reach what is built. A
     /// compact's every look at [`Replaced`] is one too, named by it, and so
     /// are the points just before a look that a test adopts an image at to
-    /// see that look end the compact (`begin`, `mapped`, `written`, `handed
-    /// over`, `swapped`) -- but for `swap`, which runs under the write lock.
+    /// see that look end the compact (`begin`, `rewriting`, `mapped`,
+    /// `written`, `handed over`, `swapped`) -- but for the looks taken
+    /// under a lock, where a test's adoption finds the lock taken: `copy`
+    /// under the read lock ([`Database::begin_beside`]), and under the write
+    /// lock `swap` and the `framed` and `copied` of the last writes
+    /// [`Database::finish_beside`] copies.
     static SEAM: std::cell::RefCell<Option<Seam>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -357,9 +361,49 @@ impl Replaced {
 
 /// How many bytes a compact's rewrite copies or writes between two looks
 /// at [`Replaced`]: a few hundredths of a second of a copy past the page
-/// cache, an atomic read each. The unit tests' a few records.
+/// cache, an atomic read each ([`ask_every`]).
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
-const ASK_EVERY: u64 = if cfg!(test) { 4 << 10 } else { 1 << 20 };
+const ASK_EVERY: u64 = 1 << 20;
+
+/// [`ASK_EVERY`] -- in a unit test 4 KiB, a few of its records, so that its
+/// looks are met, unless it holds the shipped value to its promise
+/// (`store::ship_looks`).
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+#[inline]
+fn ask_every() -> u64 {
+    #[cfg(test)]
+    if !crate::store::looks_shipped() {
+        return 4 << 10;
+    }
+    ASK_EVERY
+}
+
+#[cfg(all(
+    test,
+    feature = "std-fs",
+    any(unix, windows),
+    target_pointer_width = "64"
+))]
+thread_local! {
+    /// Each look an [`Asked`] took on this thread: its name, where in the
+    /// side file, and how many bytes of the records under that name were
+    /// written by then -- how a test sees how far apart a rewrite's looks
+    /// are, and how much of a record the one that ended it let through.
+    static ASKED: std::cell::RefCell<Vec<(&'static str, u64, u64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The looks [`Asked`] took on this thread since this was last called
+/// ([`ASKED`]).
+#[cfg(all(
+    test,
+    feature = "std-fs",
+    any(unix, windows),
+    target_pointer_width = "64"
+))]
+fn asked() -> Vec<(&'static str, u64, u64)> {
+    ASKED.with(|a| a.take())
+}
 
 /// A compact's side file as it is written, asking every [`ASK_EVERY`]
 /// bytes -- and a copy in turn every megabyte of the old file it walks,
@@ -372,6 +416,9 @@ struct Asked<'a> {
     replaced: &'a Replaced,
     next: u64,
     look: &'static str,
+    /// Where the records under `look` began ([`ASKED`]).
+    #[cfg(test)]
+    from: u64,
 }
 
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
@@ -381,12 +428,27 @@ impl<'a> Asked<'a> {
         replaced: &'a Replaced,
         look: &'static str,
     ) -> Asked<'a> {
-        let next = out.at() + ASK_EVERY;
+        let at = out.at();
         Asked {
             out,
             replaced,
-            next,
+            next: at + ask_every(),
             look,
+            #[cfg(test)]
+            from: at,
+        }
+    }
+
+    /// Its looks named `look` from the next byte on, the next record's, as
+    /// often as before: a look every [`ASK_EVERY`] bytes whichever record
+    /// they fall in. Made anew for each record, a look came as much as
+    /// twice that apart, the rest of one record's stretch and the next
+    /// one's first.
+    fn named(&mut self, look: &'static str) {
+        self.look = look;
+        #[cfg(test)]
+        {
+            self.from = self.out.at();
         }
     }
 }
@@ -400,7 +462,9 @@ impl ImageOut for Asked<'_> {
         loop {
             let at = self.out.at();
             if at >= self.next {
-                self.next = at + ASK_EVERY;
+                self.next = at + ask_every();
+                #[cfg(test)]
+                ASKED.with(|a| a.borrow_mut().push((self.look, at, at - self.from)));
                 self.replaced.look(self.look)?;
             }
             let (piece, rest) = bytes.split_at(bytes.len().min((self.next - at) as usize));
@@ -1463,6 +1527,12 @@ impl Database {
         let Some(path) = self.sink.lock().unwrap_or_else(|e| e.into_inner()).side() else {
             return Ok(None);
         };
+        // An image adopted since the graph phase -- an adoption waiting on
+        // the write lock its last graph was placed under gets it first --
+        // ends the compact here, before every graph of the image's database
+        // is written out below, 75 MB of the P6 soak's. Under the read lock
+        // no image comes after it.
+        replaced.look("copy")?;
         let targets: Vec<&str> = match which {
             Some(n) => {
                 self.collection(n)?;
@@ -1956,10 +2026,10 @@ fn copy_writes(
     landed_bytes: &mut u64,
 ) -> Result<()> {
     let mut frames = Vec::new();
-    let mut next = ASK_EVERY as usize;
+    let mut next = ask_every() as usize;
     docs.each(|id, payload| {
         if frames.len() >= next {
-            next = frames.len() + ASK_EVERY as usize;
+            next = frames.len() + ask_every() as usize;
             replaced.look("framed")?;
         }
         match payload {
@@ -2033,10 +2103,10 @@ impl Beside {
         // reads the collection whole, so it asks as it goes.
         for p in self.parts.iter_mut().filter(|p| p.compact) {
             self.replaced.look("reclaim")?;
-            let mut next = ASK_EVERY;
+            let mut next = ask_every();
             let ask = |read: u64| match read >= next {
                 true => {
-                    next = read + ASK_EVERY;
+                    next = read + ask_every();
                     self.replaced.look("reclaimed")
                 }
                 false => Ok(()),
@@ -2049,7 +2119,13 @@ impl Beside {
         let mut placed = Vec::with_capacity(self.parts.len());
         for p in &mut self.parts {
             self.replaced.look("part")?;
-            put_record(side, REC_CREATE, p.cid, &p.schema)?;
+            // The collection's records written through one `Asked`, which
+            // looks every `ASK_EVERY` bytes whichever record they fall in:
+            // the index of its frames is one record of about 4 bytes a
+            // document, 40 MB at 10 million, written once its walk in
+            // memory is done, and a graph's was 75 MB in the P6 soak.
+            let mut asked = Asked::new(side, &self.replaced, "index");
+            put_record(&mut asked, REC_CREATE, p.cid, &p.schema)?;
             let bytes = match p.compact {
                 true => p.store.live_len(),
                 false => p.store.image_len(),
@@ -2061,9 +2137,9 @@ impl Beside {
             if bytes > 0 {
                 p.store.image_index(p.compact, &mut counter);
             }
-            put_record(side, REC_NEXTID, p.cid, &counter)?;
+            put_record(&mut asked, REC_NEXTID, p.cid, &counter)?;
             if bytes > 0 {
-                let mut asked = Asked::new(side, &self.replaced, "asked");
+                asked.named("asked");
                 let mut data = Summed::begin(&mut asked, REC_DATA, p.cid, bytes)?;
                 placed.push(Some(data.at()));
                 match p.compact {
@@ -2083,14 +2159,14 @@ impl Beside {
                 // length kept for the swap.
                 let mut name = Vec::with_capacity(g.field.len() + 9);
                 crate::codec::encode_str(&mut name, &g.field);
-                let at = side.at();
-                let mut asked = Asked::new(side, &self.replaced, "graph");
+                let at = asked.at();
+                asked.named("graph");
                 let mut record =
                     Summed::begin(&mut asked, REC_GRAPH, p.cid, name.len() + g.record.len())?;
                 record.write(&name)?;
                 record.write(&g.record)?;
                 record.end()?;
-                g.written = side.at() - at;
+                g.written = asked.at() - at;
                 g.len = g.record.len();
                 g.record = Vec::new();
             }
@@ -2877,6 +2953,9 @@ fn rewrite_beside(
             ));
         }
         let _rewriting = Rewriting(db);
+        // Where a test adopts an image the copy's own look meets.
+        #[cfg(test)]
+        seam("rewriting");
         let (begun, need) = {
             let g = read(db);
             let began = Began::now();
@@ -5413,9 +5492,9 @@ mod tests {
 
     /// A replica's file, `g`'s 2 000 documents, mapped unless `held` says
     /// otherwise -- about 70 KB of records, the rewrite's look at
-    /// [`Replaced`] met a few dozen times at the tests' [`ASK_EVERY`] --
-    /// following its primary unless it takes writes, and an image of
-    /// another database of `g`'s 20, to adopt.
+    /// [`Replaced`] met a few dozen times at the tests' 4 KiB
+    /// ([`ask_every`]) -- following its primary unless it takes writes, and
+    /// an image of another database of `g`'s 20, to adopt.
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     fn replica(path: &std::path::Path, held: Held) -> (Database, Database, Vec<u8>) {
         {
@@ -5529,11 +5608,13 @@ mod tests {
 
     /// A replica that takes its primary's image while its own compact
     /// rewrites its file ends the compact at the rewrite's next look,
-    /// wherever it was: before a collection, as the stores' records are
-    /// reclaimed or copied into its side file -- by id, and in turn as the
-    /// deal walks the old file, before its scratch file's sync and before
-    /// each bucket, a deal ended so never taken for a scratch file that
-    /// failed -- around the side file's sync, as it is read in, at each
+    /// wherever it was: as the rewrite begins under the read lock, before a
+    /// collection, as the stores' records are reclaimed or copied into its
+    /// side file, the index of their frames before them -- by id, and in
+    /// turn before its scratch file is made and the side file settled, as
+    /// the deal walks the old file, before its scratch file's sync and
+    /// before each bucket, a deal ended so never taken for a scratch file
+    /// that failed -- around the side file's sync, as it is read in, at each
     /// round of catching up and each chunk, before its handover and under
     /// the write lock before the swap. The look after the image is the one
     /// that ends it, the points before each look among them, at which the
@@ -5575,11 +5656,14 @@ mod tests {
         );
         #[rustfmt::skip]
         let cases: &[Case] = &[
+            (mapped, by_id, false, ("rewriting", 0), &["copy"]),
             (mapped, by_id, false, ("part", 0), &[]),
+            (mapped, by_id, false, ("index", 0), &[]),
             (mapped, by_id, false, ("asked", 1), &[]),
             (dropped, by_id, false, ("reclaim", 0), &[]),
             (dropped, by_id, false, ("reclaimed", 1), &[]),
             (in_memory, by_id, false, ("reclaimed", 1), &[]),
+            (mapped, in_turn, false, ("scratch", 0), &[]),
             (mapped, in_turn, false, ("dealt", 1), &["deal failed"]),
             (mapped, in_turn, false, ("settle", 0), &["deal failed"]),
             (mapped, in_turn, false, ("bucket", 0), &[]),
@@ -5737,7 +5821,9 @@ mod tests {
     /// alone, it learned only once the graph was built and a round drained
     /// its tail. So too where the image holds no such collection, adopted
     /// as the graph's copy is taken. Begun, the rewrite asks as it writes
-    /// each graph's record, one write of the whole record before.
+    /// each graph's record, one write of the whole record before: the look
+    /// that ends it comes `ASK_EVERY` after the one before it, the record
+    /// written that far at most.
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     #[test]
     fn an_image_adopted_while_a_compact_rebuilds_its_graphs_ends_it_there() {
@@ -5774,16 +5860,87 @@ mod tests {
         assert_eq!(met.r.expect_err("ended"), replaced_while_compacted());
         assert_eq!(met.after, Vec::<String>::new());
         assert!(lock.read().expect("lock").collection("g").is_err());
-        // Adopted as the rewrite writes the graph's record, of which 4 KiB
-        // were written.
+        // Adopted as the rewrite writes the graph's record: the look that
+        // ended it came a whole `ASK_EVERY` after the one before, inside the
+        // record, no more of which was written. Written whole, the graph of
+        // 2 000 nodes went out before the look at the record's end met it.
         let scratch = crate::engine::unwinding::Scratch::new("fennecdb-replaced-record");
         let path = scratch.0.join("copy.fennec");
         let (db, primary, image) = replica_and_image(&path, true);
         let lock = Arc::new(RwLock::new(db));
+        asked();
         let met = adopted_at(&lock, image, ("graph", 0), |_, _, _| {});
+        let looks = asked();
         assert_eq!(met.r.expect_err("ended"), replaced_while_compacted());
         assert_eq!(met.after, Vec::<String>::new());
+        let [.., (_, before, _), (look, at, of_record)] = looks[..] else {
+            panic!("{looks:?}")
+        };
+        assert_eq!(look, "graph", "{looks:?}");
+        assert_eq!(at - before, ask_every(), "{looks:?}");
+        assert!(
+            of_record <= ask_every(),
+            "{of_record} bytes of the record written"
+        );
         assert!(!crate::fs::beside(&path, "beside").exists());
         assert_eq!(vectors(&lock.read().expect("lock")), vectors(&primary));
+    }
+
+    /// As shipped, a rewrite looks at its image every mebibyte it writes
+    /// into its side file, whichever record the bytes fall in, the index of
+    /// the frames among them: an image adopted anywhere in a file of 4 MiB
+    /// is met a mebibyte after at most. The unit tests look every 4 KiB, a
+    /// few of their records; this one holds the shipped `ASK_EVERY` to what
+    /// the docs say of it (`store::ship_looks`).
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn a_rewrite_looks_every_mebibyte_it_writes_as_shipped() {
+        const MIB: u64 = 1 << 20;
+        let scratch = crate::engine::unwinding::Scratch::new("fennecdb-replaced-shipped");
+        let path = scratch.0.join("copy.fennec");
+        {
+            let mut db = crate::fs::open(&path).expect("open");
+            made(&mut db, "g", false);
+            // 4 200 documents of a kibibyte and a little more: 4.2 MiB.
+            let meta = Value::Text("m".repeat(1 << 10));
+            for id in 1..=4_200 {
+                db.execute(&Statement::Put {
+                    collection: "g".into(),
+                    docs: vec![vec![
+                        ("id".into(), Expr::Lit(Value::Int(id))),
+                        ("meta".into(), Expr::Lit(meta.clone())),
+                    ]],
+                    docs_param: None,
+                    insert: false,
+                    if_absent: false,
+                    else_set: None,
+                    require: None,
+                    pick: None,
+                })
+                .expect("put");
+            }
+            db.sync().expect("sync");
+        }
+        let db = crate::fs::open(&path).expect("open again");
+        assert!(db.mapped, "mapped");
+        let lock = RwLock::new(db);
+        crate::store::assume_in_turn(Some(None));
+        crate::store::ship_looks(true);
+        asked();
+        let r = Database::maintain(&lock, &Statement::Compact(None));
+        let looks = asked();
+        crate::store::ship_looks(false);
+        crate::store::assume_in_turn(None);
+        r.expect("a compact").expect("compacted");
+        let end = std::fs::metadata(&path).expect("the file").len();
+        assert!(end > 4 * MIB, "{end} bytes");
+        assert!(looks.len() >= 3, "{looks:?}");
+        // From the image's head -- a few bytes -- to the first look, between
+        // each two, and from the last to the file's end.
+        assert!(looks[0].1 <= MIB + 1024, "{looks:?}");
+        for w in looks.windows(2) {
+            assert_eq!(w[1].1 - w[0].1, MIB, "{looks:?}");
+        }
+        assert!(end - looks[looks.len() - 1].1 <= MIB, "{end}: {looks:?}");
     }
 }

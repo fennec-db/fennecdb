@@ -29,6 +29,13 @@ mod id_floor_tests;
 mod in_turn;
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
 pub use in_turn::{assume as assume_in_turn, break_scratch, copied, fell_back, Broken, InTurn};
+#[cfg(all(
+    test,
+    feature = "std-fs",
+    any(unix, windows),
+    target_pointer_width = "64"
+))]
+pub(crate) use in_turn::{looks_shipped, ship_looks};
 
 pub const OP_PUT: u8 = 1;
 pub const OP_DEL: u8 = 2;
