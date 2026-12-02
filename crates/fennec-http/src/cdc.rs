@@ -459,7 +459,15 @@ pub fn handle(
     let until = Instant::now() + wait;
     loop {
         let epoch = feed.epoch();
-        match feed.changes_after(since, READ) {
+        // A cursor the ring let go of: read from the file where it holds
+        // the writes, each with the time kept beside it.
+        let tail = match feed.changes_after(since, READ) {
+            Tail::Behind(oldest) => feed
+                .file_changes(since, READ)
+                .unwrap_or(Tail::Behind(oldest)),
+            tail => tail,
+        };
+        match tail {
             Tail::Records {
                 first,
                 lasts,
