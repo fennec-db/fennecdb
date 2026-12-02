@@ -863,7 +863,7 @@ counted late or taken back stays an error, which the harness, its
 catch-up longer, might have excused. In `p6f-salways-80` all 15 ended
 1-13 s later, 9.0-31.4 s after the loop's return at the latest against
 the bound of 60, and the 248 504s and the looks of minutes 361 and 391
-were theirs -- the earliest ends 2.5-3 s past the last of the 504s and
+were theirs -- the earliest ends 1.7-3.1 s past the last of the 504s and
 12.5-18.5 s past the looks (those of minutes 61, 211, 241 and 421, within
 5 s anyway, fell too near an end to be sure of); a run whose seconds have no `r_lag_ms`
 (`p6e` and before) is judged as it ended them.
