@@ -1386,20 +1386,42 @@ space, nothing seeded. A write to the file -- a flush, a sync, a write
 behind that writes, never the asks that write nothing -- takes the ring's
 lock once more and stores an entry a millisecond of records into the
 mapping (`Feed::note` hands a run of one millisecond over as one), no
-system call: the I/O gate counts nothing new. Measured in Docker
-(`--cpus=4`: a primary, a replica following it and 8 writers of
-100-byte rows, 20 s after 5 s of warm-up, each run begun under a
-1-minute load of 2.5, main and this change in turns), under `--sync
-always` this change wrote 15 501-20 539 rows a second against main's
-15 508-20 335, five pairs none apart by more than 5% either way. Under
-`--sync 250` it wrote 40 798-42 292 against main's 42 281-43 363, lower
-in each of six pairs by 1.6-5.9% -- about 3%, its p50 157-163 us against
-152-156 -- and the primary's binary made the gap: a replica of this
-change behind a primary of main's was not slower. The primary's write
-path in process -- a put, `write_behind` and its write, a feed beside
-it, a million writes -- took 622-644 ns a write against main's 623-678,
-six pairs. Where the 3% comes from is not found: a build with the notes
-compiled out was cut short by other work on the machine. A reader past the ring: the file mapped, the
+system call: the I/O gate counts nothing new. Counted in a primary under
+`--sync 250` taking 30 000 writes a second, a note ran 64 times a second
+(1 505 of 1 600 for write-behinds, the rest for flushes), 6.1 ms in all
+over 25 s: 8 ns a write.
+
+*Where the times are kept is part of the cost.* The first build of this
+change kept the writer in the ring (`Ring::times`, `noted`, `started`),
+and rustc laid its 136 bytes out ahead of the fields every write's
+`Feed::push` touches -- the chunks, their sizes, the last write -- which
+moved from 8-96 bytes past the ring's lock to 144-232 (Linux aarch64):
+a 128-byte cache line or two more (Apple's lines; 64-byte ones, two more)
+beside the lock's own. The lock passes from writer to writer with the
+database's write lock, and every line it touches with it. Under `--sync 250`, where the
+writers queue on that lock, that build's primary wrote about 3% fewer rows
+than main's: 40 798-42 292 a second against 42 281-43 363, lower in each
+of six pairs by 1.6-5.9%, its p50 157-163 us against 152-156 (Docker,
+`--cpus=4`: a primary, a replica following it and 8 writers of 100-byte
+rows, 20 s after 5 s of warm-up, each run begun under a 1-minute load of
+2.5, main and the change in turns). Under `--sync always`, where they wait
+on the disk, it wrote 15 501-20 539 against 15 508-20 335, five pairs none
+apart by more than 5%. No count showed the gap: in Docker under `--sync
+250`, `perf stat` of the primary counted main's system calls of each kind
+a write (one `writev` an answer, 0.002 `write`s, 0.0002 `fdatasync`s,
+0.08 `mmap`s and `munmap`s), 0.35-0.40 page faults and 1.6-1.8 context
+switches a write against main's alike, the same threads, and 2 bytes a
+write more written back, the times' own pages; only the `futex` calls
+moved, 27-38 a write whichever binary ran, as the writers met on the lock.
+Nor did the work: the write path in process took 622-644 ns a write
+against main's 623-678 (one thread, whose lines never leave its core),
+and `Feed::push` was main's 521 instructions. So the times live beside
+the ring (`Feed::file`, `FileTimes`, taken under the ring's lock, never
+before it), the ring is main's, and
+`push_stays_within_128_bytes_of_the_ring_lock` holds what a write touches
+within 128 bytes of the lock: the writer put back in the ring fails it.
+
+A reader past the ring: the file mapped, the
 entries back to its place (16 bytes each, at most a megabyte at the
 default) and a message's bytes. Opened as a primary, a 766 MB file of
 3.6 million records took 0.48-0.51 s against main's 0.83-0.88 s, three
@@ -1413,8 +1435,7 @@ bytes, the code inside its pages' padding. As the rule above owes, the
 release binary was read again: the walk first counted its writes with
 `writes_in`, and that third caller had LTO call it from `Feed::push` (364
 instructions and a `bl writes_in`); counting with a function of its own
-(`writes_of`), `Feed::push` is main's 521 instructions, the field offsets
-a feed's new members moved aside.
+(`writes_of`), `Feed::push` is main's 521 instructions.
 
 `tests/replication.rs` holds a primary killed with a replica behind it by
 25 durable writes and a write appended and never synced

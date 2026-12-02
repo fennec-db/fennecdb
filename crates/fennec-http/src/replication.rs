@@ -212,14 +212,42 @@ pub struct Feed {
     /// was then let lag: what a stream that holds writes up costs, counted
     /// so a test asks the count rather than a clock.
     waited_out: AtomicU64,
-    /// The database's file and how many times beside it it keeps: a feed
-    /// of a file reads the records after its image from it when a reader's
-    /// place is past what the ring holds -- a primary opened again after a
-    /// crash, a replica too far behind -- each sent with the time the
-    /// times beside the file keep for it ([`FileTail`]). Unset for a feed
-    /// of no file.
+    /// The database's file and the times kept beside it: a feed of a file
+    /// reads the records after its image from it when a reader's place is
+    /// past what the ring holds -- a primary opened again after a crash, a
+    /// replica too far behind -- each sent with the time the times beside
+    /// the file keep for it ([`FileTail`]). Unset for a feed of no file.
+    /// Here, never in the [`Ring`]: its writer, 136 bytes there, was laid
+    /// out ahead of the fields every write's [`Self::push`] touches, which
+    /// then lay 144-232 bytes past the ring's lock rather than within 96 --
+    /// a cache line or two more to hand from core to core with the
+    /// database's write lock -- and a primary under `--sync 250` wrote
+    /// about 3% fewer rows (`push_stays_within_128_bytes_of_the_ring_lock`).
     #[cfg(all(unix, target_pointer_width = "64"))]
-    backing: OnceLock<(std::path::PathBuf, u64)>,
+    file: OnceLock<FileTimes>,
+}
+
+/// A feed's file ([`Feed::file`]), and what writes its records' times
+/// beside it.
+#[cfg(all(unix, target_pointer_width = "64"))]
+struct FileTimes {
+    path: std::path::PathBuf,
+    /// The entries the times beside it hold (`times::slots_for`).
+    slots: u64,
+    /// Taken under the ring's lock, never before it.
+    notes: Mutex<Notes>,
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+struct Notes {
+    /// What writes each record's time beside the file, and the last write
+    /// it was handed ([`Feed::note`]).
+    times: Option<fennec_core::times::Writer>,
+    noted: u64,
+    /// Where the feed last started: the writes up to it it never held, and
+    /// reads from its file ([`Feed::file_tail`]). A place it held and let
+    /// go of takes an image as before.
+    started: u64,
 }
 
 /// A stream as a durable write waits for it: the last write it put into its
@@ -296,17 +324,6 @@ struct Ring {
     /// writes after it. Taken from the history records the database
     /// appends ([`Tee`]), which no write's record carries.
     lineage: Vec<(u64, u64)>,
-    /// What writes each record's time beside the file, and the last write
-    /// it was handed ([`Feed::note`]).
-    #[cfg(all(unix, target_pointer_width = "64"))]
-    times: Option<fennec_core::times::Writer>,
-    #[cfg(all(unix, target_pointer_width = "64"))]
-    noted: u64,
-    /// Where the feed last started: the writes up to it it never held, and
-    /// reads from its file ([`Feed::file_tail`]). A place it held and let
-    /// go of takes an image as before.
-    #[cfg(all(unix, target_pointer_width = "64"))]
-    started: u64,
 }
 
 /// Consecutive records, the first write in them numbered `first`.
@@ -366,12 +383,6 @@ impl Feed {
                 epoch: 0,
                 closed: false,
                 lineage: Vec::new(),
-                #[cfg(all(unix, target_pointer_width = "64"))]
-                times: None,
-                #[cfg(all(unix, target_pointer_width = "64"))]
-                noted: 0,
-                #[cfg(all(unix, target_pointer_width = "64"))]
-                started: 0,
             }),
             cv: Condvar::new(),
             senders: Mutex::new(Vec::new()),
@@ -379,7 +390,7 @@ impl Feed {
             told: OnceLock::new(),
             waited_out: AtomicU64::new(0),
             #[cfg(all(unix, target_pointer_width = "64"))]
-            backing: OnceLock::new(),
+            file: OnceLock::new(),
         })
     }
 
@@ -389,32 +400,42 @@ impl Feed {
     #[cfg(all(unix, target_pointer_width = "64"))]
     pub(crate) fn back_with(&self, path: std::path::PathBuf) {
         let slots = fennec_core::times::slots_for(lock(&self.ring).cap);
-        let _ = self.backing.set((path, slots));
+        let _ = self.file.set(FileTimes {
+            path,
+            slots,
+            notes: Mutex::new(Notes {
+                times: None,
+                noted: 0,
+                started: 0,
+            }),
+        });
     }
+}
 
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl FileTimes {
     /// The times beside the file written from write `seq` on: kept where
     /// they are the file's, and started over where the file is another --
     /// opened, compacted, an image taken in its place. A file whose times
     /// cannot be written has none: its readers take an image, as before.
-    #[cfg(all(unix, target_pointer_width = "64"))]
-    fn times_from(&self, r: &mut Ring, seq: u64) {
-        r.noted = seq;
-        r.times = None;
-        if let Some((path, slots)) = self.backing.get() {
-            r.times = match fennec_core::times::Writer::open(path, seq, *slots) {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    crate::log!(
-                        "{}: no write's time is kept beside it ({e}): a replica behind it \
-                         after a restart takes an image",
-                        path.display()
-                    );
-                    None
-                }
-            };
-        }
+    fn times_from(&self, n: &mut Notes, seq: u64) {
+        n.noted = seq;
+        n.times = None;
+        n.times = match fennec_core::times::Writer::open(&self.path, seq, self.slots) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                crate::log!(
+                    "{}: no write's time is kept beside it ({e}): a replica behind it \
+                     after a restart takes an image",
+                    self.path.display()
+                );
+                None
+            }
+        };
     }
+}
 
+impl Feed {
     /// Hands the times of the records appended since the last call to the
     /// times beside the file, before their bytes reach it: a sink calls it
     /// before each write to its file (the [`Tee`]'s flush, sync and a
@@ -427,15 +448,19 @@ impl Feed {
     pub(crate) fn note(&self) {
         #[cfg(all(unix, target_pointer_width = "64"))]
         {
-            let mut g = lock(&self.ring);
-            let r = &mut *g;
-            if r.seq <= r.noted {
-                return;
-            }
-            let Some(w) = r.times.as_mut() else {
+            let Some(f) = self.file.get() else {
                 return;
             };
-            let noted = r.noted;
+            let r = lock(&self.ring);
+            let mut g = lock(&f.notes);
+            let n = &mut *g;
+            if r.seq <= n.noted {
+                return;
+            }
+            let Some(w) = n.times.as_mut() else {
+                return;
+            };
+            let noted = n.noted;
             // The chunks holding records after `noted`: the last, as a
             // rule, and its last record. A run of records of one
             // millisecond, which is most of them under load, is handed
@@ -480,9 +505,9 @@ impl Feed {
             {
                 ok = w.gap(r.seq).is_ok();
             }
-            r.noted = r.seq;
+            n.noted = r.seq;
             if !ok {
-                r.times = None;
+                n.times = None;
             }
         }
     }
@@ -670,12 +695,14 @@ impl Feed {
         r.seq = seq;
         r.durable = seq;
         r.epoch += 1;
+        // Under the ring's lock, so a reader takes the start and the epoch
+        // of one moment ([`Self::file_tail`]).
         #[cfg(all(unix, target_pointer_width = "64"))]
-        {
-            r.started = seq;
+        if let Some(f) = self.file.get() {
+            let mut n = lock(&f.notes);
+            n.started = seq;
+            f.times_from(&mut n, seq);
         }
-        #[cfg(all(unix, target_pointer_width = "64"))]
-        self.times_from(&mut r, seq);
         drop(r);
         self.cv.notify_all();
         self.tell();
@@ -696,10 +723,10 @@ impl Feed {
     /// sent from the file.
     fn replaced(&self) {
         #[cfg(all(unix, target_pointer_width = "64"))]
-        {
-            let mut r = lock(&self.ring);
-            let seq = r.seq;
-            self.times_from(&mut r, seq);
+        if let Some(f) = self.file.get() {
+            let r = lock(&self.ring);
+            let mut n = lock(&f.notes);
+            f.times_from(&mut n, r.seq);
         }
     }
 
@@ -1047,12 +1074,13 @@ impl Feed {
     /// after it, as `/_changes` reads. Read with no lock held, the file
     /// mapped as far as it is long.
     pub(crate) fn file_tail(&self, cursor: u64, exact: bool) -> Option<FileTail> {
-        let (path, _) = self.backing.get()?;
+        let f = self.file.get()?;
+        let path = &f.path;
         let epoch = {
             let r = lock(&self.ring);
             // Only a place before the feed started: one it held and let
             // go of is sent an image, as before.
-            if cursor >= r.started {
+            if cursor >= lock(&f.notes).started {
                 return None;
             }
             r.epoch
@@ -3928,6 +3956,40 @@ mod tests {
         );
         // 0's bottom half is 1, which the first history holds.
         assert_eq!(fork_id(&again, 0), 0xaaaa_bbbb_0000_0002);
+    }
+
+    /// What every write's `Feed::push` touches under the ring's lock -- its
+    /// chunks, their sizes and its last write -- lies within 128 bytes of
+    /// the lock, as it did before a feed kept times. The lock passes from
+    /// writer to writer with the database's, and so does every cache line
+    /// it touches: with the times' writer, 136 bytes, laid out in the ring
+    /// ahead of them, they lay 144-232 bytes past it, a line or two more,
+    /// and a primary under `--sync 250` wrote about 3% fewer rows. What a
+    /// feed adds goes beside the ring ([`Feed::file`]).
+    #[test]
+    fn push_stays_within_128_bytes_of_the_ring_lock() {
+        let feed = Feed::new(1 << 20);
+        let lock_at = &feed.ring as *const Mutex<Ring> as usize;
+        let r = lock(&feed.ring);
+        let end = |at: usize, len: usize| at + len - lock_at;
+        for (field, past) in [
+            (
+                "chunks",
+                end(
+                    &r.chunks as *const _ as usize,
+                    std::mem::size_of_val(&r.chunks),
+                ),
+            ),
+            ("bytes", end(&r.bytes as *const _ as usize, 8)),
+            ("cap", end(&r.cap as *const _ as usize, 8)),
+            ("chunk", end(&r.chunk as *const _ as usize, 8)),
+            ("seq", end(&r.seq as *const _ as usize, 8)),
+        ] {
+            assert!(
+                past <= 128,
+                "the ring's {field} ends {past} bytes past its lock's start"
+            );
+        }
     }
 
     fn record(n: usize) -> Vec<u8> {
