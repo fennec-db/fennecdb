@@ -3890,8 +3890,9 @@ mod tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let s = Arc::clone(&seen);
         let (r, _) = beside(&lock, &Statement::Compact(None), move |point, met, l| {
-            // Where each graph's copy is about to be taken: nothing held.
-            if point == "begin" {
+            // Where each graph's copy is about to be taken, and where the
+            // rewrite is about to begin: nothing held, and no pin to see.
+            if matches!(point, "begin" | "rewriting") {
                 return;
             }
             {
