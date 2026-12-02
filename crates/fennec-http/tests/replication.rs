@@ -2003,6 +2003,7 @@ fn a_copy_of_a_primary_that_took_the_places_out_is_seeded_again_at_its_next_writ
 /// behind the write as a buffered one is, its time noted first; not, one
 /// past the buffer, which went into the file as it was appended, killed
 /// before anything noted its time.
+#[cfg(all(unix, target_pointer_width = "64"))]
 fn killed(p: Node, in_flight: Option<(&str, bool)>) -> u64 {
     if let Some((sql, behind)) = in_flight {
         let mut g = p.db.write().unwrap();
@@ -2019,6 +2020,7 @@ fn killed(p: Node, in_flight: Option<(&str, bool)>) -> u64 {
 
 /// The writes a replica holds as its file was left by a halt: stopped
 /// there, as one whose primary was killed under it is.
+#[cfg(all(unix, target_pointer_width = "64"))]
 fn stopped(r: Node) -> u64 {
     halt(r.follower.as_ref().unwrap());
     let at = seq(&r);
@@ -2035,6 +2037,9 @@ fn stopped(r: Node) -> u64 {
 /// `/_changes` and the replica's hand over the times the killed primary's
 /// did. Behind by many messages, and by a write the kill left in the file
 /// unsynced -- which every replica is behind, however caught up.
+// Only where times are kept beside the file (`fennec_core::times`): on
+// Windows and 32-bit builds a restarted primary sends an image, as before.
+#[cfg(all(unix, target_pointer_width = "64"))]
 #[test]
 fn a_replica_behind_at_its_primarys_kill_goes_on_by_records() {
     let d = dir("kill-behind");
@@ -2080,6 +2085,7 @@ fn a_replica_behind_at_its_primarys_kill_goes_on_by_records() {
 /// on from there by records. The stream reaches it through a relay that
 /// passes the bytes on and cuts the connection half way into its fourth
 /// writes message.
+#[cfg(all(unix, target_pointer_width = "64"))]
 #[test]
 fn a_replica_whose_message_the_kill_cut_goes_on_by_records() {
     let d = dir("kill-cut");
@@ -2121,6 +2127,7 @@ fn a_replica_whose_message_the_kill_cut_goes_on_by_records() {
 /// A relay of `/_replication` from the server on `to` that cuts the
 /// stream half way into its `nth` writes message, then takes no other
 /// connection; it says the last write it passed on whole as it cuts.
+#[cfg(all(unix, target_pointer_width = "64"))]
 fn cutting_relay(to: u16, nth: usize) -> (u16, std::sync::mpsc::Receiver<u64>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -2183,6 +2190,7 @@ fn cutting_relay(to: u16, nth: usize) -> (u16, std::sync::mpsc::Receiver<u64>) {
 /// database that keeps none, or a write the kill left with no entry there
 /// (one past the buffer is written as it is appended, before any entry),
 /// which ends what is sent from the file there.
+#[cfg(all(unix, target_pointer_width = "64"))]
 #[test]
 fn a_replica_behind_what_the_file_holds_as_records_takes_an_image() {
     let d = dir("kill-image");
