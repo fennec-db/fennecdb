@@ -1292,7 +1292,7 @@ names, and counts each record's writes as the load does (`writes_of`,
 held (`landed_block`), the history, a graph and a close's mark passed
 over, a kind it does not know ending the walk. Only records on disk are
 read (`Feed::durable`; at an open, the open's change), only for a place
-before the feed's last start (`Ring::started`) -- the writes of the process
+before the feed's last start (`Notes::started`) -- the writes of the process
 before, which the ring never held -- and only where the history continues,
 which `stream` judges first as before. A place inside a record (a block's)
 is no replica's; `/_changes` reads from the record holding the write after
