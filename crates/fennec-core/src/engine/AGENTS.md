@@ -44,8 +44,9 @@ compact](../../../../docs/design/storage.md#an-image-ends-a-compact) at its
 next look, read with no lock held (`Replaced`): its stop in the graph
 phase, before each collection of its rewrite and every `ASK_EVERY` bytes
 of one, every megabyte a copy in turn walks of the old file (`Asked`,
-`ImageOut::go_on`, never taken for a scratch file that failed), each round
-and the swap -- its side file removed, the stores it took of the old file
+`ImageOut::go_on`, never taken for a scratch file that failed), after the
+side file's sync and each step of reading it in (`fs::touch`'s stop), each
+round and the swap -- its side file removed, the stores it took of the old file
 let go of, the database not failed. Under the read lock it takes only what it
 reads from and its tail's token, never a document out of the file: a
 build's store as a pin takes it (`Store::pinned`), charged to the pins'

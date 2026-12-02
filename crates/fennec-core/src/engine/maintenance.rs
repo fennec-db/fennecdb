@@ -2065,9 +2065,10 @@ impl Beside {
         // swap held the lock 24-60 ms, its last writes' pages pushed out;
         // after it, 18.6k and 6-14 ms, 5M updates in 85 s against 170.
         match self.past {
-            false => crate::fs::touch(&base),
+            false => crate::fs::touch(&base, &|| self.replaced.yes()),
             true => self.after = Some(base.clone()),
         }
+        self.replaced.check()?;
         for (p, at) in self.parts.iter_mut().zip(placed) {
             match at {
                 Some(at) if p.compact => p.store.relocate_live(&base, at),
@@ -2848,7 +2849,7 @@ fn rewrite_beside(
             if let Some(base) =
                 after.filter(|b| room.is_some_and(|r| (**b).as_ref().len() as u64 <= r))
             {
-                crate::fs::touch(&base);
+                crate::fs::touch(&base, &|| false);
             }
             crate::cache::forget_faults();
             return Ok(done);

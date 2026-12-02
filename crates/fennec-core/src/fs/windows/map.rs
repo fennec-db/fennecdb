@@ -541,11 +541,15 @@ pub(in crate::fs) fn unmapped() {
 }
 
 /// [`crate::fs::touch`] on Windows: `PrefetchVirtualMemory` (Windows 8)
-/// asks a step's pages in ahead of the reads, as `MADV_WILLNEED` does.
-pub fn touch(m: &crate::store::Base) {
+/// asks a step's pages in ahead of the reads, as `MADV_WILLNEED` does,
+/// `stop` asked before each step.
+pub fn touch(m: &crate::store::Base, stop: &dyn Fn() -> bool) {
     let bytes: &[u8] = (**m).as_ref();
     let mut sum = 0u8;
     for from in (0..bytes.len()).step_by(super::super::TOUCH_STEP) {
+        if stop() {
+            break;
+        }
         let to = (from + super::super::TOUCH_STEP).min(bytes.len());
         let range = Range {
             at: bytes.as_ptr().wrapping_add(from) as *mut c_void,
