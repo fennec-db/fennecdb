@@ -1415,6 +1415,10 @@ impl ImageOut for Summed<'_> {
     fn settle(&mut self) -> Result<()> {
         self.out.settle()
     }
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    fn go_on(&self) -> Result<()> {
+        self.out.go_on()
+    }
     fn write_kept(&mut self, kept: Kept) -> Result<()> {
         self.sum = crc32c(self.sum, kept.bytes());
         self.out.write_kept(kept)
@@ -2761,6 +2765,16 @@ pub trait ImageOut {
     /// ([`crate::fs::SideFile::past_cache`]). Nothing for every other.
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     fn settle(&mut self) -> Result<()> {
+        Ok(())
+    }
+    /// Whether a compact copying a store's records into this out goes on,
+    /// its error ending the copy where it stands: asked by a deal into a
+    /// scratch file at each buffer it writes ([`crate::store::InTurn`]),
+    /// which writes nothing here meanwhile. Every out goes on but a
+    /// compact's side file beside a database an image then replaced
+    /// (`maintenance::Asked`).
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    fn go_on(&self) -> Result<()> {
         Ok(())
     }
 }

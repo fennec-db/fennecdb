@@ -358,19 +358,22 @@ pub(crate) fn said_beside(what: &str, done: std::fmt::Arguments, took: Duration,
 /// a worn graph would, which runs here too ([`rebuild`]). A replica and a
 /// following tenant compact too -- a compact changes no document, and
 /// their files grow with every update their primary sends -- and an image
-/// a replica adopts meanwhile fails the compact rather than be written
-/// over. Its graph phase gives up at its next step once the database is
-/// let go of, as a rebuild does (`held::stops`), and the compact ends
-/// there, nothing written and nothing said: it rebuilds every graph with a
-/// tombstone, worn or not, and a delete or the shutdown otherwise waited
-/// the build out.
+/// a replica adopts meanwhile ends the compact at its next look rather
+/// than be written over, logged as given up, no refusal. Its graph phase
+/// gives up at its next step once the database is let go of, as a rebuild
+/// does (`held::stops`), and the compact ends there, nothing written and
+/// nothing said: it rebuilds every graph with a tombstone, worn or not,
+/// and a delete or the shutdown otherwise waited the build out.
 pub(crate) fn compact(
     what: &str,
     db: &Arc<RwLock<Database>>,
     policy: &CompactPolicy,
     memory: Memory,
 ) {
-    let before = db.read().unwrap_or_else(|e| e.into_inner()).garbage();
+    let (before, images) = {
+        let g = db.read().unwrap_or_else(|e| e.into_inner());
+        (g.garbage(), g.adoptions())
+    };
     let t = Instant::now();
     let stop = || crate::held::stops(db);
     let Some((r, holds)) = compact_when_due_until(db, policy, memory, &stop) else {
@@ -378,6 +381,16 @@ pub(crate) fn compact(
     };
     let took = t.elapsed();
     match r {
+        // An image took the database's place meanwhile -- a replica's, its
+        // primary's: the compact ended at its next look, nothing of it
+        // kept, and the database it compacted is gone. No refusal that
+        // stands: the next look asks of the image whether one is due.
+        Err(_) if db.read().unwrap_or_else(|e| e.into_inner()).adoptions() != images => {
+            crate::log!(
+                "{what}: compaction given up after {took:.1?}: an image replaced the database \
+                 while it ran, and nothing of the compaction was kept"
+            );
+        }
         Ok(_) => {
             AUTO_COMPACTIONS.fetch_add(1, Ordering::Relaxed);
             refusal_is_news(what, None);

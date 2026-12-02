@@ -258,6 +258,13 @@ pub(super) struct Tail {
 pub(super) struct Tails {
     next: u64,
     pub(super) list: Vec<Tail>,
+    /// The images adopted since a compact beside the database first asked
+    /// ([`Database::replaced`]): what it reads with no lock held as it
+    /// copies, to end where it stands once one replaced the database it
+    /// copies ([`Replaced`]). Made then, so a database no compact runs
+    /// beside allocates none.
+    #[cfg(not(target_arch = "wasm32"))]
+    images: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl Tails {
@@ -271,9 +278,18 @@ impl Tails {
     }
 
     /// Every collection changed under the maintenances: an image adopted.
+    /// A compact beside the database reads that as its copies are made
+    /// and ends at its next look ([`Replaced`]); a drained tail alone told
+    /// it only once its new file was written, a replica's compact of 2 GB
+    /// running on 20 and 34 s past its primary's image at two restarts of
+    /// the P6 soak (docs/design/storage.md#an-image-ends-a-compact).
     pub(super) fn all_changed(&mut self) {
         for t in &mut self.list {
             t.schema = true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(images) = &self.images {
+            images.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -285,6 +301,110 @@ impl Tails {
                 t.ids.push(id);
             }
         }
+    }
+}
+
+/// Whether an image replaced the database since a compact beside it began
+/// ([`Database::replaced`]): the count of images [`Tails::all_changed`]
+/// moves, read with no lock held. Asked where the compact asks its stop in
+/// its graph phase, before each collection of its rewrite and every
+/// [`ASK_EVERY`] bytes of one ([`Asked`]), before each round and under the
+/// write lock before the swap: once it moved, the compact ends there, with
+/// [`replaced_while_compacted`], its side file removed and the stores it
+/// took of the old file let go of. Ended only at its last round, it held
+/// the replaced file's mapping, and wrote a side file as large as the
+/// compacted one, for nothing. An atomic read rather than the tails' drain
+/// under the read lock: the graph phase asks it under the write lock too.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(super) struct Replaced {
+    images: Arc<std::sync::atomic::AtomicU64>,
+    at: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Replaced {
+    /// Whether an image was adopted since.
+    #[inline]
+    fn yes(&self) -> bool {
+        self.images.load(std::sync::atomic::Ordering::Relaxed) != self.at
+    }
+
+    /// [`replaced_while_compacted`] once an image was adopted since.
+    fn check(&self) -> Result<()> {
+        match self.yes() {
+            true => Err(replaced_while_compacted()),
+            false => Ok(()),
+        }
+    }
+}
+
+/// How many bytes of a store's records a compact's rewrite writes between
+/// two looks at [`Replaced`]: a few hundredths of a second of a copy past
+/// the page cache, an atomic read each. The unit tests' a few records.
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+const ASK_EVERY: u64 = if cfg!(test) { 4 << 10 } else { 1 << 20 };
+
+/// A compact's side file as a store's records are copied into it, asking
+/// every [`ASK_EVERY`] bytes -- and a deal into a scratch file at each
+/// buffer it writes, a copy in turn writing none here meanwhile
+/// ([`ImageOut::go_on`]) -- whether an image replaced the database
+/// ([`Replaced`]).
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+struct Asked<'a> {
+    out: &'a mut crate::fs::SideFile,
+    replaced: &'a Replaced,
+    next: u64,
+}
+
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+impl<'a> Asked<'a> {
+    fn new(out: &'a mut crate::fs::SideFile, replaced: &'a Replaced) -> Asked<'a> {
+        let next = out.at() + ASK_EVERY;
+        Asked {
+            out,
+            replaced,
+            next,
+        }
+    }
+}
+
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+impl Asked<'_> {
+    /// [`Replaced`] asked, `at` naming where to a test's seam, which runs
+    /// just before: an image it adopts is met by this look.
+    fn look(&self, at: &str) -> Result<()> {
+        #[cfg(test)]
+        seam(at);
+        let _ = at;
+        self.replaced.check()
+    }
+}
+
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+impl ImageOut for Asked<'_> {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let at = self.out.at();
+        if at >= self.next {
+            self.next = at + ASK_EVERY;
+            self.look("asked")?;
+        }
+        self.out.write(bytes)
+    }
+    fn at(&self) -> u64 {
+        self.out.at()
+    }
+    fn patch(&mut self, at: u64, bytes: &[u8]) -> Result<()> {
+        self.out.patch(at, bytes)
+    }
+    fn in_turn(&self, file: u64, live: u64) -> Option<crate::store::InTurn> {
+        self.out.in_turn(file, live)
+    }
+    fn settle(&mut self) -> Result<()> {
+        self.out.settle()
+    }
+    fn go_on(&self) -> Result<()> {
+        self.look("dealt")
     }
 }
 
@@ -469,6 +589,10 @@ struct Beside {
     /// file it becomes, to read in then.
     past: bool,
     after: Option<crate::store::Base>,
+    /// Whether an image replaced the database since the compact began:
+    /// asked as the rewrite goes, which ends at the first look that finds
+    /// one ([`Asked`]).
+    replaced: Replaced,
 }
 
 /// One collection of a [`Beside`], as it stood.
@@ -655,6 +779,16 @@ impl Database {
         self.watched
             .store(true, std::sync::atomic::Ordering::Relaxed);
         token
+    }
+
+    /// What a compact beside the database asks to know an image replaced
+    /// it since this was taken ([`Replaced`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn replaced(&self) -> Replaced {
+        let mut t = self.tails.lock().unwrap_or_else(|e| e.into_inner());
+        let images = Arc::clone(t.images.get_or_insert_with(Default::default));
+        let at = images.load(std::sync::atomic::Ordering::Relaxed);
+        Replaced { images, at }
     }
 
     fn unwatch(&mut self, token: u64) -> Option<Tail> {
@@ -1304,7 +1438,7 @@ impl Database {
     /// the writers held off. `None` where the sink has no file to write
     /// beside, and the rewrite holds the write lock instead.
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
-    fn begin_beside(&self, which: Option<&str>) -> Result<Option<Beside>> {
+    fn begin_beside(&self, which: Option<&str>, replaced: &Replaced) -> Result<Option<Beside>> {
         self.may_write(true)?;
         let Some(path) = self.sink.lock().unwrap_or_else(|e| e.into_inner()).side() else {
             return Ok(None);
@@ -1365,6 +1499,7 @@ impl Database {
             landed_bytes: 0,
             past: false,
             after: None,
+            replaced: replaced.clone(),
         }))
     }
 
@@ -1378,6 +1513,8 @@ impl Database {
         let began = std::time::Instant::now();
         let tails: Vec<Option<Tail>> = b.parts.iter().map(|p| self.unwatch(p.token)).collect();
         self.refuse_if_failed()?;
+        // Its tails say the collections changed, and the image is why.
+        b.replaced.check()?;
         let history = (self.history.following || !self.history.lineage.is_empty())
             .then(|| self.history.record());
         let same = self.order.len() == b.parts.len()
@@ -1534,6 +1671,7 @@ impl Database {
 /// file would be without it.
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
 fn catch_up(db: &RwLock<Database>, b: &mut Beside, longest: &mut Duration) -> Result<usize> {
+    b.replaced.check()?;
     let tokens: Vec<u64> = b.parts.iter().map(|p| p.token).collect();
     let drained = drain(db, &tokens, longest)?;
     // A collection changed: the finish refuses the rewrite, and copies
@@ -1842,6 +1980,7 @@ impl Beside {
         // segments, until it is pointed at the new file below. Either way a
         // dropped place's value becomes a `null` and the place stays.
         for p in self.parts.iter_mut().filter(|p| p.compact) {
+            self.replaced.check()?;
             match self.mapped {
                 false => p.store = p.store.compacted()?,
                 true => p.store.reclaim()?,
@@ -1849,6 +1988,7 @@ impl Beside {
         }
         let mut placed = Vec::with_capacity(self.parts.len());
         for p in &mut self.parts {
+            self.replaced.check()?;
             put_record(side, REC_CREATE, p.cid, &p.schema)?;
             let bytes = match p.compact {
                 true => p.store.live_len(),
@@ -1863,7 +2003,8 @@ impl Beside {
             }
             put_record(side, REC_NEXTID, p.cid, &counter)?;
             if bytes > 0 {
-                let mut data = Summed::begin(side, REC_DATA, p.cid, bytes)?;
+                let mut asked = Asked::new(side, &self.replaced);
+                let mut data = Summed::begin(&mut asked, REC_DATA, p.cid, bytes)?;
                 placed.push(Some(data.at()));
                 match p.compact {
                     true => p.store.compact_live(&mut data)?,
@@ -1897,7 +2038,8 @@ impl Beside {
             put_record(side, super::REC_STATEMENT, 0, &st.encode())?;
         }
         // The image on disk now, so that the fsync under the lock covers
-        // only what is added there.
+        // only what is added there -- unless the database it holds is gone.
+        self.replaced.check()?;
         side.sync()?;
         if !self.mapped {
             return Ok(());
@@ -2220,10 +2362,18 @@ fn compact_online(
         // they stood, a close waited the rewrite out, 2.1 s a gigabyte,
         // and the rewrite wrote each worn graph's record, tombstones and
         // all, which the graph phase is there to drop.
-        if graphs_online(db, Rebuild::Compact(which), during, holds, stop)?.is_none() {
+        //
+        // An image adopted meanwhile -- a replica's, its primary's -- ends
+        // it wherever it is, the graph phase at its stop's next look and
+        // the rewrite at its own ([`Replaced`]), said rather than `None`:
+        // the compact was of a database that is gone.
+        let replaced = read(db).replaced();
+        let ended = || stop() || replaced.yes();
+        if graphs_online(db, Rebuild::Compact(which), during, holds, &ended)?.is_none() {
+            replaced.check()?;
             return Ok(None);
         }
-        rewrite_beside(db, which, during, holds).map(Some)
+        rewrite_beside(db, which, during, holds, &replaced).map(Some)
     }
     // The browser module has no thread to build beside the page and no
     // file to write beside its own, and maintains nothing (fennec-wasm
@@ -2576,6 +2726,18 @@ fn changed_while_compacted(collection: &str) -> Error {
     ))
 }
 
+/// A compact's end where an image replaced the database meanwhile
+/// ([`Replaced`]): nothing of it placed or kept, and the database it
+/// copied gone.
+#[cfg(not(target_arch = "wasm32"))]
+fn replaced_while_compacted() -> Error {
+    Error::Query(
+        "an image replaced the database while it was compacted; nothing of the compact was kept, \
+         run `compact` again"
+            .into(),
+    )
+}
+
 /// A rebuild's refusal where a collection changed meanwhile: no graph is
 /// placed, and the next rebuild tries again -- nobody runs it again by
 /// hand, as a `compact` is.
@@ -2602,12 +2764,16 @@ const CATCH_UP_CHUNK: usize = 4_096;
 /// written into a side file beside the database, the writes made meanwhile
 /// added under the write lock, and the side file put in the file's place.
 /// Where the sink has no file to write beside, the rewrite holds the lock.
+/// An image adopted since `replaced` was taken ends it at its next look,
+/// nothing of it kept: its side file removed, and its stores, which map
+/// the file the image replaced, let go of.
 #[cfg(not(target_arch = "wasm32"))]
 fn rewrite_beside(
     db: &RwLock<Database>,
     which: Option<&str>,
     during: &mut dyn FnMut(),
     holds: &mut Holds,
+    replaced: &Replaced,
 ) -> Result<Response> {
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     {
@@ -2622,7 +2788,7 @@ fn rewrite_beside(
             let g = read(db);
             let began = Began::now();
             let need = g.garbage();
-            let begun = g.begin_beside(which);
+            let begun = g.begin_beside(which, replaced);
             holds.file_copy = began.held();
             (begun?, need.file + need.live + need.kept)
         };
@@ -2658,6 +2824,7 @@ fn rewrite_beside(
                     break;
                 }
             }
+            b.replaced.check()?;
             b.hand_over()?;
             let after = b.after.take();
             // The guard goes at the end of the block, and the stores it
@@ -2682,7 +2849,7 @@ fn rewrite_beside(
             return Ok(done);
         }
     }
-    let _ = during;
+    let _ = (during, replaced);
     let mut g = write(db);
     let began = Began::now();
     let r = g.compact(which, false);
@@ -5114,5 +5281,167 @@ mod tests {
         let took = (ix.serialize_graph().len() / ix.len()) as u64;
         assert!(took > 0);
         assert_eq!(node_bytes(&db), took);
+    }
+
+    /// A replica's mapped file, `g`'s 2 000 documents -- a graph where
+    /// `indexed` says --
+    /// about 70 KB of records, the rewrite's look at [`Replaced`] met a
+    /// few dozen times at the tests' [`ASK_EVERY`] -- following its
+    /// primary, and an image of another database of `g`'s 20, to adopt.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    fn replica_and_image(path: &std::path::Path, indexed: bool) -> (Database, Database, Vec<u8>) {
+        {
+            let mut db = crate::fs::open(path).expect("open");
+            made(&mut db, "g", indexed);
+            filled(&mut db, "g", 2_000);
+            db.sync().expect("sync");
+        }
+        // Its records where the file maps them.
+        let mut db = crate::fs::open(path).expect("open again");
+        written_over(&mut db, "g", 2_000);
+        db.follow(vec![(7 << 32, 0)]).expect("following");
+        assert!(db.mapped, "a mapped file");
+        let mut primary = Database::new();
+        made(&mut primary, "g", indexed);
+        filled(&mut primary, "g", 20);
+        let image = primary.snapshot();
+        (db, primary, image)
+    }
+
+    /// `image` adopted by the database `l` holds as a replica adopts its
+    /// primary's: written into the file beside its own, loaded from there
+    /// and renamed in (`Database::adopt_side`).
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    fn adopted(l: &RwLock<Database>, image: &[u8]) {
+        let mut g = writer(l);
+        let mut side = crate::fs::SideFile::create(&g.image_side().expect("a file")).expect("side");
+        ImageOut::write(&mut side, image).expect("written");
+        side.sync().expect("synced");
+        let fresh = Database::from_side(&mut side, g.is_mapped()).expect("loaded");
+        g.adopt_side(fresh, side).expect("adopted");
+    }
+
+    /// A replica that takes its primary's image while its own compact
+    /// rewrites its file ends the compact at the rewrite's next look, the
+    /// image adopted between two: the first passed, and the second ended it
+    /// -- walked by id [`ASK_EVERY`] bytes later at most, and in turn at the
+    /// deal's next buffer written into the scratch file, before a byte of
+    /// the new file's records, and no walk by id after it. Its side file is gone, the stores
+    /// it took of the old file let go of and with them its mapping, the
+    /// database not failed and holding the image, no tail left; and the
+    /// next compact runs as any. Ended only at its last round, it went on
+    /// copying the file the image replaced to its end, its mapping held.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn an_image_adopted_while_a_replica_compacts_ends_the_compact_at_its_next_look() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        // The look met, and how many times: in turn, the deal's end is
+        // asked once more, to tell it from a scratch file that failed.
+        for (how, budget, look, met) in [
+            ("by id", None, "asked", 2),
+            ("in turn", Some(4_096), "dealt", 3),
+        ] {
+            let scratch = crate::engine::unwinding::Scratch::new(&format!(
+                "fennecdb-replaced-{}",
+                how.replace(' ', "-")
+            ));
+            let path = scratch.0.join("copy.fennec");
+            let (db, mut primary, image) = replica_and_image(&path, false);
+            #[cfg(unix)]
+            let old = Arc::downgrade(
+                db.collection("g")
+                    .expect("g")
+                    .store
+                    .mapped_base()
+                    .expect("mapped"),
+            );
+            let lock = Arc::new(RwLock::new(db));
+            let looks = Rc::new(Cell::new((0, 0)));
+            let seen = Rc::clone(&looks);
+            let (was, fell) = (crate::store::copied(), crate::store::fell_back());
+            crate::store::assume_in_turn(Some(budget));
+            let (r, holds) = seamed(
+                &lock,
+                move |point, _, l| {
+                    let (mut theirs, mut others) = seen.get();
+                    match point == look {
+                        true => theirs += 1,
+                        false => others += 1,
+                    }
+                    seen.set((theirs, others));
+                    if (theirs, others) == (2, 0) {
+                        adopted(l, &image);
+                    }
+                },
+                || Database::maintain_held(&lock, &Statement::Compact(None)).expect("a compact"),
+            );
+            crate::store::assume_in_turn(None);
+            assert_eq!(
+                r.expect_err(how),
+                replaced_while_compacted(),
+                "{how}: {holds:?}"
+            );
+            // The look after the image ended it, and no other was met.
+            assert_eq!(looks.get(), (met, 0), "{how}: looks");
+            assert_eq!(holds.swap, Duration::ZERO, "{how}: swapped");
+            assert_eq!(crate::store::fell_back(), fell, "{how}: walked by id");
+            assert_eq!(crate::store::copied(), was, "{how}: copied whole");
+            assert!(
+                !crate::fs::beside(&path, "beside").exists(),
+                "{how}: a side file left"
+            );
+            #[cfg(unix)]
+            assert!(old.upgrade().is_none(), "{how}: the old file still mapped");
+            {
+                let db = lock.read().expect("lock");
+                assert_eq!(db.failure(), None, "{how}");
+                assert!(!db.maintaining(), "{how}: a tail left");
+                assert_eq!(db.adoptions(), 1);
+                assert_eq!(vectors(&db), vectors(&primary), "{how}");
+            }
+            // The next compact, of the image and the writes after it, runs
+            // as any.
+            written_over(&mut writer(&lock), "g", 20);
+            written_over(&mut primary, "g", 20);
+            let done = Database::maintain(&lock, &Statement::Compact(None))
+                .expect("a compact")
+                .expect("compacted");
+            assert!(
+                matches!(&done, Response::Ok(m) if m.starts_with("compaction done")),
+                "{how}: {done:?}"
+            );
+            let db = lock.read().expect("lock");
+            assert_eq!(db.compactions(), 1, "{how}");
+            assert_eq!(vectors(&db), vectors(&primary), "{how}");
+        }
+    }
+
+    /// An image adopted while the compact rebuilds its graphs ends it
+    /// there, at its stop's next look: its rewrite never begun, and said
+    /// as the image's end, not as a collection that changed -- which
+    /// alone, it learned only once the graph was built and a round drained
+    /// its tail.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn an_image_adopted_while_a_compact_rebuilds_its_graphs_ends_it_there() {
+        let scratch = crate::engine::unwinding::Scratch::new("fennecdb-replaced-graphs");
+        let path = scratch.0.join("copy.fennec");
+        let (db, primary, image) = replica_and_image(&path, true);
+        assert!(db.collection("g").expect("g").vectors["v"].dead() > 0);
+        let lock = Arc::new(RwLock::new(db));
+        let (r, holds) = beside(&lock, &Statement::Compact(None), move |point, met, l| {
+            assert_ne!(point, "asked", "the rewrite began");
+            if (point, met) == ("read", 0) {
+                adopted(l, &image);
+            }
+        });
+        assert_eq!(r.expect_err("ended"), replaced_while_compacted());
+        assert_eq!(holds.file_copy, Duration::ZERO, "the rewrite began");
+        assert!(!crate::fs::beside(&path, "beside").exists());
+        let db = lock.read().expect("lock");
+        assert_eq!(db.failure(), None);
+        assert!(!db.maintaining(), "a tail left");
+        assert_eq!(vectors(&db), vectors(&primary));
     }
 }

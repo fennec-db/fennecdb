@@ -498,10 +498,15 @@ impl Store {
         // bound. Its error is the new file's, which fails the copy.
         out.settle()?;
         let broken = BROKEN.with(|b| b.take());
-        let sums = match self.deal(t, buckets, &mut scratch, broken) {
+        let sums = match self.deal(t, buckets, &mut scratch, broken, out) {
             Ok(Some(sums)) => sums,
             Ok(None) => return Ok(false),
-            Err(e) => return Ok(walked_by_id(&t.temp, &e)),
+            Err(e) => match out.go_on() {
+                // Told to end where it stands, not a scratch file that
+                // failed: no walk by id after it.
+                Err(ended) => return Err(ended),
+                Ok(()) => return Ok(walked_by_id(&t.temp, &e)),
+            },
         };
         let most = buckets.iter().map(|b| b.len).max().unwrap_or(0);
         let mut dest = vec![0u8; most as usize];
@@ -533,13 +538,15 @@ impl Store {
     /// The live records dealt into the buckets' stretches of `scratch`, a
     /// buffer a bucket, summed as they go: each bucket's sum, or `None`
     /// where a record went astray or the walk missed one, the scratch file
-    /// then left as it is.
+    /// then left as it is. `out` is asked whether to go on at each buffer
+    /// written ([`ImageOut::go_on`]): its refusal ends the deal there.
     fn deal(
         &self,
         t: &InTurn,
         buckets: &[Bucket],
         scratch: &mut Scratch,
         broken: Option<Broken>,
+        out: &dyn ImageOut,
     ) -> Result<Option<Vec<u32>>> {
         let chunk = (t.budget / buckets.len()).clamp(CHUNK_MIN, CHUNK_MAX);
         let mut bufs: Vec<Vec<u8>> = buckets.iter().map(|_| Vec::with_capacity(chunk)).collect();
@@ -572,6 +579,7 @@ impl Store {
                 write(scratch, b.at + put[k], buf)?;
                 put[k] += buf.len() as u64;
                 buf.clear();
+                out.go_on()?;
             }
             match framed > chunk {
                 // Longer than a buffer: written as it is.
@@ -579,6 +587,7 @@ impl Store {
                     write(scratch, b.at + put[k], &head)?;
                     write(scratch, b.at + put[k] + head.len() as u64, payload)?;
                     put[k] += framed as u64;
+                    out.go_on()?;
                 }
                 false => {
                     buf.extend_from_slice(&head);
