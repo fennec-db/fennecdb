@@ -644,9 +644,26 @@ says so (`replaced_while_compacted`) rather than end in silence as a
 stop does, and a server's compacter logs it in a line of its own, not
 counted as a refusal (`link::compact`, the database's `adoptions` moved).
 
-Measured with a program adopting an image into a mapped, following file
-of 2 GB, half of it dead, 2 s into its compact (`replaced_time`, not
-kept; this Mac, `uptime` load under 3): MEASURED.
+Measured with a program (not kept) adopting an image, as a replica's
+follower does (`adopt_side`), into a mapped, following file of 1.2 GB --
+600 000 records of 1 KB written twice -- while `compact` runs beside it,
+its pages in the cache, on this 8 GB Mac with the 1-minute load under 3:
+walked by id, the image 0.43 s in, the compact ended 0.25-0.52 s after it
+before (0.09-0.16 CPU s, 18 000-37 000 faults that read the disk) and
+0.022-0.030 s after (0.02-0.03 CPU s, 268-520 faults); copied in turn (a
+room of 256 MiB assumed), the image 0.55 s in, 0.77-0.97 s before (0.30-0.38
+CPU s) and 0.024-0.056 s after (0.02-0.04 CPU s), three runs each. Before,
+the time is the rest of the rewrite, which scales with the file and the
+disk -- the soak's replica, 2 GB in a container, ran 20-34 s past its
+image; after, a megabyte of copying or walking, or a 16 MB step of reading
+in, past the image at most, and the side file's sync where it was under
+way. Three of the looks were found by measuring: asked at each buffer a
+deal wrote alone, a file's dead first half wrote none, and the compact ran
+1.3-1.7 s past the image; asked before the side file's sync alone, an image
+adopted during the sync or the reading in after it left 0.3-0.4 s and
+20 000-34 000 such faults. `fennec-server`'s code grew 4.6 KB (5 004.5 ->
+5 009.1 KB, `make size-report BIN=fennec-server`: `fennec_core` 3.5 KB,
+`fennec_http` 1.1), its stripped binary 32 bytes.
 
 Rejected: reading the tails at those looks, under the read lock -- the
 graph phase asks its stop under the write lock as well, where a read lock
