@@ -395,9 +395,10 @@ thread_local! {
 }
 
 /// The looks [`Asked`] took on this thread since this was last called
-/// ([`ASKED`]).
+/// ([`ASKED`]), for the tests, which need the graphs.
 #[cfg(all(
     test,
+    feature = "vector",
     feature = "std-fs",
     any(unix, windows),
     target_pointer_width = "64"

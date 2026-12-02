@@ -27,15 +27,24 @@ mod doc_floor_tests;
 mod id_floor_tests;
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
 mod in_turn;
-#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
-pub use in_turn::{assume as assume_in_turn, break_scratch, copied, fell_back, Broken, InTurn};
 #[cfg(all(
     test,
     feature = "std-fs",
     any(unix, windows),
     target_pointer_width = "64"
 ))]
-pub(crate) use in_turn::{looks_shipped, ship_looks};
+pub(crate) use in_turn::looks_shipped;
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+pub use in_turn::{assume as assume_in_turn, break_scratch, copied, fell_back, Broken, InTurn};
+// Asked for by the engine's maintenance tests, which need the graphs.
+#[cfg(all(
+    test,
+    feature = "vector",
+    feature = "std-fs",
+    any(unix, windows),
+    target_pointer_width = "64"
+))]
+pub(crate) use in_turn::ship_looks;
 
 pub const OP_PUT: u8 = 1;
 pub const OP_DEL: u8 = 2;
