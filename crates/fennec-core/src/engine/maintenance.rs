@@ -315,7 +315,8 @@ impl Tails {
 /// Whether an image replaced the database since a compact beside it began
 /// ([`Database::replaced`]): the count of images [`Tails::all_changed`]
 /// moves, read with no lock held. Asked where the compact asks its stop in
-/// its graph phase, before each collection of its rewrite and every
+/// its graph phase, as its rewrite begins under the read lock
+/// ([`Database::begin_beside`]), before each collection and every
 /// [`ASK_EVERY`] bytes it copies or writes into its side file ([`Asked`]),
 /// before each round and each chunk of one, and under the write lock
 /// before the swap: once it moved, the compact ends there, with
@@ -1530,8 +1531,8 @@ impl Database {
         // An image adopted since the graph phase -- an adoption waiting on
         // the write lock its last graph was placed under gets it first --
         // ends the compact here, before every graph of the image's database
-        // is written out below, 75 MB of the P6 soak's. Under the read lock
-        // no image comes after it.
+        // is serialized below under this lock, 75 MB of the P6 soak's. Under
+        // the read lock no image comes after it.
         replaced.look("copy")?;
         let targets: Vec<&str> = match which {
             Some(n) => {
