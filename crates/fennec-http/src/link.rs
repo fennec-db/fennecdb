@@ -17,9 +17,10 @@
 //! its graph's heap and record bounded.
 
 use fennec_core::engine::{
-    compact_when_due_until, CompactPolicy, Holds, Memory, AUTO_COMPACT_FLOOR, AUTO_COMPACT_RATIO,
+    compact_when_due_until, ended_by_image, CompactPolicy, Holds, Memory, AUTO_COMPACT_FLOOR,
+    AUTO_COMPACT_RATIO,
 };
-use fennec_core::prelude::{Database, Response};
+use fennec_core::prelude::{Database, Error, Response};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once, RwLock, Weak};
 use std::time::{Duration, Instant};
@@ -359,39 +360,64 @@ pub(crate) fn said_beside(what: &str, done: std::fmt::Arguments, took: Duration,
 /// following tenant compact too -- a compact changes no document, and
 /// their files grow with every update their primary sends -- and an image
 /// a replica adopts meanwhile ends the compact at its next look rather
-/// than be written over, logged as given up, no refusal. Its graph phase
-/// gives up at its next step once the database is let go of, as a rebuild
-/// does (`held::stops`), and the compact ends there, nothing written and
-/// nothing said: it rebuilds every graph with a tombstone, worn or not,
-/// and a delete or the shutdown otherwise waited the build out.
+/// than be written over, logged as given up, no refusal ([`taken`]). Its
+/// graph phase gives up at its next step once the database is let go of,
+/// as a rebuild does (`held::stops`), and the compact ends there, nothing
+/// written and nothing said: it rebuilds every graph with a tombstone,
+/// worn or not, and a delete or the shutdown otherwise waited the build
+/// out.
 pub(crate) fn compact(
     what: &str,
     db: &Arc<RwLock<Database>>,
     policy: &CompactPolicy,
     memory: Memory,
 ) {
-    let (before, images) = {
-        let g = db.read().unwrap_or_else(|e| e.into_inner());
-        (g.garbage(), g.adoptions())
-    };
+    let before = db.read().unwrap_or_else(|e| e.into_inner()).garbage().file;
     let t = Instant::now();
     let stop = || crate::held::stops(db);
     let Some((r, holds)) = compact_when_due_until(db, policy, memory, &stop) else {
         return;
     };
-    let took = t.elapsed();
+    taken(what, db, r.map(|_| before), t.elapsed(), &holds);
+}
+
+/// How [`compact`] took a compact's end, handed back for a test to read:
+/// what `/_metrics` counted it as, and the line it logged where it was not
+/// a compaction's own ([`said_beside`]) -- `None` for a refusal logged
+/// already.
+#[derive(Debug, PartialEq)]
+enum Taken {
+    Compacted,
+    GivenUp(String),
+    Refused(Option<String>),
+}
+
+/// Counts and logs a compact's end: `r` the file's bytes before it, or
+/// its refusal; `took` its time.
+fn taken(
+    what: &str,
+    db: &RwLock<Database>,
+    r: Result<u64, Error>,
+    took: Duration,
+    holds: &Holds,
+) -> Taken {
     match r {
         // An image took the database's place meanwhile -- a replica's, its
         // primary's: the compact ended at its next look, nothing of it
         // kept, and the database it compacted is gone. No refusal that
         // stands: the next look asks of the image whether one is due.
-        Err(_) if db.read().unwrap_or_else(|e| e.into_inner()).adoptions() != images => {
-            crate::log!(
+        // Told by what the compact returned: any error after an image
+        // adopted, as the count of them said it, took a side file the disk
+        // refused during one for the image's, uncounted.
+        Err(e) if ended_by_image(&e) => {
+            let line = format!(
                 "{what}: compaction given up after {took:.1?}: an image replaced the database \
                  while it ran, and nothing of the compaction was kept"
             );
+            crate::log!("{line}");
+            Taken::GivenUp(line)
         }
-        Ok(_) => {
+        Ok(before) => {
             AUTO_COMPACTIONS.fetch_add(1, Ordering::Relaxed);
             refusal_is_news(what, None);
             let after = db.read().unwrap_or_else(|e| e.into_inner()).garbage();
@@ -399,12 +425,13 @@ pub(crate) fn compact(
                 what,
                 format_args!(
                     "compacted, {:.1} MB -> {:.1} MB",
-                    before.file as f64 / 1e6,
+                    before as f64 / 1e6,
                     after.file as f64 / 1e6
                 ),
                 took,
-                &holds,
+                holds,
             );
+            Taken::Compacted
         }
         // Put back as it was: the next look tries again. A compact is
         // refused for nothing a document holds (a document it cannot read
@@ -415,12 +442,16 @@ pub(crate) fn compact(
         Err(e) => {
             AUTO_COMPACTIONS_REFUSED.fetch_add(1, Ordering::Relaxed);
             let why = e.to_string();
-            if refusal_is_news(what, Some(&why)) {
-                crate::log!(
+            let line = refusal_is_news(what, Some(&why)).then(|| {
+                format!(
                     "{what}: could not compact: {why} (tried again at every look, logged again \
                      once the refusal changes)"
-                );
+                )
+            });
+            if let Some(line) = &line {
+                crate::log!("{line}");
             }
+            Taken::Refused(line)
         }
     }
 }
@@ -451,5 +482,85 @@ mod tests {
         assert_eq!(refused, [entry("tenant a"), entry("db.fennec")]);
         super::gone_refusals(&mut refused, &[]);
         assert!(refused.is_empty());
+    }
+
+    /// A compact an image ended is logged as given up and counted as no
+    /// refusal, told by what the compact returned: a mapped replica's,
+    /// its primary's image adopted as it ran. A storage error met once an
+    /// image came in is the disk's, logged in its words and counted -- as
+    /// the count of images adopted told them apart, it read as the
+    /// image's, its cause lost and the refusal uncounted.
+    #[test]
+    fn an_image_s_end_is_given_up_and_a_storage_error_refused() {
+        use super::{taken, Taken, AUTO_COMPACTIONS_REFUSED};
+        use fennec_core::engine::{ended_by_image, Holds};
+        use fennec_core::prelude::{Database, Error};
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::{Arc, RwLock};
+        use std::time::Duration;
+        struct Gone(std::path::PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir =
+            Gone(std::env::temp_dir().join(format!("fennec-link-image-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).expect("a directory");
+        let run = |db: &mut Database, q: &str| {
+            db.execute(&fennec_ql::parse_one(q).expect("parsed"))
+                .expect("ran");
+        };
+        let mut primary = Database::new();
+        run(&mut primary, "create collection docs (n int)");
+        run(&mut primary, "put docs {n: 1}");
+        let image = primary.snapshot();
+        let mut db = fennec_core::fs::open(dir.0.join("replica.fennec")).expect("opened");
+        run(&mut db, "create collection docs (n int)");
+        for n in 0..200 {
+            run(&mut db, &format!("put docs {{n: {n}}}"));
+        }
+        let lock = Arc::new(RwLock::new(db));
+        let compact = fennec_ql::parse_one("compact").expect("parsed");
+        let mut adopted = false;
+        let r = Database::maintain_with(&lock, &compact, &mut || {
+            if !std::mem::replace(&mut adopted, true) {
+                let mut fresh = Database::new();
+                fresh.load(&image).expect("loaded");
+                let mut g = lock.write().expect("no lock held");
+                g.adopt(fresh, &image).expect("adopted");
+            }
+        })
+        .expect("a compact");
+        assert!(adopted);
+        let e = r.expect_err("ended by the image");
+        assert!(ended_by_image(&e), "{e}");
+        let (what, took) = ("a test's replica", Duration::from_millis(12));
+        match taken(what, &lock, Err(e), took, &Holds::default()) {
+            Taken::GivenUp(line) => assert_eq!(
+                line,
+                "a test's replica: compaction given up after 12.0ms: an image replaced the \
+                 database while it ran, and nothing of the compaction was kept"
+            ),
+            other => panic!("{other:?}"),
+        }
+        // The disk full as an image came in: the disk's refusal.
+        assert_eq!(lock.read().expect("lock").adoptions(), 1);
+        let full = Error::Io("No space left on device (os error 28)".into());
+        assert!(!ended_by_image(&full));
+        let refused = AUTO_COMPACTIONS_REFUSED.load(Relaxed);
+        let what = "a test's full replica";
+        match taken(what, &lock, Err(full), took, &Holds::default()) {
+            Taken::Refused(Some(line)) => assert!(
+                line.starts_with(
+                    "a test's full replica: could not compact: io error: No space left on device"
+                ),
+                "{line}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert!(AUTO_COMPACTIONS_REFUSED.load(Relaxed) > refused);
+        super::refusal_is_news(what, None);
     }
 }
