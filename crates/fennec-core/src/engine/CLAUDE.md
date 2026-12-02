@@ -43,7 +43,7 @@ changed (`Tails::all_changed`) and [ends a
 compact](../../../../docs/design/storage.md#an-image-ends-a-compact) at its
 next look, read with no lock held (`Replaced`): its stop in the graph
 phase, before each collection of its rewrite and every `ASK_EVERY` bytes
-of one, each buffer a deal into its scratch file writes (`Asked`,
+of one, every megabyte a copy in turn walks of the old file (`Asked`,
 `ImageOut::go_on`, never taken for a scratch file that failed), each round
 and the swap -- its side file removed, the stores it took of the old file
 let go of, the database not failed. Under the read lock it takes only what it

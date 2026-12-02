@@ -628,9 +628,10 @@ stop is asked in the graph phase -- every `STOP_EVERY` documents read,
 between a graph's batches, before each round, and under the write lock
 before a graph is placed -- before each collection of its rewrite and
 every `ASK_EVERY` (1 MiB) of the records it copies into the side file
-(`Asked`, the side file as the stores write into it), each buffer a deal
-writes into the scratch file when it copies in turn, which writes nothing
-into the side file meanwhile (`ImageOut::go_on`), before each round, the
+(`Asked`, the side file as the stores write into it), every `LOOK_EVERY`
+(1 MiB) of the old file a copy in turn walks, dead records or live, which
+writes nothing into the side file while it deals into its scratch file
+(`ImageOut::go_on`, `Store::each_standing`), before each round, the
 handover and the side file's sync, and under the write lock before the
 swap. A deal ended so is never taken for a scratch file that failed: the
 walk by id that follows one would copy the old file all over again. The

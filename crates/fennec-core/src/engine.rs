@@ -2768,11 +2768,11 @@ pub trait ImageOut {
         Ok(())
     }
     /// Whether a compact copying a store's records into this out goes on,
-    /// its error ending the copy where it stands: asked by a deal into a
-    /// scratch file at each buffer it writes ([`crate::store::InTurn`]),
-    /// which writes nothing here meanwhile. Every out goes on but a
-    /// compact's side file beside a database an image then replaced
-    /// (`maintenance::Asked`).
+    /// its error ending the copy where it stands: asked as a copy in turn
+    /// walks the old file ([`crate::store::InTurn`]), which writes nothing
+    /// here while it deals the records into its scratch file. Every out
+    /// goes on but a compact's side file beside a database an image then
+    /// replaced (`maintenance::Asked`).
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     fn go_on(&self) -> Result<()> {
         Ok(())

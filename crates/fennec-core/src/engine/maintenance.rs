@@ -346,10 +346,10 @@ impl Replaced {
 const ASK_EVERY: u64 = if cfg!(test) { 4 << 10 } else { 1 << 20 };
 
 /// A compact's side file as a store's records are copied into it, asking
-/// every [`ASK_EVERY`] bytes -- and a deal into a scratch file at each
-/// buffer it writes, a copy in turn writing none here meanwhile
-/// ([`ImageOut::go_on`]) -- whether an image replaced the database
-/// ([`Replaced`]).
+/// every [`ASK_EVERY`] bytes -- and a copy in turn every megabyte of the
+/// old file it walks, writing nothing here while it deals the records into
+/// its scratch file ([`ImageOut::go_on`]) -- whether an image replaced the
+/// database ([`Replaced`]).
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
 struct Asked<'a> {
     out: &'a mut crate::fs::SideFile,
@@ -5324,12 +5324,12 @@ mod tests {
     /// A replica that takes its primary's image while its own compact
     /// rewrites its file ends the compact at the rewrite's next look, the
     /// image adopted between two: the first passed, and the second ended it
-    /// -- walked by id [`ASK_EVERY`] bytes later at most, and in turn at the
-    /// deal's next buffer written into the scratch file, before a byte of
-    /// the new file's records, and no walk by id after it. Its side file is gone, the stores
-    /// it took of the old file let go of and with them its mapping, the
-    /// database not failed and holding the image, no tail left; and the
-    /// next compact runs as any. Ended only at its last round, it went on
+    /// -- walked by id [`ASK_EVERY`] bytes later at most, and in turn as
+    /// the deal walked the old file, before a byte of the new file's
+    /// records, and no walk by id after it. Its side file is gone, the
+    /// stores it took of the old file let go of and with them its mapping,
+    /// the database not failed and holding the image, no tail left; and
+    /// the next compact runs as any. Ended only at its last round, it went on
     /// copying the file the image replaced to its end, its mapping held.
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     #[test]
