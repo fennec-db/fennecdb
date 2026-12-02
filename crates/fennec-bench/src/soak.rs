@@ -28544,6 +28544,21 @@ mod tests {
             "{}",
             said_of(&j, CRITERIA[9])
         );
+        // The kill announced only after minute 361's line -- a side job
+        // held it -- began after that minute's look: the look is no
+        // catch-up's, its lag judged by `--lag-max`.
+        let held = log.replace(
+            "soak: minute 360: the restart's catch-up over",
+            "soak: the kill due at minute 360, in a compact: announced\nsoak: minute 360: the restart's catch-up over",
+        );
+        let j = judge_logged(&lines, None, Some(&held), Some(&disk), Some(&file));
+        assert_eq!(failed(&j), vec![CRITERIA[12]], "{:?}", j[0].notes);
+        let announced = log.replace(
+            "soak:  361 min:",
+            "soak: the kill due at minute 360, in a compact: announced\nsoak:  361 min:",
+        );
+        let j = judge_logged(&lines, None, Some(&announced), Some(&disk), Some(&file));
+        assert_eq!(failed(&j), Vec::<&str>::new(), "{:?}", j[0].notes);
         // Never within half its wait by `--replica-back-max` from the
         // loop's return: past its bound, the restart failed, its 504s
         // errors.
