@@ -752,15 +752,14 @@ catch-up's end" below) -- looked at four times a second (`CATCH_EVERY`), the rep
 back too, until every read sent in it had its wait. A read through the
 replica sent in it that a 504 answers is the restart's, `down`
 (`Shared::catch_504`), told by its send, not its answer, which comes the
-wait after -- but only while the replica is catching up: its change seen
-to advance within the wait before the 504 came (`Shared::r_seen`), the
-advance dated by the start of the status read before the one that found
-it, the latest it is known to have come after. A replica whose change
-stood still the wait through is stalled, not behind a backlog, and its
-504 is an error in a catch-up too, said as one: before, every 504 sent in
-a catch-up until the loop was back counted as down whatever held it, and
-a stall then passed "no error" and, a 504 recording no latency, the
-restarts' and the replica's own criteria with it. One sent after the catch-up, or with no restart behind
+wait after -- but only while the replica is catching up: its change
+known to have advanced after the send ("A catch-up's 504, by the change it
+answered at" below). A replica whose change stood still the wait through
+is stalled, not behind a backlog, and its 504 is an error in a catch-up
+too, said as one: before, every 504 sent in a catch-up until the loop was
+back counted as down whatever held it, and a stall then passed "no error"
+and, a 504 recording no latency, the restarts' and the replica's own
+criteria with it. One sent after the catch-up, or with no restart behind
 it, stays an error. Its end is the time taken before the status read
 that ended it, so that no read sent while that call ran -- its timeouts
 10 s -- is the restart's; and a read's send is taken once it is
@@ -855,18 +854,91 @@ replica past half its wait by more than its lag could have fallen back
 from since the read before, which rises no faster than time passes
 (before, up to the end itself: a replica within half its wait for a
 moment no second saw ended the harness's catch-up, and the reads after
-were errors). A 504 the run counted outside every window, sent from the
-second before the old end to that earliest end with the replica's `r_seq`
-advancing over its wait, is the restart's, and each look at a minute's
-start in it, after the restart began, the catch-up's; one the run
-counted late or taken back stays an error, which the harness, its
-catch-up longer, might have excused. In `p6f-salways-80` all 15 ended
+were errors). The lag a status says rises faster than that once: it is
+the last message's while the stream is quiet, and past `OVERDUE` (3 s)
+the quiet's age at once (fennec-http's `Lag::at`; the smoke's seconds
+187-188 read 4 ms, then 3 415). A lag found past half the wait stands as
+high until a message comes, and from one rises no faster than time; so
+only from a read that found it within half the wait, or found none, is
+the rise allowed `LAG_STALE_S` (3 s) more -- the false-FAIL side, the
+earliest end the sooner. The harness's looks read the same lag, so a
+read vouches for the replica past half its wait at its own moment. A 504
+the run counted outside every window, sent from the second before the
+old end to that earliest end with the replica's change advancing after
+its send by the seconds (`advanced_over`, as above), is the restart's,
+and each look at a minute's start in it, after the restart began, the
+catch-up's; one the run counted late or taken back stays an error, which
+the harness, its catch-up longer, might have excused. Before, the
+advance was the latest of three seconds at or before the send's against
+the same 5 s on: a second keys a read begun up to 2.5 s before it, so an
+advance up to some 4.5 s before the send counted, and a stall from just
+before it, the seconds around the send missing, was excused where the
+harness, its looks answering, called it standing still. A minute with
+two restarts -- two deaths, or a death and then the kill due at its end
+-- has each catch-up the log says start from its own time, the earliest
+left first, as they are said in the order they opened; before, the
+second death's time was written over the first's. In `p6f-salways-80`
+all 15 ended
 1-13 s later, 9.0-31.4 s after the loop's return at the latest against
 the bound of 60, and the 248 504s and the looks of minutes 361 and 391
 were theirs -- the earliest ends 1.7-3.1 s past the last of the 504s and
 12.5-18.5 s past the looks (those of minutes 61, 211, 241 and 421, within
 5 s anyway, fell too near an end to be sure of); a run whose seconds have no `r_lag_ms`
 (`p6e` and before) is judged as it ended them.
+
+**A catch-up's 504, by the change it answered at.** The rule above first
+took the advance from the catch-up's own looks alone (`Shared::r_seen`):
+an advance dated by the start of the status read before the one that
+found it, and a 504 the restart's only where one was dated within the
+wait before it came. P6's smoke under `--sync always` at 50%
+(2026-12-02, `smoke-sw2-salways-50`, a build of ee633ec9) failed "no
+error" on 9 504s in the catch-up of minute 3 that were the restart's.
+The replica was sent a whole image (as above), adopted it some 9 s after
+the kill and then answered no status for some 4 s; the lane's 128
+connections sent their reads through it from 9.3 s to 13.1 s after the
+kill, each waiting its 5 s only once its first look had the database's
+read lock, and all 128 came back together 17.6-18.5 s after it, answered
+at 703621 or 703627, changes the replica had held 0.5-2.5 s before.
+The looks, each over a fresh connection, went unanswered from the
+adoption to some 4 s on, and the first answered compared against the
+last before the kill: no advance dated within the 5 s before 9 of the
+504s, which the looks called standing still, while `watch_lag`, on its
+connection kept open, had read 702482 after their sends.
+`p6f-salways-80`'s replica, on a host half as loaded, applied 1 300-2 600
+changes a second from its adoption, the looks dated an advance within
+each 5 s, and all its 2 809 catch-up 504s were held. So a catch-up's 504
+is now judged by what the 504 itself proves: the change it answered at
+(its body's `seq`, the replica's at its last look) against the least
+change a read of the replica's change begun at or after the send found
+-- `watch_lag`'s a second and the looks' four (`Shared::r_looks`, the
+latest 512 kept, some 100 s) -- which is at least what the replica held
+at the send, its change never falling. Past it, the replica advanced
+after the send: the restart's. A looks' advance dated within the wait
+still counts too. A read begun before the send says only the least the
+replica held at it -- a replica that took the image's change just before
+the send and stood there through the wait would pass by it -- so it
+dates nothing. Where a read begun after the send found the replica at or
+past the change the 504 answered at and nothing dates an advance, the
+504 is `still`; where no read begun after the send was answered, it is
+`unknown` (`Class504::Unknown`, `r504_unknown` on the line), said as such
+-- "whether the replica's change advanced after it UNKNOWN" -- apart from
+a stall. Both are errors. An unknown one is a replica that answered
+neither the read nor any status from the send to the answer, which is
+what a wedged replica looks like as much as a busy one, and nothing the
+harness holds tells them apart: excused, it would pass a replica that
+truly stood still with its status blind, while counted, it fails a busy
+one -- the false FAIL, which the next run's files can show for what it
+was. A busy replica's kept-open `watch_lag` answers within the wait as
+it did through the smoke's 4 s, so an unknown is rare where the replica
+works. The run's lines from before are judged again from the 504s file
+and the seconds the same way (`from_504s`, `advanced_over`): a catch-up's
+504 the run counted standing still or unknown is the restart's where the
+first second whose read began at or after the send -- keyed 2.5 s after
+it or later, `SECOND_READ` -- found less than the change the 504 answered
+at, or less than a later second's read begun and answered within the
+wait (by its key and its `r_status_ms`); `down` and `catchup_down` on its
+line. The smoke's 9 are the restart's that way, its seconds reading
+702482 at second 200 against their 703621; nothing else of it changes.
 
 **The replica's `--sync`.** `start_replica` passed none, so every run's
 replica ran fennec-server's default, `--sync 250`, whatever the
@@ -1113,13 +1185,19 @@ window has a bound on its watch's absence (`R_WATCH_GONE`); the
 primary's needs none, its watch going only with the process or the
 thread it watches and cutting the window as it goes. Nothing else of the
 run changes with the window: its operations are classed, and its minutes
-judged, as before. The watch is said where it goes outside a restart's
-window alone -- it goes at every kill -- and where one started in a
-restart, or in the minute after the primary answered again, finds no
-compaction thread: the new process makes it at its database's open, and
-a watch that came before is said and looked at again 5 s later, not 60
-(`watch_again`), as a kill in a compaction leaves the file due and the
-next life's thread compacts it at its first pass, 5 s after its start. A
+judged, as before. The watch is said whenever it goes (`watch_gone`) --
+in a restart, or in the minute after the primary answered again, as the
+primary restarting -- and looked at again 5 s later there, not 60
+(`watch_again`): one that finds no compaction thread came before the new
+process made it at its database's open, and a kill in a compaction leaves
+the file due, which the next life's thread compacts at its first pass, 5
+s after its start. Before, a watch that ended or failed to start there
+went unsaid for that minute, gone with nothing in the log to say so. A
+window past its bound between the last minute's look and the stop -- its
+end in its watch's run on, or cut at the stop -- is counted on the end
+line (`end_take`, `p_compacts_overlong`, the replica's
+`r_compacts_overlong` too) and fails its criterion; before, the end line
+carried neither, and the run passed one its log, judged again, fails. A
 run's lines from before were judged again from its 504s file and its
 primary's log, read beside its seconds (`<name>-server.log`, kept with
 them; `p_from_log`): each `<file>: compacted, ... in <s>s` line -- said
@@ -1133,7 +1211,16 @@ look -- one past it counted, as the harness counts it -- and no read sent
 within the wait after its hold was a 504 too, which marks it not back.
 Its file is the log's as it began, where the harness's look read it
 later and larger, and a compact's time the server's own, where the
-harness timed its request: a bound no longer than the harness's.
+harness timed its request: a bound no longer than the harness's. A run
+with the primary's log beside its seconds and no 504s file has its
+primary's compactions held to that bound alone, which needs no 504; a
+run with neither counts none and its criterion is NOT JUDGED, a failure,
+as a criterion with nothing to judge by is: before, it passed "nothing
+judged", a run that kept nothing of the primary's compactions reading as
+one that had none past their bound. Of the runs before, `p6-s250-50`
+kept no seconds and `p6c-s250-80` and `p6c-salways-50` seconds from
+before the disk was read, which the report does not read, so their
+primary's log is not placed: the three, which passed, fail it.
 `p6f-salways-80`'s 323 were that compaction's (begun in minute 35), the
 latest sent 2.3 s after its end -- the reads answered within their wait
 from then, the replica applying faster than the primary wrote; by its
@@ -1152,9 +1239,11 @@ classed as it comes (`Class504`, `class_504`) -- held in a window (a
 restart's catch-up, a compact of the run's, the replica's own compaction
 or the primary's own, the replica's change advancing), standing still in one,
 outside every one, late (within the wait after the hold of one that held
-reads) or taken back (counted to a window that settled as none) -- and
-each line counts them by class (`r504_held`, `r504_still`,
-`r504_outside`, `r504_late`, `r504_back`), taken under the lock it takes
+reads), taken back (counted to a window that settled as none) or, in a
+catch-up, unknown (no read of the replica's change begun after its send
+answered) -- and each line counts them by class (`r504_held`,
+`r504_still`, `r504_outside`, `r504_late`, `r504_back`,
+`r504_unknown`), taken under the lock it takes
 its errors with, so that a line's error classes add up to its 504
 errors. `--logs` keeps every one in `<run>-504s.tsv`, uncapped: the line
 that counted it (`end` for the end line), its send in ns from the start,
@@ -1172,9 +1261,11 @@ the 504s again from the file (`ycsb soak report soak.tsv <run> --504s
 <its 504s>`, `from_504s`): a read the run counted in a compact's window
 or a server's own compaction's, held or standing still, is the window's where its
 row's two changes say the replica advanced and an error where they do
-not; a catch-up's advance is the replica's change before the read
-(`catch_504`), which no row holds, and every other class -- and every
-window's span and settling -- stays the run's. Each line's errors,
+not; a catch-up's held one stays so, by looks no row holds, and one
+standing still or unknown is the restart's where the seconds show the
+replica's change advancing after its send (`advanced_over`, given
+`--seconds`); every other class -- and every window's span and settling
+-- stays the run's. Each line's errors,
 window counts and classes move by what that changed, the end line's
 errors by all of it, and the report says how many it classed again, the
 lines whose classes the file does not hold as they say, and those whose
@@ -2266,8 +2357,10 @@ their counts and keeping their worst, those after the last minute on
 own compactions ("A replica's own compaction's backlog"), and
 `p_compact_504`, `p_compact_holds` and `p_compact_r_back_ms` of the
 primary's own, with `p_compacts_overlong` and `p_compact_bound_ms` ("A
-primary's own compaction's backlog"); `r504_held`,
-`r504_still`, `r504_outside`, `r504_late` and `r504_back`, the reads
+primary's own compaction's backlog"), `:end`'s `p_compacts_overlong` and
+`r_compacts_overlong` those past their bound after the last minute's
+look; `r504_held`, `r504_still`, `r504_outside`, `r504_late`,
+`r504_back` and `r504_unknown`, the reads
 through the replica a 504 answered by class, `:end`'s those counted
 after the last minute's line ("Every 504 through the replica, by
 class"); the disk
@@ -2727,8 +2820,9 @@ look with the watch gone; no window of the
 replica's open past what a compaction of its file plausibly takes
 (`r_compacts_overlong`, `r_compact_bound_ms`), nor of the primary's own
 past what one of the primary's file does (`p_compacts_overlong`,
-`p_compact_bound_ms`; a run's lines from before it was counted judged
-again from its primary's log, or nothing judged); and the open
+`p_compact_bound_ms`, the end line's too; a run's lines from before it
+was counted judged again from its primary's log, or NOT JUDGED, a
+failure); and the open
 loop back on its schedule (`behind_s` a second
 at most) at some look of every stretch as long as the kill interval, the
 replica lane's too where the run had one (`r_behind_s`: its 4% on a
