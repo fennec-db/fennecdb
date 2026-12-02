@@ -489,10 +489,12 @@ mod tests {
     /// its primary's image adopted as it ran. A storage error met once an
     /// image came in is the disk's, logged in its words and counted -- as
     /// the count of images adopted told them apart, it read as the
-    /// image's, its cause lost and the refusal uncounted.
+    /// image's, its cause lost and the refusal uncounted -- and so is
+    /// every other query error a compact ends with: the image's is told by
+    /// its words, not by its kind.
     #[test]
     fn an_image_s_end_is_given_up_and_a_storage_error_refused() {
-        use super::{taken, Taken, AUTO_COMPACTIONS_REFUSED};
+        use super::{taken, Taken, AUTO_COMPACTIONS, AUTO_COMPACTIONS_REFUSED};
         use fennec_core::engine::{ended_by_image, Holds};
         use fennec_core::prelude::{Database, Error};
         use std::sync::atomic::Ordering::Relaxed;
@@ -537,6 +539,13 @@ mod tests {
         let e = r.expect_err("ended by the image");
         assert!(ended_by_image(&e), "{e}");
         let (what, took) = ("a test's replica", Duration::from_millis(12));
+        let counts = || {
+            (
+                AUTO_COMPACTIONS.load(Relaxed),
+                AUTO_COMPACTIONS_REFUSED.load(Relaxed),
+            )
+        };
+        let before = counts();
         match taken(what, &lock, Err(e), took, &Holds::default()) {
             Taken::GivenUp(line) => assert_eq!(
                 line,
@@ -545,6 +554,7 @@ mod tests {
             ),
             other => panic!("{other:?}"),
         }
+        assert_eq!(counts(), before, "counted: compacted, refused");
         // The disk full as an image came in: the disk's refusal.
         assert_eq!(lock.read().expect("lock").adoptions(), 1);
         let full = Error::Io("No space left on device (os error 28)".into());
@@ -557,6 +567,24 @@ mod tests {
                     "a test's full replica: could not compact: io error: No space left on device"
                 ),
                 "{line}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert!(AUTO_COMPACTIONS_REFUSED.load(Relaxed) > refused);
+        super::refusal_is_news(what, None);
+        // A query error of the compact's own, not the image's: a refusal.
+        let changed = Error::Query(
+            "the collections changed while they were compacted; run `compact` again".into(),
+        );
+        assert!(!ended_by_image(&changed));
+        let refused = AUTO_COMPACTIONS_REFUSED.load(Relaxed);
+        let what = "a test's changed replica";
+        match taken(what, &lock, Err(changed), took, &Holds::default()) {
+            Taken::Refused(Some(line)) => assert_eq!(
+                line,
+                "a test's changed replica: could not compact: query error: the collections \
+                 changed while they were compacted; run `compact` again (tried again at every \
+                 look, logged again once the refusal changes)"
             ),
             other => panic!("{other:?}"),
         }
