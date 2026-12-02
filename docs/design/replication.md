@@ -1412,7 +1412,7 @@ a write (one `writev` an answer, 0.002 `write`s, 0.0002 `fdatasync`s,
 0.08 `mmap`s and `munmap`s), 0.35-0.40 page faults and 1.6-1.8 context
 switches a write against main's alike, the same threads, and 2 bytes a
 write more written back, the times' own pages; only the `futex` calls
-moved, 27-38 a write whichever binary ran, as the writers met on the lock.
+moved, 27-35 a write whichever binary ran, as the writers met on the lock.
 Nor did the work: the write path in process took 622-644 ns a write
 against main's 623-678 (one thread, whose lines never leave its core),
 and `Feed::push` was main's 521 instructions. So the times live beside
