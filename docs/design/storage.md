@@ -631,9 +631,11 @@ every `ASK_EVERY` (1 MiB) of the records it copies into the side file
 (`Asked`, the side file as the stores write into it), every `LOOK_EVERY`
 (1 MiB) of the old file a copy in turn walks, dead records or live, which
 writes nothing into the side file while it deals into its scratch file
-(`ImageOut::go_on`, `Store::each_standing`), before each round, the
-handover and the side file's sync, and under the write lock before the
-swap. A deal ended so is never taken for a scratch file that failed: the
+(`ImageOut::go_on`, `Store::each_standing`), before the side file's sync
+and after it -- past the page cache seconds of it, after which every page
+of the side file was read in for nothing -- before each round and the
+handover, and under the write lock before the swap. The sync itself, and
+the side file's pages read in once it ended, run to their end. A deal ended so is never taken for a scratch file that failed: the
 walk by id that follows one would copy the old file all over again. The
 graph phase's look is the stop's own, so a compact told to stop and one
 whose database was replaced end at the same places; told by the image, it

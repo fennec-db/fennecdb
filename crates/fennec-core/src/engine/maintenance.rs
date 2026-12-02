@@ -2041,6 +2041,11 @@ impl Beside {
         // only what is added there -- unless the database it holds is gone.
         self.replaced.check()?;
         side.sync()?;
+        // Asked again past the sync, seconds of it past the page cache: an
+        // image adopted meanwhile left a compact of 600 MB to read every
+        // page of its side file in below for nothing, 0.37 s and 30 000
+        // faults that read the disk.
+        self.replaced.check()?;
         if !self.mapped {
             return Ok(());
         }
