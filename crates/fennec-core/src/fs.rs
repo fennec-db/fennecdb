@@ -844,6 +844,11 @@ fn remove_synced(path: &Path) -> std::io::Result<()> {
 /// file that was there is not applied to the new one. Nothing where the
 /// platform keeps no logs.
 pub fn forget_sync_log(path: &Path) -> std::io::Result<()> {
+    // The times beside the file go too (`times.rs`): they name the file
+    // they were written beside, which no reader then takes for this one,
+    // so their removal need not be durable.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    let _ = std::fs::remove_file(crate::times::path_for(&resolved(path)));
     #[cfg(unix)]
     return remove_synced(&crate::synclog::path_for(&resolved(path)));
     #[cfg(not(unix))]
@@ -2039,6 +2044,16 @@ pub fn touch(m: &crate::store::Base) {
     std::hint::black_box(sum);
 }
 
+/// The first `len` bytes of `file`, mapped to be read: the records a
+/// replication feed reads from its database's file where its memory no
+/// longer holds them (fennec-http's `FileTail`), in the process that holds
+/// the file's `<file>.lock` -- so nothing cuts the file under it but a
+/// let-go in steps, which waits for every mapping ([`release`]).
+#[cfg(all(unix, target_pointer_width = "64"))]
+pub fn map_to_read(file: &File, len: usize) -> Result<Mapping> {
+    Mapping::of(file, len)
+}
+
 #[cfg(all(unix, target_pointer_width = "64"))]
 impl AsRef<[u8]> for Mapping {
     fn as_ref(&self) -> &[u8] {
@@ -3062,6 +3077,17 @@ fn open_into(
     open_in_memory_into(db, path, wrap)
 }
 
+/// The times beside the file removed where the sink that writes it from
+/// here keeps none ([`Sink::keeps_times`]): no reader takes a time beside a
+/// file a writer that keeps none wrote into.
+fn forget_times_unless_kept(sink: &dyn Sink, path: &Path) {
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    if !sink.keeps_times() {
+        let _ = std::fs::remove_file(crate::times::path_for(&resolved(path)));
+    }
+    let _ = (sink, path);
+}
+
 /// Opens a fennecdb file (creating it when missing) and reads it into memory,
 /// records and all; a last record a crash cut short is cut off the file.
 /// What a network file system wants, whose read errors a mapping would turn
@@ -3086,7 +3112,10 @@ fn open_in_memory_into(
             db.cut_to(end);
         }
     }
-    db.set_sink(wrap(Box::new(sink))?);
+    let at = sink.path().to_path_buf();
+    let sink = wrap(Box::new(sink))?;
+    forget_times_unless_kept(&*sink, &at);
+    db.set_sink(sink);
     Ok(db)
 }
 
@@ -3138,7 +3167,10 @@ fn open_mapped_into(
         let end = sink.cut(whole, db.marks_cut())?;
         db.cut_to(end);
     }
-    db.set_sink(wrap(Box::new(sink))?);
+    let at = sink.path().to_path_buf();
+    let sink = wrap(Box::new(sink))?;
+    forget_times_unless_kept(&*sink, &at);
+    db.set_sink(sink);
     Ok(db)
 }
 
