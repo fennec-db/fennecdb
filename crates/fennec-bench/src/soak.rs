@@ -13526,14 +13526,22 @@ fn catch_from_seconds(
         };
         if e1 > e0 || n > 0 {
             later.push(c.minute);
+            // The reads it took, or none where the seconds cannot place the
+            // harness's end after the run's own.
+            let reads = match lo < e0 as f64 - 1.0 {
+                true => "the harness's end not placed after the run's own by the seconds: no read the restart's".to_string(),
+                false => format!(
+                    "{n} reads a 504 answered, sent from second {} to {lo:.1}, the restart's",
+                    e0 - 1
+                ),
+            };
             said.push(format!(
-                "the catch-up of minute {}: the replica held change {} at second {e0}, {:.1} s behind the primary, and was within half its wait at second {e1}, {:.1} s after the loop's return at the latest (was {:.1}); {n} reads a 504 answered, sent from second {} to {lo:.1}, the restart's",
+                "the catch-up of minute {}: the replica held change {} at second {e0}, {:.1} s behind the primary, and was within half its wait at second {e1}, {:.1} s after the loop's return at the latest (was {:.1}); {reads}",
                 c.minute,
                 c.change,
                 seconds[&e0].r_lag_ms.unwrap_or(-1.0) / 1e3,
                 e1 as f64 + 1.0 - on,
                 c.replica_ms as f64 / 1e3,
-                e0 - 1,
             ));
         }
     }
