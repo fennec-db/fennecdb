@@ -605,7 +605,7 @@ impl Run {
     /// A compact in memory (`Store::compacted`): the store's rows copied
     /// into a fresh one, as main's copy inserted each.
     fn compacted(&mut self) {
-        let fresh = self.st.compacted().unwrap();
+        let fresh = self.st.compacted(|_| Ok(())).unwrap();
         forget_maps();
         let ids: Vec<(DocId, Loc)> = fresh.index.walk(0).collect();
         self.main = MainIds::compacted(fresh.index.sparse.hasher(), &ids);

@@ -521,8 +521,10 @@ starts a `Compactor` a file (`FENNEC_OPEN_NO_AUTO_COMPACT`); a replica and a
 following tenant compact too, since `may_write` lets a compact run there and
 their files grow with every update sent, and an image adopted during a
 maintenance marks every tail changed (`Tails::all_changed`), or a replica's
-compact put back what it copied before the image. The browser has no thread:
-`snapshot` writes the live records alone, so a page's persisted image drops
+compact put back what it copied before the image -- and ends a compact at
+its next look ([an image ends a compact](#an-image-ends-a-compact)). The
+browser has no thread: `snapshot` writes the live records alone, so a
+page's persisted image drops
 them, and its memory keeps them until it reloads. The swap was the cost:
 the writes made during a 4-6 s compact of a 1 GB file, 200 000 records, were
 copied under the write lock (409-811 ms); they are copied in rounds before
@@ -593,6 +595,170 @@ CI's build job builds them, `.text` lost 5 568 bytes of `fennec`, 2 880
 of `fennec-server` and 5 536 of `make small`'s, each file 4 096 bytes
 smaller; the browser module grew 161 bytes raw, its gzip and brotli
 inside the noise (+3, +28).
+
+### An image ends a compact
+
+**An image adopted while a compact runs beside the database ends the
+compact at its next look** (`Replaced`, `engine/maintenance.rs`), nothing
+of it kept: its side file removed, the stores it took of the old file let
+go of -- and with them the old file's mapping, which the file's release in
+steps waits for ([below](#a-replaced-file-let-go-of-in-steps)) -- and the
+database not failed. A replica's compact is the one it meets: its primary
+sends an image where it no longer holds the writes the copy missed, and
+the image replaces every collection whatever their names
+(`Database::take_contents`).
+
+The compact used to learn it at its end. The adoption marks every tail
+changed, and a tail is read where a round drains it under the read lock
+(`catch_up`, `graph_round`): a rewrite's first round comes once its new
+file is written whole, so the compact wrote a side file as large as the
+compacted one from the file the image had replaced, and only then was
+refused ("the collections changed while they were compacted"). In the P6
+soak (p6f, `--sync always`, the primary killed every 30 minutes at 80% of
+its load), the replica took an image at every restart, and at 10 of 15 its
+own compact of 2 GB was running: begun 19 to 32 s before the kill, it ran
+41 to 61 s, ending 20 and 34 s past the image at the two restarts read
+closely, and while one ran the replica's catch-up after the image applied
+2 139 changes a second against 2 557 with none beside it.
+
+Now the images adopted are counted where the compact reads them with no
+lock held (`Tails::images`, made at the first compact's ask so a database
+that never compacts beside itself allocates nothing), and each compact
+takes the count as it begins (`Database::replaced`). A look is an atomic
+load and a compare, and where no image came that is all it costs; the
+write path pays nothing. The compact asks:
+
+- in the graph phase, where its stop is asked -- every `STOP_EVERY`
+  documents read, between a graph's batches, before each round, under
+  the write lock before a graph is placed -- and where a graph's
+  collection is gone as its copy is taken, which an image may have taken
+  with it;
+- as the rewrite begins, under the read lock, before each graph's record
+  is taken (`Database::begin_beside`): an adoption waiting on the write
+  lock the graph phase placed its last graph under gets it first, and the
+  graphs of the image's database -- 75 MB of the soak's -- were written out
+  before the first look after;
+- in the rewrite, before each collection and every `ASK_EVERY` (1 MiB) of
+  what it reads, copies or writes: a collection's dropped values
+  reclaimed, or one held in memory copied whole (`Store::reclaim`,
+  `Store::compacted`, told the bytes read); a collection's records written
+  into the side file through one `Asked`, which looks every `ASK_EVERY`
+  bytes whichever record they fall in and writes a long one in pieces up
+  to each look -- the index of their frames, about 4 bytes a document (40
+  MB at 10 million) written once its walk in memory is done, the data, and
+  each graph's record, the P6 soak's worn graph one write of 75 MB. An
+  `Asked` made anew for each record let two looks come as much as 2 MiB
+  apart, and the index went out unasked;
+- in a copy in turn, before its scratch file is made and the side file
+  settled for the deal -- past the page cache on Linux that settle is the
+  side file's sync, which waits for the step under way and syncs up to 64
+  MiB more -- every `LOOK_EVERY` (1 MiB) of the old file it walks, dead
+  records or live, which writes nothing into the side file while it deals
+  into its scratch file (`ImageOut::go_on`, `Store::each_standing`),
+  before the scratch file's sync, before each bucket is read back from it
+  and every megabyte of the read back;
+- around the side file's sync -- past the page cache seconds of it, after
+  which every page of the side file was read in for nothing -- and before
+  each 16 MB step of that reading in (`fs::touch`'s stop: 600 MB of it ran
+  0.3-0.4 s past an image adopted as it began);
+- at each round of catching up, before each chunk of 4 096 documents and
+  every megabyte of them copied and written -- a replica's first round
+  holds every change applied while the side file was written, 10^5 at the
+  soak's pace -- and before the round's sync;
+- before the handover, under the write lock before the swap, and before
+  each step of reading the new file in once it is in place, past the page
+  cache, which an image adopted since replaced.
+
+What runs on past a look is a sync under way -- the side file's, a
+round's, the scratch file's -- a 16 MB step of reading in, a record longer
+than a megabyte read back from the scratch file whole, and a walk of a
+collection's index before its copy, which reads no record (`live_len`,
+`image_index`). A named statement's record, its text, is asked at the sync
+that follows. A deal or a bucket's read back ended so is never taken for a
+scratch file that failed: the walk by id that follows one would copy the
+old file all over again. The graph phase's look is the stop's own, so a
+compact told to stop and one whose database was replaced end at the same
+places; told by the image, it says so (`replaced_while_compacted`) rather
+than end in silence as a stop does, and a server's compacter logs it in a
+line of its own, not counted as a refusal. The server tells it by what
+the compact returned (`ended_by_image`, `link::compact`): told at first by
+the count of images adopted since the compact began, any refusal after an
+image read as the image's -- a side file the disk refused as one came in,
+the volume at its fullest then, holding the old file, the image coming in
+and the side file at once.
+
+Every look is held by a test that adopts an image there and finds the
+compact ended at it, and every point just before a look by one that finds
+the next look ended it
+(`an_image_adopted_while_a_replica_compacts_ends_the_compact_at_its_next_look`
+and the two beside it, `link::tests`, `store::in_turn::tests`): each look
+taken out, its test fails. The unit tests look every 4 KiB, a few of their
+records, so that the looks are met; the shipped mebibyte of `ASK_EVERY`
+and `LOOK_EVERY` is held by tests that ask for it (`store::ship_looks`):
+a rewrite of 4 MiB looks exactly a mebibyte apart, from its first record
+to its last (`a_rewrite_looks_every_mebibyte_it_writes_as_shipped`), and
+a walk of 6.3 MiB six times, three of them before its first live record.
+A test adopting at a look taken under a lock -- `copy` under the read
+lock, `swap` and the last writes' `framed` and `copied` under the write
+lock -- finds the lock taken: `copy` and `swap` are held by the point
+before each, and the last writes' looks are the rounds' own, which no
+image passes once `swap` has.
+
+Measured with a program (not kept) adopting an image, as a replica's
+follower does (`adopt_side`), into a mapped, following file of 1.2 GB --
+600 000 records of 1 KB written twice -- while `compact` runs beside it,
+its pages in the cache, on this 8 GB Mac with the 1-minute load under 4,
+main and this change taking turns, three runs each: walked by id, the
+image 0.42-0.48 s in, the compact ended 0.33-0.51 s after it before
+(0.07-0.13 CPU s, 25 000-37 000 faults that read the disk) and
+0.023-0.031 s after (0.02-0.03 CPU s, 204 faults at most); copied in turn
+(a room of 256 MiB assumed), the image 0.53-1.10 s in, 1.21-1.60 s before
+(0.35-0.40 CPU s) and 0.021-0.045 s after (0.02-0.04 CPU s). Before, the
+time is the rest of the rewrite, which scales with the file and the disk
+-- the soak's replica, 2 GB in a container, ran 20-34 s past its image;
+after, a megabyte of copying, walking or writing, or a 16 MB step of
+reading in, past the image at most, and a sync where one was under way.
+Three of the looks were found by measuring: asked at each buffer a deal
+wrote alone, a file's dead first half wrote none, and the compact ran
+1.3-1.7 s past the image; asked before the side file's sync alone, an
+image adopted during the sync or the reading in after it left 0.3-0.4 s
+and 20 000-34 000 such faults. The rest were found by a review that
+followed each stretch between two looks: a round of catching up copied
+and synced every change applied while the side file was written, a copy
+in turn read a bucket back and synced its scratch file unasked, and a
+graph's record was one write; a second found the index of the frames
+written unasked, the side file settled unasked before a deal, and every
+graph of the image's database written out as the rewrite began. A
+compact no image ends runs as before:
+eight runs each way of the same file, no image, by id 0.102 s of user CPU
+at the median before and 0.108 after (0.100-0.117 and 0.100-0.120), 0.209
+and 0.205 of system, and in turn 0.262 and 0.260 of user, 0.367 and 0.370
+of system. `fennec-server`'s code grew 7.3 KB (5 004.5 -> 5 011.8 KB,
+`make size-report BIN=fennec-server`: `fennec_core` 6.6 KB, `fennec_http`
+0.7) -- 2.7 KB of it the looks the review added, among them a second
+native copy of `Store::compacted` and `Store::reclaim`, which take what
+they ask -- its stripped binary 32 bytes; the browser module, which
+compacts under the lock and asks nothing, 72 bytes raw, its gzip and
+brotli inside the noise (+117, -76). With the second review's looks the
+stripped `fennec-server` is still 32 bytes over main's (7 322 576 ->
+7 322 608, both built here with the pinned 1.100.0); they are code of the
+side file's rewrite alone, which the browser module does not build.
+
+Rejected: reading the tails at those looks, under the read lock -- the
+graph phase asks its stop under the write lock as well, where a read lock
+would wait on itself; a lock the adoption takes to wait for the compact,
+or to tell it -- the adoption, which holds the write lock, waited out the
+rest of a rewrite, or both waited on each other; asking a host's stop in
+the rewrite as well -- a close would then end a rewrite begun, which the
+[worn graphs'](hnsw.md#worn-graphs) rule lets run to its end; and every
+refusal of a compact turned into this one once an image was adopted, in
+the engine or in the server's log -- a side file the disk refused would
+then read as the image's, and a look dropped from the graph phase would go
+unseen, its refusal at the round saying the same; a variant of `Error` of
+its own for the image's end -- the browser module carries every variant's
+drop, `Clone` and `Display` (`Error::Unmet`'s 1.3 KB), and the C ABI and
+the HTTP status would grow a case for an end no caller asks for: it stays
+the query error it was, its words told apart where they are made.
 
 ### Dead bytes are whole frames
 
@@ -1481,8 +1647,10 @@ comes.
   It was logged every five seconds for as long as it stood. Left after
   this change: a damaged location met beside the database, which reads of
   that row meet too; a side file the disk refuses (`Error::Io`, the disk
-  full); and a schema changed or an image adopted during the compact, which
-  the next look gets past. None is what a document holds. The native
+  full); and a schema changed during the compact, which the next look gets
+  past. An image adopted during it is no refusal: the compact ends at its
+  next look and the line says so ([an image ends a
+  compact](#an-image-ends-a-compact)). None is what a document holds. The native
   library's `Compactor` keeps no log, and tries again at its next look.
 
 ## Compaction and the page cache
