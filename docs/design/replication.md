@@ -1,6 +1,6 @@
 # Replication and archives
 
-The long form of the invariants [crates/fennec-http/CLAUDE.md](../../crates/fennec-http/CLAUDE.md) and [crates/fennec-import/CLAUDE.md](../../crates/fennec-import/CLAUDE.md) list under *Replication and archives*: replication, a write's time on a copy and in an archive, a reopened primary's records, a node's tenants archived over one stream, `/_changes`, `Fennec-After`, sealed archives and `--follow`. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [crates/fennec-http/CLAUDE.md](../../crates/fennec-http/CLAUDE.md) and [crates/fennec-import/CLAUDE.md](../../crates/fennec-import/CLAUDE.md) list under *Replication and archives*: replication, a write's time on a copy and in an archive, a reopened primary's records, a node's tenants archived over one stream, `/_changes`, `Fennec-After`, sealed archives and `--follow`; and the times kept beside a file, which [crates/fennec-core/src/fs/CLAUDE.md](../../crates/fennec-core/src/fs/CLAUDE.md) lists under *Durability*. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## Replication
 
@@ -1324,7 +1324,8 @@ at `ms`, consecutive records of one millisecond one entry, a gap
 (`UNKNOWN`) where no time is known. `ms` is the very stamp `Feed::push`
 put on the record: the feed hands its records' times over (`Feed::note`)
 before each write to the file -- the `Tee`'s flush, sync, close and drop,
-and its write-behind where the file's sink hands back a write to run --
+a rewrite and an image adopted (`adopt`), and its write-behind where the
+file's sink hands back a write to run --
 so a process killed leaves no record in the file whose
 entry it did not leave in the page cache too, but one past the write
 buffer, written through as it is appended (`FileSink::append`), and a

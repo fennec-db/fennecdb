@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-http's invariants -- replication and archives, quotas, the HTTP server, held writes and a node's syncs -- for code in `crates/fennec-http/`. Access -- scoped tokens and their rules, field lists, the server's own collections, tenant binding, whom a token is for and its expiry -- is in [src/access/AGENTS.md](src/access/AGENTS.md), beside its code (`src/access.rs`, `src/access/`): read it before changing either, or a path a token's statement takes. A connection's rules -- the thread it gets or its 503, the HTTPS listener, the time a request and an answer have, a body's ceiling and chunked bodies -- are in [src/conn/AGENTS.md](src/conn/AGENTS.md), beside `src/conn.rs` and `src/conn/`: read it before changing how a connection is accepted, read or written. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-http's invariants -- replication and archives, quotas, the HTTP server and held writes -- for code in `crates/fennec-http/`. Access -- scoped tokens and their rules, field lists, the server's own collections, tenant binding, whom a token is for and its expiry -- is in [src/access/AGENTS.md](src/access/AGENTS.md), beside its code (`src/access.rs`, `src/access/`): read it before changing either, or a path a token's statement takes. A connection's rules -- the thread it gets or its 503, the HTTPS listener, the time a request and an answer have, a body's ceiling and chunked bodies -- are in [src/conn/AGENTS.md](src/conn/AGENTS.md), beside `src/conn.rs` and `src/conn/`: read it before changing how a connection is accepted, read or written. A node's syncs are in [src/tenants/AGENTS.md](src/tenants/AGENTS.md), beside `src/tenants/syncs.rs`: read it before changing them. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -56,6 +56,21 @@ look that the release `fennec-server` still inlines `writes_in` there
 stopped. `Archive::take` archives no write before the latest it holds
 (`Writer::latest`), nor `hello` an image before it: `prune` reads image
 times as in order.
+
+**[A primary opened again sends the records its file holds, each timed.](../../docs/design/replication.md#a-reopened-primarys-records)**
+A place before the feed's last start (`Notes::started`) is read from the
+file after its image (`Feed::file_tail`), on disk only, each record sent
+with the time `<file>.times` keeps for it and none past the first it keeps
+none for: a gap, its reader sent an image or a 410 as before, a stream
+with nothing timed to send never begun. Times are noted before each write
+to the file (`Feed::note`, from the `Tee`), never in `Feed::push`; a place
+the ring let go of takes an image. They sit behind one pointer beside the
+ring (`Feed::file`), never in the `Ring` nor inline in the feed: either
+moved what each `push` touches, a primary writing 2.6-3% fewer rows. A
+change to what the feed holds owes
+`push_stays_within_128_bytes_of_the_ring_lock`,
+`the_times_stay_out_of_the_feed` and a run paired with main's under
+`--sync 250`.
 
 **[A node's tenants are archived over one stream](../../docs/design/replication.md#a-nodes-archive)**
 (`fennec_http::node_stream`), a sender on each open tenant's feed:
@@ -359,21 +374,3 @@ looks among the rows written since](../../docs/design/waits.md#the-leaders-looks
 (`waits::look_all`): a look among the rows written must pick as the whole
 pick does, which runs wherever that is not shown -- a load, a compact, a
 maintenance or a schema mark moves `epoch` (`wrote(None)`).
-
-### Durability
-
-**[A node syncs each tenant on a thread of its own.](../../docs/design/durability.md#a-nodes-syncs)**
-Under `--sync <ms>` a clock hands every dirty tenant to the node's sync
-threads each interval and waits for none (`Tenants::sync_every`,
-`sync_each`), each sync a file's syncer's -- the flush under the tenant's
-write lock, the fsync after it, no stream waited for (`sync_now`) -- so a
-tenant's window is a file's whatever the others' syncs or locks take.
-Never sync them in turn on one thread, nor look at one under a lock a
-writer may hold (`try_read`); one still syncing is passed over, and a
-sync's panic stops the node through its one shutdown. The pass in turn
-(`sync_dirty`) is for a caller that must see the writes down first:
-Windows' shutdown. Nothing waits on a lock the shutdown keeps: it ends the
-syncs first (`Syncs::close`, one under way waited for) and marks each
-database before its lock, which the threads beside the queries pass over
-(`held::beside`); a tenant dropped after it syncs nothing
-(`kept_to_exit`), its registry's drop saying so once.

@@ -1,0 +1,23 @@
+# AGENTS.md
+
+fennec-http's node syncs -- each tenant synced on a thread of its own, and the syncs ended before a shutdown's locks -- for code in `crates/fennec-http/src/tenants/`, which binds `tenants.rs`'s syncs (`sync_now`, `sync_dirty`) and the marks a shutdown leaves (`held::beside`, `kept_to_exit`) too; the tenant registry's rules are [fennec-shard's](../../../fennec-shard/AGENTS.md), the rest of fennec-http's in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+
+## Invariants
+
+### Durability
+
+**[A node syncs each tenant on a thread of its own.](../../../../docs/design/durability.md#a-nodes-syncs)**
+Under `--sync <ms>` a clock hands every dirty tenant to the node's sync
+threads each interval and waits for none (`Tenants::sync_every`,
+`sync_each`), each sync a file's syncer's -- the flush under the tenant's
+write lock, the fsync after it, no stream waited for (`sync_now`) -- so a
+tenant's window is a file's whatever the others' syncs or locks take.
+Never sync them in turn on one thread, nor look at one under a lock a
+writer may hold (`try_read`); one still syncing is passed over, and a
+sync's panic stops the node through its one shutdown. The pass in turn
+(`sync_dirty`) is for a caller that must see the writes down first:
+Windows' shutdown. Nothing waits on a lock the shutdown keeps: it ends the
+syncs first (`Syncs::close`, one under way waited for) and marks each
+database before its lock, which the threads beside the queries pass over
+(`held::beside`); a tenant dropped after it syncs nothing
+(`kept_to_exit`), its registry's drop saying so once.

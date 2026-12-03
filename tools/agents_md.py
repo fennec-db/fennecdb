@@ -30,8 +30,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # What a CLAUDE.md may weigh: its rules in a few sentences each, the long
 # form in docs/design/. An area's cap leaves it room to grow before it is
-# split again.
-ROOT_MAX = 32_000
+# split again. The root's was 32 000 until #715: its index grows with every
+# area file, and the owner raised it rather than cut a rule.
+ROOT_MAX = 33_000
 AREA_MAX = 24_000
 
 # The root's title and the line under it; the rest is shared word for word.

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-core's invariants, for code in `crates/fennec-core/`. The engine's prepared blocks and pinned reads and the storage rules of its handover, maintenance beside the database, compaction and a replaced file's release (`fs/release.rs`) are in [src/engine/AGENTS.md](src/engine/AGENTS.md); the text index's words -- the tokenizer's fold and the table of words -- in [src/text/AGENTS.md](src/text/AGENTS.md): read it before changing `text.rs` or `text/`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-core's invariants, for code in `crates/fennec-core/`. The engine's prepared blocks and pinned reads and the storage rules of its handover, maintenance beside the database, compaction and a replaced file's release (`fs/release.rs`) are in [src/engine/AGENTS.md](src/engine/AGENTS.md); the text index's words -- the tokenizer's fold and the table of words -- in [src/text/AGENTS.md](src/text/AGENTS.md): read it before changing `text.rs` or `text/`. The durability of a file's writes -- writes behind the lock, the sync log, a file's mode and the times kept beside it -- is in [src/fs/AGENTS.md](src/fs/AGENTS.md): read it before changing `fs.rs`, `fs/`, `synclog.rs` or `times.rs`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -51,25 +51,6 @@ misread (a graph's: rebuilds; an op's: the image's index under a new
 limit.](../../docs/design/crates.md#how-deep-a-value-nests)**
 `codec::MAX_DEPTH`, 64: deeper is `Error::Corrupt`, and a field's type is
 held to it (`DataType::depth`), no reader of a type recursing.
-
-### Durability
-
-**[Buffered writes are written behind the lock](../../docs/design/durability.md#writes-behind-the-lock)**
-(`Database::write_behind`), asked after every write no fsync follows.
-
-**[A durable write syncs a log beside the file, not the file](../../docs/design/durability.md#the-sync-log)**
-(Linux and Android, `synclog.rs`). Whatever renames a file into a
-database's place gives it that file's mode (`fs::mode_like`), removes the
-log first, durably (`fs::forget_sync_log`), and syncs the directory after
-(`fs::sync_dir`, which on Windows flushes the renamed file, then its
-directory). [Every file is made `0600`, a directory `0700`, by the call
-that makes it](../../docs/design/durability.md#files-modes)
-(`fs::private`), never narrowed after; a log made takes its database's
-mode and a lock its writers' bits, a group's only in its group
-(`fs::kept_mode`). A clean close removes the log once
-the file is synced, and begins none after: what exits holding a database it
-never drops -- a server's shutdown -- asks for it (`Database::close_log`),
-and a sink around a file's passes it on.
 
 ### The HNSW graph
 
