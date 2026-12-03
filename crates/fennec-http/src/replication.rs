@@ -223,8 +223,15 @@ pub struct Feed {
     /// a cache line or two more to hand from core to core with the
     /// database's write lock -- and a primary under `--sync 250` wrote
     /// about 3% fewer rows (`push_stays_within_128_bytes_of_the_ring_lock`).
+    /// And behind a box, 16 bytes of the feed rather than 200: held in it,
+    /// they took the feed from main's 208 bytes to 408 (Linux aarch64),
+    /// which the allocator placed elsewhere -- the ring's lock at byte 80
+    /// of a 128-byte line rather than 96, beside other neighbours -- and a
+    /// primary under `--sync 250` wrote 2.6% fewer rows than main's on a
+    /// quiet machine though no write did more: one binary keeping times and
+    /// keeping none wrote alike (`the_times_stay_out_of_the_feed`).
     #[cfg(all(unix, target_pointer_width = "64"))]
-    file: OnceLock<FileTimes>,
+    file: OnceLock<Box<FileTimes>>,
 }
 
 /// A feed's file ([`Feed::file`]), and what writes its records' times
@@ -400,7 +407,7 @@ impl Feed {
     #[cfg(all(unix, target_pointer_width = "64"))]
     pub(crate) fn back_with(&self, path: std::path::PathBuf) {
         let slots = fennec_core::times::slots_for(lock(&self.ring).cap);
-        let _ = self.file.set(FileTimes {
+        let _ = self.file.set(Box::new(FileTimes {
             path,
             slots,
             notes: Mutex::new(Notes {
@@ -408,7 +415,7 @@ impl Feed {
                 noted: 0,
                 started: 0,
             }),
-        });
+        }));
     }
 }
 
@@ -3990,6 +3997,18 @@ mod tests {
                 "the ring's {field} ends {past} bytes past its lock's start"
             );
         }
+    }
+
+    /// What keeps the times is reached through one pointer, never held in
+    /// the feed: held there, its 200 bytes took the feed from main's 208
+    /// to 408 (Linux aarch64), and a primary under `--sync 250` wrote 2.6%
+    /// fewer rows than main's with no write doing more ([`Feed::file`]).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_times_stay_out_of_the_feed() {
+        let feed = Feed::new(1 << 20);
+        let held = std::mem::size_of_val(&feed.file);
+        assert!(held <= 16, "the feed holds {held} bytes of its times");
     }
 
     fn record(n: usize) -> Vec<u8> {
