@@ -1420,14 +1420,48 @@ the ring (`Feed::file`, `FileTimes`, taken under the ring's lock, never
 before it), the ring is main's, and
 `push_stays_within_128_bytes_of_the_ring_lock` holds what a write touches
 within 128 bytes of the lock: the writer put back in the ring fails it.
-Paired again with main's build (Docker, `--cpus=3`, the same cell, six
-pairs each begun under a 1-minute load below 2, the side going first
-alternating), under `--sync 250` the change wrote 29 028-30 196 rows a
-second against main's 29 426-30 733, 0.8% fewer on average and more in
-three of the six pairs (from 4.9% fewer to 2.2% more), its p50 164-167 us
-against 158-169; under `--sync always` 19 554-20 560 against
-19 961-20 835, 0.5% fewer on average and more in one pair (from 2.0%
-fewer to 2.3% more).
+Paired again with main's (Docker, `--cpus=3`, the same cell), that build
+read as noise -- 0.8% fewer rows under `--sync 250`, more in three pairs
+of six -- but those pairs ran beside an 8-hour soak, which a 1-minute
+load below 2 at each pair's start did not keep out. On a quiet machine,
+fresh builds of both, it wrote 29 304-29 997 rows a second under `--sync
+250` against main's 30 096-30 841: 2.6% fewer on average, lower in each of
+six pairs, its p50 165-170 us against 160-164; under `--sync always` 1.0%
+fewer, more in two pairs of six.
+
+*Where the allocator puts the feed is part of the cost.* What that build's
+writes do beyond main's cost nothing the cell could see: the same binary
+keeping times and keeping none (an environment variable read at the open
+deciding) wrote 2.0% more with them, more in four rounds of five. Nor was
+it the notes' code (that build with `Feed::note` emptied: 1.5% fewer than
+main's). Half the gap was the replica's, which runs the same binary in
+the same three CPUs (that build's primary with main's replica: 1.3%
+fewer), and both hold a feed. The times' state held in it
+(`OnceLock<FileTimes>`, 200 bytes) took the feed from main's 208 bytes
+to 408 (Linux aarch64), which the allocator placed elsewhere: the ring's
+lock at byte 80 of a 128-byte line rather than main's 96, beside other
+neighbours, in the primary and the replica alike. Behind a box
+(`OnceLock<Box<FileTimes>>`, 16 bytes of the feed) its lock is at byte
+32, every field a push touches on that line, and the build wrote as
+main's: 0.3% more on average over six rounds, fewer in four by at most
+1.8% (rounds of main's, that build boxed, that build with its ring
+aligned to a line of its own and main's with eleven allocations of
+16-500 bytes made before anything else, in turns, each begun under a
+1-minute load below 2).
+Placing by hand did worse: the ring aligned to 128 bytes
+(`#[repr(align(128))]`, as the metrics' shards are) wrote 3.7% fewer,
+lower in each of six rounds; and main's own binary moved by 0.7% with
+those allocations, more in five rounds of six. So the times stay behind a
+box (`the_times_stay_out_of_the_feed`). Paired with main's on a quiet
+machine (fresh builds, the cell above, six pairs a mode), the change
+wrote 28 962-30 902 rows a second under `--sync 250` against main's
+30 068-30 485: 0.7% fewer on average, more in two pairs of six (from 3.9%
+fewer to 2.8% more), its p50 160-172 us against 162-165; under `--sync
+always` 19 530-20 165 against 19 528-20 431, 1.0% fewer, more in three
+pairs (from 4.4% fewer to 0.5% more). Over every round and pair of this
+measuring, twenty of the boxed build's came to 0.1% fewer rows than
+main's (lower in eleven, the standard error 0.5%), seventeen of the
+build before to 2.4% fewer (lower in sixteen).
 
 A reader past the ring: the file mapped, the
 entries back to its place (16 bytes each, at most a megabyte at the
