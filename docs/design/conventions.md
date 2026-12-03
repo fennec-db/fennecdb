@@ -433,7 +433,17 @@ node's stream of every tenant as its archiver reads it, whole or a few
 bytes a read; its
 seeds hold the two findings that came before it, a count of writes
 wrapping its message and writes of a terabyte announced,
-[replication.md](replication.md#replication)). `make fuzz`
+[replication.md](replication.md#replication)), `tail` (a `.fennec` file's
+records after its image walked as a reopened primary walks them to send
+a replica behind it -- `engine::tail_find`, `tail_find_from`, `tail_read`,
+a land joined with the spills it names into one block record -- the walk
+from a place it reached held to the walk from the image's end) and
+`times` (`<file>.times` read beside the database file's bytes as a
+reopened primary reads it: `Head::decode`, the newest entry from the
+hint, `read_slot`, each entry held to the bytes it names; the first byte
+says whether its head's CRC and its entries' checks are made anew,
+`times::resum`, so that a mutation reaches past them,
+[replication.md](replication.md#a-reopened-primarys-records)). `make fuzz`
 lists them, `make fuzz TARGET=<name>` runs one; a new parser of untrusted
 bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
