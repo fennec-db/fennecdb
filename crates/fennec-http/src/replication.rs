@@ -422,23 +422,38 @@ impl Feed {
 #[cfg(all(unix, target_pointer_width = "64"))]
 impl FileTimes {
     /// The times beside the file written from write `seq` on: kept where
-    /// they are the file's, and started over where the file is another --
-    /// opened, compacted, an image taken in its place. A file whose times
-    /// cannot be written has none: its readers take an image, as before.
+    /// they are the file's, what it does not hold cut (`Writer::open`), and
+    /// started over where the file is another -- opened, compacted, an image
+    /// taken in its place. A file whose times cannot be written has none:
+    /// its readers take an image, as before ([`Self::end`]).
     fn times_from(&self, n: &mut Notes, seq: u64) {
         n.noted = seq;
         n.times = None;
-        n.times = match fennec_core::times::Writer::open(&self.path, seq, self.slots) {
-            Ok(w) => Some(w),
-            Err(e) => {
-                crate::log!(
-                    "{}: no write's time is kept beside it ({e}): a replica behind it \
-                     after a restart takes an image",
-                    self.path.display()
-                );
-                None
+        match fennec_core::times::Writer::open(&self.path, seq, self.slots) {
+            Ok(w) => n.times = Some(w),
+            Err(e) => self.end(&e),
+        }
+    }
+
+    /// The times ended by `e`, an error writing them -- never the
+    /// database's, whose writes go on: the file beside it removed, as far
+    /// as it can be, so that no reader takes what an open or a note left of
+    /// them half done, and a replica behind takes an image, as before.
+    /// Each entry names the bytes it was noted after, so what is left where
+    /// the removal fails times nothing the file does not hold.
+    fn end(&self, e: &io::Error) {
+        let times = fennec_core::times::path_for(&self.path);
+        let removed = std::fs::remove_file(&times);
+        crate::log!(
+            "{}: no write's time is kept beside it from here ({e}; {}): a replica behind it \
+             after a restart takes an image",
+            self.path.display(),
+            match removed {
+                Ok(()) => "removed".to_string(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => "none there".to_string(),
+                Err(e) => format!("not removed: {e}"),
             }
-        };
+        );
     }
 }
 
@@ -446,18 +461,26 @@ impl Feed {
     /// Hands the times of the records appended since the last call to the
     /// times beside the file, before their bytes reach it: a sink calls it
     /// before each write to its file (the [`Tee`]'s flush, sync and a
-    /// write-behind that writes), so a process killed leaves no record there whose time it did
-    /// not leave beside it but for one a sink wrote through as it came. A
-    /// follower's records are noted with their primary's times, which
-    /// [`Self::sent_times`] gave them under the lock that applied them,
-    /// before any flush. One mutex a write to the file and an entry a
-    /// millisecond of records, stored into a mapping: no system call.
-    pub(crate) fn note(&self) {
+    /// write-behind that writes), so a process killed leaves no record
+    /// there whose time it did not leave beside it but for one a sink wrote
+    /// through as it came. Each entry is bound to `mark`, where the file's
+    /// appends end and the 8 bytes before it ([`Tee::mark`]): every record
+    /// noted ends at or before it, and a reader takes the entry only where
+    /// the file holds those bytes there. A follower's records are noted
+    /// with their primary's times, which [`Self::sent_times`] gave them
+    /// under the lock that applied them, before any flush. One mutex a
+    /// write to the file and a `pwrite` of an entry a millisecond of
+    /// records; an error ends the times ([`FileTimes::end`]), never the
+    /// write.
+    pub(crate) fn note(&self, mark: Option<(u64, u64)>) {
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let _ = mark;
         #[cfg(all(unix, target_pointer_width = "64"))]
         {
-            let Some(f) = self.file.get() else {
+            let (Some(f), Some((end, tail))) = (self.file.get(), mark) else {
                 return;
             };
+            let mark = fennec_core::times::Mark { end, tail };
             let r = lock(&self.ring);
             let mut g = lock(&f.notes);
             let n = &mut *g;
@@ -477,11 +500,9 @@ impl Feed {
                 .iter()
                 .rposition(|c| c.first <= noted + 1)
                 .unwrap_or(0);
-            // An error ends the handing over at once: a writer whose
-            // first entry could not cut what a crash left past the file's
-            // end must store nothing after it (`Writer::settle`).
+            // An error ends the handing over at once, and the times.
             let mut run: Option<(u64, u64, u64)> = None;
-            let mut ok = true;
+            let mut ok = Ok(());
             'chunks: for c in r.chunks.range(from..) {
                 let k0 = c.lasts.partition_point(|&l| l <= noted);
                 for k in k0..c.lasts.len() {
@@ -490,8 +511,8 @@ impl Feed {
                     match run {
                         Some((f, l, m)) if m == ms && l + 1 == first => run = Some((f, last, m)),
                         Some((f, l, m)) => {
-                            if w.note(f, l, m).is_err() {
-                                ok = false;
+                            if let Err(e) = w.note(f, l, m, mark) {
+                                ok = Err(e);
                                 break 'chunks;
                             }
                             run = Some((first, last, ms));
@@ -500,21 +521,22 @@ impl Feed {
                     }
                 }
             }
-            if let (true, Some((f, l, m))) = (ok, run) {
-                ok = w.note(f, l, m).is_ok();
+            if let (true, Some((f, l, m))) = (ok.is_ok(), run) {
+                ok = w.note(f, l, m, mark);
             }
             // Writes the ring let go of before they were noted.
-            if ok
+            if ok.is_ok()
                 && r.chunks
                     .back()
                     .and_then(|c| c.lasts.last())
                     .is_none_or(|&l| l < r.seq)
             {
-                ok = w.gap(r.seq).is_ok();
+                ok = w.gap(r.seq, mark);
             }
             n.noted = r.seq;
-            if !ok {
+            if let Err(e) = ok {
                 n.times = None;
+                f.end(&e);
             }
         }
     }
@@ -1099,7 +1121,7 @@ impl Feed {
         if exact && at.seq != cursor {
             return None;
         }
-        let times = fennec_core::times::Times::read(&file, path, at.seq)?;
+        let times = fennec_core::times::Times::read(&file, path, at.seq, map.as_ref())?;
         // Its first record timed, or nothing: a stream that said hello
         // with no image and then had nothing to send would end, and its
         // replica ask again for ever.
@@ -1177,6 +1199,35 @@ impl Feed {
 pub struct Tee {
     file: Box<dyn Sink>,
     feed: Arc<Feed>,
+    /// The last 8 bytes appended to the file, as it ends once they are
+    /// written: what the times noted are bound to beside where the appends
+    /// end ([`Self::mark`]), followed here as they pass -- a load of a
+    /// record's last word -- so a sink keeping no times pays nothing.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    tail: u64,
+}
+
+impl Tee {
+    /// Where the file's appends end, written or not, and the 8 bytes
+    /// before it: what each entry the feed notes now is bound to
+    /// ([`Feed::note`]). `None` for a file that says no end.
+    fn mark(&self) -> Option<(u64, u64)> {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        return self.file.appended_end().map(|end| (end, self.tail));
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        None
+    }
+
+    /// `bytes`, appended to the file.
+    #[inline(always)]
+    fn appended(&mut self, bytes: &[u8]) {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        {
+            self.tail = fennec_core::times::tail_after(self.tail, bytes);
+        }
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let _ = bytes;
+    }
 }
 
 impl Sink for Tee {
@@ -1184,12 +1235,14 @@ impl Sink for Tee {
     /// moves the feed's lineage, which no write's record carries.
     fn append(&mut self, bytes: &[u8]) -> fennec_core::error::Result<()> {
         self.file.append(bytes)?;
+        self.appended(bytes);
         if let Some(h) = history_in(bytes) {
             self.feed.set_lineage(&h.lineage);
         }
         Ok(())
     }
     fn append_deferred(&mut self, record: Vec<u8>, from: usize) -> fennec_core::error::Result<()> {
+        self.appended(&record[from..]);
         self.file.append_deferred(record, from)
     }
     fn sync_existing(&mut self) -> fennec_core::error::Result<()> {
@@ -1223,7 +1276,7 @@ impl Sink for Tee {
     fn write_behind(&mut self, all: bool) -> Option<fennec_core::engine::Durability> {
         let behind = self.file.write_behind(all);
         if behind.is_some() {
-            self.feed.note();
+            self.feed.note(self.mark());
         }
         behind
     }
@@ -1251,7 +1304,7 @@ impl Sink for Tee {
         side: &std::path::Path,
         written: &std::fs::File,
     ) -> fennec_core::error::Result<()> {
-        self.feed.note();
+        self.feed.note(self.mark());
         self.file.adopt(side, written)?;
         self.feed.mark_durable(self.feed.seq());
         self.feed.replaced();
@@ -1259,6 +1312,7 @@ impl Sink for Tee {
     }
     fn record(&mut self, seq: u64, bytes: &[u8]) -> fennec_core::error::Result<()> {
         self.file.record(seq, bytes)?;
+        self.appended(bytes);
         self.feed.push(seq, bytes);
         Ok(())
     }
@@ -1271,6 +1325,9 @@ impl Sink for Tee {
         parts: &[&[u8]],
     ) -> fennec_core::error::Result<()> {
         self.file.record_parts(seq, original, parts)?;
+        for p in parts {
+            self.appended(p);
+        }
         self.feed.push(seq, original);
         Ok(())
     }
@@ -1292,13 +1349,14 @@ impl Sink for Tee {
     ) -> fennec_core::error::Result<()> {
         let block = fennec_core::engine::landed_block(spilled, record)?;
         self.file.land(seq, spilled, record)?;
+        self.appended(record);
         self.feed.push(seq, &block);
         Ok(())
     }
     fn rewrite(&mut self, bytes: &[u8]) -> fennec_core::error::Result<()> {
         // The image holds every write, and is fsynced before it replaces
         // the file.
-        self.feed.note();
+        self.feed.note(self.mark());
         self.file.rewrite(bytes)?;
         self.feed.mark_durable(self.feed.seq());
         self.feed.replaced();
@@ -1314,7 +1372,7 @@ impl Sink for Tee {
             &mut dyn fennec_core::engine::ImageOut,
         ) -> fennec_core::error::Result<()>,
     ) -> fennec_core::error::Result<()> {
-        self.feed.note();
+        self.feed.note(self.mark());
         self.file.rewrite_with(image)?;
         self.feed.mark_durable(self.feed.seq());
         self.feed.replaced();
@@ -1322,14 +1380,14 @@ impl Sink for Tee {
     }
     fn sync(&mut self) -> fennec_core::error::Result<()> {
         let upto = self.feed.seq();
-        self.feed.note();
+        self.feed.note(self.mark());
         self.file.sync()?;
         self.feed.mark_durable(upto);
         Ok(())
     }
     fn flush(&mut self) -> fennec_core::error::Result<Option<Durability>> {
         let upto = self.feed.seq();
-        self.feed.note();
+        self.feed.note(self.mark());
         match self.file.flush()? {
             None => {
                 self.feed.mark_durable(upto);
@@ -1358,12 +1416,17 @@ impl Sink for Tee {
     /// told it, and a durability still running tells it as before.
     #[cfg(not(target_arch = "wasm32"))]
     fn close_log(&mut self) {
-        self.feed.note();
+        self.feed.note(self.mark());
         self.file.close_log()
     }
     /// It keeps them, through its feed ([`Feed::note`]).
+    #[cfg(not(target_arch = "wasm32"))]
     fn keeps_times(&self) -> bool {
         true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn appended_end(&self) -> Option<u64> {
+        self.file.appended_end()
     }
 }
 
@@ -1371,7 +1434,7 @@ impl Sink for Tee {
 /// after this, writes what it still holds.
 impl Drop for Tee {
     fn drop(&mut self) {
-        self.feed.note();
+        self.feed.note(self.mark());
     }
 }
 
@@ -1442,7 +1505,12 @@ fn open_as(
             Some(lock) => fennec_abi::lock::holding(lock)(file)?,
             None => file,
         };
-        Ok(Box::new(Tee { file, feed: made }) as Box<dyn Sink>)
+        Ok(Box::new(Tee {
+            file,
+            feed: made,
+            #[cfg(all(unix, target_pointer_width = "64"))]
+            tail: 0,
+        }) as Box<dyn Sink>)
     });
     let db = match serving {
         true => fennec_core::fs::open_serving(path, mapped, wrap)?,

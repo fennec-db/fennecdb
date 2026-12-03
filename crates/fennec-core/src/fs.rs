@@ -50,6 +50,12 @@ pub struct FileSink {
     pending: Arc<Mutex<Pending>>,
     /// Bytes appended since the file was opened or rewritten.
     appended: u64,
+    /// Where in the file the first byte appended went, or would have gone:
+    /// the file's end at the open, less what was appended before a rewrite
+    /// put another file in its place -- wrapping -- so that `origin +
+    /// appended` is where the appends end ([`Sink::appended_end`]), asked
+    /// with no lock: the disk's is held through every fsync.
+    origin: u64,
     /// Held for every write and fsync, and taken before `pending` whenever
     /// bytes leave it, so they reach the file in the order they came.
     disk: Arc<Mutex<Disk>>,
@@ -845,8 +851,9 @@ fn remove_synced(path: &Path) -> std::io::Result<()> {
 /// platform keeps no logs.
 pub fn forget_sync_log(path: &Path) -> std::io::Result<()> {
     // The times beside the file go too (`times.rs`): they name the file
-    // they were written beside, which no reader then takes for this one,
-    // so their removal need not be durable.
+    // they were written beside, and each entry the bytes it was noted
+    // after, so no reader takes them for the file renamed in whether the
+    // removal lasts or not: it need not be durable.
     #[cfg(all(unix, target_pointer_width = "64"))]
     let _ = std::fs::remove_file(crate::times::path_for(&resolved(path)));
     #[cfg(unix)]
@@ -1125,6 +1132,7 @@ impl FileSink {
         FileSink {
             pending: Arc::new(Mutex::new(Pending::default())),
             appended: 0,
+            origin: end,
             disk: Arc::new(Mutex::new(Disk {
                 file,
                 written: 0,
@@ -1248,6 +1256,7 @@ impl FileSink {
         // The file's fsync, what the earlier process left among it.
         disk.inherited = false;
         disk.end = end;
+        self.origin = end.wrapping_sub(disk.written);
         self.durable.store(end, Ordering::Release);
         #[cfg(unix)]
         disk.tail.reset(end);
@@ -1487,6 +1496,7 @@ impl Sink for FileSink {
             drop(written);
             self.swap_in(&mut disk, named, &tmp)?;
         }
+        self.origin = disk.end.wrapping_sub(disk.written);
         drop(disk);
         self.rewritten();
         Ok(())
@@ -1528,6 +1538,7 @@ impl Sink for FileSink {
         self.swap_in(&mut disk, image, side)?;
         #[cfg(windows)]
         self.swap_in(&mut disk, named, side)?;
+        self.origin = disk.end.wrapping_sub(disk.written);
         drop(disk);
         self.rewritten();
         Ok(())
@@ -1654,6 +1665,10 @@ impl Sink for FileSink {
     fn close_log(&mut self) {
         #[cfg(unix)]
         self.let_log_go(&mut lock(&self.disk));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn appended_end(&self) -> Option<u64> {
+        Some(self.origin.wrapping_add(self.appended))
     }
 }
 
@@ -3105,12 +3120,19 @@ fn open_into(
 }
 
 /// The times beside the file removed where the sink that writes it from
-/// here keeps none ([`Sink::keeps_times`]): no reader takes a time beside a
-/// file a writer that keeps none wrote into.
+/// here keeps none ([`Sink::keeps_times`]), durably -- the directory synced
+/// where one was there: a writer that keeps none writes into the file with
+/// none, and kept, they were what times its writes after a power cut that
+/// took the unlink. Their entries name the bytes they were noted after,
+/// which its writes take the place of, so none would hold; removed, a
+/// reader behind meets no file at all.
 fn forget_times_unless_kept(sink: &dyn Sink, path: &Path) {
     #[cfg(all(unix, target_pointer_width = "64"))]
     if !sink.keeps_times() {
-        let _ = std::fs::remove_file(crate::times::path_for(&resolved(path)));
+        let times = crate::times::path_for(&resolved(path));
+        if std::fs::remove_file(&times).is_ok() {
+            let _ = sync_dir(&times);
+        }
     }
     let _ = (sink, path);
 }

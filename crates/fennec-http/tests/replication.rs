@@ -1995,22 +1995,35 @@ fn a_copy_of_a_primary_that_took_the_places_out_is_seeded_again_at_its_next_writ
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// How a write in flight as a primary is killed reached its file.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InFlight {
+    /// One past the buffer, which went into the file as it was appended:
+    /// killed before anything noted its time.
+    Through,
+    /// Written behind the write as a buffered one is, its time noted first.
+    Behind,
+    /// Its time noted as the write behind it was handed out, and the kill
+    /// before that write ran: lost from the file, an entry beside it.
+    Noted,
+}
+
 /// A primary "killed": nothing of it runs from here -- no sync, no close,
 /// no drop of its sink -- and its file and the times beside it stay as
 /// the system holds them, which a process killed leaves. `in_flight`, a
 /// write is appended first and handed to the file with no fsync, so never
-/// sent: what a kill in the middle of a write leaves -- `behind`, written
-/// behind the write as a buffered one is, its time noted first; not, one
-/// past the buffer, which went into the file as it was appended, killed
-/// before anything noted its time.
+/// sent: what a kill in the middle of a write leaves ([`InFlight`]).
 #[cfg(all(unix, target_pointer_width = "64"))]
-fn killed(p: Node, in_flight: Option<(&str, bool)>) -> u64 {
-    if let Some((sql, behind)) = in_flight {
+fn killed(p: Node, in_flight: Option<(&str, InFlight)>) -> u64 {
+    if let Some((sql, how)) = in_flight {
         let mut g = p.db.write().unwrap();
         g.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
-        if behind {
+        if how != InFlight::Through {
             let behind = g.write_behind().expect("a write past the buffer's mark");
-            behind().unwrap();
+            if how == InFlight::Behind {
+                behind().unwrap();
+            }
         }
     }
     let at = seq(&p);
@@ -2057,7 +2070,7 @@ fn a_replica_behind_at_its_primarys_kill_goes_on_by_records() {
         "put items {{name: \"{}\", n: 999, e: [1.0, 1.0, 0.5]}}",
         "w".repeat(100 << 10)
     );
-    let at_kill = killed(p, Some((&big, true)));
+    let at_kill = killed(p, Some((&big, InFlight::Behind)));
 
     let p = primary(&file, replication::DEFAULT_BUFFER);
     assert_eq!(seq(&p), at_kill);
@@ -2194,7 +2207,7 @@ fn cutting_relay(to: u16, nth: usize) -> (u16, std::sync::mpsc::Receiver<u64>) {
 #[test]
 fn a_replica_behind_what_the_file_holds_as_records_takes_an_image() {
     let d = dir("kill-image");
-    let images = |at: &str, before: &dyn Fn(&Node), in_flight: Option<(&str, bool)>| -> u64 {
+    let images = |at: &str, before: &dyn Fn(&Node), in_flight: Option<(&str, InFlight)>| -> u64 {
         let file = d.join(format!("{at}.fennec"));
         let rf = d.join(format!("{at}-r.fennec"));
         let p = primary(&file, replication::DEFAULT_BUFFER);
@@ -2255,7 +2268,117 @@ fn a_replica_behind_what_the_file_holds_as_records_takes_an_image() {
         "put items {{name: \"{}\", n: 998, e: [1.0, 1.0, 0.5]}}",
         "h".repeat(2 << 20)
     );
-    assert_eq!(images("untimed", &|_| {}, Some((&huge, false))), 1);
+    assert_eq!(
+        images("untimed", &|_| {}, Some((&huge, InFlight::Through))),
+        1
+    );
     // Nothing of it amiss, it goes on by records.
     assert_eq!(images("kept", &|_| {}, None), 0);
+}
+
+/// A write whose time was noted beside the file as it was handed over to
+/// it, and which the kill then lost -- the note comes first, so a kill
+/// between them leaves an entry for a write the file does not hold --
+/// lends its time to no other: not to the next process's write under its
+/// number, written through as it was appended and killed before anything
+/// noted it, read by `/_changes` from the file or sent to a replica behind.
+/// The next open cut the entry before it served (`Writer::open`), and the
+/// entry names the bytes it was noted after, which the file does not hold.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[test]
+fn a_write_the_kill_lost_after_its_time_was_noted_lends_it_to_no_other() {
+    let d = dir("kill-noted");
+    let file = d.join("p.fennec");
+    let p = primary(&file, replication::DEFAULT_BUFFER);
+    assert_eq!(query(&p, SCHEMA).0, 200);
+    write_some(&p, 0, 4);
+    let r = replica(&d.join("r.fennec"), p.port);
+    caught_up(&r, &p);
+    let behind = stopped(r);
+    write_some(&p, 4, 4);
+    let stamped = change_times(&p, behind);
+    let big = format!(
+        "put items {{name: \"{}\", n: 999, e: [1.0, 1.0, 0.5]}}",
+        "w".repeat(100 << 10)
+    );
+    let lost = killed(p, Some((&big, InFlight::Noted)));
+
+    let p = primary(&file, replication::DEFAULT_BUFFER);
+    assert_eq!(seq(&p), lost - 1, "the write the kill lost is in the file");
+    let huge = format!(
+        "put items {{name: \"{}\", n: 998, e: [1.0, 1.0, 0.5]}}",
+        "h".repeat(2 << 20)
+    );
+    assert_eq!(killed(p, Some((&huge, InFlight::Through))), lost);
+
+    let p = primary(&file, replication::DEFAULT_BUFFER);
+    assert_eq!(seq(&p), lost);
+    // The writes before it keep their times; the one under the lost
+    // write's number has none here: `/_changes` ends before it.
+    assert_eq!(change_times(&p, behind), stamped);
+    let (status, body) = http(
+        p.port,
+        "GET",
+        &format!("/_changes?since={}", lost - 1),
+        None,
+        "",
+    );
+    assert_eq!(status, 410, "{body}");
+    // The replica is sent the timed writes from the file, then an image.
+    let r = replica(&d.join("r.fennec"), p.port);
+    caught_up(&r, &p);
+    assert_eq!(rows(&r, "get items"), rows(&p, "get items"));
+    assert_eq!(r.follower.as_ref().unwrap().images(), 1);
+}
+
+/// The same lost write, and the file then written by a database that
+/// keeps no times -- the shell, an app, a server with no replicas -- under
+/// its number, the times left beside the file as a binary before this one
+/// or a 32-bit build leaves them (copied back here, since this one removes
+/// them): the primary opened next sends that write no time.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[test]
+fn times_a_writer_keeping_none_left_beside_the_file_time_none_of_its_writes() {
+    let d = dir("kill-left");
+    let file = d.join("p.fennec");
+    let times = fennec_core::fs::beside(&file, "times");
+    let p = primary(&file, replication::DEFAULT_BUFFER);
+    assert_eq!(query(&p, SCHEMA).0, 200);
+    write_some(&p, 0, 4);
+    let r = replica(&d.join("r.fennec"), p.port);
+    caught_up(&r, &p);
+    let behind = stopped(r);
+    write_some(&p, 4, 4);
+    let stamped = change_times(&p, behind);
+    let big = format!(
+        "put items {{name: \"{}\", n: 999, e: [1.0, 1.0, 0.5]}}",
+        "w".repeat(100 << 10)
+    );
+    let lost = killed(p, Some((&big, InFlight::Noted)));
+    let left = std::fs::read(&times).unwrap();
+
+    let mut db = fennec_core::fs::open(&file).unwrap();
+    assert_eq!(db.change_seq(), lost - 1);
+    db.execute(&fennec_ql::parse_one("put items {name: \"plain\", n: 997}").unwrap())
+        .unwrap();
+    db.sync().unwrap();
+    drop(db);
+    assert!(!times.exists(), "an open keeping no times left them");
+    std::fs::write(&times, &left).unwrap();
+
+    let p = primary(&file, replication::DEFAULT_BUFFER);
+    assert_eq!(seq(&p), lost);
+    assert_eq!(change_times(&p, behind), stamped);
+    let (status, body) = http(
+        p.port,
+        "GET",
+        &format!("/_changes?since={}", lost - 1),
+        None,
+        "",
+    );
+    assert_eq!(status, 410, "{body}");
+    let r = replica(&d.join("r.fennec"), p.port);
+    caught_up(&r, &p);
+    assert_eq!(rows(&r, "get items"), rows(&p, "get items"));
+    assert_eq!(r.follower.as_ref().unwrap().images(), 1);
 }

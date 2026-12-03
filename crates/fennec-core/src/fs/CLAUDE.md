@@ -24,13 +24,19 @@ never drops -- a server's shutdown -- asks for it (`Database::close_log`),
 and a sink around a file's passes it on.
 
 **[A record's time is kept beside its file, and names it](../../../../docs/design/replication.md#a-reopened-primarys-records)**
-(`<file>.times`, `times.rs`): written in place through a mapping, never
-grown nor synced as it goes; read only beside the file its head names --
-device, inode and a CRC of its first 4 KiB (`times::is`) -- a torn entry
-ending its chain. No time is read for a write the file does not hold: the
-first entry after an open cuts what runs past the file's end and moves the
-epoch on, synced (`Writer::settle`); an open to write whose sink keeps
-none (`Sink::keeps_times`, `fs::open_with`) and `forget_sync_log` remove
-the file. A new way to write or replace a database's file keeps them or
-removes them; `times::tests` hold the cut, a gap, a torn entry and a file
-renamed in.
+(`<file>.times`, `times.rs`): written in place with `pwrite`, never
+through a writable mapping -- a store a full disk cannot place is a
+`SIGBUS` -- never grown nor synced as it goes, and read through a
+read-only one. Read only beside the file its head names -- device, inode
+and a CRC of its first 4 KiB (`times::is`) -- a torn entry ending its
+chain, and an entry only where the file holds the bytes it was noted
+after, where its appends then ended (`Mark::held_by`): a write a crash
+lost lends its time to no write under its number, whoever wrote it. An
+open to write cuts what the file does not hold before the database
+serves, synced only where it cut (`Writer::open`); an error writing them
+ends them, the file removed, never the database's writes
+(`FileTimes::end`); an open whose sink keeps none removes them durably
+(`Sink::keeps_times`, `fs::open_with`), and `forget_sync_log` too. A new
+way to write or replace a database's file keeps them or removes them;
+`times::tests` hold the cut, a gap, a torn entry, an entry ahead of its
+bytes and a file renamed in.

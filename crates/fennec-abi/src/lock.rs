@@ -144,6 +144,12 @@ impl Sink for Holding {
     fn close_log(&mut self) {
         self.sink.close_log()
     }
+    fn keeps_times(&self) -> bool {
+        self.sink.keeps_times()
+    }
+    fn appended_end(&self) -> Option<u64> {
+        self.sink.appended_end()
+    }
 }
 
 /// Why [`hold`] did not take the lock.

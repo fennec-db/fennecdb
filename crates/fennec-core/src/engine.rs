@@ -3200,12 +3200,20 @@ pub trait Sink: Send {
     fn close_log(&mut self) {}
     /// Whether the sink keeps the times of its records beside its file as
     /// it writes them (`times.rs`; fennec-http's `Tee`). An open to write
-    /// whose sink does not removes them (`fs::open_with`): its writes would
-    /// go into the file with none, and after a power cut that took the
-    /// file's last records, a process that keeps them would read the times
-    /// of writes lost for these.
+    /// whose sink does not removes them (`fs::open_with`): its writes go
+    /// into the file with none. Native only, as the times are: the browser
+    /// module keeps no file beside its own.
+    #[cfg(not(target_arch = "wasm32"))]
     fn keeps_times(&self) -> bool {
         false
+    }
+    /// Where the bytes appended so far end in the file, written or not:
+    /// what a sink keeping times binds each entry to, with the bytes before
+    /// it (`times::Mark`). `None` for every sink but a file's; a sink
+    /// around another passes it on.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn appended_end(&self) -> Option<u64> {
+        None
     }
 }
 
