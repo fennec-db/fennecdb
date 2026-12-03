@@ -1061,17 +1061,47 @@ pub fn tail_find(bytes: &[u8], next: u64) -> Result<Option<TailAt>> {
     if next <= seq {
         return Ok(None);
     }
-    let mut at = TailAt { pos, seq };
+    tail_walk(bytes, TailAt { pos, seq }, next)
+}
+
+/// [`tail_find`] from `from`, a place a walk of the same file reached
+/// before -- where a record after the image begins, `from.seq` the last
+/// write before it -- where it lies before `next`: a reader paging on
+/// walks from where its last page ended rather than from the image's end
+/// (fennec-http's `Feed::file_tail`). From the image's end otherwise. The
+/// caller holds `from` to the file: a place in another is no place here.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn tail_find_from(bytes: &[u8], from: Option<TailAt>, next: u64) -> Result<Option<TailAt>> {
+    match from {
+        Some(at) if at.seq < next && at.pos >= MAGIC.len() && at.pos <= bytes.len() => {
+            tail_walk(bytes, at, next)
+        }
+        _ => tail_find(bytes, next),
+    }
+}
+
+/// The walk of [`tail_find`] on from `at`.
+#[cfg(not(target_arch = "wasm32"))]
+fn tail_walk(bytes: &[u8], mut at: TailAt, next: u64) -> Result<Option<TailAt>> {
     while let Some((_, writes, end)) = tail_step(bytes, at.pos)? {
-        if at.seq + writes >= next {
+        let last = tail_count(at.seq, writes)?;
+        if last >= next {
             return Ok(Some(at));
         }
         at = TailAt {
             pos: end,
-            seq: at.seq + writes,
+            seq: last,
         };
     }
     Ok(None)
+}
+
+/// The last write of a record holding `writes` after `seq`: past `u64` in
+/// no file a write made.
+#[cfg(not(target_arch = "wasm32"))]
+fn tail_count(seq: u64, writes: u64) -> Result<u64> {
+    seq.checked_add(writes)
+        .ok_or_else(|| Error::Corrupt("a file's writes counted past 2^64".into()))
 }
 
 /// The records after `at` as a feed holds them, onto `out`, each one's last
@@ -1098,7 +1128,11 @@ pub fn tail_read(
             Err(_) if !lasts.is_empty() => break,
             Err(e) => return Err(e),
         };
-        let last = at.seq + writes;
+        let last = match tail_count(at.seq, writes) {
+            Ok(last) => last,
+            Err(_) if !lasts.is_empty() => break,
+            Err(e) => return Err(e),
+        };
         if writes > 0 {
             if last > upto || !out.is_empty() && out.len() + record.len() > max || !keep(last) {
                 break;

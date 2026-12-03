@@ -69,6 +69,7 @@ use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"FENECTIM";
 const VERSION: u32 = 1;
@@ -504,14 +505,61 @@ fn generation() -> u64 {
 
 /// What writes the times as a feed hands them over: a database's sink
 /// holds it, under the database's `<file>.lock`. Holds the file's
-/// descriptor, and no mapping.
+/// descriptor, and no mapping. What it notes it keeps for its caller to
+/// write ([`Self::writes`]).
 pub struct Writer {
-    file: File,
+    file: Arc<File>,
     head: Head,
     /// The newest entry, and whether this writer wrote it: only its own is
     /// extended in place.
     top: Entry,
     mine: bool,
+    /// The entries noted since the last [`Self::writes`], each with its
+    /// place in the file, and the hint to store once they are.
+    queued: Vec<(u64, [u8; SLOT])>,
+    hint: Option<u64>,
+}
+
+/// Entries a [`Writer`] noted, to be written before the bytes they time
+/// reach the file: by the caller of a write behind the database's lock or
+/// of its durability, once that lock is let go. Not under it: a `pwrite`
+/// changes the file's modification time, which takes a handle on the file
+/// system's journal (ext4's), and a commit of the database's own fsync can
+/// hold that for milliseconds, every writer waiting meanwhile -- under
+/// `--sync 250`, a pwrite an entry under the lock wrote 3-10% fewer rows.
+/// Dropped unwritten, its entries are a gap: the times after them lead
+/// back to no entry before.
+#[must_use]
+pub struct Writes {
+    file: Arc<File>,
+    entries: Vec<(u64, [u8; SLOT])>,
+    hint: Option<u64>,
+}
+
+impl Writes {
+    /// Each run of entries in slots one after another in one `pwrite` --
+    /// a note's, as a rule, but where the ring wraps -- then the hint.
+    pub fn write(self) -> io::Result<()> {
+        let mut run: Vec<u8> = Vec::new();
+        let mut at = 0;
+        for (place, bytes) in &self.entries {
+            if !run.is_empty() && *place != at + run.len() as u64 {
+                self.file.write_all_at(&run, at)?;
+                run.clear();
+            }
+            if run.is_empty() {
+                at = *place;
+            }
+            run.extend_from_slice(bytes);
+        }
+        if !run.is_empty() {
+            self.file.write_all_at(&run, at)?;
+        }
+        if let Some(n) = self.hint {
+            self.file.write_all_at(&n.to_le_bytes(), HINT as u64)?;
+        }
+        Ok(())
+    }
 }
 
 impl Writer {
@@ -543,12 +591,15 @@ impl Writer {
                 .filter(|h| h.slots == slots && is(&db_file, &h.id))
                 .and_then(|head| kept(&map, head, &db_file, len, now))
         };
+        let file = Arc::new(file);
         if let Some((head, top, cut)) = kept {
             let mut w = Writer {
                 file,
                 head,
                 top,
                 mine: false,
+                queued: Vec::new(),
+                hint: None,
             };
             if cut {
                 w.store_head()?;
@@ -558,7 +609,8 @@ impl Writer {
                 // Writes the file holds past every entry it holds -- written
                 // through as they were appended, a kill before their entry,
                 // or by a database that kept none -- have none.
-                w.push(now, UNKNOWN, opened)?;
+                w.push(now, UNKNOWN, opened);
+                w.writes().map_or(Ok(()), Writes::write)?;
             }
             return Ok(w);
         }
@@ -580,13 +632,16 @@ impl Writer {
             epoch: 0,
             mark: opened,
         };
-        let w = Writer {
+        let mut w = Writer {
             file,
             head,
             top,
             mine: false,
+            queued: Vec::new(),
+            hint: None,
         };
-        w.store(&top)?;
+        w.store(top);
+        w.writes().map_or(Ok(()), Writes::write)?;
         w.store_head()?;
         Ok(w)
     }
@@ -598,43 +653,60 @@ impl Writer {
         self.file.write_all_at(&b, 0)
     }
 
-    /// An entry into its slot, in one `pwrite`: a reader meets the whole of
-    /// it or fails its check.
-    fn store(&self, e: &Entry) -> io::Result<()> {
-        self.file.write_all_at(
-            &e.bytes(self.head.generation),
-            slot_at(e.n, self.head.slots) as u64,
-        )
+    /// An entry queued for its slot, whole: written in one `pwrite` with
+    /// those beside it ([`Writes::write`]), a reader meets the whole of it
+    /// or fails its check. Stored again, the newest -- extended in place --
+    /// takes the place of what was queued for it.
+    fn store(&mut self, e: Entry) {
+        let at = slot_at(e.n, self.head.slots) as u64;
+        let bytes = e.bytes(self.head.generation);
+        match self.queued.last_mut() {
+            Some(last) if last.0 == at => last.1 = bytes,
+            _ => self.queued.push((at, bytes)),
+        }
+    }
+
+    /// The entries noted since this was last asked, for the caller to write
+    /// before the bytes they time are written ([`Writes`]); `None` where
+    /// there are none.
+    pub fn writes(&mut self) -> Option<Writes> {
+        if self.queued.is_empty() && self.hint.is_none() {
+            return None;
+        }
+        Some(Writes {
+            file: Arc::clone(&self.file),
+            entries: std::mem::take(&mut self.queued),
+            hint: self.hint.take(),
+        })
     }
 
     /// The record holding writes `first` to `last`, appended at `ms`, the
     /// file's appends standing at `mark` once it was appended. The writes
     /// between the last noted and `first` -- let go of by the feed before
-    /// they were noted -- get no time. An error leaves the times as a
-    /// reader may meet them -- every entry whole or failing its check --
-    /// and ends them: its caller drops the writer and removes the file.
-    pub fn note(&mut self, first: u64, last: u64, ms: u64, mark: Mark) -> io::Result<()> {
+    /// they were noted -- get no time. Kept until [`Self::writes`] hands it
+    /// out.
+    pub fn note(&mut self, first: u64, last: u64, ms: u64, mark: Mark) {
         if last <= self.top.last {
-            return Ok(());
+            return;
         }
         if first > self.top.last + 1 {
-            self.push(first - 1, UNKNOWN, mark)?;
+            self.push(first - 1, UNKNOWN, mark);
         }
         if self.mine && self.top.ms == ms {
             self.top.last = last;
             self.top.mark = mark;
-            self.store(&self.top)
+            self.store(self.top);
         } else {
-            self.push(last, ms, mark)
+            self.push(last, ms, mark);
         }
     }
 
     /// No time for the writes up to `last`.
-    pub fn gap(&mut self, last: u64, mark: Mark) -> io::Result<()> {
+    pub fn gap(&mut self, last: u64, mark: Mark) {
         self.note(last, last, UNKNOWN, mark)
     }
 
-    fn push(&mut self, last: u64, ms: u64, mark: Mark) -> io::Result<()> {
+    fn push(&mut self, last: u64, ms: u64, mark: Mark) {
         let e = Entry {
             n: self.top.n + 1,
             last,
@@ -642,19 +714,22 @@ impl Writer {
             epoch: self.head.epoch,
             mark,
         };
-        self.store(&e)?;
+        self.store(e);
         self.top = e;
         self.mine = true;
         if e.n.is_multiple_of(HINT_EVERY) {
-            self.file.write_all_at(&e.n.to_le_bytes(), HINT as u64)?;
+            self.hint = Some(e.n);
         }
-        Ok(())
     }
 }
 
 impl Drop for Writer {
-    /// The hint at the newest entry, for the next open's and readers' walk.
+    /// What it still holds written, and the hint at the newest entry, for
+    /// the next open's and readers' walk.
     fn drop(&mut self) {
+        if let Some(w) = self.writes() {
+            let _ = w.write();
+        }
         let _ = self
             .file
             .write_all_at(&self.top.n.to_le_bytes(), HINT as u64);
@@ -776,6 +851,77 @@ pub fn read_bytes(times: &[u8], db: &[u8], since: u64) -> Option<Vec<Option<u64>
     )
 }
 
+/// The fuzzer's other way in: `times` with its head's CRC and every slot's
+/// check made anew -- where its magic and version are a head's and it is
+/// as long as its slots say -- so that a mutation reaches what is read past
+/// them, the way `engine::resum_all` lets one reach past a record's sum.
+#[doc(hidden)]
+pub fn resum(times: &mut [u8]) {
+    let Some(b) = times.get_mut(..HINT) else {
+        return;
+    };
+    if &b[..8] != MAGIC {
+        return;
+    }
+    let crc = head_crc(b);
+    b[60..64].copy_from_slice(&crc.to_le_bytes());
+    let Some(head) = Head::decode(times) else {
+        return;
+    };
+    if head.size() != Some(times.len()) {
+        return;
+    }
+    for at in (HEAD..times.len()).step_by(SLOT) {
+        let w = |i: usize| times.word(at + i * 8);
+        let e = Entry {
+            n: w(0),
+            last: w(1),
+            ms: w(2),
+            epoch: w(3),
+            mark: Mark {
+                end: w(4),
+                tail: w(5),
+            },
+        };
+        times[at..at + SLOT].copy_from_slice(&e.bytes(head.generation));
+    }
+}
+
+/// A times file as another process would have written it beside the
+/// same bytes: its head's generation `generation` and its file's device
+/// and inode `dev` and `ino`, each entry that held under the old
+/// generation checked under the new -- what the fuzzer's seeds are made
+/// with, the same in every process.
+#[doc(hidden)]
+pub fn renamed(times: &mut [u8], generation: u64, dev: u64, ino: u64) {
+    let Some(mut head) = Head::decode(times) else {
+        return;
+    };
+    if head.size() != Some(times.len()) {
+        return;
+    }
+    for at in (HEAD..times.len()).step_by(SLOT) {
+        let w = |i: usize| times.word(at + i * 8);
+        let e = Entry {
+            n: w(0),
+            last: w(1),
+            ms: w(2),
+            epoch: w(3),
+            mark: Mark {
+                end: w(4),
+                tail: w(5),
+            },
+        };
+        if w(6) == check(head.generation, &e) {
+            times[at..at + SLOT].copy_from_slice(&e.bytes(generation));
+        }
+    }
+    head.generation = generation;
+    head.id.dev = dev;
+    head.id.ino = ino;
+    times[..HINT].copy_from_slice(&head.encode());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -823,6 +969,14 @@ mod tests {
             .unwrap();
     }
 
+    /// A note, written as its caller writes it.
+    fn noted(w: &mut Writer, first: u64, last: u64, ms: u64, mark: Mark) {
+        w.note(first, last, ms, mark);
+        if let Some(q) = w.writes() {
+            q.write().unwrap();
+        }
+    }
+
     fn times(p: &Path, since: u64) -> Option<Times> {
         let bytes = std::fs::read(p).unwrap();
         Times::read(&File::open(p).unwrap(), p, since, &bytes)
@@ -834,10 +988,10 @@ mod tests {
         let p = db(&d);
         append(&p, 1, 10);
         let mut w = Writer::open(&p, 10, 1024).unwrap();
-        w.note(11, 11, 100, append(&p, 11, 11)).unwrap();
-        w.note(12, 14, 100, append(&p, 12, 14)).unwrap();
-        w.note(15, 15, 105, append(&p, 15, 15)).unwrap();
-        w.note(16, 20, 107, append(&p, 16, 20)).unwrap();
+        noted(&mut w, 11, 11, 100, append(&p, 11, 11));
+        noted(&mut w, 12, 14, 100, append(&p, 12, 14));
+        noted(&mut w, 15, 15, 105, append(&p, 15, 15));
+        noted(&mut w, 16, 20, 107, append(&p, 16, 20));
         drop(w);
         let t = times(&p, 10).unwrap();
         assert_eq!(t.of(10), None);
@@ -852,7 +1006,7 @@ mod tests {
         assert_eq!(t.of(15), Some(105));
         // Opened again at the same write: kept, and gone on from.
         let mut w = Writer::open(&p, 20, 1024).unwrap();
-        w.note(21, 21, 200, append(&p, 21, 21)).unwrap();
+        noted(&mut w, 21, 21, 200, append(&p, 21, 21));
         drop(w);
         let t = times(&p, 10).unwrap();
         assert_eq!(t.of(12), Some(100));
@@ -869,15 +1023,15 @@ mod tests {
         let d = dir("past-end");
         let p = db(&d);
         let mut w = Writer::open(&p, 0, 1024).unwrap();
-        w.note(1, 5, 100, append(&p, 1, 5)).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
         let seven = append(&p, 6, 7);
-        w.note(6, 9, 110, append(&p, 8, 9)).unwrap();
+        noted(&mut w, 6, 9, 110, append(&p, 8, 9));
         drop(w);
         // A crash lost writes 8 and 9 from the file: it opens at 7.
         cut_to(&p, seven);
         let mut w = Writer::open(&p, 7, 1024).unwrap();
-        w.note(8, 8, 500, append(&p, 8, 8)).unwrap();
-        w.note(9, 12, 510, append(&p, 9, 12)).unwrap();
+        noted(&mut w, 8, 8, 500, append(&p, 8, 8));
+        noted(&mut w, 9, 12, 510, append(&p, 9, 12));
         drop(w);
         let t = times(&p, 0).unwrap();
         assert_eq!(t.of(5), Some(100));
@@ -894,8 +1048,8 @@ mod tests {
         let d = dir("past-end-plain");
         let p = db(&d);
         let mut w = Writer::open(&p, 0, 1024).unwrap();
-        w.note(1, 5, 100, append(&p, 1, 5)).unwrap();
-        w.note(6, 9, 110, append(&p, 6, 9)).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        noted(&mut w, 6, 9, 110, append(&p, 6, 9));
         drop(w);
         let five = {
             let f = File::open(&p).unwrap();
@@ -920,14 +1074,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A note's entries reach the file only as its caller writes them --
+    /// after the database's lock, before the bytes they time -- the run of
+    /// them in one write.
+    #[test]
+    fn a_notes_entries_wait_for_their_caller_to_write_them() {
+        let d = dir("queued");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        let m = append(&p, 1, 3);
+        w.note(1, 1, 100, m);
+        w.note(2, 2, 101, m);
+        w.note(3, 3, 102, m);
+        assert_eq!(times(&p, 0).unwrap().of(1), None);
+        let q = w.writes().unwrap();
+        assert_eq!(q.entries.len(), 3);
+        q.write().unwrap();
+        assert!(w.writes().is_none());
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(1), Some(100));
+        assert_eq!(t.of(3), Some(102));
+        drop(w);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn writes_with_no_entry_are_a_gap() {
         let d = dir("gap");
         let p = db(&d);
         let mut w = Writer::open(&p, 0, 1024).unwrap();
-        w.note(1, 3, 100, append(&p, 1, 3)).unwrap();
+        noted(&mut w, 1, 3, 100, append(&p, 1, 3));
         // Writes 4 to 6 let go of before they were noted.
-        w.note(7, 7, 130, append(&p, 4, 7)).unwrap();
+        noted(&mut w, 7, 7, 130, append(&p, 4, 7));
         drop(w);
         let t = times(&p, 0).unwrap();
         assert_eq!(t.of(3), Some(100));
@@ -936,7 +1114,7 @@ mod tests {
         // The file holds writes up to 9 its times never saw: none for them.
         append(&p, 8, 9);
         let mut w = Writer::open(&p, 9, 1024).unwrap();
-        w.note(10, 10, 140, append(&p, 10, 10)).unwrap();
+        noted(&mut w, 10, 10, 140, append(&p, 10, 10));
         drop(w);
         let t = times(&p, 0).unwrap();
         assert_eq!(t.of(7), Some(130));
@@ -953,12 +1131,12 @@ mod tests {
         let d = dir("ahead");
         let p = db(&d);
         let mut w = Writer::open(&p, 0, 1024).unwrap();
-        w.note(1, 2, 100, append(&p, 1, 2)).unwrap();
+        noted(&mut w, 1, 2, 100, append(&p, 1, 2));
         let ahead = Mark {
             end: mark(&p).end + 16,
             tail: mix(3),
         };
-        w.note(3, 3, 120, ahead).unwrap();
+        noted(&mut w, 3, 3, 120, ahead);
         let t = times(&p, 0).unwrap();
         assert_eq!(t.of(2), Some(100));
         assert_eq!(t.of(3), None);
@@ -974,7 +1152,7 @@ mod tests {
         let d = dir("another");
         let p = db(&d);
         let mut w = Writer::open(&p, 0, 1024).unwrap();
-        w.note(1, 1, 100, append(&p, 1, 1)).unwrap();
+        noted(&mut w, 1, 1, 100, append(&p, 1, 1));
         drop(w);
         assert!(times(&p, 0).is_some());
         // Another file renamed into its place.
@@ -984,7 +1162,7 @@ mod tests {
         assert!(times(&p, 0).is_none());
         // Opened to write, it starts over: nothing before is timed.
         let mut w = Writer::open(&p, 1, 1024).unwrap();
-        w.note(2, 2, 200, append(&p, 2, 2)).unwrap();
+        noted(&mut w, 2, 2, 200, append(&p, 2, 2));
         drop(w);
         let t = times(&p, 0).unwrap();
         assert_eq!(t.of(1), None);
@@ -1005,13 +1183,13 @@ mod tests {
         let d = dir("grew");
         let p = db(&d);
         let mut w = Writer::open(&p, 0, 1024).unwrap();
-        w.note(1, 1, 100, append(&p, 1, 1)).unwrap();
+        noted(&mut w, 1, 1, 100, append(&p, 1, 1));
         drop(w);
         // Appended to past the first 4 KiB a head names at most.
         let mut f = OpenOptions::new().append(true).open(&p).unwrap();
         std::io::Write::write_all(&mut f, &[7u8; 10 << 10]).unwrap();
         let mut w = Writer::open(&p, 1, 1024).unwrap();
-        w.note(2, 2, 200, append(&p, 2, 2)).unwrap();
+        noted(&mut w, 2, 2, 200, append(&p, 2, 2));
         drop(w);
         let t = times(&p, 0).unwrap();
         assert_eq!(t.of(1), Some(100));
@@ -1033,7 +1211,7 @@ mod tests {
         let p = db(&d);
         let mut w = Writer::open(&p, 0, 1024).unwrap();
         for s in 1..=5000u64 {
-            w.note(s, s, 1000 + s, append(&p, s, s)).unwrap();
+            noted(&mut w, s, s, 1000 + s, append(&p, s, s));
         }
         // Read before the writer's drop stores its hint: from the last one
         // stored, walked forward.
