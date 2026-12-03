@@ -80,6 +80,47 @@ const BUCKETS_MOST: usize = if cfg!(test) {
     BUDGET_MAX as usize / CHUNK_MIN
 };
 
+/// The bytes of the old file a copy in turn walks between two looks at
+/// whether its out goes on ([`ImageOut::go_on`]): a compact beside a
+/// database an image then replaced ends at the next. A few milliseconds
+/// read from the disk, a compare a frame ([`look_every`]).
+const LOOK_EVERY: u64 = 1 << 20;
+
+/// [`LOOK_EVERY`] -- in a unit test 4 KiB, a few of its records, so that its
+/// looks are met, unless it holds the shipped value to its promise
+/// ([`ship_looks`]).
+#[inline]
+fn look_every() -> u64 {
+    #[cfg(test)]
+    if !looks_shipped() {
+        return 4 << 10;
+    }
+    LOOK_EVERY
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether a compact's looks on this thread come as often as shipped:
+    /// every [`LOOK_EVERY`] bytes a copy in turn walks, and every
+    /// `maintenance::ASK_EVERY` its rewrite writes ([`ship_looks`]).
+    static SHIPPED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Has a compact on this thread look as often as shipped, `on`, or every
+/// 4 KiB, as a unit test's do but where one holds the shipped value to its
+/// promise: a few of its records, so that its looks are met.
+#[cfg(test)]
+pub(crate) fn ship_looks(on: bool) {
+    SHIPPED.with(|s| s.set(on));
+}
+
+/// Whether a compact on this thread looks as often as shipped
+/// ([`ship_looks`]).
+#[cfg(test)]
+pub(crate) fn looks_shipped() -> bool {
+    SHIPPED.with(|s| s.get())
+}
+
 /// What a bucket is read back through, a read at a time: the unit tests'
 /// a few records long, so that frames cross from one read to the next.
 const READ: usize = if cfg!(test) { 4096 } else { 1 << 20 };
@@ -397,9 +438,22 @@ impl Store {
     /// payload: each frame read, and kept where the id index points at it.
     /// `false` where the walk did not meet every live record: a frame that
     /// does not read, or a record outside the stretches and the segments --
-    /// a pinned store's, which keeps no stretch.
-    fn each_standing(&self, mut f: impl FnMut(DocId, &[u8]) -> Result<()>) -> Result<bool> {
+    /// a pinned store's, which keeps no stretch. `out` is asked whether to
+    /// go on every [`LOOK_EVERY`] bytes walked, dead records or live
+    /// ([`ImageOut::go_on`]), its refusal ending the walk: asked as a
+    /// bucket's buffer was written alone, a walk over the first half of a
+    /// file written twice, every record of it dead, wrote none, and a
+    /// compact whose database an image replaced went on 1.3 to 1.7 s.
+    fn each_standing(
+        &self,
+        out: &dyn ImageOut,
+        mut f: impl FnMut(DocId, &[u8]) -> Result<()>,
+    ) -> Result<bool> {
         let mut met = 0usize;
+        // The bytes walked before the stretch or segment under way, and
+        // where in the walk the next look is.
+        let every = look_every();
+        let (mut walked, mut look) = (0u64, every);
         if let Some((base, stretches)) = &self.base {
             let file: &[u8] = (**base).as_ref();
             for &(at, len) in stretches {
@@ -408,6 +462,10 @@ impl Store {
                 };
                 let mut p = 0;
                 while p < bytes.len() {
+                    if walked + p as u64 >= look {
+                        look = walked + p as u64 + every;
+                        out.go_on("dealt")?;
+                    }
                     let Some((op, id, from, len)) = frame_at(bytes, &mut p) else {
                         return Ok(false);
                     };
@@ -417,12 +475,17 @@ impl Store {
                         met += 1;
                     }
                 }
+                walked += bytes.len() as u64;
             }
         }
         for (s, seg) in self.segments.iter().enumerate() {
             let bytes = seg.data.as_slice();
             let mut p = 0;
             while p < bytes.len() {
+                if walked + p as u64 >= look {
+                    look = walked + p as u64 + every;
+                    out.go_on("dealt")?;
+                }
                 let Some((op, id, from, len)) = frame_at(bytes, &mut p) else {
                     return Ok(false);
                 };
@@ -436,6 +499,7 @@ impl Store {
                     met += 1;
                 }
             }
+            walked += bytes.len() as u64;
         }
         Ok(met == self.index.len())
     }
@@ -452,7 +516,7 @@ impl Store {
         let mut places = self.places(b.first, DocId::MAX, sparse);
         let mut astray = false;
         let mut head = Vec::with_capacity(HEAD_MAX);
-        let met = self.each_standing(|id, payload| {
+        let met = self.each_standing(&*out, |id, payload| {
             head_into(&mut head, id, payload.len());
             let (h, n) = (head.len(), payload.len());
             let fits = self.index.get(id).is_some_and(|l| l.len as usize == n);
@@ -488,6 +552,11 @@ impl Store {
         out: &mut dyn ImageOut,
     ) -> Result<bool> {
         let total = buckets.last().map_or(0, |b| b.at + b.len);
+        // Asked first, before a scratch file is made and the new file
+        // settled below: past the page cache on Linux that settle is the
+        // side file's sync, which waits for the step under way and syncs up
+        // to 64 MiB more.
+        out.go_on("scratch")?;
         let Some(mut scratch) = Scratch::create(&t.temp, 2 * total + MARGIN, t.step) else {
             return Ok(false);
         };
@@ -498,15 +567,25 @@ impl Store {
         // bound. Its error is the new file's, which fails the copy.
         out.settle()?;
         let broken = BROKEN.with(|b| b.take());
-        let sums = match self.deal(t, buckets, &mut scratch, broken) {
+        let sums = match self.deal(t, buckets, &mut scratch, broken, out) {
             Ok(Some(sums)) => sums,
             Ok(None) => return Ok(false),
-            Err(e) => return Ok(walked_by_id(&t.temp, &e)),
+            Err(e) => match out.go_on("deal failed") {
+                // Told to end where it stands, not a scratch file that
+                // failed: no walk by id after it.
+                Err(ended) => return Err(ended),
+                Ok(()) => return Ok(walked_by_id(&t.temp, &e)),
+            },
         };
         let most = buckets.iter().map(|b| b.len).max().unwrap_or(0);
         let mut dest = vec![0u8; most as usize];
         let mut read = Vec::with_capacity(READ);
         for (k, b) in buckets.iter().enumerate() {
+            // Asked before each bucket is read back, 16 MiB at most, and
+            // every megabyte of it -- its write asked by the out as it goes
+            // -- and ended as the out says, never taken for a scratch file
+            // that failed.
+            out.go_on("bucket")?;
             let end = buckets.get(k + 1).map_or(DocId::MAX, |n| n.first);
             let dest = &mut dest[..b.len as usize];
             let back = match broken {
@@ -516,12 +595,18 @@ impl Store {
             }
             .and_then(|()| {
                 let places = self.places(b.first, end, sparse);
-                self.read_back(&scratch, b, places, &mut read, dest, sums[k])
+                self.read_back(&scratch, b, places, &mut read, dest, sums[k], &*out)
             });
             match back {
                 Ok(()) => {}
-                // Nothing of the new file written yet.
-                Err(e) if k == 0 => return Ok(walked_by_id(&t.temp, &e)),
+                // Nothing of the new file written yet -- unless the out said
+                // to end, which is no scratch file that failed.
+                Err(e) if k == 0 => {
+                    return match out.go_on("read failed") {
+                        Err(ended) => Err(ended),
+                        Ok(()) => Ok(walked_by_id(&t.temp, &e)),
+                    };
+                }
                 Err(e) => return Err(e),
             }
             scratch.let_go(b.at, b.len);
@@ -533,13 +618,15 @@ impl Store {
     /// The live records dealt into the buckets' stretches of `scratch`, a
     /// buffer a bucket, summed as they go: each bucket's sum, or `None`
     /// where a record went astray or the walk missed one, the scratch file
-    /// then left as it is.
+    /// then left as it is. `out` is asked whether to go on as the records
+    /// are walked ([`Self::each_standing`]): its refusal ends the deal.
     fn deal(
         &self,
         t: &InTurn,
         buckets: &[Bucket],
         scratch: &mut Scratch,
         broken: Option<Broken>,
+        out: &dyn ImageOut,
     ) -> Result<Option<Vec<u32>>> {
         let chunk = (t.budget / buckets.len()).clamp(CHUNK_MIN, CHUNK_MAX);
         let mut bufs: Vec<Vec<u8>> = buckets.iter().map(|_| Vec::with_capacity(chunk)).collect();
@@ -554,7 +641,7 @@ impl Store {
             }
             scratch.write_at(at, bytes)
         };
-        let met = self.each_standing(|id, payload| {
+        let met = self.each_standing(out, |id, payload| {
             let k = buckets.partition_point(|b| b.first <= id).wrapping_sub(1);
             let Some(b) = buckets.get(k) else {
                 astray = true;
@@ -596,8 +683,10 @@ impl Store {
         let whole = met && !astray && buckets.iter().zip(&put).all(|(b, &p)| p == b.len);
         // Its last step on disk and let go of before the read back fills the
         // side file's first: left dirty, the two held two steps of a cgroup
-        // that cannot reclaim them. One not whole is closed, never read.
+        // that cannot reclaim them. One not whole is closed, never read. The
+        // out asked first: the settle is an fdatasync of up to a step.
         if whole {
+            out.go_on("settle")?;
             scratch.settle()?;
         }
         Ok(whole.then_some(sums))
@@ -605,7 +694,8 @@ impl Store {
 
     /// Bucket `b`'s stretch of `scratch` read back through `read`, each
     /// frame put at its place in `dest`, and held to the sum it was dealt
-    /// with.
+    /// with; `out` asked whether to go on every [`LOOK_EVERY`] bytes read.
+    #[allow(clippy::too_many_arguments)]
     fn read_back(
         &self,
         scratch: &Scratch,
@@ -614,6 +704,7 @@ impl Store {
         read: &mut Vec<u8>,
         dest: &mut [u8],
         sum: u32,
+        out: &dyn ImageOut,
     ) -> Result<()> {
         read.clear();
         let mut region = Region {
@@ -625,7 +716,16 @@ impl Store {
             sum: 0,
         };
         let mut done = Ok(());
+        let every = look_every();
+        let mut look = b.at + every;
         for _ in 0..b.n {
+            if region.at >= look {
+                look = region.at + every;
+                done = out.go_on("read back");
+                if done.is_err() {
+                    break;
+                }
+            }
             done = region.frame(self, &mut places, dest);
             if done.is_err() {
                 break;
@@ -932,6 +1032,158 @@ mod tests {
         }
         st.append(OP_PUT, 2, &payload(2, 7));
         st
+    }
+
+    /// A walk in turn asks its out whether to go on every [`LOOK_EVERY`]
+    /// bytes, dead records or live: through a stretch of the file every
+    /// record of which is dead as often as through the live ones, where a
+    /// look at each bucket's buffer written met none, and a refusal ends
+    /// the walk where it is asked. A compact beside a database an image
+    /// replaced so ends a megabyte of its walk after the image -- held to
+    /// that at the shipped [`LOOK_EVERY`] too.
+    #[test]
+    fn a_walk_in_turn_asks_its_out_through_dead_records_too() {
+        struct Looking {
+            asked: std::cell::Cell<usize>,
+            refused_at: usize,
+        }
+        impl ImageOut for Looking {
+            fn write(&mut self, _: &[u8]) -> Result<()> {
+                unreachable!("a walk writes nothing")
+            }
+            fn at(&self) -> u64 {
+                0
+            }
+            fn patch(&mut self, _: u64, _: &[u8]) -> Result<()> {
+                unreachable!("a walk patches nothing")
+            }
+            fn go_on(&self, _: &'static str) -> Result<()> {
+                self.asked.set(self.asked.get() + 1);
+                match self.asked.get() < self.refused_at {
+                    true => Ok(()),
+                    false => Err(Error::Query("told to end".into())),
+                }
+            }
+        }
+        // 300 records of 100 bytes, each written again after them: the
+        // stretch's first half dead.
+        let mut written = Store::new();
+        for pass in 0..2u8 {
+            for id in 1..=300u64 {
+                written.append(OP_PUT, id, &[b'a' + pass; 100]);
+            }
+        }
+        let bytes = written.image();
+        let base: Base = std::sync::Arc::new(bytes.clone());
+        let mut st = Store::new();
+        st.replay_mapped(&base, 0, bytes.len() as u64, &mut |_| {})
+            .unwrap();
+        let dead = (bytes.len() / 2) as u64;
+        assert!(dead > 3 * look_every());
+        let out = Looking {
+            asked: Default::default(),
+            refused_at: usize::MAX,
+        };
+        let mut first = None;
+        let met = st
+            .each_standing(&out, |id, payload| {
+                assert_eq!(payload, [b'b'; 100], "a dead record met");
+                first.get_or_insert((id, out.asked.get()));
+                Ok(())
+            })
+            .unwrap();
+        assert!(met);
+        let (id, asked) = first.expect("a live record met");
+        assert_eq!(id, 1);
+        assert!(
+            asked as u64 >= dead / look_every(),
+            "{asked} looks in the dead half"
+        );
+        assert!(out.asked.get() as u64 >= 2 * dead / look_every() - 1);
+        // Refused at its third look, still in the dead half: no record met.
+        let out = Looking {
+            asked: Default::default(),
+            refused_at: 3,
+        };
+        let mut seen = 0;
+        let r = st.each_standing(&out, |_, _| {
+            seen += 1;
+            Ok(())
+        });
+        assert_eq!(r, Err(Error::Query("told to end".into())));
+        assert_eq!((out.asked.get(), seen), (3, 0));
+        // A replica's writes since its open are in its segments, walked
+        // after the file and asked through alike: each record written a
+        // third time there, every record of the file then dead.
+        for id in 1..=300u64 {
+            st.append(OP_PUT, id, &[b'c'; 100]);
+        }
+        let held: u64 = st.segments.iter().map(|s| s.data.len() as u64).sum();
+        assert!(held > 3 * look_every());
+        let out = Looking {
+            asked: Default::default(),
+            refused_at: usize::MAX,
+        };
+        let mut first = None;
+        let met = st
+            .each_standing(&out, |_, payload| {
+                assert_eq!(payload, [b'c'; 100], "a dead record met");
+                first.get_or_insert(out.asked.get());
+                Ok(())
+            })
+            .unwrap();
+        assert!(met);
+        let file = first.expect("a record of the segments met");
+        let asked = out.asked.get() - file;
+        assert!(
+            asked as u64 >= held / look_every() - 1,
+            "{asked} looks in the segments' {held} bytes"
+        );
+        // Refused at a look in the segments: ended there.
+        let out = Looking {
+            asked: Default::default(),
+            refused_at: file + 2,
+        };
+        let mut seen = 0;
+        let r = st.each_standing(&out, |_, _| {
+            seen += 1;
+            Ok(())
+        });
+        assert_eq!(r, Err(Error::Query("told to end".into())));
+        assert!(
+            seen > 0 && seen < 300,
+            "{seen} of the segments' records met"
+        );
+        // As shipped, a look every mebibyte walked -- the blocks above look
+        // every 4 KiB, a few of their records: 3 200 records of a kibibyte
+        // written twice, 3.1 MiB dead before the first live record and
+        // 6.3 MiB in all.
+        let mut written = Store::new();
+        for pass in 0..2u8 {
+            for id in 1..=3_200u64 {
+                written.append(OP_PUT, id, &[b'a' + pass; 1024]);
+            }
+        }
+        let bytes = written.image();
+        assert_eq!((bytes.len() / 2) >> 20, 3);
+        let base: Base = std::sync::Arc::new(bytes.clone());
+        let mut st = Store::new();
+        st.replay_mapped(&base, 0, bytes.len() as u64, &mut |_| {})
+            .unwrap();
+        let out = Looking {
+            asked: Default::default(),
+            refused_at: usize::MAX,
+        };
+        let mut first = None;
+        ship_looks(true);
+        let met = st.each_standing(&out, |_, _| {
+            first.get_or_insert(out.asked.get());
+            Ok(())
+        });
+        ship_looks(false);
+        assert!(met.unwrap());
+        assert_eq!(first, Some(3), "looks before the first live record");
+        assert_eq!(out.asked.get(), 6, "looks in the whole walk");
     }
 
     /// A test's directory, removed as the test ends, failing or not.

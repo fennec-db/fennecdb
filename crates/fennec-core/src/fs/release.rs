@@ -103,10 +103,6 @@ static RELEASING: Mutex<Releasing> = Mutex::new(Releasing {
 static STEP_SET: AtomicU64 = AtomicU64::new(0);
 static PACE_SET: AtomicU64 = AtomicU64::new(0);
 
-/// How many looks found a file still mapped or not yet alone: a test's
-/// event to wait on, rather than a time.
-static WAITED: AtomicU64 = AtomicU64::new(0);
-
 struct Releasing {
     files: Vec<Old>,
     /// What the files the thread took for its look hold: out of `files`
@@ -138,6 +134,9 @@ struct Old {
     steps: u32,
     /// The looks that found it mapped.
     mapped: u32,
+    /// The looks that found it mapped or not yet alone: a test's event to
+    /// wait on, rather than a time ([`release_waited`]).
+    waited: u32,
     /// When it was first found unmapped, once it was; the paces to skip
     /// before the next look, and how many the last wait skipped.
     unmapped: Option<Instant>,
@@ -386,6 +385,7 @@ pub fn release(file: File) {
         len: m.len(),
         steps: 0,
         mapped: 0,
+        waited: 0,
         unmapped: None,
         skip: 0,
         skipped: 0,
@@ -518,7 +518,7 @@ impl Old {
         if !self.alone {
             if mapped(self.dev, self.ino) {
                 self.mapped += 1;
-                WAITED.fetch_add(1, Ordering::Relaxed);
+                self.waited += 1;
                 self.skipped = (self.skipped * 2).clamp(1, LOOKS_MOST);
                 self.skip = self.skipped;
                 return true;
@@ -527,7 +527,7 @@ impl Old {
             match alone(&self.file) {
                 Some(true) => self.alone = true,
                 Some(false) if since.elapsed() < ALONE_WITHIN => {
-                    WAITED.fetch_add(1, Ordering::Relaxed);
+                    self.waited += 1;
                     return true;
                 }
                 _ => return false,
@@ -571,17 +571,24 @@ pub fn release_in(step: Option<u64>, pace: Option<Duration>) {
 /// 0 for one closed as it was, on a file system off the list or past what
 /// the queue may hold among them -- and how many looks found it mapped
 /// first; `None` while it is not (yet), or for a file no step could cut: a
-/// test's look, of the last 64.
+/// test's look, of the last 64. The record is the last file's of that
+/// number, which the file system gives the next file made once this one
+/// is closed: a test holds the inode until it has read it (`tests::held`).
 #[doc(hidden)]
 pub fn released(ino: u64) -> Option<(u32, u32)> {
     let r = locked(&RELEASING);
     r.done.iter().rev().find(|d| d.0 == ino).map(|d| (d.1, d.2))
 }
 
-/// How many looks so far found a file still mapped, or not yet alone.
+/// How many looks found the file of inode `ino` still mapped, or not yet
+/// alone, while it waits to be let go of; `None` before it is queued, once
+/// it is let go of, and while a look has it. A test's event, of its own
+/// file: counted across every file, the looks at the files of the tests
+/// beside one could end its wait before any look at its own.
 #[doc(hidden)]
-pub fn release_waited() -> u64 {
-    WAITED.load(Ordering::Relaxed)
+pub fn release_waited(ino: u64) -> Option<u32> {
+    let r = locked(&RELEASING);
+    r.files.iter().find(|o| o.ino == ino).map(|o| o.waited)
 }
 
 /// Whether the volume `file` is on is one whose files are let go of in
@@ -651,11 +658,29 @@ mod tests {
         release_steps_on(&File::open(std::env::temp_dir()).unwrap())
     }
 
+    /// A copy of `f`'s descriptor, kept until the test has read what
+    /// [`released`] and [`release_waited`] keep by its inode's number:
+    /// closed, a file's number is the next file's -- ext4 gave it to the
+    /// next file made in the directory at once -- and the tests beside it
+    /// make files there and let go of them. Unheld, one let go of at once
+    /// noted its (0, 0) under the number before this one read its file's
+    /// 7 steps: in CI, and in 4 runs in 3 600 of these tests on two
+    /// threads in Docker beside busy loops. The copy is the same open,
+    /// which a lease does not count as another (as `fs::Scratch` lets go
+    /// of its file); a second open, `O_PATH`'s too (kernel 6.12), is
+    /// refused the lease, and the file closed as it is.
+    fn held(f: &File) -> File {
+        f.try_clone().unwrap()
+    }
+
     /// Mapped, a file is looked at and left whole -- every page of the
     /// mapping read after the looks, which a cut would have made `SIGBUS`
     /// -- and cut in steps once the mapping goes. The look waited on ends
     /// at the file's release too, so that a releaser that never waits on a
-    /// mapping fails here at once.
+    /// mapping fails here at once. Its looks are this file's: counted
+    /// across the files of the tests beside it, the wait could end before
+    /// any look at this one, and the mapping's drop leave none to find it
+    /// mapped. Its inode is held until its record is read ([`held`]).
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn a_file_is_cut_only_once_no_mapping_holds_it() {
@@ -663,12 +688,12 @@ mod tests {
         let (path, f) = made("mapped", 2 << 20);
         let m = super::super::Mapping::of(&f, 2 << 20).unwrap();
         let ino = f.metadata().unwrap().ino();
+        let _held = held(&f);
         std::fs::remove_file(&path).unwrap();
         let steps = steps_here();
-        let waited = release_waited();
         release(f);
-        until("a look finding it mapped, or its release", || {
-            release_waited() >= waited + 3 || released(ino).is_some()
+        until("looks finding it mapped, or its release", || {
+            release_waited(ino) >= Some(3) || released(ino).is_some()
         });
         assert_eq!(released(ino), (!steps).then_some((0, 0)), "under a mapping");
         assert!(AsRef::<[u8]>::as_ref(&m).iter().all(|&b| b == 7));
@@ -686,19 +711,20 @@ mod tests {
 
     /// Open elsewhere -- another process's open is the same to the lease;
     /// this one's is a second open of the file -- it is left whole until
-    /// that open closes, then cut in steps.
+    /// that open closes, then cut in steps. Its inode is held until its
+    /// record is read ([`held`]).
     #[test]
     fn a_file_another_open_holds_is_cut_only_once_that_one_closes() {
         small_steps();
         let (path, f) = made("opened", 2 << 20);
         let other = File::open(&path).unwrap();
         let ino = f.metadata().unwrap().ino();
+        let _held = held(&f);
         std::fs::remove_file(&path).unwrap();
         let steps = steps_here();
-        let waited = release_waited();
         release(f);
-        until("a look finding it open, or its release", || {
-            release_waited() >= waited + 3 || released(ino).is_some()
+        until("looks finding it open, or its release", || {
+            release_waited(ino) >= Some(3) || released(ino).is_some()
         });
         assert_eq!(released(ino), (!steps).then_some((0, 0)), "under an open");
         assert_eq!(other.metadata().unwrap().len(), 2 << 20);
@@ -849,6 +875,7 @@ mod tests {
             len: m.len(),
             steps: 0,
             mapped: 0,
+            waited: 0,
             unmapped: None,
             skip: 1,
             skipped: 1,
@@ -930,7 +957,8 @@ mod tests {
 
     /// Past what the files waiting may hold together, a file is closed as
     /// it is; alone, one is queued whatever its size. A sparse file stands
-    /// for a large one.
+    /// for a large one. Each inode is held until its record is read
+    /// ([`held`]): the large one is closed as `release` returns.
     #[test]
     fn a_file_past_what_the_queue_may_hold_is_closed_as_it_is() {
         small_steps();
@@ -940,11 +968,13 @@ mod tests {
         let (path, f) = made("first", 2 << 20);
         let m = super::super::Mapping::of(&f, 2 << 20).unwrap();
         let first = f.metadata().unwrap().ino();
+        let _first_held = held(&f);
         std::fs::remove_file(&path).unwrap();
         release(f);
         let (path, big) = made("past", 1);
         big.set_len(HELD_MOST).unwrap();
         let ino = big.metadata().unwrap().ino();
+        let _held = held(&big);
         std::fs::remove_file(&path).unwrap();
         release(big);
         assert_eq!(released(ino), Some((0, 0)), "queued past the most");

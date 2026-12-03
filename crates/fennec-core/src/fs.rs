@@ -1846,6 +1846,25 @@ const MADV_WILLNEED: i32 = 3;
 #[cfg(all(any(unix, windows), target_pointer_width = "64"))]
 const TOUCH_STEP: usize = 16 << 20;
 
+#[cfg(all(test, any(unix, windows), target_pointer_width = "64"))]
+thread_local! {
+    /// The steps [`touch`] read on this thread: how a test sees a compact
+    /// stop reading its side file in.
+    static TOUCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The steps [`touch`] read on this thread so far ([`TOUCHED`]).
+#[cfg(all(test, any(unix, windows), target_pointer_width = "64"))]
+pub(crate) fn touched() -> usize {
+    TOUCHED.with(|t| t.get())
+}
+
+/// A step [`touch`] read ([`TOUCHED`]).
+#[cfg(all(test, any(unix, windows), target_pointer_width = "64"))]
+fn touched_step() {
+    TOUCHED.with(|t| t.set(t.get() + 1));
+}
+
 #[cfg(all(unix, target_pointer_width = "64"))]
 impl Mapping {
     /// The first `len` bytes of `file`. A mapping cannot be empty; a file
@@ -2014,14 +2033,22 @@ impl Mapping {
 /// second, the file's old pages it read pushed out meanwhile, and the new
 /// ones gone again by the swap: the 2 s after it ran at 21-39k. Asked for
 /// first, the kernel reads a step in large requests: 0.6 to 0.8 s, and
-/// 90-150k a second after the swap (`make compact-bench`).
+/// 90-150k a second after the swap (`make compact-bench`). `stop` is asked
+/// before each step, and once it says so the rest is left to the reads: a
+/// compact whose database an image replaced meanwhile read a 600 MB side
+/// file in for nothing, 0.3 to 0.4 s.
 #[cfg(all(unix, target_pointer_width = "64"))]
-pub fn touch(m: &crate::store::Base) {
+pub fn touch(m: &crate::store::Base, stop: &dyn Fn() -> bool) {
     let bytes: &[u8] = (**m).as_ref();
     let mut sum = 0u8;
     // A step starts a whole number of steps into the mapping, which starts
     // on a page: what `madvise` asks of an address.
     for from in (0..bytes.len()).step_by(TOUCH_STEP) {
+        if stop() {
+            break;
+        }
+        #[cfg(test)]
+        touched_step();
         let to = (from + TOUCH_STEP).min(bytes.len());
         // Advice: a refusal leaves the reads below to fault the pages in.
         // SAFETY: `from` is inside `bytes`, so the pointer is in bounds, and
@@ -3376,13 +3403,37 @@ mod tests {
         assert_eq!((*mapping).as_ref().len(), 100);
         // Every page of what it covers read: one past the file's end would
         // end this process.
-        touch(&(mapping.clone() as crate::store::Base));
+        touch(&(mapping.clone() as crate::store::Base), &|| false);
         sink.append(&[1, 2, 3]).unwrap();
         sink.sync().unwrap();
         assert_eq!((*mapping).as_ref(), &[7u8; 100][..]);
         assert_eq!(std::fs::read(&path).unwrap()[108..], [1, 2, 3]);
         drop(sink);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A touch asks its stop before each step, and once told reads no
+    /// step more: a compact whose database an image replaced leaves its
+    /// side file's pages there. On both platforms' touch, Windows's asking
+    /// `PrefetchVirtualMemory`.
+    #[cfg(all(any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn a_touch_asks_its_stop_before_each_step() {
+        let base: crate::store::Base = Arc::new(vec![1u8; 3 * TOUCH_STEP]);
+        for (stop_at, asked, read) in [(usize::MAX, 3, 3), (1, 1, 0), (2, 2, 1)] {
+            let looks = std::cell::Cell::new(0);
+            let before = touched();
+            touch(&base, &|| {
+                looks.set(looks.get() + 1);
+                looks.get() >= stop_at
+            });
+            assert_eq!(looks.get(), asked, "told at look {stop_at}");
+            assert_eq!(
+                touched() - before,
+                read,
+                "steps read, told at look {stop_at}"
+            );
+        }
     }
 
     /// What a power cut leaves of a file at every step of an open's cut
@@ -4110,7 +4161,7 @@ mod tests {
         assert_eq!((**base).as_ref().len() as u64, cut);
         // Every page of what it covers read: one past the file's end would
         // end this process.
-        touch(base);
+        touch(base, &|| false);
         assert_eq!(t.stats().documents, 1);
         drop(reader);
         let _ = std::fs::remove_dir_all(&dir);
@@ -4193,7 +4244,7 @@ mod tests {
             .expect("the reader's records are mapped");
         // Every page of what it covers read: one past the file's end would
         // end this process.
-        touch(base);
+        touch(base, &|| false);
         assert!((**base).as_ref().len() <= cut);
         let mut texts: Vec<String> = t
             .store
