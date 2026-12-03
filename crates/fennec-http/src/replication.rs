@@ -1363,14 +1363,17 @@ impl Sink for Tee {
     #[cfg(not(target_arch = "wasm32"))]
     fn write_behind(&mut self, all: bool) -> Option<fennec_core::engine::Durability> {
         let behind = self.file.write_behind(all)?;
-        let Some(noted) = self.feed.note(self.mark()) else {
-            return Some(behind);
-        };
-        let feed = Arc::clone(&self.feed);
-        Some(Box::new(move || {
-            feed.write_noted(Some(noted));
-            behind()
-        }))
+        // Where no times are kept (`Noted` holds nothing), the write as it
+        // was handed out.
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        if let Some(noted) = self.feed.note(self.mark()) {
+            let feed = Arc::clone(&self.feed);
+            return Some(Box::new(move || {
+                feed.write_noted(Some(noted));
+                behind()
+            }));
+        }
+        Some(behind)
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn written_all(&self) -> bool {
