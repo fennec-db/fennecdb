@@ -375,6 +375,46 @@ inside one, and longer than a minute, whose noise alone never sets the
 rate. "Back on its schedule" then judges the server, not the arithmetic
 of an average.
 
+**P6's result.** Four 8-hour runs passed every criterion, two under
+`--sync 250` and two under `--sync always`, each at 50% or 80% of the
+slowest three minutes of its own 30-minute peak. Every run had 0 errors
+and 0 mismatches, 15 kills each verified clean, and every key read back.
+Five of the kills of p6c-s250-80 and of both p6g runs cut a compact. The rows of the runs' starts and
+ends are in `results/soak.tsv`; the minute lines are not, at 82 MB.
+
+| run | commit | rate | operations | longest restart (bound 120 s) | replica back within |
+|---|---|---|---|---|---|
+| p6-s250-50 | 3b42f176 | 1 919/s | 55 266 783 | 3.8 s | |
+| p6c-s250-80 | 36e33d08 | 3 020/s | 86 960 886 | 6.8 s | |
+| p6g-salways-50 | f78c9e8b | 1 598/s | 46 021 567 | 10.4 s | 11.9 s |
+| p6g-salways-80 | f78c9e8b | 2 557/s | 73 634 142 | 5.7 s | 15.1 s (bound 60) |
+
+The two `--sync 250` runs' replicas are not given a figure for coming
+back: their rows hold the restart's and the bound's, and the run passed
+its bound. The peaks were 4 363/s over 30 minutes, 3 775 at its slowest
+(p6c-s250-80), and under `--sync always` 3 830/s, 3 197 at its slowest
+(p6g); 80% of 3 197 is 2 557. At 80% under `--sync always` 183 reads
+through the replica answered 504 in restarts' catch-ups, counted as down,
+not as errors, and the replica compacted 20 times, the longest 65.1 s.
+
+The host is a MacBook Air, 8 cores, 8 GiB, with the servers in Docker
+Desktop; the server's limit is the container's `--memory`, set under the
+file's size, as above. Other processes took a core or more in 31 of
+p6g-salways-50's 480 minutes and 37 of p6g-salways-80's.
+
+**What 80% shows of the host.** At 80% the host is near its limit: 256
+of p6g-salways-80's minutes had a steady p99 of 300 ms or more, and the
+open loop fell up to 20.5 s behind its schedule. That is not judged, and
+the run passed. 50% is the load this host sustains with headroom.
+
+**What the run cannot see.** A server that leaks slower than some 5 MB an
+hour over the 8 hours passes: the leak sizes the memory criterion misses
+at given shares of the hour, and the late leaks from minute 420 on, are
+in "The replica's step" and "The primary's lives pooled" below. The
+next run to make is an 8-hour cell with `--kill-every 0`: with no restart
+each life is the whole run, so the memory and drift checks see 8 hours
+of one process instead of lives of 30 minutes.
+
 **One schedule for every connection.** The open loop's `n`th operation is
 due `n / rate` seconds from the start, and each connection takes the next
 as it is free (`Shared::next`): an operation waits for a connection only

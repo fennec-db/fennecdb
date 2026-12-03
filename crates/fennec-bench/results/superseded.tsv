@@ -40,3 +40,10 @@ ycsb	r2	mongo	measured on other days than the servers beside it: runs rx1-rx3 me
 ycsb	r3	mongo	measured on other days than the servers beside it: runs rx1-rx3 measure every server on one day
 size	hand	fennec-server	the image as a hand figure: tools/size-budgets.json, which CI's build job measures, holds it since #648
 size	hand	fennec-binaries	the binaries as hand figures: tools/size-budgets.json, which CI's build job measures, holds them since #648
+soak	p6b-s250-80	250	a replica memory check that read +1.7% once re-judged, but the run was before #700's look rules; p6c-s250-80 replaces it
+soak	p6c-salways-50	always	run before the fixes of --sync always and failed on errors; p6g-salways-50 replaces it
+soak	p6d-salways-50	always	the last hour's p99 against the first hour's was unsound and its criterion was replaced by #708; p6g-salways-50 replaces it
+soak	p6e-salways-50	always	replica memory judged against a one-minute baseline; p6g-salways-50 replaces it
+soak	p6e-salways-80	always	504s inside the replica's own compaction; p6g-salways-80 replaces it
+soak	p6f-salways-50	always	the replica's compaction ran on a database an image had replaced (#713); p6g-salways-50 replaces it
+soak	p6f-salways-80	always	reads during a whole image after a restart misjudged (#714) and the replica's compaction on a replaced database (#713); p6g-salways-80 replaces it
