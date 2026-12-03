@@ -59,15 +59,15 @@ times as in order.
 
 **[A primary opened again sends the records its file holds, each timed.](../../docs/design/replication.md#a-reopened-primarys-records)**
 A place before the feed's last start (`Notes::started`) is read from the
-file after its image (`Feed::file_tail`), on disk only, each record sent
-with the time `<file>.times` keeps for it and none past the first it keeps
-none for: a gap, its reader sent an image or a 410 as before, a stream
-with nothing timed to send never begun. Times are noted before each write
-to the file (`Feed::note`, from the `Tee`), never in `Feed::push`; a place
-the ring let go of takes an image. They sit behind one pointer beside the
-ring (`Feed::file`), never in the `Ring` nor inline in the feed: either
-moved what each `push` touches, a primary writing 2.6-3% fewer rows. A
-change to what the feed holds owes
+file after its image (`Feed::file_tail`, from the nearest place a reader
+reached, `Notes::places`), on disk only, each record sent with the time
+`<file>.times` keeps for it and none past the first it keeps none for: a
+gap, its reader sent an image or a 410 as before, a stream with nothing
+timed to send never begun. Times are noted before each write to the file,
+bound to where its appends end (`Feed::note`, `Tee::mark`), never in
+`Feed::push`; a place the ring let go of takes an image. They sit behind
+one pointer beside the ring (`Feed::file`), never in the `Ring` nor inline
+in the feed. A change to what the feed holds owes
 `push_stays_within_128_bytes_of_the_ring_lock`,
 `the_times_stay_out_of_the_feed` and a run paired with main's under
 `--sync 250`.

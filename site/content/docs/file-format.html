@@ -183,11 +183,16 @@ appended was appended, so that after a restart it can send its replicas
 the records the file holds with their times (<a
 href="/docs/replication">Replication</a>). It is a head naming the file
 -- its device, inode and a hash of its first 4 KiB -- and a ring of entries
-of 40 bytes, 2.5 MiB at the default buffer, written in place and never
-synced on its own. Beside another file, a copy or a file renamed into the
-place, it is ignored, and a restore or an import removes it. Deleting it
-loses nothing but those times: a replica behind at the next restart is
-sent an image.</p>
+of 56 bytes, 3.5 MiB at the default buffer (made sparse: a few pages where
+a database writes little), written in place and never synced on its own.
+Each entry names where the file ended as it was written and the bytes it
+ended in, and counts only while the file holds those bytes there, so a
+write a crash lost never lends its time to the write made next under its
+number. Beside another file, a copy or a file renamed into the place, it is
+ignored, and a restore or an import removes it. A full disk ends the times
+-- the file is removed and the database's writes go on. Deleting it loses
+nothing but those times: a replica behind at the next restart is sent an
+image.</p>
 </details>
 
 <h2>The graph record</h2>

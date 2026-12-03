@@ -102,13 +102,15 @@ by write from there.</p>
 <p>A primary that restarts — after a crash too — sends a replica behind it
 the writes its file holds after its last compaction as records, each with
 the time it was appended. The file holds no times, so the primary keeps
-them beside it in <code>&lt;file&gt;.times</code> as it writes, without a
-system call or an fsync of their own; a killed process leaves them, and a
+them beside it in <code>&lt;file&gt;.times</code> as it writes, with one
+small write and no fsync of their own; a killed process leaves them, and a
 replica one message short at the kill goes on by records. Where a time is
 missing — the machine lost power before it reached the disk, the file was
-deleted, or a write of a megabyte or more was cut off by the kill before
-its time was kept — the records end there, and the replica is sent an
-image, as one further behind the restart's last compaction is. A
+deleted or the disk filled, or a write of a megabyte or more was cut off by
+the kill before its time was kept — the records end there, and the replica
+is sent an image, as one further behind the restart's last compaction is.
+A time is never sent for a write it was not kept for: one the kill lost
+lends its time to no write made after it under its number. A
 replication stream's head and <code>/_changes</code> read them the same
 way; a node's archive of every tenant is sent each tenant's image after a
 node's restart, as before.</p>

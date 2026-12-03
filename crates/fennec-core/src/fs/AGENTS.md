@@ -26,8 +26,10 @@ and a sink around a file's passes it on.
 **[A record's time is kept beside its file, and names it](../../../../docs/design/replication.md#a-reopened-primarys-records)**
 (`<file>.times`, `times.rs`): written in place with `pwrite`, never
 through a writable mapping -- a store a full disk cannot place is a
-`SIGBUS` -- never grown nor synced as it goes, and read through a
-read-only one. Read only beside the file its head names -- device, inode
+`SIGBUS` -- nor under the database's lock -- a `pwrite` waits on the
+journal a commit holds -- but by whoever writes the file after it, before
+the bytes they time (`times::Writes`); never grown nor synced as it goes,
+and read through a read-only mapping. Read only beside the file its head names -- device, inode
 and a CRC of its first 4 KiB (`times::is`) -- a torn entry ending its
 chain, and an entry only where the file holds the bytes it was noted
 after, where its appends then ended (`Mark::held_by`): a write a crash
