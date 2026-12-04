@@ -200,7 +200,19 @@ found and read) and by hand.
 - `npm audit --omit=dev` for `@fennecdb/web`, `react`, `cloudflare` and
   `langchain` (web has no lockfile and no dependency; its audit is of the one
   npm resolves in a copy). Its JSON is read by `osv_check.py --npm-audit`,
-  failing on high and critical advisories not in the ignore list.
+  failing on high and critical advisories not in the ignore list, and on a
+  file that is not a report: npm writes a failure of its own as JSON too
+  (`{"error": ...}` with no lockfile, a `message` where the registry did not
+  answer) and exits 1 for it as for a finding, so the exit says nothing, and
+  such a file, holding no `vulnerabilities`, was read as clean. The step
+  prints for each directory how many packages npm audited and how many
+  `--omit=dev` left out: every package the lockfile flags dev, a peer that
+  is a devDependency too (`react`, `@langchain/core`) and its tree among
+  them. The report does not record the flag, so the line is its count read
+  under the step's own `--omit=dev`, to which `test_osv_check.py` holds the
+  workflow's command. None of the four has a runtime dependency, so on
+  2026-12-04 it audited 0 of 0, 48, 91 and 12 packages, and asked the registry
+  nothing.
 - `govulncheck` (v1.9.0, `-format json`, on the newest Go: `go 1.22` in
   `go.mod` is the oldest a user may build with, and a standard-library fix is
   theirs to take). The Go module has no `require`, so what it audits is the
