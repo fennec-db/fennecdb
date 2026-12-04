@@ -324,7 +324,11 @@ time at the next open, never data.</p>
     change to the same collection while it builds — another index, a drop —
     fails it with a request to run it again, since what was built no longer
     fits, and so does a second compact while one writes its file; a compact
-    of every collection places no graph when one of them changed. The
+    of every collection places no graph when one of them changed. A
+    collection made while a compact runs does not fail it: the compact
+    carries it into the new file with every row written to it meanwhile --
+    the keys' collection a server makes at a file's first
+    <code>Idempotency-Key</code>'d write among them. The
     vectors written while a graph is built are linked into it in rounds
     beside the queries, and the write lock links at most about 0.1 s of
     them at any <code>m</code> and <code>ef_construction</code>, those of

@@ -725,6 +725,16 @@ file, a disk that will not take the new one -- is tried again at every
 look, logged once and counted in
 <code>fennec_auto_compactions_refused_total</code>.</p>
 
+<p>A collection made while a compact runs -- a client's
+<code>create collection</code>, or one the server makes for itself, such as
+the keys of a file's first <code>Idempotency-Key</code>'d write -- goes into
+the new file with every row written to it meanwhile. An index made on, a
+field added to or dropped from, or a drop of a collection the compact began
+with refuses it, as a <code>400</code> saying <code>the collections changed
+while they were compacted; run `compact` again</code>: what it wrote no
+longer fits. Sent again, it runs; the server's own compact tries again at its
+next look.</p>
+
 <div class="tbl">
 <table>
 <thead><tr><th>Flag</th><th class="n">Default</th><th>What it does</th></tr></thead>

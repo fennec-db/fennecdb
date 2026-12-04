@@ -38,8 +38,16 @@ on a thread, not under the write lock (`map::Teardown`).
 
 **[A lone `create index` or `compact` runs beside the database](../../../../docs/design/storage.md#maintenance-beside-the-database)**
 (`Database::maintain`): every write must pass `Database::note`; a schema
-change meanwhile fails it, and an image adopted meanwhile marks every tail
-changed (`Tails::all_changed`) and [ends a
+change meanwhile fails it -- but for a collection made meanwhile, which a
+compact's rewrite [carries](../../../../docs/design/storage.md#a-collection-made-meanwhile):
+taken at its next look, a round's or the finish's, by the collection ids
+given since (`Database::made_beside`), its schema and counter written after
+the image and its documents copied as the writes made meanwhile are, and a
+drop after them where it went again, before a collection made again under
+its name (`Beside::let_go_of`); an alter or a drop of one it began with,
+or an alter of one made meanwhile once taken, refuses it in the words it
+always had -- and an image adopted meanwhile marks every tail changed
+(`Tails::all_changed`) and [ends a
 compact](../../../../docs/design/storage.md#an-image-ends-a-compact) at its
 next look, read with no lock held (`Replaced`): its stop in the graph
 phase, as its rewrite begins (`begin_beside`), before each collection and
