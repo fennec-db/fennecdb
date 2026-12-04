@@ -268,11 +268,12 @@ file's bytes at a place, with its generation and a hash, so a cut one
 ends the log; the header names the generation, where the file stood
 synced, the file's inode, and a hash of the 4 KB before that point, so a
 log is applied to its own file alone -- not to one renamed into the place,
-even one holding the same bytes -- and the file's device, which nothing
-compares ([below](#what-names-the-file)). `create` applies it
+even one holding the same bytes -- and the file's device, which never
+refuses a log alone ([below](#what-names-the-file)). `create` applies it
 before the file is read or mapped (`synclog::recover`), fsyncs the file
 and wipes the header, so a file cut below the log's end after that open
-is not written over at the next. Everything that renames a file into a
+is not written over at the next; a log it does not apply it wipes too,
+before anything is written, so no log outlives an open to write in force. Everything that renames a file into a
 database's place removes the log first and makes the removal durable --
 `swap_in` after syncing the file it replaces, a restore, a backup
 unsealed, a tenant's import (`fs::forget_sync_log`) -- and syncs the
@@ -302,8 +303,9 @@ the exit. A storage error leaves the log, which may hold what the file
 lacks, and `fennec-shard`'s router catches no signal, so its stop is a
 crash and leaves its directory's log. A log that cannot be made is not
 tried again until the next open, each try being 260 KB of writes. `open_read_only`
-applies none: after a power loss, `fennec types` or a raw copy taken
-before the next open may lack the last durable writes. On macOS
+and `fennec verify` read the log's writes over the file and write neither
+(`synclog::applied`): after a power loss only a raw copy taken before the
+next open may lack the last durable writes. On macOS
 `F_FULLFSYNC` flushes the drive either way, 3.9 ms appended or not, so
 there is no log (`ENABLED`; `fs::keep_sync_log` has a test thread keep
 one). In Docker a durable update went 624 -> 325 us p50 (`make
@@ -322,7 +324,7 @@ fennec-http's tests pass on Linux, where every file keeps one.
 ### What names the file
 
 **Its inode and its bytes, not its device** (`synclog::identity`,
-`naming`, which `recover` and the reader's `applied` both ask). A device
+`names`, which `recover` and the reader's `applied` both ask). A device
 number is the boot's or the mount's, not the file's: a cloud volume
 attached again after its node went down, device-mapper minors, NVMe or
 SCSI probe order with more than one disk, a dynamic major after a kernel
@@ -350,34 +352,77 @@ device:
   `a_log_naming_another_inode_is_not_applied` hold it.
 - *Another database's file copied over the name*, in place (`cp` keeps
   the inode) or after the file was removed: the print, the hash of the
-  4 KB before the generation's start seeded with that place, which no
-  other database's bytes give. The device was the same there too.
+  4 KB before the generation's start seeded with that place, where the
+  two differ there. They need not: two databases begun by the same
+  synced statement hold the same bytes before a first generation's start
+  (the magic and that statement: 24 bytes for `create collection t (n
+  int)`), and a log of the one is then applied over the other's bytes
+  copied over its name -- under the header's device, as the device never
+  refused it either; under another, the other's records past that start
+  refuse it (below). A copy over a
+  live database's name is the operator's to make with the log removed;
+  `fennec restore` and every rename of fennecdb's own remove it first.
   `a_log_names_its_file` and `a_log_whose_print_is_not_the_files_is_not_applied`
-  hold it, the second under the header's device and another.
+  hold the print, the second under the header's device and another.
 - *A file an older binary, or this one, cut below the log's end*: the
   header wiped by the open that applied it. The entries themselves are
   whole by their own hashes and follow each other from the generation's
   start, and a file shorter than that start takes none.
+- *A file that moved on after an open refused its log*: the inode a vfat
+  mount numbered otherwise come back at a later one (below), or a log
+  0.2.0 refused for its device and wrote past. A sink writes its own
+  header only with its first entry, so a session of one sync, or of syncs
+  past an entry, left the refused header in force, and the open that
+  named the file again wrote its entries over every write made since --
+  a row answered durable gone, or after syncs past an entry the open
+  refused as `Corrupt`. An open that writes the file now wipes the header
+  of a log it does not apply, before anything is written (`recover`).
+  0.2.0 does not, so under another device than the header's -- the case
+  0.2.0 refused -- the file's bytes from the generation's start on must
+  also be the log's, or zeros where the file lost them (`lost_only`): a
+  power cut leaves a part of the bytes the log made durable, and zeros
+  where a length reached the disk before them (ext4's unwritten extents,
+  XFS's), where another writer's records are other bytes. A cut that left
+  other bytes there has its log refused, as every build before this one
+  refused it under another device; [the rig](#a-power-cut) renumbers the
+  disk at two of its cuts, and `synclog.py` says where a log is refused
+  so. Under the header's own device that log is applied as 0.2.0 itself
+  would apply it.
+  `a_log_an_open_refuses_is_retired`, `a_log_refused_and_written_past_is_not_applied`
+  and `synclog::tests`' `a_log_an_open_does_not_apply_is_retired` and
+  `under_another_device_the_file_is_held_to_the_log` hold it; each failed
+  without the wipe or without the check -- 20 rows where 1 was answered,
+  and the header still in force.
+- *The file through another name* -- a hard link, the file renamed away
+  and back -- which nothing refuses: the log lies beside one name, as a
+  lock does ([engine.md](engine.md#single-writer)), and a session through
+  another neither applies nor retires it, so the next open by the first
+  name, under the header's device, writes it over that session's writes.
 - *An inode number given again* -- ext4 hands a removed file's number to
   the next file it makes: on one file system, so under the same device,
   which never refused it. An open that makes a file removes any log
-  beside its name, the print refuses another database's bytes, and a copy
-  of this one's -- a restore by `rm` and `cp` -- is rolled forward as a
-  `cp` over the file in place is, with the device compared or not.
+  beside its name, the print refuses another database's bytes where they
+  differ before the generation's start, and a copy of this one's -- a
+  restore by `rm` and `cp` -- is rolled forward as a `cp` over the file
+  in place is, with the device compared or not.
 - *A directory copied to another file system*, the file and its log: the
-  copy's inode is the original's only by chance. Where it is and the
-  print matches, the copy holds the file's bytes as they stood and the
-  log the writes the file lacked, so applying it is what the open would
-  have done on the original; where it is not, the copy reads as its own
-  bytes, as before. The device refused that coincidence, and nothing it
+  copy's inode is often the original's -- a fresh file system numbers in
+  creation order, and `cp -a` onto a new ext4 gave the copy the original's
+  14 -- and its device another, so the file is held to the log's bytes
+  too (above). Where the inode is the same and the print matches, the
+  copy holds the file's bytes as they stood and the log the writes the
+  file lacked, so applying it is what the open would have done on the
+  original; where it is not, the copy reads as its own bytes, as before. The device refused that coincidence, and nothing it
   refused was wrong to apply.
 
 The header keeps its layout -- version 2, which 0.2.0 wrote and reads --
 and still holds the device, written as before: 0.2.0 compares it, so a
 log this build leaves is applied by 0.2.0 on the boot that wrote it, and
-a log 0.2.0 left is applied by this build whatever device it names
-(`compat::`'s fixture logs, written on a macOS volume, are stamped with
-their copy's inode alone and opened under the test machine's device).
+a log 0.2.0 left is applied by this build under any device, under another
+than its header's only where the file holds the log's bytes or zeros past
+its start (above; `compat::`'s fixture logs, written on a macOS volume,
+are stamped with their copy's inode alone and opened under the test
+machine's device).
 `synclog::tests::a_log_is_applied_under_another_device_number` and
 `tests/synclog.rs`'s `a_log_is_applied_after_the_device_was_renumbered`
 write a header as another boot would -- the device another number, the
@@ -394,7 +439,9 @@ once mounted again after another image's files were read; on exfat 125,
 then 131 -- and libfuse's high-level API numbers a FUSE file system's
 inodes itself unless told `use_ino`. A database on such a file system
 under Linux -- a removable card, a stick -- loses what its log alone held
-at a power cut, as every Linux file did before this fix. Naming the file
+at a power cut, as every Linux file did before this fix; the open that
+refused the log retires it, so the mount that numbers the file as before
+does not write it over what was written since. Naming the file
 there would take what the file and its log share and no rename carries,
 such as an id written into both: a new header, which this fix did not
 need.

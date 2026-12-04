@@ -59,17 +59,17 @@ held to it (`DataType::depth`), no reader of a type recursing.
 
 **[A durable write syncs a log beside the file, not the file](../../docs/design/durability.md#the-sync-log)**
 (Linux and Android, `synclog.rs`), applied by inode and print, never by
-device (`synclog::naming`). Whatever renames a file into a database's
-place gives it that file's mode (`fs::mode_like`), removes the log first,
-durably (`fs::forget_sync_log`), and syncs the directory after
-(`fs::sync_dir`). [Every file is made `0600`, a directory `0700`, by the
-call that makes it](../../docs/design/durability.md#files-modes)
+device alone, and spent by any open to write. Whatever renames a file
+into a database's place gives it that file's mode (`fs::mode_like`),
+removes the log first, durably (`fs::forget_sync_log`), and syncs the
+directory after (`fs::sync_dir`). [Every file is made `0600`, a
+directory `0700`, by the call that makes it](../../docs/design/durability.md#files-modes)
 (`fs::private`), never narrowed after; a log made takes its database's
 mode and a lock its writers' bits, a group's only in its group
-(`fs::kept_mode`). A clean close removes the log once
-the file is synced, and begins none after: what exits holding a database it
-never drops -- a server's shutdown -- asks for it (`Database::close_log`),
-and a sink around a file's passes it on.
+(`fs::kept_mode`). A clean close syncs the file, then removes the log,
+and begins none after: an exit that never drops its database, a server's
+shutdown, asks for it (`Database::close_log`), a sink around a file's
+passing it on.
 
 ### The HNSW graph
 

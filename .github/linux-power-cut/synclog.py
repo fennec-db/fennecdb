@@ -15,10 +15,12 @@ library alone, and it writes nothing. It reads the log as `naming` and
 `recover` read it -- the header's magic, version and hash, the file's
 inode, the fingerprint of the 4 KiB before the generation's start, then
 each entry whole by its hash, from where the last one ended -- so a change
-to the log's format changes this file too. The device the header holds is
-compared by nothing, a boot's number and not the file's (`identity`): a
-log written under another than the file's now says so, which vm.sh holds
-the boots it renumbers the data disk at to.
+to the log's format changes this file too. The device the header holds
+never refuses a log alone, a boot's number and not the file's
+(`identity`): a log written under another than the file's now says so,
+which vm.sh holds the boots it renumbers the data disk at to, and is
+applied only where the file from the generation's start on holds the
+log's bytes or zeros (`names`, `lost_only`).
 """
 
 import os
@@ -91,7 +93,7 @@ def main():
             print("PUTBACK 0")
             return
         at, pos = base, HEAD
-        entries = differ = past = 0
+        entries = differ = past = foreign = 0
         while pos + ENTRY_HEAD <= len(log):
             u32 = lambda i: int.from_bytes(log[pos + i : pos + i + 4], "little")
             u64 = lambda i: int.from_bytes(log[pos + i : pos + i + 8], "little")
@@ -107,8 +109,16 @@ def main():
             if held != body:
                 differ += 1
                 past += max(0, at + n - max(size, at))
+                foreign += any(b and b != c for b, c in zip(held, body))
             at += n
             pos += ENTRY_HEAD + n
+    if moved and foreign:
+        print(
+            f"a live log of generation {gen} from byte {base}, under device {dev} and the file now on {st.st_dev}, "
+            f"and {foreign} of its entries are not in the file as written nor lost from it: none applied, the open retires it"
+        )
+        print("PUTBACK 0")
+        return
     print(
         f"a live log of generation {gen} naming the file, from byte {base}: {entries} entries whole to byte {at}; "
         f"the file {size} bytes, {differ} of the entries not in it as written, {past} bytes of them past its end"
