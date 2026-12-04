@@ -727,8 +727,9 @@ pub fn written_then_compacted(path: &Path, name: &str) {
 /// machine that went down. The device the header holds beside it is the
 /// release's machine's, left so: a boot may number the file's device
 /// otherwise, and a log is applied whatever device it names
-/// (`synclog::identity`) -- here a macOS volume's, under any other
-/// volume's tests. The header's hash is the log's own (`synclog::hash`), a
+/// (`synclog::identity`), under another than the file's where the file
+/// past the log's start holds the log's bytes or zeros (`synclog::names`)
+/// -- here a macOS volume's, under any other volume's tests. The header's hash is the log's own (`synclog::hash`), a
 /// part of its format: a build that read another would refuse the stamped
 /// log, and the answers would show it.
 #[cfg(unix)]
