@@ -606,12 +606,44 @@ class Night(unittest.TestCase):
         self.assertEqual(len(self.rows("replication.tsv")), 4)
         self.assertEqual(len(self.rows("base", "replication.tsv")), 4)
 
+    def results(self, *path):
+        return os.path.join(self.repo, "crates", "fennec-bench", "results", *path)
+
     def test_a_cell_past_the_bar_ends_the_run_with_1_and_the_table(self):
         self.preflight()
+        # The base's runs beside an earlier candidate, on a slower night:
+        # read into this night's median they would be the figure the
+        # candidate is held to, and its cell within it.
+        os.makedirs(self.results("base"))
+        with open(self.results("base", "requests.tsv"), "w", encoding="utf-8") as f:
+            f.write("run\tcommit\tmachine\tdate\tfamily\tcell\tmetric\tvalue\n" + "".join(
+                f"ab-0a0b0c0d-base-{i}\t{self.base[:8]}\tm\t2026-01-01\trequests\thttp:get_by_id:1_client\tp50_us\t40\n"
+                for i in (1, 2)))
         status, out = self.night(TOY_WORSE="requests")
         self.assertEqual(status, 1, out)
         self.assertRegex(out, r"requests +http:get_by_id:1_client +p50_us .* FAIL")
+        self.assertIn(f"2 runs of {self.base[:8]} under base/ have no mate at {self.cand[:8]} and are not read", out)
         self.assertEqual(out.splitlines()[-1], "night-ab: END: complete: a cell past its bar, the table above")
+
+    def test_a_unit_with_no_row_is_missing_beside_the_unit_it_shares_a_file_with(self):
+        self.preflight()
+        status, out = self.night()
+        self.assertEqual(status, 0, out)
+        # The failover's rows gone from both sides, the replica's left in
+        # the file: every pair is marked, and the night is not whole.
+        for path in (self.results("replication.tsv"), self.results("base", "replication.tsv")):
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines(keepends=True)
+            self.assertTrue(any("\tfailover_kill:" in line for line in lines))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("".join(line for line in lines if "\tfailover_kill:" not in line))
+        status, out = self.night()
+        self.assertEqual(status, 3, out)
+        self.assertEqual(self.turns().count(("failover", "base")), 2)
+        self.assertIn("MISSING: no cell of failover (replication.tsv) has 2 runs on both sides", out)
+        self.assertNotIn("no cell of replica ", out)
+        self.assertEqual(out.splitlines()[-1],
+                         "night-ab: END: complete, but the comparison is missing runs, the table above")
 
     def test_stopped_in_a_unit_it_leaves_nothing_running_and_the_pair_owed(self):
         self.preflight()

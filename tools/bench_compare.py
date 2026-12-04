@@ -15,6 +15,14 @@ run's cell measured again counts as its last line, a cell its run marked
 `failed` or `env_failed` counts in none, and a run superseded.tsv names
 (family, run, the cell's leading fields) is left out.
 
+A base run is read only beside its mate. A night records a pair as
+`<run>-base-<n>` and `<run>-cand-<n>`, and `<run>-base-<n>` counts where
+`<run>-cand-<n>` is a run at the candidate's commit in the same family's
+file, and for no cell superseded.tsv names that mate for. The base's runs
+beside another candidate -- the one before a fix, rc.1's under rc.2 -- are
+another night's and widen no spread here: never the base on one night and
+the candidate on another. How many were left out is said on stderr.
+
 A cell is a `(family, cell, metric)`. Each side's figure is the median of
 its runs (the upper of the two middle ones of an even number, as the pages
 take it) and its spread is its runs' range over that median. A metric has a
@@ -27,8 +35,9 @@ alone has is `new`; a metric with no direction (a count of the run itself, a
 worst latency no page states) is shown with `--all` and never judged.
 
 Exit status: 0 every judged cell within its bar and none missing; 1 a cell
-past its bar; 3 no cell past its bar but runs missing, a blocking family
-with no cell among them.
+past its bar; 3 no cell past its bar but runs missing, a unit the night
+owes (`UNITS`) with no cell judged among them: five files hold nine units,
+and one with no row on either side is in no cell to be missing.
 
 `--format notes` is the table a release's notes carry: a line a cell, its
 headline metric, both medians, the change and the bar. `--supersede` prints
@@ -47,11 +56,24 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESULTS = os.path.join(REPO, "crates", "fennec-bench", "results")
 COLUMNS = ("run", "commit", "machine", "date", "family", "cell", "metric", "value")
-# The families a release's night must hold, as the pages state them: YCSB
-# (in process, the server, the server in Docker), scale-bench (`vector`),
-# BEIR, requests and the round trip (`requests`), replica-bench
-# (`replication`).
-BLOCKING = ("ycsb", "vector", "beir", "requests", "replication")
+# The units a release's night must hold, as the pages state them and as
+# run-ab.sh names them: the results family a unit's rows are of and what
+# the leading field of its cells is. A unit, not a file: YCSB against the
+# server shares `ycsb` with YCSB in process, the round trip `requests`
+# with the requests, the failover `replication` with the replica, and a
+# unit neither side measured is a cell of neither to be found missing.
+UNITS = (
+    ("ycsb-fennec", "ycsb", r"fennec"),
+    ("ycsb-server", "ycsb", r"server"),
+    ("ycsb-server-docker", "ycsb", r"server-docker"),
+    ("scale", "vector", r"scale_\w+"),
+    ("beir", "beir", r"[^:]+"),
+    ("requests", "requests", r"http"),
+    ("roundtrip", "requests", r"fennec-server-\w+"),
+    ("replica", "replication", r"replica"),
+    ("failover", "replication", r"failover_kill"),
+)
+FAMILIES = tuple(collections.OrderedDict((family, None) for _, family, _ in UNITS))
 RUNS = 3
 BAR = 3.0
 
@@ -149,6 +171,34 @@ def runs_of(rows, named, commit=None):
         except ValueError:
             pass
     return out
+
+
+def mate(run):
+    """The candidate's run a base run was measured beside, by the ids a
+    night gives a pair; None for a run no night named."""
+    m = re.fullmatch(r"(.+)-base-(\d+)", run)
+    return f"{m.group(1)}-cand-{m.group(2)}" if m else None
+
+
+def sides(results, families, base, candidate):
+    """Both sides' runs as the comparison reads them, and the base's runs
+    it leaves out: the ones at its commit with no mate at the candidate's."""
+    named = superseded(results)
+    base_rows, cand_rows = [], []
+    for family in families:
+        base_rows += read(os.path.join(results, "base", family + ".tsv"))
+        cand_rows += read(os.path.join(results, family + ".tsv"))
+    nights = {(r["family"], r["run"]) for r in cand_rows if same_commit(r["commit"], candidate)}
+    beside, other = [], set()
+    for r in base_rows:
+        if not same_commit(r["commit"], base):
+            continue
+        with_run = mate(r["run"])
+        if (r["family"], with_run) not in nights:
+            other.add(r["run"])
+        elif not is_superseded(named, r["family"], with_run, r["cell"]):
+            beside.append(r)
+    return runs_of(beside, named, base), runs_of(cand_rows, named, candidate), sorted(other)
 
 
 def median(values):
@@ -301,7 +351,9 @@ def main(argv=None):
     ap.add_argument("--base", required=True, help="the commit of the release before, as the rows name it")
     ap.add_argument("--candidate", required=True, help="the candidate's commit")
     ap.add_argument("--results", default=RESULTS, help="the results directory, the tree's unless given")
-    ap.add_argument("--families", default=",".join(BLOCKING), help="the families held, comma-separated")
+    ap.add_argument("--units", help="the units held, comma-separated, each owing a cell with the runs on both "
+                    "sides: every unit of the families read unless given (" + " ".join(u[0] for u in UNITS) + ")")
+    ap.add_argument("--families", help="the results families read, comma-separated: the held units' unless given")
     ap.add_argument("--runs", type=int, default=RUNS, help="the runs a side owes a cell")
     ap.add_argument("--bar", type=float, default=BAR, help="the least bar, in percent")
     ap.add_argument("--format", choices=("text", "markdown", "notes"), default="text")
@@ -311,14 +363,19 @@ def main(argv=None):
     for name in ("base", "candidate"):
         if not re.fullmatch(r"[0-9a-f]{7,40}", getattr(args, name)):
             ap.error(f"--{name} is a commit as the rows name it, 7 to 40 hex digits")
-    families = [f for f in args.families.split(",") if f]
-    named = superseded(args.results)
-    base_rows, cand_rows = [], []
-    for family in families:
-        base_rows += read(os.path.join(args.results, "base", family + ".tsv"))
-        cand_rows += read(os.path.join(args.results, family + ".tsv"))
-    base = runs_of(base_rows, named, args.base)
-    cand = runs_of(cand_rows, named, args.candidate)
+    families = None if args.families is None else [f for f in args.families.split(",") if f]
+    if args.units is None:
+        families = list(FAMILIES) if families is None else families
+        held = [u for u in UNITS if u[1] in families]
+    else:
+        names = [u for u in args.units.split(",") if u]
+        for name in names:
+            if name not in [u[0] for u in UNITS]:
+                ap.error(f"--units: no unit {name}: " + " ".join(u[0] for u in UNITS))
+        held = [u for u in UNITS if u[0] in names]
+        if families is None:
+            families = [f for f in FAMILIES if f in [u[1] for u in held]]
+    base, cand, other = sides(args.results, families, args.base, args.candidate)
     if args.supersede:
         lines, bare = owed(args.results, families, args.candidate, cand)
         print("\n".join(lines))
@@ -331,7 +388,9 @@ def main(argv=None):
     failed = [c for c in judged if c.verdict == "FAIL"]
     missing = [c for c in judged if c.verdict == "MISSING"]
     new = [c for c in judged if c.verdict == "new"]
-    empty = [f for f in families if not any(c.family == f and c.verdict in ("pass", "FAIL") for c in judged)]
+    empty = [(unit, family) for unit, family, leading in held
+             if not any(c.family == family and c.verdict in ("pass", "FAIL")
+                        and re.fullmatch(leading, c.cell.split(":")[0]) for c in judged)]
     shown = cells if args.all else [c for c in judged if c.verdict in ("FAIL", "MISSING")]
     if args.format == "notes":
         shown = headlines(cells)
@@ -348,8 +407,11 @@ def main(argv=None):
     else:
         print(summary + ".\n")
         print(markdown_table(shown, args.base, args.candidate))
-    for family in empty:
-        print(f"MISSING: no cell of {family} has {args.runs} runs on both sides", file=sys.stderr)
+    if other:
+        print(f"{len(other)} runs of {args.base} under base/ have no mate at {args.candidate} and are not read, "
+              f"another night's: {', '.join(other[:6])}{' ...' if len(other) > 6 else ''}", file=sys.stderr)
+    for unit, family in empty:
+        print(f"MISSING: no cell of {unit} ({family}.tsv) has {args.runs} runs on both sides", file=sys.stderr)
     if failed:
         return 1
     if missing or empty:

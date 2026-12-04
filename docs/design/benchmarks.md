@@ -3434,9 +3434,18 @@ both sides as the pages read a results file -- a run's cell measured again
 its last line, a cell its run marked `failed` in none, a superseded run
 left out; a test holds its reading of this tree's results to
 `site/build.py`'s medians -- and only the rows at the two commits, a
-`-dirty` build's at neither. A cell is a `(family, cell, metric)`; a
-side's figure is the median of its runs, its spread their range over that
-median. A metric's direction is its name's (`DIRECTIONS`): operations,
+`-dirty` build's at neither. Of the base's it reads a run only beside its
+mate: `<RUN>-base-<n>` counts where `<RUN>-cand-<n>` is a run at the
+candidate's commit in the same family's file, and for no cell
+`superseded.tsv` names that mate for. `results/base/` keeps the base's
+runs of every night -- beside a first candidate, beside the one a fix
+made of it, rc.1's under rc.2's -- and read by commit alone they joined
+one median and one spread: two nights 10% apart made an 11% bar, under
+which a cell 5% worse than its own night's base passed. Never the base on
+one night and the candidate on another holds in the reading as in the
+running; the runs left out are counted on stderr. A cell is a `(family,
+cell, metric)`; a side's figure is the median of its runs, its spread
+their range over that median. A metric's direction is its name's (`DIRECTIONS`): operations,
 queries, rows and writes a second, nDCG and recall up; a latency, a load
 or catch-up time, memory and disk down; a count of the run itself, the
 probe, a worst latency and a p95, which no page states, none -- shown with
@@ -3445,9 +3454,16 @@ than the base's by more than the larger of the two spreads and 3%; with
 fewer than three runs on a side, or where the base has it and the
 candidate has not, it is `MISSING`, never a pass; one the candidate alone
 has is `new`. The exit status is 0 with every judged cell within its bar,
-1 with one past it, 3 with none past it and a run missing -- a blocking
-family with no cell on both sides among them. `--format notes` is the
-table a release's notes carry, a line a cell by its headline metric.
+1 with one past it, 3 with none past it and a run missing -- a unit with
+no cell judged among them. The units held are the nine above (`UNITS`:
+each by its family and the leading field of its cells, `server` or
+`server-docker`, `http` or `fennec-server-<where>`, `replica` or
+`failover_kill`), the night naming the ones it measured (`--units`): five
+files hold nine units, and one neither side measured -- the round trip
+beside the requests, the failover beside the replica -- is a cell of
+neither side to be found missing, which a look at each file passed.
+`--format notes` is the table a release's notes carry, a line a cell by
+its headline metric.
 
 **A run.** Resumable by pair: a pair recorded leaves a mark under
 `WORK/done`, its run id's and its two commits', and a run started again

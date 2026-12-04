@@ -44,21 +44,19 @@ class Night:
         self.write(family + ".tsv",
                    [row(f"ab-cand-{i}", CAND, cell, metric, v, family) for i, v in enumerate(cand, 1)])
 
-    def compare(self, *args, families="ycsb"):
+    def compare(self, *args, families="ycsb", units="", candidate=CAND):
+        """The tool over `families`, holding `units`: none unless given, a
+        test's cells being whatever it names them (None: the tool's own)."""
         out, err = io.StringIO(), io.StringIO()
+        held = [] if units is None else ["--units", units]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            status = bc.main(["--base", BASE, "--candidate", CAND, "--results", self.path,
-                              "--families", families, *args])
+            status = bc.main(["--base", BASE, "--candidate", candidate, "--results", self.path,
+                              "--families", families, *held, *args])
         return status, out.getvalue(), err.getvalue()
 
-    def cells(self, families=("ycsb",)):
-        named = bc.superseded(self.path)
-        base, cand = [], []
-        for family in families:
-            base += bc.read(os.path.join(self.path, "base", family + ".tsv"))
-            cand += bc.read(os.path.join(self.path, family + ".tsv"))
-        got = bc.compare(bc.runs_of(base, named, BASE), bc.runs_of(cand, named, CAND))
-        return {(c.cell, c.metric): c for c in got}
+    def cells(self, families=("ycsb",), candidate=CAND):
+        base, cand, _ = bc.sides(self.path, families, BASE, candidate)
+        return {(c.cell, c.metric): c for c in bc.compare(base, cand)}
 
 
 class Compare(unittest.TestCase):
@@ -164,7 +162,7 @@ class Compare(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             status = bc.main(["--base", BASE + "0" * 32, "--candidate", CAND + "f" * 32,
-                              "--results", n.path, "--families", "ycsb"])
+                              "--results", n.path, "--families", "ycsb", "--units", ""])
         self.assertEqual(status, 0, out.getvalue())
 
     def test_a_cell_is_read_as_the_pages_read_it(self):
@@ -202,13 +200,86 @@ class Compare(unittest.TestCase):
         self.assertEqual(n.cells()[("x:lost", "ops_s")].verdict, "MISSING")
         self.assertEqual(n.compare()[0], 3)
 
-    def test_a_blocking_family_with_no_cell_is_missing(self):
+    def test_the_bases_runs_of_another_night_are_not_read(self):
+        """Never the base on one night and the candidate on another: a
+        second candidate is held to the base's runs measured beside it, not
+        to those beside the first, which would widen the base's spread --
+        and the bar -- to the distance between two nights."""
         n = Night(self)
-        n.runs("x:1", "ops_s", (1000, 1000, 1000), (1000, 1000, 1000))
-        status, _, err = n.compare(families="ycsb,vector")
+        cell, first, second = "server:durable:A:16", "aaaaaaa1", "bbbbbbb2"
+        nights = ((first, (900, 905, 910), (900, 905, 910)), (second, (1000, 1005, 1010), (950, 955, 960)))
+        for cand, base_values, cand_values in nights:
+            n.write(os.path.join("base", "ycsb.tsv"),
+                    [row(f"ab-{cand}-base-{i}", BASE, cell, "ops_s", v) for i, v in enumerate(base_values, 1)])
+            n.write("ycsb.tsv", [row(f"ab-{cand}-cand-{i}", cand, cell, "ops_s", v) for i, v in enumerate(cand_values, 1)])
+        # Read by commit alone the base is 6 runs 11% apart, and 4.5% worse passes.
+        c = n.cells(candidate=second)[(cell, "ops_s")]
+        self.assertEqual((c.base, c.base_runs, c.cand, c.verdict), (1005, 3, 955, "FAIL"))
+        self.assertAlmostEqual(c.base_spread, 10 / 1005)
+        self.assertAlmostEqual(c.bar, 0.03)
+        status, out, err = n.compare(candidate=second)
+        self.assertEqual(status, 1, out)
+        self.assertIn(f"3 runs of {BASE} under base/ have no mate at {second} and are not read", err)
+        self.assertIn(f"ab-{first}-base-1, ab-{first}-base-2, ab-{first}-base-3", err)
+        # The first candidate's night is still its own.
+        c = n.cells(candidate=first)[(cell, "ops_s")]
+        self.assertEqual((c.base, c.base_runs, c.cand, c.verdict), (905, 3, 905, "pass"))
+        self.assertEqual(n.compare(candidate=first)[0], 0)
+        # A run no night named, and the base's half of a pair whose other
+        # half was retired, are beside nothing.
+        n.write(os.path.join("base", "ycsb.tsv"), [row("stray", BASE, cell, "ops_s", 5000)])
+        n.write("superseded.tsv", [f"ycsb\tab-{second}-cand-3\tserver\tits machine was busy"],
+                head="family\trun\tcell\twhy")
+        c = n.cells(candidate=second)[(cell, "ops_s")]
+        self.assertEqual((c.base_runs, c.cand_runs, c.base, c.verdict), (2, 2, 1005, "MISSING"))
+        self.assertEqual(bc.mate("ab-1a2b3c4d-base-12"), "ab-1a2b3c4d-cand-12")
+        self.assertIsNone(bc.mate("ab-1a2b3c4d-cand-1"))
+
+    def test_a_unit_with_no_cell_is_missing(self):
+        """Nine units in five files: a unit neither side measured is a cell
+        of neither, and is missing all the same."""
+        n = Night(self)
+        for family, cell, metric in (("ycsb", "fennec:durable:A:1", "ops_s"),
+                                     ("vector", "scale_1m_128:fennec-server", "load_s"),
+                                     ("beir", "scifact:match", "ndcg10"),
+                                     ("requests", "http:get_by_id:1_client", "p50_us"),
+                                     ("replication", "replica:catch_up_100000_128", "applied_s")):
+            n.runs(cell, metric, (10, 10, 10), (10, 10, 10), family)
+        everything = ",".join(bc.FAMILIES)
+        status, out, err = n.compare(families=everything, units=None)
+        self.assertEqual(status, 3, out)
+        self.assertIn("5 cells judged, 5 within the bar", out)
+        self.assertEqual([line.split(" ")[4] for line in err.splitlines()],
+                         ["ycsb-server", "ycsb-server-docker", "roundtrip", "failover"])
+        self.assertIn("MISSING: no cell of roundtrip (requests.tsv) has 3 runs on both sides", err)
+        # The units asked for are the ones held, and their families read.
+        self.assertEqual(n.compare(families=everything, units="ycsb-fennec,scale,beir,requests,replica")[0], 0)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = bc.main(["--base", BASE, "--candidate", CAND, "--results", n.path, "--units", "beir,failover"])
         self.assertEqual(status, 3)
-        self.assertIn("no cell of vector", err)
-        self.assertEqual(bc.BLOCKING, ("ycsb", "vector", "beir", "requests", "replication"))
+        self.assertIn("2 cells judged", out.getvalue())
+        self.assertEqual(err.getvalue().count("MISSING"), 1)
+        # Each with a cell of its own, the night is whole: a unit's cells
+        # are told from its file's others by their leading field.
+        for family, cell, metric in (("ycsb", "server:durable:A:1", "ops_s"),
+                                     ("ycsb", "server-docker:durable:A:1", "ops_s"),
+                                     ("requests", "fennec-server-docker:read", "round_trip_us"),
+                                     ("replication", "failover_kill:sync_always", "acked_writes_s")):
+            n.runs(cell, metric, (10, 10, 10), (10, 10, 10), family)
+        status, out, err = n.compare(families=everything, units=None)
+        self.assertEqual((status, err), (0, ""), out)
+        # One short of a run on a side is no cell of its unit either.
+        n.write("ycsb.tsv", [row("ab-cand-3", CAND, "server-docker:durable:A:1", "failed", 1)])
+        status, _, err = n.compare(families=everything, units=None)
+        self.assertEqual(status, 3)
+        self.assertIn("no cell of ycsb-server-docker", err)
+        self.assertEqual([u[0] for u in bc.UNITS],
+                         ["ycsb-fennec", "ycsb-server", "ycsb-server-docker", "scale", "beir", "requests", "roundtrip",
+                          "replica", "failover"])
+        self.assertEqual(bc.FAMILIES, ("ycsb", "vector", "beir", "requests", "replication"))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            bc.main(["--base", BASE, "--candidate", CAND, "--results", n.path, "--units", "tpcc"])
 
     def test_a_base_of_zero(self):
         n = Night(self)

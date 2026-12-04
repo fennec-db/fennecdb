@@ -334,17 +334,6 @@ minutes() {
 }
 settle_minutes=$(((GAP + 60 + 59) / 60))
 
-# The results' family a unit's rows are of, as the comparison names it.
-family_of() {
-    case $1 in
-    ycsb-*) echo ycsb ;;
-    scale) echo vector ;;
-    beir) echo beir ;;
-    requests | roundtrip) echo requests ;;
-    *) echo replication ;;
-    esac
-}
-
 # KB of disk a unit needs before it starts: YCSB's file between two
 # compactions and an image beside it, the scale run's file and its graph.
 need_kb() {
@@ -1161,18 +1150,17 @@ if [ "$owed" != 0 ]; then
     ab_end="$owed pairs owed"
     exit 3
 fi
-families=
+# The comparison holds the units this night measured, each owing a cell
+# with the runs on both sides -- a unit, not the results file it shares
+# with another -- and reads the base's runs beside this candidate's alone.
+held=
 for unit in $units; do
-    f=$(family_of "$unit")
-    case ",$families," in
-    *",$f,"*) ;;
-    *) families="$families${families:+,}$f" ;;
-    esac
+    held="$held${held:+,}$unit"
 done
 say "every pair is measured; the comparison:"
 c=0
 python3 tools/bench_compare.py --base "$base_short" --candidate "$cand_short" --results "$results" \
-    --runs "$RUNS" --families "$families" || c=$?
+    --runs "$RUNS" --units "$held" || c=$?
 if [ "$ab_mode" = --dry ]; then
     case $c in
     0 | 1 | 3)

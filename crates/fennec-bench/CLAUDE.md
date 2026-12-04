@@ -22,9 +22,11 @@ as printed. [A release's night](../../docs/design/benchmarks.md#the-night)
 (`ycsb/run-ab.sh`) measures the candidate and the release before in turns,
 pair by pair, both built by this tree's compiler pin, never one side on
 another night; the base's rows go to `results/base/`, which no page's
-median reads, and `tools/bench_compare.py` fails a cell whose median is
+median reads, and `tools/bench_compare.py` reads a base run only beside
+its pair's run at the candidate's commit and fails a cell whose median is
 worse than the base's by more than the larger of the two sides' run
-spreads and 3%, a cell short of three runs a side never passing.
+spreads and 3%, a cell short of three runs a side never passing, nor a
+night with a unit of its nine that has no cell.
 
 **[A pull request is held to its base in instructions and heap bytes an op, and in I/O to the call.](../../docs/design/benchmarks.md#the-gate)**
 CI's `perf (count)` counts each workload of
