@@ -26,19 +26,30 @@ and a sink around a file's passes it on.
 **[A record's time is kept beside its file, and names it](../../../../docs/design/replication.md#a-reopened-primarys-records)**
 (`<file>.times`, `times.rs`): written in place with `pwrite`, never
 through a writable mapping -- a store a full disk cannot place is a
-`SIGBUS` -- nor under the database's lock -- a `pwrite` waits on the
-journal a commit holds -- but by whoever writes the file after it, before
-the bytes they time (`times::Writes`); never grown nor synced as it goes,
-and read through a read-only mapping. Read only beside the file its head names -- device, inode
-and a CRC of its first 4 KiB (`times::is`) -- a torn entry ending its
-chain, and an entry only where the file holds the bytes it was noted
-after, where its appends then ended (`Mark::held_by`): a write a crash
-lost lends its time to no write under its number, whoever wrote it. An
-open to write cuts what the file does not hold before the database
-serves, synced only where it cut (`Writer::open`); an error writing them
-ends them, the file removed, never the database's writes
-(`FileTimes::end`); an open whose sink keeps none removes them durably
-(`Sink::keeps_times`, `fs::open_with`), and `forget_sync_log` too. A new
-way to write or replace a database's file keeps them or removes them;
-`times::tests` hold the cut, a gap, a torn entry, an entry ahead of its
-bytes and a file renamed in.
+`SIGBUS` -- never grown nor synced as it goes, and read through a
+read-only mapping. A note's entries are written after the database's lock
+-- a `pwrite` waits on the journal a commit holds -- by whoever then writes
+the file, before that write (`times::Writes`); under it only where the
+sink writes the file there (`Tee::note_now`: a sync, a rewrite, an image
+adopted, a close) and where an open or a replaced file settles them
+(`Writer::open`). Each entry goes out in one `Writes` alone, never written
+again with other words (`Writer::writes`): they reach the file in any
+order, before or after the bytes they time -- a durability writes every
+writer's pending bytes -- and one that never does is a gap. Read only
+beside the file its head names -- device, inode and a CRC of its first 4
+KiB (`times::is`) -- a torn entry ending its chain, and an entry only
+where the file holds the bytes it was noted after, where its appends then
+ended (`Mark::held_by`): a write a crash lost lends its time to no write
+under its number, whoever wrote it. An open to write reads every slot and
+moves the epoch past every one the ring holds before the database serves,
+so no entry past the one it keeps counts again -- past the file's end,
+past a gap, on its way from a writer before (`times::kept`); an entry of
+an epoch before that the new base would count is zeroed and that synced
+first, and the head is synced where an entry that counted stops counting.
+An error writing them ends them, the file removed under the notes' lock,
+never the database's writes (`FileTimes::end`); an open whose sink keeps
+none removes them durably (`Sink::keeps_times`, `fs::open_with`), and
+`forget_sync_log` too. A new way to write or replace a database's file
+keeps them or removes them; `times::tests` hold the cut, a gap, a torn
+entry, an entry ahead of its bytes, a file renamed in, notes written in
+either order or never, an entry past a gap and one of an epoch before.

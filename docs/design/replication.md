@@ -1306,7 +1306,8 @@ the file's pages cached) -- and a stream pays it once. A page of
 `/_changes` behind the ring walks from the nearest place a reader reached
 before it (`Notes::places`: the last eight, of the feed's epoch and file,
 each held to the 8 bytes before it, cleared as the feed starts or its file
-is replaced), so a consumer paging on walks its page alone and one asking
+is replaced, and one a read begun before that reached never kept,
+`Notes::file`), so a consumer paging on walks its page alone and one asking
 an old cursor again walks nothing more; a cursor before every place kept
 walks from the image's end, as the first page did. Each page found its
 place by that walk, 0.19-0.20 s of a core for a 766 MB file however short
@@ -1328,24 +1329,28 @@ older binary refuses. So the times go beside the file, `<file>.times`
 (`fennec_core::times`): a head and a ring of entries of 56 bytes, written
 in place with `pwrite`, never grown -- `[n][last][ms][epoch][end][tail]
 [check]`, the writes after entry `n - 1`'s `last` up to its own appended
-at `ms`, consecutive records of one millisecond one entry, a gap
-(`UNKNOWN`) where no time is known, and where the file's appends stood as
-it was noted (*whose times they are*, below). `ms` is the very stamp `Feed::push`
-put on the record: the feed hands its records' times over (`Feed::note`)
-before each write to the file -- the `Tee`'s flush, sync, close and drop,
-a rewrite and an image adopted (`adopt`), and its write-behind where the
-file's sink hands back a write to run --
-so a process killed leaves no record in the file whose
-entry it did not leave in the page cache too, but one past the write
-buffer, written through as it is appended (`FileSink::append`), and a
-handover's (`written_through`), which a follower makes in the middle of an
-apply, before its records' times are its primary's: each a gap. Never in
+at `ms`, consecutive records of one millisecond a note hands over one
+entry, a gap (`UNKNOWN`) where no time is known, and where the file's
+appends stood as it was noted (*whose times they are*, below). `ms` is the
+very stamp `Feed::push` put on the record: the feed hands its records'
+times over (`Feed::note`) before each write to the file -- the `Tee`'s
+flush, sync, close and drop, a rewrite and an image adopted (`adopt`), and
+its write-behind where the file's sink hands back a write to run -- its
+entries written before the write it precedes, though another writer's may
+write its records first (*written after the lock*, below). A record past
+the write buffer, written through as it is appended (`FileSink::append`),
+and a handover's (`written_through`), which a follower makes in the middle
+of an apply, before its records' times are its primary's, reach the file
+before any note: a kill then leaves each a gap. Never in
 `Feed::push`, whose code is as it was: a follower's records are noted with the times its primary sent, which
 `Feed::sent_times` gives them under the lock that applied them, before any
 flush. A slot holds an entry bound by its check to its words, the file's
 generation and its epoch; a reader takes only a chain of whole entries
 leading back from the newest, so one torn by a power cut ends what is
-timed there. The ring holds `slots_for(--replication-buffer)` entries,
+timed there, and a check of zero is a slot never written, read once:
+read again 64 times as one caught half way, the first page of slots lost
+to a power cut cost an open's walk of the ring 65 536 times 64 rounds,
+most of them after a yield. The ring holds `slots_for(--replication-buffer)` entries,
 1 024 to 65 536 -- 3.5 MiB beside a file at the default 64 MiB, made
 sparse, a tenant's counted by the blocks it holds (`Tenants::disk`). The
 head's hint, where a reader starts its walk to the newest entry, is
@@ -1399,23 +1404,43 @@ reader behind; they were the buffer's, which the kill lost with them, but
 for a record written through or a buffer written out under the lock since
 the note before.
 
-*Settled at the open.* An open to write cuts what of the times its file
-does not hold before the database serves (`Writer::open`, from
-`Feed::start`): the newest entry that holds and whose writes the file has
-is kept, the epoch moved on past it so that no entry the crashed process
-wrote after it counts again, and a gap is then written for the writes the
-file holds past it. Only where something was cut is the head written and
-synced, the one `fsync` an open may make: the first build cut at the
-first note after an open, from a flush or a write behind under the
-database's write lock and the ring's, every stream waiting out that fsync
--- and a write written through before that note was the first finding
-above. The binding holds without the cut, and the cut without the binding
-wherever every writer keeps times; together nothing is left to a
-coincidence of bytes but a record written again byte for byte at the same
-place, which only a binary keeping no times could write past an entry no
-open cut. An open of a file another took the place of -- a compact's, an
-image adopted, under the write lock -- starts the times over, which writes
-no head it must sync. Every writer keeps them or removes them: an open to
+*Settled at the open.* An open to write settles the times before the
+database serves (`Writer::open`, from `Feed::start`; `times::kept`): the
+newest entry that holds and whose writes the file has is kept, a gap is
+written for the writes the file holds past it, and the epoch is moved on
+past every epoch the ring holds, at every open, so that no entry written
+after the one kept counts again. To know them all the open reads every
+slot once -- the walk to the newest stops at the first slot missing its
+entry -- 3.5 MiB at the default. The second review found the epoch moved
+only where the walk cut something: an entry past a gap -- an earlier
+note's `Writes` never written, a later one's written, then a kill that
+lost their records -- kept its epoch, and the next process's record made
+byte for byte at its place (a client's retry, an id given again) took the
+lost one's time (`an_entry_past_a_gap_never_survives_the_open`). Moved at
+every open, not only at a cut, the epoch also passes over an entry a
+writer before it in this process still has on its way -- a tenant closed
+and opened again before a durability of the one before had run. Moved
+past the epochs the ring holds, not the head's alone: a head a power cut
+lost leaves entries of the epoch it named, which the next move would
+count again. And a base moved past an entry of an epoch before -- one a
+process cut back below it left in a slot whose own entry the next process
+never wrote, a gap until then -- would count it, the gap become a bridge
+to a lost write's time; the open zeroes those, and syncs that, before it
+writes the head (`an_entry_of_an_epoch_before_among_those_kept_times_nothing`).
+The head is synced only where an entry that counted stops counting, the
+one `fsync` an open may make, two where it zeroed entries; otherwise a
+power cut that loses the new head leaves the old, under which no entry of
+this open counts and every one before counts as it did. The first build
+cut at the first note after an open, from a flush or a write behind under
+the database's write lock and the ring's, every stream waiting out that
+fsync -- and a write written through before that note was the first
+finding above. The binding holds without the epoch, and the epoch without
+the binding wherever every writer keeps times; together nothing is left
+to a coincidence of bytes but a record written again byte for byte at a
+lost one's place by a binary keeping no times, before any open of this
+one. An open of a file another took the place of -- a compact's, an image
+adopted, under the write lock -- starts the times over, which writes no
+head it must sync. Every writer keeps them or removes them: an open to
 write whose sink keeps none -- a server with no replicas, the shell, an
 app -- removes them and syncs the directory once it did (`Sink::keeps_times`,
 `fs::open_with`), so a power cut cannot bring back what it removed; and
@@ -1434,7 +1459,11 @@ tenant made again. Entries go in with `pwrite` now (`times::Writes`), and
 an error is an error: it ends the times -- the writer dropped, the file
 removed as far as it can be, a line in the log (`FileTimes::end`) -- and a
 reader behind is sent an image as before; the database's writes go on, a
-time not being a write.
+time not being a write. The removal runs under the notes' lock, or a start
+or a replacement between opened new times it then took away, and for an
+error of the writer then current alone: one a start or a replacement let
+go of is no news of the next
+(`times_that_cannot_be_written_are_removed_and_the_writes_go_on`).
 
 *Written after the lock.* A note runs under the database's write lock --
 a flush's, a write behind's -- and the first `pwrite` build wrote its
@@ -1444,18 +1473,53 @@ main's in two pairs, where the mapping's build had written as main's. A
 `pwrite` is a system call where a store was none, and it changes the
 file's modification time, which on ext4 (the cell's) takes a handle on the
 journal an fsync's commit may hold; under the lock every writer waits
-with it. So a note only queues its entries in the writer (`Writer::note`, no system
-call), and whoever writes the file after the lock writes them first, a
-note's run of slots in one `pwrite` (`Writes::write`): the write behind
-the lock a `Tee` hands out, the durability of a flush, or -- where the
-file is written under the lock, rare -- the `Tee` itself (`note_now`: a
-sync, a rewrite, an image adopted, a close). The order a kill can see is
-the same: a record's entry reaches the page cache before its bytes. A
-durability dropped unrun leaves its entries unwritten, a gap. A writer
-that could not open removes the file as well, and what is left where a
-removal fails times nothing its file does not hold. Read through a read-only mapping (`times::Map`), which allocates
-nothing. Rejected: `fallocate`, which a copy-on-write file system does not
-keep from a full disk.
+with it. So a note only queues its entries in the writer (`Writer::note`,
+no system call, and no allocation for two entries or fewer, a note's under
+`--sync always`: the second review found the queue handed out at each
+note and made again at the next, an allocation a write under the
+database's lock and the ring's), and whoever writes the file after the
+lock writes them before that write, a note's run of slots in one `pwrite`
+(`Writes::write`): the write behind the lock a `Tee` hands out, or the
+durability of a flush. Under the lock only where the file is written
+there, rare -- the `Tee` itself (`note_now`: a sync, a rewrite, an image
+adopted, a close) -- and where an open or a file put in the place settles
+them (`Writer::open`, from `Feed::start` and `Feed::replaced`).
+
+Neither the order of two writers' entries nor that of an entry and its
+bytes is held. A durability writes every writer's pending appends, so a
+record's bytes may reach the file before its entry, and the durabilities
+of two writers run after the lock in either order. Neither matters: a
+reader takes an entry only where the file holds its bytes, so one ahead of
+them waits for them and the next open cuts one whose bytes a kill lost;
+and each entry goes out in one `Writes` alone, never written again with
+other words (`Writer::writes`), so whichever lands last the slot holds the
+entry, and one never written -- a durability dropped unrun, a panic, an
+exit holding the lock -- is a gap. The first `pwrite` build extended the
+newest entry in place while its millisecond lasted, handed out or not, so
+two notes of one millisecond went out as two copies of one slot; the
+second review found the older landing last -- two durabilities run in the
+other order, or the newer never run -- left the slot short of the writes
+the entry after it starts from, and those writes went out with that
+entry's time, an hour later on a quiet primary, which a restore to a
+moment between then left out
+(`two_notes_of_one_millisecond_written_in_the_other_order`,
+`a_notes_writes_never_written_are_a_gap`, and through `Database::flush`
+and a reopen, `two_durabilities_of_one_millisecond_run_in_the_other_order`).
+Rejected: one drain at a time, a mutex in the notes held through each
+`pwrite` writing each slot's newest copy. It orders the copies a process
+writes, not those a power cut keeps -- the page holding the next entry
+kept, the one holding the extension lost -- and it puts every
+durability's times behind one lock, a `pwrite` that waits on the journal
+holding them all. What it costs: an entry a note, so under `--sync always`
+an entry a write where writes of one millisecond shared one, and the ring
+at 65 536 holds a minute of 1 000 writes a second. The order kept, the
+times before the file's write, decides only what a kill between them
+leaves: an entry whose bytes it lost, which the next open cuts, rather
+than a record with no time. A writer that could not open removes the file
+as well, and what is left where a removal fails times nothing its file
+does not hold. Read through a read-only mapping (`times::Map`), which
+allocates nothing. Rejected: `fallocate`, which a copy-on-write file
+system does not keep from a full disk.
 
 *A gap falls back to today.* The first record with no time -- a missing
 file or a foreign one, a torn entry, an entry the file does not hold, a
@@ -1486,10 +1550,14 @@ descriptor more -- four on Linux, with its file, its sync log and its
 `LimitNOFILE` -- and no mapping, nothing seeded. A write to the
 file -- a flush, a sync, a write behind that writes, never the asks that
 write nothing -- takes the ring's lock once more under the database's and
-queues an entry a millisecond of records (`Feed::note` hands a run of one
-millisecond over as one), and its writer writes them after the lock in one
-`pwrite`, where the first build stored each into the mapping with no
-system call. Counted in a primary under `--sync 250` taking 30 000 writes
+queues an entry a millisecond of the records it hands over (`Feed::note`
+hands a run of one millisecond over as one; under `--sync always` an
+entry a write), held in its `Writes` with no allocation for two or fewer,
+and its writer writes them after the lock in one `pwrite`, where the first
+build stored each into the mapping with no system call. An open reads
+every slot of the ring once: 1.1-1.6 ms for a full ring of 65 536
+entries (macOS arm64, release, its pages cached; seven opens), where the
+times' own open took 49 us when it walked from the hint alone. Counted in a primary under `--sync 250` taking 30 000 writes
 a second, a note ran 64 times a second (1 505 of 1 600 for write-behinds,
 the rest for flushes), 6.1 ms in all over 25 s with the mapping, 8 ns a
 write: so about 64 `pwrite`s a second, and under `--sync always` one
@@ -1644,8 +1712,28 @@ record begins, a land read back as the block it was, and a walk from a
 place reading nothing before it. Taking the file away (`file_tail`
 answering `None`) fails the first two; serving past a gap (no time asked
 for), and an open that leaves the times of a writer keeping none, the
-third; a time one off the first two. The fuzzer's `tail` and `times`
-targets walk a file's tail and read a times file as these do
+third; a time one off the first two. The second review's round added
+`times::tests`' `two_notes_of_one_millisecond_written_in_the_other_order`,
+`a_notes_writes_never_written_are_a_gap`,
+`an_entry_past_a_gap_never_survives_the_open`,
+`an_entry_of_an_epoch_before_among_those_kept_times_nothing`,
+`a_note_of_a_writer_before_written_after_the_open_times_nothing` and
+`an_entry_of_a_head_a_power_cut_lost_counts_no_more`, and
+`replication::tests`' `two_durabilities_of_one_millisecond_run_in_the_other_order`,
+`a_place_the_file_does_not_hold_is_passed_over` and
+`times_that_cannot_be_written_are_removed_and_the_writes_go_on`; and each
+claim of this section's code fails one with the code taken away: an entry
+extended once handed out, the first two; the epoch check of `read_slot`,
+the note of a writer before and the epoch before among those kept (the
+entry past a gap the zeroing holds too); no zeroing, the epoch before; the
+epoch moved only where something was cut, the note of a writer before;
+moved past the head's alone, the head a power cut lost; `FileTimes::end`
+removing nothing, the times that cannot be written; a place's 8 bytes
+unread, the place the file does not hold; a place of a file replaced since
+kept, `a_page_from_the_file_leaves_its_end_for_the_next`. The order of an
+entry and its bytes holds no claim (*written after the lock*, above), and
+no test holds it. The fuzzer's `tail` and `times` targets walk a file's
+tail and read a times file as these do
 ([conventions.md](conventions.md#fuzzing)).
 
 ## A node's archive
