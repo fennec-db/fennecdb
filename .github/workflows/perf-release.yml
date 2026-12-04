@@ -23,8 +23,13 @@
 # not run fails rather than passing as new. The summary names each
 # workload the tag's build did not run, and what the build said.
 #
-# No I/O: a count there is held to the call at every pull request, so
-# nothing gathers under a threshold, and `PERF_ACCEPTED` is its history.
+# No I/O is counted here. Since the gate counts it (#677, 2026-11-21) a
+# count there is held to the call at every pull request, so nothing gathers
+# under a threshold, and `PERF_ACCEPTED` is its history. A tag from before
+# then leaves a gap this job does not close: of the 121 landings between
+# v0.2.0 and this workflow, the 84 before #677 were held in I/O by no gate,
+# and what they did to a write's syncs, calls and bytes no run has counted
+# (`make perf-gate-io BASE=<tag>` would, by hand: not yet run for v0.2.0).
 #
 # The table goes to the job's summary and, as `notes.md`, into the
 # `perf-release` artifact, beside the results and each side's median
@@ -70,9 +75,12 @@ jobs:
       HEAD_REF: ${{ inputs.head }}
     steps:
       # Both are typed by whoever dispatches, and reach every script as
-      # variables: held to their forms here, before any use. The tag's is
-      # release.yml's; a ref's name takes no character a revision's
-      # syntax reads (`^`, `~`, `:`, `@{`) and no leading `-`.
+      # variables: held to their forms here, before any use, and this step
+      # run over them by tools/test_release_verify.py, with the count's
+      # reading of each as one commit. The tag's is release.yml's; a ref's
+      # name takes no character a revision's syntax reads (`^`, `~`, `:`,
+      # `@{`), no leading `-` and no `..`: a range is two commits, which
+      # `git rev-parse --verify` prints both of as it fails.
       - name: The base is a release's tag and the head a ref's name
         run: |
           re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
@@ -81,7 +89,7 @@ jobs:
             [[ $BASE =~ $re ]] || { echo "::error::the base asked for is no release's tag: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
           fi
           if [ -n "$HEAD_REF" ]; then
-            [[ $HEAD_REF =~ $ref ]] || { echo "::error::the head asked for is no ref's name: a branch, a tag or a commit, of letters, digits, '.', '_', '/' and '-'"; exit 1; }
+            [[ $HEAD_REF =~ $ref && $HEAD_REF != *..* ]] || { echo "::error::the head asked for is no ref's name: a branch, a tag or a commit, of letters, digits, '.', '_', '/' and '-', never '..'"; exit 1; }
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
