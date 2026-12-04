@@ -3145,18 +3145,38 @@ fn open_into(
 /// release from before the times, which removes nothing (`times.rs`,
 /// *What they cannot settle*). Removed, a reader behind meets no file at
 /// all. By their name: a build that keeps none has no `times.rs`.
-fn forget_times_unless_kept(sink: &dyn Sink, path: &Path) {
+///
+/// Where they cannot be removed -- a writer of the database's group in a
+/// directory only their owner may write, a sticky one, a handle on
+/// Windows that refuses the delete -- or their removal made durable, the
+/// open fails, naming them, before it writes anything: written on, the
+/// file came to hold that byte-for-byte write beside them, as after such
+/// a release. The operator removes them. None there, nothing is synced: an
+/// app's every open would pay a directory's fsync for nothing, and a kill
+/// between an open's unlink and its directory's sync is the one window
+/// that leaves the removal to the file system.
+fn forget_times_unless_kept(sink: &dyn Sink, path: &Path) -> Result<()> {
     // Asked only where the build keeps times: fennec-http's `Tee` answers
     // that it keeps them in every build, and `Sink` has no such question
     // on the browser's target, which this file is built for too.
     #[cfg(all(unix, target_pointer_width = "64"))]
     if sink.keeps_times() {
-        return;
+        return Ok(());
     }
     let _ = sink;
     let times = beside(&resolved(path), "times");
-    if std::fs::remove_file(&times).is_ok() {
-        let _ = sync_dir(&times);
+    match std::fs::remove_file(&times) {
+        Ok(()) => sync_dir(&times).map_err(|e| {
+            crate::error::Error::Io(format!(
+                "cannot make the removal of {} durable: {e}",
+                times.display()
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(crate::error::Error::Io(format!(
+            "cannot remove {}: {e}",
+            times.display()
+        ))),
     }
 }
 
@@ -3186,7 +3206,7 @@ fn open_in_memory_into(
     }
     let at = sink.path().to_path_buf();
     let sink = wrap(Box::new(sink))?;
-    forget_times_unless_kept(&*sink, &at);
+    forget_times_unless_kept(&*sink, &at)?;
     db.set_sink(sink);
     Ok(db)
 }
@@ -3241,7 +3261,7 @@ fn open_mapped_into(
     }
     let at = sink.path().to_path_buf();
     let sink = wrap(Box::new(sink))?;
-    forget_times_unless_kept(&*sink, &at);
+    forget_times_unless_kept(&*sink, &at)?;
     db.set_sink(sink);
     Ok(db)
 }
@@ -3443,6 +3463,56 @@ mod tests {
                  the build keeps any"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An open to write that keeps no times and cannot remove them -- here
+    /// in a directory it may not write, as a writer of the database's
+    /// group meets one only its owner may -- fails, naming them, before it
+    /// writes anything: gone on, a write it made byte for byte in the
+    /// place of one a kill lost was what the lost write's entry was noted
+    /// after, and a later server gave it that write's time. Removing them
+    /// is the operator's. Skipped where the directory refuses no write, as
+    /// to root.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_that_keeps_no_times_and_cannot_remove_them_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("fennecdb-fs-times-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.fennec");
+        drop(open(&path).unwrap());
+        let times = beside(&path, "times");
+        std::fs::write(&times, b"a writer's before this one").unwrap();
+        let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        if std::fs::write(dir.join("probe"), b"").is_ok() {
+            mode(0o755).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!(
+                "an_open_that_keeps_no_times_and_cannot_remove_them_fails: skipped, the \
+                 directory refuses no write here (root)"
+            );
+            return;
+        }
+        let before = std::fs::read(&path).unwrap();
+        for mapped in [true, false] {
+            let refused = match open_with(&path, mapped, Box::new(Ok)) {
+                Ok(_) => panic!("an open that could not remove the times went on, mapped {mapped}"),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                refused.contains(&format!("cannot remove {}", times.display())),
+                "{refused}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "the file written");
+            assert!(times.exists());
+        }
+        mode(0o755).unwrap();
+        drop(open_with(&path, true, Box::new(Ok)).unwrap());
+        assert!(!times.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

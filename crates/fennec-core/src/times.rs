@@ -830,8 +830,9 @@ thread_local! {
     static SYNCED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many fsyncs of the times this thread has run: what a test of
-/// another crate holds an open under the database's lock to
+/// How many fsyncs of the times this thread has run, the directory's that
+/// makes their removal durable among them ([`remove_durably`]): what a
+/// test of another crate holds an open under the database's lock to
 /// (fennec-http's `what_settles_the_times_under_the_lock_syncs_none`).
 #[doc(hidden)]
 pub fn synced_here() -> u64 {
@@ -857,6 +858,43 @@ fn synced(file: &File) -> io::Result<()> {
         return Ok(());
     }
     file.sync_data()
+}
+
+/// The times beside `db` removed, and their directory synced where they
+/// were there, before it returns: what a database's own open does with
+/// times it could not open or settle (fennec-http's `FileTimes::end`),
+/// holding no lock. It then serves with none, and a write it makes is
+/// durable while the unlink may still be the file system's to commit --
+/// btrfs's fsync of one file leaves a sibling's unlink to its next
+/// transaction -- so a power cut brought the times back as the disk held
+/// them: the head before, never settled, and the entry of a write a kill
+/// lost, which the write made again byte for byte held, and the next open
+/// kept (`times_an_open_could_not_open_are_gone_before_it_serves`). Its
+/// error, the removal's or the directory's sync's, names the file: the
+/// open fails with it, as `fs::forget_times_unless_kept` fails an open
+/// that keeps none. None there, nothing is synced. Counted with the
+/// times' fsyncs ([`synced_here`]), none of which runs under the
+/// database's lock. Whether they were there.
+pub fn remove_durably(db: &Path) -> io::Result<bool> {
+    let path = path_for(db);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            let why = format!("cannot remove {}: {e}", path.display());
+            return Err(io::Error::new(e.kind(), why));
+        }
+    }
+    SYNCED_HERE.with(|n| n.set(n.get() + 1));
+    #[cfg(test)]
+    tests::dir_synced();
+    crate::fs::sync_dir(&path).map_err(|e| {
+        io::Error::other(format!(
+            "cannot make the removal of {} durable: {e}",
+            path.display()
+        ))
+    })?;
+    Ok(true)
 }
 
 /// `entries` into `file`, those in slots one after another in one `pwrite`
@@ -1537,6 +1575,14 @@ mod tests {
         /// Which of its numbers this thread's device goes by, 0 the one
         /// the system gives it ([`renumber`]).
         static DEVICE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// The directory syncs this thread's removals of the times ran
+        /// ([`dir_synced`]): an unlink is on the disk once one follows it.
+        static DIRS_SYNCED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A removal of the times made durable (`super::remove_durably`).
+    pub(super) fn dir_synced() {
+        DIRS_SYNCED.with(|n| n.set(n.get() + 1));
     }
 
     /// What tells the number a file's device goes by now from the system's
@@ -2300,8 +2346,9 @@ mod tests {
     /// An open whose fsync fails is no open: it hands back the error, kept
     /// or begun over, and asks no second fsync -- the kernel lets go of
     /// the pages a write-back failed for, and the next fsync answers for
-    /// none of them. Its caller ends the times (fennec-http's
-    /// `FileTimes::end`), and the database's writes go on with none.
+    /// none of them. Its caller removes the times, durably, or fails the
+    /// database's open ([`remove_durably`]), and the database's writes go
+    /// on with none.
     #[test]
     fn an_open_whose_fsync_fails_opens_no_times() {
         let d = dir("sync-fails");
@@ -2317,6 +2364,71 @@ mod tests {
         assert_eq!(failed(1024), (true, 1), "its entries kept");
         assert_eq!(failed(2048), (true, 1), "begun over beside its own file");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Times a database's open could not open or settle, `fails` that
+    /// open, after a kill that lost write 6 once its entry was written:
+    /// removed as that open's caller removes them ([`remove_durably`]),
+    /// the database serving on with none. The write made again byte for
+    /// byte and durable, the power goes; the unlink is on the disk where
+    /// the directory was synced after it, and otherwise the times are back
+    /// as the disk held them. The time the next open's reader is given for
+    /// write 6.
+    fn after_times_an_open_ended(name: &str, fails: impl Fn(&Path)) -> Option<u64> {
+        let d = dir(name);
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let five = mark(&p);
+        noted(&mut w, 6, 6, 110, append(&p, 6, 6));
+        std::mem::forget(w);
+        cut_to(&p, five);
+        // Written back by the kernel before the next open.
+        let disk = cached(&p);
+        fails(&p);
+        let synced = DIRS_SYNCED.with(|n| n.get());
+        assert!(remove_durably(&p).unwrap());
+        append(&p, 6, 6);
+        if DIRS_SYNCED.with(|n| n.get()) == synced {
+            std::fs::write(path_for(&p), &disk).unwrap();
+        }
+        drop(Writer::open(&p, 6, 1024).unwrap());
+        let given = times(&p, 5).and_then(|t| t.of(6));
+        let _ = std::fs::remove_dir_all(&d);
+        given
+    }
+
+    /// An open that could not open its times -- no descriptor left, no
+    /// memory for the mapping -- before it read or wrote any of them, the
+    /// head on the disk the one before, never settled: their removal is
+    /// on the disk before the database serves, so the write a kill lost,
+    /// made again, is never given the lost write's time. Removed with no
+    /// directory sync, a power cut after that write brought the head back
+    /// with the lost write's entry, which held.
+    #[test]
+    fn times_an_open_could_not_open_are_gone_before_it_serves() {
+        let given = after_times_an_open_ended("ended-unread", |_| {});
+        assert_eq!(
+            given, None,
+            "write 6 made again given the lost write's time"
+        );
+    }
+
+    /// The same where the open wrote its head and its fsync failed: the
+    /// disk may hold the head before.
+    #[test]
+    fn times_an_open_could_not_sync_are_gone_before_it_serves() {
+        let fsync = |p: &Path| {
+            SYNC_FAILS.with(|f| f.set(true));
+            let opened = Writer::open(p, 5, 1024);
+            SYNC_FAILS.with(|f| f.set(false));
+            assert!(opened.is_err());
+        };
+        let given = after_times_an_open_ended("ended-unsynced", fsync);
+        assert_eq!(
+            given, None,
+            "write 6 made again given the lost write's time"
+        );
     }
 
     /// A writer started again by the process that opened it -- a feed

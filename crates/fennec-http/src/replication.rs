@@ -554,8 +554,10 @@ impl FileTimes {
     /// who asks: kept where they are the file's, what it does not hold cut,
     /// and started over where the file is another -- opened, compacted, an
     /// image taken in its place. A file whose times cannot be written has
-    /// none: its readers take an image, as before ([`Self::end`]).
-    fn times_from(&self, n: &mut Notes, seq: u64, by: TimesBy) {
+    /// none: its readers take an image, as before ([`Self::end`]). An
+    /// error only at the database's own open, whose times could not be
+    /// removed for good: the open fails with it.
+    fn times_from(&self, n: &mut Notes, seq: u64, by: TimesBy) -> io::Result<()> {
         use fennec_core::times::Writer;
         n.noted = seq;
         let opened = match (n.times.take(), by) {
@@ -572,27 +574,62 @@ impl FileTimes {
             }
         };
         match opened {
-            Ok(w) => n.times = Some(w),
-            Err(e) => self.end(&e),
+            Ok(w) => {
+                n.times = Some(w);
+                Ok(())
+            }
+            Err(e) if matches!(by, TimesBy::Open) => self.end_opened(&e),
+            Err(e) => {
+                self.end(&e);
+                Ok(())
+            }
         }
     }
 
     /// The times ended by `e`, an error writing them -- never the
-    /// database's, whose writes go on: the file beside it removed, as far
-    /// as it can be, so that no reader takes what an open or a note left of
-    /// them half done, and a replica behind takes an image, as before.
-    /// Each entry names the bytes it was noted after, so what is left where
-    /// the removal fails times nothing the file does not hold.
+    /// database's, whose writes go on: the file beside it removed, so that
+    /// no reader takes what an open or a note left of them half done, and
+    /// a replica behind takes an image, as before. Under the database's
+    /// lock, or after it for a note, nothing syncs and the removal is left
+    /// to the file system: where an image took the file's place
+    /// (`Writer::replaced`), what a power cut brings back has a head that
+    /// names the file renamed away, another inode, or one torn, which an
+    /// open begins over beside and syncs; nothing of it counts beside the
+    /// file there.
     fn end(&self, e: &io::Error) {
         let times = fennec_core::times::path_for(&self.path);
-        let removed = std::fs::remove_file(&times);
+        let removed = match std::fs::remove_file(&times) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        };
+        self.said(e, &removed);
+    }
+
+    /// [`Self::end`] at the database's own open, which holds no lock: the
+    /// times it could not open or settle are the ones a process before
+    /// left, their head never synced by this one, and an entry of a write
+    /// a kill lost among them. Their removal is durable before the open
+    /// returns, or the open fails with why (`times::remove_durably`): left
+    /// to a power cut after the database served on, the unlink came
+    /// undone, and the next open kept that entry for the write made again
+    /// byte for byte (`times::tests`'
+    /// `times_an_open_could_not_open_are_gone_before_it_serves`).
+    fn end_opened(&self, e: &io::Error) -> io::Result<()> {
+        let removed = fennec_core::times::remove_durably(&self.path);
+        self.said(e, &removed);
+        removed.map(|_| ())
+    }
+
+    /// The line an end of the times logs, `removed` its removal.
+    fn said(&self, e: &io::Error, removed: &io::Result<bool>) {
         crate::log!(
             "{}: no write's time is kept beside it from here ({e}; {}): a replica behind it \
              after a restart takes an image",
             self.path.display(),
             match removed {
-                Ok(()) => "removed".to_string(),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => "none there".to_string(),
+                Ok(true) => "removed".to_string(),
+                Ok(false) => "none there".to_string(),
                 Err(e) => format!("not removed: {e}"),
             }
         );
@@ -884,18 +921,22 @@ impl Feed {
     /// the database was replaced by an image there, under its lock, which
     /// the times beside its file are opened as (`TimesBy::Start`).
     pub fn start(&self, seq: u64) {
-        self.start_by(seq, false)
+        // Never an error: under the lock times that cannot be written end
+        // and the feed goes on ([`FileTimes::end`]).
+        let _ = self.start_by(seq, false);
     }
 
     /// [`Self::start`] where the database was opened at `seq`
     /// ([`open_as`]): no lock of it is held, and the times beside its file
-    /// are settled as an open owes them, synced (`TimesBy::Open`).
-    fn start_opened(&self, seq: u64) {
+    /// are settled as an open owes them, synced (`TimesBy::Open`). Its
+    /// error is the open's: times it could not open or settle, and could
+    /// not remove for good either.
+    fn start_opened(&self, seq: u64) -> io::Result<()> {
         self.start_by(seq, true)
     }
 
     /// `opened`: by the database's own open, not under its lock.
-    fn start_by(&self, seq: u64, opened: bool) {
+    fn start_by(&self, seq: u64, opened: bool) -> io::Result<()> {
         #[cfg(not(all(unix, target_pointer_width = "64")))]
         let _ = opened;
         let mut r = lock(&self.ring);
@@ -907,20 +948,26 @@ impl Feed {
         // Under the ring's lock, so a reader takes the start and the epoch
         // of one moment ([`Self::file_tail`]).
         #[cfg(all(unix, target_pointer_width = "64"))]
-        if let Some(f) = self.file.get() {
-            let mut n = lock(&f.notes);
-            n.started = seq;
-            n.places.clear();
-            n.file += 1;
-            let by = match opened {
-                true => TimesBy::Open,
-                false => TimesBy::Start,
-            };
-            f.times_from(&mut n, seq, by);
-        }
+        let ended = match self.file.get() {
+            Some(f) => {
+                let mut n = lock(&f.notes);
+                n.started = seq;
+                n.places.clear();
+                n.file += 1;
+                let by = match opened {
+                    true => TimesBy::Open,
+                    false => TimesBy::Start,
+                };
+                f.times_from(&mut n, seq, by)
+            }
+            None => Ok(()),
+        };
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let ended = Ok(());
         drop(r);
         self.cv.notify_all();
         self.tell();
+        ended
     }
 
     /// Ends every stream reading from this feed. A tenant being deleted or
@@ -943,7 +990,8 @@ impl Feed {
             let mut n = lock(&f.notes);
             n.places.clear();
             n.file += 1;
-            f.times_from(&mut n, r.seq, TimesBy::Replaced);
+            // Never an error under the lock ([`FileTimes::end`]).
+            let _ = f.times_from(&mut n, r.seq, TimesBy::Replaced);
         }
     }
 
@@ -1774,7 +1822,7 @@ fn open_as(
     feed.set_lineage(&db.history().lineage);
     #[cfg(all(unix, target_pointer_width = "64"))]
     feed.back_with(fennec_core::fs::resolved(std::path::Path::new(path)));
-    feed.start_opened(db.change_seq());
+    feed.start_opened(db.change_seq())?;
     Ok((db, feed))
 }
 
@@ -4682,6 +4730,44 @@ mod tests {
         assert!(
             feed.file_changes(s, usize::MAX).is_none(),
             "times kept beside a file their head does not name"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An open whose times it can neither open nor remove fails rather
+    /// than serves (`FileTimes::end`): served on beside them, never
+    /// settled, it made durable writes a later open timed by their entries
+    /// -- one made again byte for byte by the time of the attempt a kill
+    /// lost. Here a directory at their name, which no open takes for a
+    /// file and no unlink removes, root's either. And where they can be
+    /// removed -- a link at their name -- their directory is synced
+    /// before the database serves (`times::remove_durably`), its one sync.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn an_open_whose_times_cannot_be_removed_fails_rather_than_serves() {
+        let (d, path) = scratch("times-left");
+        let times = fennec_core::times::path_for(std::path::Path::new(&path));
+        drop(open(&path, 1 << 20).unwrap());
+        std::fs::remove_file(&times).unwrap();
+        std::fs::create_dir(&times).unwrap();
+        std::fs::write(times.join("x"), b"").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let refused = match open(&path, 1 << 20) {
+            Ok(_) => panic!("an open served beside times it could not remove"),
+            Err(e) => e.to_string(),
+        };
+        let named = format!("cannot remove {}", times.display());
+        assert!(refused.contains(&named), "{refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the file written");
+        std::fs::remove_dir_all(&times).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), &times).unwrap();
+        let synced = fennec_core::times::synced_here();
+        drop(open(&path, 1 << 20).unwrap());
+        assert!(std::fs::symlink_metadata(&times).is_err());
+        assert_eq!(
+            fennec_core::times::synced_here(),
+            synced + 1,
+            "the removal left to the file system, or more synced"
         );
         let _ = std::fs::remove_dir_all(&d);
     }
