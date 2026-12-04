@@ -989,6 +989,22 @@ thread_local! {
     static FSYNCS_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+thread_local! {
+    /// The fsyncs of a file as an open found it this thread ran
+    /// ([`existing_synced_here`]).
+    static EXISTING_SYNCED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many fsyncs of a file as its open found it this thread has run
+/// (`Sink::sync_existing`): what fennec-http's test holds a database's
+/// open to before its times are opened, whose first promise rests on it
+/// (`times.rs`, *Settled at the open*), and which no test of another
+/// crate sees otherwise.
+#[doc(hidden)]
+pub fn existing_synced_here() -> u64 {
+    EXISTING_SYNCED.with(|n| n.get())
+}
+
 impl FileSink {
     /// Renames `from`, a whole image fsynced and open as `image`, over the
     /// file and appends to it from then on. Whatever was pending is in the
@@ -1647,6 +1663,7 @@ impl Sink for FileSink {
     fn sync_existing(&mut self) -> Result<()> {
         let mut disk = lock(&self.disk);
         disk.file.sync_data()?;
+        EXISTING_SYNCED.with(|n| n.set(n.get() + 1));
         disk.inherited = false;
         self.durable.store(disk.end, Ordering::Release);
         Ok(())

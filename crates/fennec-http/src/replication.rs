@@ -559,6 +559,8 @@ impl FileTimes {
     /// removed for good: the open fails with it.
     fn times_from(&self, n: &mut Notes, seq: u64, by: TimesBy) -> io::Result<()> {
         use fennec_core::times::Writer;
+        #[cfg(test)]
+        tests::times_opened();
         n.noted = seq;
         let opened = match (n.times.take(), by) {
             (Some(w), TimesBy::Start) => w.again(&self.path, seq),
@@ -4731,6 +4733,51 @@ mod tests {
             feed.file_changes(s, usize::MAX).is_none(),
             "times kept beside a file their head does not name"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    thread_local! {
+        /// The fsyncs of a file as its open found it this thread had run
+        /// when it last opened a feed's times ([`times_opened`]).
+        static FILE_SYNCED_AT_TIMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A feed's times are opened (`FileTimes::times_from`).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    pub(super) fn times_opened() {
+        let synced = fennec_core::fs::existing_synced_here();
+        FILE_SYNCED_AT_TIMES.with(|n| n.set(synced));
+    }
+
+    /// The times' first promise rests on the database's own fsync of its
+    /// file at the open, before the times are opened (`times.rs`, *Settled
+    /// at the open*): their head names the file by up to its first 4 KiB as
+    /// it then stood and an entry by the bytes it was noted after, and the
+    /// next open finds the file as this one did only where no power cut
+    /// can take a byte of it. Taken out, a power cut could leave the file
+    /// shorter than a head's print, the open after it took the head for
+    /// another file's and began over unsynced, and once the bytes were
+    /// made again the head before named the file again with the lost
+    /// write's entry (the crash model with no such fsync: 3 of 200 000
+    /// histories). A new file and one opened again.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn an_open_syncs_its_file_before_it_opens_the_times() {
+        let (d, path) = scratch("synced-first");
+        for again in [false, true] {
+            let before = fennec_core::fs::existing_synced_here();
+            let (mut db, _feed) = open(&path, 1 << 20).unwrap();
+            assert!(
+                FILE_SYNCED_AT_TIMES.with(|n| n.get()) > before,
+                "the times opened before the file was synced, opened again {again}"
+            );
+            if !again {
+                run(&mut db, "create collection c (n int)");
+            }
+            run(&mut db, "put c {n: 1}");
+            db.sync().unwrap();
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

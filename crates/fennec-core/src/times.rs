@@ -2517,6 +2517,92 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// An entry whose mark the file holds but whose last write is past the
+    /// database's is not kept. A record holds several writes: an entry
+    /// noted for writes 6 to 8, the last record it times ending at a mark,
+    /// lost to a kill, and a binary keeping no times that made writes 6
+    /// and 7 again as records of one write each, the last byte for byte
+    /// before that mark, leaves the file holding it with its last write 7.
+    /// Kept, the limit that binary is (*what they cannot settle*) reached
+    /// this one's own write 8, noted and dropped as timed already, and
+    /// gave it the lost write's time.
+    #[test]
+    fn an_entry_past_the_databases_last_write_is_not_kept_where_its_mark_holds() {
+        let d = dir("past-last");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let five = mark(&p);
+        let lost = append(&p, 6, 7);
+        noted(&mut w, 6, 8, 110, lost);
+        std::mem::forget(w);
+        cut_to(&p, five);
+        append_other(&p, 6);
+        append(&p, 7, 7);
+        assert_eq!(mark(&p), lost);
+        let mut w = Writer::open(&p, 7, 1024).unwrap();
+        noted(&mut w, 8, 8, 500, append(&p, 8, 8));
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!(
+            t.of(8),
+            Some(500),
+            "this binary's write 8 given another's time"
+        );
+        assert_eq!(t.of(7), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A whole entry in a slot not its number's is no entry: no writer
+    /// leaves one. Kept as the newest -- entry 100, its check whole, in
+    /// slot 7 -- the open made it the base, and a reader walking back from
+    /// the next writer's entries met nothing at its number: the time of
+    /// every write after the open lost.
+    #[test]
+    fn a_whole_entry_outside_its_slot_is_not_kept() {
+        let d = dir("other-slot");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let stray = Entry {
+            n: 100,
+            last: 5,
+            ms: 100,
+            epoch: w.head.epoch,
+            mark: mark(&p),
+        };
+        let bytes = stray.bytes(w.head.generation);
+        drop(w);
+        let f = OpenOptions::new().write(true).open(path_for(&p)).unwrap();
+        f.write_all_at(&bytes, (HEAD + 7 * SLOT) as u64).unwrap();
+        let mut w = Writer::open(&p, 5, 1024).unwrap();
+        noted(&mut w, 6, 6, 300, append(&p, 6, 6));
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!((t.of(5), t.of(6)), (Some(100), Some(300)), "the times lost");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Times opened with a larger ring begin over beside it and time the
+    /// writes after the open. Kept under the head of the smaller ring, in
+    /// a file of the larger one's length, no reader took them: every
+    /// replica behind was sent an image for good once
+    /// `--replication-buffer` grew.
+    #[test]
+    fn times_opened_with_a_larger_ring_time_the_writes_after_it() {
+        let d = dir("ring-grown");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        drop(w);
+        let mut w = Writer::open(&p, 5, 2048).unwrap();
+        noted(&mut w, 6, 6, 300, append(&p, 6, 6));
+        drop(w);
+        let t = times(&p, 5).expect("no times read beside the larger ring");
+        assert_eq!(t.of(6), Some(300));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// The lives an open keeps end at the entry it keeps: the head's own
     /// joins them where that entry is past the base, those past it go where
     /// it is before, and each entry counts by the epoch of the one life its
@@ -2562,6 +2648,62 @@ mod tests {
         for (n, epoch) in [(31, 6), (30, 7), (21, 4), (20, 6), (10, 4), (2, 2)] {
             assert!(!counts(n, epoch), "entry {n} of epoch {epoch}");
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Write 6 noted, a clean open making its entry, entry 2, the base,
+    /// and the file then cut back below it: what an open finds where the
+    /// file lost what it held at the open before.
+    fn kept_before_the_base(name: &str) -> (PathBuf, PathBuf) {
+        let d = dir(name);
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let five = mark(&p);
+        noted(&mut w, 6, 6, 110, append(&p, 6, 6));
+        drop(w);
+        drop(Writer::open(&p, 6, 1024).unwrap());
+        cut_to(&p, five);
+        (d, p)
+    }
+
+    /// An open that keeps an entry before its head's base makes that entry
+    /// the base and cuts the lives there, so every entry past it counts no
+    /// more, as past the base. The file holds every record it held at an
+    /// open -- the database's open syncs it before the times are opened
+    /// (fennec-http's `open_as`) -- so where it does, the entry kept is the
+    /// base or past it; this holds what the open does where it does not.
+    /// The base left where it was, entry 2 still counted: write 6 made
+    /// again byte for byte was given the lost write's time, and noted
+    /// again, its entry of the new epoch at or before the old base counted
+    /// nowhere.
+    #[test]
+    fn an_open_that_keeps_an_entry_before_its_base_moves_the_base_back() {
+        let (d, p) = kept_before_the_base("before-base");
+        let w = Writer::open(&p, 5, 1024).unwrap();
+        assert_eq!(w.head.base, 1, "the base not moved back to the entry kept");
+        drop(w);
+        let _ = std::fs::remove_dir_all(&d);
+
+        let (d, p) = kept_before_the_base("before-base-again");
+        let w = Writer::open(&p, 5, 1024).unwrap();
+        append(&p, 6, 6);
+        std::mem::forget(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(5), Some(100));
+        assert_eq!(
+            t.of(6),
+            None,
+            "write 6 made again given the lost write's time"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+
+        let (d, p) = kept_before_the_base("before-base-noted");
+        let mut w = Writer::open(&p, 5, 1024).unwrap();
+        noted(&mut w, 6, 6, 300, append(&p, 6, 6));
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!((t.of(5), t.of(6)), (Some(100), Some(300)));
         let _ = std::fs::remove_dir_all(&d);
     }
 
