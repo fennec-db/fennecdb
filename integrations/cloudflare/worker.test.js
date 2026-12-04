@@ -18,6 +18,9 @@ const skip = ready ? false : 'needs web/fennec.wasm (make wasm) and wrangler (np
 // The entry Worker needs no module: wrangler alone.
 const wrangler = await access(new URL('node_modules/.bin/wrangler', import.meta.url)).then(() => true, () => false);
 const skipWrangler = wrangler ? false : 'needs wrangler (npm ci)';
+// CI builds the module and installs wrangler (make cloudflare-test): skipped
+// there, these would pass unrun. `skip` is set wherever `skipWrangler` is.
+if (skip && process.env.CI) throw new Error(`worker.test.js cannot run: ${skip}`);
 
 // A test cut short by its timeout runs no `finally`, and the wrangler it
 // started held the test process open for good.
