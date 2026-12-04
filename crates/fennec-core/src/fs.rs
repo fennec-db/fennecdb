@@ -3463,6 +3463,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Where a sink says its appends end (`Sink::appended_end`) is where
+    /// they end, once an open cut a torn tail -- marked or not -- and once
+    /// another file took the place, a rewrite under the lock or an image
+    /// adopted, a record handed over among the appends too: `origin` is
+    /// set anew at each. Every time kept beside the file is bound to that
+    /// place and the 8 bytes before it (`times::Mark`, fennec-http's
+    /// `Tee::mark`), taken before the bytes are written, so the file holds
+    /// the mark once they are. Left at the length the open found, each
+    /// entry of that open names a place the file holds other bytes at, or
+    /// none, and times nothing: a primary killed in the middle of an
+    /// append and killed again sends every replica behind it an image,
+    /// what the times are kept to spare it, and says nothing.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_sink_says_where_its_appends_end_after_a_cut_and_a_file_put_in_its_place() {
+        let dir = std::env::temp_dir().join(format!("fennecdb-fs-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // `record` appended, or handed over, and a mark taken as a `Tee`
+        // takes one, its bytes not yet in the file: written, the file ends
+        // at the mark, in its 8 bytes.
+        let noted = |sink: &mut FileSink, record: &[u8], handed: bool, after: &str| {
+            match handed {
+                true => sink.append_deferred([&[0u8; 3][..], record].concat(), 3),
+                false => sink.append(record),
+            }
+            .unwrap();
+            let mark = crate::times::Mark {
+                end: sink.appended_end().unwrap(),
+                tail: u64::from_le_bytes(record[record.len() - 8..].try_into().unwrap()),
+            };
+            sink.sync().unwrap();
+            let file = std::fs::read(sink.path()).unwrap();
+            assert!(
+                mark.held_by(&file) && mark.end == file.len() as u64,
+                "after {after} the sink said its appends end at {}, and the file ends at {}: \
+                 no time noted there is the file's",
+                mark.end,
+                file.len()
+            );
+        };
+        for marked in [false, true] {
+            let path = dir.join(format!("end-{marked}.fennec"));
+            // Whole records, then a torn one: 23 bytes, not a mark's 8,
+            // which a marked cut would put the end back at.
+            std::fs::write(&path, [&[7u8; 300][..], &[9u8; 23]].concat()).unwrap();
+            let (mut sink, _) = FileSink::open(&path).unwrap();
+            sink.cut(300, marked).unwrap();
+            noted(&mut sink, b"after the cut", false, "a cut");
+            noted(&mut sink, b"handed over", true, "a record handed over");
+            // An image no longer than what was appended, some of it still
+            // pending, which the image holds: the place wraps.
+            sink.append(b"pending, in the image").unwrap();
+            sink.rewrite_with(&mut |out| out.write(&[5u8; 17])).unwrap();
+            noted(&mut sink, b"after the rewrite", false, "a rewrite");
+            let side = sink.side().unwrap();
+            let image = create_private(&side).unwrap();
+            (&image).write_all(&[6u8; 1234]).unwrap();
+            image.sync_all().unwrap();
+            sink.append(b"pending, in the image").unwrap();
+            sink.adopt(&side, &image).unwrap();
+            noted(&mut sink, b"after the image", false, "an image adopted");
+            drop(sink);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A touch asks its stop before each step, and once told reads no
     /// step more: a compact whose database an image replaced leaves its
     /// side file's pages there. On both platforms' touch, Windows's asking

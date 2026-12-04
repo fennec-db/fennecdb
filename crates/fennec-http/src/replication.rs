@@ -4487,6 +4487,267 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A directory of a test's own, made anew, and a database file's name
+    /// in it.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn scratch(name: &str) -> (std::path::PathBuf, String) {
+        let d = std::env::temp_dir().join(format!("fennec-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec").to_str().unwrap().to_string();
+        (d, path)
+    }
+
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn run(db: &mut Database, sql: &str) {
+        db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+    }
+
+    /// Each record's last write and its time; none where no records came.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn stamps(t: Tail) -> Vec<(u64, u64)> {
+        match t {
+            Tail::Records { lasts, times, .. } => lasts.into_iter().zip(times).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The time the times beside the file at `path` hold for the record
+    /// whose last write is `last`, where the file holds the record.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn time_in_file(path: &str, last: u64) -> Option<u64> {
+        let file = std::fs::File::open(path).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        fennec_core::times::Times::read(&file, std::path::Path::new(path), last - 1, &bytes)?
+            .of(last)
+    }
+
+    /// A primary killed in the middle of an append and opened again cuts
+    /// the torn record off its file, and what it writes then is noted
+    /// where the file's appends end after the cut (`Tee::mark`, the file
+    /// sink's `appended_end`): opened once more, it reads those records
+    /// from its file with the times its feed stamped them. Noted against
+    /// the length the open found, the torn record's bytes in it, every
+    /// entry of that open names bytes the file does not hold there and
+    /// times nothing, and each replica behind is sent an image -- after
+    /// the very kill the times are kept for. A cut marked, the process
+    /// killed with no close's mark ending its records, and unmarked, a
+    /// torn record after a close's mark.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_writes_of_an_open_that_cut_a_torn_record_keep_their_times() {
+        for killed in [true, false] {
+            let (d, path) = scratch(&format!("torn-times-{killed}"));
+            let (mut db, feed) = open(&path, 1 << 20).unwrap();
+            run(&mut db, "create collection c (n int)");
+            run(&mut db, "put c {n: 1}");
+            db.sync().unwrap();
+            match killed {
+                // Nothing of it runs from here: no close, no mark.
+                true => std::mem::forget(db),
+                false => drop(db),
+            }
+            drop(feed);
+            let whole = std::fs::metadata(&path).unwrap().len();
+            // A record cut short, 23 bytes: not a mark's 8, which a marked
+            // cut would put the file's end back at.
+            let torn = [&[3u8, 1, 100][..], &[0xab; 20]].concat();
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(&torn)
+                .unwrap();
+
+            let (mut db, feed) = open(&path, 1 << 20).unwrap();
+            let cut = std::fs::metadata(&path).unwrap().len();
+            assert!(
+                (whole..whole + torn.len() as u64).contains(&cut),
+                "the torn record was not cut: {whole} bytes whole, {cut} after the open"
+            );
+            let s = db.change_seq();
+            run(&mut db, "put c {n: 2}");
+            db.sync().unwrap();
+            let ring = stamps(feed.changes_after(s, usize::MAX));
+            assert_eq!(ring.len(), 1, "{ring:?}");
+            drop(db);
+            drop(feed);
+
+            let (_db, feed) = open(&path, 1 << 20).unwrap();
+            let file = feed.file_changes(s, usize::MAX).map(stamps);
+            assert_eq!(
+                file,
+                Some(ring),
+                "the write made after the cut (killed: {killed}) is read from the file with no \
+                 time, or another's"
+            );
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// The writes after a checkpoint -- an image written over the file
+    /// under the database's lock (`Sink::rewrite_with`) -- are noted where
+    /// the new file's appends end, and the primary opened again reads them
+    /// from its file with their times. A compact over HTTP goes beside the
+    /// database (`Sink::adopt`), which
+    /// `a_replica_behind_a_compacted_primarys_kill_goes_on_by_records`
+    /// holds; this is the rewrite's own place.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_writes_after_a_checkpoint_keep_their_times() {
+        let (d, path) = scratch("checkpoint-times");
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        run(&mut db, "create collection c (n int)");
+        for i in 0..20 {
+            run(&mut db, &format!("put c {{n: {i}}}"));
+        }
+        db.sync().unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
+        db.checkpoint().unwrap();
+        let image = std::fs::metadata(&path).unwrap().len();
+        assert_ne!(
+            before, image,
+            "an image as long as the file it replaced: the place would be right by chance"
+        );
+        let s = db.change_seq();
+        run(&mut db, "put c {n: 100}");
+        run(&mut db, "put c {n: 101}");
+        db.sync().unwrap();
+        let ring = stamps(feed.changes_after(s, usize::MAX));
+        assert_eq!(ring.len(), 2, "{ring:?}");
+        drop(db);
+        drop(feed);
+
+        let (_db, feed) = open(&path, 1 << 20).unwrap();
+        let file = feed.file_changes(s, usize::MAX).map(stamps);
+        assert_eq!(
+            file,
+            Some(ring),
+            "the writes made after the checkpoint are read from the file with no time, or \
+             another's"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The file's records are sent as far as the feed's durable write and
+    /// no further, as the ring's are (`only_what_is_on_disk_is_sent`). A
+    /// primary opened again under `--sync <ms>` has in its file a record
+    /// its write behind the lock put there, its time beside it, which no
+    /// fsync has covered: a reader behind its start is sent the records
+    /// before it, and that one once an fsync has (`FileTail::next`'s
+    /// `durable`). Sent before, a replica held a write a power cut then
+    /// took from its primary.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_record_in_the_file_no_fsync_covered_is_not_sent_from_it() {
+        let (d, path) = scratch("file-durable");
+        {
+            let (mut db, _feed) = open(&path, 1 << 20).unwrap();
+            run(&mut db, "create collection c (n int, s text)");
+            for i in 0..5 {
+                run(&mut db, &format!("put c {{n: {i}, s: \"s\"}}"));
+            }
+            db.sync().unwrap();
+        }
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        let started = db.change_seq();
+        // Past the mark a write behind writes at (`fs::BEHIND_AT`).
+        let big = format!("put c {{n: 9, s: \"{}\"}}", "w".repeat(100 << 10));
+        run(&mut db, &big);
+        let behind = db.write_behind().expect("a write past the buffer's mark");
+        behind().unwrap();
+        assert_eq!((feed.seq(), feed.durable()), (started + 1, started));
+        assert!(
+            time_in_file(&path, started + 1).is_some(),
+            "the write behind left its record or its time out of the file: nothing is held here"
+        );
+        let last_sent = |feed: &Feed| {
+            let sent = feed.file_changes(0, usize::MAX).map(stamps);
+            sent.and_then(|s| s.last().map(|&(last, _)| last))
+        };
+        assert_eq!(
+            last_sent(&feed),
+            Some(started),
+            "a record no fsync covered was sent from the file"
+        );
+        db.sync().unwrap();
+        assert_eq!(feed.durable(), started + 1);
+        assert_eq!(last_sent(&feed), Some(started + 1));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A flush notes its writes' times under the database's lock and
+    /// writes none there: the entries go into the times as its durability
+    /// runs, after the lock (`Tee::flush`, `Feed::write_noted`). A `pwrite`
+    /// changes the file's modification time, which waits on the journal an
+    /// fsync's commit holds, and under the lock every writer waited with
+    /// it: a primary under `--sync 250` wrote 2.9% and 10.4% fewer rows
+    /// (docs/design/replication.md, *Written after the lock*).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_flushs_times_are_written_by_its_durability_after_the_lock() {
+        let (d, path) = scratch("flush-times");
+        let times = fennec_core::times::path_for(std::path::Path::new(&path));
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        run(&mut db, "create collection c (n int)");
+        db.sync().unwrap();
+        let s = db.change_seq();
+        run(&mut db, "put c {n: 1}");
+        let before = std::fs::read(&times).unwrap();
+        // What a write's request runs holding the lock, and after it.
+        let durable = db.flush().unwrap().expect("a durability");
+        assert!(
+            std::fs::read(&times).unwrap() == before,
+            "the flush wrote to the times under the database's lock, before its durability ran"
+        );
+        durable().unwrap();
+        let ring = stamps(feed.changes_after(s, usize::MAX));
+        assert_eq!(ring.len(), 1, "{ring:?}");
+        assert_eq!(
+            time_in_file(&path, s + 1),
+            Some(ring[0].1),
+            "the durability left the write's time out of the times"
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A write behind the lock is handed out with its times noted, none
+    /// written: they go into the times as it runs, after the database's
+    /// lock, before its write to the file (`Tee::write_behind`). Under
+    /// `--sync <ms>` it is where nearly every entry is written, and under
+    /// the lock it is the `pwrite` every writer waits on
+    /// (`a_flushs_times_are_written_by_its_durability_after_the_lock`).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_write_behinds_times_are_written_as_it_runs_after_the_lock() {
+        let (d, path) = scratch("behind-times");
+        let times = fennec_core::times::path_for(std::path::Path::new(&path));
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        run(&mut db, "create collection c (n int, s text)");
+        db.sync().unwrap();
+        let s = db.change_seq();
+        // Past the mark a write behind writes at (`fs::BEHIND_AT`).
+        let big = format!("put c {{n: 1, s: \"{}\"}}", "w".repeat(100 << 10));
+        run(&mut db, &big);
+        let before = std::fs::read(&times).unwrap();
+        let behind = db.write_behind().expect("a write past the buffer's mark");
+        assert!(
+            std::fs::read(&times).unwrap() == before,
+            "the times were written under the database's lock, before the write behind it ran"
+        );
+        behind().unwrap();
+        let noted = time_in_file(&path, s + 1);
+        assert!(noted.is_some(), "the write behind left its time unwritten");
+        db.sync().unwrap();
+        let ring = stamps(feed.changes_after(s, usize::MAX));
+        assert_eq!(ring.len(), 1, "{ring:?}");
+        assert_eq!(noted, Some(ring[0].1));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn record(n: usize) -> Vec<u8> {
         // [kind][cid][length][body], the body one frame `n` bytes long:
         // [op][id][length][payload].
