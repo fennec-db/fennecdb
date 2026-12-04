@@ -527,26 +527,48 @@ impl Feed {
     }
 }
 
+/// Who has a feed's times opened ([`FileTimes::times_from`]), which says
+/// whether an fsync of them may run: one an open owes them, wherever a
+/// head was beside the file, and none may run under the database's lock.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[derive(Clone, Copy)]
+enum TimesBy {
+    /// The database's own open ([`open_as`]), which holds no lock anyone
+    /// waits on: settled and synced (`Writer::open`).
+    Open,
+    /// The feed started again under the database's lock, an image adopted
+    /// and followed: the writer it has, opened beside that image as it
+    /// took the file's place, goes on (`Writer::again`) -- opened anew it
+    /// read the whole ring there and synced its head -- and with none, the
+    /// times ended since, they are opened as beside any file put there.
+    Start,
+    /// A file put in the database's place under its lock, a rewrite, a
+    /// compact, an image adopted: begun over beside it, unsynced
+    /// (`Writer::replaced`).
+    Replaced,
+}
+
 #[cfg(all(unix, target_pointer_width = "64"))]
 impl FileTimes {
-    /// The times beside the file written from write `seq` on: kept where
-    /// they are the file's, what it does not hold cut (`Writer::open`), and
-    /// started over where the file is another -- opened, compacted, an image
-    /// taken in its place. `again`: the feed starts again beside the file
-    /// its writer, where it has one, was opened beside -- an image adopted
-    /// and followed, under the database's lock -- so that writer goes on
-    /// (`Writer::again`): opened anew it read the whole ring there, and
-    /// would sync its head, which no open under that lock may. A file
-    /// whose times cannot be written has none: its readers take an image,
-    /// as before ([`Self::end`]).
-    fn times_from(&self, n: &mut Notes, seq: u64, again: bool) {
+    /// The times beside the file written from write `seq` on, as `by` says
+    /// who asks: kept where they are the file's, what it does not hold cut,
+    /// and started over where the file is another -- opened, compacted, an
+    /// image taken in its place. A file whose times cannot be written has
+    /// none: its readers take an image, as before ([`Self::end`]).
+    fn times_from(&self, n: &mut Notes, seq: u64, by: TimesBy) {
+        use fennec_core::times::Writer;
         n.noted = seq;
-        let opened = match n.times.take() {
-            Some(w) if again => w.again(&self.path, seq),
+        let opened = match (n.times.take(), by) {
+            (Some(w), TimesBy::Start) => w.again(&self.path, seq),
             // Let go of first: its drop writes what it still holds.
-            before => {
+            (before, by) => {
                 drop(before);
-                fennec_core::times::Writer::open(&self.path, seq, self.slots)
+                match by {
+                    TimesBy::Open => Writer::open(&self.path, seq, self.slots),
+                    TimesBy::Start | TimesBy::Replaced => {
+                        Writer::replaced(&self.path, seq, self.slots)
+                    }
+                }
             }
         };
         match opened {
@@ -859,8 +881,23 @@ impl Feed {
     }
 
     /// Starts over at `seq`, every write up to it on disk and none kept:
-    /// the database was opened there, or replaced by an image.
+    /// the database was replaced by an image there, under its lock, which
+    /// the times beside its file are opened as (`TimesBy::Start`).
     pub fn start(&self, seq: u64) {
+        self.start_by(seq, false)
+    }
+
+    /// [`Self::start`] where the database was opened at `seq`
+    /// ([`open_as`]): no lock of it is held, and the times beside its file
+    /// are settled as an open owes them, synced (`TimesBy::Open`).
+    fn start_opened(&self, seq: u64) {
+        self.start_by(seq, true)
+    }
+
+    /// `opened`: by the database's own open, not under its lock.
+    fn start_by(&self, seq: u64, opened: bool) {
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let _ = opened;
         let mut r = lock(&self.ring);
         r.chunks.clear();
         r.bytes = 0;
@@ -875,7 +912,11 @@ impl Feed {
             n.started = seq;
             n.places.clear();
             n.file += 1;
-            f.times_from(&mut n, seq, true);
+            let by = match opened {
+                true => TimesBy::Open,
+                false => TimesBy::Start,
+            };
+            f.times_from(&mut n, seq, by);
         }
         drop(r);
         self.cv.notify_all();
@@ -902,7 +943,7 @@ impl Feed {
             let mut n = lock(&f.notes);
             n.places.clear();
             n.file += 1;
-            f.times_from(&mut n, r.seq, false);
+            f.times_from(&mut n, r.seq, TimesBy::Replaced);
         }
     }
 
@@ -1733,7 +1774,7 @@ fn open_as(
     feed.set_lineage(&db.history().lineage);
     #[cfg(all(unix, target_pointer_width = "64"))]
     feed.back_with(fennec_core::fs::resolved(std::path::Path::new(path)));
-    feed.start(db.change_seq());
+    feed.start_opened(db.change_seq());
     Ok((db, feed))
 }
 
@@ -4577,7 +4618,13 @@ mod tests {
     /// (`times::Writer::again`). Opened anew there, it read the ring and
     /// synced its head with every writer and reader of the database
     /// waiting. The open at a database's own, which holds no lock, does
-    /// sync, once; and the writes after all of it keep their times.
+    /// sync, once; and the writes after all of it keep their times. It
+    /// syncs beside a head that names another file too -- here a copy
+    /// renamed into the place while the database was closed, as the file
+    /// itself is under another number of its device: left unsynced, the
+    /// head it begins over gives way at a power cut to the one before
+    /// (`times::tests`'
+    /// `times_begun_over_under_another_device_number_lend_no_lost_writes_time`).
     #[cfg(all(unix, target_pointer_width = "64"))]
     #[test]
     fn what_settles_the_times_under_the_lock_syncs_none() {
@@ -4618,8 +4665,24 @@ mod tests {
         assert_eq!(ring.len(), 2, "{ring:?}");
         drop(db);
         drop(feed);
-        let (_db, feed) = open(&path, 1 << 20).unwrap();
+        let (db, feed) = open(&path, 1 << 20).unwrap();
         assert_eq!(feed.file_changes(s, usize::MAX).map(stamps), Some(ring));
+        drop(db);
+        drop(feed);
+        let copy = d.join("copy.fennec");
+        std::fs::copy(&path, &copy).unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+        let before = synced();
+        let (_db, feed) = open(&path, 1 << 20).unwrap();
+        assert_eq!(
+            synced(),
+            before + 1,
+            "an open beside a head naming another file left the one it began unsynced"
+        );
+        assert!(
+            feed.file_changes(s, usize::MAX).is_none(),
+            "times kept beside a file their head does not name"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

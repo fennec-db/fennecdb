@@ -102,15 +102,21 @@
 //!
 //! Where no entry holds, the times start over under a head of a new
 //! generation, which no entry before is checked under -- synced the same
-//! where what it replaces names this file, or begins as a head and cannot
-//! be read as one, since that one could come back with all it counted. A
-//! head that names another file is none of this one's -- a file renamed
-//! into the database's place has an inode no head on the disk was written
-//! beside -- so the times begun beside one sync nothing: that open runs
-//! under the database's lock ([`Writer::open`], *what an open syncs*). Nor
-//! does a writer started again by the process that opened it
-//! ([`Writer::again`]): no death lies between, so no entry is a lost
-//! write's.
+//! wherever a head was there, since that one could come back with all it
+//! counted: one that names this file, one that begins as a head and cannot
+//! be read as one, and one that names another file, which a database's own
+//! open cannot take for none of its own. A head names a device by its
+//! number, and that is the boot's or the mount's: under another number an
+//! open reads its own head as another file's, and the head it begins over,
+//! left unsynced, gives way at a power cut to the one before, which names
+//! this file again once the first number is back ([`Writer::open`], *what
+//! an open syncs*). Only under the database's lock does a head naming
+//! another file leave the times begun beside it unsynced: the file there
+//! was renamed into the database's place, and has an inode no head on the
+//! disk was written beside, whatever its device is numbered
+//! ([`Writer::replaced`]). Nor does a writer started again by the process
+//! that opened it sync ([`Writer::again`]): no death lies between, so no
+//! entry is a lost write's.
 //!
 //! **What they cannot settle.** All of this is done by a binary that
 //! knows the file. An open to write whose sink keeps no times removes them
@@ -268,13 +274,30 @@ struct Identity {
     print: u32,
 }
 
+/// The number of the device `m`'s file is on. The boot's or the mount's
+/// for it, not the file's: a device-mapper volume, a second disk found in
+/// another order, a file system that numbers its own (btrfs, overlayfs,
+/// NFS) may come up under another, and under the first again later. So a
+/// head that names another file by this alone may be this file's, and an
+/// open that holds no lock asks of no head which file it names before it
+/// syncs its own ([`Writer::open`], *what an open syncs*); a test gives
+/// the number a boot would (`tests::renumbered`).
+fn device(m: &std::fs::Metadata) -> u64 {
+    #[cfg(test)]
+    {
+        m.dev() ^ tests::renumbered()
+    }
+    #[cfg(not(test))]
+    m.dev()
+}
+
 fn identity_of(db: &File) -> io::Result<Identity> {
     let m = db.metadata()?;
     let len = (m.len() as usize).min(PRINT);
     let mut buf = vec![0u8; len];
     db.read_exact_at(&mut buf, 0)?;
     Ok(Identity {
-        dev: m.dev(),
+        dev: device(&m),
         ino: m.ino(),
         print_len: len as u64,
         print: crate::crc::crc32c(0, &buf),
@@ -287,7 +310,7 @@ fn is(db: &File, id: &Identity) -> bool {
     let Ok(m) = db.metadata() else {
         return false;
     };
-    if m.dev() != id.dev || m.ino() != id.ino || m.len() < id.print_len {
+    if device(&m) != id.dev || m.ino() != id.ino || m.len() < id.print_len {
         return false;
     }
     let mut buf = vec![0u8; id.print_len as usize];
@@ -869,26 +892,53 @@ impl Writer {
     /// the ring holds, so that no entry past it counts again -- one noted
     /// for a write a crash lost, or past a gap a `Writes` never written
     /// left, or still on its way from a writer before. Its own sink's
-    /// writes are what a sink notes ([`Self::note`]).
+    /// writes are what a sink notes ([`Self::note`]). A database's own
+    /// open, which holds no lock anyone waits on: under one, the times are
+    /// opened by [`Self::replaced`] or go on by [`Self::again`].
     ///
-    /// **What an open syncs.** One fsync, after its head's write, where the
-    /// head it found names this file, kept or begun over: the head before
-    /// may count an entry this one cuts, and until this one is on the disk
-    /// a power cut brings that one back, after this open's writes have
-    /// taken the lost ones' place. Every such open, whether it cut
-    /// anything or not: the head it found may be one an open before wrote
-    /// to cut an entry, and died before syncing
+    /// **What an open syncs.** One fsync, after its head's write, wherever
+    /// a head was there, kept or begun over: the head before may count an
+    /// entry this one cuts, and until this one is on the disk a power cut
+    /// brings that one back, after this open's writes have taken the lost
+    /// ones' place. Every such open, whether it cut anything or not: the
+    /// head it found may be one an open before wrote to cut an entry, and
+    /// died before syncing
     /// (`an_open_killed_before_its_heads_fsync_leaves_no_cut_entry_to_count_again`).
-    /// One fsync is enough, and its order with the ring's pages of no
-    /// account, since the head counts nothing the one before did not
-    /// ([`Lives`]). None where the head it found names another file, or
-    /// nothing is there: a file renamed into the database's place is named
-    /// by no head the disk holds, and that open -- a compaction's, an
-    /// image's -- runs under the database's lock, which no fsync of the
-    /// times does. So a caller that holds a lock others wait on opens only
-    /// beside a file renamed in, and starts a writer of its own again by
-    /// [`Self::again`].
+    /// And whichever file the head it found names: one that names another
+    /// may be this file's. It names a device by its number, which is the
+    /// boot's or the mount's ([`device`]): a machine up with the device
+    /// numbered anew begins the times over here, and up under the first
+    /// number again it finds that head, where the disk still holds it,
+    /// naming this file with every entry it counted
+    /// (`times_begun_over_under_another_device_number_lend_no_lost_writes_time`).
+    /// A head that begins as one and cannot be read, a later version's, is
+    /// taken the same way. One fsync is enough, and its order with the
+    /// ring's pages of no account: a head kept counts nothing the one
+    /// before did not ([`Lives`]), and one begun over nothing written
+    /// before it. None where nothing that begins as a head was there: the
+    /// file's own zeros are all the disk holds of it.
     pub fn open(db: &Path, now: u64, slots: u64) -> io::Result<Writer> {
+        Writer::opened(db, now, slots, false)
+    }
+
+    /// [`Self::open`] by a caller that holds a lock others wait on -- the
+    /// database's, every writer and reader of it waiting: beside a file
+    /// renamed into the database's place, a compaction's, a rewrite's or
+    /// an image adopted, its last write `now`. No fsync of the times may
+    /// run there, and none does beside such a file. No head names it, in
+    /// the page cache or on the disk, under whatever number its device
+    /// goes by: its inode is one no head was written beside. So the times
+    /// begin over unsynced, and the head they replace, back after a power
+    /// cut, is another file's still -- to an open that then syncs its own
+    /// ([`Self::open`]). A head that does name the file is settled as an
+    /// open settles it, fsync and all: none was seen there, and the fsync
+    /// is the lesser harm.
+    pub fn replaced(db: &Path, now: u64, slots: u64) -> io::Result<Writer> {
+        Writer::opened(db, now, slots, true)
+    }
+
+    /// [`Self::open`], or `locked`, [`Self::replaced`].
+    fn opened(db: &Path, now: u64, slots: u64, locked: bool) -> io::Result<Writer> {
         let db_file = File::open(db)?;
         let len = db_file.metadata()?.len();
         let opened = Mark::of_file(&db_file, len)?;
@@ -902,9 +952,10 @@ impl Writer {
         }
         // Its own head where it names this file: by the bytes it named,
         // which the file still begins with however long it has grown.
-        let (own, kept) = {
+        let (own, begun, kept) = {
             let map = Map::new(&file, size as usize)?;
             let found = map.bytes(0, HINT);
+            let begun = found[..8] == MAGIC[..];
             match Head::read(&found) {
                 Some((head, lives)) => {
                     let own = is(&db_file, &head.id);
@@ -912,12 +963,12 @@ impl Writer {
                     let kept = (own && head.slots == slots)
                         .then(|| kept(&Still(&map), head, &lives, held, len, now))
                         .flatten();
-                    (own, kept)
+                    (own, begun, kept)
                 }
                 // What begins as a head and is none this binary reads -- a
                 // later version's, one a power cut tore -- may be this
                 // file's, and come back as it was.
-                None => (found[..8] == MAGIC[..], None),
+                None => (begun, begun, None),
             }
         };
         let mut w = Writer {
@@ -942,11 +993,14 @@ impl Writer {
         };
         let Some(k) = kept else {
             // None to keep: a head of its own, the writes up to `now` with
-            // no time. Synced where the one it replaces may be this file's:
-            // that one, back after a power cut, counts every entry it did
+            // no time. Synced wherever the one it replaces may be this
+            // file's: that one, back after a power cut, counts every entry
+            // it did
             // (`times_started_over_beside_their_own_file_lend_no_lost_writes_time`).
+            // To an open that holds no lock, any head may: one that names
+            // another device's file is this one's under that number.
             w.begin(now, opened)?;
-            if own {
+            if own || (begun && !locked) {
                 synced(&w.file)?;
             }
             return Ok(w);
@@ -974,13 +1028,14 @@ impl Writer {
     /// newest entry get no time; started before that entry -- an image of
     /// fewer writes than were noted -- the times begin over, unsynced: the
     /// head they replace counts entries of this process alone. A file that
-    /// is not the one it was opened beside is opened as any other.
+    /// is not the one it was opened beside is one renamed into its place
+    /// ([`Self::replaced`]).
     pub fn again(mut self, db: &Path, now: u64) -> io::Result<Writer> {
         let db_file = File::open(db)?;
         if !is(&db_file, &self.head.id) {
             let slots = self.head.slots;
             drop(self);
-            return Writer::open(db, now, slots);
+            return Writer::replaced(db, now, slots);
         }
         let opened = Mark::of_file(&db_file, db_file.metadata()?.len())?;
         if now < self.top.last {
@@ -1479,6 +1534,22 @@ mod tests {
         /// Whether this thread's fsyncs of the times fail, as a device's
         /// that cannot write does ([`sync_fails`]).
         static SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Which of its numbers this thread's device goes by, 0 the one
+        /// the system gives it ([`renumber`]).
+        static DEVICE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// What tells the number a file's device goes by now from the system's
+    /// (`super::device`): nothing, until a test's machine comes up with it
+    /// numbered anew.
+    pub(super) fn renumbered() -> u64 {
+        DEVICE.with(|d| d.get())
+    }
+
+    /// The machine comes up with the device under number `dev` of its own:
+    /// every head written under another names a file on another device.
+    fn renumber(dev: u64) {
+        DEVICE.with(|d| d.set(dev));
     }
 
     /// Whether the fsync asked for now fails (`super::synced`).
@@ -2037,6 +2108,49 @@ mod tests {
         assert_eq!(thirty, Some(130), "write 30's time, its entry held");
     }
 
+    /// A head names its file by its device's number among the rest, and
+    /// that number is the boot's or the mount's, not the file's
+    /// (`super::device`): the machine comes up with it numbered anew, and
+    /// with the first number again later. The open under the other number
+    /// takes its own head for another file's and begins the times over. It
+    /// syncs that head: left in the page cache, a second stop brought the
+    /// head before back, which under the first number named the file again
+    /// with every entry it counted -- here the one noted for a write the
+    /// first stop lost, which then timed the write made again at its place.
+    #[test]
+    fn times_begun_over_under_another_device_number_lend_no_lost_writes_time() {
+        let d = dir("renumbered");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let five = mark(&p);
+        // Write 6 noted and its entry written, the machine stopped before
+        // its record reached the file: the times on the disk as they stand.
+        noted(&mut w, 6, 6, 110, append(&p, 6, 6));
+        std::mem::forget(w);
+        cut_to(&p, five);
+        let before = cached(&p);
+        // The next boot numbers the device anew.
+        renumber(1);
+        let (mut w, disk) = disk_after(before, || Writer::open(&p, 5, 1024).unwrap());
+        assert_eq!(w.top.n, 0, "an entry kept under a head of another device");
+        // The client's retry, the same bytes, which the database syncs; its
+        // entry in the page cache alone. A second stop before the kernel
+        // writes the times back, and the first number again.
+        noted(&mut w, 6, 6, 500, append(&p, 6, 6));
+        std::mem::forget(w);
+        power_cut(&p, &disk);
+        renumber(0);
+        drop(Writer::open(&p, 6, 1024).unwrap());
+        let at = times(&p, 5).and_then(|t| t.of(6));
+        // None, or the 500 it was made again at: never the lost write's 110.
+        assert!(
+            at.is_none_or(|ms| ms == 500),
+            "write 6 given {at:?}, the time of the write the first stop lost"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A head whose base moved forward reaches the disk before the ring it
     /// counts: a power cut that keeps the head's page and loses the ring's
     /// leaves, under the new base, whatever the disk held in those slots --
@@ -2125,12 +2239,15 @@ mod tests {
         synced_here() - before
     }
 
-    /// What an open syncs: its head, once, wherever the one it found may
-    /// be this file's -- kept, whether it cut an entry or not; begun over
-    /// for a ring of another size; begun over what begins as a head and
-    /// reads as none, a later version's -- and nothing where none was
-    /// there or the one there names another file, which is the open a
-    /// replaced file's times take under the database's lock.
+    /// What an open syncs: its head, once, wherever one was there, which
+    /// may be this file's whatever it names -- kept, whether it cut an
+    /// entry or not; begun over for a ring of another size; begun over
+    /// what begins as a head and reads as none, a later version's; begun
+    /// over one that names another file, which is this file's under
+    /// another number of its device -- and nothing where none was there.
+    /// The open a replaced file's times take under the database's lock
+    /// syncs nothing beside a file renamed in, which no head names, and
+    /// settles as any open does a head that names its file.
     #[test]
     fn an_open_syncs_its_head_wherever_the_one_before_may_be_its_files() {
         let d = dir("syncs");
@@ -2152,11 +2269,31 @@ mod tests {
         f.write_all_at(&(VERSION + 1).to_le_bytes(), 8).unwrap();
         assert!(times(&p, 0).is_none());
         assert_eq!(syncs_of(|| Writer::open(&p, 5, 2048).unwrap()), 1);
-        // Another file renamed into its place: its head names none of it.
-        let q = d.join("new.fennec");
-        std::fs::copy(&p, &q).unwrap();
-        std::fs::rename(&q, &p).unwrap();
-        assert_eq!(syncs_of(|| Writer::open(&p, 5, 2048).unwrap()), 0);
+        // Another file renamed into its place under the database's lock:
+        // no head names it, and the times begun beside it sync nothing.
+        let renamed_in = || {
+            let q = d.join("new.fennec");
+            std::fs::copy(&p, &q).unwrap();
+            std::fs::rename(&q, &p).unwrap();
+        };
+        renamed_in();
+        assert_eq!(syncs_of(|| Writer::replaced(&p, 5, 2048).unwrap()), 0);
+        // The same open beside the head it then wrote, which names the
+        // file: not left to a power cut, though no caller was seen there.
+        assert_eq!(syncs_of(|| Writer::replaced(&p, 5, 2048).unwrap()), 1);
+        // A database's own open beside a head that names another file: one
+        // renamed in while it was closed, then its own under another number
+        // of its device, and under the first again.
+        renamed_in();
+        assert_eq!(syncs_of(|| Writer::open(&p, 5, 2048).unwrap()), 1);
+        for dev in [1, 0] {
+            renumber(dev);
+            let before = Head::decode(&cached(&p)).unwrap();
+            assert!(!is(&File::open(&p).unwrap(), &before.id));
+            assert_eq!(syncs_of(|| Writer::open(&p, 5, 2048).unwrap()), 1);
+            let begun = Head::decode(&cached(&p)).unwrap();
+            assert_ne!(begun.generation, before.generation, "kept, not begun over");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2216,7 +2353,8 @@ mod tests {
         noted(&mut w, 10, 10, 300, append(&p, 10, 10));
         assert_eq!(times(&p, 0).unwrap().of(10), Some(300));
         // Beside another file than the one it was opened beside, it is
-        // opened as any writer is: that head names none of this file.
+        // opened as beside any file renamed in (`Writer::replaced`): that
+        // head names none of this file.
         let q = d.join("new.fennec");
         std::fs::copy(&p, &q).unwrap();
         std::fs::rename(&q, &p).unwrap();
@@ -2536,9 +2674,10 @@ mod tests {
     // reopens that somebody thought of, and each reading of the open found
     // another that nobody had. So here a machine makes them: many short
     // random histories of a times file and its database file, on a disk
-    // that loses what a real one may ([`Disk`]), each held to one property
-    // after every reopen and wherever a reader looks
-    // (`no_history_of_kills_and_power_cuts_gives_a_write_anothers_time`).
+    // that loses what a real one may ([`Disk`]) and, one in six, in a
+    // machine that numbers its devices anew between two boots ([`moved`]),
+    // each held to one property after every reopen and wherever a reader
+    // looks (`no_history_of_kills_and_power_cuts_gives_a_write_anothers_time`).
     //
     // **The property.** A time a reader is given for write `n` is the time
     // noted for the record now at `n` in the file, by the append that put
@@ -2645,20 +2784,29 @@ mod tests {
     /// reads it there, finds nothing left to settle and syncs nothing. Off:
     /// the kill comes after the fsync.
     const HEAD_UNSYNCED: u8 = 16;
+    /// The machine comes up with the file's device numbered anew, and with
+    /// a number it had before again later ([`Op::Renumber`]): a head on the
+    /// disk names its own file by a number it does not go by, the open that
+    /// reads it takes it for another file's and begins the times over, and
+    /// that head left unsynced gives way, at a power cut, to the one before
+    /// with every entry it counted. Off: the number never changes.
+    const RENUMBERED: u8 = 32;
 
     /// What a history can be run without (`FENNEC_TIMES_MODEL_WITHOUT`, by
     /// these names), each the one thing a defect found in the open needed
-    /// -- three found by reading it, `head-unsynced` by this model -- or,
-    /// `older-binary`, what the limit needs. A failing history is run again
-    /// with all of them off, then with one on, then two, and the fewest it
-    /// fails with say which defect it met ([`class`]); one that fails with
-    /// all of them off met a defect none of these is.
-    const SHAPES: [(u8, &str); 5] = [
+    /// -- four found by reading it, `renumbered` the last of them,
+    /// `head-unsynced` by this model -- or, `older-binary`, what the limit
+    /// needs. A failing history is run again with all of them off, then
+    /// with one on, then two, and the fewest it fails with say which defect
+    /// it met ([`class`]); one that fails with all of them off met a defect
+    /// none of these is.
+    const SHAPES: [(u8, &str); 6] = [
         (START_OVER, "start-over"),
         (HEAD_FIRST, "head-first"),
         (LATE, "late"),
         (OLDER, "older-binary"),
         (HEAD_UNSYNCED, "head-unsynced"),
+        (RENUMBERED, "renumbered"),
     ];
 
     thread_local! {
@@ -2947,7 +3095,8 @@ mod tests {
         DropLate { which: u8 },
         /// Another file renamed into the database's place, of the same
         /// bytes -- a compaction, an image -- and the times opened beside
-        /// it: no record of it has a time.
+        /// it as under the database's lock (`Writer::replaced`): no record
+        /// of it has a time.
         Replace,
         /// The process killed: no drop, the `Writes` not yet written gone,
         /// the buffer's records lost. The page cache keeps every byte.
@@ -2962,6 +3111,13 @@ mod tests {
         /// them as they stand, as after an fsync nobody asked for -- what
         /// half a minute without a write comes to.
         WriteBack,
+        /// The machine comes up with the file's device under number `dev`
+        /// of its own, one of a few, so that one it had comes back
+        /// (`super::device`): every head written under another names a
+        /// file on another device. What the page cache held of the times
+        /// and of the file is on the disk, as an unmount leaves it. Nothing
+        /// while a process lives: a number is its mount's while that stands.
+        Renumber { dev: u8 },
         /// A reader of the file's records: `Times::read` after write
         /// `since`, counted around, its mapping `short` records short of
         /// the file, and `of` asked for every write.
@@ -3339,7 +3495,9 @@ mod tests {
             self.kill();
         }
 
-        fn open(&mut self, stop: Option<u8>) -> Result<(), String> {
+        /// The database's own open, or `replaced`, the one its times take
+        /// beside a file renamed in under its lock.
+        fn open(&mut self, stop: Option<u8>, replaced: bool) -> Result<(), String> {
             if self.w.is_some() {
                 return Ok(());
             }
@@ -3363,7 +3521,11 @@ mod tests {
                 d.own = before.map(|h| h.generation);
                 d.cache[..HINT].to_vec()
             });
-            let (w, died) = stopped(p, stop, || Writer::open(p, now, slots).unwrap());
+            let open = match replaced {
+                true => Writer::replaced,
+                false => Writer::open,
+            };
+            let (w, died) = stopped(p, stop, || open(p, now, slots).unwrap());
             disk(|d| d.own = None);
             // Settled: the open returned, or died with its head on the
             // disk. No entry it did not keep counts again: none noted for
@@ -3613,7 +3775,7 @@ mod tests {
                 (r.noted, r.lent) = (None, None);
             }
             self.left = None;
-            self.open(None)
+            self.open(None, true)
         }
 
         fn power_cut(&mut self, reached: Reached, keep: u8, seed: u32) {
@@ -3631,6 +3793,23 @@ mod tests {
             if let Some(times) = &self.times {
                 disk(|d| times.write_all_at(&d.cache, 0)).unwrap();
             }
+        }
+
+        /// The device numbered anew between two processes ([`Op::Renumber`]).
+        /// Under another number than the head was written under the times
+        /// begin over, by the rule: the writes a close left timed have no
+        /// time from there, and no defect in it.
+        fn renumber(&mut self, dev: u8) {
+            if self.alive || self.off & RENUMBERED != 0 {
+                return;
+            }
+            if renumbered() != dev as u64 {
+                self.sure = false;
+                self.left = None;
+            }
+            disk(|d| d.redo(&Step::Synced));
+            self.durable = self.written;
+            renumber(dev as u64);
         }
 
         /// Whether a file `len` bytes long holds `mark`: the write that
@@ -3726,7 +3905,7 @@ mod tests {
         fn step(&mut self, op: Op) -> Result<(), String> {
             self.stats.steps += 1;
             match op {
-                Op::Open { stop } => return self.open(stop),
+                Op::Open { stop } => return self.open(stop, false),
                 Op::Fill { n, per } => self.fill(n, per),
                 Op::Append { n, dt, other } => self.append(n, dt, other),
                 Op::Again { dt } => self.again(dt),
@@ -3772,6 +3951,7 @@ mod tests {
                     self.power_cut(disk, keep, seed);
                 }
                 Op::WriteBack => disk(|d| d.redo(&Step::Synced)),
+                Op::Renumber { dev } => self.renumber(dev),
                 Op::Read { since, short } => {
                     let since = since as u64 % (self.recs.len() as u64 + 1);
                     return self.read(since, short as usize, false);
@@ -3792,6 +3972,7 @@ mod tests {
         let _ = std::fs::remove_file(path_for(&bench.p));
         let len = HEAD + shape.slots as usize * SLOT;
         DISK.with(|d| *d.borrow_mut() = Some(Disk::new(len, shape.page, off)));
+        renumber(0);
         let mut run = Run::new(bench, shape, off);
         let failed = ops
             .iter()
@@ -3800,6 +3981,7 @@ mod tests {
         run.kill();
         let stats = run.stats;
         DISK.with(|d| *d.borrow_mut() = None);
+        renumber(0);
         (failed, stats)
     }
 
@@ -4192,11 +4374,43 @@ mod tests {
             }
             ops.push(Op::Open { stop: None });
         }
-        (shape, ops)
+        (shape, moved(seed, ops))
+    }
+
+    /// `ops` as a machine whose devices are numbered as it finds them lives
+    /// them, one history in six: after half its deaths it comes up with the
+    /// file's device under another of its numbers, or the same. By choices
+    /// of its own, so that a seed's history is in every other step the one
+    /// it was before a device moved in any; and never between a death
+    /// inside a call and the power cut that was it.
+    fn moved(seed: u64, mut ops: Vec<Op>) -> Vec<Op> {
+        let mut r = Rng(mix(seed ^ 0x6d_6f76_6564));
+        if !r.one_in(6) {
+            return ops;
+        }
+        let mut at = 0;
+        while at < ops.len() {
+            let died = matches!(
+                ops[at],
+                Op::Kill
+                    | Op::PowerCut { .. }
+                    | Op::Open { stop: Some(_) }
+                    | Op::Write { stop: Some(_), .. }
+                    | Op::Close { stop: Some(_), .. }
+            );
+            at += 1;
+            let cut_next = matches!(ops.get(at), Some(Op::PowerCut { .. }));
+            if died && !cut_next && r.one_in(2) {
+                let dev = r.pick(&[0, 1, 1, 0, 2]);
+                ops.insert(at, Op::Renumber { dev });
+                at += 1;
+            }
+        }
+        ops
     }
 
     /// Every shape's bit.
-    const ALL: u8 = START_OVER | HEAD_FIRST | LATE | OLDER | HEAD_UNSYNCED;
+    const ALL: u8 = START_OVER | HEAD_FIRST | LATE | OLDER | HEAD_UNSYNCED | RENUMBERED;
 
     /// Which defect a failing history met: the fewest shapes it fails
     /// with, every other off -- none where it fails with all of them off,
@@ -4645,6 +4859,69 @@ mod tests {
         assert_eq!((did.kept, did.over), (1, 1), "begun over, then kept");
     }
 
+    /// [`times_begun_over_under_another_device_number_lend_no_lost_writes_time`]
+    /// as a history: the machine stops with a write noted and its record
+    /// not in the file, comes up with the device numbered anew -- the open
+    /// begins the times over, their head naming another device -- takes
+    /// the write again, stops before the kernel has written the new head
+    /// back, and comes up under the first number. Found by the last
+    /// reading before the change landed, in no history the model then
+    /// made: a device kept its number in all of them.
+    #[test]
+    fn a_device_numbered_anew_and_back_brings_no_head_before_back() {
+        use {Op::*, Reached::*};
+        let ops = [
+            Open { stop: None },
+            // Write 1: its entry written, its record not yet.
+            Append {
+                n: 1,
+                dt: 1,
+                other: false,
+            },
+            Note { take: true },
+            Write {
+                which: 0,
+                stop: None,
+            },
+            // The machine stops, the times on the disk as they stand.
+            PowerCut {
+                disk: All,
+                keep: 0,
+                seed: 0,
+            },
+            Renumber { dev: 1 },
+            // Begins over: the head there names another device.
+            Open { stop: None },
+            // The client's retry, in the file and synced.
+            Again { dt: 1 },
+            Flush { part: 0 },
+            SyncDb,
+            PowerCut {
+                disk: Nothing,
+                keep: 255,
+                seed: 0,
+            },
+            Renumber { dev: 0 },
+            Open { stop: None },
+        ];
+        let shape = Shape {
+            slots: 1024,
+            page: 4096,
+            before: 0,
+        };
+        let bench = Bench::new("model-renumbered");
+        let (failed, did) = replay(&bench, shape, &ops, 0);
+        assert_eq!(failed, None);
+        // Each open after the first met a head naming another device: the
+        // one before's, then the one the second began and synced.
+        assert_eq!((did.kept, did.over, did.none), (0, 0, 2));
+        // The same history with the device never numbered anew keeps its
+        // times at both opens: the step is what the property was held to.
+        let (failed, did) = replay(&bench, shape, &ops, RENUMBERED);
+        assert_eq!(failed, None);
+        assert_eq!((did.kept, did.over, did.none), (2, 0, 0));
+    }
+
     /// The power goes inside an open, between its head's write and the
     /// fsync, and the head's page alone has reached the disk: the new
     /// head, its base moved onto an entry the page cache held, over a ring
@@ -4741,7 +5018,8 @@ mod tests {
     /// Many seeded histories of the times and their file -- notes written
     /// in any order, late or never, kills and power cuts between any two
     /// steps and inside an open, a `Writes` or a drop, the same writes made
-    /// again -- each held to the property above. Each defect met is printed
+    /// again, the device numbered anew between two boots -- each held to
+    /// the property above. Each defect met is printed
     /// by its shapes ([`SHAPES`]) with its seeds, the rings and pages they
     /// were of, and the first of them shortened, as a test that replays it
     /// ([`held`]).
