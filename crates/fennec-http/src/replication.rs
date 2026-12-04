@@ -4283,6 +4283,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A place is a hint, held to the 8 bytes before it: one whose bytes
+    /// the file does not hold there is passed over, the page read from the
+    /// image's end as with none.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_place_the_file_does_not_hold_is_passed_over() {
+        let d = std::env::temp_dir().join(format!("fennec-place-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec");
+        let path = path.to_str().unwrap();
+        {
+            let (mut db, _feed) = open(path, 1 << 20).unwrap();
+            db.execute(&fennec_ql::parse_one("create collection c (n int)").unwrap())
+                .unwrap();
+            for i in 0..10 {
+                db.execute(&fennec_ql::parse_one(&format!("put c {{n: {i}}}")).unwrap())
+                    .unwrap();
+            }
+            db.sync().unwrap();
+        }
+        let (_db, feed) = open(path, 1 << 20).unwrap();
+        let page = |since: u64| match feed.file_changes(since, usize::MAX) {
+            Some(Tail::Records {
+                first,
+                lasts,
+                times,
+                bytes,
+            }) => (first, lasts, times, bytes),
+            _ => panic!("no page from the file after {since}"),
+        };
+        let f = feed.file.get().unwrap();
+        let want = page(4);
+        assert_eq!((want.0, want.1.len()), (5, 7));
+        // Where the record after write 5 begins, as the page after it
+        // reached it.
+        page(5);
+        let real = *lock(&f.notes).places.iter().find(|p| p.at.seq == 5).unwrap();
+        // That place said to follow write 4, its bytes not the file's:
+        // read from, the page after write 4 would start a record late.
+        let epoch = feed.epoch();
+        let mut n = lock(&f.notes);
+        n.places.clear();
+        n.places.push_back(Place {
+            at: fennec_core::engine::TailAt {
+                pos: real.at.pos,
+                seq: 4,
+            },
+            tail: real.tail ^ 1,
+            epoch,
+        });
+        drop(n);
+        assert_eq!(page(4), want);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Times that cannot be opened end (`FileTimes::end`): whatever is at
+    /// their name removed, so no reader takes what an open or a note left
+    /// of them half done, and the database's writes go on.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn times_that_cannot_be_written_are_removed_and_the_writes_go_on() {
+        let d = std::env::temp_dir().join(format!("fennec-times-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec");
+        // A link at their name: the writer opens none (`O_NOFOLLOW`).
+        let times = fennec_core::times::path_for(&path);
+        std::os::unix::fs::symlink(d.join("elsewhere"), &times).unwrap();
+        let (mut db, feed) = open(path.to_str().unwrap(), 1 << 20).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&times).is_err(),
+            "the times' name still taken"
+        );
+        assert!(lock(&feed.file.get().unwrap().notes).times.is_none());
+        db.execute(&fennec_ql::parse_one("create collection c (n int)").unwrap())
+            .unwrap();
+        db.execute(&fennec_ql::parse_one("put c {n: 1}").unwrap())
+            .unwrap();
+        db.sync().unwrap();
+        assert_eq!(db.change_seq(), 2);
+        assert!(std::fs::symlink_metadata(&times).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn record(n: usize) -> Vec<u8> {
         // [kind][cid][length][body], the body one frame `n` bytes long:
         // [op][id][length][payload].
