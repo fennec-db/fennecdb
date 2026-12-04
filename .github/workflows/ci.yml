@@ -671,6 +671,39 @@ jobs:
       - name: Both sync runners ran every scenario
         run: node integrations/sync-scenarios-check.mjs
 
+      # docs/design/conventions.md#skips: under CI a suite that finds no
+      # web/fennec.wasm throws, it does not skip (web/ci-prereq.mjs) -- which
+      # no run showed, every run building the module first. So the module is
+      # taken away and `make test`'s own JS command run without it, a suite
+      # it gains held with the rest: it must fail, a suite naming the module
+      # as what CI needs, and node's summary must say nothing skipped. The
+      # suites that read no module run whole again beside the ones that
+      # throw, which is the step's cost: the client's and the replicas',
+      # some 10 s each of the JS run's 20 (run 47207970702), at once. One
+      # runner is enough, the guard being the same JavaScript on each. After
+      # every step that reads the module, which is put back whatever this
+      # one finds; the log left in target/skips/ is this run's, and nothing
+      # reads it after.
+      - name: With web/fennec.wasm gone the JS suites fail, and none skips
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          log="$RUNNER_TEMP/js-without-the-module.log"
+          mv web/fennec.wasm "$RUNNER_TEMP/fennec.wasm"
+          trap 'mv "$RUNNER_TEMP/fennec.wasm" web/fennec.wasm' EXIT
+          status=0
+          make test-js > "$log" 2>&1 || status=$?
+          echo "::group::make test-js without web/fennec.wasm (exit $status: a failure is what is asked of it)"
+          cat "$log"
+          echo "::endgroup::"
+          wrong() { echo "::error title=skips::without web/fennec.wasm, $1"; exit 1; }
+          [ "$status" -ne 0 ] || wrong "the JS suites passed: one that needs the module tested nothing"
+          grep -q 'CI needs web/fennec.wasm (make wasm)' "$log" \
+            || wrong "no suite named the module as what CI needs (web/ci-prereq.mjs)"
+          skipped=$(sed -n 's/^[^ ]* skipped \([0-9][0-9]*\)$/\1/p' "$log")
+          [ "$skipped" = 0 ] \
+            || wrong "node's summary says skipped '$skipped', not 0: a suite skipped itself where it must throw"
+          echo "without web/fennec.wasm: make test-js failed (exit $status), a suite naming the module, skipped 0"
+
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -2437,10 +2470,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # musl-tools is the C compiler ring's C and assembly are built with
-      # for musl, as release.yml's Linux builds take it.
+      # for musl, as release.yml's Linux builds take it. `rustc -V` writes
+      # the compiler these binaries are built by into the log, the line the
+      # test job's size check and the size job's report write for theirs
+      # (docs/design/crates.md#toolchain): the three are read side by side.
       - name: Install the pinned toolchain, its musl target and musl-tools
         run: |
           rustup show
+          rustc -V
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends musl-tools

@@ -65,6 +65,27 @@ installs none of them (a Mac image has swiftc, an Ubuntu one not), and a develop
 without one skips only that language's syntax check of a generated file. The Windows jobs run `cargo test`
 by hand, outside `make test`, and are not counted yet.
 
+The guard is held by taking the module away, since a run that built it
+never meets it: PR #604 tried it on one suite by hand, and no CI run had
+`web/fennec.wasm` missing. The last step of `test (ubuntu-latest)` that
+reads the module moves it aside, runs `make test-js` -- `make test`'s own
+JS command, so a suite it gains is held with the rest -- and passes only if
+that fails, a suite saying `CI needs web/fennec.wasm (make wasm)`, with
+node's summary saying `skipped 0`; then the module is put back. The suites
+that read no module run whole again beside the ones that throw, which is
+its cost, some ten seconds. Its first run, before it landed, found one
+suite that skipped before it failed: `web/fennec.file.test.js` asked for
+the module where it asks for the binaries, after its first 23 tests, and
+node reported those skipped before the suite failed at that line; it asks
+before its first test now. Not held so: the modules without the indexes
+(`fennec-lite.wasm`, `fennec-min.wasm`) and the binaries, each asked for
+by the same `needs`. Outside `make test`, `integrations/cloudflare/`'s
+`example.test.js`, `entry.test.js` and `worker.test.js` throw under CI
+without what they need; its `test.js` and the React, LangChain.js and AI
+SDK suites the integrations job runs still skip themselves there, with no
+guard and no count, as the Grafana data source's Go test of a live server
+does.
+
 ## Reruns
 
 A test that fails and passes on a rerun is a bug, the test's or the

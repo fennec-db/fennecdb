@@ -20,6 +20,11 @@ import { needs } from './ci-prereq.mjs';
 
 const wasm = await readFile(new URL('./fennec.wasm', import.meta.url)).catch(() => null);
 const skip = !wasm && 'no web/fennec.wasm (make wasm)';
+// Before the first test, not with the binaries' below: asked there alone,
+// a run under CI with no module reported the 23 tests above that line
+// skipped before the suite failed at it (ci.yml's test job takes the module
+// away to hold that none is).
+needs(['web/fennec.wasm', wasm, 'make wasm']);
 const open = () => Fennec.open(wasm);
 
 /**
@@ -745,7 +750,7 @@ async function binary(name) {
 }
 const bin = await binary('fennec-server');
 const cli = await binary('fennec');
-needs(['web/fennec.wasm', wasm, 'make wasm'], ['fennec-server', bin, 'cargo build'], ['fennec', cli, 'cargo build']);
+needs(['fennec-server', bin, 'cargo build'], ['fennec', cli, 'cargo build']);
 
 // A test that fails or times out never reaches its kill; the server would
 // hold the test runner open. Live ones are killed for certain at exit.

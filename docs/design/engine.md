@@ -916,8 +916,27 @@ What it costs (`/usr/bin/time -l`, instructions retired): `make test`'s
 336.5 G without, 88 and 71 s of CPU here, where before the vectors in
 every kind of graph, the reads over them, the graph runs, the documents
 of a `put` meeting each other and the graphs' counts they took 321.9 G
-and 298.6 G, 65 and 63 s -- on CI's four vCPUs some 25 to 45 s each,
-within the minute. In the weekly run's build one seed of 100 000 steps
+and 298.6 G, 65 and 63 s. On CI it is not within a minute everywhere.
+The test prints no time, so its own is read from a job's log two ways:
+libtest starts its tests in the order of their names, one as another
+ends, and says when one has run a minute, and the two readings agree to
+0.1 s in the 28 logs holding both. Over main's last 12 green merge groups
+and 4 green scheduled runs (2026-11-28 to 12-03), with every index --
+its binary's other tests running beside it on the same vCPUs -- it took
+31 to 71 s on `ubuntu-latest`'s four, past a minute in 7 of the 16, each
+a run whose whole binary took 240 to 262 s where the others' took 122 to
+198: the runner's speed that run, not the seeds, which are every run's;
+29 to 52 s on `ubuntu-24.04-arm`; 33 to 62 s on `macos-latest`'s three,
+past a minute once. Without the indexes, its binary's 23 other tests
+done in their first two seconds, 13 to 31 s, 12 to 21 s and 14 to 27 s.
+The jobs that run `cargo test` themselves, the build with every index
+alone: `windows (core)` 32 to 87 s, 7 of 16 past a minute, its arm
+runner 29 to 51 s, and macOS under Rosetta 50 to 89 s, 13 of 15 past
+one. One run of each macOS job drew a machine of five threads or more,
+where the order gives only a least time (18 s, and 9 s without the
+indexes; 27 s under Rosetta) and no notice came. Nothing holds the test
+to a time: a minute is where libtest says so, no step's bound. In the
+weekly run's build one seed of 100 000 steps
 takes 78.1 G and 7.8 s of CPU here, where it took 63.1 G and 6.7 s: a
 job's 125 seeds, some 31 a thread, are four minutes of this machine's
 CPU a thread, ten to twenty on a runner's slower vCPUs with the build, of
