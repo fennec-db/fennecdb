@@ -1335,6 +1335,7 @@ fn a_tenants_file_the_node_cannot_look_at_sets_its_sidecar_aside() {
 
 /// `path`'s first line with its field `at` -- a sidecar's device, inode or
 /// birth time -- made `to` of it, written back: the sidecar's text.
+#[cfg(unix)]
 fn rewrite_field(path: &std::path::Path, at: usize, to: impl Fn(&str) -> String) -> String {
     let text = std::fs::read_to_string(path).unwrap();
     let (first, rest) = text.split_once('\n').unwrap();
@@ -1359,7 +1360,10 @@ fn rewrite_field(path: &std::path::Path, at: usize, to: impl Fn(&str) -> String)
 /// file of another inode at the place still carries neither -- the
 /// sidecars naming no birth time, as a Linux release binary writes them,
 /// so the inode alone tells it -- and its set is set aside as
-/// `<t>.hooks.unread`, never removed.
+/// `<t>.hooks.unread`, never removed. A Unix's: on Windows the device is
+/// the volume's serial, which the volume keeps, still compared
+/// (`instance::tests::a_sidecar_names_its_file_under_another_device_number`).
+#[cfg(unix)]
 #[test]
 fn a_tenants_identity_and_secrets_survive_a_restart_under_another_device_number() {
     let n = node("renumbered", false);
