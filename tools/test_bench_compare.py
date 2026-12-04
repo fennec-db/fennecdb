@@ -211,7 +211,8 @@ class Compare(unittest.TestCase):
         for cand, base_values, cand_values in nights:
             n.write(os.path.join("base", "ycsb.tsv"),
                     [row(f"ab-{cand}-base-{i}", BASE, cell, "ops_s", v) for i, v in enumerate(base_values, 1)])
-            n.write("ycsb.tsv", [row(f"ab-{cand}-cand-{i}", cand, cell, "ops_s", v) for i, v in enumerate(cand_values, 1)])
+            n.write("ycsb.tsv",
+                    [row(f"ab-{cand}-cand-{i}", cand, cell, "ops_s", v) for i, v in enumerate(cand_values, 1)])
         # Read by commit alone the base is 6 runs 11% apart, and 4.5% worse passes.
         c = n.cells(candidate=second)[(cell, "ops_s")]
         self.assertEqual((c.base, c.base_runs, c.cand, c.verdict), (1005, 3, 955, "FAIL"))
