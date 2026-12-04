@@ -159,7 +159,7 @@ fi
 # site/test_install.sh serves install.sh its releases. Isolated (-I): the
 # directory it serves is the release's files, not code.
 python3 -I - "$SITE" "$WORK/port" <<'EOF' &
-import functools, http.server, sys
+import functools, http.server, socketserver, sys
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -167,7 +167,17 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-server = http.server.ThreadingHTTPServer(
+class Bound(http.server.ThreadingHTTPServer):
+    # HTTPServer.server_bind calls socket.getfqdn on the address it bound, a
+    # reverse lookup nothing here reads. Where the resolver is slow it took
+    # 35 s on a developer's Mac, and CI run 47369108230 gave up waiting 30 s
+    # for the port file. Binding without it waits for the port alone.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Bound(
     ("127.0.0.1", 0), functools.partial(Quiet, directory=sys.argv[1])
 )
 open(sys.argv[2], "w").write(str(server.server_address[1]))

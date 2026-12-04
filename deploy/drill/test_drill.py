@@ -7,6 +7,7 @@ drill` runs it first)."""
 import http.server
 import os
 import socket
+import socketserver
 import sys
 import threading
 import unittest
@@ -101,12 +102,22 @@ class Answering(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class Bound(http.server.ThreadingHTTPServer):
+    # HTTPServer.server_bind calls socket.getfqdn on the address it bound, a
+    # reverse lookup nothing here reads. Where the resolver is slow it took
+    # 35 s on a developer's Mac, and CI run 47369108230 gave up waiting 30 s
+    # for the port file. Binding without it waits for the port alone.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class Tries(unittest.TestCase):
     """A writer's try judged as chaos.py's clients judge one."""
 
     @classmethod
     def setUpClass(cls):
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answering)
+        cls.server = Bound(("127.0.0.1", 0), Answering)
         cls.server.release = threading.Event()
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.where = f"127.0.0.1:{cls.server.server_address[1]}"
