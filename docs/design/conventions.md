@@ -978,8 +978,8 @@ no clock, no variable of the machine's -- but fennec-ffi's, which see the
 clock (`-Zmiri-disable-isolation`): the native library asks the time a
 schema is compared at.
 
-*What it reaches*, of the 449 `unsafe` blocks and impls `tools/lints_check.py`
-counts, 276 outside tests, examples, benchmarks and the fuzzer, found as
+*What it reaches*, of the 457 `unsafe` blocks and impls `tools/lints_check.py`
+counts, 284 outside tests, examples, benchmarks and the fuzzer, found as
 the sanitized tests' sites were, by a probe never committed (each site
 said its number the first time a process reached it):
 
@@ -989,13 +989,13 @@ said its number the first time a process reached it):
 | fennec-core `value.rs` | 9 | 6: `held` and `held_copy`, x86-64's lanes, aarch64's `reach`. Not aarch64's `copy_reach` (2), whose store is `vst1q_u8_x4`, an intrinsic Miri has no model of, nor wasm32's (1). |
 | fennec-core `vector.rs` | 13 | 11: every NEON kernel's call, the arena's `set_len` after its shares. Not `prefetch`, an instruction written in assembly, nor `Rows::row`, wasm32's. |
 | fennec-core `engine.rs`, `json.rs`, `num.rs`, `store.rs` | 4 | 4. |
-| fennec-core `fs.rs`, `fs/release.rs`, `cache.rs` | 36 | 0: the mapping, `fcntl`, `fstatfs`, `getrusage`, Mach's calls. Miri maps no file and calls no function it has no model of. |
+| fennec-core `fs.rs`, `fs/release.rs`, `cache.rs`, `times.rs` | 41 | 0: the mapping, the times' among them, `fcntl`, `fstatfs`, `getrusage`, Mach's calls. Miri maps no file and calls no function it has no model of. |
 | fennec-core `fs/windows.rs`, `fs/windows/map.rs` | 31 | 0: Windows'. |
 | fennec-wasm `lib.rs` | 27 | 27, its tests' own 14 among them. |
 | fennec-ffi `lib.rs` | 32 | 31. Not `fennec_open`'s write of its handle, which follows an open: the file is locked (`F_SETLK`) and mapped. Its read of the path and its write of the answer are reached by what it refuses first. |
 | fennec-ffi `jni.rs` | 55 | 12, by its unit tests over a function table of their own. The rest need a JVM. |
 | fennec-abi `lock.rs` | 8 | 0: `fcntl`, `flock`, kernel32. |
-| fennec-http, fennec-server, fennec-shard, fennec-wire, fennec-import, the shell | 58 | 0: sockets, `poll`, `getrandom`, signals, ACLs, the user switch. Four call nothing outside Rust and are not run either: the buffer a message's or an answer's length allocates (`zeroed` in `fennec-wire/src/proto.rs` and `fennec-shard/src/upstream.rs`), whose one test each builds 20 MiB a byte at a time and asks the allocator for a gibibyte or a petabyte, which an interpreter would take. |
+| fennec-http, fennec-server, fennec-shard, fennec-wire, fennec-import, the shell | 61 | 0: sockets, `poll`, `getrandom`, signals, ACLs, the user switch. Seven call nothing outside Rust and are not run either: the box a feed sets once and reads with no lock (`OnceBox` in `fennec-http/src/replication.rs`, three), in a crate the run does not take, and the buffer a message's or an answer's length allocates (`zeroed` in `fennec-wire/src/proto.rs` and `fennec-shard/src/upstream.rs`), whose one test each builds 20 MiB a byte at a time and asks the allocator for a gibibyte or a petabyte, which an interpreter would take. |
 
 *What it leaves out* is named in `tools/miri.sh`, each test with its
 reason beside it, and falls under three heads. What Miri cannot run:
