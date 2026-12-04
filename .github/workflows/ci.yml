@@ -204,6 +204,17 @@ jobs:
       - name: tools/size_budgets.py refuses a binary past its budget or 1% off it, and the file's entries pass
         run: python3 tools/test_size_budgets.py
 
+      # docs/design/benchmarks.md#the-night: every way a bench's figures
+      # reach a results file is the one schema, a failed bench recording
+      # nothing; and the judge of a release's night on synthetic rows -- a
+      # cell within the bar, one past it, a spread wider than 3%, a missing
+      # run, each direction -- its reading of this tree's results held to
+      # site/build.py's medians.
+      - name: tools/bench_record.py writes the one schema, and tools/bench_compare.py holds a candidate to its bar
+        run: |
+          python3 tools/test_bench_record.py
+          python3 tools/test_bench_compare.py
+
       # docs/design/http.md#compatibility: the checker the test job runs on
       # the served documents finds each kind of break, lets each addition
       # through, and holds BREAKS and the committed baseline.
@@ -494,6 +505,18 @@ jobs:
           # and must colour every statement as the docs do.
           python3 site/test_highlight.py
           python3 site/test_results.py
+
+      # docs/design/benchmarks.md#the-night: the script of a release's
+      # night, crates/fennec-bench/ycsb/run-ab.sh, with no build, no Docker
+      # and no network -- its plan held to ycsb/run-ab.plan, and the script
+      # run whole on toys under dash, as `sh` is here: a pre-flight, a run
+      # of both sides in turns, a run started again, a side that fails, a
+      # stop in the middle, a unit that hangs, a dry run and each refusal.
+      # About a minute and a half, which is why it is here and not beside
+      # the other long runs' self-tests in the clippy job's ten minutes.
+      - name: A release's night on toys, and its plan
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 tools/test_night_ab.py
 
       # Rust first, then the JS tests -- `cargo test` is also what builds the
       # fennec-server binary that the sync tests run against.
@@ -2339,7 +2362,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: shellcheck
-        run: shellcheck --shell=sh site/install.sh site/test_install.sh tools/install-nfpm.sh tools/install-flutter.sh tools/linux-packages.sh tools/linux-packages-check.sh tools/windows-zip.sh tools/linux-ffi.sh tools/linux-ffi-check.sh tools/image-check.sh tools/image-latest.sh tools/release-latest.sh tools/release-verify.sh
+        run: shellcheck --shell=sh site/install.sh site/test_install.sh tools/install-nfpm.sh tools/install-flutter.sh tools/linux-packages.sh tools/linux-packages-check.sh tools/windows-zip.sh tools/linux-ffi.sh tools/linux-ffi-check.sh tools/image-check.sh tools/image-latest.sh tools/release-latest.sh tools/release-verify.sh crates/fennec-bench/ycsb/run-ab.sh
 
       - name: The installer, its checksum and its refusals
         run: sh site/test_install.sh
