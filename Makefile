@@ -1539,8 +1539,9 @@ upgrade-check:
 ## up to this tree's, asked of GitHub with gh), through
 ## tools/compat-matrix.sh: replication both ways, archives and backups plain
 ## and sealed, the values 0.2.0 wrote that this tree does not read whole, a
-## router over nodes of the other release, and a rolling upgrade of a router
-## and a node pair under durable writes, each write classed and read back
+## router over nodes of the other release, a rolling upgrade of a router
+## and a node pair under durable writes, each write classed and read back,
+## and a dropped field across a compact both ways round
 ## (docs/design/compatibility.md#the-compatibility-matrix). The harness's
 ## own tests run first. The release's fennec-server and fennec come from its
 ## tarball, checked against its SHA256SUMS by site/install.sh

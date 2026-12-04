@@ -166,10 +166,12 @@ nothing reaches a registry before the notes have had a read.
    ships one -- driven through replication both ways, archives and backups
    plain and sealed, the values 0.2.0 wrote that 1.x does not read whole, a
    router over nodes of the other release and a node at `https://`, a
-   `github` hook kept with `key delivery`, and a rolling upgrade of a router
+   `github` hook kept with `key delivery`, a rolling upgrade of a router
    and a node pair under durable writes, every acknowledged write read back
-   from both nodes and none the router said it did not send landed (`make
-   compat-check`, `docs/design/compatibility.md#the-compatibility-matrix`).
+   from both nodes and none the router said it did not send landed, and a
+   field dropped and a compact with a copy of the other release, both ways
+   round (`make compat-check`,
+   `docs/design/compatibility.md#the-compatibility-matrix`).
    The tag's push runs it on the tag; read it before the draft is published
    (step 4): `gh run list --workflow compat.yml --commit <sha>`, or run it
    beforehand, `gh workflow run compat.yml --ref main`. A case that fails
