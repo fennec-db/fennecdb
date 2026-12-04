@@ -1746,12 +1746,18 @@ case_h2() { old_primary_dropped h2 first; }
 # too), which no flag lowers -- made beside `x`: CHURN_ROWS rows of
 # CHURN_PAD bytes, written over CHURN_PASSES times, a mebibyte dead a pass.
 # A row a statement: `w` hands curl its body as one argument, and Linux
-# gives an argument 128 KiB.
+# gives an argument 128 KiB. The copy is waited for every CHURN_STEP passes:
+# a primary keeps 64 MiB of writes for a copy behind and sends one further
+# behind an image, which holds nothing dead -- a copy that fell that far
+# back under a loaded machine would never compact, and the case would fail
+# for the machine's speed.
 CHURN_ROWS=16
 CHURN_PAD=65536
 CHURN_PASSES=72
+CHURN_STEP=16
 CHURN_FLOOR=$((64 << 20))
 
+# churn PRIMARY COPY
 churn() {
     local pad i
     pad=$(printf '%*s' "$CHURN_PAD" '' | tr ' ' x)
@@ -1761,6 +1767,9 @@ churn() {
     done
     for ((i = 1; i <= CHURN_PASSES; i++)); do
         w "$1" "set bulk {n: $i}"
+        if [ $((i % CHURN_STEP)) = 0 ]; then
+            follows "$2" "$1" 0 "after $i of the $CHURN_PASSES passes of updates"
+        fi
     done
 }
 
@@ -1789,7 +1798,7 @@ new_primary_dropped() {
     follows "$R" "$P" 0 "after the drop"
     both "$P" "$R" "get x order id" "[$X_ONE]" "after the drop"
     w "$P" "put x {a: 5, c: 6, d: 7}"
-    churn "$P"
+    churn "$P" "$R"
     follows "$R" "$P" 0 "after the updates that leave $CHURN_PASSES MiB dead"
     compacted_ok "$P" || fail "the new primary refused a compact: $(cat "$C/compact.refused.log")"
     if [ -z "$off" ]; then
