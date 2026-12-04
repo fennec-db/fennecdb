@@ -53,7 +53,11 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT="$ROOT/integrations/swift/build"
 CARGO=${CARGO:-$(test -x "$HOME/.cargo/bin/cargo" && echo "$HOME/.cargo/bin/cargo" || echo cargo)}
 RUSTUP=${RUSTUP:-$(test -x "$HOME/.cargo/bin/rustup" && echo "$HOME/.cargo/bin/rustup" || echo rustup)}
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
+# The frameworks' bundle version: the workspace's three numbers, and those
+# alone of a release candidate's (1.0.0 of 1.0.0-rc.1). Apple's
+# CFBundleShortVersionString and CFBundleVersion are period-separated
+# integers, three at most, and App Store validation reads a framework's.
+VERSION=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\).*"/\1/p' "$ROOT/Cargo.toml" | head -1)
 # The platforms Package.swift and the pods declare: the objects say so too,
 # rather than Rust's own defaults. macOS 11 is the lowest
 # aarch64-apple-darwin builds for; an app built for it asked for 11, where

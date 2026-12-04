@@ -824,12 +824,19 @@ class Releases(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "tools"))
         shutil.move(os.path.join(self.dir, "api_compat.py"), os.path.join(self.dir, "tools", "api_compat.py"))
         version.guard("0.9.9", root)  # 0.x promises nothing
-        for v in ("1.0.0", "1.2.3"):
+        # Nor does a candidate of 1.0.0, which comes before it: the freeze
+        # is the 1.0 tag's own step (RELEASING.md, "1.0").
+        for v in ("0.9.9-rc.1", "1.0.0-rc.1", "1.0.0-rc.12"):
+            version.guard(v, root)
+        # 1.0.0 and everything after it, a later version's candidate too.
+        after = ("1.0.0", "1.2.3", "1.0.1-rc.1", "1.1.0-rc.1", "2.0.0-rc.1")
+        for v in after:
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as r:
                 version.guard(v, root)
-            self.assertIn("freeze", str(r.exception))
+            self.assertEqual(str(r.exception), f"version {v} refused: freeze the API baselines first")
         self.assertEqual(self.run_main("--freeze", "1.0")[0], 0)
-        version.guard("1.0.0", root)
+        for v in after + ("1.0.0-rc.1",):
+            version.guard(v, root)
 
 
 class Order(unittest.TestCase):

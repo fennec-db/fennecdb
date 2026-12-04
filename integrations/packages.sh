@@ -18,19 +18,30 @@ mkdir -p "$out/dist" "$out/npm"
 [ -d "$root/web/collate" ] || { echo "web/collate is missing: make wasm" >&2; exit 1; }
 
 # Every package says the workspace's version, or a release would publish
-# one under another's number.
+# one under another's number. PyPI's says a release candidate's as PEP 440
+# spells it, X.Y.ZrcN of the workspace's X.Y.Z-rc.N (tools/version.py
+# writes it so, tools/release-verify.sh looks for it so), and its files are
+# named by that.
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
+case "$version" in
+  *-rc.*) pyversion="${version%%-rc.*}rc${version##*-rc.}" ;;
+  *) pyversion="$version" ;;
+esac
 py="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/integrations/python/pyproject.toml" | head -1)"
 web="$(node -p "require('$root/web/package.json').version")"
 react="$(node -p "require('$root/integrations/react/package.json').version")"
 cloudflare="$(node -p "require('$root/integrations/cloudflare/package.json').version")"
 langchain="$(node -p "require('$root/integrations/langchain/package.json').version")"
-for v in "$py" "$web" "$react" "$cloudflare" "$langchain"; do
+for v in "$web" "$react" "$cloudflare" "$langchain"; do
   if [ "$v" != "$version" ]; then
     echo "a package says $v where the workspace says $version (make version V=...)" >&2
     exit 1
   fi
 done
+if [ "$py" != "$pyversion" ]; then
+  echo "the Python package says $py where the workspace says $version, PyPI's $pyversion (make version V=...)" >&2
+  exit 1
+fi
 if [ -n "${RELEASE_TAG:-}" ] && [ "${RELEASE_TAG#v}" != "$version" ]; then
   echo "the release is $RELEASE_TAG, the packages $version" >&2
   exit 1
@@ -146,7 +157,7 @@ node smoke.mjs
 "$out/build/bin/pip" install -q build
 "$out/build/bin/python" -m build -q --outdir "$out/dist" "$root/integrations/python"
 "$python" -m venv "$out/py"
-"$out/py/bin/pip" install -q "$out/dist/fennecdb-$version-py3-none-any.whl"
+"$out/py/bin/pip" install -q "$out/dist/fennecdb-$pyversion-py3-none-any.whl"
 "$out/py/bin/python" -c "
 import fennecdb
 c = fennecdb.Client('http://127.0.0.1:9')

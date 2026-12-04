@@ -582,8 +582,10 @@ packages: wasm
 	@if command -v dotnet >/dev/null 2>&1; then integrations/dotnet/package.sh; \
 	else echo "dotnet not found: FennecDb (NuGet) not checked"; fi
 
-## One version wherever a release reads it: make version V=0.1.5. Refused
-## while the release it moves on from has no fixture set (compat-fixtures)
+## One version wherever a release reads it: make version V=0.1.5, or
+## V=1.0.0-rc.1 for a release candidate, written in each ecosystem's
+## spelling of one. Refused while the release it moves on from has no
+## fixture set (compat-fixtures); a candidate has none
 version:
 	@python3 tools/version.py $(or $(V),$(error V=<version> is required))
 

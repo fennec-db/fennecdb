@@ -17,12 +17,27 @@ and its set's pull request main holds a version with no set, which only
 the next `make version` refuses. And it refuses while any release tagged
 from v0.2.0 on, a release candidate aside, has no whole set -- a later
 release's set deleted with its `RELEASES` line passes every compat test
--- and a "set" of a README and its sums alone."""
+-- and a "set" of a README and its sums alone.
 
+And a version is X.Y.Z or a candidate's X.Y.Z-rc.N, the form a release's
+tag takes without its `v`, held to the one definition the workflows' copies
+are held to; anything else is refused saying which part of it is not that.
+A candidate is written into every file a release's number goes into, in
+the spelling its ecosystem takes -- PyPI's X.Y.ZrcN, the web client named
+in the two npm packages' peer range -- and written over whole by the
+version after it, in a scratch copy of those files run as `make version`
+runs it; a candidate asks for no fixture set and no tag, with its tag in
+the clone or without, and goes past the API baselines' freeze where 1.0.0
+is refused. The scripts a workflow hands a candidate's version to take it:
+set-binary.sh writes it, the XCFramework's bundle carries its three
+numbers, and packages.sh spells PyPI's as version.py does."""
+
+import ast
 import hashlib
 import importlib.util
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -228,6 +243,305 @@ def tags_read_from_git():
     assert version.current_version(HERE.parent), "the workspace's version"
 
 
+def assigned(path, *names):
+    """The constants a Python file assigns to `names` at its top level,
+    read from its text: the file is not run."""
+    out = {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and getattr(node.targets[0], "id", None) in names:
+            out[node.targets[0].id] = ast.literal_eval(node.value)
+    assert set(out) == set(names), f"{path}: no {sorted(set(names) - set(out))}"
+    return out
+
+
+def the_form_is_a_tags():
+    """version.py's form is a release's tag's without its `v`: the text of
+    the one definition every workflow's copy is held to
+    (tools/test_release_verify.py), taking and refusing what that does."""
+    tag = assigned(HERE / "test_release_verify.py", "TAG_FORM", "TAKEN", "REFUSED")
+    assert "^v" + version.FORM.pattern + "$" == tag["TAG_FORM"], f"{version.FORM.pattern!r} is not {tag['TAG_FORM']!r}"
+    for t in tag["TAKEN"]:
+        assert version.parsed(t[1:]) and version.refusal(t[1:]) is None, f"{t[1:]!r} refused"
+    # What no tag may be after its `v` is no version, and neither is a
+    # version with the `v`.
+    refused = [t[1:] for t in tag["REFUSED"] if t.startswith("v")]
+    assert len(refused) > 10, refused
+    for value in refused + list(tag["TAKEN"]) + ["", "1.0.0\n", "١.٠.٠"]:
+        why = version.refusal(value)
+        assert version.parsed(value) is None and why, f"{value!r} taken"
+        assert f"{value!r} is refused: a version is X.Y.Z, or X.Y.Z-rc.N for a release candidate, N from 1" in why, why
+    assert version.parsed("0.2.0") == (0, 2, 0, None) and version.parsed("12.34.56-rc.10") == (12, 34, 56, 10)
+
+
+def each_refusal_says_why():
+    """What is not of the form is refused naming the part that is not."""
+    for value, why in (("v1.0.0-rc.1", "without its tag's `v`: 1.0.0-rc.1"),
+                       ("01.0.0", "a leading zero"), ("1.0.00-rc.1", "a leading zero"),
+                       ("1.0.0+build.5", "build metadata (`+build.5`)"), ("1.0.0-rc.1+b", "build metadata (`+b`)"),
+                       ("1.0.0-beta.1", "`-beta.1` is not a candidate's `-rc.N`"),
+                       ("1.0.0-rc1", "`-rc1` is not a candidate's `-rc.N`"),
+                       ("1.0.0-rc.0", "`-rc.0` is not a candidate's `-rc.N`"),
+                       ("1.0.0-rc.01", "`-rc.01` is not a candidate's `-rc.N`"),
+                       ("1.0.0-RC.1", "`-RC.1` is not a candidate's `-rc.N`"),
+                       ("1.0.0-rc.1.2", "`-rc.1.2` is not a candidate's `-rc.N`"),
+                       ("1.0", "not three numbers"), ("", "not three numbers"), ("1.0.0;id", "not three numbers")):
+        said = version.refusal(value)
+        assert said and why in said, f"{value!r}: {said}"
+
+
+def each_ecosystems_spelling():
+    """PyPI's spelling of a candidate, and the range that holds the web
+    client's: a release's are the number and the floor alone."""
+    assert version.pep440("1.0.0-rc.1") == "1.0.0rc1" and version.pep440("12.34.56-rc.10") == "12.34.56rc10"
+    assert version.pep440("1.0.0") == "1.0.0" and version.pep440("0.2.0") == "0.2.0"
+    assert version.peer("1.0.0-rc.1") == " || >=1.0.0-rc.1" and version.peer("1.0.0") == ""
+
+
+def a_candidate_asks_for_no_set():
+    """Moving on from a candidate's version asks for neither its set nor
+    its tag, whether the clone has the tag or not; a candidate's tag in a
+    clone, its release's beside it or not, asks for no set; and a release
+    reached through candidates is still asked for its own."""
+    released = lambda root, v: True
+    never = lambda root, v: False
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        for new in ("1.0.0-rc.2", "1.0.0", "1.0.1"):
+            for has in (released, never):
+                assert version.missing_set(root, "1.0.0-rc.1", new, has) is None, f"a candidate's set or tag asked for {new}"
+        why = version.missing_set(root, "1.0.0", "1.1.0-rc.1", never)
+        assert why and "refs/tags/v1.0.0)" in why and "git fetch --tags" in why, "a release's tag not asked of a candidate after it"
+        why = version.missing_set(root, "1.0.0", "1.1.0-rc.1", released)
+        assert why and "make compat-fixtures V=1.0.0" in why, "a release's set not asked of a candidate after it"
+        git(root, "init", "-q")
+        git(root, "commit", "-q", "--allow-empty", "-m", "a release")
+        for tag in ("v0.1.12", "v0.2.0", "v1.0.0-rc.1", "v1.0.0-rc.2", "integrations/go/v1.0.0-rc.1", "v1.0.0-beta.1",
+                    "v1.0.0rc1", "v1.1.0-rc.1"):
+            git(root, "tag", tag)
+        assert version.released_tags(root) == ["0.2.0"], version.released_tags(root)
+        whole = {"README.md": b"# set\n", "server.fennec": b"FENECDB\x01", "server.answers": b"{}\n"}
+        sets = (root / version.WALK).parent
+        write_set(sets / "v0.2.0", whole)
+        write_walk(root, [("v0.2.0", "v0.2.0", sums_of(sets / "v0.2.0"))])
+        assert version.sets_of_tags_problems(root) == [], version.sets_of_tags_problems(root)
+        git(root, "tag", "v1.0.0")
+        assert version.released_tags(root) == ["0.2.0", "1.0.0"], version.released_tags(root)
+        problems = version.sets_of_tags_problems(root)
+        assert len(problems) == 1 and "v1.0.0 was released (its tag) and has no fixture set" in problems[0], problems
+
+
+def forms(v, py, peer):
+    """Every file a version goes into, by its path, each with what says
+    `v` there: a text the file holds, or a pattern whose one group is it.
+    `py` is PyPI's spelling of `v` and `peer` the range the web client is a
+    peer by."""
+    said = lambda pattern, want=v: (pattern, want)
+    lock = lambda name: [f'  "version": "{v}",\n  "lockfileVersion"', f'      "name": "{name}",\n      "version": "{v}",']
+    notes = [f"## {v}\n\nThe release notes: https://github.com/fennec-db/fennecdb/releases/tag/v{v}\n\n"]
+    web = said(r'"@fennecdb/web": "(>=[^"]+)"', peer)
+    return {
+        "Cargo.toml": [f'\nversion = "{v}"\n'] + [f'\nfennec-{c} = {{ version = "{v}", path = ' for c in
+                                                  ("core", "ql", "abi", "http", "wire", "import", "tls")],
+        "integrations/python/pyproject.toml": [f'\nversion = "{py}"\n'],
+        "web/package.json": [f'\n  "version": "{v}",\n'],
+        "integrations/react/package.json": [f'\n  "version": "{v}",\n'],
+        "integrations/react/package-lock.json": lock("@fennecdb/react"),
+        "integrations/cloudflare/package.json": [f'\n  "version": "{v}",\n', web],
+        "integrations/cloudflare/package-lock.json": lock("@fennecdb/cloudflare") + [web],
+        "integrations/langchain/package.json": [f'\n  "version": "{v}",\n', web],
+        "integrations/langchain/package-lock.json": lock("@fennecdb/langchain") + [web],
+        "integrations/grafana/package.json": [f'\n  "version": "{v}",\n'],
+        "integrations/grafana/package-lock.json": lock("fennecdb-datasource"),
+        "README.md": [said(r"ghcr\.io/fennec-db/fennec-server:(\S+)")],
+        "integrations/dotnet/FennecDb/FennecDb.csproj": [f"<Version>{v}</Version>"],
+        "integrations/kotlin/build.gradle.kts": [f'\n    version = "{v}"\n'],
+        "integrations/dart/fennecdb_flutter/android/build.gradle": [f"\nversion '{v}'\n"],
+        "integrations/dart/fennecdb/pubspec.yaml": [f"\nversion: {v}\n"],
+        "integrations/dart/fennecdb_flutter/pubspec.yaml": [f"\nversion: {v}\n", f"\n  fennecdb: {v}\n"],
+        "integrations/dart/fennecdb_flutter/example/pubspec.yaml": [f"\nversion: {v}\n"],
+        "integrations/dart/fennecdb_flutter/ios/fennecdb_flutter.podspec": [said(r"\n  s\.version += '([^']+)'\n")],
+        "integrations/dart/fennecdb_flutter/macos/fennecdb_flutter.podspec": [said(r"\n  s\.version += '([^']+)'\n")],
+        "integrations/dart/fennecdb/CHANGELOG.md": notes,
+        "integrations/dart/fennecdb_flutter/CHANGELOG.md": notes,
+        "Package.swift": [f'\nlet release = "{v}"\n'],
+        "integrations/swift/README.md": [f'.package(url: "https://github.com/fennec-db/fennecdb", from: "{v}")'],
+        "examples/web-local/package.json": [f'\n    "@fennecdb/web": "^{v}"'],
+        "examples/react/package.json": [f'\n    "@fennecdb/web": "^{v}"', f'\n    "@fennecdb/react": "^{v}"'],
+        "examples/node-server/package.json": [f'\n    "@fennecdb/web": "^{v}"'],
+        "examples/python/requirements.txt": [said(r"^fennecdb==(\S+)$", py)],
+        "examples/go/go.mod": [f"\nrequire github.com/fennec-db/fennecdb/integrations/go v{v}\n"],
+        "examples/dotnet/Notes.csproj": [f'<PackageReference Include="FennecDb" Version="{v}" />'],
+        "examples/rust/Cargo.toml": [f'\n{c} = {{ git = "https://github.com/fennec-db/fennecdb", tag = "v{v}"'
+                                     for c in ("fennec-core", "fennec-ql", "fennec-abi")],
+        "examples/swift/Package.swift": [f'.package(url: "https://github.com/fennec-db/fennecdb", from: "{v}")'],
+        "examples/kotlin-android/gradle.properties": [f"\nfennecVersion={v}\n"],
+        "examples/flutter/pubspec.yaml": [f"\nversion: {v}\n", f"\n  fennecdb: ^{v}\n", f"\n  fennecdb_flutter: ^{v}\n"],
+    }
+
+
+CHANGELOGS = ("integrations/dart/fennecdb/CHANGELOG.md", "integrations/dart/fennecdb_flutter/CHANGELOG.md")
+
+
+def a_candidate_is_written_everywhere_and_over():
+    """`tools/version.py` run in a scratch repository holding every file a
+    version goes into, as this tree has them: a candidate in each, in its
+    ecosystem's spelling; the next candidate over it, with no tag of the
+    first; 1.0.0 refused while the API baselines are not frozen, nothing
+    written, and written over the candidate whole once they are, the
+    candidates' tags in the clone asking for nothing; and the release
+    after it asked for 1.0.0's own tag."""
+    with tempfile.TemporaryDirectory() as d:
+        repo = pathlib.Path(d)
+        for path in forms("", "", ""):
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(HERE.parent / path, repo / path)
+        (repo / "tools").mkdir()
+        for tool in ("version.py", "api_compat.py"):
+            shutil.copyfile(HERE / tool, repo / "tools" / tool)
+        frozen = repo / "integrations" / "api-golden" / "frozen.json"
+        frozen.parent.mkdir(parents=True)
+        frozen.write_text('{\n "frozen": null\n}\n')
+        # What moving on from this tree's own version asks: its set and its
+        # tag where it is a release's, and v0.2.0's, which every tree names.
+        at = version.parsed(version.current_version(repo))
+        held = ["0.2.0"] + ([".".join(map(str, at[:3]))] if at and at[3] is None and at[:3] > (0, 2, 0) else [])
+        sets = (repo / version.WALK).parent
+        for v in held:
+            write_set(sets / f"v{v}", {"README.md": b"# set\n", "server.fennec": b"FENECDB\x01", "server.answers": b"{}\n"})
+        write_walk(repo, [(f"v{v}", f"v{v}", sums_of(sets / f"v{v}")) for v in held])
+        git(repo, "init", "-q")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "a release")
+        for v in held:
+            git(repo, "tag", f"v{v}")
+        floor = re.search(r'"@fennecdb/web": "(>=[0-9.]+)', (repo / "integrations/cloudflare/package.json").read_text()).group(1)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+        def run(*args):
+            return subprocess.run([sys.executable, str(repo / "tools" / "version.py"), *args],
+                                  capture_output=True, text=True, env=env)
+
+        def texts():
+            return {path: (repo / path).read_text(encoding="utf-8") for path in forms("", "", "")}
+
+        def written(v, py, peer):
+            for path, wants in forms(v, py, peer).items():
+                text = (repo / path).read_text(encoding="utf-8")
+                for want in wants:
+                    if isinstance(want, tuple):
+                        found = re.findall(want[0], text, flags=re.M)
+                        assert found == [want[1]], f"{path}: /{want[0]}/ reads {found}, not [{want[1]!r}]"
+                    else:
+                        assert want in text, f"{path}: no {want!r}"
+
+        def gone(*olds):
+            for path, text in texts().items():
+                for old in olds:
+                    assert path in CHANGELOGS or old not in text, f"{path}: still says {old}"
+
+        # The site holds the README's tag to the workspace's version
+        # (site/build.py's claim): its pattern reads a candidate's whole.
+        claim = re.search(r'\("README\.md", r"(fennec-server:[^"]+)", "version", 0\)',
+                          (HERE.parent / "site" / "build.py").read_text(encoding="utf-8"))
+        assert claim, "site/build.py: no claim of the README's image tag"
+
+        before = texts()
+        for bad in ("1.0.0-beta.1", "v1.0.0-rc.1", "1.0.0-rc.0", "1.0.0+b"):
+            r = run(bad)
+            assert r.returncode != 0 and f"{bad!r} is refused: a version is X.Y.Z, or X.Y.Z-rc.N" in r.stderr, \
+                f"{bad} taken: {r.stderr}"
+        r = run()
+        assert r.returncode != 0 and "usage: version.py X.Y.Z | X.Y.Z-rc.N" in r.stderr, r.stderr
+        assert texts() == before, "a refused version wrote a file"
+
+        r = run("1.0.0-rc.1")
+        assert r.returncode == 0, f"a candidate refused, the baselines not frozen: {r.stderr}"
+        assert "pyproject.toml (1.0.0rc1)" in r.stdout, r.stdout
+        written("1.0.0-rc.1", "1.0.0rc1", f"{floor} || >=1.0.0-rc.1")
+        assert re.findall(claim.group(1), (repo / "README.md").read_text()) == ["1.0.0-rc.1"], "the site reads another tag"
+
+        # The next candidate, the first never tagged: nothing asked of it.
+        r = run("1.0.0-rc.2")
+        assert r.returncode == 0, f"a candidate after one with no tag refused: {r.stderr}"
+        written("1.0.0-rc.2", "1.0.0rc2", f"{floor} || >=1.0.0-rc.2")
+        gone("1.0.0-rc.1", "1.0.0rc1")
+
+        # 1.0.0 itself waits for the freeze, the candidates' tags in the
+        # clone or not.
+        for tag in ("v1.0.0-rc.1", "v1.0.0-rc.2", "integrations/go/v1.0.0-rc.2"):
+            git(repo, "tag", tag)
+        before = texts()
+        for v in ("1.0.0", "1.0.1-rc.1", "1.1.0-rc.1"):
+            r = run(v)
+            assert r.returncode != 0 and f"version {v} refused: freeze the API baselines first" in r.stderr, \
+                f"{v} let through, the baselines not frozen: {r.stderr}"
+        assert texts() == before, "a version refused for the freeze wrote a file"
+        frozen.write_text('{\n "frozen": "1.0"\n}\n')
+        r = run("1.0.0")
+        assert r.returncode == 0, f"1.0.0 refused, the baselines frozen and its candidates tagged: {r.stderr}"
+        assert "rc" not in r.stdout + r.stderr, f"a candidate asked for something: {r.stdout}{r.stderr}"
+        written("1.0.0", "1.0.0", floor)
+        gone("1.0.0-rc", "1.0.0rc")
+        assert re.findall(claim.group(1), (repo / "README.md").read_text()) == ["1.0.0"], "the site reads another tag"
+
+        # The release is asked for its own tag: its candidates' are not it.
+        r = run("1.0.1")
+        assert r.returncode != 0 and "refs/tags/v1.0.0)" in r.stderr and "git fetch --tags" in r.stderr, \
+            f"1.0.0 with no tag of its own let through: {r.stderr}"
+
+
+def sh(script, *args, shell="sh", **env):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    e.update(env)
+    return subprocess.run([shell, "-c", script, shell, *args], capture_output=True, text=True, env=e)
+
+
+def the_scripts_take_a_candidate():
+    """What a workflow hands a candidate's version to. swift-binary.yml's
+    pull request writes it into Package.swift (set-binary.sh), where
+    release.yml's `apple` job reads it back as the tag's; the XCFramework's
+    bundle version is its three numbers; and packages.sh spells PyPI's as
+    version.py writes it."""
+    swift = HERE.parent / "integrations" / "swift"
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        (root / "integrations" / "swift").mkdir(parents=True)
+        script = root / "integrations" / "swift" / "set-binary.sh"
+        shutil.copyfile(swift / "set-binary.sh", script)
+        shutil.copyfile(HERE.parent / "Package.swift", root / "Package.swift")
+        before = (root / "Package.swift").read_text()
+        for v, sum_ in (("1.0.0-beta.1", "a" * 64), ("v1.0.0-rc.1", "a" * 64), ("1.0.0-rc.0", "a" * 64),
+                        ("01.0.0", "a" * 64), ("1.0.0-rc.1\n", "a" * 64), ("1.0.0-rc.1", "a" * 63), ("1.0.0-rc.1", "A" * 64)):
+            r = subprocess.run(["sh", str(script), v, sum_], capture_output=True, text=True)
+            assert r.returncode != 0 and "X.Y.Z-rc.N for a candidate" in r.stderr, f"set-binary.sh took {v!r} {sum_}: {r.stderr}"
+            assert (root / "Package.swift").read_text() == before, f"set-binary.sh wrote for {v!r}"
+        for v, sum_ in (("1.0.0-rc.1", "b" * 64), ("1.0.0-rc.12", "c" * 64), ("1.0.0", "d" * 64)):
+            r = subprocess.run(["sh", str(script), v, sum_], capture_output=True, text=True)
+            assert r.returncode == 0, f"set-binary.sh refused {v}: {r.stderr}"
+            text = (root / "Package.swift").read_text()
+            assert f'\nlet release = "{v}"\n' in text and f'\nlet checksum = "{sum_}"\n' in text, f"Package.swift after {v}"
+            # release.yml's `apple` job reads the release so, and holds it to the tag.
+            r = sh("sed -n 's/^let release = \"\\(.*\\)\"/\\1/p' \"$1\"", str(root / "Package.swift"))
+            assert r.stdout == f"{v}\n", f"release.yml reads {r.stdout!r} for {v}"
+
+        line = [x for x in (swift / "build-xcframework.sh").read_text().splitlines() if x.startswith("VERSION=$(sed ")]
+        assert len(line) == 1, f"build-xcframework.sh: its VERSION line, {line}"
+        for v, bundle in (("1.0.0-rc.1", "1.0.0"), ("12.34.56-rc.10", "12.34.56"), ("0.2.0", "0.2.0"), ("1.0.0", "1.0.0")):
+            (root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{v}"\n\n[workspace.dependencies]\n'
+                                             f'fennec-core = {{ version = "{v}", path = "crates/fennec-core" }}\n')
+            r = sh(line[0] + '\nprintf "%s" "$VERSION"', ROOT=str(root))
+            assert r.stdout == bundle, f"the XCFramework's bundle of {v} says {r.stdout!r}, not {bundle}"
+
+    text = (HERE.parent / "integrations" / "packages.sh").read_text()
+    spelling = re.search(r'^case "\$version" in\n(?:.*\n)*?esac\n', text, flags=re.M)
+    assert spelling, "packages.sh: no spelling of PyPI's version"
+    for v in ("0.2.0", "1.0.0", "1.0.0-rc.1", "12.34.56-rc.10"):
+        r = sh(f'version=$1\n{spelling.group(0)}printf "%s" "$pyversion"', v, shell="bash")
+        assert r.stdout == version.pep440(v), f"packages.sh spells PyPI's {v} {r.stdout!r}, version.py {version.pep440(v)!r}"
+    assert '"$py" != "$pyversion"' in text and 'fennecdb-$pyversion-py3-none-any.whl' in text, \
+        "packages.sh holds the Python package to another spelling"
+
+
 class VersionGate(unittest.TestCase):
     """The same checks under `python3 -m unittest tools/test_version.py`."""
 
@@ -243,14 +557,39 @@ class VersionGate(unittest.TestCase):
     def test_tags_read_from_git(self):
         tags_read_from_git()
 
+    def test_the_form_is_a_tags(self):
+        the_form_is_a_tags()
+
+    def test_each_refusal_says_why(self):
+        each_refusal_says_why()
+
+    def test_each_ecosystems_spelling(self):
+        each_ecosystems_spelling()
+
+    def test_a_candidate_asks_for_no_set(self):
+        a_candidate_asks_for_no_set()
+
+    def test_a_candidate_is_written_everywhere_and_over(self):
+        a_candidate_is_written_everywhere_and_over()
+
+    def test_the_scripts_take_a_candidate(self):
+        the_scripts_take_a_candidate()
+
 
 def main():
     missing_set_reasons()
     version_py_refuses_as_a_process()
     named_sets_held()
     tags_read_from_git()
+    the_form_is_a_tags()
+    each_refusal_says_why()
+    each_ecosystems_spelling()
+    a_candidate_asks_for_no_set()
+    a_candidate_is_written_everywhere_and_over()
+    the_scripts_take_a_candidate()
     print("version.py: a release after one with no whole fixture set, or with no tag in this clone, is refused, "
-          "its main run as a process; every set the tree names is whole")
+          "its main run as a process; every set the tree names is whole; a candidate's version is written in "
+          "each ecosystem's spelling and over, asks for no set, and goes past the freeze 1.0.0 waits for")
 
 
 if __name__ == "__main__":

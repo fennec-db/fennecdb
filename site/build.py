@@ -722,7 +722,9 @@ CLAIMS = [
     ("site/content/download.html", r"Embedded in the binary: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
     ("README.md", r"\*\*Runtime size\*\* \| (\d+) KB gzip wasm", "kb_gz", 0),
     ("README.md", r"gzip wasm \+ (\d+) KB gzip client", "kb_client_gz", 0),
-    ("README.md", r"fennec-server:(\d+\.\d+\.\d+)", "version", 0),
+    # A candidate's tag whole (`1.0.0-rc.1`, which tools/version.py writes
+    # there as it does a release's): its three numbers alone never equal it.
+    ("README.md", r"fennec-server:(\d+\.\d+\.\d+(?:-rc\.\d+)?)", "version", 0),
     ("README.md", r"(\d+) KB of gzipped WebAssembly and", "kb_gz", 0),
     ("README.md", r"as (\d+) KB of\s+gzipped WebAssembly", "kb_gz", 0),
     ("README.md", r"and an? (\d+) KB gzipped client", "kb_client_gz", 0),
