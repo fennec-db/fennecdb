@@ -273,13 +273,13 @@ refuses a log alone ([below](#what-names-the-file)). `create` applies it
 before the file is read or mapped (`synclog::recover`), fsyncs the file
 and wipes the header, so a file cut below the log's end after that open
 is not written over at the next; a log it does not apply it wipes too,
-before anything is written, so no log outlives an open to write in force. Everything that renames a file into a
-database's place removes the log first and makes the removal durable --
-`swap_in` after syncing the file it replaces, a restore, a backup
-unsealed, a tenant's import (`fs::forget_sync_log`) -- and syncs the
-directory after the rename (`fs::sync_dir`; on Windows, which keeps no
-log, the renamed file flushed and then its directory,
-[windows.md](windows.md#3-durability-on-ntfs)), which a tenant's import
+before anything is written, so no log outlives an open to write in
+force. Everything that renames a file into a database's place removes
+the log first and makes the removal durable -- `swap_in` after syncing
+the file it replaces, a restore, a backup unsealed, a tenant's import
+(`fs::forget_sync_log`) -- and syncs the directory after the rename
+(`fs::sync_dir`; on Windows, which keeps no log, the renamed file
+flushed and then its directory, [windows.md](windows.md#3-durability-on-ntfs)), which a tenant's import
 missed until the #495 review, as a tenant's create missed fsyncing the
 file its open made (`tenants.md`); a clean close syncs
 the file and removes it, so a node keeps none beside a closed tenant, and
@@ -359,9 +359,9 @@ device:
   int)`), and a log of the one is then applied over the other's bytes
   copied over its name -- under the header's device, as the device never
   refused it either; under another, the other's records past that start
-  refuse it (below). A copy over a
-  live database's name is the operator's to make with the log removed;
-  `fennec restore` and every rename of fennecdb's own remove it first.
+  refuse it (below). A copy over a live database's name is the
+  operator's to make with the log removed; `fennec restore` and every
+  rename of fennecdb's own remove it first.
   `a_log_names_its_file` and `a_log_whose_print_is_not_the_files_is_not_applied`
   hold the print, the second under the header's device and another.
 - *A file an older binary, or this one, cut below the log's end*: the
