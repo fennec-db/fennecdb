@@ -167,7 +167,12 @@ reads it, then wipes the log's header; an entry carries a hash and the log
 names the file it was written for (its inode, and a hash of the bytes
 before the log's start), so an entry cut short ends it and a log beside
 another file -- one a restore or an import renamed into the place -- is
-ignored. A clean close syncs the file and removes the log, and so does a
+ignored. Not its device: a cloud volume attached again or a second disk
+found first can bring the same file back under another device number
+after a restart, and the log is applied all the same (releases up to
+0.2.0 ignored it there, and lost the writes it alone held; on vfat and
+exfat, whose inode numbers change at every mount, it is ignored still).
+A clean close syncs the file and removes the log, and so does a
 server's stop (<code>SIGTERM</code>, <code>docker stop</code>) and the
 shell's <code>-c</code>: a crash, or a storage error, leaves it beside the
 file for the next open. A tool that only
