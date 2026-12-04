@@ -174,9 +174,15 @@ boot_id() {
 # $2 as it completes (block/blklogwrites.c). Its log needs no flush of its
 # own -- kill -9 leaves the host's page cache whole. The root disk keeps
 # what the guest wrote to it, a cut after a cut; cloud-init's seed rides
-# along at every boot, so no boot is taken for a new instance.
+# along at every boot, so no boot is taken for a new instance. $3 nonempty:
+# a blank spare disk before the data disk, which the guest then names vdc,
+# not vdb -- the same file system and files under another device number,
+# as a cloud volume attached again or a second disk probed first gives
+# them after a power cut. The sync log beside a file names its device
+# (crates/fennec-core/src/synclog.rs, `identity`), and a log written under
+# one number is applied under the other.
 start_vm() {
-    local disk=$1 log=$2
+    local disk=$1 log=$2 spare=${3:-}
     rm -f "$VM/qemu.pid"
     wc -l < "$VM/serial.log" > "$VM/serial.mark" 2>/dev/null || echo 0 > "$VM/serial.mark"
     local drive=(-blockdev "driver=file,node-name=rf,filename=$VM/root.qcow2,cache.direct=on"
@@ -196,6 +202,12 @@ start_vm() {
     # its buffers and two of its own, which pwritev refuses past IOV_MAX --
     # run 43010736756's guest got EIO for four merged requests of 256
     # buffers each, and its log a hole where their entry was.
+    if [ -n "$spare" ]; then
+        [ -f "$VM/spare.img" ] || truncate -s 1M "$VM/spare.img"
+        drive+=(-blockdev "driver=file,node-name=sf,filename=$VM/spare.img"
+                -blockdev "driver=raw,node-name=s0,file=sf"
+                -device "virtio-blk-pci,drive=s0,serial=fennecs")
+    fi
     drive+=(-device "virtio-blk-pci,drive=d0,serial=fennecd,write-cache=on,request-merging=off")
     qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp 4 -m 4096 \
         "${drive[@]}" \
@@ -205,7 +217,7 @@ start_vm() {
         -chardev file,id=com1,path="$VM/serial.log",append=on -serial chardev:com1 \
         -display none -rtc base=utc \
         -pidfile "$VM/qemu.pid" -daemonize
-    echo "qemu pid $(cat "$VM/qemu.pid"): data disk $(basename "$disk")${log:+, its writes logged to $(basename "$log")}"
+    echo "qemu pid $(cat "$VM/qemu.pid"): data disk $(basename "$disk")${log:+, its writes logged to $(basename "$log")}${spare:+, a spare disk before it}"
 }
 
 # The I/O errors the guest's kernel logged since this boot began: a request
@@ -532,10 +544,16 @@ lost_disk() {
 # server on the same file, the check of cut $1 as $2, kept as what the next
 # cut is held to with $5.
 boot_check() {
-    local n=$1 label=$2 disk=$3 log=$4 commit=${5:-} t0 f t sl putback need checked
+    local n=$1 label=$2 disk=$3 log=$4 commit=${5:-} t0 f t sl putback need checked spare=
     local rep=()
+    # Cuts 2 and 3 boot with a spare disk before the data disk, the rest
+    # without: the file's device is renumbered between the boot that wrote
+    # the log and the one that applies it at cuts 2 and 4 -- both lost
+    # cuts, the disk as QEMU left it and as of its last flush -- and stays
+    # at 1, 3 and 5.
+    case $n in 2|3) spare=1 ;; esac
     t0=$(now)
-    start_vm "$disk" "$log"
+    start_vm "$disk" "$log" "$spare"
     wait_ssh 300 "boot$n-$label"
     say "TIMING cut${n}_${label}_boot_to_first_command=$(( $(now) - t0 ))s"
     mount_data "cut $n $label"
@@ -702,6 +720,13 @@ summary() {
             say "RIG the sync log was never exercised: no cut in the run left an entry for the open to put back"
             rc=1
         fi
+    fi
+    # A cut whose boot renumbered the data disk (`boot_check`) found a live
+    # log naming the file under another device than it was written under:
+    # under `--sync always` every cut finds one live.
+    if [ -z "$SYNC_MS" ] && [ -n "$whole" ] && ! grep -q -E '^SYNCLOG .*; written under device [0-9]+, the file now on [0-9]+$' "$VM/summary.txt"; then
+        say "RIG no cut found a log written under another device number than the file's: the spare disk renumbered nothing"
+        rc=1
     fi
     # And `--sync 250`'s window, by a cut that took an acknowledged write:
     # one that took none held nothing to it.

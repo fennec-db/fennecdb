@@ -5,8 +5,10 @@
 # own, cut by `kill -9` of QEMU at a random time while a client on the host
 # writes to it, five times; after each the guest boots, the server opens
 # the same file -- the sync log beside it applied, the path a durable write
-# takes on Linux and no other system -- and what it promised is checked
-# there, no batch half there; a cut with no write in flight fails as the
+# takes on Linux and no other system, at cuts 2 and 4 under another device
+# number than the log was written under (a spare disk before the data disk
+# at one boot and not the next: vdb becomes vdc, and back) -- and what it
+# promised is checked there, no batch half there; a cut with no write in flight fails as the
 # rig's (under `--sync 250` only if no acknowledged write was left for a
 # sync to cover either). Two of the cuts also lose the disk's volatile
 # cache: the disk rebuilt as of the last flush the guest asked for (QEMU's

@@ -13,9 +13,12 @@ vm.sh sums: a run where no cut put one back never exercised the path.
 Run in the Linux guest by vm.sh, on the image's python3; the standard
 library alone, and it writes nothing. It reads the log as `naming` and
 `recover` read it -- the header's magic, version and hash, the file's
-device and inode, the fingerprint of the 4 KiB before the generation's
-start, then each entry whole by its hash, from where the last one ended --
-so a change to the log's format changes this file too.
+inode, the fingerprint of the 4 KiB before the generation's start, then
+each entry whole by its hash, from where the last one ended -- so a change
+to the log's format changes this file too. The device the header holds is
+compared by nothing, a boot's number and not the file's (`identity`): a
+log written under another than the file's now says so, which vm.sh holds
+the boots it renumbers the data disk at to.
 """
 
 import os
@@ -71,10 +74,11 @@ def main():
         print("PUTBACK 0")
         return
     gen, base, printed, dev, ino = word(16), word(24), word(32), word(40), word(48)
-    if (dev, ino) != (st.st_dev, st.st_ino):
-        print(f"a live log of generation {gen} naming another file (device {dev}, inode {ino}): none applied")
+    if ino != st.st_ino:
+        print(f"a live log of generation {gen} naming another file (inode {ino}): none applied")
         print("PUTBACK 0")
         return
+    moved = f"; written under device {dev}, the file now on {st.st_dev}" if dev != st.st_dev else ""
     if size < base:
         print(f"a live log of generation {gen} from byte {base}, and the file is {size} bytes: none applied")
         print("PUTBACK 0")
@@ -109,6 +113,7 @@ def main():
         f"a live log of generation {gen} naming the file, from byte {base}: {entries} entries whole to byte {at}; "
         f"the file {size} bytes, {differ} of the entries not in it as written, {past} bytes of them past its end"
         + (": the open puts them back" if differ else ": nothing for the open to put back")
+        + moved
     )
     print(f"PUTBACK {differ}")
 
