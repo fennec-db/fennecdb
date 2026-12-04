@@ -77,6 +77,15 @@ as a break:</p>
     trigger move a little too, a file an older build wrote counting its dead
     records' heads short until its next compact. The shell's
     <code>.stats</code> says the live and the dead bytes apart.</li>
+  <li><b>A number past a float's range is refused.</b> v0.2.0 read
+    <code>1e400</code> as an infinity, which JSON writes back as
+    <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a
+    JSON body or parameter, the query string and an import refuse such a
+    number, naming it, where it was and the range: a statement holding one
+    that v0.2.0 ran is refused. What is stored reads as before: a float a
+    file holds, an infinity among them, still written as <code>null</code>,
+    and a named statement defined with such a number, which keeps its
+    meaning (<a href="limits.html#fixed-limits">Limits</a>).</li>
 </ul>
 
 <h2>Upgrading</h2>
