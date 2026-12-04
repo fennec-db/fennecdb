@@ -68,6 +68,8 @@
 
 #[path = "../http.rs"]
 mod http;
+#[path = "../record.rs"]
+mod record;
 
 use pgvector::Vector;
 use postgres::binary_copy::BinaryCopyInWriter;
@@ -1128,4 +1130,67 @@ fn main() {
     row(&format!("{clients} clients at ef 100"), &|r| {
         format!("{:.0} queries/s", r.qps)
     });
+    for (name, r) in &results {
+        record_run(name, r, n, dim, clients);
+    }
+}
+
+/// A run's figures as the results name them (`record::record`): the cell
+/// `scale_1m_128:fennec-server`, a beam's `...:ef100`, the tag's filter at
+/// a beam of 100 `...:filter_1pct` as the page's row is, any other beam's
+/// with the beam. `memory_mb` is the page's "memory the server holds":
+/// what fennec-server's engine counts, PostgreSQL's container's own.
+fn record_run(name: &str, r: &Measured, n: u64, dim: usize, clients: usize) {
+    let rows = match n {
+        n if n % 1_000_000 == 0 => format!("{}m", n / 1_000_000),
+        n if n % 1_000 == 0 => format!("{}k", n / 1_000),
+        n => n.to_string(),
+    };
+    let side = match name.starts_with("fennec") {
+        true => "fennec-server",
+        false => "pgvector",
+    };
+    let cell = format!("scale_{rows}_{dim}:{side}");
+    let mb = |b: u64| b as f64 / 1e6;
+    let mut values = vec![
+        ("load_s", r.load + r.build),
+        ("rows_s", n as f64 / (r.load + r.build)),
+        ("resident_mb", mb(r.memory)),
+        ("disk_mb", mb(r.disk)),
+        ("round_trip_us", r.round_trip * 1e3),
+    ];
+    if let Some((held, _, engine)) = r.breakdown {
+        values.push(("footprint_mb", mb(held)));
+        values.push(("memory_mb", mb(engine.unwrap_or(held))));
+    }
+    if let Some(peak) = r.peak {
+        values.push(("peak_mb", mb(peak)));
+    }
+    if let Some((secs, ..)) = r.reopened {
+        values.push(("reopen_linked_s", secs));
+    }
+    record::record("vector", &cell, &values);
+    for (k, kind) in ["ef", "filter_1pct", "filter_25pct"].iter().enumerate() {
+        for &(ef, recall, p50, p99) in &r.searches[k] {
+            let beam = match (k, ef) {
+                (0, ef) => format!("ef{ef}"),
+                (_, 100) => (*kind).to_string(),
+                (_, ef) => format!("{kind}_ef{ef}"),
+            };
+            record::record(
+                "vector",
+                &format!("{cell}:{beam}"),
+                &[
+                    ("recall_pct", recall * 100.0),
+                    ("p50_us", p50 * 1e3),
+                    ("p99_us", p99 * 1e3),
+                ],
+            );
+        }
+    }
+    record::record(
+        "vector",
+        &format!("{cell}:{clients}_clients"),
+        &[("queries_s", r.qps)],
+    );
 }

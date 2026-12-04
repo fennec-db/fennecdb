@@ -3047,8 +3047,13 @@ fn probe() -> f64 {
 /// 10 minutes at the most; returns the probe's ratio to it when the cell
 /// starts.
 fn cool(base: f64, least: Duration) -> f64 {
+    cool_within(base, least, Duration::from_secs(600))
+}
+
+/// [`cool`], waiting `most` at the most.
+fn cool_within(base: f64, least: Duration, most: Duration) -> f64 {
     std::thread::sleep(least);
-    let until = Instant::now() + Duration::from_secs(600);
+    let until = Instant::now() + most;
     loop {
         let p = probe();
         let ratio = p / base;
@@ -3058,6 +3063,17 @@ fn cool(base: f64, least: Duration) -> f64 {
         eprintln!("  warm ({ratio:.2}x), waiting");
         std::thread::sleep(Duration::from_secs(15));
     }
+}
+
+/// The idle speed a run's cells are held to: the best of a few probes a few
+/// seconds apart, in ms.
+fn idle_probe() -> f64 {
+    let mut best = f64::MAX;
+    for _ in 0..5 {
+        best = best.min(probe());
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    best
 }
 
 const HEADER: &str = "run\tsystem\tmode\tworkload\tthreads\trecords\tseconds\tops\tops_s\tprobe";
@@ -3877,6 +3893,16 @@ fn write_failed(cfg: &Config, cell: &str, oom: bool, env: bool) {
 
 // ----------------------------------------------------------------- report
 
+/// Whether an entry of `superseded.tsv` names `cell`: by its leading
+/// fields, whole ones, as `site/build.py` reads the same file
+/// (`is_superseded`) -- `server` names every cell of the server's,
+/// `server:durable` its durable ones, and neither a cell of
+/// `server-docker`'s.
+fn names_cell(named: &str, cell: &str) -> bool {
+    cell.strip_prefix(named)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+}
+
 /// The median of each cell's runs: ops/s and every op's p99, as the
 /// lines `ycsb` wrote them, of the family the file's first line is of. A
 /// file holding the columns `--memory` writes (`ycsb_larger`'s) gets them
@@ -3942,9 +3968,10 @@ fn report(path: &Path) {
             row[i] = f[7].to_string();
         }
     }
-    // The runs a later one replaced, by run and system (`superseded.tsv`
-    // beside the results): they stay in the file, which is only appended
-    // to, and count in no median.
+    // The runs a later one replaced, by run and the cell's leading fields
+    // -- the system, every cell of it, or more (`superseded.tsv` beside
+    // the results, `names_cell`): they stay in the file, which is only
+    // appended to, and count in no median.
     let superseded: Vec<(String, String)> =
         std::fs::read_to_string(path.with_file_name("superseded.tsv"))
             .unwrap_or_default()
@@ -3960,9 +3987,10 @@ fn report(path: &Path) {
         .into_iter()
         .map(|k| wide.remove(&k).unwrap())
         .filter(|f| {
+            let cell = f[col("system")..=col("threads")].join(":");
             !superseded
                 .iter()
-                .any(|(run, sys)| f[col("run")] == *run && f[col("system")] == *sys)
+                .any(|(run, named)| f[col("run")] == *run && names_cell(named, &cell))
         });
     // A run's cell measured again -- a run cut short and completed by a
     // later invocation with its `--run-id` loads and pings again -- counts
@@ -4432,6 +4460,29 @@ fn main() {
             );
             return;
         }
+        // `ycsb probe`: the idle speed as a run takes it at its start, in
+        // ms, for a script that holds every invocation of a night -- two
+        // commits' in turns -- to one (`--probe-base`, ycsb/run-ab.sh).
+        Some("probe") => {
+            println!("{:.3}", idle_probe());
+            return;
+        }
+        // `ycsb cool <base ms> [<seconds>]`: waits as a cell does, until
+        // the probe runs within 4% of the base -- ten minutes at the most,
+        // or the seconds given -- and prints its ratio then: the wait
+        // before a bench that has none of its own.
+        Some("cool") => {
+            let base: f64 = args
+                .get(1)
+                .and_then(|b| b.parse().ok())
+                .expect("ycsb cool <base ms> [<seconds>]");
+            let most = args
+                .get(2)
+                .map_or(600, |s| s.parse().expect("ycsb cool <base ms> [<seconds>]"));
+            let ratio = cool_within(base, Duration::ZERO, Duration::from_secs(most));
+            println!("{ratio:.3}");
+            return;
+        }
         _ => {}
     }
     let (sub, args) = match args.first().map(String::as_str) {
@@ -4520,15 +4571,7 @@ fn main() {
         Some("heap") => return heap(&cfg, dim, vectors.unwrap_or(cfg.records)),
         _ => {}
     }
-    let base = cfg.probe_base.unwrap_or_else(|| {
-        // The idle speed: the best of a few probes a few seconds apart.
-        let mut best = f64::MAX;
-        for _ in 0..5 {
-            best = best.min(probe());
-            std::thread::sleep(Duration::from_secs(2));
-        }
-        best
-    });
+    let base = cfg.probe_base.unwrap_or_else(idle_probe);
     eprintln!(
         "{} records, {}s + {}s warm-up a cell, threads {:?}, probe at idle {base:.1} ms",
         cfg.records,
@@ -4571,11 +4614,22 @@ mod tests {
                 "run-larger-than-memory.sh",
                 include_str!("../../ycsb/run-larger-than-memory.sh"),
             ),
+            ("run-ab.sh", include_str!("../../ycsb/run-ab.sh")),
         ] {
             for l in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
                 assert!(!l.contains(" alpine "), "{name}: {l}");
             }
         }
+    }
+
+    #[test]
+    fn a_superseded_entry_names_cells_by_whole_leading_fields() {
+        assert!(names_cell("server", "server:durable:A:16"));
+        assert!(names_cell("server:durable", "server:durable:A:16"));
+        assert!(names_cell("server:durable:A:16", "server:durable:A:16"));
+        assert!(!names_cell("server", "server-docker:durable:A:16"));
+        assert!(!names_cell("server:dur", "server:durable:A:16"));
+        assert!(!names_cell("server:buffered", "server:durable:A:16"));
     }
 
     fn read(key: u64, s: u64, e: u64, fields: [u64; FIELDS]) -> Entry {

@@ -39,6 +39,36 @@ class Results(unittest.TestCase):
                          ["f\ta\tsys\tmeasured again"])
         self.assertEqual(m[("f", "sys:1", "v")], 5)
 
+    def test_an_entry_of_more_fields_names_those_cells_alone(self):
+        # A hand run holding two systems' figures under one first field:
+        # the one measured again is named with its system, the other's
+        # stays; an entry never names a cell by part of a field.
+        m = self.medians([row("hand", "scale:ours", "s", "50"), row("hand", "scale:ours:ef100", "us", "140"),
+                          row("hand", "scale:theirs", "s", "108"), row("hand", "scale:ourselves", "s", "7"),
+                          row("n1", "scale:ours", "s", "40"), row("n1", "scale:ours:ef100", "us", "120")],
+                         ["f\thand\tscale:ours\tmeasured by a night"])
+        self.assertEqual(m[("f", "scale:ours", "s")], 40)
+        self.assertEqual(m[("f", "scale:ours:ef100", "us")], 120)
+        self.assertEqual(m[("f", "scale:theirs", "s")], 108)
+        self.assertEqual(m[("f", "scale:ourselves", "s")], 7)
+
+    def test_the_rows_under_base_count_in_no_median(self):
+        # The release a candidate was measured against: its rows are in
+        # results/base/, the same family and cells at another commit, and a
+        # page's figure is the candidate's alone.
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "base"))
+            for path, values in (("f.tsv", ("110", "120", "130")), (os.path.join("base", "f.tsv"), ("10", "20", "30"))):
+                with open(os.path.join(d, path), "w") as f:
+                    f.write("\n".join([HEAD] + [row(f"r{i}", "x:1", "ops_s", v) for i, v in enumerate(values)]) + "\n")
+            old = build.RESULTS_DIR
+            build.RESULTS_DIR = d
+            try:
+                self.assertEqual(build.results_medians(), {("f", "x:1", "ops_s"): 120})
+                self.assertEqual({r["value"] for r in build.result_rows()}, {"110", "120", "130"})
+            finally:
+                build.RESULTS_DIR = old
+
     def test_a_failed_runs_cell_counts_in_no_median(self):
         # Run b's cell failed (an old line's `ops_s 0` beside it), run c's
         # was the environment's: neither joins a, d and e's median; a run

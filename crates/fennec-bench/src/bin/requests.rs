@@ -22,6 +22,8 @@
 
 #[path = "../http.rs"]
 mod http;
+#[path = "../record.rs"]
+mod record;
 
 use postgres::{Client, NoTls, SimpleQueryMessage};
 use std::io::Write;
@@ -88,6 +90,16 @@ const CASES: [(Case, &str); 4] = [
     (Case::Near, "near, top 10"),
     (Case::Put, "put a row"),
 ];
+
+/// A case's name in the results' cells (`http:get_by_id:1_client`).
+fn slug(case: Case) -> &'static str {
+    match case {
+        Case::ById => "get_by_id",
+        Case::Filter => "filter_limit_10",
+        Case::Near => "near_top_10",
+        Case::Put => "put_row",
+    }
+}
 
 enum Param {
     Int(i64),
@@ -407,11 +419,14 @@ fn main() {
 
     println!("{ROWS} rows x {DIM} dims; one client: round trip p50 / p99 in ms; {CLIENTS} clients: requests a second");
     let mut empty = http::Http::connect(&http_addr);
-    print!(
-        "the least request's round trip: fennec-server's GET / {:.3} ms",
-        round_trip(|| {
-            empty.get("/");
-        })
+    let least = round_trip(|| {
+        empty.get("/");
+    });
+    print!("the least request's round trip: fennec-server's GET / {least:.3} ms");
+    record::record(
+        "requests",
+        "http:least:1_client",
+        &[("p50_us", least * 1e3)],
     );
     if pg {
         let mut c = Client::connect(&pg_url, NoTls).unwrap();
@@ -451,6 +466,24 @@ fn main() {
             drop(one);
             let rate = at_once(&make, case, &queries);
             cells.push(format!("{p50:.3} / {p99:.3}  {:>7.0}/s", rate));
+            // The figures as measured, for the results: the line above
+            // rounds a round trip to a microsecond.
+            let asked = match way {
+                0 => "http",
+                1 => "pg_extended",
+                _ => "pg_simple",
+            };
+            let cell = format!("{asked}:{}", slug(case));
+            record::record(
+                "requests",
+                &format!("{cell}:1_client"),
+                &[("p50_us", p50 * 1e3), ("p99_us", p99 * 1e3)],
+            );
+            record::record(
+                "requests",
+                &format!("{cell}:{CLIENTS}_clients"),
+                &[("ops_s", rate)],
+            );
         }
         println!(
             "{:<20} {:>22} {:>22} {:>22}",

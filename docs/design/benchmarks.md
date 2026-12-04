@@ -1,6 +1,6 @@
 # Benchmarks
 
-The long form of the invariants [crates/fennec-bench/CLAUDE.md](../../crates/fennec-bench/CLAUDE.md) lists under *Benchmarks*: what `make scale-bench` and `make ycsb` measure and how, the two regimes `ycsb` runs in a container under a memory limit -- [data larger than memory](#data-larger-than-memory) and [the soak](#the-soak) --, [the gate](#the-gate) every pull request's instruction counts are held to, and [the budgets](#binary-sizes) the binaries a release ships are held to. The first two sections are paragraphs moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists. [Instruction counts](#instruction-counts) holds no invariant of the code: it is how two builds' counts are read on macOS, which `tools/instr/` runs. [Binary sizes](#binary-sizes) is how the binaries a release ships are measured and held to their budgets, which CI's build job does.
+The long form of the invariants [crates/fennec-bench/CLAUDE.md](../../crates/fennec-bench/CLAUDE.md) lists under *Benchmarks*: what `make scale-bench` and `make ycsb` measure and how, the two regimes `ycsb` runs in a container under a memory limit -- [data larger than memory](#data-larger-than-memory) and [the soak](#the-soak) --, [the night](#the-night) a release candidate is measured beside the release before it, [the gate](#the-gate) every pull request's instruction counts are held to, and [the budgets](#binary-sizes) the binaries a release ships are held to. The first two sections are paragraphs moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists. [Instruction counts](#instruction-counts) holds no invariant of the code: it is how two builds' counts are read on macOS, which `tools/instr/` runs. [Binary sizes](#binary-sizes) is how the binaries a release ships are measured and held to their budgets, which CI's build job does.
 
 ## scale-bench
 
@@ -92,7 +92,7 @@ holds its hours to as well (below). A pass over all six systems found no mismatc
 (`ycsb/verify.tsv`). `results/ycsb.tsv` is the three runs the site
 quotes, appended to and never rewritten -- a run's cell measured again
 counts as its last line, and a run a later one replaced is named in
-`results/superseded.tsv` and counts in no median (`ycsb report`, `site/build.py`)
+`results/superseded.tsv` (family, run, the cell's leading fields) and counts in no median (`ycsb report`, `site/build.py`)
 -- and `site/build.py` holds every YCSB figure on the site to its median
 there, the full grid row by row.
 
@@ -109,8 +109,9 @@ results were committed, not necessarily the build measured. A figure no
 recorded run backs is a `hand` run on the machine `hand-measured`, its
 commit and date those of when the figure was first published, not of a
 build that measured it; the release
-candidates' nights replace those rows with measured runs.
-`tools/bench_record.py` appends a run's values in the schema. Docker's VM syncs a
+candidates' nights replace those rows with measured runs ([the night](#the-night)).
+`tools/bench_record.py` appends a run's values in the schema, a bench's
+as it measured them (`make requests-bench RECORD=<run id>`). Docker's VM syncs a
 write in 0.08-0.10 ms where the Mac's `F_FULLFSYNC` takes 3.9
 (`ycsb/fsync.txt`), so the durable server comparison is `server-docker`
 against PostgreSQL and MongoDB, all in the VM, the native server beside
@@ -3296,6 +3297,224 @@ could have touched: it would read the whole file through the cgroup's
 into the tail the p99 is judged on. An fsync in flight on a thread other
 than the primary's main one, where `--sync always` makes them: under it a
 kill takes nothing answered, so nothing turns on it.
+
+## The night
+
+`ycsb/run-ab.sh` is a release's night: the candidate against the release
+before it -- 1.0's against v0.2.0 -- over every family the pages state,
+and `tools/bench_compare.py` is its judge. The bar, which 1.0's plan sets
+(P4): every blocking family has three runs of the candidate's commit and
+three of the base's, and no cell's median at the candidate is worse than
+the base's by more than the larger of the two sides' run spreads and 3%.
+The pages' figures are the candidate's alone. The candidate of a night
+that counts is the commit that already carries the release's version
+(`make version`), not main's head before it: the rows name the commit
+measured and land in a later one, and rows of a commit before the bump
+name one no release is built from, the nights owed again.
+
+**What is measured.** Nine units, each a command of one bench, in five
+families of results:
+
+| unit | bench | family | what the base's side is |
+|---|---|---|---|
+| `ycsb-fennec` | `ycsb --systems fennec`, the published grid (A-F, durable and buffered, 1/4/16 threads, 1 000 000 records) | `ycsb` | the base's own `ycsb` |
+| `ycsb-server` | `ycsb --systems server` | `ycsb` | this tree's `ycsb`, the base's `fennec-server` (`FENNECBENCH_SERVER`) |
+| `ycsb-server-docker` | `ycsb --systems server-docker` | `ycsb` | this tree's `ycsb`, the base's image (`--image`, by id) |
+| `scale` | `scale 1000000 128 --only fennec` | `vector` | this tree's `scale`, the base's server |
+| `beir` | `beir <scifact>`, BEIR's SciFact by its checksum and `beir/embed.mjs`'s vectors | `beir` | this tree's `beir.rs` built against the base's crates |
+| `requests` | `requests`, PostgreSQL's address one nothing listens on | `requests` | this tree's `requests.rs` built against the base's crates |
+| `roundtrip` | `roundtrip --systems server,server-docker --modes always,250 --measure read,update,scan50` | `requests` | this tree's `roundtrip`, the base's server built with `--features timing` and its image so built |
+| `replica` | the `replica` example, 100 000 x 128 | `replication` | this tree's `replica.rs` built against the base's crates |
+| `failover` | the `failover` example, 10 trials | `replication` | this tree's `failover.rs` built against the base's crates |
+
+The rivals -- PostgreSQL, MongoDB, Redis, SQLite, pgvector -- are measured
+by no command of the night: the bar holds fennecdb to itself at two
+commits, and their columns stay as the pages date them.
+
+**One compiler, one harness.** `--preflight` exports each commit with `git
+archive` into `WORK` (`~/.cache/fennecdb-ab`), outside the repository: a
+tree with no checkout, so no worktree of the repository moves and no build
+lands in its `target/`. Over each export it lays this tree's build recipe
+-- `rust-toolchain.toml`, the `Dockerfile`, `.dockerignore`,
+`tools/image-cargo.sh` -- because v0.2.0's own say `stable` and
+`rust:alpine`, whatever those are on the day: both sides are built by this
+tree's pin, natively and in the images, as `perf-holdout.yml` builds its
+two sides, and the output's second line says which. The images are tagged
+`fennecdb-ab:<commit>` and `fennecdb-ab-timing:<commit>` and labelled with
+the commit and with the compiler and the recipe's hash; a run starts them
+by id, once it found the labels to be its own.
+
+One line of a side's own Dockerfile is kept, its `USER`. v0.2.0's ends
+`USER 65534:65534`; this tree's names none, its server becoming
+`FENNEC_USER` by itself, a variable v0.2.0's server never reads -- so
+this tree's Dockerfile alone ran the base's server as root beside a
+candidate that is not, in every cell measured in Docker (YCSB's
+`server-docker`, the round trip's). A side whose own Dockerfile names a
+user has its images built by this tree's with that line under it
+(`WORK/Dockerfile.<side>`, beside the export and no part of what is
+built), the user is in the image's label, and an image built without it
+is refused: each side's server runs as its release ships it. Whether
+root moves a figure was not measured.
+
+A bench that only talks to a server is one program for both sides: the
+candidate's build of this tree's `ycsb`, `scale` and `roundtrip`, each
+side's server under it, so no build ever opens a file another build wrote
+and a difference is the server's. A bench that links the engine cannot be
+that -- `requests` makes its file in process with the engine it was built
+with, `beir` and the replica's example run the engine in process, the
+failover's example is the server crate's own -- so this tree's source of
+those five files (`HARNESS_BASE` in the script: `requests.rs` and
+`beir.rs` are v0.2.0's own but for the lines for the results, the two
+examples but for those and the `Host:` name a request carries, and
+`record.rs` is std alone) is built in each export against that side's
+crates:
+`BASE_HARNESS=own` builds the base's own instead, once a base's benches
+write `FENNECBENCH_RECORD`'s lines themselves. YCSB in process is the one
+bench each side measures with its own program, since `ycsb` there is the
+engine's whole surface; v0.2.0's writes the wide lines of before the
+schema, which `bench_record.py --wide` turns into rows as `ycsb` itself
+did. What a side was built from -- its commit, the compiler, a hash of the
+files laid over it -- is stamped beside its binaries, and a run refuses a
+side built from anything else, saying so.
+
+**In turns.** A run measures pairs: one unit by both sides back to back,
+the side that goes first changing from one pair to the next, so that what
+a second turn inherits from a first -- heat, a warm page cache -- falls on
+each side as often. Never the base on one night and the candidate on
+another: a pair one side of which failed, or was cut, is measured again
+whole, and neither side's rows of it are kept. Before each turn the
+machine is idle `GAP` seconds (180), its load is waited down to
+`QUIET_LOAD` (4; 15 minutes at the most, then the run ends as the
+environment's failure) and the CPU probe is waited down to within 4% of
+the idle speed taken once at the run's start (`ycsb probe`, `ycsb cool`;
+`PROBE_BASE` carries a night's into the next); `ycsb` holds each of its
+cells to that same speed on both sides (`--probe-base`). Not `--gate`'s
+per-cell look at the load: v0.2.0's `ycsb` has no such flag, and a wait
+one side takes and the other cannot would be a difference of the harness.
+
+**The rows.** A bench's figure reaches a results file as it was measured,
+never as it was printed: a 22 us round trip printed `0.022 ms` moves 4.5%
+from one digit to the next, past the bar. With `FENNECBENCH_RECORD` naming
+a file, `requests`, `roundtrip`, `scale`, `beir` and the two examples
+append a line a figure there -- family, cell, metric, the `f64`
+(`src/record.rs`) -- and `tools/bench_record.py` appends them in the
+schema under a run id: `--run ID -- <command>` runs a bench so (`make
+requests-bench RECORD=n1`, and `roundtrip-bench`, `scale-bench`, `beir`,
+`replica-bench` the same), `--lines`, `--rows` and `--wide` take a file
+written before. A command that failed records nothing. The cells:
+
+| family | cell | metrics |
+|---|---|---|
+| `requests` | `http:<case>:1_client`, the cases `get_by_id`, `filter_limit_10`, `near_top_10`, `put_row`; `http:least:1_client` | `p50_us`, `p99_us` |
+| `requests` | `http:<case>:8_clients` | `ops_s` |
+| `requests` | `<system>:<op>` and `<system>:durable_<op>`, the systems `fennec-server-mac` (`-native` off a Mac) and `fennec-server-docker`, the ops `read`, `update`, `scan_50` | `round_trip_us` (the p50), `mean_us`, `p99_us`, `client_cpu_us`, `inside_us` |
+| `vector` | `scale_1m_128:fennec-server` | `load_s`, `rows_s`, `memory_mb`, `footprint_mb`, `resident_mb`, `peak_mb`, `disk_mb`, `round_trip_us`, `reopen_linked_s` |
+| `vector` | `scale_1m_128:fennec-server:ef<N>`, `:filter_1pct`, `:filter_25pct` | `recall_pct`, `p50_us`, `p99_us` |
+| `vector` | `scale_1m_128:fennec-server:8_clients` | `queries_s` |
+| `beir` | `scifact:<method>`, a method's printed name in lower case and underscores; `scifact:load` | `ndcg10`, `p50_ms`, `p99_ms`; `load_s` |
+| `replication` | `replica:visible_after_primary:sync_always`, `:sync_250` | `p50_us`, `p95_us`, `p99_us` |
+| `replication` | `replica:catch_up_<n>_<dim>`, `replica:image_<n>_<dim>`, `replica:restore_<end or middle>_<n>_<dim>` | `primary_wrote_s`, `applied_s`, `writes_s`; `image_mb`, `answered_s`, `first_near_ms`; `restore_s`, `open_ms` |
+| `replication` | `failover_kill:sync_<policy>` | `acked_writes_s`, `lost_window_ms`, `lost_writes`, `unanswered_writes` |
+
+A pair's rows are appended once both sides have measured it, the base's
+first: the candidate's to `results/<family>.tsv` under `<RUN>-cand-<n>`
+and the candidate's commit, the base's to `results/base/<family>.tsv`
+under `<RUN>-base-<n>` and the base's (`RUN` is `ab-<the candidate's
+commit>` unless given). `results/base/` is how the base's rows stay out
+of the pages: `site/build.py` takes its medians from the files directly
+in `results/` and reads no directory under it, which a test holds
+(`test_the_rows_under_base_count_in_no_median`), so nothing of the base's
+can enter a page's median whatever its cells are named. One file with a
+side column, or a family of its own, would have had every reader of the
+schema learn to leave rows out.
+
+**The pages' figures.** The candidate's rows count in the pages' medians
+beside the runs already there, so the change that adds a night's rows
+names in `results/superseded.tsv` the earlier runs of each cell the night
+measured again -- October's `rx`, `c` and `r` runs, a `hand` row --
+`bench_compare.py --supersede` printing the lines. An entry's third field
+is the cell's leading fields, whole ones: `server` names a run's
+`server:...` cells and not `server-docker:...`, and
+`scale_1m_128:fennec-server` leaves the same `hand` run's
+`scale_1m_128:pgvector` rows, a rival's, where they are (`site/build.py`,
+`ycsb report` and the comparer read an entry so; every entry before was
+one field). Under its lines it lists each figure a superseded run held
+for which the night has no row -- the round trip's `p50_us` of a durable
+update and its `p50_min_us` and `p50_max_us` of a scan, which the bench
+records as `round_trip_us`: the same change points those `FIGURES`
+entries at the measured metric, or `site/build.py` fails on a figure no
+row holds.
+
+**The bar.** `bench_compare.py --base <commit> --candidate <commit>` reads
+both sides as the pages read a results file -- a run's cell measured again
+its last line, a cell its run marked `failed` in none, a superseded run
+left out; a test holds its reading of this tree's results to
+`site/build.py`'s medians -- and only the rows at the two commits, a
+`-dirty` build's at neither. Of the base's it reads a run only beside its
+mate: `<RUN>-base-<n>` counts where `<RUN>-cand-<n>` is a run at the
+candidate's commit in the same family's file, and for no cell
+`superseded.tsv` names that mate for. `results/base/` keeps the base's
+runs of every night -- beside a first candidate, beside the one a fix
+made of it, rc.1's under rc.2's -- and read by commit alone they joined
+one median and one spread: two nights 10% apart made an 11% bar, under
+which a cell 5% worse than its own night's base passed. Never the base on
+one night and the candidate on another holds in the reading as in the
+running; the runs left out are counted on stderr. A cell is a `(family,
+cell, metric)`; a side's figure is the median of its runs, its spread
+their range over that median. A metric's direction is its name's (`DIRECTIONS`): operations,
+queries, rows and writes a second, nDCG and recall up; a latency, a load
+or catch-up time, memory and disk down; a count of the run itself, the
+probe, a worst latency and a p95, which no page states, none -- shown with
+`--all`, never judged. A cell fails when the candidate's median is worse
+than the base's by more than the larger of the two spreads and 3%; with
+fewer than three runs on a side, or where the base has it and the
+candidate has not, it is `MISSING`, never a pass; one the candidate alone
+has is `new`. The exit status is 0 with every judged cell within its bar,
+1 with one past it, 3 with none past it and a run missing -- a unit with
+no cell judged among them. The units held are the nine above (`UNITS`:
+each by its family and the leading field of its cells, `server` or
+`server-docker`, `http` or `fennec-server-<where>`, `replica` or
+`failover_kill`), the night naming the ones it measured (`--units`): five
+files hold nine units, and one neither side measured -- the round trip
+beside the requests, the failover beside the replica -- is a cell of
+neither side to be found missing, which a look at each file passed.
+`--format notes` is the table a release's notes carry, a line a cell by
+its headline metric.
+
+**A run.** Resumable by pair: a pair recorded leaves a mark under
+`WORK/done`, its run id's and its two commits', and a run started again
+measures the pairs still owed and no other, under the same run ids -- a
+night cut short goes on the next; another candidate owes every pair.
+Refused before anything starts, with what is missing: an export, a
+binary or an image the pre-flight did not make for these commits, this
+compiler and this harness, less free disk than the largest unit needs.
+While a unit runs, the disks are held to a floor and its output to a line
+every `SILENT` seconds (900); a unit that fails either is stopped and the
+run ends as the environment's failure, its pairs owed. Everything a run
+starts is stopped when it ends, however it ends: the unit's process tree
+by pid, taken before the first signal -- `caffeinate` and the bench
+stopped alone leave the server the bench started -- its containers by the
+run's own names (`ab-<pid>-*`), a bench's files under `WORK/tmp`. Its last
+line begins `night-ab: END`, and its status is the comparison's: 0, 1 for
+a cell past the bar, 3 with pairs owed, 2 when it was refused.
+
+`--plan` prints every command of a night in order with its estimated
+minutes and runs nothing; `ycsb/run-ab.plan` is the default night's,
+held by a test, so a change to what a night runs is a diff a reviewer
+reads. Three runs a side come to about 16 hours, the waits before each
+turn among them: YCSB 10.2 (three systems, 33 cells a system), scale
+1.6, BEIR 0.7, requests 0.6, the round trip 1.0, replication 1.7 -- two
+nights, the second going on from the first's marks. `--dry` is the whole
+path in minutes on tiny sizes, one run a side, its rows in
+`WORK/dry/results` and never the tree's. `tools/test_night_ab.py` runs
+the script whole on toys -- a repository of two commits, a `cargo`, a
+`docker` and benches that write a figure -- through the pre-flight, a
+run, a run started again, a side that fails, a stop in the middle, a unit
+that hangs, a dry run and each refusal, under dash as CI's `sh` is.
+
+Not done by the script: the rivals; a build on another machine or by
+another compiler than this tree's; the `superseded.tsv` lines and the
+pages, which are a change of their own once a night's rows are in.
 
 ## Instruction counts
 

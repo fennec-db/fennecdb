@@ -1,0 +1,200 @@
+night A/B: HEAD (1a2b3c4d) against v0.2.0 (e5d5424e), 3 runs a side, run ids ab-1a2b3c4d-base-N and ab-1a2b3c4d-cand-N
+one compiler builds both sides: rustc <pin>, this tree's rust-toolchain.toml
+the candidate's rows to crates/fennec-bench/results/<family>.tsv, the base's to crates/fennec-bench/results/base/<family>.tsv; what it makes under /work
+== ycsb-fennec, run 1 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 28 min] base   $ env TMPDIR=/work/tmp/ycsb-fennec.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m /work/base/target/release/ycsb --systems fennec --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-1 --out /work/tmp/ycsb-fennec.base.1.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 28 min] cand   $ env TMPDIR=/work/tmp/ycsb-fennec.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems fennec --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-1 --out /work/tmp/ycsb-fennec.cand.1.out
+[  0 min] record $ python3 tools/bench_record.py ycsb --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --wide /work/tmp/ycsb-fennec.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-fennec.cand.1.out
+== ycsb-fennec, run 2 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 28 min] cand   $ env TMPDIR=/work/tmp/ycsb-fennec.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems fennec --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-2 --out /work/tmp/ycsb-fennec.cand.2.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 28 min] base   $ env TMPDIR=/work/tmp/ycsb-fennec.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m /work/base/target/release/ycsb --systems fennec --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-2 --out /work/tmp/ycsb-fennec.base.2.out
+[  0 min] record $ python3 tools/bench_record.py ycsb --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --wide /work/tmp/ycsb-fennec.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-fennec.cand.2.out
+== ycsb-fennec, run 3 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 28 min] base   $ env TMPDIR=/work/tmp/ycsb-fennec.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m /work/base/target/release/ycsb --systems fennec --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-3 --out /work/tmp/ycsb-fennec.base.3.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 28 min] cand   $ env TMPDIR=/work/tmp/ycsb-fennec.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems fennec --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-3 --out /work/tmp/ycsb-fennec.cand.3.out
+[  0 min] record $ python3 tools/bench_record.py ycsb --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --wide /work/tmp/ycsb-fennec.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-fennec.cand.3.out
+== ycsb-server, run 1 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 30 min] cand   $ env TMPDIR=/work/tmp/ycsb-server.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_SERVER=/work/cand/target/release/fennec-server /work/cand/target/release/ycsb --systems server --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-1 --out /work/tmp/ycsb-server.cand.1.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 30 min] base   $ env TMPDIR=/work/tmp/ycsb-server.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_SERVER=/work/base/target/release/fennec-server /work/cand/target/release/ycsb --systems server --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-1 --out /work/tmp/ycsb-server.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --rows /work/tmp/ycsb-server.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-server.cand.1.out
+== ycsb-server, run 2 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 30 min] base   $ env TMPDIR=/work/tmp/ycsb-server.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_SERVER=/work/base/target/release/fennec-server /work/cand/target/release/ycsb --systems server --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-2 --out /work/tmp/ycsb-server.base.2.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 30 min] cand   $ env TMPDIR=/work/tmp/ycsb-server.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_SERVER=/work/cand/target/release/fennec-server /work/cand/target/release/ycsb --systems server --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-2 --out /work/tmp/ycsb-server.cand.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --rows /work/tmp/ycsb-server.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-server.cand.2.out
+== ycsb-server, run 3 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 30 min] cand   $ env TMPDIR=/work/tmp/ycsb-server.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_SERVER=/work/cand/target/release/fennec-server /work/cand/target/release/ycsb --systems server --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-3 --out /work/tmp/ycsb-server.cand.3.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 30 min] base   $ env TMPDIR=/work/tmp/ycsb-server.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_SERVER=/work/base/target/release/fennec-server /work/cand/target/release/ycsb --systems server --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-3 --out /work/tmp/ycsb-server.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --rows /work/tmp/ycsb-server.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-server.cand.3.out
+== ycsb-server-docker, run 1 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 32 min] base   $ env TMPDIR=/work/tmp/ycsb-server-docker.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems server-docker --image 'sha256:<of fennecdb-ab:e5d5424e>' --docker-name 'ab-<pid>' --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-1 --out /work/tmp/ycsb-server-docker.base.1.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 32 min] cand   $ env TMPDIR=/work/tmp/ycsb-server-docker.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems server-docker --image 'sha256:<of fennecdb-ab:1a2b3c4d>' --docker-name 'ab-<pid>' --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-1 --out /work/tmp/ycsb-server-docker.cand.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --rows /work/tmp/ycsb-server-docker.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-server-docker.cand.1.out
+== ycsb-server-docker, run 2 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 32 min] cand   $ env TMPDIR=/work/tmp/ycsb-server-docker.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems server-docker --image 'sha256:<of fennecdb-ab:1a2b3c4d>' --docker-name 'ab-<pid>' --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-2 --out /work/tmp/ycsb-server-docker.cand.2.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 32 min] base   $ env TMPDIR=/work/tmp/ycsb-server-docker.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems server-docker --image 'sha256:<of fennecdb-ab:e5d5424e>' --docker-name 'ab-<pid>' --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-2 --out /work/tmp/ycsb-server-docker.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --rows /work/tmp/ycsb-server-docker.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-server-docker.cand.2.out
+== ycsb-server-docker, run 3 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 32 min] base   $ env TMPDIR=/work/tmp/ycsb-server-docker.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems server-docker --image 'sha256:<of fennecdb-ab:e5d5424e>' --docker-name 'ab-<pid>' --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-base-3 --out /work/tmp/ycsb-server-docker.base.3.out
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 32 min] cand   $ env TMPDIR=/work/tmp/ycsb-server-docker.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m /work/cand/target/release/ycsb --systems server-docker --image 'sha256:<of fennecdb-ab:1a2b3c4d>' --docker-name 'ab-<pid>' --records 1000000 --seconds 30 --warmup 5 --threads 1,4,16 --workloads ABCDEF --modes durable,buffered --gap 10 --runs 1 --turn-gap 0 --probe-base '<idle-ms>' --run-id ab-1a2b3c4d-cand-3 --out /work/tmp/ycsb-server-docker.cand.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --rows /work/tmp/ycsb-server-docker.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --rows /work/tmp/ycsb-server-docker.cand.3.out
+== scale, run 1 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 12 min] cand   $ env TMPDIR=/work/tmp/scale.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/scale.cand.1.out FENNECBENCH_SERVER=/work/cand/target/release/fennec-server /work/cand/target/release/scale 1000000 128 --only fennec
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 12 min] base   $ env TMPDIR=/work/tmp/scale.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/scale.base.1.out FENNECBENCH_SERVER=/work/base/target/release/fennec-server /work/cand/target/release/scale 1000000 128 --only fennec
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --lines /work/tmp/scale.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --lines /work/tmp/scale.cand.1.out
+== scale, run 2 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 12 min] base   $ env TMPDIR=/work/tmp/scale.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/scale.base.2.out FENNECBENCH_SERVER=/work/base/target/release/fennec-server /work/cand/target/release/scale 1000000 128 --only fennec
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 12 min] cand   $ env TMPDIR=/work/tmp/scale.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/scale.cand.2.out FENNECBENCH_SERVER=/work/cand/target/release/fennec-server /work/cand/target/release/scale 1000000 128 --only fennec
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --lines /work/tmp/scale.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --lines /work/tmp/scale.cand.2.out
+== scale, run 3 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 12 min] cand   $ env TMPDIR=/work/tmp/scale.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/scale.cand.3.out FENNECBENCH_SERVER=/work/cand/target/release/fennec-server /work/cand/target/release/scale 1000000 128 --only fennec
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[ 12 min] base   $ env TMPDIR=/work/tmp/scale.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/scale.base.3.out FENNECBENCH_SERVER=/work/base/target/release/fennec-server /work/cand/target/release/scale 1000000 128 --only fennec
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --lines /work/tmp/scale.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --lines /work/tmp/scale.cand.3.out
+== beir, run 1 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] base   $ env TMPDIR=/work/tmp/beir.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/beir.base.1.out /work/base/target/release/beir /work/beir/scifact
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] cand   $ env TMPDIR=/work/tmp/beir.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/beir.cand.1.out /work/cand/target/release/beir /work/beir/scifact
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --lines /work/tmp/beir.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --lines /work/tmp/beir.cand.1.out
+== beir, run 2 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] cand   $ env TMPDIR=/work/tmp/beir.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/beir.cand.2.out /work/cand/target/release/beir /work/beir/scifact
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] base   $ env TMPDIR=/work/tmp/beir.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/beir.base.2.out /work/base/target/release/beir /work/beir/scifact
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --lines /work/tmp/beir.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --lines /work/tmp/beir.cand.2.out
+== beir, run 3 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] base   $ env TMPDIR=/work/tmp/beir.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/beir.base.3.out /work/base/target/release/beir /work/beir/scifact
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] cand   $ env TMPDIR=/work/tmp/beir.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/beir.cand.3.out /work/cand/target/release/beir /work/beir/scifact
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --lines /work/tmp/beir.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --lines /work/tmp/beir.cand.3.out
+== requests, run 1 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  2 min] cand   $ env TMPDIR=/work/tmp/requests.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/requests.cand.1.out FENNECBENCH_SERVER=/work/cand/target/release/fennec-server 'FENNECBENCH_PG=host=127.0.0.1 port=1 connect_timeout=1' /work/cand/target/release/requests
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  2 min] base   $ env TMPDIR=/work/tmp/requests.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/requests.base.1.out FENNECBENCH_SERVER=/work/base/target/release/fennec-server 'FENNECBENCH_PG=host=127.0.0.1 port=1 connect_timeout=1' /work/base/target/release/requests
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --lines /work/tmp/requests.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --lines /work/tmp/requests.cand.1.out
+== requests, run 2 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  2 min] base   $ env TMPDIR=/work/tmp/requests.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/requests.base.2.out FENNECBENCH_SERVER=/work/base/target/release/fennec-server 'FENNECBENCH_PG=host=127.0.0.1 port=1 connect_timeout=1' /work/base/target/release/requests
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  2 min] cand   $ env TMPDIR=/work/tmp/requests.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/requests.cand.2.out FENNECBENCH_SERVER=/work/cand/target/release/fennec-server 'FENNECBENCH_PG=host=127.0.0.1 port=1 connect_timeout=1' /work/cand/target/release/requests
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --lines /work/tmp/requests.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --lines /work/tmp/requests.cand.2.out
+== requests, run 3 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  2 min] cand   $ env TMPDIR=/work/tmp/requests.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/requests.cand.3.out FENNECBENCH_SERVER=/work/cand/target/release/fennec-server 'FENNECBENCH_PG=host=127.0.0.1 port=1 connect_timeout=1' /work/cand/target/release/requests
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  2 min] base   $ env TMPDIR=/work/tmp/requests.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/requests.base.3.out FENNECBENCH_SERVER=/work/base/target/release/fennec-server 'FENNECBENCH_PG=host=127.0.0.1 port=1 connect_timeout=1' /work/base/target/release/requests
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --lines /work/tmp/requests.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --lines /work/tmp/requests.cand.3.out
+== roundtrip, run 1 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] base   $ env TMPDIR=/work/tmp/roundtrip.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/roundtrip.base.1.out FENNEC_SERVER=/work/base/target/timing/release/fennec-server /work/cand/target/release/roundtrip --systems server,server-docker --image 'sha256:<of fennecdb-ab-timing:e5d5424e>' --modes always,250 --records 100000 --ops 20000 --measure read,update,scan50
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] cand   $ env TMPDIR=/work/tmp/roundtrip.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/roundtrip.cand.1.out FENNEC_SERVER=/work/cand/target/timing/release/fennec-server /work/cand/target/release/roundtrip --systems server,server-docker --image 'sha256:<of fennecdb-ab-timing:1a2b3c4d>' --modes always,250 --records 100000 --ops 20000 --measure read,update,scan50
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --lines /work/tmp/roundtrip.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --lines /work/tmp/roundtrip.cand.1.out
+== roundtrip, run 2 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] cand   $ env TMPDIR=/work/tmp/roundtrip.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/roundtrip.cand.2.out FENNEC_SERVER=/work/cand/target/timing/release/fennec-server /work/cand/target/release/roundtrip --systems server,server-docker --image 'sha256:<of fennecdb-ab-timing:1a2b3c4d>' --modes always,250 --records 100000 --ops 20000 --measure read,update,scan50
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] base   $ env TMPDIR=/work/tmp/roundtrip.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/roundtrip.base.2.out FENNEC_SERVER=/work/base/target/timing/release/fennec-server /work/cand/target/release/roundtrip --systems server,server-docker --image 'sha256:<of fennecdb-ab-timing:e5d5424e>' --modes always,250 --records 100000 --ops 20000 --measure read,update,scan50
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --lines /work/tmp/roundtrip.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --lines /work/tmp/roundtrip.cand.2.out
+== roundtrip, run 3 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] base   $ env TMPDIR=/work/tmp/roundtrip.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/roundtrip.base.3.out FENNEC_SERVER=/work/base/target/timing/release/fennec-server /work/cand/target/release/roundtrip --systems server,server-docker --image 'sha256:<of fennecdb-ab-timing:e5d5424e>' --modes always,250 --records 100000 --ops 20000 --measure read,update,scan50
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] cand   $ env TMPDIR=/work/tmp/roundtrip.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/roundtrip.cand.3.out FENNEC_SERVER=/work/cand/target/timing/release/fennec-server /work/cand/target/release/roundtrip --systems server,server-docker --image 'sha256:<of fennecdb-ab-timing:1a2b3c4d>' --modes always,250 --records 100000 --ops 20000 --measure read,update,scan50
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --lines /work/tmp/roundtrip.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --lines /work/tmp/roundtrip.cand.3.out
+== replica, run 1 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] cand   $ env TMPDIR=/work/tmp/replica.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/replica.cand.1.out /work/cand/target/release/examples/replica 100000 128
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] base   $ env TMPDIR=/work/tmp/replica.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/replica.base.1.out /work/base/target/release/examples/replica 100000 128
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --lines /work/tmp/replica.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --lines /work/tmp/replica.cand.1.out
+== replica, run 2 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] base   $ env TMPDIR=/work/tmp/replica.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/replica.base.2.out /work/base/target/release/examples/replica 100000 128
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] cand   $ env TMPDIR=/work/tmp/replica.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/replica.cand.2.out /work/cand/target/release/examples/replica 100000 128
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --lines /work/tmp/replica.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --lines /work/tmp/replica.cand.2.out
+== replica, run 3 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] cand   $ env TMPDIR=/work/tmp/replica.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/replica.cand.3.out /work/cand/target/release/examples/replica 100000 128
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  6 min] base   $ env TMPDIR=/work/tmp/replica.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/replica.base.3.out /work/base/target/release/examples/replica 100000 128
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --lines /work/tmp/replica.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --lines /work/tmp/replica.cand.3.out
+== failover, run 1 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] base   $ env TMPDIR=/work/tmp/failover.base.1 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/failover.base.1.out /work/base/target/release/examples/failover 10
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] cand   $ env TMPDIR=/work/tmp/failover.cand.1 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/failover.cand.1.out /work/cand/target/release/examples/failover 10
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-1 --commit e5d5424e --machine m --base --lines /work/tmp/failover.base.1.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-1 --commit 1a2b3c4d --machine m --lines /work/tmp/failover.cand.1.out
+== failover, run 2 of 3: cand first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] cand   $ env TMPDIR=/work/tmp/failover.cand.2 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/failover.cand.2.out /work/cand/target/release/examples/failover 10
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] base   $ env TMPDIR=/work/tmp/failover.base.2 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/failover.base.2.out /work/base/target/release/examples/failover 10
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-2 --commit e5d5424e --machine m --base --lines /work/tmp/failover.base.2.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-2 --commit 1a2b3c4d --machine m --lines /work/tmp/failover.cand.2.out
+== failover, run 3 of 3: base first
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] base   $ env TMPDIR=/work/tmp/failover.base.3 FENNEC_BENCH_COMMIT=e5d5424e FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/failover.base.3.out /work/base/target/release/examples/failover 10
+[  4 min] wait   180 s idle, the load at 4 or under, the probe within 4% of idle
+[  3 min] cand   $ env TMPDIR=/work/tmp/failover.cand.3 FENNEC_BENCH_COMMIT=1a2b3c4d FENNEC_BENCH_MACHINE=m FENNECBENCH_RECORD=/work/tmp/failover.cand.3.out /work/cand/target/release/examples/failover 10
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-base-3 --commit e5d5424e --machine m --base --lines /work/tmp/failover.base.3.out
+[  0 min] record $ python3 tools/bench_record.py --results crates/fennec-bench/results --run ab-1a2b3c4d-cand-3 --commit 1a2b3c4d --machine m --lines /work/tmp/failover.cand.3.out
+estimated, both sides, 3 runs, the waits before each turn among them:
+  ycsb         612 min  10.2 h
+  scale         96 min  1.6 h
+  beir          42 min  0.7 h
+  requests      36 min  0.6 h
+  roundtrip     60 min  1.0 h
+  replica      102 min  1.7 h
+  total        948 min  15.8 h

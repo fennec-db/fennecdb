@@ -178,9 +178,42 @@ impl Client {
     }
 }
 
-fn percentiles(mut ms: Vec<f64>) -> String {
+/// A figure as measured, for the results: with `FENNECBENCH_RECORD` naming
+/// a file, a line there -- family, cell, metric, value -- which
+/// `tools/bench_record.py -- <command>` appends to
+/// `crates/fennec-bench/results/replication.tsv`; nothing without it. The
+/// lines printed round to a hundredth of a millisecond, a quarter of a
+/// 0.04 ms lag (fennec-bench's `src/record.rs`, whose lines these are: an
+/// example of this crate cannot take a module of that one's).
+fn record(cell: &str, values: &[(&str, f64)]) {
+    let Some(path) = std::env::var_os("FENNECBENCH_RECORD") else {
+        return;
+    };
+    let mut lines = String::new();
+    for (metric, value) in values {
+        if value.is_finite() {
+            lines.push_str(&format!("replication\t{cell}\t{metric}\t{value}\n"));
+        }
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(lines.as_bytes()))
+        .expect("FENNECBENCH_RECORD");
+}
+
+fn percentiles(cell: &str, mut ms: Vec<f64>) -> String {
     ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let at = |p: f64| ms[((ms.len() - 1) as f64 * p).round() as usize];
+    record(
+        cell,
+        &[
+            ("p50_us", at(0.5) * 1e3),
+            ("p95_us", at(0.95) * 1e3),
+            ("p99_us", at(0.99) * 1e3),
+        ],
+    );
     format!(
         "p50 {:.2}  p95 {:.2}  p99 {:.2}  max {:.2} ms",
         at(0.5),
@@ -241,7 +274,7 @@ fn main() {
     let always = lag(&p, &r, 1_000, None);
     println!(
         "lag, --sync always, writes back to back: {}",
-        percentiles(always)
+        percentiles("replica:visible_after_primary:sync_always", always)
     );
 
     // ---- lag, `--sync 250`: answered at once, sent once the next sync ran.
@@ -252,7 +285,7 @@ fn main() {
     let interval = lag(&p, &r, 1_000, Some(Duration::from_millis(4)));
     println!(
         "lag, --sync 250, 250 writes/s:        {}",
-        percentiles(interval)
+        percentiles("replica:visible_after_primary:sync_250", interval)
     );
 
     // ---- catch-up: the writes of a bulk load, applied from the stream.
@@ -310,6 +343,14 @@ fn main() {
         applied.as_secs_f64(),
         target as f64 / applied.as_secs_f64()
     );
+    record(
+        &format!("replica:catch_up_{n}_{dim}"),
+        &[
+            ("primary_wrote_s", wrote.as_secs_f64()),
+            ("applied_s", applied.as_secs_f64()),
+            ("writes_s", target as f64 / applied.as_secs_f64()),
+        ],
+    );
 
     // ---- an image: the primary checkpointed and restarted, so its feed
     // starts at its last change and an empty replica cannot be continued.
@@ -330,12 +371,20 @@ fn main() {
         .unwrap()
         .query(&fennec_ql::parse_one(&probe).unwrap(), &[])
         .unwrap();
+    let first_near = t.elapsed().as_secs_f64() * 1e3;
     println!(
         "image: {:.1} MB, the new replica answered from it after {:.2} s \
-         (its first near query: {:.2} ms)",
+         (its first near query: {first_near:.2} ms)",
         size as f64 / 1e6,
         imaged.as_secs_f64(),
-        t.elapsed().as_secs_f64() * 1e3
+    );
+    record(
+        &format!("replica:image_{n}_{dim}"),
+        &[
+            ("image_mb", size as f64 / 1e6),
+            ("answered_s", imaged.as_secs_f64()),
+            ("first_near_ms", first_near),
+        ],
     );
     // ---- restore: the archive of that load, to the end and to its middle.
     let arch = Archive::new(d.join("archive")).unwrap();
@@ -347,9 +396,9 @@ fn main() {
     }
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = archiving.join();
-    for (name, to) in [
-        ("the end", Target::End),
-        ("the middle", Target::Change(target / 2)),
+    for (name, cell, to) in [
+        ("the end", "end", Target::End),
+        ("the middle", "middle", Target::Change(target / 2)),
     ] {
         let out = d.join("restored.fennec");
         let t = Instant::now();
@@ -357,12 +406,16 @@ fn main() {
         let took = t.elapsed();
         let t = Instant::now();
         let db = fennec_core::fs::open(&out).unwrap();
+        let opened = t.elapsed().as_secs_f64() * 1e3;
         println!(
             "restore to {name} (change {}): {:.2} s, the graph built and checkpointed; \
-             the file then opens in {:.0} ms",
+             the file then opens in {opened:.0} ms",
             r.seq,
             took.as_secs_f64(),
-            t.elapsed().as_secs_f64() * 1e3
+        );
+        record(
+            &format!("replica:restore_{cell}_{n}_{dim}"),
+            &[("restore_s", took.as_secs_f64()), ("open_ms", opened)],
         );
         drop(db);
     }

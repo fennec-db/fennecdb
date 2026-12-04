@@ -961,17 +961,26 @@ CLAIMS = [
 # the sizes above drifted. `crates/fennec-bench/results/<family>.tsv` has one
 # line a value -- run, commit, machine, date, family, cell, metric, value --
 # only appended to; `superseded.tsv` names the runs a later one replaced
-# (family, run, the cell's first field, why), whose lines stay and count in
-# no median. A figure with no recorded run behind it is a `hand` run on the
-# machine `hand-measured`, its commit the one that first wrote the figure
-# into a page: it is held like any other, and a night that measures it
-# replaces the row.
+# (family, run, the cell's leading fields, why), whose lines stay and count
+# in no median. A figure with no recorded run behind it is a `hand` run on
+# the machine `hand-measured`, its commit the one that first wrote the
+# figure into a page: it is held like any other, and a night that measures
+# it replaces the row.
+#
+# The files read are the families', in the directory itself. `base/` beside
+# them holds the rows of the release a candidate was measured against, in
+# turns with it (crates/fennec-bench/ycsb/run-ab.sh): the same schema, the
+# same families and cells, at another commit. They are the comparison's
+# (tools/bench_compare.py) and no page's: read here, three runs of the
+# release before would join the candidate's three in every median, and the
+# pages' figures would be neither's (site/test_results.py holds it).
 RESULTS_DIR = os.path.join(REPO, "crates", "fennec-bench", "results")
 RESULTS_COLUMNS = ("run", "commit", "machine", "date", "family", "cell", "metric", "value")
 
 
 def result_rows():
-    """Every line of every family's file, in file order, as dicts."""
+    """Every line of every family's file, in file order, as dicts: the
+    `.tsv` files of the directory itself, none of a directory under it."""
     rows = []
     if not os.path.isdir(RESULTS_DIR):
         return rows
@@ -987,6 +996,28 @@ def result_rows():
     return rows
 
 
+def superseded_runs():
+    """What `superseded.tsv` names: `(family, run, cell)`, the cell by its
+    leading fields."""
+    out = set()
+    path = os.path.join(RESULTS_DIR, "superseded.tsv")
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8").read().splitlines()[1:]:
+            family, run, cell = line.split("\t")[:3]
+            out.add((family, run, cell))
+    return out
+
+
+def is_superseded(superseded, family, run, cell):
+    """Whether an entry names this run's cell: by the cell's first field
+    (YCSB's system, every cell of it), or by more of its leading fields
+    where several systems share the first -- `scale_1m_128:fennec-server`
+    names fennec-server's cells of a hand run and leaves pgvector's
+    `scale_1m_128:pgvector` beside them counting."""
+    fields = cell.split(":")
+    return any((family, run, ":".join(fields[:n])) in superseded for n in range(1, len(fields) + 1))
+
+
 def results_medians():
     """`(family, cell, metric)` to the median of its runs' values, the upper
     of the two middle runs when there are an even number, as `ycsb report`
@@ -996,15 +1027,10 @@ def results_medians():
     `env_failed` is 1 counts in no median, none of its metrics: a cell the
     system or the environment failed measured nothing (`ycsb` writes it no
     figure, and a line written before that rule could hold `ops_s 0`)."""
-    superseded = set()
-    path = os.path.join(RESULTS_DIR, "superseded.tsv")
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8").read().splitlines()[1:]:
-            family, run, cell = line.split("\t")[:3]
-            superseded.add((family, run, cell))
+    superseded = superseded_runs()
     latest = {}
     for r in result_rows():
-        if (r["family"], r["run"], r["cell"].split(":")[0]) in superseded:
+        if is_superseded(superseded, r["family"], r["run"], r["cell"]):
             continue
         latest[(r["family"], r["cell"], r["metric"], r["run"])] = r["value"]
     failed = {(family, cell, run) for (family, cell, metric, run), v in latest.items()
