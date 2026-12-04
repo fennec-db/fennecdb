@@ -722,12 +722,22 @@ wake-bench:
 jwt-bench:
 	$(CARGO) run --release -p fennec-http --example jwt -- $(or $(ARGS),300)
 
+## RECORD=<run id> appends a bench's figures to
+## crates/fennec-bench/results/<family>.tsv under that run id, each as
+## measured (tools/bench_record.py, FENNECBENCH_RECORD): replica-bench,
+## requests-bench, roundtrip-bench, beir and scale-bench take it, in the
+## one schema `ycsb` writes; without it they only print. A release's night
+## measures the same benches at two commits
+## (crates/fennec-bench/ycsb/run-ab.sh, docs/design/benchmarks.md#the-night).
+RECORDED = $(if $(RECORD),python3 tools/bench_record.py --run $(RECORD) -- ,)
+
 ## Replication: a replica's lag under each sync policy, how fast it
 ## catches up and starts from an image, and what a failover loses.
+## RECORD=<run id>: the figures to results/replication.tsv.
 replica-bench:
 	$(CARGO) build --release -p fennec-server
-	$(CARGO) run --release -p fennec-http --example replica -- 100000 128
-	$(CARGO) run --release -p fennec-server --example failover -- 10
+	$(RECORDED)$(CARGO) run --release -p fennec-http --example replica -- 100000 128
+	$(RECORDED)$(CARGO) run --release -p fennec-server --example failover -- 10
 
 ## Every tenant of a node archived: a node of 1 000 tenants, 10 of them
 ## written and one of 64 MB, with no archiver, a tenant's own stream each
@@ -829,10 +839,11 @@ recon-bench:
 ## put, over fennec-server's HTTP (POST /query, kept alive) and PostgreSQL's
 ## extended and simple protocols, one client at a time and eight at once,
 ## against fennec-server started here and PostgreSQL + pgvector (`make
-## pgvector-up` first, skipped without it).
+## pgvector-up` first, skipped without it). RECORD=<run id>: the figures to
+## results/requests.tsv.
 requests-bench:
 	$(CARGO) build --release -p fennec-server
-	$(CARGO) run --release -p fennec-bench --bin requests
+	$(RECORDED)$(CARGO) run --release -p fennec-bench --bin requests
 
 ## An MCP tool call against the /query it runs: in process, and one client's
 ## round trip to a release fennec-server --mcp
@@ -858,13 +869,14 @@ pages-bench:
 ## logged. RT_ARGS: --systems server,server-docker,pg --modes always,250
 ## --records 100000 --ops 20000 --strace (the servers' system calls an op)
 ## --measure read,update,scan50 (scanN: N records from a key, with the bytes,
-## packets and page faults of the container an op).
+## packets and page faults of the container an op). RECORD=<run id>: the
+## figures to results/requests.tsv.
 roundtrip-bench:
 	$(CARGO) build --release -p fennec-server --features timing --target-dir target/timing
 	$(CARGO) build --release -p fennec-bench --bin roundtrip
 	docker build --build-arg FEATURES=timing -t fennecdb-timing .
 	printf 'FROM alpine:3\nRUN apk add --no-cache strace\n' | docker build -t fennec-strace -
-	./target/release/roundtrip $(RT_ARGS)
+	$(RECORDED)./target/release/roundtrip $(RT_ARGS)
 
 ## What loading 100 000 rows costs each way a client can send them: in
 ## process, and over HTTP as a REST array, a /batch and a /query put of
@@ -897,10 +909,11 @@ compare:
 ## The directory is one of BEIR's zips unpacked, with the vectors
 ## crates/fennec-bench/beir/embed.mjs writes beside it (npm install there once);
 ## without them BM25 alone is scored. FENNECBENCH_TEXT=chars (or prefix=6)
-## gives the text index its options.
+## gives the text index its options. RECORD=<run id>: the figures to
+## results/beir.tsv.
 beir:
 	@test -n "$(BEIR)" || (echo "usage: make beir BEIR=<dataset dir> (vectors: crates/fennec-bench/beir/embed.mjs; SPLADE, optional: splade.mjs)"; exit 1)
-	$(CARGO) run --release -p fennec-bench --bin beir -- $(BEIR)
+	$(RECORDED)$(CARGO) run --release -p fennec-bench --bin beir -- $(BEIR)
 
 ## The LangChain and LlamaIndex vector stores against their frameworks' own
 ## tests: fennec-server built and started here, the tests from a python:3.13
@@ -1442,12 +1455,13 @@ quant-bench:
 ## throughput. SCALE_ROWS x SCALE_DIM, a million 128-dim vectors unless
 ## given; SCALE_ARGS=--after builds fennec-server's index once the rows are
 ## in, SCALE_ARGS="--only fennec" (or pg) runs one side, for running them in
-## turns after idle minutes.
+## turns after idle minutes. RECORD=<run id>: the figures to
+## results/vector.tsv.
 SCALE_ROWS ?= 1000000
 SCALE_DIM ?= 128
 scale-bench:
 	$(CARGO) build --release -p fennec-server -p fennec-bench --bin fennec-server --bin scale
-	./target/release/scale $(SCALE_ROWS) $(SCALE_DIM) $(SCALE_ARGS)
+	$(RECORDED)./target/release/scale $(SCALE_ROWS) $(SCALE_DIM) $(SCALE_ARGS)
 
 ## YCSB's core workloads A-F (crates/fennec-bench/src/bin/ycsb.rs): fennecdb in
 ## process against SQLite, fennec-server over HTTP against PostgreSQL 17,

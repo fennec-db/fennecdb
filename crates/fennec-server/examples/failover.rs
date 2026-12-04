@@ -213,6 +213,30 @@ fn trial(dir: &Path, sync: &str, run: Duration) -> (usize, usize, usize) {
     (acked.len(), lost, unanswered)
 }
 
+/// A figure as measured, for the results: with `FENNECBENCH_RECORD` naming
+/// a file, a line there -- family, cell, metric, value -- which
+/// `tools/bench_record.py -- <command>` appends to
+/// `crates/fennec-bench/results/replication.tsv`; nothing without it
+/// (fennec-bench's `src/record.rs`, whose lines these are: an example of
+/// this crate cannot take a module of that one's).
+fn record(cell: &str, values: &[(&str, f64)]) {
+    let Some(path) = std::env::var_os("FENNECBENCH_RECORD") else {
+        return;
+    };
+    let mut lines = String::new();
+    for (metric, value) in values {
+        if value.is_finite() {
+            lines.push_str(&format!("replication\t{cell}\t{metric}\t{value}\n"));
+        }
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(lines.as_bytes()))
+        .expect("FENNECBENCH_RECORD");
+}
+
 fn main() {
     let trials: usize = std::env::args()
         .nth(1)
@@ -236,6 +260,18 @@ fn main() {
              acknowledged and lost per failover {lost:?} (the last {:.0} ms of writes at most); \
              held but never answered {extra:?}  [{secs:.1} s]",
             *lost.iter().max().unwrap() as f64 / rate * 1e3,
+        );
+        record(
+            &format!("failover_kill:sync_{sync}"),
+            &[
+                ("acked_writes_s", rate),
+                ("lost_writes", *lost.iter().max().unwrap() as f64),
+                (
+                    "lost_window_ms",
+                    *lost.iter().max().unwrap() as f64 / rate * 1e3,
+                ),
+                ("unanswered_writes", *extra.iter().max().unwrap() as f64),
+            ],
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

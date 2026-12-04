@@ -17,6 +17,9 @@
 //! afterwards and timed, and `near` over it -- alone, and fused with
 //! `match` -- is scored the same way.
 
+#[path = "../record.rs"]
+mod record;
+
 use fennec_core::prelude::*;
 use std::collections::HashMap;
 use std::path::Path;
@@ -240,11 +243,30 @@ fn ndcg10(ranked: &[String], rels: &HashMap<String, u32>) -> f64 {
     }
 }
 
+/// A method's name as the results' cells have it: `match -> rerank, 50
+/// candidates` is `match_rerank_50_candidates`.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        match c.is_ascii_alphanumeric() {
+            true => out.push(c.to_ascii_lowercase()),
+            false if !out.is_empty() && !out.ends_with('_') => out.push('_'),
+            false => {}
+        }
+    }
+    out.trim_end_matches('_').to_string()
+}
+
 fn main() {
     let dir = std::env::args()
         .nth(1)
         .expect("usage: beir <BEIR dataset dir>");
     let dir = Path::new(&dir);
+    // The dataset as the results name it: its directory's name.
+    let dataset = slug(&dir.file_name().map_or_else(
+        || "dataset".to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    ));
 
     let corpus = read(dir, "corpus.jsonl");
     let texts = documents(&corpus);
@@ -329,12 +351,13 @@ fn main() {
         })
         .unwrap();
     }
+    let loaded = t.elapsed().as_secs_f64();
     eprintln!(
-        "{}: {} documents x {dim} loaded and indexed in {:.1} s",
+        "{}: {} documents x {dim} loaded and indexed in {loaded:.1} s",
         dir.display(),
         ids.len(),
-        t.elapsed().as_secs_f64()
     );
+    record::record("beir", &format!("{dataset}:load"), &[("load_s", loaded)]);
     for st in &db.collection("d").unwrap().stats().text_indexes {
         eprintln!(
             "the text index: {} terms, {} postings, {:.1} MB",
@@ -546,6 +569,15 @@ fn main() {
                 0 => String::new(),
                 n => format!("  ({n} refused)"),
             }
+        );
+        record::record(
+            "beir",
+            &format!("{dataset}:{}", slug(name)),
+            &[
+                ("ndcg10", total / qrels.len() as f64),
+                ("p50_ms", times[times.len() / 2]),
+                ("p99_ms", times[times.len() * 99 / 100]),
+            ],
         );
     }
 }

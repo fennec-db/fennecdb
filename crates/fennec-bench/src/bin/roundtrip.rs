@@ -28,6 +28,8 @@
 
 #[path = "../http.rs"]
 mod http;
+#[path = "../record.rs"]
+mod record;
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -496,6 +498,35 @@ fn report(
         write!(line, "\tserver {inside:.1} us:{phases}").unwrap();
     }
     println!("{line}");
+    // The same for the results (`record::record`), under the cells
+    // benchmarks-requests.html's table is held to: a system as the table's
+    // column names it, an operation under `--sync always` with `durable_`
+    // before it (`fennec-server-docker:read`, `...:durable_update`,
+    // `...:scan_50`).
+    let system = match name {
+        "server" if cfg!(target_os = "macos") => "fennec-server-mac",
+        "server" => "fennec-server-native",
+        "server-docker" => "fennec-server-docker",
+        _ => "postgres-docker",
+    };
+    let op = match op.strip_prefix("scan") {
+        Some(n) => format!("scan_{n}"),
+        None => op.to_string(),
+    };
+    let durable = match sync {
+        "always" => "durable_",
+        _ => "",
+    };
+    let mut values = vec![
+        ("round_trip_us", pct(total, 0.5)),
+        ("mean_us", mean(total)),
+        ("p99_us", pct(total, 0.99)),
+        ("client_cpu_us", usage[0]),
+    ];
+    if !server.is_empty() {
+        values.push(("inside_us", inside));
+    }
+    record::record("requests", &format!("{system}:{durable}{op}"), &values);
 }
 
 // ---- PostgreSQL
