@@ -572,7 +572,7 @@ fn a_set_left_behind_never_arms_a_later_tenant_of_the_name() {
 
     // The second owner's set, then the node down and the file replaced
     // beside it by hand: the node starting again reads no set naming
-    // another file, and puts it away.
+    // another file, and sets it aside, unread.
     assert_eq!(set_secret(n.port, "acme", "whsec_second_owner").status, 200);
     let dir = n.dir.clone();
     n.tenants.shutdown();
@@ -582,7 +582,9 @@ fn a_set_left_behind_never_arms_a_later_tenant_of_the_name() {
     std::fs::rename(&aside, &file).unwrap();
     let again = Tenants::new(&dir).unwrap();
     assert_eq!(again.hooks().version("acme"), None);
-    assert!(!sidecar.exists(), "put away as the node started");
+    assert!(!sidecar.exists(), "set aside as the node started");
+    let unread = std::fs::read_to_string(dir.join("acme.hooks.unread")).unwrap();
+    assert!(unread.contains("whsec_second_owner"), "{unread}");
     drop(again);
 
     // A restore puts away the set beside the file it replaces.
@@ -790,9 +792,10 @@ fn a_read_replicas_stream_is_no_standby() {
 /// armed by none of the secrets the node holds in its memory, which no
 /// such tool reaches: an event signed with one verifies against memory
 /// before its tenant is looked up, and is the one 401 once the open has
-/// put that set away, naming another file; a hook set through the admin
-/// routes carries none of the set before; and no close binds the set
-/// before to the file that took its place.
+/// put that set out of memory, naming another file; a hook set through the
+/// admin routes carries none of the set before; no close binds the set
+/// before to the file that took its place; and a sidecar a hand left
+/// beside it is set aside by the admin route or the open, never removed.
 #[test]
 fn a_file_put_in_place_under_a_running_node_is_armed_by_no_secret_before_it() {
     let n = node("restored", false);
@@ -866,6 +869,21 @@ fn a_file_put_in_place_under_a_running_node_is_armed_by_no_secret_before_it() {
         "{}",
         export.body
     );
+    // The set before it set aside, unread and never removed: no router
+    // keeps a secret.
+    let unread = std::fs::read_to_string(n.dir.join("acme.hooks.unread")).unwrap();
+    assert!(unread.contains("whsec_second"), "{unread}");
+
+    // Put in place by hand again, and the tenant opened by a query: the
+    // open sets aside the set naming the file before.
+    assert!(!is_open(&n, "acme"));
+    std::fs::copy(&file, &aside).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    assert!(status_of(n.port, "acme").contains("open"));
+    assert_eq!(n.tenants.hooks().version("acme"), None, "out of memory");
+    assert!(!sidecar.exists());
+    let unread = std::fs::read_to_string(n.dir.join("acme.hooks.unread.2")).unwrap();
+    assert!(unread.contains("a later secret"), "{unread}");
 }
 
 /// A sidecar a crash left half written -- its secrets in no set -- goes as
@@ -1091,7 +1109,7 @@ fn a_set_saved_with_key_delivery_survives_a_restart_its_hook_refused_until_set_a
 /// it, the device and inode the ones its `instance::binding` reads: the set
 /// and the identity are the tenant's through a start, an open and a close,
 /// left as written, its `key delivery` hook refused as f2 expects and the
-/// other armed; one naming another inode is put away as before.
+/// other armed; one naming another inode is set aside, unread.
 #[test]
 fn a_set_a_linux_0_2_0_node_saved_with_no_birth_time_is_read_by_a_node_reading_one() {
     let n = node("unborn", false);
@@ -1162,21 +1180,22 @@ fn a_set_a_linux_0_2_0_node_saved_with_no_birth_time_is_read_by_a_node_reading_o
     assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), own);
     assert_eq!(std::fs::read_to_string(&identity).unwrap(), instance);
 
-    // Naming another inode, no birth time: another file's, put away.
+    // Naming another inode, no birth time: another file's, set aside.
     let other = (ino.parse::<u128>().unwrap() + 1).to_string();
     std::fs::write(&sidecar, saved(&other)).unwrap();
     let third = serve(n.dir.clone(), false);
     assert_eq!(third.tenants.hooks().version("acme"), None);
     assert!(!sidecar.exists());
-    assert!(!n.dir.join("acme.hooks.unread").exists());
+    let unread = std::fs::read_to_string(n.dir.join("acme.hooks.unread")).ok();
+    assert_eq!(unread, Some(saved(&other)), "set aside whole");
 }
 
 /// A sidecar that does not read -- cut short by hand, of a later layout --
 /// is set aside as the node starts, under a name nothing reads, never
 /// removed nor written over: it may hold the only copy of a secret, which
 /// no router keeps. Its hooks answer 401 until set again, a `PUT` writing a
-/// set of its own beside it; one naming another file is put away, as
-/// `a_set_left_behind_never_arms_a_later_tenant_of_the_name` holds.
+/// set of its own beside it; one naming another file is set aside too,
+/// as `a_set_left_behind_never_arms_a_later_tenant_of_the_name` holds.
 #[test]
 fn a_sidecar_that_does_not_read_is_set_aside_never_removed() {
     let n = node("unread", false);
@@ -1312,4 +1331,139 @@ fn a_tenants_file_the_node_cannot_look_at_sets_its_sidecar_aside() {
         "o-1",
     );
     assert_eq!(taken.status, 200, "{}", taken.body);
+}
+
+/// `path`'s first line with its field `at` -- a sidecar's device, inode or
+/// birth time -- made `to` of it, written back: the sidecar's text.
+#[cfg(unix)]
+fn rewrite_field(path: &std::path::Path, at: usize, to: impl Fn(&str) -> String) -> String {
+    let text = std::fs::read_to_string(path).unwrap();
+    let (first, rest) = text.split_once('\n').unwrap();
+    let mut fields: Vec<String> = first.split(' ').map(String::from).collect();
+    fields[at] = to(&fields[at]);
+    let text = format!("{}\n{rest}", fields.join(" "));
+    std::fs::write(path, &text).unwrap();
+    text
+}
+
+/// A device number is the boot's, not the file's: a cloud volume attached
+/// again, device-mapper minors, disks probed in another order, and btrfs,
+/// ZFS, NFS and overlayfs give a file another `st_dev` after a restart --
+/// Docker Desktop's Linux VM gave one file 62, then 64, then 62 again. A
+/// tenant node started so keeps each tenant's identity and hook secrets:
+/// the identity is the one it had, a router naming it takes the file back,
+/// and the secret verifies a delivery, through an open and a close that
+/// leave both sidecars as written. Made here by the sidecars rewritten to
+/// name another device than the one the node reads now, which is what a
+/// renumbered volume shows it. Up to this fix the node dropped every
+/// identity and unlinked every set, of which no router keeps a copy. A
+/// file of another inode at the place still carries neither -- the
+/// sidecars naming no birth time, as a Linux release binary writes them,
+/// so the inode alone tells it -- and its set is set aside as
+/// `<t>.hooks.unread`, never removed. A Unix's: on Windows the device is
+/// the volume's serial, which the volume keeps, still compared
+/// (`instance::tests::a_sidecar_names_its_file_under_another_device_number`).
+#[cfg(unix)]
+#[test]
+fn a_tenants_identity_and_secrets_survive_a_restart_under_another_device_number() {
+    let n = node("renumbered", false);
+    for t in ["acme", "beta"] {
+        tenant(n.port, t);
+        assert_eq!(set_secret(n.port, t, &format!("whsec_{t}")).status, 200);
+    }
+    let id = |t: &str| n.tenants.instance(t).expect("an identity");
+    let (acme_id, beta_id) = (id("acme"), id("beta"));
+    let version = n.tenants.hooks().version("acme");
+    assert!(version.is_some());
+    assert_eq!(n.tenants.close_idle(Duration::ZERO), 2);
+    n.tenants.shutdown();
+
+    // `1 <id> <device> <inode> <birth ns> <n|f>` and `1 <device> <inode>
+    // <birth ns>`: each device another boot's number.
+    let renumber = |d: &str| (d.parse::<u128>().unwrap() + 1).to_string();
+    let sidecars = |t: &str| {
+        (
+            n.dir.join(format!("{t}.instance")),
+            n.dir.join(format!("{t}.hooks")),
+        )
+    };
+    let (identity, hooks) = sidecars("acme");
+    let acme_written = [
+        rewrite_field(&identity, 2, renumber),
+        rewrite_field(&hooks, 1, renumber),
+    ];
+    // Beta's file replaced by hand: another inode at the place, under the
+    // sidecars naming the one before and no birth time.
+    let file = n.dir.join("beta.fennec");
+    let aside = n.dir.join("beta.aside");
+    std::fs::copy(&file, &aside).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    let (identity, hooks) = sidecars("beta");
+    rewrite_field(&identity, 2, renumber);
+    rewrite_field(&identity, 4, |_| "0".into());
+    rewrite_field(&hooks, 1, renumber);
+    let beta_set = rewrite_field(&hooks, 3, |_| "0".into());
+
+    let again = serve(n.dir.clone(), false);
+    assert_eq!(
+        again.tenants.hooks().version("acme"),
+        version,
+        "the set kept"
+    );
+    assert_eq!(
+        again.tenants.instance("acme"),
+        Some(acme_id),
+        "the identity kept"
+    );
+    let taken = event(
+        again.port,
+        "/t/acme/_hooks/stripe",
+        "whsec_acme",
+        "evt_1",
+        "o-1",
+    );
+    assert_eq!(taken.status, 200, "{}", taken.body);
+    assert!(status_of(again.port, "acme").contains("paid"));
+    assert_eq!(again.tenants.instance("acme"), Some(acme_id));
+    assert_eq!(again.tenants.close_idle(Duration::ZERO), 1);
+    let (identity, hooks) = sidecars("acme");
+    assert_eq!(
+        [identity, hooks].map(|p| std::fs::read_to_string(p).unwrap()),
+        acme_written,
+        "left as written"
+    );
+
+    // Another inode: no identity, no set; the set aside whole.
+    assert_eq!(again.tenants.instance("beta"), None);
+    assert_eq!(again.tenants.hooks().version("beta"), None);
+    let refused = event(
+        again.port,
+        "/t/beta/_hooks/stripe",
+        "whsec_beta",
+        "evt_1",
+        "o-1",
+    );
+    assert_eq!(refused.status, 401, "{}", refused.body);
+    assert!(status_of(again.port, "beta").contains("open"));
+    assert!(!n.dir.join("beta.hooks").exists());
+    let unread = std::fs::read_to_string(n.dir.join("beta.hooks.unread")).ok();
+    assert_eq!(
+        unread.as_deref(),
+        Some(&*beta_set),
+        "set aside, not removed"
+    );
+
+    // A router naming each identity it learned: the renumbered file is the
+    // one it left, the other is not.
+    assert!(matches!(
+        again.tenants.reclaim("acme", &[acme_id]),
+        Ok(true)
+    ));
+    assert!(!n.dir.join("acme.fennec").exists());
+    let kept = again.tenants.reclaim("beta", &[beta_id]);
+    assert!(
+        matches!(kept, Err(fennec_http::tenants::Kept::Other(None))),
+        "beta taken"
+    );
+    assert!(file.exists());
 }

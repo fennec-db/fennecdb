@@ -296,11 +296,13 @@ frozen for a move.</p>
 <p>A tenant's set belongs to its file. Its <code>&lt;tenant&gt;.hooks</code>
 goes with the file at a delete, and a create, a follow or a restore of the
 tenant puts away a set left beside the place, so a set never arms a later
-tenant of the name. The set names its file by device and inode, and by its
-birth time where the node that wrote the set and the node reading it both
-read one: a node moved between a release's Linux binary, which reads none,
-and a build of your own keeps its tenants' sets. A set the node has set aside (<a href="#set-aside">below</a>)
-is not its set and stays. A <a
+tenant of the name. The set names its file by its inode, and by its birth
+time where the node that wrote the set and the node reading it both read
+one: a node moved between a release's Linux binary, which reads none, and
+a build of your own keeps its tenants' sets, and so does a node started
+again with its volume under another device number, as a volume attached
+again or a disk probed in another order may be. A set the node has set
+aside (<a href="#set-aside">below</a>) is not its set and stays. A <a
 href="/docs/replication">restore</a> brings the statements back and no secret:
 the tenant's hooks are answered 401 until their secrets are set again —
 one put in place under a running node too, whose set in memory the
@@ -316,14 +318,15 @@ the folder's rules do not reach be deleted) or the node's account, and is
 refused otherwise, where on Linux and macOS the folder's write permission
 is enough.</p>
 
-<p id="set-aside">A set the node cannot read as it starts is set aside,
-never removed: the router keeps no copy of a secret, so the file may hold
-the only one. That is a <code>&lt;tenant&gt;.hooks</code> cut short or
-changed by hand, one a later version wrote, met after a downgrade, and one
-whose tenant's file the node could not look at for another reason than
-its not being there — a directory on its way the node may not search, an
-I/O error. Only a tenant's file that is not there makes its set one to put
-away. The node renames the set to <code>&lt;tenant&gt;.hooks.unread</code>
+<p id="set-aside">A set the node does not take as its tenant's is set
+aside, never removed: the router keeps no copy of a secret, so the file may
+hold the only one. That is a <code>&lt;tenant&gt;.hooks</code> cut short or
+changed by hand, one a later version wrote, met after a downgrade, one
+naming another file than the tenant's or none — the tenant's file replaced
+or removed by hand — and one whose tenant's file the node could not look
+at, behind a directory the node may not search or an I/O error. The node
+sets it aside as it starts, as the tenant opens, or before a hook of the
+tenant is changed. It renames the set to <code>&lt;tenant&gt;.hooks.unread</code>
 (<code>.unread.2</code> and on where one is there), never writing over one,
 and logs where (<code>tenant `acme`'s hook secrets ...: set aside as
 .../acme.hooks.unread, which nothing reads</code>); the tenant's hooks are
@@ -332,8 +335,17 @@ of its own beside it. The file holds the secrets, mode <code>0600</code> as
 the set's (on Windows the same ACL). Nothing reads it, so it arms nothing,
 and nothing of fennecdb removes it: it stays through a delete of the
 tenant and a create of one of its name, and on the node a move takes the
-tenant off, where it is not carried. Read the secrets from it, set the
-hooks again through the router, and remove it by hand.</p>
+tenant off, where it is not carried. Its secrets go back only onto the
+file they were written for: the node cannot tell the tenant's own file,
+restored or copied by hand, from another owner's file of the name — the
+tenant deleted and its name created again for someone else — and set
+again onto that one, the first owner's events would be taken into the
+second owner's database. A line saying the set names another file than
+the tenant's, or none, says <code>set them again from it only if the file
+there is the tenant's own</code>. Read the secrets from it and set the
+hooks again through the router only if the file now at the tenant's place
+is the tenant's own and the tenant was not deleted after the set was set
+aside; then remove it by hand, unused otherwise.</p>
 
 <p>An event is verified against the secrets in the node's memory before its
 tenant is looked up, so a forged one opens no tenant. A verified one is

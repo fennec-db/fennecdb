@@ -51,7 +51,8 @@ identity.](../../docs/design/tenants.md#replicas-tried-again)** `try_again`
 repairs a failed attach under the claim;
 `fennec_router_tenants_unreplicated` counts uncopied. A file left is a
 `leftovers` row (`fennec_router_files_left`) with its ids
-(`fennec_http::instance`); the node deletes it, or follows over it at an attach's 409, only
+(`fennec_http::instance`, bound to the file by its inode and birth time,
+never by a Unix device number, which a restart may change); the node deletes it, or follows over it at an attach's 409, only
 while it holds the id recorded (`Tenants::reclaim`, `files`), under its
 slot; no id, never. A row noted under an id is forgotten on its node's
 word alone, never on a listing that lacks it (`look_at_leftovers`).
@@ -59,17 +60,21 @@ word alone, never on a listing that lacks it (`look_at_leftovers`).
 **[A tenant's hook secrets are its file's, relayed by the router and kept
 by none of its records.](../../docs/design/named-statements.md#where-the-secret-lives)**
 `<t>.hooks` is bound to its file as `.instance` is (`tenant_hooks::Store`,
-`fennec_http::instance`), its birth time held only where the node that
-wrote it and the one reading it both read one (`instance::same`: a Linux
-release binary reads none): put away, synced, before every create, install,
+`fennec_http::instance`): its inode, its birth time only where the node
+that wrote it and the one reading it both read one (a Linux release binary
+reads none), and on a Unix never its device, a boot's number
+(`instance::same`). Put away, synced, before every create, install,
 follow, delete, reclaim and restore (`Tenants::put_away`,
-`put_away_beside`), never adopted by another file -- an open puts away one
+`put_away_beside`), never adopted by another file -- an open sets aside one
 naming another than it opened, and an event verified against a set no
 longer the tenant's is the one 401 (`Store::opened`, `is_current`) --
 carried by its open's own renames alone (`rebind`) and kept by a
-promotion. One that does not read, or whose file an error but `NotFound`
-hides at the start, is set aside (`Store::set_aside`, `<t>.hooks.unread`),
-never removed nor written over: no router keeps a secret. A set 0.2.0 kept with `key delivery` reads, written back as kept
+promotion. One that does not read, names another file or none, or whose
+file an error hides, is set aside (`Store::set_aside`, `<t>.hooks.unread`),
+never removed nor written over: no router keeps a secret; one naming
+another file or none is logged as set again only onto a file that is the
+tenant's own (`ASKED`), which no node can tell from another owner's of
+the name, and the runbook and `webhooks.html` say so. A set 0.2.0 kept with `key delivery` reads, written back as kept
 (`Hook::delivery`), so a move carries it. `hook-secrets` answers a set to the node's admin token alone,
 never logged or traced. The router's `PUT` is refused (409) while the
 tenant moves -- its claim, its moving mark (`unmoving`), the frozen source
