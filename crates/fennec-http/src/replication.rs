@@ -616,7 +616,10 @@ impl FileTimes {
     /// to a power cut after the database served on, the unlink came
     /// undone, and the next open kept that entry for the write made again
     /// byte for byte (`times::tests`'
-    /// `times_an_open_could_not_open_are_gone_before_it_serves`).
+    /// `times_an_open_could_not_open_are_gone_before_it_serves`). Found
+    /// none, their directory is synced all the same -- the unlink a
+    /// writer's failed write made, unsynced, where this open could not
+    /// make them -- but where no file can have their name.
     fn end_opened(&self, e: &io::Error) -> io::Result<()> {
         let removed = fennec_core::times::remove_durably(&self.path);
         self.said(e, &removed);
@@ -4797,7 +4800,14 @@ mod tests {
     /// lost. Here a directory at their name, which no open takes for a
     /// file and no unlink removes, root's either. And where they can be
     /// removed -- a link at their name -- their directory is synced
-    /// before the database serves (`times::remove_durably`), its one sync.
+    /// before the database serves (`times::remove_durably`), its one sync;
+    /// where none are there to remove and none can be made -- a writer's
+    /// failed write unlinked them with no sync, and the directory refuses
+    /// the create -- it is synced all the same, once, and the database
+    /// serves with none. Unsynced, a power cut could undo that unlink
+    /// once a write a kill lost was made again (`times::tests`'
+    /// `times_a_writer_ended_are_gone_before_an_open_that_cannot_make_them_serves`).
+    /// That last skipped where the directory refuses no create, as to root.
     #[cfg(all(unix, target_pointer_width = "64"))]
     #[test]
     fn an_open_whose_times_cannot_be_removed_fails_rather_than_serves() {
@@ -4825,6 +4835,75 @@ mod tests {
             synced + 1,
             "the removal left to the file system, or more synced"
         );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m: u32| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        if std::fs::write(d.join("probe"), b"").is_ok() {
+            mode(0o755).unwrap();
+            let _ = std::fs::remove_dir_all(&d);
+            eprintln!(
+                "an_open_whose_times_cannot_be_removed_fails_rather_than_serves: none to make \
+                 skipped, the directory refuses no create here (root)"
+            );
+            return;
+        }
+        let synced = fennec_core::times::synced_here();
+        let opened = open(&path, 1 << 20).map(|(mut db, feed)| {
+            run(&mut db, "create collection c (n int)");
+            (
+                db.sync().is_ok(),
+                feed.file_changes(0, usize::MAX).is_none(),
+            )
+        });
+        let after = fennec_core::times::synced_here();
+        mode(0o755).unwrap();
+        assert_eq!(
+            opened.map_err(|e| e.to_string()),
+            Ok((true, true)),
+            "served, its writes durable, with no times"
+        );
+        assert_eq!(
+            after,
+            synced + 1,
+            "none there and none made: their directory synced once before it served"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A database whose file name leaves no room for `.times` beside it --
+    /// 250 bytes, `.times` past the 255 a name may have -- serves with no
+    /// times, as before they were kept, and keeps what it wrote: their
+    /// create refused, the unlink at the open says no file of that name can
+    /// be there (`ENAMETOOLONG`, std's `InvalidFilename`), which is none
+    /// there, and needs no sync: nothing can come back under it
+    /// (`times::remove_durably`). Taken for a removal that failed, every
+    /// open of it was refused.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_file_whose_name_leaves_no_room_for_its_times_serves_with_none() {
+        let (d, _) = scratch("long-name");
+        let name = format!("{}.fennec", "a".repeat(243));
+        assert_eq!(name.len(), 250);
+        let path = d.join(name).to_str().unwrap().to_string();
+        for again in [false, true] {
+            let synced = fennec_core::times::synced_here();
+            let (mut db, feed) = open(&path, 1 << 20).unwrap();
+            assert_eq!(
+                fennec_core::times::synced_here(),
+                synced,
+                "a sync of no times"
+            );
+            if !again {
+                run(&mut db, "create collection c (n int)");
+            }
+            run(&mut db, "put c {n: 1}");
+            db.sync().unwrap();
+            assert!(feed.file_changes(0, usize::MAX).is_none(), "times kept");
+        }
+        let (db, _feed) = open(&path, 1 << 20).unwrap();
+        let q = fennec_ql::parse_one("get c count").unwrap();
+        let r = fennec_core::json::response_to_string(&db.query(&q, &[]).unwrap());
+        assert!(r.contains(r#""count":2"#), "{r}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

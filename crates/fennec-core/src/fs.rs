@@ -343,6 +343,18 @@ pub fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Whether `e`, an unlink's error, says no file can have the name it was
+/// given: one past the system's limit for a name or a path -- `.times`
+/// beside a file named in 250 to 255 bytes, or a path within 6 bytes of
+/// `PATH_MAX` -- `ENAMETOOLONG` on Linux and macOS, `ERROR_INVALID_NAME`
+/// or `ERROR_FILENAME_EXCED_RANGE` on Windows, each std's
+/// `InvalidFilename`. None is there, as where the unlink found none: taken
+/// for a removal that failed, every open to write of such a database was
+/// refused, where it opened with no times before they were kept.
+pub(crate) fn no_such_name(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::InvalidFilename
+}
+
 /// The side files whatever writes a database under `<file>.lock` writes
 /// beside it ([`beside`]) that a crash leaves there, each as large as the
 /// database and never read again: a replica's image as it arrives
@@ -3168,7 +3180,8 @@ fn open_into(
 /// Windows that refuses the delete -- or their removal made durable, the
 /// open fails, naming them, before it writes anything: written on, the
 /// file came to hold that byte-for-byte write beside them, as after such
-/// a release. The operator removes them. None there, nothing is synced: an
+/// a release. The operator removes them. None there -- not found, or a
+/// name no file can have ([`no_such_name`]) -- nothing is synced: an
 /// app's every open would pay a directory's fsync for nothing, and a kill
 /// between an open's unlink and its directory's sync is the one window
 /// that leaves the removal to the file system.
@@ -3189,7 +3202,7 @@ fn forget_times_unless_kept(sink: &dyn Sink, path: &Path) -> Result<()> {
                 times.display()
             ))
         }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || no_such_name(&e) => Ok(()),
         Err(e) => Err(crate::error::Error::Io(format!(
             "cannot remove {}: {e}",
             times.display()
@@ -3530,6 +3543,55 @@ mod tests {
         mode(0o755).unwrap();
         drop(open_with(&path, true, Box::new(Ok)).unwrap());
         assert!(!times.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An open to write that keeps no times, whose unlink of them its
+    /// directory's sync cannot make durable -- here a directory it may
+    /// write but not read, which no descriptor opens -- fails, naming
+    /// them, before it writes anything: gone on, a power cut could undo
+    /// the unlink, and a write this open made byte for byte in the place
+    /// of one a kill lost was what the lost write's entry was noted
+    /// after. Skipped where the directory opens all the same, as to root.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_that_keeps_no_times_and_cannot_make_their_removal_durable_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("fennecdb-fs-times-unsynced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.fennec");
+        drop(open(&path).unwrap());
+        let times = beside(&path, "times");
+        let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+        mode(0o300).unwrap();
+        if File::open(&dir).is_ok() {
+            mode(0o755).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!(
+                "an_open_that_keeps_no_times_and_cannot_make_their_removal_durable_fails: \
+                 skipped, the directory opens here (root)"
+            );
+            return;
+        }
+        let before = std::fs::read(&path).unwrap();
+        for mapped in [true, false] {
+            std::fs::write(&times, b"a writer's before this one").unwrap();
+            let refused = match open_with(&path, mapped, Box::new(Ok)) {
+                Ok(_) => panic!("an open whose removal was not durable went on, mapped {mapped}"),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                refused.contains(&format!(
+                    "cannot make the removal of {} durable",
+                    times.display()
+                )),
+                "{refused}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "the file written");
+        }
+        mode(0o755).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

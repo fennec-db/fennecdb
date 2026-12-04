@@ -136,14 +136,18 @@
 //! writes, the lost write made again among them, brings them back in the
 //! place of these, that entry held
 //! (`times_a_writer_ended_are_gone_once_an_open_makes_them_anew`). So a
-//! database's own open syncs once, every time: its head, or their
-//! directory. Under the lock nothing syncs, made there or not.
+//! database's own open syncs before it serves, every time: its head, or
+//! their directory -- and one that cannot make them, which removes them
+//! ([`remove_durably`]), their directory, found or not, but where no file
+//! can have their name (too long), which no power cut brings back. Under
+//! the lock nothing syncs, made there or not.
 //!
 //! **What they cannot settle.** All of this is done by a binary that
 //! knows the file. An open to write whose sink keeps no times removes them
 //! durably, and fails, naming them, where it cannot
 //! (`fs::forget_times_unless_kept`), as a database's open that keeps them
-//! does with those it cannot open or settle ([`remove_durably`]): a server
+//! does with those it cannot open, make or settle ([`remove_durably`]),
+//! each taking a name no file can have for none there: a server
 //! with no replicas, the shell,
 //! an app -- and every open to write of a build of this tree that keeps
 //! none at all, a 32-bit one or Windows's, by their name: this module is
@@ -914,38 +918,45 @@ fn dir_synced(path: &Path) -> io::Result<()> {
     crate::fs::sync_dir(path).map_err(|e| io::Error::other(e.to_string()))
 }
 
-/// The times beside `db` removed, and their directory synced where they
-/// were there, before it returns: what a database's own open does with
-/// times it could not open or settle (fennec-http's `FileTimes::end`),
-/// holding no lock. It then serves with none, and a write it makes is
-/// durable while the unlink may still be the file system's to commit --
-/// btrfs's fsync of one file leaves a sibling's unlink to its next
-/// transaction -- so a power cut brought the times back as the disk held
-/// them: the head before, never settled, and the entry of a write a kill
-/// lost, which the write made again byte for byte held, and the next open
-/// kept (`times_an_open_could_not_open_are_gone_before_it_serves`). Its
-/// error, the removal's or the directory's sync's, names the file: the
-/// open fails with it, as `fs::forget_times_unless_kept` fails an open
-/// that keeps none. None there, nothing is synced. Counted with the
-/// times' fsyncs ([`synced_here`]), none of which runs under the
-/// database's lock. Whether they were there.
+/// The times beside `db` removed, and their directory synced, before it
+/// returns: what a database's own open does with times it could not open,
+/// make or settle (fennec-http's `FileTimes::end`), holding no lock. It
+/// then serves with none, and a write it makes is durable while the
+/// unlink may still be the file system's to commit -- btrfs's fsync of
+/// one file leaves a sibling's unlink to its next transaction -- so a
+/// power cut brought the times back as the disk held them: the head
+/// before, never settled, and the entry of a write a kill lost, which the
+/// write made again byte for byte held, and the next open kept
+/// (`times_an_open_could_not_open_are_gone_before_it_serves`). None there,
+/// the directory is synced all the same: a writer's failed write unlinked
+/// them with no sync, and an open that then cannot make them -- no
+/// descriptor, no inode, a directory refusing the create -- fails before
+/// its own sync of it, so that unlink came undone the same way
+/// (`times_a_writer_ended_are_gone_before_an_open_that_cannot_make_them_serves`).
+/// Only a name no file can have ([`crate::fs::no_such_name`]) needs none:
+/// nothing can come back under it. Its error, the removal's or the
+/// directory's sync's, names the file: the open fails with it, as
+/// `fs::forget_times_unless_kept` fails an open that keeps none. Counted
+/// with the times' fsyncs ([`synced_here`]), none of which runs under
+/// the database's lock. Whether they were there.
 pub fn remove_durably(db: &Path) -> io::Result<bool> {
     let path = path_for(db);
-    match std::fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+    let there = match std::fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(e) if crate::fs::no_such_name(&e) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => {
             let why = format!("cannot remove {}: {e}", path.display());
             return Err(io::Error::new(e.kind(), why));
         }
-    }
+    };
     dir_synced(&path).map_err(|e| {
         io::Error::other(format!(
             "cannot make the removal of {} durable: {e}",
             path.display()
         ))
     })?;
-    Ok(true)
+    Ok(there)
 }
 
 /// `entries` into `file`, those in slots one after another in one `pwrite`
@@ -2526,6 +2537,43 @@ mod tests {
         );
     }
 
+    /// A removal at a database's open whose directory's sync fails is an
+    /// error naming the times, which fails that open ([`remove_durably`]):
+    /// after the unlink, and where none were there -- an unlink a
+    /// writer's failed write made, which that sync makes durable. A name
+    /// no file can have -- the database's own name 250 bytes, `.times`
+    /// past the 255 a name may have -- is none there, and needs no sync:
+    /// nothing can come back under it.
+    #[test]
+    fn a_removal_the_directory_cannot_make_durable_fails_the_open() {
+        let d = dir("removal-unsynced");
+        let p = db(&d);
+        drop(Writer::open(&p, 0, 1024).unwrap());
+        let removal = |p: &Path| {
+            SYNC_FAILS.with(|f| f.set(true));
+            let before = DIRS_SYNCED.with(|n| n.get());
+            let removed = remove_durably(p);
+            SYNC_FAILS.with(|f| f.set(false));
+            let asked = DIRS_SYNCED.with(|n| n.get()) - before;
+            (removed.map_err(|e| e.to_string()), asked)
+        };
+        let named = format!(
+            "cannot make the removal of {} durable",
+            path_for(&p).display()
+        );
+        for there in [true, false] {
+            match removal(&p) {
+                (Err(why), _) => assert!(why.contains(&named), "there {there}: {why}"),
+                (Ok(removed), _) => panic!("there {there}: the open went on, removed {removed}"),
+            }
+            assert!(!path_for(&p).exists(), "there {there}: the times left");
+        }
+        let long = d.join(format!("{}.fennec", "a".repeat(243)));
+        std::fs::write(&long, b"").unwrap();
+        assert_eq!(removal(&long), (Ok(false), 0), "a name no file can have");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Times a writer's failed write ended, `end`, once write 6's entry was
     /// written, and a kill before write 6 reached the file: removed as
     /// fennec-http's `FileTimes::end` removes them, under a lock, with no
@@ -2602,6 +2650,62 @@ mod tests {
             wrong.is_empty(),
             "write 6 made again given another time than its own, 120 (ended by, the open \
              that made them killed, the time given): {wrong:?}"
+        );
+    }
+
+    /// Times a writer's failed write ended, unlinked with no sync, a kill
+    /// that lost write 6 once its entry was written, and the next open
+    /// cannot make them -- its directory refuses the create, as a node out
+    /// of descriptors or inodes refuses it -- before any sync of its own:
+    /// its caller's removal finds none ([`remove_durably`]) and syncs
+    /// their directory all the same before the database serves, so the
+    /// write made again and a power cut bring back no entry for it.
+    /// Finding none, that removal synced nothing, the unlink came undone,
+    /// and the next open gave the retry the lost write's time, 110.
+    /// Skipped where the directory refuses no create, as to root.
+    #[test]
+    fn times_a_writer_ended_are_gone_before_an_open_that_cannot_make_them_serves() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("ended-unmade");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let five = mark(&p);
+        noted(&mut w, 6, 6, 110, append(&p, 6, 6));
+        // Written back by the kernel before they end.
+        let disk = cached(&p);
+        let synced = DIRS_SYNCED.with(|n| n.get());
+        w.refuse_writes().unwrap();
+        w.note(7, 7, 130, mark(&p));
+        assert!(w.writes().unwrap().write().is_err());
+        std::mem::forget(w);
+        // As fennec-http's `FileTimes::end` removes them: no sync.
+        std::fs::remove_file(path_for(&p)).unwrap();
+        cut_to(&p, five);
+        let mode = |m: u32| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let opened = Writer::open(&p, 5, 1024).map(drop);
+        let removed = opened.is_err().then(|| remove_durably(&p));
+        mode(0o755).unwrap();
+        let Some(removed) = removed else {
+            let _ = std::fs::remove_dir_all(&d);
+            eprintln!(
+                "times_a_writer_ended_are_gone_before_an_open_that_cannot_make_them_serves: \
+                 skipped, the directory refuses no create here (root)"
+            );
+            return;
+        };
+        assert!(!removed.unwrap(), "none there");
+        append(&p, 6, 6);
+        if DIRS_SYNCED.with(|n| n.get()) == synced {
+            std::fs::write(path_for(&p), &disk).unwrap();
+        }
+        drop(Writer::open(&p, 6, 1024).unwrap());
+        let given = times(&p, 5).and_then(|t| t.of(6));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(
+            given, None,
+            "write 6 made again given the lost write's time"
         );
     }
 
