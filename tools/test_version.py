@@ -28,9 +28,15 @@ in the two npm packages' peer range -- and written over whole by the
 version after it, in a scratch copy of those files run as `make version`
 runs it; a candidate asks for no fixture set and no tag, with its tag in
 the clone or without, and goes past the API baselines' freeze where 1.0.0
-is refused. The scripts a workflow hands a candidate's version to take it:
-set-binary.sh writes it, the XCFramework's bundle carries its three
-numbers, and packages.sh spells PyPI's as version.py does."""
+is refused -- whatever version this tree holds, the run made again from
+the 1.0.0 it wrote. A version of another form is refused where the tool
+stands alone, before a file of a tree is read. The scripts a workflow
+hands a candidate's version to take it: set-binary.sh writes it, the
+XCFramework's bundle carries its three numbers, and packages.sh spells
+PyPI's as version.py does. And the site's build takes one: every
+`{{version}}` of a page is the tree's version, a candidate's as a
+release's, and each claim on such a page reads it as it does at a
+release's."""
 
 import ast
 import hashlib
@@ -289,6 +295,31 @@ def each_refusal_says_why():
         assert said and why in said, f"{value!r}: {said}"
 
 
+def another_form_is_refused_before_a_file_is_read():
+    """`tools/version.py` alone in a directory -- no Cargo.toml, no fixture
+    set, no repository -- refuses a version of another form for its form
+    and says nothing else: the refusal comes before the tree is read. Asked
+    for a set first, such a version is answered with a set's refusal, or
+    with the file that could not be opened. A version of the form, which
+    does go on to the tree, shows there is none here."""
+    with tempfile.TemporaryDirectory() as d:
+        tool = pathlib.Path(d) / "tools" / "version.py"
+        tool.parent.mkdir()
+        shutil.copyfile(HERE / "version.py", tool)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+        def run(v):
+            return subprocess.run([sys.executable, str(tool), v], capture_output=True, text=True, env=env, cwd=d)
+
+        for bad in ("1.0.0-beta.1", "v1.0.0-rc.1", "1.0.0-rc.0", "01.0.0", "1.0", "1.0.0+b"):
+            r = run(bad)
+            assert r.returncode != 0 and r.stderr == version.refusal(bad) + "\n" and r.stdout == "", \
+                f"{bad}, no tree to read: {r.stdout}{r.stderr}"
+        r = run("1.0.0-rc.1")
+        assert r.returncode != 0 and "is refused" not in r.stderr and "Cargo.toml" in r.stderr, \
+            f"a version of the form read no tree: {r.stderr}"
+
+
 def each_ecosystems_spelling():
     """PyPI's spelling of a candidate, and the range that holds the web
     client's: a release's are the number and the floor alone."""
@@ -380,21 +411,26 @@ def forms(v, py, peer):
 
 
 CHANGELOGS = ("integrations/dart/fennecdb/CHANGELOG.md", "integrations/dart/fennecdb_flutter/CHANGELOG.md")
+PATHS = tuple(forms("", "", ""))
 
 
-def a_candidate_is_written_everywhere_and_over():
+def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
     """`tools/version.py` run in a scratch repository holding every file a
-    version goes into, as this tree has them: a candidate in each, in its
-    ecosystem's spelling; the next candidate over it, with no tag of the
-    first; 1.0.0 refused while the API baselines are not frozen, nothing
-    written, and written over the candidate whole once they are, the
-    candidates' tags in the clone asking for nothing; and the release
-    after it asked for 1.0.0's own tag."""
+    version goes into, as `tree` has them (this tree's): a candidate in
+    each, in its ecosystem's spelling, what the Dart changelog held under
+    `## Unreleased` its entry; the next candidate over it, with no tag of
+    the first; 1.0.0 refused while the API baselines are not frozen,
+    nothing written, and written over the candidate whole once they are,
+    the candidates' tags in the clone asking for nothing; and the release
+    after it asked for 1.0.0's own tag. Then all of it again from the files
+    that run left at 1.0.0: the tree holds that version one day, its tag
+    and its set with it, and a check that passes only from another version
+    fails every pull request for as long as main holds it."""
     with tempfile.TemporaryDirectory() as d:
         repo = pathlib.Path(d)
-        for path in forms("", "", ""):
+        for path in PATHS:
             (repo / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(HERE.parent / path, repo / path)
+            shutil.copyfile(tree / path, repo / path)
         (repo / "tools").mkdir()
         for tool in ("version.py", "api_compat.py"):
             shutil.copyfile(HERE / tool, repo / "tools" / tool)
@@ -422,7 +458,10 @@ def a_candidate_is_written_everywhere_and_over():
                                   capture_output=True, text=True, env=env)
 
         def texts():
-            return {path: (repo / path).read_text(encoding="utf-8") for path in forms("", "", "")}
+            return {path: (repo / path).read_text(encoding="utf-8") for path in PATHS}
+
+        def link(v):
+            return f"## {v}\n\nThe release notes: https://github.com/fennec-db/fennecdb/releases/tag/v{v}\n\n"
 
         def written(v, py, peer):
             for path, wants in forms(v, py, peer).items():
@@ -446,6 +485,10 @@ def a_candidate_is_written_everywhere_and_over():
         assert claim, "site/build.py: no claim of the README's image tag"
 
         before = texts()
+        # What a change a user must act on left under `## Unreleased`, up
+        # to the entry below it (`changelogs`).
+        unreleased = {path: m.group(1) for path in CHANGELOGS
+                      for m in [re.search(r"^## Unreleased\n\n((?:.*\n)*?)(?=## )", before[path], flags=re.M)] if m}
         for bad in ("1.0.0-beta.1", "v1.0.0-rc.1", "1.0.0-rc.0", "1.0.0+b"):
             r = run(bad)
             assert r.returncode != 0 and f"{bad!r} is refused: a version is X.Y.Z, or X.Y.Z-rc.N" in r.stderr, \
@@ -459,6 +502,11 @@ def a_candidate_is_written_everywhere_and_over():
         assert "pyproject.toml (1.0.0rc1)" in r.stdout, r.stdout
         written("1.0.0-rc.1", "1.0.0rc1", f"{floor} || >=1.0.0-rc.1")
         assert re.findall(claim.group(1), (repo / "README.md").read_text()) == ["1.0.0-rc.1"], "the site reads another tag"
+        # The first candidate is the first version to carry what was under
+        # `## Unreleased`: its entry, the notes' link first.
+        for path, notes in unreleased.items():
+            text = (repo / path).read_text(encoding="utf-8")
+            assert link("1.0.0-rc.1") + notes in text and "## Unreleased" not in text, f"{path}: its unreleased notes"
 
         # The next candidate, the first never tagged: nothing asked of it.
         r = run("1.0.0-rc.2")
@@ -483,11 +531,61 @@ def a_candidate_is_written_everywhere_and_over():
         written("1.0.0", "1.0.0", floor)
         gone("1.0.0-rc", "1.0.0rc")
         assert re.findall(claim.group(1), (repo / "README.md").read_text()) == ["1.0.0"], "the site reads another tag"
+        # The notes stay under the candidate that first carried them, each
+        # later entry its notes' link alone, 1.0.0's too.
+        for path, notes in unreleased.items():
+            text = (repo / path).read_text(encoding="utf-8")
+            assert link("1.0.0") + link("1.0.0-rc.2") + link("1.0.0-rc.1") + notes in text, f"{path}: its entries"
 
         # The release is asked for its own tag: its candidates' are not it.
+        # Where the tree itself holds 1.0.0, this repository was given that
+        # tag to make its first move, away from it, and it is taken back
+        # here: left, it let 1.0.1 through and failed this check.
+        if "1.0.0" in held:
+            git(repo, "tag", "-d", "v1.0.0")
         r = run("1.0.1")
         assert r.returncode != 0 and "refs/tags/v1.0.0)" in r.stderr and "git fetch --tags" in r.stderr, \
             f"1.0.0 with no tag of its own let through: {r.stderr}"
+        if tree == HERE.parent:
+            a_candidate_is_written_everywhere_and_over(repo)
+
+
+def the_sites_build_takes_a_candidate():
+    """site/build.py at a candidate's version, the workspace's stood in
+    for. The site names the tree's version, a candidate's as a release's
+    (RELEASING.md, "1.0"): every `{{version}}` of a page is it. And every
+    claim on a page saying `{{version}}` reads the page as it does at this
+    tree's version: four read the comparison pages' `fennec.wasm <version>`
+    as digits and periods alone, matched nothing at 1.0.0-rc.1, and the
+    build CI runs refused the pull request writing a candidate's version."""
+    site = HERE.parent / "site"
+    sys.path.insert(0, str(site))
+    try:
+        spec = importlib.util.spec_from_file_location("site_build", site / "build.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+    finally:
+        sys.path.remove(str(site))
+    claims = build.CLAIMS + build.SIZE_PAGE_CLAIMS + build.YCSB_PAGE_CLAIMS + build.FIGURE_CLAIMS
+    says = {rel for rel, *_ in claims
+            if (HERE.parent / rel).is_file() and "{{version}}" in (HERE.parent / rel).read_text(encoding="utf-8")}
+    assert {"site/content/docs/vs-sqlite.html", "site/content/docs/vs-pglite.html"} <= says, sorted(says)
+    facts = {fact for rel, _, fact, _ in claims if rel in says}
+
+    def unread():
+        return [p for p in build.claims_against({}, {}, lambda fact: fact in facts) if "nothing matched" in p]
+
+    as_it_is = unread()
+    workspace = build.workspace_version
+    try:
+        for v in ("1.0.0-rc.1", "12.34.56-rc.10", "9.8.7"):
+            build.workspace_version = lambda v=v: v
+            said = build.filled("fennec-server:{{version}}")
+            assert said == f"fennec-server:{v}", f"at {v} a page names {said}"
+            now = unread()
+            assert now == as_it_is, f"at {v} a claim no longer reads its page: {[p for p in now if p not in as_it_is]}"
+    finally:
+        build.workspace_version = workspace
 
 
 def sh(script, *args, shell="sh", **env):
@@ -563,6 +661,9 @@ class VersionGate(unittest.TestCase):
     def test_each_refusal_says_why(self):
         each_refusal_says_why()
 
+    def test_another_form_is_refused_before_a_file_is_read(self):
+        another_form_is_refused_before_a_file_is_read()
+
     def test_each_ecosystems_spelling(self):
         each_ecosystems_spelling()
 
@@ -571,6 +672,9 @@ class VersionGate(unittest.TestCase):
 
     def test_a_candidate_is_written_everywhere_and_over(self):
         a_candidate_is_written_everywhere_and_over()
+
+    def test_the_sites_build_takes_a_candidate(self):
+        the_sites_build_takes_a_candidate()
 
     def test_the_scripts_take_a_candidate(self):
         the_scripts_take_a_candidate()
@@ -583,13 +687,16 @@ def main():
     tags_read_from_git()
     the_form_is_a_tags()
     each_refusal_says_why()
+    another_form_is_refused_before_a_file_is_read()
     each_ecosystems_spelling()
     a_candidate_asks_for_no_set()
     a_candidate_is_written_everywhere_and_over()
+    the_sites_build_takes_a_candidate()
     the_scripts_take_a_candidate()
     print("version.py: a release after one with no whole fixture set, or with no tag in this clone, is refused, "
           "its main run as a process; every set the tree names is whole; a candidate's version is written in "
-          "each ecosystem's spelling and over, asks for no set, and goes past the freeze 1.0.0 waits for")
+          "each ecosystem's spelling and over, asks for no set, and goes past the freeze 1.0.0 waits for; the "
+          "site's build reads its pages at a candidate's version")
 
 
 if __name__ == "__main__":

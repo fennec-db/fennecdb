@@ -417,9 +417,12 @@ def changelogs(v):
     names no entry for the version: 0.1.8 to 0.1.11 went up with only
     0.1.7's. Each release's entry points at its notes, written once. What a
     change a user must act on wrote under `## Unreleased` as it landed -- a
-    break before 1.0 -- becomes the release's entry, its notes' link first:
-    an entry put above it would have left it under the release it came
-    before."""
+    break before 1.0 -- becomes the entry of the first version written
+    after it, its notes' link first: an entry put above it would have left
+    it under the release it came before. That version is a candidate's
+    where one comes first (`## 1.0.0-rc.1`), the first a user meets the
+    change in, and the entries after it, 1.0.0's among them, are their
+    notes' links alone."""
     for package in ("fennecdb", "fennecdb_flutter"):
         p = ROOT / f"integrations/dart/{package}/CHANGELOG.md"
         text = p.read_text(encoding="utf-8")
