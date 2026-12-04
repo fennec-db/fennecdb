@@ -911,7 +911,8 @@ both legs run on any host, CI's x86-64 runner and a Mac alike:
   page calls them, each buffer `fennec_alloc`'s own
   (`a_pages_buffers_go_through_the_exports`, whose loads adopt an image's
   index, `store::adopt_shares`); and fennec-ffi's C ABI, each function at
-  its edges (`tests/bounds.rs`, as under ASan).
+  its edges (`tests/bounds.rs`, as under ASan), `fennec_open` at what it
+  refuses before it opens a file.
 - **aarch64-unknown-linux-gnu**, built with `-Ctarget-feature=+crc`:
   fennec-core's own again where aarch64 writes its own -- the CRC
   instruction, `held`'s lanes, the NEON kernels held to the scalar strips.
@@ -943,7 +944,7 @@ said its number the first time a process reached it):
 | fennec-core `fs.rs`, `fs/release.rs`, `cache.rs` | 36 | 0: the mapping, `fcntl`, `fstatfs`, `getrusage`, Mach's calls. Miri maps no file and calls no function it has no model of. |
 | fennec-core `fs/windows.rs`, `fs/windows/map.rs` | 31 | 0: Windows'. |
 | fennec-wasm `lib.rs` | 27 | 27, its tests' own 14 among them. |
-| fennec-ffi `lib.rs` | 32 | 29. Not `fennec_open`'s three: its test opens a file, which is locked (`F_SETLK`) and mapped. |
+| fennec-ffi `lib.rs` | 32 | 31. Not `fennec_open`'s write of its handle, which follows an open: the file is locked (`F_SETLK`) and mapped. Its read of the path and its write of the answer are reached by what it refuses first. |
 | fennec-ffi `jni.rs` | 55 | 12, by its unit tests over a function table of their own. The rest need a JVM. |
 | fennec-abi `lock.rs` | 8 | 0: `fcntl`, `flock`, kernel32. |
 | fennec-http, fennec-server, fennec-shard, fennec-wire, fennec-import, the shell | 58 | 0: sockets, `poll`, `getrandom`, signals, ACLs, the user switch. Four call nothing outside Rust and are not run either: the buffer a message's or an answer's length allocates (`zeroed` in `fennec-wire/src/proto.rs` and `fennec-shard/src/upstream.rs`), whose one test each builds 20 MiB a byte at a time and asks the allocator for a gibibyte or a petabyte, which an interpreter would take. |
@@ -969,7 +970,15 @@ own bodies handed a strip and its tail once
 block's ends (`a_block_is_held_through_the_lanes_as_its_components_answer`,
 `a_block_is_copied_through_the_lanes_as_its_components_answer`) -- so a
 new site of `unsafe` code Miri can run owes a test Miri finishes in
-seconds, named in `tools/miri.sh`. A name there that no test bears any more
+seconds, named in `tools/miri.sh`. A test over a file is split the same
+way where part of it opens none: `fennec_open`'s one test was skipped
+whole at first, and with it the only reads of that function's path and
+writes of its answer, two of its three sites, which a review found. The
+four calls it refuses before it locks anything -- no path, a NULL with the
+largest length, no handle, a path that is not UTF-8 -- are a test of their
+own (`an_open_is_refused_before_it_touches_a_file`), named beside the
+skip; a path read one byte too long there, which the test job's build
+passes, is Miri's report. A name there that no test bears any more
 fails the run before any test of its crate is interpreted: a renamed test
 is not left out in silence.
 

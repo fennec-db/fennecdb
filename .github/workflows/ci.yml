@@ -2645,8 +2645,9 @@ jobs:
   #
   # Left out, each by name with its reason in tools/miri.sh: whatever locks
   # or maps a file or asks the kernel, which Miri runs none of -- the
-  # mapping, the lock, the sockets, and with them fennec_open's test and
-  # every test over a file; on aarch64 a graph's walk, whose prefetch is
+  # mapping, the lock, the sockets, and with them every test over a file,
+  # fennec_open's past what it refuses before it opens one (a test of its
+  # own, which runs); on aarch64 a graph's walk, whose prefetch is
   # an instruction written in assembly, and `held_copy`'s lanes, whose
   # store is an intrinsic Miri has no model of; the browser module's own
   # (wasm32's) and Windows'; and the sweeps -- the CRC's 245 KiB a bit at a
