@@ -1630,7 +1630,10 @@ impl Sink for Tee {
         self.note_now();
         self.file.close_log()
     }
-    /// It keeps them, through its feed ([`Feed::note`]).
+    /// It keeps them, through its feed ([`Feed::note`]) -- where the build
+    /// keeps any: in a 32-bit one and Windows's a note is nothing, and the
+    /// file's open removes the times whatever this answers
+    /// (`fs::forget_times_unless_kept`).
     #[cfg(not(target_arch = "wasm32"))]
     fn keeps_times(&self) -> bool {
         true

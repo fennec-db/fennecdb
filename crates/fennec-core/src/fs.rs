@@ -858,20 +858,21 @@ fn remove_synced(path: &Path) -> std::io::Result<()> {
 /// Removes the sync log beside `path` ([`crate::synclog`]), durably: what
 /// renames another file into a database's place -- a restore, a backup
 /// unsealed, a tenant's import -- does it first, so that the log of the
-/// file that was there is not applied to the new one. Nothing where the
-/// platform keeps no logs.
+/// file that was there is not applied to the new one. No log where the
+/// platform keeps none; the times beside the file go in every build.
 pub fn forget_sync_log(path: &Path) -> std::io::Result<()> {
     // The times beside the file go too (`times.rs`): they name the file
     // they were written beside, and each entry the bytes it was noted
     // after, so no reader takes them for the file renamed in whether the
-    // removal lasts or not: it need not be durable.
-    #[cfg(all(unix, target_pointer_width = "64"))]
-    let _ = std::fs::remove_file(crate::times::path_for(&resolved(path)));
+    // removal lasts or not: it need not be durable. By their name, in a
+    // build that keeps none too (a 32-bit one, Windows's), which has no
+    // `times.rs` and puts files in a database's place all the same: the
+    // next to open that file may be a build that reads them.
+    let _ = std::fs::remove_file(beside(&resolved(path), "times"));
     #[cfg(unix)]
     return remove_synced(&crate::synclog::path_for(&resolved(path)));
     #[cfg(not(unix))]
     {
-        let _ = path;
         Ok(())
     }
 }
@@ -3132,21 +3133,31 @@ fn open_into(
 }
 
 /// The times beside the file removed where the sink that writes it from
-/// here keeps none ([`Sink::keeps_times`]), durably -- the directory synced
-/// where one was there: a writer that keeps none writes into the file with
-/// none, and kept, they were what times its writes after a power cut that
-/// took the unlink. Their entries name the bytes they were noted after,
-/// which its writes take the place of, so none would hold; removed, a
-/// reader behind meets no file at all.
+/// here keeps none ([`Sink::keeps_times`]) -- in a build that keeps none
+/// at all, a 32-bit or a Windows one, whatever its sink answers --
+/// durably, the directory synced where one was there: a writer that keeps
+/// none writes into the file with none, and kept, they were what times its
+/// writes after a power cut that took the unlink. Their entries name the
+/// bytes they were noted after, and a write a kill lost, made again byte
+/// for byte by this writer, is those bytes: left, the entry noted for the
+/// lost one held once a writer that keeps times next opened the file, and
+/// gave what lay at its writes' numbers their times, as it does after a
+/// release from before the times, which removes nothing (`times.rs`,
+/// *What they cannot settle*). Removed, a reader behind meets no file at
+/// all. By their name: a build that keeps none has no `times.rs`.
 fn forget_times_unless_kept(sink: &dyn Sink, path: &Path) {
+    // Asked only where the build keeps times: fennec-http's `Tee` answers
+    // that it keeps them in every build, and `Sink` has no such question
+    // on the browser's target, which this file is built for too.
     #[cfg(all(unix, target_pointer_width = "64"))]
-    if !sink.keeps_times() {
-        let times = crate::times::path_for(&resolved(path));
-        if std::fs::remove_file(&times).is_ok() {
-            let _ = sync_dir(&times);
-        }
+    if sink.keeps_times() {
+        return;
     }
-    let _ = (sink, path);
+    let _ = sink;
+    let times = beside(&resolved(path), "times");
+    if std::fs::remove_file(&times).is_ok() {
+        let _ = sync_dir(&times);
+    }
 }
 
 /// Opens a fennecdb file (creating it when missing) and reads it into memory,
@@ -3372,6 +3383,67 @@ mod tests {
             size <= 88,
             "the file's sink is {size} bytes, past main's 88"
         );
+    }
+
+    /// An open to write whose sink keeps no times removes those beside the
+    /// file, in every build, one that keeps none at all among them (a
+    /// 32-bit one, Windows's), where they went by `times.rs`'s own name
+    /// for them and so stayed: the writes this open makes go into the file
+    /// with no time, and one of them made byte for byte in the place of a
+    /// write a kill lost is the bytes that write's entry was noted after.
+    /// In such a build a sink that says it keeps them keeps none either,
+    /// as fennec-http's `Tee` says in every build, and they go as well;
+    /// where the build keeps times, that sink's are left to it. An open
+    /// that only reads leaves them.
+    #[test]
+    fn an_open_whose_sink_keeps_no_times_removes_them() {
+        struct Keeping(Box<dyn Sink>);
+        impl Sink for Keeping {
+            fn append(&mut self, bytes: &[u8]) -> Result<()> {
+                self.0.append(bytes)
+            }
+            fn rewrite(&mut self, bytes: &[u8]) -> Result<()> {
+                self.0.rewrite(bytes)
+            }
+            fn keeps_times(&self) -> bool {
+                true
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("fennecdb-fs-times-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file of its own for each open, and times beside it as a writer
+        // before left them. No name removed is made again: on Windows a
+        // removed file can keep its name until its last handle is closed,
+        // a scanner's too, and making it again is refused till then.
+        let left = |name: String| {
+            let path = dir.join(name);
+            drop(open(&path).unwrap());
+            let times = beside(&path, "times");
+            std::fs::write(&times, b"a writer's before this one").unwrap();
+            (path, times)
+        };
+        let (path, times) = left("read.fennec".into());
+        drop(open_read_only(&path).unwrap());
+        assert!(times.exists(), "an open to read removed the times");
+        for mapped in [true, false] {
+            let (path, times) = left(format!("none-{mapped}.fennec"));
+            drop(open_with(&path, mapped, Box::new(Ok)).unwrap());
+            assert!(
+                !times.exists(),
+                "an open keeping no times left them, mapped {mapped}"
+            );
+            let (path, times) = left(format!("says-{mapped}.fennec"));
+            let keeping = |s| Ok(Box::new(Keeping(s)) as Box<dyn Sink>);
+            drop(open_with(&path, mapped, Box::new(keeping)).unwrap());
+            assert_eq!(
+                times.exists(),
+                cfg!(all(unix, target_pointer_width = "64")),
+                "an open whose sink says it keeps times, mapped {mapped}: left only where \
+                 the build keeps any"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A record appended in parts -- a replica's, its claim made this

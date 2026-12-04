@@ -3235,8 +3235,10 @@ pub trait Sink: Send {
     /// Whether the sink keeps the times of its records beside its file as
     /// it writes them (`times.rs`; fennec-http's `Tee`). An open to write
     /// whose sink does not removes them (`fs::open_with`): its writes go
-    /// into the file with none. Native only, as the times are: the browser
-    /// module keeps no file beside its own.
+    /// into the file with none. So does every open to write of a build
+    /// that keeps none, a 32-bit one or Windows's, whatever its sink
+    /// answers here. Native only, as the times are: the browser module
+    /// keeps no file beside its own.
     #[cfg(not(target_arch = "wasm32"))]
     fn keeps_times(&self) -> bool {
         false
