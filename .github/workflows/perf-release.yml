@@ -1,0 +1,223 @@
+# A release against the tag before it (docs/design/benchmarks.md#the-gate,
+# *A release against its tag*): the perf gate holds each pull request to
+# its base at +1%, and a release is a hundred of them, each under the bar.
+# This holds their sum to it: a ref and a release's tag built side by side
+# and counted as the gate counts a pull request -- this tree's program on
+# both sides, each workload five runs a side under callgrind on x86_64
+# musl -- and judged by this tree's checker, unchanged: a workload 1% or
+# more above the tag's in instructions or in heap bytes an op fails the
+# job, unless a `PERF_ACCEPTED` entry added since the tag names it.
+#
+# One compiler builds both sides, the release this tree's
+# rust-toolchain.toml pins, where the gate builds a base with the base's
+# own: a tag's file may name another release, or `stable` (v0.2.0's), and
+# the table is to compare two trees' code. Each side's binary is read for
+# the compiler it says built it, and the job fails where either names
+# another.
+#
+# The workloads held are the tag's own, as the gate holds a pull request to
+# its base's: one its gate.rs lists that this tree dropped, or that its
+# build did not run, fails, and one new since is held to nothing. A tag
+# from before the program (v0.2.0 and older) lists none, so there every
+# workload of this tree's is the tag's too, and one the tag's build does
+# not run fails rather than passing as new. The summary names each
+# workload the tag's build did not run, and what the build said.
+#
+# No I/O: a count there is held to the call at every pull request, so
+# nothing gathers under a threshold, and `PERF_ACCEPTED` is its history.
+#
+# The table goes to the job's summary and, as `notes.md`, into the
+# `perf-release` artifact, beside the results and each side's median
+# profiles: a section a release's notes carry as it is.
+#
+# Run by hand: by dispatch once this file is on main --
+#   gh workflow run perf-release.yml --ref main -f base=v0.2.0
+# `head` naming another ref to measure, the program and the checker still
+# the dispatched ref's -- or before by the `perf-release` label on a pull
+# request that edits this file, its merge held to the newest release tag
+# below it.
+name: perf release
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "The tag held to, the release before: vX.Y.Z"
+        required: true
+        type: string
+      head:
+        description: "The ref measured, a branch, a tag or a commit (empty: the ref dispatched on)"
+        required: false
+        type: string
+  pull_request:
+    types: [labeled]
+    paths:
+      - .github/workflows/perf-release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  against:
+    name: against the tag before
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'perf-release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    env:
+      BASE: ${{ inputs.base }}
+      HEAD_REF: ${{ inputs.head }}
+    steps:
+      # Both are typed by whoever dispatches, and reach every script as
+      # variables: held to their forms here, before any use. The tag's is
+      # release.yml's; a ref's name takes no character a revision's
+      # syntax reads (`^`, `~`, `:`, `@{`) and no leading `-`.
+      - name: The base is a release's tag and the head a ref's name
+        run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
+          ref='^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$'
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ -n "$BASE" ]; then
+            [[ $BASE =~ $re ]] || { echo "::error::the base asked for is no release's tag: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
+          fi
+          if [ -n "$HEAD_REF" ]; then
+            [[ $HEAD_REF =~ $ref ]] || { echo "::error::the head asked for is no ref's name: a branch, a tag or a commit, of letters, digits, '.', '_', '/' and '-'"; exit 1; }
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The pin is read from the tree, never written here a second time
+      # (tools/toolchain_check.py, which cannot read a variable, leaves it
+      # to this script: the count's step holds both binaries to it). Set
+      # for every later step, it is the compiler of both sides' builds
+      # whatever a side's own rust-toolchain.toml names, and is installed
+      # once, before two builds would install it side by side.
+      - name: Install the pinned toolchain, the musl target, valgrind and musl-gcc
+        run: |
+          pin=$(python3 tools/toolchain_check.py --release)
+          rustup toolchain install "$pin" --profile minimal --target x86_64-unknown-linux-musl
+          echo "RUSTUP_TOOLCHAIN=$pin" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind musl-tools
+
+      # The count is `make perf-gate`'s (`run`), the judgement the gate's
+      # (`check`) with the tag's own list of workloads and the entries it
+      # already held, each read from the tag's tree as git lists it: a git
+      # error is no tag without them.
+      - name: Count both sides with this tree's program, and judge them
+        run: |
+          W="$RUNNER_TEMP/perf"
+          T=x86_64-unknown-linux-musl
+          program=crates/fennec-http/examples/gate.rs
+          mkdir -p "$W"
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [ -z "$BASE" ]; then
+            BASE=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' HEAD) \
+              || { echo "::error::no release's tag is below this tree"; exit 1; }
+            [[ $BASE =~ $re ]] || { echo "::error::the newest tag below this tree is no release's"; exit 1; }
+          fi
+          base=$(git rev-parse --verify --quiet "refs/tags/$BASE^{commit}") \
+            || { echo "::error::this repository has no tag $BASE"; exit 1; }
+          said=$(printf %s "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._/-' '?')
+          head=$(git rev-parse HEAD)
+          set --
+          if [ -n "$HEAD_REF" ]; then
+            head=
+            for r in "refs/tags/$HEAD_REF" "refs/remotes/origin/$HEAD_REF" "$HEAD_REF"; do
+              head=$(git rev-parse --verify --quiet "$r^{commit}") && break
+            done
+            [ -n "$head" ] || { echo "::error::this repository has no tag, branch or commit $HEAD_REF"; exit 1; }
+            said=$HEAD_REF
+            set -- --head "$head"
+          fi
+          rustc=$(rustc -V)
+          echo "\`$said\` (${head:0:10}) held to $BASE (${base:0:10}), both sides built by $rustc"
+
+          start=$(date +%s)
+          counted=yes
+          python3 tools/perf_gate.py run --base "$base" "$@" --target "$T" \
+            --work "$W" --out "$W/results.json" --no-check || counted=no
+          echo "counted in $(( $(date +%s) - start )) s"
+          if [ "$counted" = no ]; then
+            {
+              echo "## Instructions and heap bytes an op against \`$BASE\`"
+              echo
+              echo "Nothing was counted: \`$said\` (\`${head:0:10}\`) or \`$BASE\` (\`${base:0:10}\`) did not build or run the gate's program, and the job's log says which and why."
+            } | tee "$W/notes.md" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          # Each binary names the compiler that built it (`.comment`, kept
+          # with the symbols): the one pinned, on both sides, or no table.
+          for side in base head; do
+            by=$(grep -a -o 'rustc version [0-9][^)]*)' "$W/$side-target/$T/release/examples/gate" | sort -u)
+            if [ "$by" != "rustc version ${rustc#rustc }" ]; then
+              echo "::error::the $side's program says it was built by '$by', not by $rustc, the release rust-toolchain.toml pins"
+              exit 1
+            fi
+          done
+
+          in_base() {
+            local s=0 listed
+            listed=$(git ls-tree --name-only "$base" -- "$1") || s=$?
+            if [ "$s" != 0 ]; then
+              echo "::error::git cannot read $BASE's tree down to $1 (git ls-tree exited $s): a git error is no tag without it"
+              exit 1
+            fi
+            [ -n "$listed" ]
+          }
+          set --
+          if in_base tools/perf_gate.py; then
+            git show "$base:tools/perf_gate.py" > "$W/base_perf_gate.py"
+            set -- --accepted-base "$W/base_perf_gate.py"
+          fi
+          list=$program
+          if in_base "$program"; then
+            git show "$base:$program" > "$W/base_gate.rs"
+            list="$W/base_gate.rs"
+          fi
+          verdict=passed
+          python3 tools/perf_gate.py check "$W/results.json" "$@" --base-program "$list" > "$W/table.md" || verdict=failed
+
+          unrun=$(python3 - "$W/results.json" <<'EOF'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              workloads = json.load(f)["workloads"]
+          print(", ".join(f"`{n}`" for n in sorted(workloads) if not workloads[n].get("base")))
+          EOF
+          )
+          own=$(git show "$base:rust-toolchain.toml" 2>/dev/null | sed -n 's/^channel *= *"\([A-Za-z0-9.-]*\)".*/\1/p')
+          {
+            echo "## Instructions and heap bytes an op against \`$BASE\`"
+            echo
+            echo "\`$said\` (\`${head:0:10}\`) held to \`$BASE\` (\`${base:0:10}\`), the tag before it: each workload of \`$program\` as \`${GITHUB_SHA:0:10}\` has it, counted under callgrind in each side's static x86_64 musl build of the release profile. In the table the base is \`$BASE\` and this tree \`$said\`."
+            echo
+            if [ -n "$own" ] && [ "$own" != "$RUSTUP_TOOLCHAIN" ]; then
+              echo "Both sides were built by $rustc, the release \`rust-toolchain.toml\` pins, as each binary says of itself; \`$BASE\`'s own file names \`$own\`."
+            else
+              echo "Both sides were built by $rustc, the release \`rust-toolchain.toml\` pins, as each binary says of itself."
+            fi
+            echo
+            if [ -n "$unrun" ]; then
+              echo "\`$BASE\`'s build did not run $unrun: each one's verdict is in the table, and what the build said of it under the table."
+            else
+              echo "\`$BASE\`'s build ran every workload."
+            fi
+            echo
+            cat "$W/table.md"
+          } | tee "$W/notes.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "the table: $verdict"
+          test "$verdict" = passed
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: perf-release
+          path: |
+            ${{ runner.temp }}/perf/notes.md
+            ${{ runner.temp }}/perf/results.json
+            ${{ runner.temp }}/perf/profiles/
+          retention-days: 90

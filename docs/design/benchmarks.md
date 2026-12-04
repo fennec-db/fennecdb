@@ -3826,8 +3826,136 @@ at the base's, 178.1 or 178.5 a run, pooled: with 53 calls an op on both
 sides, only 231 a call would bring it to +1%. `perf (instructions)` stayed
 a check no merge required until the corrected workflow had a green run on
 main (the holdout's, 43709604383); since 2026-11-21 it is required, one of
-the 38 checks every merge group passes, `size (browser module)` alone left
-out ([conventions.md](conventions.md#reruns)).
+the 38 checks every merge group passes, `size (browser module)` and
+`sanitize` left out ([conventions.md](conventions.md#reruns)).
+
+Those runs were the compiler's the gate built with then, 1.99.1. The third
+on main (45307241987, at a1a0348c, 2026-11-24, dispatched minutes after
+#681 moved the pin and this workflow's toolchain to 1.100.0) is the one
+under the compiler the gate builds with today, and the one a later run is
+read against: every pair and the control as expected again, 26 jobs of 26.
+The bytes and the calls an op are what they were in every pair, to the byte
+-- they are the code's -- and 13 of the 25 workloads again ran their five
+runs the same to the instruction as judged on every side of every pair, the
+others spreading by 0.11% at the most (`core-group`), then 0.03%
+(`core-insert`, `http-scoped-insert`) and 0.01% or less. The instructions
+moved with the compiler, by up to 0.74 points: #593's `core-get-id` +5.77%
+(1.99.1's +6.51%), `http-get-row` +3.65% (+4.09%), `http-patch` +3.16%
+(+3.56%), `http-scoped-get` +2.71% (+3.02%) and `core-filter-limit` +1.82%
+(+2.15%), +209 to +340 instructions an op outside the allocator's functions
+(+326 to +426); #554's `http-scoped-get` +2.78% (+2.85%),
+`http-scoped-insert` +1.59% (+1.63%) and `http-scoped-set` +1.19% (+1.22%),
++629 to +674 an op (+652 to +696); #568's `core-put` +1.205% (+1.196%) and
+`http-put` +1.150% (+1.131%), its `file-open` +20.23%, `file-compact`
++21.76%, `core-insert` +1.82% and `http-patch` +0.891% as they were;
+recheck #524's `http-batch` -3.44% (-3.18%); #542's first head's
+`http-get-row` +1.150% (+1.119%), `http-patch` +1.72% and `http-scoped-get`
++0.930% (+0.898%), passing; and #474's first head's `http-scoped-insert`
++3.22% (+3.25%), `http-scoped-set` +2.39% (+2.42%) and `http-scoped-get`
++1.061% (+1.115%). That last is the narrowest margin a pair must fail by,
+0.061 points over the bar where 1.99.1 left 0.115: its runs are the same to
+the instruction as judged on both sides, so no draw takes it under, and
+with 53 calls an op 206 instructions a call would (231 under 1.99.1, the
+cost a call 178.1 to 180.0 as before); a compiler may. Its `expect` is
+`http-scoped-get:both`, with no `?`, so a bump that reads it under +1%
+fails the holdout with the gate untouched, and the pair's expectation is
+then what is read again, not the gate. Within 0.2 points of the bar under
+1.100.0, each with its runs the same to the instruction or the byte on both
+sides: that figure and its bytes (+1.087%), #593's `core-filter-limit` in
+bytes (+1.012%), #568's `http-put` (+1.150%) and `http-patch` (+0.891%,
+passing), #554's `http-scoped-set` (+1.188%), and #542's first head's
+`http-get-row` (+1.150%) and `http-scoped-get` (+0.930%, passing); #568's
+`core-put` (+1.205%, its runs 0.008% apart at the most) is now just
+outside. The run's artifacts last 14 days, so its figures are kept here.
+
+*The base against itself, by today's checker.* The calibration's twenty
+rounds were priced by call lines, and since the self costs replaced them
+nothing but the heap-shift control had held one build to itself. The merge
+queue does at every landing: a merge group's run builds its head, and the
+run of every group queued onto that commit builds it again as its base, on
+another runner, by the same program. Over the 55 merge-queue runs that kept
+results from 2026-11-21, when the check became required, to 2026-12-03
+(44899643435 to 47207970702), each run's results judged by the checker at
+49683904: 53 pairs of one commit's two builds -- 35 head builds, eight of
+them the base of two to six later groups, 35 of the pairs a run and the
+next -- none failing, the widest judged figure 0.037% (`core-group`, runs
+45606092999 and 45618679366) and the bytes an op the same to the byte in
+every pair. Those runs' artifacts last 14 days too.
+
+*A release against its tag* (`.github/workflows/perf-release.yml`, by
+dispatch: `gh workflow run perf-release.yml --ref main -f base=v0.2.0`).
+The gate holds a pull request to its base at +1%, and a release is the sum
+of its pull requests: 121 landed between v0.2.0 and the first read below,
+each under the bar or counted before there was a gate to hold it, and
+nothing held what they add up to. This job does, as the gate would hold
+one pull request that was all of them. `base` is a release's tag (`vX.Y.Z`,
+a candidate's `-rc.N` too) and `head` a branch, a tag or a commit, the ref
+dispatched on where none is named; the two are built side by side and
+counted by `perf_gate.py run`, unchanged -- this tree's program on both
+sides, five runs a side, x86_64 musl -- then judged by its `check`: a
+workload 1% or more above the tag's in instructions or in heap bytes an op
+fails the job, unless an entry `PERF_ACCEPTED` gained since the tag names
+it, the tag's own copy of the list, read as data, letting nothing through.
+The program and the checker are the dispatched ref's whatever `head`
+names, as the holdout replays its pairs with this tree's.
+
+It differs from the gate's two jobs in three things, each because both
+sides are merged code and the table is to compare two trees. *One compiler
+builds both sides*, the release `rust-toolchain.toml` pins (`python3
+tools/toolchain_check.py --release`, set as `RUSTUP_TOOLCHAIN` before
+either build, so the workflow names no release a bump would have to move),
+where the gate builds a base with the base's own: a tag's file may pin
+another release or, as v0.2.0's, name `stable`, and two compilers put
+their own difference in the table -- up to 0.74 points a workload between
+1.99.1 and 1.100.0 over the holdout's pairs, above. The job reads each
+side's binary for the compiler it says built it (`rustc version ...`, in
+`.comment`, kept with the symbols) and fails where either names another;
+the summary says which built both and what the tag's own file names. *The
+workloads held are the tag's own where the tag has the program* (`git
+ls-tree` on the tag, a git error failing the job, as in the gate's), so
+one its `gate.rs` lists that this tree dropped, or that its build did not
+run, fails, and one new since is held to nothing. A tag from before the
+program, v0.2.0 and every one older, lists none: there every workload of
+this tree's is taken for the tag's too, as the holdout takes them for its
+pairs', so one the tag's build does not run fails rather than passing as
+new. Either way the summary names each workload the tag's build did not
+run, and under its table what the build said of it. *No I/O*: a count
+there is held to the call at every pull request, so nothing gathers under
+a threshold from one release to the next, and what was let through is
+`PERF_ACCEPTED`'s own history.
+
+The table goes to the job's summary and, as `notes.md`, into the
+`perf-release` artifact (90 days): a heading, the two commits, the
+compiler, the workloads the tag's build did not run and the checker's
+table as it prints it, a section a release's notes carry as it is; beside
+it `results.json` and each side's median profiles, which name the function
+a difference is in. The job is named `against the tag before`, written
+out, which no reading takes for `perf (count)` or `perf (instructions)`
+(`edits` names a job that could be). Both inputs are typed by whoever
+dispatches: they reach the scripts as variables, held to a tag's and a
+ref's form in the job's first step
+([integrations.md](integrations.md#workflows)). On a pull request that
+edits the workflow it runs by the `perf-release` label, as the holdout
+does by its own: the pull request's merge held to the newest release tag
+below it (`git describe`).
+
+*The first read* (2026-12-04, before the workflow: `make perf-gate
+BASE=v0.2.0` with `RUSTUP_TOOLCHAIN=1.100.0`, in Docker on an M1 -- main at
+49683904 against v0.2.0, e5d5424e, aarch64 musl, valgrind 3.25.1). v0.2.0's
+crates build this tree's program and run all 25 workloads, and none is over
+the bar. The nearest is `file-open`, +0.98%: 14 instructions a record of
+its 100 000, the walk and the replay of a record 31 more between them
+(`Store::replay_mapped` 13, `record_at` 10, `Walk::next` 6,
+`Database::load_from` 2) and the id index's insert 17 fewer. Then
+`core-json-page` +0.50%, `core-order` +0.27%, `http-put` +0.25%,
+`core-group` +0.10% and `core-near` +0.05%; `core-facet` is the tag's to
+two instructions an op, and the other eighteen are under it:
+`http-put-keyed` -23.60% (-26.27% in bytes, 50 calls an op fewer),
+`file-compact` -9.45%, `core-get-id` -7.22%, `core-filter-limit` -6.26%,
+`http-get-row` -4.36%, `http-patch` -3.47%, `http-scoped-get` -3.20%. The
+bytes an op grew by 0.34% in `core-lookup` and by 0.01% or less in
+`file-open`, `sync-apply` and `file-compact`. That read is aarch64's code;
+the job's is x86_64's, the one that ships and the one the bar is read on.
 
 *Why fennec-http's examples.* The program reaches every crate a request
 does and no more. In `fennec-bench`, its bundled SQLite, the MongoDB
