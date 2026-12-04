@@ -1120,7 +1120,15 @@ says `null` until `python3 tools/api_compat.py --freeze 1.0` (once, at the
 tag; it needs the dumps current and no entry for a release not made), and
 until then an entry's release is `"1.0"`; after it, a break is a major
 version above the frozen one, and `make version` refuses 1.0.0 or later while
-the baselines are not frozen. The header is read
+the baselines are not frozen. A candidate of 1.0.0 is written without the
+freeze (`tools/version.py`'s `guard`): by semver's order `1.0.0-rc.N` comes
+before 1.0.0, it carries no promise, and the freeze is the 1.0 tag's own
+step, so what holds a candidate's API is this check on its commit; a later
+version's candidate (`1.0.1-rc.1`, `1.1.0-rc.1`) comes after the freeze and
+is refused without it, as its release is. Refusing a candidate until the
+freeze was the alternative: the baselines would have been frozen before
+the first candidate, and a break a candidate then showed to be needed
+would have been a major version above 1.0. The header is read
 as macros (one under an `#if` carries its condition) and prototypes (return
 type, each parameter's type and name, in order; whitespace and comments do
 not count). The `.d.ts` files are read by

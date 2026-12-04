@@ -73,7 +73,11 @@ publishes Latest unless it is a pre-release, so `release.yml` drafts a
 candidate as one -- `vX.Y.Z-rc.N`, N from 1, the one form beside `vX.Y.Z`
 that every job of `release.yml` and `swift-binary.yml` holds in its first
 step and both scripts take (`tools/test_release_verify.py` holds each copy
-to one definition) -- and `packages.yml`'s
+to one definition), and the one `make version` writes, without its `v`
+(`tools/version.py`, `tools/test_version.py`: a candidate goes wherever a
+release's number does, in its ecosystem's spelling, PyPI's `X.Y.ZrcN` and
+the candidate named in the npm packages' peer range for `@fennecdb/web`
+among them, and whatever reads a version back takes both) -- and `packages.yml`'s
 `github-latest` puts Latest back on the newest published X.Y.Z whatever
 was published, a patch to an older minor or a candidate; npm's `latest`
 names that release alone, an older minor's patch going out under
