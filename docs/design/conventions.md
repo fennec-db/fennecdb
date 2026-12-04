@@ -383,6 +383,23 @@ none while a connection its listener accepted was open or closing, so a
 stand-in node closed after it answered keeps its port while the test holds
 that connection or has just closed it.
 
+A Python server a test starts binds without the resolver. CI run 47369108230
+(`windows (release zip, x86_64)`, pull request #719, 2026-12-04) failed at
+`site/test_install.ps1` with "the test server wrote no port in 30 s", the
+pull request's change a version tool. `HTTPServer.server_bind` calls
+`socket.getfqdn` on the address it bound, a reverse lookup of 127.0.0.1
+through the machine's resolver that nothing in these tests reads: the same
+server took 35 s to bind on a developer's Mac, where the wait was for a name
+and not for the port. Every Python server a test or a tool of ours starts
+(`site/test_install.sh` and `.ps1`, `tools/release-bins.sh`,
+`deploy/drill/test_drill.py`, `crates/fennec-bench/browser/serve.py`) is a
+`ThreadingHTTPServer` whose `server_bind` is `TCPServer`'s, setting
+`server_name` and `server_port` from the bound address; no wait was
+lengthened. With `socket.getfqdn` patched to sleep 5 s the stock class takes
+5 s to bind and this one under a millisecond. `site/build.py --serve` binds a
+plain `socketserver.TCPServer`, which never looks the name up, and the
+Makefile's `python3 -m http.server` is a developer's convenience.
+
 ## Docs a change owes
 
 A change that adds or alters something a user meets says so where a user
