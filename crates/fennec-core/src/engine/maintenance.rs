@@ -679,6 +679,11 @@ struct Beside {
     /// asked as the rewrite goes, which ends at the first look that finds
     /// one ([`Asked`]).
     replaced: Replaced,
+    /// The database's next collection id when the rewrite last looked for
+    /// the collections made since: one made after has an id from it on,
+    /// so a round in which none was made asks a compare
+    /// ([`Database::made_beside`]).
+    seen: u32,
 }
 
 /// One collection of a [`Beside`], as it stood.
@@ -696,6 +701,9 @@ struct BesidePart {
     /// Whether its dead records are left out.
     compact: bool,
     graphs: Vec<BesideGraph>,
+    /// Made while the rewrite ran: not in its image, its documents copied
+    /// in as the writes made meanwhile are ([`Database::made_beside`]).
+    made: bool,
 }
 
 /// One graph of a [`BesidePart`], its record taken under the read lock.
@@ -1567,6 +1575,7 @@ impl Database {
                 store: c.store.clone(),
                 compact: targets.contains(&name.as_str()),
                 graphs,
+                made: false,
             });
         }
         let reclaimed = targets
@@ -1592,14 +1601,73 @@ impl Database {
             past: false,
             after: None,
             replaced: replaced.clone(),
+            seen: self.next_coll_id,
         }))
+    }
+
+    /// The collections made since a rewrite beside the database last looked,
+    /// by the next collection id it saw then (`seen`, moved on to the one
+    /// now): each a part of the rewrite from here, taken as a fresh store
+    /// with the counter and the dropped places its collection has, and every
+    /// id it holds. Its records go into the side file after the image's, as
+    /// they went into the file after the records before them
+    /// ([`made_into`]), and its documents as the writes made meanwhile do:
+    /// every one of them was. Watched from here where `watching` holds the
+    /// rewrite's tokens; under the write lock, at the finish, nothing is
+    /// written after it. A compare where none was made: an id is never given
+    /// twice once its collection landed.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    fn made_beside(
+        &self,
+        seen: &mut u32,
+        mut watching: Option<&mut Vec<u64>>,
+    ) -> Vec<(BesidePart, Vec<DocId>)> {
+        if self.next_coll_id == *seen {
+            return Vec::new();
+        }
+        let from = std::mem::replace(seen, self.next_coll_id);
+        let mut made = Vec::new();
+        for name in &self.order {
+            let c = &self.collections[name];
+            if c.id < from {
+                continue;
+            }
+            let token = match watching.as_deref_mut() {
+                Some(tokens) => {
+                    let token = self.watch(c.id);
+                    tokens.push(token);
+                    token
+                }
+                None => 0,
+            };
+            let mut store = Store::new();
+            store.set_dropped(&c.schema.dropped);
+            store.raise_next_id(c.store.next_id());
+            let part = BesidePart {
+                token,
+                cid: c.id,
+                name: name.clone(),
+                schema: c.schema.encode(),
+                next_id: c.store.next_id(),
+                store,
+                compact: false,
+                graphs: Vec::new(),
+                made: true,
+            };
+            made.push((part, c.store.ids()));
+        }
+        made
     }
 
     /// Adds to a rewrite written beside the database the writes made while
     /// it was, and puts it in place: under the write lock, the side file
     /// takes the file's place and each collection the store pointed at it.
-    /// A collection created, dropped or altered meanwhile leaves the image
-    /// not fitting, and the compact says so rather than put it in place.
+    /// A collection made meanwhile is carried, as its records went into the
+    /// file after the image's ([`Database::made_beside`]). One the image
+    /// holds altered, dropped or made again meanwhile -- or one made
+    /// meanwhile and altered once a round took it -- leaves the image not
+    /// fitting, as a named statement defined or dropped does, and the
+    /// compact says so rather than put it in place.
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     fn finish_beside(&mut self, mut b: Beside) -> Result<(Response, Vec<Store>)> {
         let began = std::time::Instant::now();
@@ -1610,28 +1678,48 @@ impl Database {
         b.replaced.look("swap")?;
         let history = (self.history.following || !self.history.lineage.is_empty())
             .then(|| self.history.record());
-        let same = self.order.len() == b.parts.len()
-            && history == b.history
+        let same = history == b.history
             && (Arc::ptr_eq(&self.statements, &b.statements)
                 || self.statements.defines_as(&b.statements))
             && b.parts.iter().zip(&tails).all(|(p, t)| {
-                t.as_ref().is_some_and(|t| !t.schema)
-                    && self.collections.get(&p.name).is_some_and(|c| c.id == p.cid)
+                let there = self.collections.get(&p.name).is_some_and(|c| c.id == p.cid);
+                (there && t.as_ref().is_some_and(|t| !t.schema))
+                    || (p.made && self.named(p.cid).is_none())
             });
         if !same {
-            return Err(Error::Query(
-                "the collections changed while they were compacted; run `compact` again".into(),
-            ));
+            return Err(changed_beside());
         }
         // What was written since the last round of catching up: the rest of
         // the image, in no step past the cache -- the sync below puts it on
         // disk at once, where each step past the first would wait for the
         // one before it under the lock (`SideFile::unstepped`).
         b.side.unstepped();
+        // A collection made meanwhile and dropped since the last round: its
+        // drop goes in after its records. Then those made since the last
+        // round, after any drop of a name they took again.
+        let mut written = Vec::with_capacity(b.parts.len());
+        for (p, t) in std::mem::take(&mut b.parts).into_iter().zip(tails) {
+            match t {
+                Some(t) if self.named(p.cid).is_some() => {
+                    written.push(t.ids);
+                    b.parts.push(p);
+                }
+                _ => b.let_go_of(&p)?,
+            }
+        }
+        for (p, ids) in self.made_beside(&mut b.seen, None) {
+            made_into(&mut b.side, &p)?;
+            written.push(ids);
+            b.parts.push(p);
+        }
+        // Every collection a part: one that was not would be gone from the
+        // new file.
+        if self.order.len() != b.parts.len() {
+            return Err(changed_beside());
+        }
         let mut docs = crate::store::Snapshot::default();
-        for (p, t) in b.parts.iter_mut().zip(tails) {
+        for (p, mut ids) in b.parts.iter_mut().zip(written) {
             let live = &self.collections[&p.name];
-            let mut ids = t.unwrap().ids;
             ids.sort_unstable();
             ids.dedup();
             live.store.snapshot(&ids, &mut docs)?;
@@ -1772,18 +1860,41 @@ impl Database {
 /// most. A document the store cannot look up fails the compact: the new
 /// file would be without it.
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
-fn catch_up(db: &RwLock<Database>, b: &mut Beside, longest: &mut Duration) -> Result<usize> {
+fn catch_up(
+    db: &RwLock<Database>,
+    b: &mut Beside,
+    longest: &mut Duration,
+    watching: &mut Vec<u64>,
+) -> Result<usize> {
     b.replaced.look("catch up")?;
-    let tokens: Vec<u64> = b.parts.iter().map(|p| p.token).collect();
-    let drained = drain(db, &tokens, longest)?;
+    let Drained {
+        ids: mut drained,
+        gone,
+        made,
+    } = drain_beside(db, b, longest, watching)?;
+    // A collection made meanwhile and dropped since: its drop goes in after
+    // its records, before any made again under its name below.
+    for &i in gone.iter().rev() {
+        let p = b.parts.remove(i);
+        drained.remove(i);
+        b.let_go_of(&p)?;
+    }
     // A collection changed: the finish refuses the rewrite, and copies
     // nothing more.
     if drained.iter().any(Option::is_none) {
         return Ok(0);
     }
+    // One made since the last look: its schema and counter, and every
+    // document it holds copied in this round, as the writes made meanwhile
+    // are -- every one of them was.
+    for (p, ids) in made {
+        made_into(&mut b.side, &p)?;
+        b.parts.push(p);
+        drained.push(Some(ids));
+    }
     let mut copied = 0;
     let mut docs = crate::store::Snapshot::default();
-    for (p, mut ids) in b.parts.iter_mut().zip(drained.into_iter().flatten()) {
+    'parts: for (p, mut ids) in b.parts.iter_mut().zip(drained.into_iter().flatten()) {
         ids.sort_unstable();
         ids.dedup();
         copied += ids.len();
@@ -1794,7 +1905,13 @@ fn catch_up(db: &RwLock<Database>, b: &mut Beside, longest: &mut Duration) -> Re
         for chunk in ids.chunks(CATCH_UP_CHUNK) {
             b.replaced.look("chunk")?;
             if !looked_up(db, &p.name, p.cid, chunk, &mut docs, longest)? {
-                return Ok(0);
+                // Gone: one made meanwhile has its drop written at the next
+                // look, and the rest of the round is copied; any other
+                // refuses the compact at its finish.
+                match p.made {
+                    true => continue 'parts,
+                    false => return Ok(0),
+                }
             }
             copy_writes(
                 p,
@@ -1807,6 +1924,58 @@ fn catch_up(db: &RwLock<Database>, b: &mut Beside, longest: &mut Duration) -> Re
         }
     }
     Ok(copied)
+}
+
+/// What a round of a rewrite beside the database found under one hold of
+/// the read lock ([`drain_beside`]).
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+struct Drained {
+    /// Each part's ids written since the last round, as [`drain`] has them.
+    ids: Vec<Option<Vec<DocId>>>,
+    /// The parts made meanwhile whose collection was dropped since, in
+    /// order, their tails let go of.
+    gone: Vec<usize>,
+    /// The collections made since the rewrite last looked, each a part from
+    /// here with every id it holds ([`Database::made_beside`]); none where
+    /// a change refuses the compact.
+    made: Vec<(BesidePart, Vec<DocId>)>,
+}
+
+/// [`drain`] for a rewrite beside the database, under the one hold: the
+/// parts made meanwhile and dropped since, and the collections made since
+/// it last looked, each watched from here -- its token in `watching`, so
+/// that however the compact ends its tail goes.
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+fn drain_beside(
+    db: &RwLock<Database>,
+    b: &mut Beside,
+    longest: &mut Duration,
+    watching: &mut Vec<u64>,
+) -> Result<Drained> {
+    let g = read(db);
+    let began = Began::now();
+    g.refuse_if_failed()?;
+    let mut tails = g.tails.lock().unwrap_or_else(|e| e.into_inner());
+    let ids: Vec<_> = b.parts.iter().map(|p| tails.drain(p.token)).collect();
+    // Its tail goes here: nothing will write under its id again.
+    let gone: Vec<usize> = (0..ids.len())
+        .filter(|&i| b.parts[i].made && ids[i].is_none() && g.named(b.parts[i].cid).is_none())
+        .collect();
+    if !gone.is_empty() {
+        tails
+            .list
+            .retain(|t| !gone.iter().any(|&i| b.parts[i].token == t.token));
+        g.watched
+            .store(!tails.list.is_empty(), std::sync::atomic::Ordering::Relaxed);
+    }
+    drop(tails);
+    let refused = (0..ids.len()).any(|i| ids[i].is_none() && !gone.contains(&i));
+    let made = match refused {
+        true => Vec::new(),
+        false => g.made_beside(&mut b.seen, Some(watching)),
+    };
+    *longest = (*longest).max(began.held());
+    Ok(Drained { ids, gone, made })
 }
 
 /// The ids written under each of `tokens` since the last round, drained
@@ -2011,6 +2180,18 @@ fn link_looked_up(
     })
 }
 
+/// Writes into a rewrite's side file a collection made while it ran, as
+/// the file has it: its schema and then its counter, as `image_into` lays
+/// a collection out -- the counter alone, its documents copied in after as
+/// writes are ([`copy_writes`]).
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+fn made_into(side: &mut crate::fs::SideFile, p: &BesidePart) -> Result<()> {
+    put_record(side, REC_CREATE, p.cid, &p.schema)?;
+    let mut counter = Vec::with_capacity(9);
+    put_uvarint(&mut counter, p.next_id);
+    put_record(side, REC_NEXTID, p.cid, &counter)
+}
+
 /// Each of `docs` (ascending, once each) takes the state it had when they
 /// were looked up, over the one the image holds, in a data record appended
 /// to the side file: inside the image, where the counter's header says it
@@ -2054,6 +2235,18 @@ fn copy_writes(
 
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
 impl Beside {
+    /// Leaves out a part made meanwhile whose collection was dropped since:
+    /// its records stand in the side file, so a drop goes in after them, as
+    /// it did into the file -- and before a collection made again under its
+    /// name, which an open would otherwise take the drop for. Its frames'
+    /// runs go too, the store they were for with it.
+    fn let_go_of(&mut self, p: &BesidePart) -> Result<()> {
+        put_record(&mut self.side, REC_DROP, p.cid, &[])?;
+        self.landed.retain(|l| l.run().0 != p.cid);
+        self.landed_bytes = self.landed.iter().map(|l| l.run().1).sum();
+        Ok(())
+    }
+
     /// Hands the frames the catch-up copied into each store over to the
     /// side file, as the database hands its own over to its file, with no
     /// lock held. Left to the database, the first write after the swap
@@ -2877,6 +3070,15 @@ fn fell_behind(
     ))
 }
 
+/// A compact's refusal where what its rewrite wrote beside the database
+/// changed meanwhile -- a collection it holds altered, dropped or made
+/// again, a named statement defined or dropped, the history moved -- in
+/// the words a client runs it again by, a server's 400.
+#[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+fn changed_beside() -> Error {
+    Error::Query("the collections changed while they were compacted; run `compact` again".into())
+}
+
 /// A compact's refusal where `collection` was dropped, altered or made
 /// again while its graphs were built.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2994,7 +3196,7 @@ fn rewrite_beside(
             // updates a 4 s compact of a 1 GB file met held every reader 409
             // to 811 ms.
             for _ in 0..CATCH_UP_ROUNDS {
-                let copied = catch_up(db, &mut b, &mut holds.file_rounds)?;
+                let copied = catch_up(db, &mut b, &mut holds.file_rounds, &mut watching.tokens)?;
                 b.replaced.look("caught up")?;
                 b.side.sync()?;
                 if copied < CATCH_UP_DONE {
@@ -5945,5 +6147,225 @@ mod tests {
             assert_eq!(w[1].1 - w[0].1, MIB, "{looks:?}");
         }
         assert!(end - looks[looks.len() - 1].1 <= MIB, "{end}: {looks:?}");
+    }
+
+    /// `g`'s 300 documents in a file, every tenth written over, opened
+    /// again mapped: what a compact rewrites beside it.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    fn compacted_file(path: &std::path::Path) -> Arc<RwLock<Database>> {
+        {
+            let mut db = crate::fs::open(path).expect("open");
+            made(&mut db, "g", false);
+            filled(&mut db, "g", 300);
+            written_over(&mut db, "g", 300);
+            db.sync().expect("sync");
+        }
+        let db = crate::fs::open(path).expect("open again");
+        assert!(db.mapped, "mapped");
+        Arc::new(RwLock::new(db))
+    }
+
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    fn dropped(db: &mut Database, name: &str) {
+        db.execute(&Statement::DropCollection {
+            name: name.into(),
+            if_exists: false,
+        })
+        .expect("dropped");
+    }
+
+    /// Writes enough over `g` that a compact's first round copies past
+    /// `CATCH_UP_DONE` and a second follows it.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    fn rounds_go_on(db: &mut Database) {
+        for id in 1..=CATCH_UP_DONE as i64 + 200 {
+            put(db, id, vec_of(id, 3));
+        }
+    }
+
+    /// A collection made while a compact runs beside the database -- as
+    /// its image is written, between two rounds, or once the rounds are
+    /// done -- is carried into the new file with every document written to
+    /// it and its counter, where it refused the compact: taken at the
+    /// rewrite's next look, its documents copied by the round with no lock
+    /// held, and under the write lock only those written since the last
+    /// round -- the copy there looks every `ASK_EVERY` bytes, and the
+    /// collection's 600 documents meet a few of its looks only where the
+    /// finish takes it.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn a_collection_made_while_a_compact_runs_beside_is_carried_from_its_next_look() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        type Case = (&'static str, usize, bool);
+        // Where it is made, and whether the rounds go on past the first.
+        let cases: [Case; 3] = [
+            ("written", 0, false),
+            ("caught up", 0, true),
+            ("handed over", 0, false),
+        ];
+        for (point, nth, more) in cases {
+            let scratch = crate::engine::unwinding::Scratch::new("fennecdb-made-beside");
+            let path = scratch.0.join("made.fennec");
+            let lock = compacted_file(&path);
+            // The finish's copy looks once the rounds are done.
+            let (swapping, framed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+            let (s, f) = (Rc::clone(&swapping), Rc::clone(&framed));
+            let r = seamed(
+                &lock,
+                move |p, met, l| {
+                    if (p, met) == ("written", 0) && more {
+                        rounds_go_on(&mut writer(l));
+                    }
+                    if (p, met) == (point, nth) {
+                        let mut w = writer(l);
+                        made(&mut w, "m", false);
+                        filled(&mut w, "m", 600);
+                        put(&mut w, 2, vec_of(2, 4));
+                    }
+                    match p {
+                        "handed over" => s.set(true),
+                        "framed" if s.get() => f.set(f.get() + 1),
+                        _ => {}
+                    }
+                },
+                || Database::maintain(&lock, &Statement::Compact(None)).expect("a compact"),
+            );
+            r.unwrap_or_else(|e| panic!("{point}: {e}"));
+            assert!(swapping.get(), "{point}");
+            match point {
+                "handed over" => assert!(framed.get() > 0, "{point}: {}", framed.get()),
+                _ => assert_eq!(framed.get(), 0, "{point}: copied under the write lock"),
+            }
+            let (g, m, next, names) = {
+                let db = lock.read().expect("lock");
+                assert_eq!(db.compactions(), 1);
+                (
+                    vectors_of(&db, "g"),
+                    vectors_of(&db, "m"),
+                    db.collection("m").expect("m").store.next_id(),
+                    db.collection_names(),
+                )
+            };
+            assert_eq!(m.len(), 600, "{point}");
+            assert_eq!(names, ["g", "m"]);
+            drop(lock);
+            let back = crate::fs::open(&path).expect("the compacted file");
+            assert_eq!(vectors_of(&back, "g"), g, "{point}");
+            assert_eq!(vectors_of(&back, "m"), m, "{point}");
+            assert_eq!(back.collection("m").expect("m").store.next_id(), next);
+            assert_eq!(back.collection_names(), names);
+        }
+    }
+
+    /// A collection made while a compact runs and dropped before it ends
+    /// has its drop written into the new file after its records -- where
+    /// the compact learns of it, a round's look or the finish's -- and
+    /// before a collection made again under its name: an open takes a drop
+    /// by its collection's name, so one written after the second's records
+    /// dropped the second. The file opened again holds what the database
+    /// does.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn a_collection_made_and_dropped_while_a_compact_runs_is_dropped_in_its_file() {
+        // Where it is dropped -- made as the image is written, and taken by
+        // the first round -- whether the rounds go on past the first, and
+        // whether it is made again.
+        type Case = (&'static str, bool, bool);
+        let cases: [Case; 4] = [
+            ("handed over", false, false),
+            ("handed over", false, true),
+            ("caught up", true, false),
+            ("caught up", true, true),
+        ];
+        for (point, more, again) in cases {
+            let how = format!("{point}, made again {again}");
+            let scratch = crate::engine::unwinding::Scratch::new("fennecdb-made-dropped");
+            let path = scratch.0.join("made.fennec");
+            let lock = compacted_file(&path);
+            let r = seamed(
+                &lock,
+                move |p, met, l| {
+                    if (p, met) == ("written", 0) {
+                        let mut w = writer(l);
+                        made(&mut w, "m", false);
+                        filled(&mut w, "m", 50);
+                        if more {
+                            rounds_go_on(&mut w);
+                        }
+                    }
+                    if (p, met) == (point, 0) {
+                        let mut w = writer(l);
+                        dropped(&mut w, "m");
+                        if again {
+                            made(&mut w, "m", false);
+                            for id in [7, 8] {
+                                put_to(&mut w, "m", id, vec_of(id, 5));
+                            }
+                        }
+                    }
+                },
+                || Database::maintain(&lock, &Statement::Compact(None)).expect("a compact"),
+            );
+            r.unwrap_or_else(|e| panic!("{how}: {e}"));
+            let (g, names, m) = {
+                let db = lock.read().expect("lock");
+                let m = db.collection("m").ok().map(|_| vectors_of(&db, "m"));
+                (vectors_of(&db, "g"), db.collection_names(), m)
+            };
+            assert_eq!(names.len(), 1 + again as usize, "{how}");
+            assert_eq!(m.as_ref().map(Vec::len), again.then_some(2), "{how}");
+            drop(lock);
+            let back = crate::fs::open(&path).expect("the compacted file");
+            assert_eq!(back.collection_names(), names, "{how}");
+            assert_eq!(vectors_of(&back, "g"), g, "{how}");
+            let back_m = back.collection("m").ok().map(|_| vectors_of(&back, "m"));
+            assert_eq!(back_m, m, "{how}");
+        }
+    }
+
+    /// What a compact cannot carry of a collection made while it runs
+    /// still refuses it, as before it carried any: one altered once a
+    /// round took it, its records already written in the schema it had.
+    /// The database stands, and the compact run again carries it.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn a_collection_made_and_altered_once_taken_refuses_the_compact() {
+        let scratch = crate::engine::unwinding::Scratch::new("fennecdb-made-altered");
+        let path = scratch.0.join("made.fennec");
+        let lock = compacted_file(&path);
+        let r = seamed(
+            &lock,
+            move |p, met, l| {
+                if (p, met) == ("written", 0) {
+                    let mut w = writer(l);
+                    made(&mut w, "m", false);
+                    filled(&mut w, "m", 50);
+                }
+                if (p, met) == ("handed over", 0) {
+                    writer(l)
+                        .execute(&Statement::AlterCollection {
+                            collection: "m".into(),
+                            change: crate::query::Alter::DropField("tag".into()),
+                        })
+                        .expect("altered");
+                }
+            },
+            || Database::maintain(&lock, &Statement::Compact(None)).expect("a compact"),
+        );
+        let e = r.expect_err("refused");
+        assert!(
+            matches!(&e, Error::Query(m) if m == "the collections changed while they were compacted; run `compact` again"),
+            "{e}"
+        );
+        let m = vectors_of(&lock.read().expect("lock"), "m");
+        assert_eq!(m.len(), 50);
+        assert_eq!(lock.read().expect("lock").compactions(), 0);
+        Database::maintain(&lock, &Statement::Compact(None))
+            .expect("a compact")
+            .expect("compacted");
+        drop(lock);
+        let back = crate::fs::open(&path).expect("the compacted file");
+        assert_eq!(vectors_of(&back, "m"), m);
     }
 }

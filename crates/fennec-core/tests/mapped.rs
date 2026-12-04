@@ -610,6 +610,183 @@ fn a_compact_beside_refuses_what_changed_under_it() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// The refusal a compact beside the database still makes, word for word:
+/// what a client runs `compact` again by, and a server answers 400.
+const CHANGED: &str = "the collections changed while they were compacted; run `compact` again";
+
+/// A collection made while a compact writes its file beside the database
+/// -- the keys' collection a server makes at a file's first
+/// `Idempotency-Key`'d write, or a client's -- is carried into the new
+/// file with every write made to it meanwhile, as the compact under the
+/// lock leaves it: refused for it, a client that changed no schema was
+/// told to run `compact` again (docs/design/durability.md). One made and
+/// dropped meanwhile is in neither file, one made again under a name it
+/// had holds the second's rows alone, and one altered before the rewrite
+/// took it is carried as it then stood, its dropped place and all. Over a
+/// file mapped and one read into memory.
+#[test]
+fn a_collection_made_while_a_compact_runs_beside_is_carried_into_its_file() {
+    for mapped in [true, false] {
+        let opened = |p: &PathBuf| match mapped {
+            true => open_mapped(p).unwrap(),
+            false => open(p).unwrap(),
+        };
+        let path = tmp(&format!("made-{mapped}"));
+        let twin_path = tmp(&format!("made-twin-{mapped}"));
+        let setup = |db: &mut Database| {
+            run(db, "create collection docs (n int @sorted)");
+            for i in 0..60 {
+                run(db, &format!("put docs {{n: {i}}}"));
+            }
+            run(db, "del docs where n < 20");
+            db.sync().unwrap();
+        };
+        let meanwhile = |db: &mut Database| {
+            run(
+                db,
+                "create collection _keys (key text @hash, n int); \
+                 put _keys {key: \"a\", n: 1}; put _keys {key: \"b\", n: 2}; \
+                 put _keys {key: \"c\", n: 3}; del _keys where key = \"c\"; \
+                 put docs {n: 500}; \
+                 create collection gone (x int); put gone {x: 1}; drop collection gone; \
+                 create collection again (x int); put again {x: 1}; drop collection again; \
+                 create collection again (y text @hash); put again {y: \"second\"}; \
+                 alter collection _keys add field note text; \
+                 alter collection _keys drop field n; \
+                 put _keys {key: \"d\", note: \"after\"}; \
+                 put _keys {key: \"e\"}; del _keys where key = \"e\"",
+            );
+        };
+        for p in [&path, &twin_path] {
+            setup(&mut opened(p));
+        }
+        let side = path.with_extension("fennec.beside");
+        let db = std::sync::RwLock::new(opened(&path));
+        let compact = fennec_ql::parse_one("compact").unwrap();
+        let mut made = false;
+        Database::maintain_with(&db, &compact, &mut || {
+            // Once the side file is being written, and the database free.
+            if side.exists() && !made {
+                made = true;
+                meanwhile(&mut db.write().unwrap());
+            }
+        })
+        .unwrap()
+        .unwrap_or_else(|e| panic!("mapped {mapped}: {e}"));
+        assert!(made, "mapped {mapped}");
+        assert!(!side.exists());
+        let db = db.into_inner().unwrap();
+
+        let mut twin = opened(&twin_path);
+        meanwhile(&mut twin);
+        run(&mut twin, "compact");
+        let queries = [
+            "get docs order id",
+            "get docs where n >= 500",
+            "get _keys order id",
+            "get _keys where key = \"b\"",
+            "get _keys select id, key, note order id",
+            "get again order id",
+            "get again where y = \"second\"",
+        ];
+        let held = |db: &Database, twin: &Database| {
+            for sql in queries {
+                assert_eq!(
+                    answer(db, sql, &[]).rows,
+                    answer(twin, sql, &[]).rows,
+                    "mapped {mapped}: {sql}"
+                );
+            }
+            assert_eq!(db.collection_names(), twin.collection_names());
+            assert!(db.collection("gone").is_err());
+            assert_eq!(db.change_seq(), twin.change_seq());
+        };
+        held(&db, &twin);
+        assert_eq!(db.compactions(), 1);
+
+        // The file holds it all: opened again, the same answers, and no id
+        // handed out meanwhile handed out again.
+        drop(db);
+        let mut back = opened(&path);
+        held(&back, &twin);
+        let next = "get _keys select id where key = \"next\"";
+        run(&mut back, "put _keys {key: \"next\"}");
+        run(&mut twin, "put _keys {key: \"next\"}");
+        assert_eq!(answer(&back, next, &[]).rows, answer(&twin, next, &[]).rows);
+        drop(back);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&twin_path);
+    }
+}
+
+/// What a compact beside the database cannot carry still refuses it, in
+/// the words it always used: a collection it began with -- whose records
+/// it wrote as they stood -- altered, dropped, or dropped and made again
+/// meanwhile. The side file goes, the database and its file stand as they
+/// were, and the compact run again succeeds.
+#[test]
+fn a_compact_beside_still_refuses_an_alter_or_a_drop_of_what_it_began_with() {
+    for (n, change) in [
+        "alter collection docs add field u text",
+        "alter collection docs drop field t",
+        "drop collection other",
+        "drop collection other; create collection other (x int)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = tmp(&format!("side-still-refused-{n}"));
+        {
+            let mut db = open_mapped(&path).unwrap();
+            run(
+                &mut db,
+                "create collection docs (n int, t text); create collection other (x int)",
+            );
+            for i in 0..50 {
+                run(
+                    &mut db,
+                    &format!("put docs {{n: {i}}}; put other {{x: {i}}}"),
+                );
+            }
+            run(&mut db, "del docs where n < 10");
+            db.sync().unwrap();
+        }
+        let side = path.with_extension("fennec.beside");
+        let db = std::sync::RwLock::new(open_mapped(&path).unwrap());
+        let compact = fennec_ql::parse_one("compact").unwrap();
+        let mut changed = false;
+        let err = Database::maintain_with(&db, &compact, &mut || {
+            if side.exists() && !changed {
+                changed = true;
+                run(&mut db.write().unwrap(), change);
+            }
+        })
+        .unwrap()
+        .unwrap_err();
+        assert!(changed, "{change}");
+        assert!(
+            matches!(&err, fennec_core::error::Error::Query(m) if m == CHANGED),
+            "{change}: {err}"
+        );
+        assert!(!side.exists());
+        assert_eq!(db.read().unwrap().compactions(), 0);
+        assert_eq!(
+            answer(&db.read().unwrap(), "get docs count", &[]).rows[0].values[0],
+            Value::Int(40)
+        );
+        Database::maintain(&db, &compact).unwrap().unwrap();
+        drop(db);
+        let back = open_mapped(&path).unwrap();
+        assert_eq!(
+            answer(&back, "get docs count", &[]).rows[0].values[0],
+            Value::Int(40),
+            "{change}"
+        );
+        drop(back);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 /// A compact of one collection writes the others into the side file as
 /// they stand, their dead records with them, and each still takes the
 /// writes made while the side file was written.

@@ -389,6 +389,111 @@ fn a_primary_compacts_beside_the_database_while_a_replica_follows() {
     assert_eq!(got, rows_were);
 }
 
+/// A primary's first `Idempotency-Key`'d write makes the keys' collection,
+/// `_idempotency`, in its own block: landed while a compact writes the
+/// file beside the database -- as twice in the power-cut rig
+/// (docs/design/durability.md) -- the compact carries it into the new
+/// file, and a client's collection made meanwhile too, where it refused
+/// both. The replica following agrees, the key is replayed, and the file
+/// opened again holds both. A collection the compact began with altered
+/// meanwhile still refuses it, a 400 in the words it always had, and the
+/// compact sent again succeeds.
+#[test]
+fn a_first_keyed_write_while_a_primary_compacts_is_carried_into_its_file() {
+    let d = dir("compact-keyed");
+    let file = d.join("p.fennec");
+    let p = primary(&file, replication::DEFAULT_BUFFER);
+    assert_eq!(query(&p, SCHEMA).0, 200);
+    write_some(&p, 0, 40);
+    assert_eq!(query(&p, "del items where n < 10").0, 200);
+    let r = replica(&d.join("r.fennec"), p.port);
+    caught_up(&r, &p);
+    assert!(p.db.read().unwrap().collection("_idempotency").is_err());
+
+    let keyed = |key: &str| {
+        let mut body = String::from("{\"query\":");
+        fennec_core::json::escape_into(&mut body, "put items {name: \"keyed\", n: 900}");
+        body.push('}');
+        raw(
+            p.port,
+            "POST",
+            "/query",
+            &format!("Idempotency-Key: {key}\r\n"),
+            &body,
+        )
+    };
+    let compact = fennec_ql::parse_one("compact").unwrap();
+    let mut first = None;
+    Database::maintain_with(&p.db, &compact, &mut || {
+        // The second copy is the file's: its side file is being written.
+        if file.with_extension("fennec.beside").exists() && first.is_none() {
+            first = Some(keyed("k1"));
+            assert_eq!(query(&p, "create collection made (x int)").0, 200);
+            assert_eq!(query(&p, "put made {x: 1}").0, 200);
+        }
+    })
+    .unwrap()
+    .unwrap_or_else(|e| panic!("refused for the keys' collection: {e}"));
+    let (status, head, body) = first.expect("written while the compact ran");
+    assert_eq!(status, 200, "{body}");
+    assert!(!head.contains("Idempotent-Replayed"), "{head}");
+    assert!(!file.with_extension("fennec.beside").exists());
+    assert_eq!(p.db.read().unwrap().compactions(), 1);
+    // The key kept: sent again, the write is answered as it was.
+    let (again, head, replayed) = keyed("k1");
+    assert_eq!((again, replayed.as_str()), (200, body.as_str()));
+    assert!(head.contains("Idempotent-Replayed: true"), "{head}");
+    write_some(&p, 300, 3);
+    caught_up(&r, &p);
+    assert_eq!(r.follower.as_ref().unwrap().images(), 0);
+    let sql = [
+        "get items",
+        "get made",
+        "get _idempotency select key, status",
+    ];
+    for sql in sql {
+        assert_eq!(rows(&r, sql), rows(&p, sql), "{sql}");
+    }
+    assert_eq!(rows(&p, "get _idempotency").len(), 1);
+    assert_eq!(rows(&p, "get items where n = 900").len(), 1);
+
+    // What the compact began with, altered meanwhile, still refuses it.
+    let mut altered = false;
+    let err = Database::maintain_with(&p.db, &compact, &mut || {
+        if file.with_extension("fennec.beside").exists() && !altered {
+            altered = true;
+            assert_eq!(query(&p, "alter collection made add field y text").0, 200);
+        }
+    })
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(fennec_http::api::status_of(&err), 400);
+    assert_eq!(
+        err.to_string(),
+        "query error: the collections changed while they were compacted; run `compact` again"
+    );
+    assert_eq!(query(&p, "compact").0, 200);
+    assert_eq!(p.db.read().unwrap().compactions(), 2);
+
+    let was: Vec<_> = sql.iter().map(|s| rows(&p, s)).collect();
+    halt(r.follower.as_ref().unwrap());
+    drop(p);
+    let back = fennec_core::fs::open(&file).unwrap();
+    for (sql, was) in sql.iter().zip(was) {
+        let g = back
+            .query(&fennec_ql::parse_one(sql).unwrap(), &[])
+            .unwrap();
+        let got: Vec<(u64, Vec<Value>)> = g
+            .rows()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| (r.id, r.values.clone()))
+            .collect();
+        assert_eq!(got, was, "{sql}");
+    }
+}
+
 #[test]
 fn a_replica_behind_the_buffer_is_sent_an_image() {
     let d = dir("image");
