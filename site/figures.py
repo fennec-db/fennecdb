@@ -10,6 +10,11 @@ build.py instead, and a size of this build a `kb` one; what is here is the
 rest. Where no run is recorded behind a figure yet it is held to a `hand`
 row (machine `hand-measured`, its commit the one that first wrote the figure
 into a page) until a release candidate's night measures it.
+
+`RATIOS` are the ratios a page draws from two held figures, computed from
+them, and `NOT_MEASURED` what build.py's sweep of the headline pages
+(`unheld_figures`) would take for a measured figure and is none, each entry
+with its reason.
 """
 
 import re
@@ -40,6 +45,8 @@ def td(label, *cells):
 fig(IX, r"A row by id over HTTP in " + NUM + r" ms", "requests", "http:get_by_id:1_client", "p50_us", 1000)
 fig(IX, r"A row by id over HTTP</dt><dd><b>" + NUM + r" ms", "requests", "http:get_by_id:1_client", "p50_us", 1000)
 fig(IX, r"Rows by id, eight clients at once</dt><dd><b>" + NUM + r"/s", "requests", "http:get_by_id:8_clients", "ops_s")
+# the hero's scene draws the same round trip in its terminal's log
+fig("site/hero.js", r"GET /menu/\$\{id\}   200   " + NUM + r" ms`", "requests", "http:get_by_id:1_client", "p50_us", 1000)
 for label, cell in (("a row by id", "get_by_id"), ("a filter, limit 10", "filter_limit_10"), ("put a row", "put_row")):
     fig(BH, rf"<td>{label}</td><td class=\"n\"><b>{NUM} ms</b>", "requests", f"http:{cell}:1_client", "p50_us", 1000)
     fig(BH, rf"<td>{label}</td><td class=\"n\"><b>[\d.]+ ms</b></td><td class=\"n\">{NUM}/s", "requests", f"http:{cell}:8_clients", "ops_s")
@@ -73,6 +80,20 @@ fig(VS, r"630 k, p99 " + NUM + r" µs", CW, "sqlite:reads_4_threads:beside_write
 fig(VS, r"630 k, p99 [\d.]+ µs, the longest " + NUM + r"[–-]", CW, "sqlite:reads_4_threads:beside_write_blocks", "longest_min_us", 1000)
 fig(VS, r"630 k, p99 [\d.]+ µs, the longest [\d.]+[–-]" + NUM + r" ms", CW, "sqlite:reads_4_threads:beside_write_blocks", "longest_max_us", 1000)
 fig(VS, r"the block holds the lock about " + NUM + r" ms", CW, "fennec:write_block:lock_held", "us", 1000)
+# The comparison page's row of writers, 1 / 4 / 16 on each side, the line
+# that opens the page with two of them, and SQLite's reads beside the
+# blocks, which the patterns above only anchored on.
+WRITERS = r"durable writes/s, 1 / 4 / 16 writers</td><td class=\"n\">"
+THEIRS = WRITERS + r"\d+ / \d+ / <b>\d+</b></td><td class=\"n\">"
+fig(VS, WRITERS + NUM + r" / \d+ / <b>", CW, "fennec:durable_writes:1_writer", "writes_s")
+fig(VS, WRITERS + r"\d+ / " + NUM + r" / <b>", CW, "fennec:durable_writes:4_writers", "writes_s")
+fig(VS, WRITERS + r"\d+ / \d+ / <b>" + NUM + r"</b>", CW, "fennec:durable_writes:16_writers", "writes_s")
+fig(VS, THEIRS + NUM + r" / \d+ / \d+</td>", CW, "sqlite:durable_writes:1_writer", "writes_s")
+fig(VS, THEIRS + r"\d+ / " + NUM + r" / \d+</td>", CW, "sqlite:durable_writes:4_writers", "writes_s")
+fig(VS, THEIRS + r"\d+ / \d+ / " + NUM + r"</td>", CW, "sqlite:durable_writes:16_writers", "writes_s")
+fig(VS, r"syncs, " + NUM + r" a second from 16 writers", CW, "fennec:durable_writes:16_writers", "writes_s")
+fig(VS, r"from 16 writers against SQLite's " + NUM + r", and readers", CW, "sqlite:durable_writes:16_writers", "writes_s")
+fig(VS, r"the longest [\d.]+[–-][\d.]+ ms</td><td class=\"n\">" + NUM + r" k, p99", CW, "sqlite:reads_4_threads:beside_write_blocks", "reads_s", 1000)
 
 # ---- replicas, tenants and sync
 RP = "replication"
@@ -106,6 +127,11 @@ fig(IX, r"one edit; " + NUM + r" µs at two", TX, "fuzzy:fiqa_two_edits", "us")
 fig(IX, r"A facet over every row, through <code>@hash</code></dt><dd><b>" + NUM + r" ms", TX, "facet:hash_100000_rows", "ms")
 fig(IX, r"A row&rsquo;s marks cost\s+" + NUM + r" to [\d.]+ µs", TX, "highlight:marks_per_row", "min_us")
 fig(IX, r"A row&rsquo;s marks cost\s+[\d.]+ to " + NUM + r" µs", TX, "highlight:marks_per_row", "max_us")
+# Retrieval quality (`make beir`, benchmarks-text.html#typos): a score has
+# no unit, and is a measurement all the same.
+fig(IX, r"takes its nDCG@10 from " + NUM + r" back to", TX, "beir_scifact:match:typo", "ndcg_at_10")
+fig(IX, r"nDCG@10 from [\d.]+ back to " + NUM + r",", TX, "beir_scifact:match_fuzzy:typo", "ndcg_at_10")
+fig(IX, r"queries as written score " + NUM + r"\.\s", TX, "beir_scifact:match:as_written", "ndcg_at_10")
 
 # ---- live queries
 LV = "live"
@@ -174,6 +200,7 @@ fig(VG, td("PGlite 0.5.8, the three", r"<td class=\"n\">[\d ]+ KB</td><td class=
 fig(VG, r"<td>" + NUM + r" KB, before pgvector", SZ, "pglite_0.5.8:the_three", "brotli_kb")
 fig(VG, r"pgvector adds</b> a\s+" + NUM + r" KB\s+archive", SZ, "pgvector:archive", "gzip_kb")
 fig(VG, r"extensions page gives " + NUM + r" KB", SZ, "pgvector:extensions_page", "kb")
+fig(VG, r"0\.0\.9, " + NUM + r" bytes", SZ, "pgvector:archive", "bytes")
 fig(VS, td("SQLite's official build, <code>sqlite3.wasm</code> 3.53.4-build2", r"<td class=\"n\">" + NUM + r" KB"), SZ, "sqlite3.wasm_3.53.4-build2", "brotli_kb")
 fig(VS, td("SQLite's official build, <code>sqlite3.wasm</code> 3.53.4-build2", r"<td class=\"n\">[\d ]+ KB</td><td class=\"n\">" + NUM + r" KB"), SZ, "sqlite3.wasm_3.53.4-build2", "gzip_kb")
 fig(VS, r"<td>" + NUM + r" KB, without sqlite-vec", SZ, "sqlite3.wasm_3.53.4-build2", "brotli_kb")
@@ -200,6 +227,25 @@ fig(BR, r'<tr><td>a durable update, p50</td><td class="n">[^\n]*?</td><td class=
 fig(BR, r'<tr><td>a scan of 50 records, p50</td><td class="n">&nbsp;</td><td class="n"><b>' + NUM + r"[-–]", "requests", "fennec-server-docker:scan_50", "p50_min_us", 1000)
 fig(BR, r'<tr><td>a scan of 50 records, p50</td><td class="n">&nbsp;</td><td class="n"><b>[\d.]+[-–]' + NUM + r" ms", "requests", "fennec-server-docker:scan_50", "p50_max_us", 1000)
 fig(BR, r'<tr><td>a scan of 50 records, p50</td><td class="n">&nbsp;</td><td class="n"><b>[^<]*</b><br><small>[^<]*</small></td><td class="n">' + NUM + r" ms", "requests", "postgres-docker:scan_50", "p50_us", 1000)
+
+# The comparison page's line on where a read's time goes, from the same rows.
+fig(VP, r"own part of a read is " + NUM + r" ms\s+of a", "requests", "fennec-server-docker:read", "inside_us", 1000)
+fig(VP, r"ms\s+of a " + NUM + r" ms round trip and PostgreSQL's", "requests", "fennec-server-docker:read", "round_trip_us", 1000)
+fig(VP, r"round trip and PostgreSQL's " + NUM + r" ms, and the rest", "requests", "postgres-docker:read", "inside_us", 1000)
+
+# ---- a table PostgreSQL feeds (import.html#serving): `make mirror-bench`
+# and `make follow-bench`, and the home page's scene, which draws the first
+FW = "follow"
+fig(IX, r"From a commit in PostgreSQL to a subscriber</dt><dd><b>" + NUM + r" ms", FW, "mirror:commit_to_subscriber:update_title", "p50_ms")
+fig(IX, r"From a commit to visible in the file</dt><dd><b>" + NUM + r" ms", FW, "follow:commit_to_visible:one_row_transaction", "p50_ms")
+fig("site/motion.js", r"mono\(c, '" + NUM + r" ms', 792, 300,", FW, "mirror:commit_to_subscriber:update_title", "p50_ms")
+
+# ---- answers in gzip (http-reference.html#gzip): how many times fewer
+# bytes go over the wire, the least and the most of the four answers
+# measured (docs/design/http.md#what-is-compressed-and-for-whom)
+GZ = "gzip"
+fig(RM, r"compressor of its own \(" + NUM + r" to \d+ times smaller", GZ, "query_1000_rows", "times_fewer_bytes")
+fig(RM, r"compressor of its own \(\d+ to " + NUM + r" times smaller", GZ, "seed_300000_rows", "times_fewer_bytes")
 
 # ---- YCSB figures, held to the cells of results/ycsb.tsv (a `ycsb:` fact
 # is thousands of operations a second, a `ycsbms:` one a latency in ms)
@@ -255,3 +301,71 @@ ycsb(RM, r"and C on one thread at " + K + r" against", "fennec", "buffered", "C"
 ycsb(RM, r"^" + K + r", its file compacted", "sqlite", "buffered", "C", "1")
 ycsb(RM, r"at 16 clients, durable, at " + K + r" against", "server-docker", "durable", "B", "16")
 ycsb(RM, r"PostgreSQL's " + K + r", both in Docker", "pg", "durable", "B", "16")
+
+
+# ---- what a cell did on a day whose runs a later night replaced
+# (`ycsbwas:<date>:...`, build.py's `ycsb_was_facts`): the median of that
+# day's runs, which results/ycsb.tsv still holds
+def ycsb_was(file, pattern, date, system, mode, wl, threads):
+    YCSB.append((file, pattern, f"ycsbwas:{date}:{system}:{mode}:{wl}:{threads}"))
+
+
+ycsb_was(VS, r"C at\s+one thread read " + K + r" after the updates", "2026-10-03", "fennec", "buffered", "C", "1")
+ycsb_was(VP, r"C at one client\s+did " + K + r" on 2026-10-05", "2026-10-05", "pg", "buffered", "C", "1")
+
+# ---- ratios of two held figures, `(file, pattern, kind, over, under)`:
+# `lead_pct` how far the first fact is ahead of the second in percent,
+# `times` the first over the second (build.py's `ratio_facts`)
+RATIOS = [
+    (VP, r"where PostgreSQL leads,</b> by (\d+)% at one\s+client", "lead_pct",
+     "ycsb:pg:buffered:C:1", "ycsb:server-docker:buffered:C:1"),
+    (VP, r"and F by (\d+)%:", "lead_pct", "ycsb:pg:buffered:F:1", "ycsb:server-docker:buffered:F:1"),
+    (VG, r"PGlite's files are about (\d+) times fennecdb's module", "times",
+     "res:size|pglite_0.5.8:the_three|brotli_kb|1", "kb_br"),
+]
+
+# ---- what the sweep takes for a measured figure and is none:
+# `(file, pattern, why)`, the pattern's group, or its whole match where it
+# has none, the text excused. An entry that matches nothing, or whose
+# figure a claim has since taken, fails the build like a stale claim.
+NOT_MEASURED = []
+
+
+def not_measured(files, pattern, why):
+    for file in ((files,) if isinstance(files, str) else files):
+        NOT_MEASURED.append((file, pattern, why))
+
+
+VERSION = "a version of another program, not a figure of a run"
+not_measured(RM, r"glibc (2\.38) and WebKitGTK", VERSION)
+not_measured(RM, r"WebKitGTK (4\.1)\)", VERSION)
+not_measured(RM, r"glibc (2\.34)\+", VERSION)
+not_measured(RM, r"against Redis (7\.4),", VERSION)
+not_measured(IX, r"Redis (7\.4) in Docker", VERSION)
+not_measured(RM, r"OpenAPI (3\.1) document", VERSION)
+not_measured(VS, r"SQLite (3\.53)[ ,]", VERSION)
+not_measured(RM, r"asked for after 1 s doubling to 60 s",
+             "what a replica does with a refused token, its schedule of asking again")
+not_measured(RM, r"\[1 000 requests a second\]", "a limit an operator sets (--request-rate)")
+not_measured(RM, r"\[32 bytes at least\]", "a limit: the least length of a token taken past loopback")
+not_measured(RM, r"alike: 10 s from its first byte", "a limit: the time a request is read in")
+not_measured("site/motion.js", r"waits twice the last, 5 s at most",
+             "a limit: the longest a request refused for its token is made to wait (--auth-delay)")
+SETTING = "a setting of the run beside it, not its result: "
+not_measured(RM, r"network, 1 KB records", SETTING + "YCSB's record size")
+not_measured(IX, r"records of 1 KB,", SETTING + "YCSB's record size")
+not_measured(RM, r"at (50) Mbit\)", SETTING + "the rate of the link the seed was timed over")
+not_measured(IX, r"a lease of 1 s<", SETTING + "the lease the failover was timed under")
+not_measured(IX, r"<dd><b>(20) in [\d.]+", SETTING + "how many tenants were failed over")
+MIX = "YCSB's definition of the workload, its share of reads or updates"
+not_measured((BH, VP, VS), r"<td>B, (95)% reads", MIX)
+not_measured((BH, VP, VS), r"<td>A, (50)% updates", MIX)
+not_measured(VP, r"a filter keeping (1)%, ef 100", SETTING + "the share of the rows the filter keeps")
+not_measured((VP, VS), r"[Ee]ach cell 30 s after a 5 s\s+warm-up", SETTING + "a cell's length and its warm-up")
+not_measured(VP, r"<code>shared_buffers</code> 1 GB", SETTING + "PostgreSQL's configuration")
+not_measured(VP, r"virtual\s+machine \(4 GB, 8 CPUs", SETTING + "the size of Docker's virtual machine")
+not_measured(VS, r"with a 30 s busy timeout", SETTING + "SQLite's configuration")
+not_measured(VS, r"(100)% branch coverage", "SQLite's own claim about its tests, cited beside it")
+not_measured(VS, r"k1 = 1\.2 and\s+b = 0\.75", "FTS5's constants, as its documentation gives them")
+not_measured(VG, r'"under 3MB gzipped"', "PGlite's own figure, quoted from the page linked beside it")
+not_measured((VG, VS), r"[Aa] KB is 1 024 bytes", "the definition of the unit the table is in")

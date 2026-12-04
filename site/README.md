@@ -105,6 +105,31 @@ commit that first wrote it, until a night measures it; the detail pages
 (`benchmarks-vector`, `-requests`, `-text`) carry a dated "measured at" note
 (`{{measured: <families>}}`) instead of a claim for each figure.
 
+A claim holds the figure it names and nothing else, so the build also sweeps
+those pages for a measured figure under no claim (`sweep_report`): a number
+with a unit of time, size or rate or a ratio's (`%`, `×`, `times`) however
+the unit is written (`400 MB/s`, `3 ms/op`, `40 milliseconds`, `3s`, `545k`,
+`1,234 ms`, `p50=0.16 ms`), a score with a decimal point, a number set
+against a figure, and every number of a numeric cell or of a home page stat.
+The home page's scenes are swept in the scripts that draw them (`hero.js`,
+`motion.js`), for a number with a unit outside their comments. Each is under
+a claim's group or named in `figures.py`'s `NOT_MEASURED` with the reason it
+is no measurement (a version, a limit, a setting of the run beside it); an
+entry that matches nothing, or whose figure a claim has taken, fails like a
+stale claim. A ratio a page draws from two held figures is a `RATIOS` entry,
+computed from them, and what a YCSB cell did on a day whose runs were since
+replaced a `ycsbwas:` claim, the median of that day's runs. A build that
+passes says what the sweep read, the line CI's log keeps of it: `figures
+swept: 0 unheld of <n> (<n> under a claim, <n> named no measurement) in
+README.md, index.html, ...`.
+
+Out of the sweep's reach: a figure spelled in words ("a tenth of a
+millisecond"); a count with no unit outside a numeric cell, which a Markdown
+table has none of; what stands in code (`<code>`, `<pre>`, backticks), where
+a number with a unit is a flag's value or an example's; and a number a script
+computes rather than writes. Write the figure as a number in prose, or leave
+the claim out of the page.
+
 Because it has the module in hand, `build.py` also checks the numbers the prose
 puts on it. The module's size is written into eight files and had drifted by
 13 KB across all of them before this existed; `CLAIMS` at the top of the
@@ -582,8 +607,8 @@ first install on an Apple silicon Mac, the release is the figure's
 `data-version`, and the checksum is a bar the width of 64 hex digits, never
 digits that would be no file's sum. On a phone its boxes stand in a column
 and the terminal wraps at its width. Change a `say` line of `install.sh`
-and change the scene's lines with it. Its `345 KB` is held to the module (`CLAIMS`); the image's `7 MB` is, as on the
-Install page, not.
+and change the scene's lines with it. Its `353 KB` is held to the module and the image's `8 MB` to what CI's build
+job measures of its one file (`CLAIMS`), as the Install page's two are.
 
 ## The language sessions
 

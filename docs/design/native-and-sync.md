@@ -99,7 +99,8 @@ has live queries as `Lives` has them, the looks of a burst gathered a frame
 the shared one 4% larger. 3.17 MB stripped on aarch64-apple-darwin, 3.65 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
 `site/build.py`), the sync (below) 165 and 198 KB of them, measured by hand
-when the libraries were 1.68 and 1.88 MB; a buffered put of a 128-dim vector 4.6 us against
+when the libraries were 1.68 and 1.88 MB (written 2026-10-02, and by no run
+since: mobile.html dates it beside the figure); a buffered put of a 128-dim vector 4.6 us against
 the server handler's 23.2, a fsynced one 4.0 ms on an M1, `near` 97.8 us
 against 151.4 (`make ffi-bench`). The XCFramework is assembled by hand
 (`build-xcframework.sh`), so the Command Line Tools build every slice; a

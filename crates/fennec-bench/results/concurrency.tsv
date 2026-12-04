@@ -16,3 +16,5 @@ hand	e43865b7	hand-measured	2026-10-12	concurrency	sqlite:reads_4_threads:beside
 hand	e43865b7	hand-measured	2026-10-12	concurrency	sqlite:reads_4_threads:beside_write_blocks	longest_min_us	400
 hand	e43865b7	hand-measured	2026-10-12	concurrency	sqlite:reads_4_threads:beside_write_blocks	longest_max_us	1900
 hand	e43865b7	hand-measured	2026-10-12	concurrency	fennec:write_block:lock_held	us	150
+hand	a7181a24	hand-measured	2026-10-02	concurrency	fennec:durable_writes:4_writers	writes_s	487
+hand	a7181a24	hand-measured	2026-10-02	concurrency	sqlite:durable_writes:4_writers	writes_s	248

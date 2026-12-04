@@ -5,3 +5,6 @@ hand	a02a7b94	hand-measured	2026-10-18	text	fuzzy:fiqa_one_edit	us	14
 hand	a02a7b94	hand-measured	2026-10-18	text	fuzzy:fiqa_two_edits	us	120
 hand	a02a7b94	hand-measured	2026-10-18	text	highlight:marks_per_row	min_us	1
 hand	a02a7b94	hand-measured	2026-10-18	text	highlight:marks_per_row	max_us	3
+hand	db43dbb7	hand-measured	2026-09-22	text	beir_scifact:match:as_written	ndcg_at_10	0.662
+hand	c210950b	hand-measured	2026-10-12	text	beir_scifact:match:typo	ndcg_at_10	0.636
+hand	c210950b	hand-measured	2026-10-12	text	beir_scifact:match_fuzzy:typo	ndcg_at_10	0.663
