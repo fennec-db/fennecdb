@@ -295,7 +295,10 @@ class FennecTest {
         assertEquals(tie, Json.number(tie).toDouble().toFloat())
         assertEquals("0.1", Json.number(0.1f))
         assertEquals("1969-12-31T23:59:59.999Z", Json.iso(-1))
-        assertTrue(Fennec.version.split('.').size == 3)
+        // The workspace's version, as `make version` writes it: three numbers,
+        // and a release candidate's `-rc.N` after them (1.0.0-rc.1).
+        val form = Regex("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-rc\\.[1-9][0-9]*)?")
+        assertTrue(form.matches(Fennec.version), Fennec.version)
     }
 
     /** `highlight` answers marks in a row, `facet` counts beside the rows -- over every match, not the page. */

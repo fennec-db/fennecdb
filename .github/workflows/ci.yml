@@ -2427,8 +2427,9 @@ jobs:
         run: python3 tools/homebrew-formula.py --verify packaging/homebrew/Formula/fennecdb.rb
 
       # The latest release's tarball, packed as it is and again named as a
-      # pre-release (0.2.0-rc1 is 0.2.0~rc1 in a package), which the first
-      # release of a series would otherwise be the first to meet.
+      # candidate, in the one form a candidate's tag takes (0.2.0-rc.1 is
+      # 0.2.0~rc.1 in a package), which the first candidate would
+      # otherwise be the first to meet.
       - name: The .deb and .rpm of the latest release's tarball
         if: steps.latest.outputs.fennec == '1'
         env:
@@ -2443,7 +2444,7 @@ jobs:
           version=${version%%-x86_64*}
           tools/linux-packages.sh "$version" "$RUNNER_TEMP/tarballs" "$RUNNER_TEMP/packages" amd64
           tools/linux-packages-check.sh "$version" "$RUNNER_TEMP/packages" amd64
-          pre="$version-rc1"
+          pre="$version-rc.1"
           mkdir "$RUNNER_TEMP/pre" "$RUNNER_TEMP/pre-tarballs"
           tar -xzf "$RUNNER_TEMP/tarballs/$file" -C "$RUNNER_TEMP/pre"
           mv "$RUNNER_TEMP/pre/fennec-v$version-x86_64-unknown-linux-musl" "$RUNNER_TEMP/pre/fennec-v$pre-x86_64-unknown-linux-musl"

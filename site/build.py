@@ -722,7 +722,9 @@ CLAIMS = [
     ("site/content/download.html", r"Embedded in the binary: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
     ("README.md", r"\*\*Runtime size\*\* \| (\d+) KB gzip wasm", "kb_gz", 0),
     ("README.md", r"gzip wasm \+ (\d+) KB gzip client", "kb_client_gz", 0),
-    ("README.md", r"fennec-server:(\d+\.\d+\.\d+)", "version", 0),
+    # A candidate's tag whole (`1.0.0-rc.1`, which tools/version.py writes
+    # there as it does a release's): its three numbers alone never equal it.
+    ("README.md", r"fennec-server:(\d+\.\d+\.\d+(?:-rc\.\d+)?)", "version", 0),
     ("README.md", r"(\d+) KB of gzipped WebAssembly and", "kb_gz", 0),
     ("README.md", r"as (\d+) KB of\s+gzipped WebAssembly", "kb_gz", 0),
     ("README.md", r"and an? (\d+) KB gzipped client", "kb_client_gz", 0),
@@ -752,18 +754,22 @@ CLAIMS = [
      "kb_client_gz", 0),
     (BENCH_SIZE,
      r"browser pays is\s*\n?\s*<b>(\d+) KB brotli</b>", "kb_br_all", 0),
-    # The comparison pages set the module beside another engine's files.
+    # The comparison pages set the module beside another engine's files,
+    # under the version the build writes there (`{{version}}`), a
+    # candidate's `1.0.0-rc.1` as a release's: read as digits and periods
+    # alone, these four matched nothing at one and the build CI runs
+    # refused the pull request writing it (tools/test_version.py).
     ("site/content/docs/vs-sqlite.html",
-     r'<code>fennec\.wasm</code> [\d.]+</td><td class="n"><b>(\d+) KB</b>', "kb_br", 0),
+     r'<code>fennec\.wasm</code> [\d.]+(?:-rc\.\d+)?</td><td class="n"><b>(\d+) KB</b>', "kb_br", 0),
     ("site/content/docs/vs-sqlite.html",
-     r'<code>fennec\.wasm</code> [\d.]+</td><td class="n"><b>\d+ KB</b></td><td class="n"><b>(\d+) KB</b>',
+     r'<code>fennec\.wasm</code> [\d.]+(?:-rc\.\d+)?</td><td class="n"><b>\d+ KB</b></td><td class="n"><b>(\d+) KB</b>',
      "kb_gz", 0),
     ("site/content/docs/vs-sqlite.html",
      r"<tr><td>Browser module, brotli</td>\s*<td>(\d+) KB", "kb_br", 0),
     ("site/content/docs/vs-pglite.html",
-     r'<code>fennec\.wasm</code> [\d.]+</td><td class="n"><b>(\d+) KB</b>', "kb_br", 0),
+     r'<code>fennec\.wasm</code> [\d.]+(?:-rc\.\d+)?</td><td class="n"><b>(\d+) KB</b>', "kb_br", 0),
     ("site/content/docs/vs-pglite.html",
-     r'<code>fennec\.wasm</code> [\d.]+</td><td class="n"><b>\d+ KB</b></td><td class="n"><b>(\d+) KB</b>',
+     r'<code>fennec\.wasm</code> [\d.]+(?:-rc\.\d+)?</td><td class="n"><b>\d+ KB</b></td><td class="n"><b>(\d+) KB</b>',
      "kb_gz", 0),
     ("site/content/docs/vs-pglite.html",
      r"<tr><td>Download, brotli</td>\s*<td>(\d+) KB", "kb_br", 0),

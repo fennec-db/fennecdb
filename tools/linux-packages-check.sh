@@ -9,9 +9,9 @@
 # one; release.yml runs each architecture on a runner of its own. A package
 # that does not install, or whose binaries do not run, fails the release
 # before it is attached to it, and every assertion that fails says what it
-# found and what it wanted. A pre-release's package carries `~` where the
-# version has `-` (0.2.0-rc1 is 0.2.0~rc1, which sorts before 0.2.0), and the
-# check holds it to that.
+# found and what it wanted. A candidate's package carries `~` where the
+# version has `-` (0.2.0-rc.1 is 0.2.0~rc.1, which sorts before 0.2.0), and
+# the check holds it to that.
 #
 # FENNEC_BINARY_VERSION is the version the binaries say they are, when that is
 # not VERSION: a test that names a release's tarballs for another version.
@@ -27,7 +27,7 @@
 set -eu
 
 # at_least VERSION A.B.C: whether VERSION, what follows a `-`, `~` or `+` in
-# it left out (0.2.0-rc1, a package's 0.2.0~rc1, a build's +meta), is A.B.C
+# it left out (0.2.0-rc.1, a package's 0.2.0~rc.1, a build's +meta), is A.B.C
 # or later, compared number by number (0.1.9 is before 0.1.13). Either one
 # not three numbers is refused, rather than read: `[` taking `12~rc1` for a
 # number errs, and the comparison went on past it to a yes.

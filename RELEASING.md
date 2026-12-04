@@ -18,12 +18,32 @@ nothing reaches a registry before the notes have had a read.
    not main: run it on a branch from main once the set's pull request
    landed. And it refuses in a clone without that version's tag, naming
    `git fetch --tags`: a release is cut from a full clone, and one without
-   the tags would let every release through. Then the one version goes into the workspace, the
+   the tags would let every release through. A candidate's version is
+   `make version V=X.Y.Z-rc.N`, N from 1 -- its tag's form without the `v`
+   (step 3), held to the one definition the workflows' copies are, and
+   nothing else is taken, the refusal saying which part of what was asked
+   is not that. Moving on from a candidate's version, to the next
+   candidate or to the release, asks for nothing of it: no set (step 7)
+   and no tag, with its tag in the clone or without. Then the one version goes into the workspace, the
    Python package, the npm packages, the NuGet package, the Kotlin and Dart
    packages, the Flutter plugin, `Package.swift`'s release, the image the
-   README pulls and the examples' dependencies (`examples/`). The site needs
+   README pulls and the examples' dependencies (`examples/`), a candidate's
+   in each ecosystem's spelling of one: `X.Y.Z-rc.N` as it is for Cargo,
+   npm, NuGet, Maven, pub, SwiftPM, the Go module's tag and the image's;
+   `X.Y.ZrcN` for PyPI (`pyproject.toml` and the Python example's
+   `requirements.txt`; `integrations/packages.sh` holds the package to
+   that spelling of the workspace's); and, for the range
+   `@fennecdb/cloudflare` and `@fennecdb/langchain` take `@fennecdb/web`
+   by as a peer, `>=0.1.5 || >=X.Y.Z-rc.N` in each package and its lock
+   file -- `>=0.1.5` alone holds no pre-release, and npm would not install
+   the candidate's web client beside them -- which the next version takes
+   off again. The XCFramework's bundles carry a candidate's three numbers
+   alone (`CFBundleShortVersionString` takes no more;
+   `integrations/swift/build-xcframework.sh`). The site needs
    nothing more: `site/build.py` writes the workspace's version into every
-   `{{version}}` of the docs (Install's lines and the image's tag among them).
+   `{{version}}` of the docs (Install's lines and the image's tag among them),
+   a candidate's as a release's (["1.0"](#10) says what a visitor then
+   reads).
    Then `cargo check` moves `Cargo.lock`, and the change goes through a pull
    request like any other. Once the release is published, run the commands of
    the Quickstart, Quickstart: in the browser, Install and The shell once
@@ -799,9 +819,37 @@ and verified as 18 assets (step 6), its XCFramework built from `main`
 promise, a candidate being tried on copies, so a change to a file format
 between two candidates is named in the later candidate's notes, and the
 release's set, written by the release's own binaries, is the one later
-builds are held to. `make version` (`tools/version.py`)
-takes X.Y.Z alone today, so a candidate's version needs it to take a
-pre-release part first. Before a 1.x tag, check:
+builds are held to. Its version is written by `make version
+V=1.0.0-rc.N` (step 1), which is let through while the API baselines are
+not frozen (check 3, below): a candidate's API carries no promise either,
+and what holds it is `make api-check` green on its commit, as on every
+pull request. A candidate of a later version (`1.0.1-rc.1`, `1.1.0-rc.1`)
+comes after the freeze and is refused without it, as its release is.
+
+The site names the workspace's version, a candidate's as a release's
+(step 1): nothing holds a page to the release before it. `site.yml`
+deploys from `main`, so from the pull request that writes a candidate's
+version until the one that writes the release's, every `{{version}}` of
+a page is the candidate's, and a visitor reads:
+
+- on the download page, `release 1.0.0-rc.N` as its heading, and links to
+  the candidate's own binaries, `.deb` and `.rpm`, `SHA256SUMS` and image
+  tag, which are there once the candidate is published (step 4);
+- the same page's links to the app asking for five
+  `fennec-studio-v1.0.0-rc.N-*` files, which no candidate has (step 5):
+  its first button is a 404 until the release's version lands and its app
+  is attached;
+- on the install page, that its commands install release `1.0.0-rc.N`,
+  where `install.sh` and `install.ps1` install GitHub's Latest, the
+  release before it (step 4), and Homebrew that release too;
+  `FENNEC_VERSION=1.0.0-rc.N`, which both pages name, is what installs
+  the candidate;
+- on the comparison pages, that fennecdb is at version `1.0.0-rc.N`.
+
+The site's build reads those pages at a candidate's version as at a
+release's (`tools/test_version.py`).
+
+Before a 1.x tag, check:
 
 1. `make openapi-check` is green against the previous 1.x tag's documents,
    and `make types-check`, `make builder-golden`, `make schema-golden` and
@@ -834,7 +882,8 @@ pre-release part first. Before a 1.x tag, check:
    on the commit to be tagged, committed (it writes
    `integrations/api-golden/frozen.json`, and needs the dumps current and no
    `BREAKS` entry for a release not made yet). `make version V=1.0.0` or
-   later refuses until it has been run; from then a break needs a major
+   later refuses until it has been run -- a `1.0.0-rc.N` comes before
+   1.0.0 and is written without it; from then a break needs a major
    version above 1.0 in its `BREAKS` entry.
 4. HEAD opens every file written from v0.2.0 on but for the four
    exceptions *The first 1.x release's notes* name: the `compat::` tests
