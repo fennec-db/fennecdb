@@ -1,11 +1,12 @@
 <!--
 title: YCSB benchmarks — fennecdb
-description: fennecdb as a general database on YCSB's six core workloads over a million records, in process against SQLite and fennec-server over HTTP against PostgreSQL, MongoDB and Redis, with every cell and the method behind them.
+description: fennecdb as a general database on YCSB's six core workloads over a million records, in process against SQLite and fennec-server over HTTP against PostgreSQL, MongoDB and Redis, with every cell and the method behind them, and B, C and E over live data more than twice the memory the system may use.
 -->
 
 <h1>YCSB benchmarks</h1>
 <p class="kicker">Everyday reads and writes: the six core workloads of YCSB against
-SQLite, PostgreSQL, MongoDB and Redis, every cell, and how it was measured.</p>
+SQLite, PostgreSQL, MongoDB and Redis, every cell, how it was measured, and
+the same over data the memory cannot hold.</p>
 
 <h2 id="ycsb">Everyday reads and writes (YCSB)</h2>
 
@@ -633,4 +634,140 @@ p50 and p99, is below; the runs themselves are
 </tbody>
 </table>
 </div>
+</details>
+
+<h2 id="larger-than-memory">Live data larger than memory</h2>
+
+<p>fennecdb keeps no buffer pool of its own: the file is mapped, the
+operating system keeps what fits of it in the page cache, and a record
+whose page was let go is read again from the disk, a major fault. Here the
+records do not fit: 4 700 000 of them, <b>4.82 GB live</b> by the
+server's own count, in a container whose memory limit, page cache
+included, was <b>2.15 GB</b> (<code>--memory 2g</code>, as the cgroup's
+<code>memory.max</code> read it), 2.25 times the memory. YCSB's B (95%
+reads, 5% updates), C (reads alone, buffered, since it writes nothing) and
+E (95% scans, 5% inserts), durable and buffered, at one and 16 clients.
+Each figure is the median of three runs: operations a second with the p99
+of a read or a scan under it, the major faults a second the container took
+over the cell, and the most anonymous memory it held — its heap and
+indexes, the page cache apart.</p>
+
+<p><b>fennec-server in a container under the limit,</b> asked over HTTP
+through Docker's network, as fennec-server in Docker is in the tables
+above:</p>
+<div class="tbl">
+<table>
+<thead><tr><th>fennec-server</th><th class="n">ops/s</th><th class="n">major faults/s</th><th class="n">anonymous memory</th></tr></thead>
+<tbody>
+<tr><td>B, durable, 1 client</td><td class="n">2.68 k<br><small>read p99 1.4 ms</small></td><td class="n">640</td><td class="n">62 MB</td></tr>
+<tr><td>B, durable, 16 clients</td><td class="n">13.8 k<br><small>read p99 3.4 ms</small></td><td class="n">3 233</td><td class="n">74 MB</td></tr>
+<tr><td>B, buffered, 1 client</td><td class="n">2.81 k<br><small>read p99 1.2 ms</small></td><td class="n">663</td><td class="n">62 MB</td></tr>
+<tr><td>B, buffered, 16 clients</td><td class="n">12.9 k<br><small>read p99 4.2 ms</small></td><td class="n">3 054</td><td class="n">74 MB</td></tr>
+<tr><td>C, buffered, 1 client</td><td class="n">2.67 k<br><small>read p99 1.3 ms</small></td><td class="n">625</td><td class="n">73 MB</td></tr>
+<tr><td>C, buffered, 16 clients</td><td class="n">13.9 k<br><small>read p99 4.1 ms</small></td><td class="n">3 282</td><td class="n">72 MB</td></tr>
+<tr><td>E, durable, 1 client</td><td class="n">0.90 k<br><small>scan p99 4.0 ms</small></td><td class="n">261</td><td class="n">59 MB</td></tr>
+<tr><td>E, durable, 16 clients</td><td class="n">1.67 k<br><small>scan p99 50.6 ms</small></td><td class="n">502</td><td class="n">64 MB</td></tr>
+<tr><td>E, buffered, 1 client</td><td class="n">0.95 k<br><small>scan p99 3.9 ms</small></td><td class="n">272</td><td class="n">59 MB</td></tr>
+<tr><td>E, buffered, 16 clients</td><td class="n">1.75 k<br><small>scan p99 48.0 ms</small></td><td class="n">532</td><td class="n">65 MB</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>fennecdb in process,</b> <code>ycsb</code> itself in a container under
+the same limit, its threads calling the engine. Its memory holds what
+<code>--verify</code> logs of every answer too, which grows with the
+operations (half the limit at most, which no cell reached). It is a figure
+of its own, not set against the server's: one runs the engine beside its
+callers, the other answers each over HTTP through Docker's network.</p>
+<div class="tbl">
+<table>
+<thead><tr><th>fennecdb in process</th><th class="n">ops/s</th><th class="n">major faults/s</th><th class="n">anonymous memory</th></tr></thead>
+<tbody>
+<tr><td>B, durable, 1 thread</td><td class="n">8.20 k<br><small>read p99 0.54 ms</small></td><td class="n">3 246</td><td class="n">100 MB</td></tr>
+<tr><td>B, durable, 16 threads</td><td class="n">19.8 k<br><small>read p99 2.7 ms</small></td><td class="n">7 708</td><td class="n">185 MB</td></tr>
+<tr><td>B, buffered, 1 thread</td><td class="n">8.22 k<br><small>read p99 0.56 ms</small></td><td class="n">3 255</td><td class="n">101 MB</td></tr>
+<tr><td>B, buffered, 16 threads</td><td class="n">19.4 k<br><small>read p99 2.9 ms</small></td><td class="n">7 543</td><td class="n">181 MB</td></tr>
+<tr><td>C, buffered, 1 thread</td><td class="n">7.81 k<br><small>read p99 0.54 ms</small></td><td class="n">3 084</td><td class="n">199 MB</td></tr>
+<tr><td>C, buffered, 16 threads</td><td class="n">25.9 k<br><small>read p99 2.4 ms</small></td><td class="n">10 372</td><td class="n">284 MB</td></tr>
+<tr><td>E, durable, 1 thread</td><td class="n">3.39 k<br><small>scan p99 0.98 ms</small></td><td class="n">1 600</td><td class="n">188 MB</td></tr>
+<tr><td>E, durable, 16 threads</td><td class="n">3.90 k<br><small>scan p99 10.7 ms</small></td><td class="n">1 989</td><td class="n">585 MB</td></tr>
+<tr><td>E, buffered, 1 thread</td><td class="n">3.54 k<br><small>scan p99 0.92 ms</small></td><td class="n">1 677</td><td class="n">194 MB</td></tr>
+<tr><td>E, buffered, 16 threads</td><td class="n">3.82 k<br><small>scan p99 11.1 ms</small></td><td class="n">1 992</td><td class="n">585 MB</td></tr>
+</tbody>
+</table>
+</div>
+
+<ul>
+  <li><b>Nothing to size, and nothing killed.</b> In every cell the
+    container was charged up to its limit, the page cache taking what the
+    process left, and fennec-server's own memory stayed under a tenth of it.
+    No cell failed, none was killed for its memory, and
+    <code>--verify</code> held every read and scan to what had been written
+    (<code>crates/fennec-bench/ycsb/verify-larger.tsv</code>) and found
+    none that differed.</li>
+  <li><b>What the faults cost is the rate.</b> A read waits for the disk
+    where its page was let go, so the operations a second follow the major
+    faults a second, cell by cell. Over the million records of the tables
+    above, whose file the page cache held whole, fennec-server in Docker did
+    B durable at 4.50 k at one client and 18.2 k at 16, measured on other
+    days; here 2.68 k and 13.8 k.</li>
+</ul>
+
+<p><b>The heap a row of each index kind,</b> at the same 4 700 000 rows:
+a collection with a field for each kind, each index made on its own over
+the loaded rows and measured once built, by the server's own count of what
+its indexes hold (<code>fennec_memory_bytes</code>), with what the
+container's anonymous memory grew by beside it — the allocator's own and
+the buffers a build keeps. The documents are in the file, not here. These
+were measured with no memory limit: an index is heap and has to fit, and
+this says how much it takes.</p>
+<div class="tbl">
+<table>
+<thead><tr><th>index, on</th><th class="n">bytes a row</th><th class="n">anonymous memory a row</th></tr></thead>
+<tbody>
+<tr><td><code>@hash</code>, a 16-letter token</td><td class="n">139.0</td><td class="n">191.0</td></tr>
+<tr><td><code>@sorted</code>, an integer</td><td class="n">20.0</td><td class="n">18.6</td></tr>
+<tr><td><code>@text</code>, eight words of a 10 000-word vocabulary</td><td class="n">95.3</td><td class="n">124.3</td></tr>
+<tr><td><code>@hnsw(cosine)</code>, a <code>vector&lt;32&gt;</code></td><td class="n">323.6</td><td class="n">333.1</td></tr>
+</tbody>
+</table>
+</div>
+
+<details class="deep"><summary>How it was run, and what it does not say</summary>
+<p><code>crates/fennec-bench/ycsb/run-larger-than-memory.sh</code>, on the
+night of 2026-12-04 (UTC) from commit 702268d5, on the Apple M1 MacBook
+Air of the tables above, Docker Desktop's virtual machine holding the
+containers: fennec-server from an image built from that commit, then
+fennecdb in process, each in its turn after three idle minutes. The limit
+is <code>--memory</code> and <code>--memory-swap</code> the same, so a page
+the limit pushes out is read again from the file, never swapped, and
+memory of the server's own past it would be a kill rather than a slow
+cell. Each cell is 30 s after a 5 s warm-up. A run refuses data under twice
+its limit before it starts and again after each load, reading the live
+bytes and the cgroup's limit, and before each load and cell waits for the
+machine to be quiet and both disks to have room. The heap's rows were
+measured after the cells, in a collection of their own, the server
+started again over its file before each kind and each kind dropped with its
+field before the next. The runs are
+<code>crates/fennec-bench/results/ycsb_larger.tsv</code>
+(<code>lm1</code> to <code>lm3</code>, the heap's <code>lmh</code>), a file
+of its own, so that no median of the grid above takes a run that read
+from the disk.</p>
+<ul>
+  <li><b>One machine.</b> A major fault here reads Docker's virtual disk
+    on the Mac's SSD. A slower disk, or a Linux host's page cache with no
+    virtual machine between, is not measured.</li>
+  <li><b>The server is in Docker's virtual machine,</b> asked through its
+    network, a quarter of a millisecond of every request, as in the tables
+    above.</li>
+  <li><b>In process is another system's figure,</b> beside the server's
+    and not against it.</li>
+  <li><b>Not measured:</b> A, D and F, and a vector index larger than the
+    memory, which is heap and has to fit: the heap's table says how much
+    it takes.</li>
+</ul>
+<pre data-lang="bash">crates/fennec-bench/ycsb/run-larger-than-memory.sh --preflight
+nohup crates/fennec-bench/ycsb/run-larger-than-memory.sh &gt; larger.log 2&gt;&amp;1 &amp;
+./target/release/ycsb report crates/fennec-bench/results/ycsb_larger.tsv
+</pre>
 </details>
