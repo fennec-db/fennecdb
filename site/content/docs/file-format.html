@@ -184,7 +184,8 @@ the records the file holds with their times (<a
 href="/docs/replication">Replication</a>). It is a head naming the file
 -- its device, inode and a hash of its first 4 KiB -- and a ring of entries
 of 56 bytes, 3.5 MiB at the default buffer (made sparse: a few pages where
-a database writes little), written in place and never synced on its own.
+a database writes little), written in place, and no write waits for an
+fsync of it: a time a power cut takes leaves its write with none.
 Each entry names where the file ended as it was written and the bytes it
 ended in, and counts only while the file holds those bytes there, so a
 write a crash lost never lends its time to the write made next under its

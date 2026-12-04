@@ -246,10 +246,19 @@ pub struct Feed {
 /// A box set once and read with no lock: one pointer, where a
 /// `OnceLock<Box<T>>` is two words -- what keeps the feed in the
 /// allocator class main's is in ([`Feed::file`]).
+///
+/// Shared between threads only as the `OnceLock` it stands for is, for a
+/// `T` that is `Send` as well as `Sync`: a thread lent the box sets a
+/// value it made (`set` takes `&self`), which whoever drops the box then
+/// drops. An `AtomicPtr<T>` is `Sync` whatever `T` is, and with a
+/// `PhantomData<Box<T>>` beside it the box was `Sync` for a `T` only
+/// `Sync` -- a value that must stay on its thread moved off it with no
+/// `unsafe` in sight. The marker takes the `OnceLock`'s own bounds, and
+/// no byte.
 #[cfg(all(unix, target_pointer_width = "64"))]
 struct OnceBox<T>(
     std::sync::atomic::AtomicPtr<T>,
-    std::marker::PhantomData<Box<T>>,
+    std::marker::PhantomData<OnceLock<Box<T>>>,
 );
 
 #[cfg(all(unix, target_pointer_width = "64"))]
@@ -292,7 +301,10 @@ impl<T> Drop for OnceBox<T> {
     }
 }
 
-/// The entries a note handed out, to be written before the bytes they time
+/// The entries a note handed out, for its caller to write once the
+/// database's lock is let go, before its own write to the file -- at once
+/// where the file is written under the lock -- and in no order with the
+/// bytes they time, which another writer's durability may write first
 /// ([`Feed::note`], [`Feed::write_noted`]).
 #[cfg(all(unix, target_pointer_width = "64"))]
 pub(crate) type Noted = Option<fennec_core::times::Writes>;

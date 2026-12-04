@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-core's durability of a file's writes -- writes behind the lock, the sync log beside the file, the mode a file is made with and the times kept beside it -- for code in `crates/fennec-core/src/fs.rs` and `crates/fennec-core/src/fs/`, which binds the sync log (`synclog.rs`), the times (`times.rs`) and `Database::write_behind` too; a replaced file's release in steps (`fs/release.rs`) is [the engine's](../engine/AGENTS.md), the rest of fennec-core's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-core's durability of a file's writes -- writes behind the lock, the sync log beside the file, the mode a file is made with and the times kept beside it -- for code in `crates/fennec-core/src/fs.rs` and `crates/fennec-core/src/fs/`, which binds the sync log (`synclog.rs`), the times (`times.rs`), `Database::write_behind` and, in fennec-http, the `Tee` and its feed's notes (`replication.rs`: `Tee::flush`, `Tee::write_behind`, `Tee::note_now`, `Feed::note`, `Feed::write_noted`, `FileTimes::end`) too; a replaced file's release in steps (`fs/release.rs`) is [the engine's](../engine/AGENTS.md), the rest of fennec-core's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -49,7 +49,13 @@ first, and the head is synced where an entry that counted stops counting.
 An error writing them ends them, the file removed under the notes' lock,
 never the database's writes (`FileTimes::end`); an open whose sink keeps
 none removes them durably (`Sink::keeps_times`, `fs::open_with`), and
-`forget_sync_log` too. A new way to write or replace a database's file
-keeps them or removes them; `times::tests` hold the cut, a gap, a torn
-entry, an entry ahead of its bytes, a file renamed in, notes written in
-either order or never, an entry past a gap and one of an epoch before.
+`forget_sync_log` removes them with no directory sync, their head's name
+and their entries' bytes keeping them from another file. A new way to
+write or replace a database's file keeps them or removes them, and says
+where its appends end after (`Sink::appended_end`); `times::tests` hold
+the cut, a gap, a torn entry, an entry ahead of its bytes, a file renamed
+in, notes written in either order or never, an entry past a gap and one
+of an epoch before, `fs::tests` and fennec-http's `replication::tests`
+where the appends end after a cut, a rewrite and an image adopted, the
+writes after each timed, and a note's entries out of the times until its
+durability or its write behind runs.

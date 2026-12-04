@@ -1459,11 +1459,17 @@ tenant made again. Entries go in with `pwrite` now (`times::Writes`), and
 an error is an error: it ends the times -- the writer dropped, the file
 removed as far as it can be, a line in the log (`FileTimes::end`) -- and a
 reader behind is sent an image as before; the database's writes go on, a
-time not being a write. The removal runs under the notes' lock, or a start
-or a replacement between opened new times it then took away, and for an
-error of the writer then current alone: one a start or a replacement let
-go of is no news of the next
-(`times_that_cannot_be_written_are_removed_and_the_writes_go_on`).
+time not being a write
+(`times_that_cannot_be_written_are_removed_and_the_writes_go_on`: an open
+that cannot make them, a link at their name, which is removed, and the
+writes after it). The removal runs under the notes' lock, or a start or a
+replacement between opened new times it then took away, and for an error
+of the writer then current alone: one a start or a replacement let go of
+is no news of the next (`Feed::write_noted`, `Writes::is_of`). No test
+holds either, nor reaches the branch they are in: none makes a note's
+`pwrite` fail, which takes a seam in `times.rs`. The third review found
+the test above cited here for both, and it holds neither; the test of a
+failing `pwrite` is owed with that seam, by the change after this one.
 
 *Written after the lock.* A note runs under the database's write lock --
 a flush's, a write behind's -- and the first `pwrite` build wrote its
@@ -1560,10 +1566,15 @@ entries (macOS arm64, release, its pages cached; seven opens), where the
 times' own open took 49 us when it walked from the hint alone. Counted in a primary under `--sync 250` taking 30 000 writes
 a second, a note ran 64 times a second (1 505 of 1 600 for write-behinds,
 the rest for flushes), 6.1 ms in all over 25 s with the mapping, 8 ns a
-write: so about 64 `pwrite`s a second, and under `--sync always` one
-beside each durability's fsync. The `Tee` loads each record's last word as
-it passes, and the file's sink keeps `origin` in main's 88 bytes, its
-`marks_past` a word rather than an `Option`.
+write. Its `pwrite`s, counted at the head (`perf stat` of the primary
+under `--sync 250` for 16 s, two runs): 1 155 and 1 412 over 337 414 and
+335 466 writes, 0.0034 and 0.0042 a write where main's makes none -- 79
+and 96 a second at those runs' 22 986 and 22 928 writes a second, 103 and
+126 at 30 000 -- a note's entries in one and, where it carries the hint, a
+second (`Writes::write`); under `--sync always` one beside each
+durability's fsync. The `Tee` loads each record's last word as it passes,
+and the file's sink keeps `origin` in main's 88 bytes, its `marks_past` a
+word rather than an `Option`.
 Paired with main's (f78c9e8b, the cell below, six pairs a mode on a quiet
 machine), the review round's last build (c5d522d1) wrote 3.2% fewer rows
 under `--sync 250` (lower in five pairs of six: -3.1, -4.0, -6.3, +0.5,
@@ -1595,13 +1606,14 @@ places costs it.
 
 *Found since: the file's sink out of its allocator class.* Rounds of
 builds in turns under `--sync 250`, each against main's in its round,
-put the cost in ba23306b: d9ca493e -1.3% (three rounds), ba23306b -5.9%,
-f2f65348 -3.1%, 23b9ec2b -2.9% (lower in three of three each); 23b9ec2b
-as the primary with main's replica -2.4%, so the primary's. ba23306b gave
-the file's sink `origin`, 8 bytes, and the `Tee` the tail it follows, 8
-more. The sink went from 88 bytes to 96, from musl's 96-byte class to its
-112-byte one (a release's static binary allocates with musl, which puts a
-block of `n` bytes in the smallest class of `n + 4` or more). Taken out of
+put the cost in ba23306b: d9ca493e -1.3% (three rounds, lower in two),
+ba23306b -5.9%, f2f65348 -3.1%, 23b9ec2b -2.9% (each lower in three of
+three); 23b9ec2b as the primary with main's replica -2.4%, so the
+primary's. ba23306b gave the file's sink `origin`, 8 bytes, and the `Tee`
+the tail it follows, 8 more. The sink went from 88 bytes to 96, from
+musl's 96-byte class to its 112-byte one (a release's static binary
+allocates with musl, which puts a block of `n` bytes in the smallest
+class of `n + 4` or more). Taken out of
 the head one at a time (the feed at 216 bytes, below): neither, -5.0%;
 without the tail, the sink still 96, -5.8%; without `origin`, +0.1%;
 without both, +0.1% (six rounds). With `origin` kept and `marks_past` a
@@ -1774,9 +1786,30 @@ epoch moved only where something was cut, the note of a writer before;
 moved past the head's alone, the head a power cut lost; `FileTimes::end`
 removing nothing, the times that cannot be written; a place's 8 bytes
 unread, the place the file does not hold; a place of a file replaced since
-kept, `a_page_from_the_file_leaves_its_end_for_the_next`. The order of an
-entry and its bytes holds no claim (*written after the lock*, above), and
-no test holds it. The fuzzer's `tail` and `times` targets walk a file's
+kept, `a_page_from_the_file_leaves_its_end_for_the_next`. The third review
+found four claims every test passed with their code taken away, and its
+round added a test for three: where the file's sink says its appends end,
+which every entry is bound to -- `fs::tests`'
+`a_sink_says_where_its_appends_end_after_a_cut_and_a_file_put_in_its_place`,
+a mark taken there held by the file after a cut, a rewrite and an image
+adopted, and `replication::tests`'
+`the_writes_of_an_open_that_cut_a_torn_record_keep_their_times` and
+`the_writes_after_a_checkpoint_keep_their_times`, the writes made after
+each read back with their times (`origin` not set anew in
+`FileSink::cut` fails the first two, in `rewrite_with` the first and the
+third); the file's records sent on disk only,
+`a_record_in_the_file_no_fsync_covered_is_not_sent_from_it`
+(`FileTail::next` reading past the feed's durable write); and a note's
+entries written after the lock,
+`a_flushs_times_are_written_by_its_durability_after_the_lock` and
+`a_write_behinds_times_are_written_as_it_runs_after_the_lock`
+(`Feed::write_noted` moved under the lock in `Tee::flush`, and in
+`Tee::write_behind`). The fourth, a note's `pwrite` failing, no test makes
+yet (*never through a writable mapping*, above); and the stream's own call
+of `FileTail::next` is held through that function alone, no test reading a
+stream while the file holds a record past the durable write. The order of
+an entry and its bytes holds no claim (*written after the lock*, above),
+and no test holds it. The fuzzer's `tail` and `times` targets walk a file's
 tail and read a times file as these do
 ([conventions.md](conventions.md#fuzzing)).
 

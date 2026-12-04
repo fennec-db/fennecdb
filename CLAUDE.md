@@ -336,7 +336,7 @@ Covers `crates/fennec-core/src/engine/`.
 
 ### `crates/fennec-core/src/fs/CLAUDE.md`
 
-Covers `crates/fennec-core/src/fs.rs` and `src/fs/` but `fs/release.rs` (the engine's); its rules bind the sync log (`synclog.rs`), the times (`times.rs`) and `Database::write_behind` too.
+Covers `crates/fennec-core/src/fs.rs` and `src/fs/` but `fs/release.rs` (the engine's); its rules bind the sync log (`synclog.rs`), the times (`times.rs`), `Database::write_behind` and fennec-http's `Tee` and its feed's notes (`replication.rs`) too.
 
 *Durability*
 - Buffered writes are written behind the lock
