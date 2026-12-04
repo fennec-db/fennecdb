@@ -72,8 +72,9 @@ install scripts read, is held there too: GitHub makes every release it
 publishes Latest unless it is a pre-release, so `release.yml` drafts a
 candidate as one -- `vX.Y.Z-rc.N`, N from 1, the one form beside `vX.Y.Z`
 that every job of `release.yml` and `swift-binary.yml` holds in its first
-step and both scripts take (`tools/test_release_verify.py` holds each copy
-to one definition) -- and `packages.yml`'s
+step, `perf-release.yml`'s its `base` there beside its `head`, a ref's
+name and no range, and both scripts take (`tools/test_release_verify.py`
+holds each copy to one definition, and runs it) -- and `packages.yml`'s
 `github-latest` puts Latest back on the newest published X.Y.Z whatever
 was published, a patch to an older minor or a candidate; npm's `latest`
 names that release alone, an older minor's patch going out under

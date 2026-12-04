@@ -1,5 +1,5 @@
 # What packages.yml publishes, audited for known advisories in what it
-# depends on: the npm packages' runtime (and peer) dependencies, the Go
+# depends on: the npm packages' runtime dependencies (not their peers), the Go
 # module's reachable code and standard library, FennecDb's NuGet graph, and
 # the Kotlin and Dart packages' declared dependencies by OSV. Not part of
 # ci.yml and never a merge-queue check: an advisory with no fix yet must not
@@ -57,6 +57,14 @@ jobs:
       # A package with no lockfile (@fennecdb/web has no dependency at all) is
       # audited from the one npm resolves for it, in a copy. `npm audit` exits
       # 1 on any finding, so its JSON is read against the ignore list instead.
+      # It exits 1 on a failure of its own too, and writes that as JSON as
+      # well: osv_check.py fails on a file that is not a report, and says for
+      # each directory how many packages npm audited and how many `--omit=dev`
+      # left out -- every package the lockfile flags dev, a peer that is a
+      # devDependency too (react, @langchain/core) and its tree among them.
+      # The report does not record the flag, so that line is its count read
+      # under this step's `--omit=dev`: tools/test_osv_check.py holds the
+      # command below to it, and a change of one is a change of both.
       - name: npm audit of each published npm package
         run: |
           for d in web integrations/react integrations/cloudflare integrations/langchain; do
@@ -67,7 +75,7 @@ jobs:
             if [ -f "$d/package-lock.json" ]; then cp "$d/package-lock.json" "$work/"; fi
             (cd "$work" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null)
             (cd "$work" && npm audit --omit=dev --json > audit.json || true)
-            python3 -I tools/osv_check.py --npm-audit "$work/audit.json"
+            python3 -I tools/osv_check.py --npm-audit "$work/audit.json" "$d"
           done
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
