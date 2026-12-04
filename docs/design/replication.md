@@ -1562,7 +1562,8 @@ a second, a note ran 64 times a second (1 505 of 1 600 for write-behinds,
 the rest for flushes), 6.1 ms in all over 25 s with the mapping, 8 ns a
 write: so about 64 `pwrite`s a second, and under `--sync always` one
 beside each durability's fsync. The `Tee` loads each record's last word as
-it passes, and the file's sink keeps 8 bytes more (`origin`).
+it passes, and the file's sink keeps `origin` in main's 88 bytes, its
+`marks_past` a word rather than an `Option`.
 Paired with main's (f78c9e8b, the cell below, six pairs a mode on a quiet
 machine), the review round's last build (c5d522d1) wrote 3.2% fewer rows
 under `--sync 250` (lower in five pairs of six: -3.1, -4.0, -6.3, +0.5,
@@ -1591,6 +1592,39 @@ are where d9ca493e has them; the file's sink (16 against 32) and the `Tee`
 (48 against 80; 32 bytes against 24) are not, allocated in another order
 once the file's sink is 8 bytes larger. Not found: which of the build's
 places costs it.
+
+*Found since: the file's sink out of its allocator class.* Rounds of
+builds in turns under `--sync 250`, each against main's in its round,
+put the cost in ba23306b: d9ca493e -1.3% (three rounds), ba23306b -5.9%,
+f2f65348 -3.1%, 23b9ec2b -2.9% (lower in three of three each); 23b9ec2b
+as the primary with main's replica -2.4%, so the primary's. ba23306b gave
+the file's sink `origin`, 8 bytes, and the `Tee` the tail it follows, 8
+more. The sink went from 88 bytes to 96, from musl's 96-byte class to its
+112-byte one (a release's static binary allocates with musl, which puts a
+block of `n` bytes in the smallest class of `n + 4` or more). Taken out of
+the head one at a time (the feed at 216 bytes, below): neither, -5.0%;
+without the tail, the sink still 96, -5.8%; without `origin`, +0.1%;
+without both, +0.1% (six rounds). With `origin` kept and `marks_past` a
+word rather than an `Option<u64>` (`u64::MAX` for a sink no database
+loaded, which no durable point passes), the sink is 88 bytes again:
+-0.5%, -2.3% and +2.2% in screens of three, four and six rounds, +0.2% in
+all. The same sink aligned to a line of its own, 128 bytes, wrote -2.5%
+(six rounds): its class, not a line it shares. Why a long-lived block in
+another class costs a write what it does not in its own -- the groups
+musl keeps for a class, under the lock every `malloc` takes -- is not
+shown. The `futex` calls a write of the primary (`perf stat -p` over 16 s
+of the load), 85% of them waking musl's malloc lock from every allocating
+call site alike, bisect elsewhere -- main's 33.0 (31.3-36.0, four runs),
+ba23306b's 33.8, f2f65348's 37.3, 23b9ec2b's 36.3 -- and do not follow
+the rows: a build at main's 34.0 wrote 5.1% fewer. The feed is held in
+main's class too: a block of 240 bytes with a `OnceLock<Box<_>>` for
+`Feed::file`, the 288-byte class, wrote 1.3% fewer than 232 with one
+pointer (`OnceBox`) beside the sink at 88 (four rounds). Rounds of three
+move by that much: without the tail and `origin`, the feed at 240 wrote
+-1.7%, where the table's row above made -4.7%.
+`the_file_sink_keeps_mains_size` (fennec-core, Unix) holds the sink to
+main's 88 bytes, `the_times_stay_out_of_the_feed` the feed's block to
+its class (Linux).
 
 *Where the times are kept is part of the cost.* The first build of this
 change kept the writer in the ring (`Ring::times`, `noted`, `started`),

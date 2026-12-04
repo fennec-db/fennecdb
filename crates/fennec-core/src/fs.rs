@@ -50,12 +50,6 @@ pub struct FileSink {
     pending: Arc<Mutex<Pending>>,
     /// Bytes appended since the file was opened or rewritten.
     appended: u64,
-    /// Where in the file the first byte appended went, or would have gone:
-    /// the file's end at the open, less what was appended before a rewrite
-    /// put another file in its place -- wrapping -- so that `origin +
-    /// appended` is where the appends end ([`Sink::appended_end`]), asked
-    /// with no lock: the disk's is held through every fsync.
-    origin: u64,
     /// Held for every write and fsync, and taken before `pending` whenever
     /// bytes leave it, so they reach the file in the order they came.
     disk: Arc<Mutex<Disk>>,
@@ -78,10 +72,27 @@ pub struct FileSink {
     /// took the sink ([`Sink::set_durable`]) or rewrote it: a close appends
     /// a mark where this sink appended past it and an fsync covered
     /// everything ([`Drop`]) -- a file opened and closed with nothing
-    /// written gains no byte. `None` for a sink no database loaded, which
-    /// appends nothing of its own.
-    marks_past: Option<u64>,
+    /// written gains no byte. `NO_MARKS` for a sink no database loaded,
+    /// which appends nothing of its own: no durable point is past it.
+    marks_past: u64,
+    /// Where in the file the first byte appended went, or would have gone:
+    /// the file's end at the open, less what was appended before a rewrite
+    /// put another file in its place -- wrapping -- so that `origin +
+    /// appended` is where the appends end ([`Sink::appended_end`]), asked
+    /// with no lock: the disk's is held through every fsync.
+    ///
+    /// Kept within main's 88 bytes of the sink, `marks_past` a word rather
+    /// than an `Option` and this last, every other field where main has it:
+    /// at 96 bytes the sink went to musl's 112-byte class (a release's
+    /// allocator) from main's 96-byte one, and a primary under `--sync 250`
+    /// wrote 3-5% fewer rows than main's with no write doing more
+    /// (docs/design/replication.md, *What it costs*; the size held by
+    /// `the_file_sink_keeps_mains_size`).
+    origin: u64,
 }
+
+/// [`FileSink::marks_past`] where no database loaded the sink.
+const NO_MARKS: u64 = u64::MAX;
 
 /// What a [`FileSink`] holds that its file does not yet: the bytes
 /// appended, and before them the records handed over whole
@@ -1151,7 +1162,7 @@ impl FileSink {
             mapping: None,
             behind: false,
             durable,
-            marks_past: None,
+            marks_past: NO_MARKS,
         }
     }
 
@@ -1334,8 +1345,8 @@ impl FileSink {
     /// Another file took this one's place, durable to its end: a close
     /// marks it only once an fsync covered more.
     fn rewritten(&mut self) {
-        if let Some(past) = &mut self.marks_past {
-            *past = self.durable.load(Ordering::Acquire);
+        if self.marks_past != NO_MARKS {
+            self.marks_past = self.durable.load(Ordering::Acquire);
         }
     }
 
@@ -1418,7 +1429,7 @@ impl Sink for FileSink {
     fn set_durable(&mut self, at: u64) {
         self.durable.fetch_max(at, Ordering::AcqRel);
         let end = lock(&self.disk).end;
-        self.marks_past = Some(self.durable.load(Ordering::Acquire).max(end));
+        self.marks_past = self.durable.load(Ordering::Acquire).max(end);
     }
     /// Pending until the durability runs, however large: written here, a
     /// kept graph's record waited out any fsync under way as well. The
@@ -1735,7 +1746,8 @@ impl Drop for FileSink {
         if written.is_ok()
             && disk.failed.is_none()
             && durable == disk.end
-            && self.marks_past.is_some_and(|past| durable > past)
+            // Never past `NO_MARKS`: a sink no database loaded marks nothing.
+            && durable > self.marks_past
         {
             let _ = disk.file.write_all(&crate::engine::synced_mark());
         }
@@ -3344,6 +3356,23 @@ impl Sink for ReadOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sink every write appends through stays main's 88 bytes, a block
+    /// in musl's 96-byte class (a release's allocator: `n + 4` bytes or
+    /// more). With `origin` beside an `Option` for `marks_past` it was 96,
+    /// in the 112-byte class, and a primary under `--sync 250` wrote 3-5%
+    /// fewer rows than main's with no write doing more; packed, as main's
+    /// (docs/design/replication.md, *What it costs*). Unix's: Windows's
+    /// paths are a word larger, and its allocator is not musl's.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_file_sink_keeps_mains_size() {
+        let size = std::mem::size_of::<FileSink>();
+        assert!(
+            size <= 88,
+            "the file's sink is {size} bytes, past main's 88"
+        );
+    }
 
     /// A record appended in parts -- a replica's, its claim made this
     /// file's -- is never split by a durability, which a syncer runs after
