@@ -1625,6 +1625,12 @@ move by that much: without the tail and `origin`, the feed at 240 wrote
 `the_file_sink_keeps_mains_size` (fennec-core, Unix) holds the sink to
 main's 88 bytes, `the_times_stay_out_of_the_feed` the feed's block to
 its class (Linux).
+Measured as the second review's round was -- eight rounds a mode, main's
+build and 6be94079's each with and without a no-op line at the top of
+`main`, the four in turns -- the two builds' mean against main's two
+was -0.19% under `--sync 250` (6be94079 lower in four rounds of eight)
+and -1.30% under `--sync always` (lower in seven, where an entry a write
+is a `pwrite` beside each fsync), against 23b9ec2b's -2.85% and -1.02%.
 
 *Where the times are kept is part of the cost.* The first build of this
 change kept the writer in the ring (`Ring::times`, `noted`, `started`),
