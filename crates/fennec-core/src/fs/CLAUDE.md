@@ -54,16 +54,20 @@ pages of the ring. Every promise of theirs rests on the database's own
 fsync of its file as its open found it, before the times are opened
 (`open_as`'s `sync_existing`): the next open finds the file holding every
 byte a head's print or an entry kept names. A database's own open
-(`Writer::open`, from `open_as`)
-syncs its head, once, after writing it and before anything is appended,
-wherever a head was there -- kept or begun over, whichever file that head
-names: it may be one an open wrote and died before syncing, and one that
-names another file may be this file's, a device's number being its boot's
-or its mount's (`times::device`), back to name it with every entry it
-counted -- and nothing under the database's lock, whose opens say that
-they are (`Writer::replaced`, from `Feed::replaced` and a feed started
-with no writer): times begun beside a file renamed in, which no head on
-the disk names by its inode, sync nothing, and a writer its own process
+(`Writer::open`, from `open_as`) syncs once, before anything is appended:
+its head, after writing it, wherever a head was there -- kept or begun
+over, whichever file that head names: it may be one an open wrote and
+died before syncing, and one that names another file may be this file's,
+a device's number being its boot's or its mount's (`times::device`), back
+to name it with every entry it counted -- and their directory, before
+writing in them, where none was, made by it or left so by an open killed
+before that sync: times a writer's failed write ended were unlinked with
+no sync, and came back at a power cut after the write a kill lost was
+made again, its entry held. Nothing syncs under the database's lock,
+whose opens say that they are (`Writer::replaced`, from `Feed::replaced`
+and a feed started with no writer): times begun beside a file renamed in,
+which no head on the disk names by its inode, or made there, sync
+nothing, and a writer its own process
 starts again reads no ring and syncs nothing (`Writer::again`, a
 follower's image adopted). A failed fsync ends them as a failed write
 does, never asked again. An error writing
@@ -88,7 +92,10 @@ their numbers -- a record made again by its earlier attempt's time, a
 record of other bytes before it, as long, by the lost write's, another
 write's time. That is the one limit, and its remedy the operator's: after
 such a release has written a file, `<file>.times` is removed before a later
-server opens it (`times.rs`, *what they cannot settle*). A new way to
+server opens it (`times.rs`, *what they cannot settle*). An open of this
+tree that keeps none meets it only where it found none because a writer's
+failed write ended them with no sync, before a kill, and a power cut
+after its writes undoes that unlink. A new way to
 write or replace a database's file keeps them or removes them, says where
 its appends end after (`Sink::appended_end`), and opens them under the
 database's lock by `Writer::replaced` alone, where that syncs nothing;
@@ -100,7 +107,9 @@ a disk that keeps any version of each page since its last fsync, in a
 machine that numbers its devices anew
 (`no_history_of_kills_and_power_cuts_gives_a_write_anothers_time`),
 times an open ended and the power cut after its writes
-(`times_an_open_could_not_open_are_gone_before_it_serves`), a base moved
+(`times_an_open_could_not_open_are_gone_before_it_serves`), times a
+writer ended, made anew by the next open
+(`times_a_writer_ended_are_gone_once_an_open_makes_them_anew`), a base moved
 back, an entry past the database's last write, one outside its slot and a
 ring grown;
 `fs::tests` and fennec-http's `replication::tests` where the appends end

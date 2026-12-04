@@ -1491,9 +1491,10 @@ where the open begins the times over, comes up under the first number
 again later. The third review's round left that head unsynced, taking a
 head that names another file for none of this one's, and the last check
 before the change landed found what it cost (below). So a database's own
-open asks of no head which file it names before it syncs its own; only
-where nothing that begins as a head was there -- a file's own zeros, all
-the disk holds of it -- does it sync nothing. A failed fsync is the
+open asks of no head which file it names before it syncs its own; where
+nothing that begins as a head was there -- a file's own zeros, all the
+disk holds of it -- it syncs their directory instead (*a writer's failed
+write*, below), so it syncs once at every open. A failed fsync is the
 open's error, as a failed write is: the times end, the database's writes
 go on, and nothing asks for the fsync again
 (`an_open_whose_fsync_fails_opens_no_times`). Times a database's open
@@ -1534,16 +1535,16 @@ settles it, the fsync the lesser harm.
 
 | What opens the times | Lock held | It runs | Fsyncs of the times |
 |---|---|---|---|
-| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start_opened`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open`; where it fails, `times::remove_durably` | 1 wherever a head was beside the file, kept or begun over, whichever file it names; 0 beside a new file or one that had none; the directory's 1 more where times it could not open or settle were removed |
-| A file put in the database's place: a compact, a rewrite, an image adopted (`Tee::rewrite`, `rewrite_with`, `adopt`, then `Feed::replaced`) | the database's write lock | `Writer::replaced` beside a file no head names | 0 |
+| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start_opened`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open`; where it fails, `times::remove_durably` | 1 wherever a head was beside the file, kept or begun over, whichever file it names; the directory's 1 where none was, made there or found holding no head; the directory's 1 more where times it could not open or settle were removed |
+| A file put in the database's place: a compact, a rewrite, an image adopted (`Tee::rewrite`, `rewrite_with`, `adopt`, then `Feed::replaced`) | the database's write lock | `Writer::replaced` beside a file no head names | 0, where it makes them too |
 | A follower's feed started at its adopted image's last write (`Feed::start`) | the database's write lock | `Writer::again`; `Writer::replaced` where the times had ended and it holds no writer | 0 |
 
 (`times::tests`' `an_open_syncs_its_head_wherever_the_one_before_may_be_its_files`
 and `a_writer_started_again_goes_on_and_syncs_nothing`, and
 `replication::tests`' `what_settles_the_times_under_the_lock_syncs_none`,
-which counts the fsyncs a checkpoint and a feed started again make,
-none, and the one a database's open makes beside a head that names
-another file.)
+which counts the fsyncs a checkpoint making the times and a feed started
+again make, none, the directory's a database's first open makes, and the
+one a database's open makes beside a head that names another file.)
 
 The second review found the epoch moved only where the walk cut
 something: an entry past a gap -- an earlier note's `Writes` never
@@ -1780,6 +1781,35 @@ replaced by `let _ = w.write();` fails it, and so does the `is_of` check
 replaced by `n.times.is_some()`; the removal moved out from under the
 notes' lock fails nothing, a race no test of one thread reaches.
 
+*A writer's failed write.* That removal syncs nothing: it runs under the
+notes' lock, or under the database's where `Writer::again` failed at a
+feed's start, and the unlink is the file system's to commit -- a write
+made durable after it does not commit it everywhere (btrfs). What ends
+is times whose head names this file, `again`'s too, and where a kill
+follows, an entry already written for a write whose record it lost. The
+next open finds none and makes them, and until the round after the
+third review's verifiers it synced nothing there: the write made again
+byte for byte and durable, a power cut undid the unlink and the making,
+the times came back, and the entry held and gave the retry the lost
+attempt's time. So a database's own open syncs their directory where it
+finds no head -- none there, made by it, or what an open killed before
+that sync left -- before it writes in them, and the next open settles
+whatever the disk then holds; its error is the open's, as a failed fsync
+of its head is, the times then removed durably or the open failing
+(`times_a_writer_ended_are_gone_once_an_open_makes_them_anew`: ended by
+a note's failed `pwrite` and by `again`'s, made by the next open or found
+as a killed one left them, all four gave the retry the lost write's time
+at ec4803bb). Taken out, that test fails, with
+`an_open_syncs_its_head_...`, `an_open_whose_fsync_fails_opens_no_times`
+and `what_settles_the_times_under_the_lock_syncs_none`; run under the
+lock too, `Writer::replaced` making them, the first and the last do;
+held to times the open made itself, the test's killed half and
+`an_open_syncs_its_head_...` do. Left to the file system: an open that
+keeps none and finds none syncs nothing (*what they cannot settle*), so
+such an end, a kill, the shell making the lost write again and a power
+cut bring them back to a later server's open, as a release before the
+times does.
+
 *Written after the lock.* A note runs under the database's write lock --
 a flush's, a write behind's -- and the first `pwrite` build wrote its
 entries there, one call an entry, a millisecond of records each: a
@@ -1883,7 +1913,8 @@ Docker on ext4, where it is `fdatasync`:
 
 | An open | Fsyncs of the times, a6ffcdca | Now | macOS, a6ffcdca | macOS, now | Linux, a6ffcdca | Linux, now |
 |---|---:|---:|---:|---:|---:|---:|
-| beside a new file, no times there | 0 | 0 | 0.11-0.17 ms | 0.11-0.19 ms | 24-25 us | 24-32 us |
+| beside a new file, no times there, or the first after they ended | 0 | 1, the directory's, since the round after the third review's | 0.11-0.17 ms | 4.03-4.99 ms | 24-25 us | 0.37-0.43 ms |
+| an empty file there, left by an open killed before that sync | 0 | 1, the directory's | 77-80 us, ec4803bb | 4.02-4.07 ms | 35-40 us, ec4803bb | 0.24-0.42 ms |
 | a full ring kept, nothing to cut | 0 | 1 | 1.15-1.20 ms | 4.97-4.98 ms | 1.10 ms | 0.85-0.86 ms |
 | a full ring kept, an entry cut | 1 | 1 | 5.97 ms | 5.01-5.96 ms | 1.26-1.27 ms | 0.89 ms |
 | begun over beside its own file, no entry held | 0 | 1 | 71-81 us | 5.03-5.80 ms | 20-28 us | 0.74-0.75 ms |
@@ -1900,7 +1931,15 @@ is under 0.1 ms and the open with it in is quicker than a6ffcdca's was
 (why was not looked for), but for the open that begins over: it reads
 the whole ring now, 0.65 ms, where it walked back from the newest entry
 alone. The times' own open took 49 us when it walked from the hint and
-read no more. Counted in a primary under `--sync 250` taking 30 000 writes
+read no more. The directory's sync of an open that finds no head, the
+medians of three runs of 21 against ec4803bb's in turns, the same
+machines: 4.03-4.99 ms where that open took 0.10-0.12 ms on the Mac,
+0.37-0.43 ms where it took 43-45 us on Linux, a directory's sync alone
+3.6-4.3 ms and 0.33-0.55 ms, and the kept open, which runs none, as it
+was (4.94-4.97 ms against 4.96-4.98, 0.97-1.05 ms against 0.94-1.00 in
+the VM's noise). A database's first open that keeps times pays it, the
+first after they ended and the first after a death left them holding
+no head; no other open, and nothing a write runs. Counted in a primary under `--sync 250` taking 30 000 writes
 a second, a note ran 64 times a second (1 505 of 1 600 for write-behinds,
 the rest for flushes), 6.1 ms in all over 25 s with the mapping, 8 ns a
 write. Its `pwrite`s, counted at the head (`perf stat` of the primary

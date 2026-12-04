@@ -127,6 +127,18 @@
 //! that opened it sync ([`Writer::again`]): no death lies between, so no
 //! entry is a lost write's.
 //!
+//! Where no head was there -- none beside the file, made by this open, or
+//! what an open killed before this sync left -- the open syncs their
+//! directory instead, before it writes in them. Times a writer ended -- a
+//! note's `pwrite` failed, a start again under the lock -- were unlinked
+//! with no sync, a lost write's entry among them where a kill followed,
+//! and until a sync of their directory a power cut after this open's
+//! writes, the lost write made again among them, brings them back in the
+//! place of these, that entry held
+//! (`times_a_writer_ended_are_gone_once_an_open_makes_them_anew`). So a
+//! database's own open syncs once, every time: its head, or their
+//! directory. Under the lock nothing syncs, made there or not.
+//!
 //! **What they cannot settle.** All of this is done by a binary that
 //! knows the file. An open to write whose sink keeps no times removes them
 //! durably, and fails, naming them, where it cannot
@@ -154,6 +166,10 @@
 //! put them there. The remedy is the operator's: after such a release has
 //! written a file, remove `<file>.times` before a later server opens it
 //! (`what_a_binary_keeping_no_times_makes_again_is_given_the_lost_writes_times`).
+//! An open of this tree that keeps none meets the same only where it
+//! found none because a writer's failed write ended them unsynced before
+//! a kill, and a power cut after its writes undoes that unlink: finding
+//! none, it syncs nothing, which an app's every open would pay.
 //!
 //! **Never synced as it is written.** A process killed leaves what it
 //! wrote in the page cache, so its times as well as its records. A machine
