@@ -36,8 +36,9 @@ replaced file's times begin or a feed started again goes on
 alone, never written again with other words (`Writer::writes`): they reach
 the file in any order, before or after the bytes they time -- a durability
 writes every writer's pending bytes -- and one that never does is a gap.
-Read only beside the file its head names -- device, inode and a CRC of its
-first 4 KiB (`times::is`) -- a torn entry ending its chain, and an entry
+Read only beside the file its head names -- device, inode and a CRC of up
+to its first 4 KiB as the file stood when they began, a new database's
+8-byte signature (`times::is`) -- a torn entry ending its chain, and an entry
 only where the file holds the bytes it was noted after, where its appends
 then ended (`Mark::held_by`): a write a crash lost lends its time to no
 record of other bytes at its place, whoever wrote it, and to none made
@@ -49,7 +50,11 @@ from a writer before (`times::kept`). An entry counts by its number and its
 epoch together, the head naming the epoch of each life kept at or before
 its base (`times::Lives`): the head an open writes counts nothing the one
 it found did not, whichever of the two a power cut leaves, with whatever
-pages of the ring. A database's own open (`Writer::open`, from `open_as`)
+pages of the ring. Every promise of theirs rests on the database's own
+fsync of its file as its open found it, before the times are opened
+(`open_as`'s `sync_existing`): the next open finds the file holding every
+byte a head's print or an entry kept names. A database's own open
+(`Writer::open`, from `open_as`)
 syncs its head, once, after writing it and before anything is appended,
 wherever a head was there -- kept or begun over, whichever file that head
 names: it may be one an open wrote and died before syncing, and one that
@@ -63,8 +68,13 @@ starts again reads no ring and syncs nothing (`Writer::again`, a
 follower's image adopted). A failed fsync ends them as a failed write
 does, never asked again. An error writing
 them ends them, the file removed under the notes' lock, never the
-database's writes (`FileTimes::end`); an open to write whose sink keeps
-none removes them durably, and in a build that keeps none at all -- a
+database's writes (`FileTimes::end`); at a database's own open, which
+could not open or settle them, removed durably before it serves, the
+directory synced, the open failing, naming them, where they cannot be
+(`times::remove_durably`). An open to write whose sink keeps
+none removes them durably, failing, naming them, where it cannot -- a
+writer of the file's group in a directory it may not write -- and before
+it writes; none there, it syncs nothing. In a build that keeps none at all -- a
 32-bit one, Windows's -- every open to write does, whatever its sink
 answers (`Sink::keeps_times`, `fs::forget_times_unless_kept`), and
 `forget_sync_log` removes them with no directory sync, their head's name
@@ -88,10 +98,18 @@ past a gap and one of an epoch before, what each open syncs, a device
 numbered anew and back, and kills, power cuts and reopens by seed against
 a disk that keeps any version of each page since its last fsync, in a
 machine that numbers its devices anew
-(`no_history_of_kills_and_power_cuts_gives_a_write_anothers_time`);
+(`no_history_of_kills_and_power_cuts_gives_a_write_anothers_time`),
+times an open ended and the power cut after its writes
+(`times_an_open_could_not_open_are_gone_before_it_serves`), a base moved
+back, an entry past the database's last write, one outside its slot and a
+ring grown;
 `fs::tests` and fennec-http's `replication::tests` where the appends end
 after a cut, a rewrite and an image adopted, the writes after each timed, a
 note's entries out of the times until its durability or its write behind
 runs, a note that cannot be written, no fsync of the times under the lock,
-and an open keeping none removing them
+the file synced before an open opens them
+(`an_open_syncs_its_file_before_it_opens_the_times`), an open that cannot
+remove them failing (`an_open_whose_times_cannot_be_removed_fails_rather_than_serves`,
+`an_open_that_keeps_no_times_and_cannot_remove_them_fails`), and an open
+keeping none removing them
 (`an_open_whose_sink_keeps_no_times_removes_them`).

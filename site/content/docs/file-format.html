@@ -182,7 +182,8 @@ same with it or without.</p>
 appended was appended, so that after a restart it can send its replicas
 the records the file holds with their times (<a
 href="/docs/replication">Replication</a>). It is a head naming the file
--- its device, inode and a hash of its first 4 KiB -- and a ring of entries
+-- its device, inode and a hash of up to its first 4 KiB, as the file
+stood when the times began -- and a ring of entries
 of 56 bytes, 3.5 MiB at the default buffer (made sparse: a few pages where
 a database writes little), written in place, and no write waits for an
 fsync of it: a time a power cut takes leaves its write with none.
@@ -194,7 +195,10 @@ never lends its time to the write made next under its number. Beside another fil
 ignored, and a restore or an import removes it. A full disk ends the times
 -- the file is removed and the database's writes go on. Deleting it loses
 nothing but those times: a replica behind at the next restart is sent an
-image.</p>
+image. An open that cannot delete it where it must -- an open that keeps
+no times, or a server's that cannot read it -- fails with <code>cannot
+remove &lt;file&gt;.times</code>; delete the file and open the database
+again.</p>
 </details>
 
 <h2>The graph record</h2>

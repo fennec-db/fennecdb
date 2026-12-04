@@ -127,7 +127,9 @@ same length, with the time of the write it replaced. So after such a
 release has written a database, delete
 <code>&lt;file&gt;.times</code> before a later server opens it. A later
 build that keeps no times — Windows's, a 32-bit one — deletes the file
-itself whenever it opens the database to write.) A
+itself whenever it opens the database to write, as the shell and an app
+do; an open that cannot delete it fails with <code>cannot remove
+&lt;file&gt;.times</code>, for you to delete it.) A
 replication stream's head and <code>/_changes</code> read them the same
 way; a node's archive of every tenant is sent each tenant's image after a
 node's restart, as before.</p>

@@ -1358,8 +1358,10 @@ written every 64 entries and as the writer goes, so the walk is 63
 entries at most where a process was killed.
 
 *Whose times they are.* The head names the database file -- device,
-inode and a CRC of its first 4 KiB as the head was written, as the sync
-log names its file -- and a reader takes no time from times beside another
+inode and a CRC of up to its first 4 KiB as the file stood when the times
+began, as the sync log names its file; a database a server made is its
+8-byte signature then, so its head names it by device and inode until the
+times begin over beside a longer file -- and a reader takes no time from times beside another
 file (`times::is`): a file a compact, a restore or a replica's image put
 in the place is another, and its writer starts the times over
 (`Feed::replaced`, `Feed::start`). The name is no better than the numbers
@@ -1458,6 +1460,21 @@ order of the head's page and the ring's pages on the disk of no account:
   under its head: no head before it and no page as it stood before can
   come back, and what is written from there on is of its epoch.
 
+All four rest on the database's own fsync of its file as its open found
+it, before the times are opened (`open_as`'s `sync_existing`, which
+`Disk::inherited` has a reason of its own for): the head names the file
+by the bytes it began with and each entry by those it was noted after,
+and "the next open finds the file as this one did" holds only where no
+power cut can take a byte of it. Without it the file could come back
+shorter than a head's print, the open after it took the head for another
+file's and began over unsynced, and once the bytes were made again the
+head before named the file again with a lost write's entry: the crash
+model with that fsync taken out gave 3 of 200 000 histories a wrong time,
+291 with the base also left where it was where the open keeps an entry
+before it (`times::kept`) (`an_open_syncs_its_file_before_it_opens_the_times`, which fails
+where the fsync is taken out of `open_as` or moved after the times'
+open; `an_open_that_keeps_an_entry_before_its_base_moves_the_base_back`).
+
 The fsync runs at every open of a database beside a head, whether the
 open cut an entry or not and whichever file the head names: the head it
 found may be one an open before wrote to cut an entry and died before
@@ -1479,7 +1496,21 @@ where nothing that begins as a head was there -- a file's own zeros, all
 the disk holds of it -- does it sync nothing. A failed fsync is the
 open's error, as a failed write is: the times end, the database's writes
 go on, and nothing asks for the fsync again
-(`an_open_whose_fsync_fails_opens_no_times`).
+(`an_open_whose_fsync_fails_opens_no_times`). Times a database's open
+could not open or settle -- no descriptor, no memory for the mapping, that
+fsync failed -- are the ones a process before left, never settled, so
+they are removed durably before the database serves, the directory
+synced, as an open keeping none removes them, and where they cannot be the
+open fails naming them (`times::remove_durably`, from `FileTimes::end`).
+Removed and left to the file system, as the third review's round did, a
+power cut after the database's first durable write -- the write a kill
+lost made again byte for byte -- brought back the head before with the
+lost write's entry, which held and gave that write the attempt's time
+where the file system's fsync of the database leaves a sibling's unlink
+to its next commit (btrfs); and an unlink that failed left them to this
+process's own readers (`times_an_open_could_not_open_are_gone_before_it_serves`,
+`..._could_not_sync_...`,
+`an_open_whose_times_cannot_be_removed_fails_rather_than_serves`).
 
 No fsync of the times runs under the database's lock, and what opens
 them says which open it is: `Writer::open` a database's own, which holds
@@ -1503,7 +1534,7 @@ settles it, the fsync the lesser harm.
 
 | What opens the times | Lock held | It runs | Fsyncs of the times |
 |---|---|---|---|
-| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start_opened`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open` | 1 wherever a head was beside the file, kept or begun over, whichever file it names; 0 beside a new file or one that had none |
+| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start_opened`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open`; where it fails, `times::remove_durably` | 1 wherever a head was beside the file, kept or begun over, whichever file it names; 0 beside a new file or one that had none; the directory's 1 more where times it could not open or settle were removed |
 | A file put in the database's place: a compact, a rewrite, an image adopted (`Tee::rewrite`, `rewrite_with`, `adopt`, then `Feed::replaced`) | the database's write lock | `Writer::replaced` beside a file no head names | 0 |
 | A follower's feed started at its adopted image's last write (`Feed::start`) | the database's write lock | `Writer::again`; `Writer::replaced` where the times had ended and it holds no writer | 0 |
 
@@ -1604,7 +1635,15 @@ and a clean reboot), held as
 knows the file. An open to write whose sink keeps no times -- a server
 with no replicas, the shell, an app -- removes them and syncs the
 directory once it did (`Sink::keeps_times`, `fs::forget_times_unless_kept`),
-so a power cut cannot bring back what it removed; and `forget_sync_log`,
+so a power cut cannot bring back what it removed, and where it cannot
+remove them -- a writer of the file's group in a directory only its owner
+may write, a sticky one, a handle on Windows that refuses the delete --
+or sync the directory after, it fails, naming them, before it writes:
+gone on, as it did until the last review, it reached the limit below as
+that release does (`an_open_that_keeps_no_times_and_cannot_remove_them_fails`).
+Finding none, it syncs nothing, which an app's every open would pay, so a
+kill between an open's unlink and its directory's sync is the one window
+left to the file system. And `forget_sync_log`,
 which whatever renames a file into a database's place from outside runs,
 removes them too, not durably: the head's name and the entries' bytes keep
 them from another file. Both go by the times' name (`fs::beside`), in
@@ -1693,7 +1732,23 @@ files renamed in can be, by device and inode, the one a head still on
 the disk names (its first 4 KiB the same, that head's entries hold
 wherever the file has their 8 bytes at their places), and the model
 holds the files it replaced open so that none is (`Run::gone`); a file
-taken out of its place and put back by hand is the same.
+taken out of its place and put back by hand is the same. Nor, as the last
+check found and its text now says: every record is one write of 16 bytes,
+so an entry's last write past the database's never decides
+(`an_entry_past_the_databases_last_write_is_not_kept_where_its_mark_holds`);
+a power cut takes a page's version at one of 12 distances back from its
+newest, not any (every version picked alike held 200 000 seeds); after a
+history's first death nothing asserts that times are kept, the opens that
+kept them printed and asserted in two pinned histories alone; the file
+never loses a record it held at an open, as `open_as`'s fsync holds it,
+so a base moved back never decides; a replacement is a copy of the same
+bytes, where a compact writes others at other places; and a binary
+keeping no times only appends, never cutting a torn tail. The removal that
+ends the times, a ring of another size, an entry outside its slot and a
+base moved back are pinned tests, and the model's own find -- an open
+syncing only where it cut an entry, 1 history in 30 000 (seed 17781) and
+none of the default 5 000 -- is held by
+`an_open_killed_before_its_heads_fsync_leaves_no_cut_entry_to_count_again`.
 
 *Never through a writable mapping.* The first build stored its entries
 into a shared writable mapping of its sparse file. A store into a page the

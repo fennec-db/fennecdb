@@ -41,8 +41,10 @@
 //! which allocates nothing.
 //!
 //! **Whose times they are.** The head names the database file it was
-//! written beside -- device, inode and a CRC of its first 4 KiB, as the
-//! sync log names its file -- and a reader takes no time from a file that
+//! written beside -- device, inode and a CRC of up to its first 4 KiB, as
+//! the file stood when the times began (a database a server made, its
+//! 8-byte signature, until the times begin over beside a longer file), as
+//! the sync log names its file -- and a reader takes no time from a file that
 //! is not that one: a file renamed into the database's place (a compact, a
 //! restore, an image a replica took) is another, and so is this file left
 //! beside it. And each entry names the bytes it was noted after: `end`,
@@ -84,8 +86,15 @@
 //! no more ([`Writer::open`]). Then it syncs, at every open: the head it
 //! found may be one an open wrote and died before syncing, the disk still
 //! holding the head before, and nothing in the page cache says which. No
-//! write of this open is appended before that fsync returns, so wherever
-//! the open dies the next one finds the file as this one did:
+//! write of this open is appended before that fsync returns, and the
+//! database's file was synced as this open found it before the times were
+//! opened (fennec-http's `open_as`, its `sync_existing`): a head names the
+//! file by the bytes it began with, and an entry by those it was noted
+//! after, and a power cut that took bytes this open read made a head
+//! another file's, begun over unsynced, and the one before its own again
+//! once the bytes were made again -- the promise rests on that fsync
+//! (`an_open_syncs_its_file_before_it_opens_the_times`). So wherever the
+//! open dies the next one finds the file as this one did:
 //!
 //! - killed before the head's write, nothing has changed;
 //! - killed between the write and the fsync, the page cache holds the new
@@ -120,7 +129,10 @@
 //!
 //! **What they cannot settle.** All of this is done by a binary that
 //! knows the file. An open to write whose sink keeps no times removes them
-//! (`fs::forget_times_unless_kept`): a server with no replicas, the shell,
+//! durably, and fails, naming them, where it cannot
+//! (`fs::forget_times_unless_kept`), as a database's open that keeps them
+//! does with those it cannot open or settle ([`remove_durably`]): a server
+//! with no replicas, the shell,
 //! an app -- and every open to write of a build of this tree that keeps
 //! none at all, a 32-bit one or Windows's, by their name: this module is
 //! not built there. A release from before the times (v0.2.0 and earlier)
@@ -305,7 +317,10 @@ fn identity_of(db: &File) -> io::Result<Identity> {
 }
 
 /// Whether `db` is the file `id` names: the same device and inode, and the
-/// same first bytes -- an inode a file let go of may be another's.
+/// same first bytes -- an inode a file let go of may be another's -- as
+/// many as the file held when the times began, up to 4 KiB: for a
+/// database a server made, its 8-byte signature, so by device and inode
+/// alone until the times begin over beside a longer file.
 fn is(db: &File, id: &Identity) -> bool {
     let Ok(m) = db.metadata() else {
         return false;
@@ -2972,7 +2987,22 @@ mod tests {
     // goes back: every open is 10 ms after whatever went before. An inode
     // given again to a file renamed into the place (`Run::gone`), a file
     // taken out of the place and put back, and a writer started again by
-    // its own process (`Writer::again`).
+    // its own process (`Writer::again`). Nor does it name, until now:
+    // every record is one write of 16 bytes, so a place and a write's
+    // number are one thing and an entry's `last` past the database's never
+    // decides; a power cut takes a page's version at one of 12 distances
+    // back from its newest (`BACK`), not any; after a history's first
+    // death nothing asserts that times are kept, the opens that kept them
+    // counted and printed, asserted in two pinned histories alone; the
+    // file never loses a record it held at an open, as `open_as`'s fsync
+    // holds it, so a base moved back never decides; a `Replace` is a copy
+    // of the same bytes, where a compact writes others at other places;
+    // and a binary keeping no times only appends, never cutting a torn
+    // tail. The removal that ends the times, the ring of another size, an
+    // entry outside its slot and a base moved back are held by the pinned
+    // tests above, and its own find -- an open syncing only where it cut
+    // an entry, 1 history in 30 000 (seed 17781), none of the default
+    // 5 000 -- by `an_open_killed_before_its_heads_fsync_leaves_no_cut_entry_to_count_again`.
 
     /// SplitMix64: every choice a history makes comes from its seed.
     struct Rng(u64);
