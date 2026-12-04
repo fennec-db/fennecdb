@@ -751,11 +751,13 @@ and the replica goes elsewhere. It is looked at as below, and the move is
 run again once it is gone.
 
 **Remove `<t>.instance` when you replace a tenant's file by hand.** The
-identity is bound to the file's device, inode and birth time; where the
-node reads no birth time -- every Linux release binary, and file systems
-keeping none -- or the node that wrote the sidecar read none, to its device
-and inode alone, and a file copied into place after
-an `rm` may be given
+identity is bound to the file's inode and birth time (on Windows its
+volume too; on Linux and macOS never its device number, which a restart
+may change -- a volume attached again, disks probed in another order);
+where the node reads no birth time -- every Linux release binary, and file
+systems keeping none -- or the node that wrote the sidecar read none, to
+its inode alone, and a file copied into place after an `rm`, or one of
+another file system a link is pointed at, may be given
 the inode of the one it replaced -- and with the sidecar kept, its
 identity, which a router's reclaim or follow would then act on. Every way
 the node removes or replaces a file, and `fennec restore` and `fennec
@@ -1265,14 +1267,15 @@ account alone, and another account is refused it -- and the command with it
 file the folder's rules do not reach), where on Linux the directory's write
 permission is enough.
 
-**A tenant's hook secrets set aside**: a node that cannot read a tenant's
-`<t>.hooks` as it starts -- cut short or changed by hand, written by a later
-release and met after a downgrade, or its tenant's file not looked at for
-another reason than its not being there (a directory the node may not
-search, an I/O error) -- renames it `<t>.hooks.unread` (`.unread.2` and on,
-never over one) and logs ``tenant `<t>`'s hook secrets ...: set aside as
-<path>, which nothing reads``; the tenant's hooks are answered 401 until set
-again. Only a tenant's file that is not there makes its set one to put away.
+**A tenant's hook secrets set aside**: a node that does not take a
+tenant's `<t>.hooks` as the tenant's -- cut short or changed by hand,
+written by a later release and met after a downgrade, naming another file
+than the tenant's or none (the file replaced or removed by hand), or its
+tenant's file not looked at (a directory the node may not search, an I/O
+error) -- as it starts, as the tenant opens or before a hook of it is
+changed, renames it `<t>.hooks.unread` (`.unread.2` and on, never over
+one) and logs ``tenant `<t>`'s hook secrets ...: set aside as <path>, which
+nothing reads``; the tenant's hooks are answered 401 until set again.
 The file holds the secrets, mode 0600 (on Windows an ACL granting the node's
 account alone). Nothing reads or removes it: it stays through a delete and a
 re-creation of the tenant, and on the source node of a move, which does not

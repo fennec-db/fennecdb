@@ -296,11 +296,13 @@ frozen for a move.</p>
 <p>A tenant's set belongs to its file. Its <code>&lt;tenant&gt;.hooks</code>
 goes with the file at a delete, and a create, a follow or a restore of the
 tenant puts away a set left beside the place, so a set never arms a later
-tenant of the name. The set names its file by device and inode, and by its
-birth time where the node that wrote the set and the node reading it both
-read one: a node moved between a release's Linux binary, which reads none,
-and a build of your own keeps its tenants' sets. A set the node has set aside (<a href="#set-aside">below</a>)
-is not its set and stays. A <a
+tenant of the name. The set names its file by its inode, and by its birth
+time where the node that wrote the set and the node reading it both read
+one: a node moved between a release's Linux binary, which reads none, and
+a build of your own keeps its tenants' sets, and so does a node started
+again with its volume under another device number, as a volume attached
+again or a disk probed in another order may be. A set the node has set
+aside (<a href="#set-aside">below</a>) is not its set and stays. A <a
 href="/docs/replication">restore</a> brings the statements back and no secret:
 the tenant's hooks are answered 401 until their secrets are set again —
 one put in place under a running node too, whose set in memory the
@@ -316,14 +318,15 @@ the folder's rules do not reach be deleted) or the node's account, and is
 refused otherwise, where on Linux and macOS the folder's write permission
 is enough.</p>
 
-<p id="set-aside">A set the node cannot read as it starts is set aside,
-never removed: the router keeps no copy of a secret, so the file may hold
-the only one. That is a <code>&lt;tenant&gt;.hooks</code> cut short or
-changed by hand, one a later version wrote, met after a downgrade, and one
-whose tenant's file the node could not look at for another reason than
-its not being there — a directory on its way the node may not search, an
-I/O error. Only a tenant's file that is not there makes its set one to put
-away. The node renames the set to <code>&lt;tenant&gt;.hooks.unread</code>
+<p id="set-aside">A set the node does not take as its tenant's is set
+aside, never removed: the router keeps no copy of a secret, so the file may
+hold the only one. That is a <code>&lt;tenant&gt;.hooks</code> cut short or
+changed by hand, one a later version wrote, met after a downgrade, one
+naming another file than the tenant's or none — the tenant's file replaced
+or removed by hand — and one whose tenant's file the node could not look
+at, behind a directory the node may not search or an I/O error. The node
+sets it aside as it starts, as the tenant opens, or before a hook of the
+tenant is changed. It renames the set to <code>&lt;tenant&gt;.hooks.unread</code>
 (<code>.unread.2</code> and on where one is there), never writing over one,
 and logs where (<code>tenant `acme`'s hook secrets ...: set aside as
 .../acme.hooks.unread, which nothing reads</code>); the tenant's hooks are

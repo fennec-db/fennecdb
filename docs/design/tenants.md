@@ -796,7 +796,9 @@ the node did not hold it -- made again by a binary from before this one,
 which deletes the file and leaves the sidecar; restored by `fennec
 restore`; put there by hand -- is another file under an old identity, so
 the sidecar names the file it was written for, its device, inode and birth
-time (`Metadata::created`), 0 where the file system keeps none. On Windows
+time (`Metadata::created`), 0 where the file system keeps none, held to the
+inode and the birth time and on a Unix no longer to the device (*A device
+number is the boot's*, below). On Windows
 the device and inode are the file's volume serial and its id there, read
 with its creation time through one handle opened for no access
 (`fennec_abi::lock::file_id`): bound by its creation time alone, as it was
@@ -869,9 +871,10 @@ secret was set again. 0.2.0 has it between its own musl and glibc builds:
 the birth time was bound in #454, `<t>.hooks` in #507, both first
 released in 0.2.0. So every comparison of two bindings -- the identity's
 (`carried`, `held`, `closing`) and the hook set's (`Store::read`,
-`opened`, `settle`, `rebind`) -- is `instance::same`: the same device and
-inode, and the same birth time where both name one; where either names
-none, the device and inode alone, the inode not 0. What that gives up is
+`opened`, `settle`, `rebind`) -- is `instance::same`: the same inode, and
+the same birth time where both name one; where either names none, the
+inode alone, not 0 (and the same device, until *A device number is the
+boot's* below took it out on a Unix). What that gives up is
 the birth time's check where one side has none, the check every Linux
 release binary already makes of every sidecar it reads: device and inode,
 the sidecar put away before its file goes (above). One written and read
@@ -903,6 +906,93 @@ release binaries are musl too: they write and read every birth time as 0,
 and the guard the birth time gives against a reused inode has never been
 on in a shipped Linux binary -- device and inode, the sidecar put away
 before its file goes (above), are what a Linux release holds.
+
+**A device number is the boot's, not the file's.** Every comparison of two
+bindings held the device too, and a Unix device number names a file
+system as this boot mounted it, not the file: a cloud volume attached
+again after its node went down, device-mapper minors, NVMe or SCSI probe
+order with more than one disk, a dynamic major after a kernel change, and
+every file system with anonymous device numbers (btrfs subvolumes, ZFS,
+NFS, overlayfs) can give the same file another `st_dev` after a restart.
+In Docker Desktop's Linux VM one file kept its inode across four
+stop/starts while its device was 62, then 64 once another container
+started first, then 62 again. A tenant node started so met every binding
+as another file's: it forgot every identity -- a router naming the one it
+learned took no file back, and the node's listings carried none -- and
+unlinked every `<t>.hooks`, of which no router keeps a copy, a webhook
+consumer's every delivery 401 until its secret was set again. Nothing had
+been written wrongly. Found on 2026-12-04 by a review of #730 (the sync
+log, named since by its inode and a print of the file's bytes, never by
+the device), by reading; no report from the field. So on a Unix
+`instance::same` holds the inode, and the birth time where both sides name
+one, and never the device, which is still written: the layouts stay
+`1 <id> <device> <inode> <birth ns> <n|f>` and
+`1 <device> <inode> <birth ns>`, which 0.2.0 reads and compares as written
+-- on the boot that wrote it, the device it reads.
+
+What that refuses is what it refused. Every later file at the tenant's
+place is on the file system the one before was on -- made there, or
+renamed in, a rename never crossing one (`EXDEV`) -- so under the one
+device number, which never told the two apart. A file renamed over the
+tenant's has another inode, both existing as the rename lands; a file made
+there once the tenant's went may be given its inode (ext4 gives a freed
+inode again), told by its birth time where both name one and otherwise by
+the sidecar put away before the file went (above), the device the same
+either way. A file made something else -- a follow, a promotion -- is
+refused by its role and by the stamp or put-away each makes, never by the
+binding. What the list left to the operator gains is a file of another
+file system put at the place by hand -- a link at `<t>.fennec` pointed
+elsewhere, a mount over it -- given the inode the sidecar names, where one
+side reads no birth time: the device refused it only where the two numbers
+differed, and it is a file replaced by hand, whose sidecars the operator
+removes with it. A tenants directory copied onto another file system
+(`cp -a`, a restore) has new inodes and birth times: refused where both
+sides name one, and where none is read carried only to a copy given the
+very inode, which is the same tenant's file byte for byte; a volume's
+snapshot attached elsewhere keeps both, and is the same file, which the
+device refused only where its number happened to differ. Carried so, a
+hook set verifies the tenant's own sender's events into the tenant's own
+copy, which a restore by copy wants, no router being able to give a secret
+back; an identity is recorded by the router per tenant and node (`files`,
+keyed `<tenant>/<node>`: `placed_instance`, `leftovers`) and named to a
+node only as that node's -- a reclaim, a follow over a file found -- so of
+two nodes holding one identity each is asked only of what the router
+recorded there: the copy's node, recorded under another or none, keeps its
+file, reported as any file the router did not note. On Windows the device
+is the volume's serial, written into the volume as it is formatted and
+read back at each mount, which no boot, disk order or drive letter
+changes: still compared.
+
+**A set naming another file is set aside, never removed**
+(`Store::set_aside`, `<t>.hooks.unread`): as the node starts, as the
+tenant opens, and before an admin route changes or exports it
+(`Store::open`, `opened`, `settle`; [named-statements.md](named-statements.md#where-the-secret-lives)).
+Unlinking bought no safety: a set arms from memory alone, which only
+`<t>.hooks` fills, so one renamed aside arms nothing, a later file of the
+name included, as one unlinked did; and a judgment gone wrong -- this one
+-- unlinked the only copy. An identity naming another file is still
+forgotten at a close: the router holds it, and one left beside a file it
+does not name could be carried by a later file given that inode. A close or
+a rebind finding the same file leaves either sidecar as written, so it
+keeps the device of the boot that wrote it until a write of its own. Left:
+0.2.0 run again after a downgrade, on a boot that numbered its volume
+anew, compares the device as written and puts its sets away, its own fault.
+Rejected: *`statfs`'s `f_fsid` in the device's place*, derived from the
+device number itself on XFS and others, a second call at every open, and a
+field 0.2.0 would compare against `st_dev`; *the device written into the
+sidecar again as a node meets it*, a write at the close of every tenant
+after a renumbering, which buys only that downgrade. The tests:
+`instance::tests::a_sidecar_names_its_file_under_another_device_number`
+and `tests/tenant_hooks.rs`'s
+`a_tenants_identity_and_secrets_survive_a_restart_under_another_device_number`,
+the sidecars rewritten to name another device than the one the node reads,
+which is what a renumbered volume shows it: the identity and the set held,
+a delivery taken, a reclaim naming the identity taking the file, both
+sidecars left as written; another tenant's file replaced by hand, under
+sidecars naming no birth time, carries neither, its set set aside whole.
+What a request runs is the same `stat` at an open and one comparison
+fewer; `fennec-server` (aarch64-apple-darwin, release, default features)
+is 7 322 608 bytes before and after, its `__text` 896 bytes smaller.
 
 An open notes the file's binding as it takes it, one
 `stat` (`Tenant::bound`, moved by a stamp while open); the open file
