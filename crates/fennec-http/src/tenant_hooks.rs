@@ -24,7 +24,9 @@
 //! a deleted tenant left -- a failed remove, a crash between two removals,
 //! a binary from before -- never arms a later tenant of its name; and set
 //! aside, never removed, a set a binding judged wrongly keeps its secrets
-//! for its operator, of which no router keeps a copy. The node's own
+//! for its operator, of which no router keeps a copy -- its line asking
+//! that they be set again from it only onto a file that is the tenant's
+//! own, which the node cannot tell from another owner's. The node's own
 //! renames -- a `compact`, a checkpoint, a follower taking its primary's
 //! image -- carry the binding to the file they made, from the binding the
 //! open found alone: at the tenant's close and the node's shutdown, as
@@ -124,11 +126,30 @@ pub struct Store {
 /// the entry it changes.
 type Changing<'a> = MutexGuard<'a, ()>;
 
-/// Why a sidecar was not taken as the node started -- it does not read, it
-/// names another file than the tenant's or none, or the tenant's file
-/// could not be looked at -- each set aside, never removed
-/// ([`Store::set_aside`]).
-type Unread = &'static str;
+/// Why a sidecar is not taken as the tenant's, each set aside, never
+/// removed ([`Store::set_aside`]), and said apart in its log line.
+#[derive(Clone, Copy)]
+enum Unread {
+    /// It does not read, or the tenant's file could not be looked at:
+    /// nothing says it is not the tenant's set.
+    Unread(&'static str),
+    /// It names another file than the tenant's, or none: the tenant's own
+    /// file restored or copied by hand, or a compact a power loss kept
+    /// from rebinding -- or another owner's file of the name, made after
+    /// the tenant went, into which the set's secrets, set again, would
+    /// verify the first owner's deliveries. The node cannot tell which;
+    /// its log line asks the operator to ([`ASKED`]).
+    Bound(&'static str),
+}
+
+/// What the line setting aside a set naming another file, or none, asks of
+/// its operator, who alone can tell the tenant's own file from another
+/// owner's: set again onto another's, the set arms the very tenant its
+/// binding refused. Until such a set was set aside rather than unlinked, a
+/// set aside was only ever the tenant's, and the runbook's "set the hooks
+/// again from it" asked nothing more.
+const ASKED: &str = "set them again from it only if the file there is the tenant's own, \
+                     restored or copied, and remove it if the file is another owner's";
 
 struct Entry {
     set: Arc<Set>,
@@ -327,15 +348,16 @@ impl Store {
 
     /// The sidecar read and held to the file it names, or why not.
     fn read(&self, name: &str) -> Result<Entry, Unread> {
-        let text = std::fs::read_to_string(self.path(name)).map_err(|_| "could not be read")?;
+        let text = std::fs::read_to_string(self.path(name))
+            .map_err(|_| Unread::Unread("could not be read"))?;
         let mut lines = text.splitn(3, '\n');
         let mut first = lines.next().unwrap_or("").split(' ');
         if first.next() != Some(LAYOUT) {
-            return Err("are of a layout this node does not read");
+            return Err(Unread::Unread("are of a layout this node does not read"));
         }
         let mut n = || first.next()?.parse::<instance::Word>().ok();
         let (Some(dev), Some(ino), Some(born)) = (n(), n(), n()) else {
-            return Err("name no file it can read");
+            return Err(Unread::Unread("name no file it can read"));
         };
         let bound = (dev, ino, born);
         // A set naming another file than the one at the tenant's place, or
@@ -350,11 +372,11 @@ impl Store {
         // handle's sharing refuses (`fennec_abi::lock::file_id`).
         match instance::binding(&self.file(name)) {
             Ok(now) if instance::same(bound, now) => {}
-            Ok(_) => return Err("name another file than the tenant's"),
+            Ok(_) => return Err(Unread::Bound("name another file than the tenant's")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err("lie beside no file of the tenant")
+                return Err(Unread::Bound("lie beside no file of the tenant"))
             }
-            Err(_) => return Err("name a file the node could not look at"),
+            Err(_) => return Err(Unread::Unread("name a file the node could not look at")),
         }
         // The version line is a reader's: the set holds its own.
         let set = lines.nth(1).unwrap_or("");
@@ -364,8 +386,8 @@ impl Store {
                 bound,
                 held: 0,
             }),
-            Ok(None) => Err("hold no hook"),
-            Err(_) => Err("hold a set that does not read"),
+            Ok(None) => Err(Unread::Unread("hold no hook")),
+            Err(_) => Err(Unread::Unread("hold a set that does not read")),
         }
     }
 
@@ -435,10 +457,16 @@ impl Store {
     /// tenants' every secret removed. Nothing reads a file set aside, so it
     /// arms nothing, as one unlinked would: no later file of the name is
     /// armed by it. Its operator reads it, sets the hooks again and removes
-    /// it. One that cannot be renamed is left where it is, unread, and
-    /// said: a `PUT` then writes over it; one no longer there -- a restore
-    /// put it away before the open met its set in memory -- is said so.
-    fn set_aside(&self, _: &Changing<'_>, name: &str, why: &str) {
+    /// it -- one naming another file or none set again only onto a file
+    /// that is the tenant's own, which its line asks ([`ASKED`]). One that
+    /// cannot be renamed is left where it is, unread, and said: a `PUT`
+    /// then writes over it; one no longer there -- a restore put it away
+    /// before the open met its set in memory -- is said so.
+    fn set_aside(&self, _: &Changing<'_>, name: &str, why: Unread) {
+        let (why, asked) = match why {
+            Unread::Unread(why) => (why, String::new()),
+            Unread::Bound(why) => (why, format!("; {ASKED}")),
+        };
         let path = self.path(name);
         let moved = (1..=1000)
             .map(|n| match n {
@@ -455,7 +483,7 @@ impl Store {
         match moved {
             Ok(aside) => crate::log!(
                 "tenant `{name}`'s hook secrets {why}: set aside as {}, which nothing reads, \
-                 and its hooks answer 401 until they are set again",
+                 and its hooks answer 401 until they are set again{asked}",
                 aside.display()
             ),
             Err(e) if e.kind() == io::ErrorKind::NotFound => crate::log!(
@@ -464,7 +492,7 @@ impl Store {
             ),
             Err(e) => crate::log!(
                 "tenant `{name}`'s hook secrets {why}, and could not be set aside: {e}; left \
-                 unread, and its hooks answer 401 until they are set again"
+                 unread, and its hooks answer 401 until they are set again{asked}"
             ),
         }
         self.write_map().remove(name);
@@ -504,7 +532,11 @@ impl Store {
                 return;
             }
         }
-        self.set_aside(&changing, name, "name another file than the one opened");
+        self.set_aside(
+            &changing,
+            name,
+            Unread::Bound("name another file than the one opened"),
+        );
     }
 
     /// Before a change or a read of `name`'s set through the admin routes,
@@ -524,7 +556,7 @@ impl Store {
             self.set_aside(
                 &self.changing(),
                 name,
-                "name another file than the tenant's",
+                Unread::Bound("name another file than the tenant's"),
             );
         }
     }
@@ -537,7 +569,7 @@ impl Store {
     /// that open did not find bound to its file, or set, is not carried; nor
     /// one replaced between the `stat` and the write -- a delete, a create,
     /// a `PUT` -- which its own writing bound. Synced: a binding lost to a
-    /// power loss names the file before, which the next start puts away. A
+    /// power loss names the file before, which the next start sets aside. A
     /// tenant holding no set pays a map's look.
     pub(crate) fn rebind(&self, name: &str, open: u64) {
         if !self.holds(name) {

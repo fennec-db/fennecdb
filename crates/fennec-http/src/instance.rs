@@ -524,7 +524,7 @@ mod tests {
     /// renamed into the place is another, and an identity put away as its
     /// file goes never comes back on a later one given the inode.
     #[test]
-    fn a_file_system_keeping_no_birth_time_binds_device_and_inode() {
+    fn a_file_system_keeping_no_birth_time_binds_the_inode() {
         use std::time::{Duration, UNIX_EPOCH};
         let unsupported = || Err(io::Error::from(io::ErrorKind::Unsupported));
         assert_eq!(birth(unsupported()), 0);
