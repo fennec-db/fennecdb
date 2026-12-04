@@ -72,10 +72,27 @@ pub struct FileSink {
     /// took the sink ([`Sink::set_durable`]) or rewrote it: a close appends
     /// a mark where this sink appended past it and an fsync covered
     /// everything ([`Drop`]) -- a file opened and closed with nothing
-    /// written gains no byte. `None` for a sink no database loaded, which
-    /// appends nothing of its own.
-    marks_past: Option<u64>,
+    /// written gains no byte. `NO_MARKS` for a sink no database loaded,
+    /// which appends nothing of its own: no durable point is past it.
+    marks_past: u64,
+    /// Where in the file the first byte appended went, or would have gone:
+    /// the file's end at the open, less what was appended before a rewrite
+    /// put another file in its place -- wrapping -- so that `origin +
+    /// appended` is where the appends end ([`Sink::appended_end`]), asked
+    /// with no lock: the disk's is held through every fsync.
+    ///
+    /// Kept within main's 88 bytes of the sink, `marks_past` a word rather
+    /// than an `Option` and this last, every other field where main has it:
+    /// at 96 bytes the sink went to musl's 112-byte class (a release's
+    /// allocator) from main's 96-byte one, and a primary under `--sync 250`
+    /// wrote 3-5% fewer rows than main's with no write doing more
+    /// (docs/design/replication.md, *What it costs*; the size held by
+    /// `the_file_sink_keeps_mains_size`).
+    origin: u64,
 }
+
+/// [`FileSink::marks_past`] where no database loaded the sink.
+const NO_MARKS: u64 = u64::MAX;
 
 /// What a [`FileSink`] holds that its file does not yet: the bytes
 /// appended, and before them the records handed over whole
@@ -324,6 +341,18 @@ pub fn beside(path: &Path, suffix: &str) -> PathBuf {
     name.push(".");
     name.push(suffix);
     PathBuf::from(name)
+}
+
+/// Whether `e`, an unlink's error, says no file can have the name it was
+/// given: one past the system's limit for a name or a path -- `.times`
+/// beside a file named in 250 to 255 bytes, or a path within 6 bytes of
+/// `PATH_MAX` -- `ENAMETOOLONG` on Linux and macOS, `ERROR_INVALID_NAME`
+/// or `ERROR_FILENAME_EXCED_RANGE` on Windows, each std's
+/// `InvalidFilename`. None is there, as where the unlink found none: taken
+/// for a removal that failed, every open to write of such a database was
+/// refused, where it opened with no times before they were kept.
+pub(crate) fn no_such_name(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::InvalidFilename
 }
 
 /// The side files whatever writes a database under `<file>.lock` writes
@@ -841,14 +870,21 @@ fn remove_synced(path: &Path) -> std::io::Result<()> {
 /// Removes the sync log beside `path` ([`crate::synclog`]), durably: what
 /// renames another file into a database's place -- a restore, a backup
 /// unsealed, a tenant's import -- does it first, so that the log of the
-/// file that was there is not applied to the new one. Nothing where the
-/// platform keeps no logs.
+/// file that was there is not applied to the new one. No log where the
+/// platform keeps none; the times beside the file go in every build.
 pub fn forget_sync_log(path: &Path) -> std::io::Result<()> {
+    // The times beside the file go too (`times.rs`): they name the file
+    // they were written beside, and each entry the bytes it was noted
+    // after, so no reader takes them for the file renamed in whether the
+    // removal lasts or not: it need not be durable. By their name, in a
+    // build that keeps none too (a 32-bit one, Windows's), which has no
+    // `times.rs` and puts files in a database's place all the same: the
+    // next to open that file may be a build that reads them.
+    let _ = std::fs::remove_file(beside(&resolved(path), "times"));
     #[cfg(unix)]
     return remove_synced(&crate::synclog::path_for(&resolved(path)));
     #[cfg(not(unix))]
     {
-        let _ = path;
         Ok(())
     }
 }
@@ -963,6 +999,22 @@ thread_local! {
     /// The fsyncs a file's sink ran on this thread, for a test that opens
     /// a database and holds no sink of its own to count them on.
     static FSYNCS_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
+    /// The fsyncs of a file as an open found it this thread ran
+    /// ([`existing_synced_here`]).
+    static EXISTING_SYNCED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many fsyncs of a file as its open found it this thread has run
+/// (`Sink::sync_existing`): what fennec-http's test holds a database's
+/// open to before its times are opened, whose first promise rests on it
+/// (`times.rs`, *Settled at the open*), and which no test of another
+/// crate sees otherwise.
+#[doc(hidden)]
+pub fn existing_synced_here() -> u64 {
+    EXISTING_SYNCED.with(|n| n.get())
 }
 
 impl FileSink {
@@ -1120,6 +1172,7 @@ impl FileSink {
         FileSink {
             pending: Arc::new(Mutex::new(Pending::default())),
             appended: 0,
+            origin: end,
             disk: Arc::new(Mutex::new(Disk {
                 file,
                 written: 0,
@@ -1138,7 +1191,7 @@ impl FileSink {
             mapping: None,
             behind: false,
             durable,
-            marks_past: None,
+            marks_past: NO_MARKS,
         }
     }
 
@@ -1243,6 +1296,7 @@ impl FileSink {
         // The file's fsync, what the earlier process left among it.
         disk.inherited = false;
         disk.end = end;
+        self.origin = end.wrapping_sub(disk.written);
         self.durable.store(end, Ordering::Release);
         #[cfg(unix)]
         disk.tail.reset(end);
@@ -1320,8 +1374,8 @@ impl FileSink {
     /// Another file took this one's place, durable to its end: a close
     /// marks it only once an fsync covered more.
     fn rewritten(&mut self) {
-        if let Some(past) = &mut self.marks_past {
-            *past = self.durable.load(Ordering::Acquire);
+        if self.marks_past != NO_MARKS {
+            self.marks_past = self.durable.load(Ordering::Acquire);
         }
     }
 
@@ -1404,7 +1458,7 @@ impl Sink for FileSink {
     fn set_durable(&mut self, at: u64) {
         self.durable.fetch_max(at, Ordering::AcqRel);
         let end = lock(&self.disk).end;
-        self.marks_past = Some(self.durable.load(Ordering::Acquire).max(end));
+        self.marks_past = self.durable.load(Ordering::Acquire).max(end);
     }
     /// Pending until the durability runs, however large: written here, a
     /// kept graph's record waited out any fsync under way as well. The
@@ -1482,6 +1536,7 @@ impl Sink for FileSink {
             drop(written);
             self.swap_in(&mut disk, named, &tmp)?;
         }
+        self.origin = disk.end.wrapping_sub(disk.written);
         drop(disk);
         self.rewritten();
         Ok(())
@@ -1523,6 +1578,7 @@ impl Sink for FileSink {
         self.swap_in(&mut disk, image, side)?;
         #[cfg(windows)]
         self.swap_in(&mut disk, named, side)?;
+        self.origin = disk.end.wrapping_sub(disk.written);
         drop(disk);
         self.rewritten();
         Ok(())
@@ -1619,6 +1675,7 @@ impl Sink for FileSink {
     fn sync_existing(&mut self) -> Result<()> {
         let mut disk = lock(&self.disk);
         disk.file.sync_data()?;
+        EXISTING_SYNCED.with(|n| n.set(n.get() + 1));
         disk.inherited = false;
         self.durable.store(disk.end, Ordering::Release);
         Ok(())
@@ -1649,6 +1706,10 @@ impl Sink for FileSink {
     fn close_log(&mut self) {
         #[cfg(unix)]
         self.let_log_go(&mut lock(&self.disk));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn appended_end(&self) -> Option<u64> {
+        Some(self.origin.wrapping_add(self.appended))
     }
 }
 
@@ -1715,7 +1776,8 @@ impl Drop for FileSink {
         if written.is_ok()
             && disk.failed.is_none()
             && durable == disk.end
-            && self.marks_past.is_some_and(|past| durable > past)
+            // Never past `NO_MARKS`: a sink no database loaded marks nothing.
+            && durable > self.marks_past
         {
             let _ = disk.file.write_all(&crate::engine::synced_mark());
         }
@@ -2064,6 +2126,16 @@ pub fn touch(m: &crate::store::Base, stop: &dyn Fn() -> bool) {
         }
     }
     std::hint::black_box(sum);
+}
+
+/// The first `len` bytes of `file`, mapped to be read: the records a
+/// replication feed reads from its database's file where its memory no
+/// longer holds them (fennec-http's `FileTail`), in the process that holds
+/// the file's `<file>.lock` -- so nothing cuts the file under it but a
+/// let-go in steps, which waits for every mapping ([`release`]).
+#[cfg(all(unix, target_pointer_width = "64"))]
+pub fn map_to_read(file: &File, len: usize) -> Result<Mapping> {
+    Mapping::of(file, len)
 }
 
 #[cfg(all(unix, target_pointer_width = "64"))]
@@ -3089,6 +3161,55 @@ fn open_into(
     open_in_memory_into(db, path, wrap)
 }
 
+/// The times beside the file removed where the sink that writes it from
+/// here keeps none ([`Sink::keeps_times`]) -- in a build that keeps none
+/// at all, a 32-bit or a Windows one, whatever its sink answers --
+/// durably, the directory synced where one was there: a writer that keeps
+/// none writes into the file with none, and kept, they were what times its
+/// writes after a power cut that took the unlink. Their entries name the
+/// bytes they were noted after, and a write a kill lost, made again byte
+/// for byte by this writer, is those bytes: left, the entry noted for the
+/// lost one held once a writer that keeps times next opened the file, and
+/// gave what lay at its writes' numbers their times, as it does after a
+/// release from before the times, which removes nothing (`times.rs`,
+/// *What they cannot settle*). Removed, a reader behind meets no file at
+/// all. By their name: a build that keeps none has no `times.rs`.
+///
+/// Where they cannot be removed -- a writer of the database's group in a
+/// directory only their owner may write, a sticky one, a handle on
+/// Windows that refuses the delete -- or their removal made durable, the
+/// open fails, naming them, before it writes anything: written on, the
+/// file came to hold that byte-for-byte write beside them, as after such
+/// a release. The operator removes them. None there -- not found, or a
+/// name no file can have ([`no_such_name`]) -- nothing is synced: an
+/// app's every open would pay a directory's fsync for nothing, and a kill
+/// between an open's unlink and its directory's sync is the one window
+/// that leaves the removal to the file system.
+fn forget_times_unless_kept(sink: &dyn Sink, path: &Path) -> Result<()> {
+    // Asked only where the build keeps times: fennec-http's `Tee` answers
+    // that it keeps them in every build, and `Sink` has no such question
+    // on the browser's target, which this file is built for too.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    if sink.keeps_times() {
+        return Ok(());
+    }
+    let _ = sink;
+    let times = beside(&resolved(path), "times");
+    match std::fs::remove_file(&times) {
+        Ok(()) => sync_dir(&times).map_err(|e| {
+            crate::error::Error::Io(format!(
+                "cannot make the removal of {} durable: {e}",
+                times.display()
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || no_such_name(&e) => Ok(()),
+        Err(e) => Err(crate::error::Error::Io(format!(
+            "cannot remove {}: {e}",
+            times.display()
+        ))),
+    }
+}
+
 /// Opens a fennecdb file (creating it when missing) and reads it into memory,
 /// records and all; a last record a crash cut short is cut off the file.
 /// What a network file system wants, whose read errors a mapping would turn
@@ -3113,7 +3234,10 @@ fn open_in_memory_into(
             db.cut_to(end);
         }
     }
-    db.set_sink(wrap(Box::new(sink))?);
+    let at = sink.path().to_path_buf();
+    let sink = wrap(Box::new(sink))?;
+    forget_times_unless_kept(&*sink, &at)?;
+    db.set_sink(sink);
     Ok(db)
 }
 
@@ -3165,7 +3289,10 @@ fn open_mapped_into(
         let end = sink.cut(whole, db.marks_cut())?;
         db.cut_to(end);
     }
-    db.set_sink(wrap(Box::new(sink))?);
+    let at = sink.path().to_path_buf();
+    let sink = wrap(Box::new(sink))?;
+    forget_times_unless_kept(&*sink, &at)?;
+    db.set_sink(sink);
     Ok(db)
 }
 
@@ -3291,6 +3418,183 @@ impl Sink for ReadOnly {
 mod tests {
     use super::*;
 
+    /// The sink every write appends through stays main's 88 bytes, a block
+    /// in musl's 96-byte class (a release's allocator: `n + 4` bytes or
+    /// more). With `origin` beside an `Option` for `marks_past` it was 96,
+    /// in the 112-byte class, and a primary under `--sync 250` wrote 3-5%
+    /// fewer rows than main's with no write doing more; packed, as main's
+    /// (docs/design/replication.md, *What it costs*). Unix's: Windows's
+    /// paths are a word larger, and its allocator is not musl's.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_file_sink_keeps_mains_size() {
+        let size = std::mem::size_of::<FileSink>();
+        assert!(
+            size <= 88,
+            "the file's sink is {size} bytes, past main's 88"
+        );
+    }
+
+    /// An open to write whose sink keeps no times removes those beside the
+    /// file, in every build, one that keeps none at all among them (a
+    /// 32-bit one, Windows's), where they went by `times.rs`'s own name
+    /// for them and so stayed: the writes this open makes go into the file
+    /// with no time, and one of them made byte for byte in the place of a
+    /// write a kill lost is the bytes that write's entry was noted after.
+    /// In such a build a sink that says it keeps them keeps none either,
+    /// as fennec-http's `Tee` says in every build, and they go as well;
+    /// where the build keeps times, that sink's are left to it. An open
+    /// that only reads leaves them.
+    #[test]
+    fn an_open_whose_sink_keeps_no_times_removes_them() {
+        struct Keeping(Box<dyn Sink>);
+        impl Sink for Keeping {
+            fn append(&mut self, bytes: &[u8]) -> Result<()> {
+                self.0.append(bytes)
+            }
+            fn rewrite(&mut self, bytes: &[u8]) -> Result<()> {
+                self.0.rewrite(bytes)
+            }
+            fn keeps_times(&self) -> bool {
+                true
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("fennecdb-fs-times-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file of its own for each open, and times beside it as a writer
+        // before left them. No name removed is made again: on Windows a
+        // removed file can keep its name until its last handle is closed,
+        // a scanner's too, and making it again is refused till then.
+        let left = |name: String| {
+            let path = dir.join(name);
+            drop(open(&path).unwrap());
+            let times = beside(&path, "times");
+            std::fs::write(&times, b"a writer's before this one").unwrap();
+            (path, times)
+        };
+        let (path, times) = left("read.fennec".into());
+        drop(open_read_only(&path).unwrap());
+        assert!(times.exists(), "an open to read removed the times");
+        for mapped in [true, false] {
+            let (path, times) = left(format!("none-{mapped}.fennec"));
+            drop(open_with(&path, mapped, Box::new(Ok)).unwrap());
+            assert!(
+                !times.exists(),
+                "an open keeping no times left them, mapped {mapped}"
+            );
+            let (path, times) = left(format!("says-{mapped}.fennec"));
+            let keeping = |s| Ok(Box::new(Keeping(s)) as Box<dyn Sink>);
+            drop(open_with(&path, mapped, Box::new(keeping)).unwrap());
+            assert_eq!(
+                times.exists(),
+                cfg!(all(unix, target_pointer_width = "64")),
+                "an open whose sink says it keeps times, mapped {mapped}: left only where \
+                 the build keeps any"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An open to write that keeps no times and cannot remove them -- here
+    /// in a directory it may not write, as a writer of the database's
+    /// group meets one only its owner may -- fails, naming them, before it
+    /// writes anything: gone on, a write it made byte for byte in the
+    /// place of one a kill lost was what the lost write's entry was noted
+    /// after, and a later server gave it that write's time. Removing them
+    /// is the operator's. Skipped where the directory refuses no write, as
+    /// to root.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_that_keeps_no_times_and_cannot_remove_them_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("fennecdb-fs-times-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.fennec");
+        drop(open(&path).unwrap());
+        let times = beside(&path, "times");
+        std::fs::write(&times, b"a writer's before this one").unwrap();
+        let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        if std::fs::write(dir.join("probe"), b"").is_ok() {
+            mode(0o755).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!(
+                "an_open_that_keeps_no_times_and_cannot_remove_them_fails: skipped, the \
+                 directory refuses no write here (root)"
+            );
+            return;
+        }
+        let before = std::fs::read(&path).unwrap();
+        for mapped in [true, false] {
+            let refused = match open_with(&path, mapped, Box::new(Ok)) {
+                Ok(_) => panic!("an open that could not remove the times went on, mapped {mapped}"),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                refused.contains(&format!("cannot remove {}", times.display())),
+                "{refused}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "the file written");
+            assert!(times.exists());
+        }
+        mode(0o755).unwrap();
+        drop(open_with(&path, true, Box::new(Ok)).unwrap());
+        assert!(!times.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An open to write that keeps no times, whose unlink of them its
+    /// directory's sync cannot make durable -- here a directory it may
+    /// write but not read, which no descriptor opens -- fails, naming
+    /// them, before it writes anything: gone on, a power cut could undo
+    /// the unlink, and a write this open made byte for byte in the place
+    /// of one a kill lost was what the lost write's entry was noted
+    /// after. Skipped where the directory opens all the same, as to root.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_that_keeps_no_times_and_cannot_make_their_removal_durable_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("fennecdb-fs-times-unsynced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.fennec");
+        drop(open(&path).unwrap());
+        let times = beside(&path, "times");
+        let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+        mode(0o300).unwrap();
+        if File::open(&dir).is_ok() {
+            mode(0o755).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!(
+                "an_open_that_keeps_no_times_and_cannot_make_their_removal_durable_fails: \
+                 skipped, the directory opens here (root)"
+            );
+            return;
+        }
+        let before = std::fs::read(&path).unwrap();
+        for mapped in [true, false] {
+            std::fs::write(&times, b"a writer's before this one").unwrap();
+            let refused = match open_with(&path, mapped, Box::new(Ok)) {
+                Ok(_) => panic!("an open whose removal was not durable went on, mapped {mapped}"),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                refused.contains(&format!(
+                    "cannot make the removal of {} durable",
+                    times.display()
+                )),
+                "{refused}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "the file written");
+        }
+        mode(0o755).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A record appended in parts -- a replica's, its claim made this
     /// file's -- is never split by a durability, which a syncer runs after
     /// the database's lock is let go, beside the next append: every point
@@ -3377,6 +3681,73 @@ mod tests {
         assert_eq!((*mapping).as_ref(), &[7u8; 100][..]);
         assert_eq!(std::fs::read(&path).unwrap()[108..], [1, 2, 3]);
         drop(sink);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where a sink says its appends end (`Sink::appended_end`) is where
+    /// they end, once an open cut a torn tail -- marked or not -- and once
+    /// another file took the place, a rewrite under the lock or an image
+    /// adopted, a record handed over among the appends too: `origin` is
+    /// set anew at each. Every time kept beside the file is bound to that
+    /// place and the 8 bytes before it (`times::Mark`, fennec-http's
+    /// `Tee::mark`), taken before the bytes are written, so the file holds
+    /// the mark once they are. Left at the length the open found, each
+    /// entry of that open names a place the file holds other bytes at, or
+    /// none, and times nothing: a primary killed in the middle of an
+    /// append and killed again sends every replica behind it an image,
+    /// what the times are kept to spare it, and says nothing.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_sink_says_where_its_appends_end_after_a_cut_and_a_file_put_in_its_place() {
+        let dir = std::env::temp_dir().join(format!("fennecdb-fs-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // `record` appended, or handed over, and a mark taken as a `Tee`
+        // takes one, its bytes not yet in the file: written, the file ends
+        // at the mark, in its 8 bytes.
+        let noted = |sink: &mut FileSink, record: &[u8], handed: bool, after: &str| {
+            match handed {
+                true => sink.append_deferred([&[0u8; 3][..], record].concat(), 3),
+                false => sink.append(record),
+            }
+            .unwrap();
+            let mark = crate::times::Mark {
+                end: sink.appended_end().unwrap(),
+                tail: u64::from_le_bytes(record[record.len() - 8..].try_into().unwrap()),
+            };
+            sink.sync().unwrap();
+            let file = std::fs::read(sink.path()).unwrap();
+            assert!(
+                mark.held_by(&file) && mark.end == file.len() as u64,
+                "after {after} the sink said its appends end at {}, and the file ends at {}: \
+                 no time noted there is the file's",
+                mark.end,
+                file.len()
+            );
+        };
+        for marked in [false, true] {
+            let path = dir.join(format!("end-{marked}.fennec"));
+            // Whole records, then a torn one: 23 bytes, not a mark's 8,
+            // which a marked cut would put the end back at.
+            std::fs::write(&path, [&[7u8; 300][..], &[9u8; 23]].concat()).unwrap();
+            let (mut sink, _) = FileSink::open(&path).unwrap();
+            sink.cut(300, marked).unwrap();
+            noted(&mut sink, b"after the cut", false, "a cut");
+            noted(&mut sink, b"handed over", true, "a record handed over");
+            // An image no longer than what was appended, some of it still
+            // pending, which the image holds: the place wraps.
+            sink.append(b"pending, in the image").unwrap();
+            sink.rewrite_with(&mut |out| out.write(&[5u8; 17])).unwrap();
+            noted(&mut sink, b"after the rewrite", false, "a rewrite");
+            let side = sink.side().unwrap();
+            let image = create_private(&side).unwrap();
+            (&image).write_all(&[6u8; 1234]).unwrap();
+            image.sync_all().unwrap();
+            sink.append(b"pending, in the image").unwrap();
+            sink.adopt(&side, &image).unwrap();
+            noted(&mut sink, b"after the image", false, "an image adopted");
+            drop(sink);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

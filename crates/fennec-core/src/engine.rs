@@ -946,6 +946,208 @@ pub fn writes_in(record: &[u8]) -> Result<u64> {
     }
 }
 
+/// Where a reader of a file's writes stands ([`tail_find`],
+/// [`tail_read`]): at byte `pos`, just after the record holding write
+/// `seq`, or at the image's end with `seq` its last write.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TailAt {
+    pub pos: usize,
+    pub seq: u64,
+}
+
+/// The writes a write's record of kind `kind` holds, as [`writes_in`]
+/// counts them, from its body: what a walk of a file's tail counts with.
+/// Not `writes_in` itself: a third caller of it had the release build's LTO
+/// stop inlining it into fennec-http's `Feed::push`, a call more on every
+/// write a primary makes, read off the binary again with this walk calling
+/// it (docs/design/replication.md#a-writes-time).
+#[cfg(not(target_arch = "wasm32"))]
+fn writes_of(kind: u8, body: &[u8]) -> Result<u64> {
+    match kind {
+        REC_DATA => frames_in(body),
+        REC_BLOCK => {
+            let mut n = 0;
+            each_inner(body, &mut |kind, _, inner| {
+                n += match kind {
+                    REC_DATA => frames_in(inner)?,
+                    _ => 1,
+                };
+                Ok(())
+            })?;
+            Ok(n)
+        }
+        _ => Ok(1),
+    }
+}
+
+/// A write's record as a feed holds it, the writes in it, and where it
+/// ends in the file ([`tail_step`]).
+#[cfg(not(target_arch = "wasm32"))]
+type TailRecord<'a> = (std::borrow::Cow<'a, [u8]>, u64, usize);
+
+/// The next write's record after byte `from` of a file -- as a feed holds
+/// it: a land and the spills it names as the one block record a replica
+/// applies ([`landed_block`]) -- with the writes it holds and where it
+/// ends. What is no write (the history, a graph, a close's mark, a spill
+/// on its own) is passed over; `None` at the file's end.
+#[cfg(not(target_arch = "wasm32"))]
+fn tail_step(bytes: &[u8], from: usize) -> Result<Option<TailRecord<'_>>> {
+    use std::borrow::Cow;
+    let mut pos = from;
+    // The spills since the last write, as the load keeps them: a land takes
+    // the ones it names, by where their bodies lie.
+    let mut spills: Vec<(usize, usize)> = Vec::new();
+    while pos < bytes.len() {
+        let start = pos;
+        let r = record_at(bytes, &mut pos)?;
+        match r.kind {
+            REC_CREATE | REC_DROP | REC_ALTER | REC_FIELDS | REC_STATEMENT | REC_DATA
+            | REC_BLOCK => {
+                let rec = &bytes[start..pos];
+                return Ok(Some((Cow::Borrowed(rec), writes_of(r.kind, r.body)?, pos)));
+            }
+            REC_SPILL => spills.push((r.body_at, r.body.len())),
+            REC_LAND => {
+                let (named, _) = land_parts(r.body)?;
+                let mut bodies = Vec::with_capacity(named.len());
+                for (at, len) in named {
+                    let Some(&(s, n)) = spills
+                        .iter()
+                        .find(|s| s.0 as u64 == at && s.1 as u64 == len)
+                    else {
+                        return Err(Error::Corrupt(
+                            "a land names a spill the file does not hold".into(),
+                        ));
+                    };
+                    bodies.push(&bytes[s..s + n]);
+                }
+                let block = landed_block(&bodies, &bytes[start..pos])?;
+                let writes = writes_of(REC_BLOCK, record_at(&block, &mut 0)?.body)?;
+                return Ok(Some((Cow::Owned(block), writes, pos)));
+            }
+            REC_HISTORY | REC_GRAPH | REC_NEXTID | REC_SYNCED | REC_SEQ => {}
+            k => {
+                return Err(Error::Corrupt(format!(
+                    "a record of kind {k} after a file's image"
+                )))
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Where the record holding write `next` begins among the records after a
+/// file's image -- `bytes`, the file as far as it is durable -- as the
+/// place just after the write before it, which is `next - 1` where a
+/// record begins at `next` and before it where a block's record holds it.
+/// `None` where the image holds it, or the file holds no write that far.
+/// The records an image holds are never read: the walk starts at its end.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn tail_find(bytes: &[u8], next: u64) -> Result<Option<TailAt>> {
+    if bytes.len() < MAGIC.len() || bytes[..MAGIC.len()] != MAGIC[..] {
+        return Err(Error::Corrupt("invalid fennecdb signature".into()));
+    }
+    let mut pos = MAGIC.len();
+    let mut seq = 0;
+    // The image's counter header: its last write and where its body ends.
+    // A file without one counts every record, as its load does.
+    if bytes.get(pos) == Some(&REC_SEQ) {
+        let r = record_at(bytes, &mut pos)?;
+        seq = u64::from_le_bytes(r.body[..8].try_into().unwrap());
+        let len = u64::from_le_bytes(r.body[8..16].try_into().unwrap());
+        pos = pos.saturating_add(len as usize);
+    }
+    if next <= seq {
+        return Ok(None);
+    }
+    tail_walk(bytes, TailAt { pos, seq }, next)
+}
+
+/// [`tail_find`] from `from`, a place a walk of the same file reached
+/// before -- where a record after the image begins, `from.seq` the last
+/// write before it -- where it lies before `next`: a reader paging on
+/// walks from where its last page ended rather than from the image's end
+/// (fennec-http's `Feed::file_tail`). From the image's end otherwise. The
+/// caller holds `from` to the file: a place in another is no place here.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn tail_find_from(bytes: &[u8], from: Option<TailAt>, next: u64) -> Result<Option<TailAt>> {
+    match from {
+        Some(at) if at.seq < next && at.pos >= MAGIC.len() && at.pos <= bytes.len() => {
+            tail_walk(bytes, at, next)
+        }
+        _ => tail_find(bytes, next),
+    }
+}
+
+/// The walk of [`tail_find`] on from `at`.
+#[cfg(not(target_arch = "wasm32"))]
+fn tail_walk(bytes: &[u8], mut at: TailAt, next: u64) -> Result<Option<TailAt>> {
+    while let Some((_, writes, end)) = tail_step(bytes, at.pos)? {
+        let last = tail_count(at.seq, writes)?;
+        if last >= next {
+            return Ok(Some(at));
+        }
+        at = TailAt {
+            pos: end,
+            seq: last,
+        };
+    }
+    Ok(None)
+}
+
+/// The last write of a record holding `writes` after `seq`: past `u64` in
+/// no file a write made.
+#[cfg(not(target_arch = "wasm32"))]
+fn tail_count(seq: u64, writes: u64) -> Result<u64> {
+    seq.checked_add(writes)
+        .ok_or_else(|| Error::Corrupt("a file's writes counted past 2^64".into()))
+}
+
+/// The records after `at` as a feed holds them, onto `out`, each one's last
+/// write onto `lasts`: those whose last write is `upto` at most, about
+/// `max` bytes of them (one at least), up to the first `keep` refuses --
+/// `at` moved past them.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn tail_read(
+    bytes: &[u8],
+    at: &mut TailAt,
+    upto: u64,
+    max: usize,
+    keep: &mut dyn FnMut(u64) -> bool,
+    out: &mut Vec<u8>,
+    lasts: &mut Vec<u64>,
+) -> Result<()> {
+    loop {
+        // Past the records read, a record the file holds only part of --
+        // being written as the file was mapped -- ends them, after the last
+        // whole one.
+        let (record, writes, end) = match tail_step(bytes, at.pos) {
+            Ok(Some(step)) => step,
+            Ok(None) => break,
+            Err(_) if !lasts.is_empty() => break,
+            Err(e) => return Err(e),
+        };
+        let last = match tail_count(at.seq, writes) {
+            Ok(last) => last,
+            Err(_) if !lasts.is_empty() => break,
+            Err(e) => return Err(e),
+        };
+        if writes > 0 {
+            if last > upto || !out.is_empty() && out.len() + record.len() > max || !keep(last) {
+                break;
+            }
+            out.extend_from_slice(&record);
+            lasts.push(last);
+        }
+        *at = TailAt {
+            pos: end,
+            seq: last,
+        };
+    }
+    Ok(())
+}
+
 /// The frames in a data record's body.
 fn frames_in(body: &[u8]) -> Result<u64> {
     let mut n = 0;
@@ -3030,6 +3232,25 @@ pub trait Sink: Send {
     /// skipped.
     #[cfg(not(target_arch = "wasm32"))]
     fn close_log(&mut self) {}
+    /// Whether the sink keeps the times of its records beside its file as
+    /// it writes them (`times.rs`; fennec-http's `Tee`). An open to write
+    /// whose sink does not removes them (`fs::open_with`): its writes go
+    /// into the file with none. So does every open to write of a build
+    /// that keeps none, a 32-bit one or Windows's, whatever its sink
+    /// answers here. Native only, as the times are: the browser module
+    /// keeps no file beside its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keeps_times(&self) -> bool {
+        false
+    }
+    /// Where the bytes appended so far end in the file, written or not:
+    /// what a sink keeping times binds each entry to, with the bytes before
+    /// it (`times::Mark`). `None` for every sink but a file's; a sink
+    /// around another passes it on.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn appended_end(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// What makes the writes a [`Sink::flush`] handed over durable: an fsync on

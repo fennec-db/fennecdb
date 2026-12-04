@@ -353,3 +353,33 @@ fn a_link_at_a_side_files_name_goes_and_what_it_names_stays() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// A database whose file name leaves no room for `.times` beside it --
+/// 250 bytes, `.times` past the 255 a name may have -- opens to write,
+/// mapped and in memory, and keeps what it wrote: the unlink of its times
+/// says no file of that name can be there (`ENAMETOOLONG`, std's
+/// `InvalidFilename`), which is none there, as not found is
+/// (`fs::forget_times_unless_kept`). Taken for a removal that failed,
+/// every open of it to write was refused.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_name_leaves_no_room_for_its_times_opens() {
+    let d = dir("long-name");
+    let name = format!("{}.fennec", "a".repeat(243));
+    assert_eq!(name.len(), 250);
+    let path = d.join(name);
+    let mut db = fennec_core::fs::open(&path).unwrap();
+    exec(&mut db, "create collection c (x int)");
+    exec(&mut db, "put c {x: 1}");
+    db.sync().unwrap();
+    drop(db);
+    let mut db = fennec_core::fs::open_in_memory(&path).unwrap();
+    assert_eq!(rows(&db), ["[Int(1)]"], "in memory");
+    exec(&mut db, "put c {x: 2}");
+    db.sync().unwrap();
+    drop(db);
+    let db = fennec_core::fs::open(&path).unwrap();
+    assert_eq!(rows(&db), ["[Int(1)]", "[Int(2)]"], "mapped");
+    drop(db);
+    let _ = std::fs::remove_dir_all(d);
+}

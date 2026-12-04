@@ -2905,15 +2905,24 @@ impl Tenants {
 
     /// `(name, footprint)` of the open tenants and the bytes on disk of all
     /// of them -- what a router places new tenants by.
-    /// The bytes a tenant holds on disk: its file and the sync log beside
-    /// it, where one is kept.
+    /// The bytes a tenant holds on disk: its file, the sync log beside it
+    /// where one is kept, and the times of its writes beside it where it is
+    /// replicated (`<tenant>.fennec.times`) -- by the blocks they hold, a
+    /// file made sparse: 3.5 MiB long at the default buffer, a few pages of
+    /// it written for a tenant that writes little.
     pub fn disk(&self, name: &str) -> u64 {
         let p = self.path(name);
-        [fennec_core::fs::beside(&p, "sync"), p]
+        let files: u64 = [fennec_core::fs::beside(&p, "sync"), p.clone()]
             .iter()
             .filter_map(|p| std::fs::metadata(p).ok())
             .map(|m| m.len())
-            .sum()
+            .sum();
+        #[cfg(unix)]
+        let times = std::fs::metadata(fennec_core::fs::beside(&p, "times"))
+            .map_or(0, |m| std::os::unix::fs::MetadataExt::blocks(&m) * 512);
+        #[cfg(not(unix))]
+        let times = 0;
+        files + times
     }
 
     pub fn stats(&self) -> Stats {
@@ -3827,6 +3836,30 @@ mod tests {
             panic!("count")
         };
         assert_eq!(rs.rows[0].values[0], Value::Int(800));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A replicated tenant's bytes on disk count the times kept beside its
+    /// file, by the blocks they hold.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_tenants_disk_counts_the_times_beside_it() {
+        let dir = scratch("disk-times");
+        let reg = replicating(&dir);
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection n (i int)");
+        run(&t, "put n {i: 1}");
+        let times = std::fs::metadata(dir.join("t.fennec.times")).unwrap();
+        let held = std::os::unix::fs::MetadataExt::blocks(&times) * 512;
+        assert!(held > 0 && held < times.len(), "{held} of {}", times.len());
+        let files: u64 = ["t.fennec", "t.fennec.sync"]
+            .iter()
+            .filter_map(|f| std::fs::metadata(dir.join(f)).ok())
+            .map(|m| m.len())
+            .sum();
+        assert_eq!(reg.disk("t"), files + held);
+        drop(t);
+        drop(reg);
         let _ = std::fs::remove_dir_all(dir);
     }
 

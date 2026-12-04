@@ -176,6 +176,30 @@ data.fennec</code>) reads it with what the log holds put back and writes
 neither; a raw copy of the file taken after a power loss lacks those writes
 until the database is opened, so open it before you copy it. The file's format is the
 same with it or without.</p>
+
+<p>A server that feeds replicas or <code>/_changes</code> keeps
+<code>&lt;file&gt;.times</code> beside the file: when each record it
+appended was appended, so that after a restart it can send its replicas
+the records the file holds with their times (<a
+href="/docs/replication">Replication</a>). It is a head naming the file
+-- its device, inode and a hash of up to its first 4 KiB, as the file
+stood when the times began -- and a ring of entries
+of 56 bytes, 3.5 MiB at the default buffer (made sparse: a few pages where
+a database writes little), written in place, and no write waits for an
+fsync of it: a time a power cut takes leaves its write with none.
+Each entry names where the file ended as it was written and the bytes it
+ended in, and counts only while the file holds those bytes there; and a
+server opening the file drops every entry the file does not hold and
+syncs the times once before it takes a write, so a write a crash lost
+never lends its time to the write made next under its number. Beside another file, a copy or a file renamed into the place, it is
+ignored, and a restore or an import removes it. A full disk ends the times
+-- the file is removed and the database's writes go on. Deleting it loses
+nothing but those times: a replica behind at the next restart is sent an
+image. An open that cannot delete it where it must -- an open that keeps
+no times, or a server's that cannot read it -- fails with <code>cannot
+remove &lt;file&gt;.times</code>; delete the file and open the database
+again. One whose directory cannot be synced after the delete fails with
+<code>cannot make the removal of &lt;file&gt;.times durable</code>.</p>
 </details>
 
 <h2>The graph record</h2>

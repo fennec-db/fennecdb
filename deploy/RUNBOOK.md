@@ -194,8 +194,10 @@ request is read off, 2 s at most and 512 a process at most (a quarter of
 `LimitNOFILE` where that is fewer): count 512 more descriptors, a node's
 and a router's alike. Each tenant a node has open holds three on Linux: its
 file, its sync log and its `<tenant>.fennec.lock` (on macOS, which keeps no
-sync log, 500 open tenants held 1 006 descriptors, 506 before the lock), so
-the tenants `--idle-close` lets stay open count too.
+sync log, 500 open tenants held 1 006 descriptors, 506 before the lock) --
+four where the node has a `--replication-token`, the times of its
+writes beside the file (`<tenant>.fennec.times`) -- so the tenants
+`--idle-close` lets stay open count too.
 `FennecConnectionsNearCeiling` fires at four fifths. A router's ceiling (its
 default, 1 000) is its clients' and the regions' relays.
 `FennecNoThreadForConnection` fires once a process could make no thread for

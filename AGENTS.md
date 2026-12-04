@@ -11,7 +11,7 @@ the working summary and the rules a change anywhere can break, each area's
 invariants in a CLAUDE.md beside its code ([indexed](#area-invariants)),
 each invariant's and convention's long form in `docs/design/` (ordered by
 its `README.md`); `tools/agents_md.py --check` fails once this file passes
-32 000 bytes or an area's 24 000. Each `AGENTS.md` is written from the
+33 000 bytes or an area's 24 000. Each `AGENTS.md` is written from the
 CLAUDE.md beside it (`make agents-md`), CI failing when the two differ:
 edit `CLAUDE.md`.
 
@@ -236,10 +236,6 @@ Covers `crates/fennec-core/`; the browser module's rules bind `crates/fennec-was
 - File format
 - A value read off the bytes nests no deeper than JSON's limit.
 
-*Durability*
-- Buffered writes are written behind the lock
-- A durable write syncs a log beside the file, not the file
-
 *The HNSW graph*
 - The HNSW graph is derived data, not a cache.
 - A restore gives back the arena it had, to the bit.
@@ -338,6 +334,15 @@ Covers `crates/fennec-core/src/engine/`.
 - A file is compacted before it outgrows the page cache
 - Dead bytes are whole frames
 
+### `crates/fennec-core/src/fs/CLAUDE.md`
+
+Covers `crates/fennec-core/src/fs.rs` and `src/fs/` but `fs/release.rs` (the engine's); its rules bind the sync log (`synclog.rs`), the times (`times.rs`), `Database::write_behind` and fennec-http's `Tee` and its feed's notes (`replication.rs`) too.
+
+*Durability*
+- Buffered writes are written behind the lock
+- A durable write syncs a log beside the file, not the file
+- A record's time is kept beside its file, and names it
+
 ### `crates/fennec-core/src/text/CLAUDE.md`
 
 Covers `crates/fennec-core/src/text/`; its rules bind `text.rs`'s tokenizer and its reading of a query too.
@@ -367,11 +372,12 @@ Covers `crates/fennec-ql/` and the shell in `crates/fennec-cli/`; its rules bind
 
 ### `crates/fennec-http/CLAUDE.md`
 
-Covers `crates/fennec-http/`, access and connections aside (below); an open server's rule binds fennec-shard's router (`cors::foreign`, `cors::vouched`), replication fennec-core's `wal` and `changes_in`, held writes its wakes (`changes.rs`).
+Covers `crates/fennec-http/`, access, connections and a node's syncs aside (below); an open server's rule binds fennec-shard's router (`cors::foreign`, `cors::vouched`), replication fennec-core's `wal` and `changes_in`, held writes its wakes (`changes.rs`).
 
 *Replication and archives*
 - Replication ships only what is on disk, by the change counter.
 - A copy keeps the time its primary appended each write at, and an archive's times run in order.
+- A primary opened again sends the records its file holds, each timed.
 - A node's tenants are archived over one stream
 - `/_changes` reads the writes on disk, documents and all
 - A read can wait for a write on a replica
@@ -406,9 +412,6 @@ Covers `crates/fennec-http/`, access and connections aside (below); an open serv
 - A write wakes the held writes reading what it wrote, a row going to the group ranking it first
 - One held request looks for every group, and a group finding nothing looks among the rows written since
 
-*Durability*
-- A node syncs each tenant on a thread of its own.
-
 ### `crates/fennec-http/src/mcp/CLAUDE.md`
 
 Covers `crates/fennec-http/src/mcp/`.
@@ -441,6 +444,13 @@ Covers `crates/fennec-http/src/access.rs` and `src/access/`; access binds fennec
 - A token past its `exp` is told so by a code, and no other refusal is.
 - An empty token is no token.
 - A token taken past loopback is 32 bytes at least.
+
+### `crates/fennec-http/src/tenants/CLAUDE.md`
+
+Covers `crates/fennec-http/src/tenants/`; its rule binds `tenants.rs`'s syncs (`sync_now`, `sync_dirty`) and a shutdown's marks (`held::beside`, `kept_to_exit`) too.
+
+*Durability*
+- A node syncs each tenant on a thread of its own.
 
 ### `crates/fennec-server/CLAUDE.md`
 
