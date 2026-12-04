@@ -2350,9 +2350,10 @@ fn a_write_the_kill_lost_after_its_time_was_noted_lends_it_to_no_other() {
 
 /// The same lost write, and the file then written by a database that
 /// keeps no times -- the shell, an app, a server with no replicas -- under
-/// its number, the times left beside the file as a binary before this one
-/// or a 32-bit build leaves them (copied back here, since this one removes
-/// them): the primary opened next sends that write no time.
+/// its number, the times left beside the file as a release from before
+/// them leaves them (copied back here, since every build of this tree
+/// removes them, one that keeps none at all too): the primary opened next
+/// sends that write no time.
 #[cfg(all(unix, target_pointer_width = "64"))]
 #[test]
 fn times_a_writer_keeping_none_left_beside_the_file_time_none_of_its_writes() {

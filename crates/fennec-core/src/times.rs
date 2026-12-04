@@ -115,24 +115,26 @@
 //! **What they cannot settle.** All of this is done by a binary that
 //! knows the file. An open to write whose sink keeps no times removes them
 //! (`fs::forget_times_unless_kept`): a server with no replicas, the shell,
-//! an app. A binary that keeps none and leaves them beside the file does
-//! neither -- a release from before them, a build that has none (32-bit,
-//! Windows). Opened after a kill that lost writes already noted, it cuts
-//! nothing, and what it appends there is in the file when this binary next
-//! opens it. An entry for the lost writes then holds wherever the file
-//! ends, at the place the entry was noted at, in the 8 bytes it was noted
-//! after: where that binary made the last record noted before the kill
-//! again byte for byte, at the same place. Such an entry times whatever
-//! lies at its writes' numbers. A record made again byte for byte is given
-//! the time of the earlier attempt at it. A record of other bytes before
-//! the last, as long as the one it took the place of, is given that lost
-//! write's time: the one wrong time left, and a mark of 8 bytes cannot
-//! tell. Anything else that binary appends there leaves the entry holding
+//! an app -- and every open to write of a build of this tree that keeps
+//! none at all, a 32-bit one or Windows's, by their name: this module is
+//! not built there. A release from before the times (v0.2.0 and earlier)
+//! does neither: it keeps none and leaves them beside the file. Opened
+//! after a kill that lost writes already noted, it cuts nothing, and what
+//! it appends there is in the file when this binary next opens it. An
+//! entry for the lost writes then holds wherever the file ends, at the
+//! place the entry was noted at, in the 8 bytes it was noted after: where
+//! that release made the last record noted before the kill again byte for
+//! byte, at the same place. Such an entry times whatever lies at its
+//! writes' numbers. A record made again byte for byte is given the time of
+//! the earlier attempt at it. A record of other bytes before the last, as
+//! long as the one it took the place of, is given that lost write's time:
+//! another write's, the one wrong time left, and a mark of 8 bytes cannot
+//! tell. Anything else that release appends there leaves the entry holding
 //! nothing. No open can settle it: an entry is written ahead of the bytes
 //! it times, the file with those bytes made again is to the byte the file
 //! had the kill come a moment later, and neither file says which process
-//! put them there. Remove `<file>.times` before a file goes to such a
-//! binary
+//! put them there. The remedy is the operator's: after such a release has
+//! written a file, remove `<file>.times` before a later server opens it
 //! (`what_a_binary_keeping_no_times_makes_again_is_given_the_lost_writes_times`).
 //!
 //! **Never synced as it is written.** A process killed leaves what it
@@ -2445,16 +2447,20 @@ mod tests {
     }
 
     /// What the times cannot settle (the module's text): a binary that
-    /// keeps no times and leaves them beside the file -- a release from
-    /// before them -- opened after a kill that lost writes already noted,
-    /// cuts nothing. Held here to what the text says of it. The lost
-    /// writes made again byte for byte, each is given the time of the
-    /// earlier attempt at it, and a write made past them none. The last
-    /// record noted made again and one before it of other bytes, the
-    /// entries hold all the same -- the file ends, where they were noted,
-    /// in the 8 bytes they were noted after -- and the other record is
-    /// given the time of the lost write it took the place of. Other bytes
-    /// where they were noted, and no entry for a lost write holds.
+    /// keeps no times and leaves them beside the file, opened after a kill
+    /// that lost writes already noted, cuts nothing. That binary is a
+    /// release from before the times alone: a build of this tree that
+    /// keeps none removes them as it opens the file to write
+    /// (`fs::forget_times_unless_kept`). Held here to what the text says
+    /// of it. The lost writes made again byte for byte, each is given the
+    /// time of the earlier attempt at it, and a write made past them none.
+    /// The last record noted made again and one before it of other bytes,
+    /// the entries hold all the same -- the file ends, where they were
+    /// noted, in the 8 bytes they were noted after -- and the other record
+    /// is given the time of the lost write it took the place of. Other
+    /// bytes where they were noted, and no entry for a lost write holds.
+    /// The remedy is the operator's: `<file>.times` removed after such a
+    /// release wrote the file, before a later server opens it.
     #[test]
     fn what_a_binary_keeping_no_times_makes_again_is_given_the_lost_writes_times() {
         let again = after_a_binary_keeping_no_times("limit-again", |p| {
@@ -2548,14 +2554,16 @@ mod tests {
     // **The limit.** One history the times do not settle, and the property
     // takes it for exactly what the module's text says of it (*What they
     // cannot settle*): a binary that keeps no times and leaves them beside
-    // the file appends where a death lost writes already noted, before any
-    // open of this binary has its head on the disk. A write it makes there
-    // may be given the time noted for the lost write of its number, or
-    // none: that time only where the file holds the mark the lost one's
-    // entry was noted at -- the last record noted made again byte for byte
-    // -- never any other time, and none once an open of this binary has
-    // not kept that entry (`Rec::lent`). The histories have such a binary
-    // in them (`OLDER`), and a run counts the times the limit gave.
+    // the file -- a release from before them; a build of this tree that
+    // keeps none removes them -- appends where a death lost writes already
+    // noted, before any open of this binary has its head on the disk. A
+    // write it makes there may be given the time noted for the lost write
+    // of its number, or none: that time only where the file holds the mark
+    // the lost one's entry was noted at -- the last record noted made
+    // again byte for byte -- never any other time, and none once an open
+    // of this binary has not kept that entry (`Rec::lent`). The histories
+    // have such a binary in them (`OLDER`), and a run counts the times the
+    // limit gave.
     //
     // **What it leaves out.** Two threads at once, and a reader beside a
     // writer's `pwrite`: a history is one thread's, its readers between
@@ -2621,8 +2629,10 @@ mod tests {
     /// lands, and a writer that old writes nothing but its hint as it is
     /// dropped.
     const LATE: u8 = 4;
-    /// A binary that keeps no times and leaves them beside the file -- a
-    /// release from before them, a build that keeps none -- appends while
+    /// A binary that keeps no times and leaves them beside the file --
+    /// a release from before them, which removes nothing; a build of this
+    /// tree that keeps none removes them as it opens the file
+    /// (`fs::forget_times_unless_kept`), and is not this -- appends while
     /// this one is down. Where it makes the last record noted before a
     /// kill again, byte for byte, no open can tell the file from the one
     /// the kill would have left a moment later: the limit, which the

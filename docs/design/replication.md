@@ -1388,8 +1388,10 @@ was appended (a record of a megabyte or more, `FileSink::append`), and
 killed before anything noted it, was read back with the lost write's time,
 from `/_changes` and by a replica's stream alike, the cut the first note
 of an open made never having run. And an open whose sink keeps no times
-removes them, but a binary before this one, or a 32-bit build, leaves
-them, and its write under a lost write's number took that write's time.
+removes them, but a release from before them leaves them -- a 32-bit or
+a Windows build did too, until its opens removed them by their name
+(*what the times cannot settle*, below) -- and its write under a lost
+write's number took that write's time.
 Each is a test now (`a_write_the_kill_lost_after_its_time_was_noted_lends_it_to_no_other`,
 `times_a_writer_keeping_none_left_beside_the_file_time_none_of_its_writes`):
 the binding taken away fails the second, and with the cut below taken
@@ -1550,28 +1552,41 @@ directory once it did (`Sink::keeps_times`, `fs::forget_times_unless_kept`),
 so a power cut cannot bring back what it removed; and `forget_sync_log`,
 which whatever renames a file into a database's place from outside runs,
 removes them too, not durably: the head's name and the entries' bytes keep
-them from another file. A binary that keeps none and leaves them beside
-the file -- a release from before them, a 32-bit or a Windows build --
-does neither. Opened after a kill that lost writes already noted, it cuts
-nothing, and what it appends there is in the file when this binary next
-opens it. An entry for the lost writes then holds wherever the file ends,
-at the place the entry was noted at, in the 8 bytes it was noted after:
-where that binary made the last record noted before the kill again byte
-for byte, at the same place. Such an entry times whatever lies at its
-writes' numbers. A record made again byte for byte is given the time of
-the earlier attempt at it. A record of other bytes before the last, as
-long as the one it took the place of, is given that lost write's time --
-the one wrong time left, which a mark of 8 bytes cannot tell from the
-first. Anything else that binary appends there leaves the entry holding
-nothing. No open can settle it: an entry is written ahead of the bytes it
-times, and the file with those bytes made again is to the byte the file
-had the kill come a moment later. The model met this as the most frequent
-history it failed at a6ffcdca. It was ruled a wrong sentence, not a
-defect -- the text had said such an entry "times nothing" once another
-record took the lost ones' place, whoever wrote it -- and the code is as
-it was; the wider form, the record of other bytes before the last, the
-model met once the first was built into it, in 2 of 800 000 seeds.
-Remove `<file>.times` before a file goes to such a binary
+them from another file. Both go by the times' name (`fs::beside`), in
+every build of this tree: one that keeps no times at all -- a 32-bit one,
+Windows's, where `times.rs` is not built -- removes them at every open to
+write, whatever its sink answers (fennec-http's `Tee` says it keeps them
+in every build), and an open that only reads removes nothing (`fs::tests`'
+`an_open_whose_sink_keeps_no_times_removes_them`: the removal taken out
+fails it, and so does a sink never asked where the build keeps times;
+that a build keeping none asks no sink is CI's `windows (core)` run of
+it). A release from before the times (v0.2.0 and earlier) does neither: it
+keeps none and leaves them beside the file. Opened after a kill that lost
+writes already noted, it cuts nothing, and what it appends there is in
+the file when this binary next opens it. An entry for the lost writes
+then holds wherever the file ends, at the place the entry was noted at,
+in the 8 bytes it was noted after: where that release made the last
+record noted before the kill again byte for byte, at the same place. Such
+an entry times whatever lies at its writes' numbers. A record made again
+byte for byte is given the time of the earlier attempt at it. A record of
+other bytes before the last, as long as the one it took the place of, is
+given that lost write's time -- another write's, the one wrong time left,
+which a mark of 8 bytes cannot tell from the first. Anything else that
+release appends there leaves the entry holding nothing. No open can
+settle it: an entry is written ahead of the bytes it times, and the file
+with those bytes made again is to the byte the file had the kill come a
+moment later. The model met this as the most frequent history it failed
+at a6ffcdca. It was first ruled a wrong sentence, not a defect -- the text
+had said such an entry "times nothing" once another record took the lost
+ones' place, whoever wrote it; the wider form, the record of other bytes
+before the last, the model met once the first was built into it, in 2 of
+800 000 seeds. The ruling since: against a release from before the times
+it stays a limit, documented in this form, and against this tree's own
+builds that keep none it is closed in code. Those had left the times as
+that release does: the removal named `times.rs`'s path and was compiled
+out with it. The remedy is the operator's: after a release from before
+the times has written a file, remove `<file>.times` before a later server
+opens it
 (`what_a_binary_keeping_no_times_makes_again_is_given_the_lost_writes_times`).
 
 *Held by a model.* Three reviews in a row each found a history of kills,
@@ -1581,8 +1596,9 @@ seeded histories of a times file and its database file -- notes written
 in any order, late or never, kills and power cuts between any two steps
 and inside an open, a `Writes` or a writer's drop, the kernel's
 write-back, the same writes made again, a file renamed in, a binary that
-keeps no times -- on a disk that keeps, at a power cut, any version each
-page had since the last fsync. Every `pwrite` and fsync of the times goes
+keeps no times and leaves them, as a release from before them does -- on
+a disk that keeps, at a power cut, any version each page had since the
+last fsync. Every `pwrite` and fsync of the times goes
 through a seam the model follows (`tests::wrote`, `times::synced`), and
 every time a reader is given, after each reopen and wherever one looks,
 must be the time noted for the record then in the file; a history
@@ -1722,8 +1738,9 @@ crates hold by a small buffer; left for a change of its own.
 *Not reached.* A node's stream of every tenant (`node_stream`) reads the
 ring alone, so a node's archive is sent each tenant's image after a node's
 restart, as before. Windows and 32-bit builds keep no times: their feeds
-read nothing from the file, and a times file they leave beside it as they
-found it times none of their writes (*whose times they are*, above).
+read nothing from the file, and an open to write of theirs removes a
+times file it finds beside it, as any open whose sink keeps none does
+(*what the times cannot settle*, above).
 
 *What it costs.* Opened, a feed's writer reads its times through a
 mapping it lets go of once the open is settled, and keeps the file's

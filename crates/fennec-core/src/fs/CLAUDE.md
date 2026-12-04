@@ -58,16 +58,22 @@ renamed in, which no head on the disk names, sync nothing
 and syncs nothing (`Writer::again`, a follower's image adopted). A failed
 fsync ends them as a failed write does, never asked again. An error writing
 them ends them, the file removed under the notes' lock, never the
-database's writes (`FileTimes::end`); an open whose sink keeps none removes
-them durably (`Sink::keeps_times`, `fs::forget_times_unless_kept`), and
+database's writes (`FileTimes::end`); an open to write whose sink keeps
+none removes them durably, and in a build that keeps none at all -- a
+32-bit one, Windows's -- every open to write does, whatever its sink
+answers (`Sink::keeps_times`, `fs::forget_times_unless_kept`), and
 `forget_sync_log` removes them with no directory sync, their head's name
-and their entries' bytes keeping them from another file. A binary that
-keeps none and leaves them -- a release from before them, a 32-bit or
-Windows build -- settles nothing: where it makes the last record noted
-before a kill again byte for byte at the same place, the lost writes'
-entries hold and time what lies at their numbers -- a record made again by
-its earlier attempt's time, a record of other bytes before it, as long, by
-the lost write's (`times.rs`, *what they cannot settle*). A new way to
+and their entries' bytes keeping them from another file: both by their
+name (`fs::beside`), in every build, nothing naming `times.rs` where it is
+not built, and an open that only reads removes nothing. A release from
+before the times (v0.2.0 and earlier) keeps none, leaves them and settles
+nothing: where it makes the last record noted before a kill again byte for
+byte at the same place, the lost writes' entries hold and time what lies at
+their numbers -- a record made again by its earlier attempt's time, a
+record of other bytes before it, as long, by the lost write's, another
+write's time. That is the one limit, and its remedy the operator's: after
+such a release has written a file, `<file>.times` is removed before a later
+server opens it (`times.rs`, *what they cannot settle*). A new way to
 write or replace a database's file keeps them or removes them, says where
 its appends end after (`Sink::appended_end`), and opens them under the
 database's lock only where that syncs nothing; `times::tests` hold the cut,
@@ -79,5 +85,6 @@ against a disk that keeps any version of each page since its last fsync
 `fs::tests` and fennec-http's `replication::tests` where the appends end
 after a cut, a rewrite and an image adopted, the writes after each timed, a
 note's entries out of the times until its durability or its write behind
-runs, a note that cannot be written, and no fsync of the times under the
-lock.
+runs, a note that cannot be written, no fsync of the times under the lock,
+and an open keeping none removing them
+(`an_open_whose_sink_keeps_no_times_removes_them`).
