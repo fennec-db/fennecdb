@@ -13,10 +13,11 @@
 //! are drawn from a seeded generator, a claim counts in pages of 4 096
 //! bytes whatever the system's page is, and nothing here is synced but
 //! where the test asks -- the claims move only with a completed fsync.
-//! What a platform does on its own is left out of the sequence: Unix's drop
-//! syncs the file before it writes its closing mark, Windows' does not, so
-//! the close syncs first, as `fennec_close` does, and the mark is written
-//! on both.
+//! What a platform does on its own is left out of the sequence: a drop
+//! writes the closing mark only where every byte is durable, and Linux's
+//! fsyncs the file as it lets its sync log go where macOS's and Windows' do
+//! not, so the close syncs first, as `fennec_close` does, and every
+//! platform writes the mark.
 //!
 //! A change that moves a length owes the new pins in the same pull request
 //! and its reason in storage.md's table: a failure prints every pin as it
