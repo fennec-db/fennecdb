@@ -145,7 +145,6 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"FENECTIM";
@@ -162,6 +161,10 @@ const LIVES_AT: usize = 96;
 const LIVES: usize = (HEAD - LIVES_AT - 8) / 16;
 /// Where the hint lies in the head, past what its CRC covers.
 const HINT: usize = LIVES_AT + 16 * LIVES;
+/// An entry number no ring reaches, a note a nanosecond for a century
+/// being 2^61: a whole entry of a greater one is not a writer's, and is
+/// never kept -- a writer numbers its next entry one past the one it keeps.
+const MOST: u64 = 1 << 62;
 /// The pushes between two stores of the hint: a reader walks forward from
 /// it to the newest entry, at most this far, where a store at each push
 /// was a second `pwrite` for every note.
@@ -525,9 +528,10 @@ struct Map {
 }
 
 // SAFETY: the pages are the file's, read-only, reached only through
-// `word`'s atomics, and unmapped once, by the drop.
+// `word`'s loads, and unmapped once, by the drop.
 unsafe impl Send for Map {}
-// SAFETY: as above; every access is an atomic load of an aligned word.
+// SAFETY: as above; every access is a volatile load of an aligned word,
+// and nothing of the process stores into the pages.
 unsafe impl Sync for Map {}
 
 extern "C" {
@@ -578,10 +582,15 @@ impl Words for Map {
     fn word(&self, at: usize) -> u64 {
         assert!(at.is_multiple_of(8) && at + 8 <= self.len);
         // SAFETY: in bounds and aligned (the mapping is page-aligned), live
-        // for as long as `&self`; every access to the pages is an atomic
-        // load, so a writer's `pwrite` into them -- this process's or
-        // another's -- races no plain access.
-        unsafe { AtomicU64::from_ptr(self.ptr.add(at) as *mut u64) }.load(Ordering::Acquire)
+        // for as long as `&self`, and valid to read: the mapping is
+        // read-only, which is all a load asks of it -- an `AtomicU64` over
+        // it asked for memory that may be written too
+        // (`AtomicU64::from_ptr`). Volatile, one load a call: the kernel
+        // changes the pages under it as a writer's `pwrite` lands -- this
+        // process's or another's -- so no load is assumed to give what the
+        // one before gave; a word caught between two is what the checks
+        // are for (`read_slot`).
+        unsafe { std::ptr::read_volatile(self.ptr.add(at) as *const u64) }
     }
 }
 
@@ -1100,6 +1109,8 @@ impl Writer {
 
     fn push(&mut self, last: u64, ms: u64, mark: Mark) {
         let e = Entry {
+            // No overflow: an open keeps no entry numbered [`MOST`] or
+            // past it, whatever bytes it reads ([`kept`]).
             n: self.top.n + 1,
             last,
             ms,
@@ -1172,7 +1183,8 @@ fn kept<W: Words + ?Sized>(
         let (e, c) = words_at(map, at);
         (c != 0 && c == check(head.generation, &e) && slot_at(e.n, head.slots) == at).then_some(e)
     };
-    let may_hold = |e: &Entry| e.last <= now && e.mark.end <= len && counts(&head, lives, e);
+    let may_hold =
+        |e: &Entry| e.n < MOST && e.last <= now && e.mark.end <= len && counts(&head, lives, e);
     let slots = || (0..head.slots).map(|i| HEAD + i as usize * SLOT);
     let lived = lives.of.iter().map(|l| l.1).max().unwrap_or(0);
     let (mut epoch, mut top) = (head.epoch.max(lived), None::<Entry>);
@@ -2211,6 +2223,45 @@ mod tests {
         assert_eq!(synced_here(), before, "a writer started again synced");
         drop(w);
         assert_eq!(times(&p, 0).unwrap().of(10), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A whole entry numbered past any a writer reaches -- bytes crafted
+    /// beside the file, here `u64::MAX` in the slot that number falls in,
+    /// the hint at it -- is not the one an open keeps: the writer's next
+    /// entry takes the number after its newest, which wrapped to 0 under a
+    /// head whose base then counted every entry, and panicked where
+    /// overflow is checked. The fuzzer's way into the open meets the same.
+    #[test]
+    fn an_entry_numbered_past_any_writers_reach_is_not_kept() {
+        let d = dir("most");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let (generation, epoch) = (w.head.generation, w.head.epoch);
+        drop(w);
+        let crafted = Entry {
+            n: u64::MAX,
+            last: 5,
+            ms: 7,
+            epoch,
+            mark: mark(&p),
+        };
+        let f = OpenOptions::new().write(true).open(path_for(&p)).unwrap();
+        f.write_all_at(&crafted.bytes(generation), slot_at(crafted.n, 1024) as u64)
+            .unwrap();
+        f.write_all_at(&crafted.n.to_le_bytes(), HINT as u64)
+            .unwrap();
+        let file = std::fs::read(&p).unwrap();
+        let next = settled(&cached(&p), &file, 5).map(|next| next.0);
+        assert_eq!(next, Some(2), "the number the next entry takes");
+        let mut w = Writer::open(&p, 5, 1024).unwrap();
+        assert_eq!(w.top.n, 1);
+        noted(&mut w, 6, 6, 200, append(&p, 6, 6));
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(5), Some(100));
+        assert_eq!(t.of(6), Some(200));
         let _ = std::fs::remove_dir_all(&d);
     }
 

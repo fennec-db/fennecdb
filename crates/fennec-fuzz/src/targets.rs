@@ -102,7 +102,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "times",
-        about: "fennec_core::times: a <file>.times head and ring of entries read as a reopened primary reads them beside its file (Head::decode, the newest entry from the hint, read_slot, each entry held to the file's bytes), its head and checks made anew or as they came",
+        about: "fennec_core::times: a <file>.times head and ring of entries read as a reopened primary reads them beside its file (Head::read, the newest entry from the hint, read_slot, each entry held to the file's bytes) and settled as its open settles them (every slot read, the newest entry held kept, the head to go on under), its head and checks made anew or as they came",
         max_len: 64 << 10,
         smoke: 120_000,
         seeds: times_seeds,
@@ -1466,9 +1466,10 @@ fn times_seeds() -> Vec<Vec<u8>> {
 }
 
 /// The times read as a primary reads them beside its file, every write
-/// after `since` asked for: with the head's CRC and the entries' checks
-/// made anew where the first byte's low bit says, so that what lies past
-/// them is reached.
+/// after `since` asked for, and settled as an open to write settles them
+/// beside a file whose last write is `since`: with the head's CRC and the
+/// entries' checks made anew where the first byte's low bit says, so that
+/// what lies past them is reached.
 #[cfg(all(unix, target_pointer_width = "64"))]
 fn times(data: &[u8]) {
     let Some((&how, rest)) = data.split_first() else {
@@ -1486,6 +1487,7 @@ fn times(data: &[u8]) {
         fennec_core::times::resum(&mut times);
     }
     let _ = std::hint::black_box(fennec_core::times::read_bytes(&times, db, since));
+    let _ = std::hint::black_box(fennec_core::times::settled(&times, db, since));
 }
 
 #[cfg(not(all(unix, target_pointer_width = "64")))]
