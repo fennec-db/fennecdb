@@ -1674,7 +1674,11 @@ did not make, and the resident set after it 828-874 MB against 826-890,
 the file's pages. `fennec-server`'s `__text` is 20 736
 bytes more (5 124 564 to 5 145 300, macOS arm64, release with its
 symbols); the stripped Linux aarch64 musl binary is the same 7 432 448
-bytes, the code inside its pages' padding. As the rule above owes, the
+bytes, the code inside its pages' padding. The x86_64 musl binary a
+release ships, as CI's build job measures it, is 65 536 bytes larger than
+main's (8 637 264 to 8 702 800, +0.76%; `tools/size-budgets.json`), 4 096
+of them the second review's round: the times' writer and reader, the walk
+of a file's tail and the feed's reads from it. As the rule above owes, the
 release binary was read again: the walk first counted its writes with
 `writes_in`, and that third caller had LTO call it from `Feed::push` (364
 instructions and a `bl writes_in`); counting with a function of its own
