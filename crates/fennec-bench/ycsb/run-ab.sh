@@ -321,11 +321,13 @@ minutes() {
         esac
         mi_s=$((mi_cells * (YCSB_SECONDS + YCSB_WARMUP + YCSB_GAP + 2) + 4 * mi_load + 30))
         ;;
-    scale) mi_s=$((SCALE_ROWS / 1000 * SCALE_DIM / 128 * 700 / 1000 + 20)) ;;
+    # 700 s for a million rows of 128. An estimate multiplies before it
+    # divides: CI's shellcheck fails the job on `a / b * c` (SC2017).
+    scale) mi_s=$((SCALE_ROWS * SCALE_DIM * 700 / (1000000 * 128) + 20)) ;;
     beir) mi_s=180 ;;
     requests) mi_s=90 ;;
     roundtrip) mi_s=$((RT_OPS / 100 + RT_RECORDS / 1000 + 60)) ;;
-    replica) mi_s=$((REPLICA_ROWS / 1000 * REPLICA_DIM / 128 * 3 + 30)) ;;
+    replica) mi_s=$((REPLICA_ROWS * REPLICA_DIM * 3 / (1000 * 128) + 30)) ;;
     failover) mi_s=$((FAILOVER_TRIALS * 12 + 10)) ;;
     esac
     echo $(((mi_s + 59) / 60))
@@ -348,7 +350,7 @@ family_of() {
 need_kb() {
     case $1 in
     ycsb-*) echo $((YCSB_RECORDS * 6 + FLOOR_KB)) ;;
-    scale) echo $((SCALE_ROWS / 1024 * SCALE_DIM * 16 + FLOOR_KB)) ;;
+    scale) echo $((SCALE_ROWS * SCALE_DIM * 16 / 1024 + FLOOR_KB)) ;;
     *) echo $((FLOOR_KB * 2)) ;;
     esac
 }

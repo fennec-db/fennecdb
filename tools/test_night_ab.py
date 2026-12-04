@@ -12,6 +12,7 @@ toy on the PATH, and what it writes is under a temporary directory. The
 shell is `sh` -- dash on CI's runners, bash on a Mac -- or NIGHT_SH's."""
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -126,6 +127,22 @@ class Plan(unittest.TestCase):
                                   "AB_CANDIDATE_COMMIT": CAND, "FAMILIES": "ycsb tpcc"})
         self.assertEqual(got.returncode, 2)
         self.assertIn("no family tpcc", got.stderr)
+
+    def test_the_script_passes_the_lint_ci_runs_over_it(self):
+        """ci.yml's packaging job runs `shellcheck --shell=sh` over the
+        script, and a note fails it as an error does: `a / b * c` in an
+        estimate (SC2017) held the pull request that added the script. Where
+        shellcheck is installed it is run as that job runs it; everywhere, no
+        arithmetic divides by a name or a number and multiplies the quotient."""
+        with open(os.path.join(REPO, SCRIPT), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        early = [f"{n}: {line.strip()}" for n, line in enumerate(lines, 1)
+                 if "$((" in line and re.search(r"/\s*[\w$]+\s*\*", line.split("$((", 1)[1])]
+        self.assertEqual(early, [], "SC2017: write a * c / b")
+        if shutil.which("shellcheck"):
+            got = subprocess.run(["shellcheck", "--shell=sh", os.path.join(REPO, SCRIPT)],
+                                 capture_output=True, text=True)
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
 
 
 BENCH = r'''#!/bin/sh
