@@ -289,10 +289,16 @@ fn a_log_is_not_applied_to_a_file_renamed_in() {
 /// wrote it -- a cloud volume attached again, a second disk probed first,
 /// vdb become vdc -- its own hash made again (`synclog::Header`).
 fn on_another_device(path: &Path) {
+    renumbered(path, 40);
+}
+
+/// The log's header with the word at `at` -- the device at 40, the inode
+/// at 48 -- another number, its own hash made again.
+fn renumbered(path: &Path, at: usize) {
     let log = log_of(path);
     let mut b = std::fs::read(&log).unwrap();
-    let dev = u64::from_le_bytes(b[40..48].try_into().unwrap());
-    b[40..48].copy_from_slice(&dev.wrapping_add(16).to_le_bytes());
+    let was = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    b[at..at + 8].copy_from_slice(&was.wrapping_add(16).to_le_bytes());
     let h = crate::compat::answers::log_hash(0, &b[..56]);
     b[56..64].copy_from_slice(&h.to_le_bytes());
     std::fs::write(&log, b).unwrap();
@@ -334,6 +340,90 @@ fn a_log_is_applied_after_the_device_was_renumbered() {
             "the file, mapped {mapped}"
         );
         drop(db);
+    }
+}
+
+/// A log the open that writes the file refuses is retired by it, before
+/// anything is written: the file numbered otherwise at this mount -- vfat
+/// and exfat number an inode as they read it -- the log was left in force
+/// for the mount that numbered it as before, which applied it over every
+/// write made since, the rows they wrote gone.
+#[test]
+fn a_log_an_open_refuses_is_retired() {
+    let dir = Dir::new("retired");
+    let path = dir.0.join("db.fennec");
+    let mut db = fs::open(&path).unwrap();
+    run(&mut db, "create collection t (n int)");
+    durable(&mut db);
+    for i in 0..20 {
+        run(&mut db, &format!("put t {{n: {i}}}"));
+        durable(&mut db);
+    }
+    power_loss(db, &path, 0);
+    renumbered(&path, 48);
+    let mut db = fs::open_read_only(&path).unwrap();
+    assert_eq!(count(&mut db), 0);
+    drop(db);
+    assert!(base(&path).is_some(), "a reader retires nothing");
+    let mut db = fs::open(&path).unwrap();
+    assert_eq!(count(&mut db), 0);
+    assert_eq!(base(&path), None, "retired by the open");
+    run(&mut db, "put t {n: 1000}");
+    durable(&mut db);
+    std::mem::forget(db);
+    let mut db = fs::open(&path).unwrap();
+    assert_eq!(count(&mut db), 1);
+}
+
+/// A log a binary refused and then wrote past -- 0.2.0, which compared the
+/// device, on the boot that renumbered it -- is not applied by an open
+/// under another device than its header's: the file's bytes past the
+/// generation's start are that binary's records, not the log's. Applied,
+/// it wrote over the writes that binary answered durable: one put's row
+/// gone, or after syncs past an entry, which never reach the log, the open
+/// refused as `Corrupt`. Refused, it is retired.
+#[test]
+fn a_log_refused_and_written_past_is_not_applied() {
+    let dir = Dir::new("written-past");
+    let path = dir.0.join("db.fennec");
+    let aside = dir.0.join("refused.sync");
+    for big in [false, true] {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(log_of(&path));
+        let mut db = fs::open(&path).unwrap();
+        run(&mut db, "create collection t (n int, s text)");
+        durable(&mut db);
+        for i in 0..20 {
+            run(&mut db, &format!("put t {{n: {i}}}"));
+            durable(&mut db);
+        }
+        power_loss(db, &path, 0);
+        on_another_device(&path);
+        // The older binary's open, the log out of its sight as its device
+        // refused it ...
+        std::fs::rename(log_of(&path), &aside).unwrap();
+        let mut db = fs::open(&path).unwrap();
+        assert_eq!(count(&mut db), 0);
+        let (writes, text) = match big {
+            false => (1, String::new()),
+            true => (6, "z".repeat(70_000)),
+        };
+        for i in 0..writes {
+            run(
+                &mut db,
+                &format!("put t {{n: {}, s: \"{text}\"}}", 1000 + i),
+            );
+            durable(&mut db);
+        }
+        std::mem::forget(db);
+        // ... and left in force beside the file, which it never retired.
+        std::fs::rename(&aside, log_of(&path)).unwrap();
+        let mut db = fs::open(&path).unwrap();
+        assert_eq!(count(&mut db), writes, "big {big}");
+        std::mem::forget(db);
+        assert_eq!(base(&path), None, "retired, big {big}");
+        let mut db = fs::open(&path).unwrap();
+        assert_eq!(count(&mut db), writes, "big {big}, again");
     }
 }
 

@@ -21,13 +21,14 @@
 //! the file stood synced when the generation began, the file's inode, and
 //! a hash of the bytes before that point, so a log is applied only to the
 //! file it was written beside -- not to one renamed into its place. The
-//! header holds the file's device too, which nothing compares: a device
-//! number is a boot's, not the file's ([`identity`]). Applied once, its
-//! header is wiped; whatever renames a file into a database's place
-//! removes the log first (`fs::forget_sync_log`), and a clean close
-//! removes it once the file is synced: the drop, or where the process
-//! exits holding the database and drops nothing -- a server's shutdown --
-//! `Database::close_log`.
+//! header holds the file's device too, which never refuses a log alone: a
+//! device number is a boot's, not the file's ([`identity`]). The open that
+//! writes the file wipes the header, whether it applied the log or not,
+//! so no log outlives it in force; whatever renames a file into a
+//! database's place removes the log first (`fs::forget_sync_log`), and a
+//! clean close removes it once the file is synced: the drop, or where the
+//! process exits holding the database and drops nothing -- a server's
+//! shutdown -- `Database::close_log`.
 //!
 //! On macOS `F_FULLFSYNC` flushes the drive whatever was written, 3.9 ms
 //! either way, so the log is used only where it pays (`ENABLED`).
@@ -75,7 +76,9 @@ pub(crate) fn path_for(main: &Path) -> PathBuf {
 /// compared, a log written before a power cut was refused after the boot
 /// that renumbered its file, and every write it alone held lost. It is
 /// written still, where 0.2.0 compares it: a log this build leaves is
-/// applied by 0.2.0 on the boot that wrote it, as before.
+/// applied by 0.2.0 on the boot that wrote it, as before. Another than the
+/// header's asks only that the file past the generation's start be what
+/// the log holds or zeros ([`names`]).
 fn identity(main: &File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let m = main.metadata()?;
@@ -116,8 +119,8 @@ struct Header {
     generation: u64,
     base: u64,
     print: u64,
-    /// The file's device, which nothing here compares ([`identity`]), and
-    /// its inode.
+    /// The file's device, which never refuses a log alone ([`identity`]),
+    /// and its inode.
     file: (u64, u64),
 }
 
@@ -172,45 +175,49 @@ fn entry(log: &[u8], generation: u64, at: u64) -> Option<&[u8]> {
 }
 
 /// Puts back into `main` what the log beside it holds and the file lost:
-/// run before the file is read. A log that does not name this file -- its
-/// inode and the bytes before the generation's start, whatever its device
-/// -- or none, changes nothing. A log that does is spent once the file is
-/// synced: its header is wiped, so that a file cut below the log's end
-/// after this open (an older binary's, or this one's cut of a torn record
-/// past the entries) is not written over again at the next.
+/// run before the file is read, by the open that writes it. A log that
+/// names this file ([`names`]) is spent once the file is synced, and one
+/// that does not is spent too, before anything is written: either way its
+/// header is wiped, so that no log in force outlives the open. Left in
+/// force, a log this open refused -- the file renumbered at this mount
+/// (vfat, exfat), its device by 0.2.0 -- named the file again at a later
+/// one, after the writes made since, and wrote its entries over them; and
+/// one applied would write over a file cut below the log's end after this
+/// open (an older binary's, or this one's cut of a torn record past the
+/// entries) at the next.
 pub(crate) fn recover(main: &File, log_path: &Path) -> io::Result<()> {
-    let Some((log, h)) = naming(main, log_path)? else {
+    let Some((log, h)) = in_force(log_path)? else {
         return Ok(());
     };
-    let len = main.metadata()?.len();
-    let (mut at, mut pos) = (h.base, HEAD as usize);
-    let mut held = Vec::new();
-    while let Some(bytes) = log.get(pos..).and_then(|l| entry(l, h.generation, at)) {
-        let end = at + bytes.len() as u64;
-        let same = end <= len && {
-            held.resize(bytes.len(), 0);
-            main.read_exact_at(&mut held, at)?;
-            held == bytes
-        };
-        if !same {
-            main.write_all_at(bytes, at)?;
+    if names(main, &log, &h)? {
+        let len = main.metadata()?.len();
+        let (mut at, mut pos) = (h.base, HEAD as usize);
+        let mut held = Vec::new();
+        while let Some(bytes) = log.get(pos..).and_then(|l| entry(l, h.generation, at)) {
+            let end = at + bytes.len() as u64;
+            let same = end <= len && {
+                held.resize(bytes.len(), 0);
+                main.read_exact_at(&mut held, at)?;
+                held == bytes
+            };
+            if !same {
+                main.write_all_at(bytes, at)?;
+            }
+            at = end;
+            pos += ENTRY_HEAD + bytes.len();
         }
-        at = end;
-        pos += ENTRY_HEAD + bytes.len();
+        // The entries the file held may be in the cache alone, a process's
+        // crash having left them there: synced either way before the log
+        // goes.
+        main.sync_data()?;
     }
-    // The entries the file held may be in the cache alone, a process's
-    // crash having left them there: synced either way before the log goes.
-    main.sync_data()?;
     let log = OpenOptions::new().write(true).open(log_path)?;
     log.write_all_at(&[0u8; HEADER], 0)?;
     log.sync_data()
 }
 
-/// The log at `log_path` and its header, where it names `main`: its
-/// inode, and the bytes before the generation's start. Not its device
-/// ([`identity`]): what [`recover`] writes and what [`applied`] reads both
-/// ask here.
-fn naming(main: &File, log_path: &Path) -> io::Result<Option<(Vec<u8>, Header)>> {
+/// The log at `log_path` and its header, where one is in force there.
+fn in_force(log_path: &Path) -> io::Result<Option<(Vec<u8>, Header)>> {
     // Something else at the log's name is no log: the sink then finds it
     // cannot make one, and fsyncs the file.
     match std::fs::metadata(log_path) {
@@ -220,14 +227,59 @@ fn naming(main: &File, log_path: &Path) -> io::Result<Option<(Vec<u8>, Header)>>
         Err(e) => return Err(e),
     }
     let log = std::fs::read(log_path)?;
-    let Some(h) = Header::decode(&log) else {
+    Ok(Header::decode(&log).map(|h| (log, h)))
+}
+
+/// Whether the log in force, `log` under its header `h`, names `main`: its
+/// inode, and the bytes before the generation's start. Not its device
+/// alone ([`identity`]); but under another device than the header's, the
+/// file's bytes from the generation's start on must be the log's too, or
+/// zeros where the file lost them ([`lost_only`]): 0.2.0 compared the
+/// device, refused the log there and wrote on, leaving its header in force
+/// for this build to find over a file that had moved on.
+fn names(main: &File, log: &[u8], h: &Header) -> io::Result<bool> {
+    let len = main.metadata()?.len();
+    let (dev, ino) = identity(main)?;
+    if h.file.1 != ino || len < h.base || fingerprint(main, h.base)? != h.print {
+        return Ok(false);
+    }
+    if h.file.0 != dev {
+        return lost_only(main, log, h, len);
+    }
+    Ok(true)
+}
+
+/// Whether `main`, `len` bytes long, holds from the generation's start on
+/// only what the log's entries hold, or zeros, as far as both reach: what a
+/// power cut leaves of the bytes it made durable -- a length that reached
+/// the disk before them reads zeros there (ext4's unwritten extents, XFS),
+/// the bytes past the end are gone -- and not what a writer that refused
+/// the log wrote over the place since: its own records.
+fn lost_only(main: &File, log: &[u8], h: &Header, len: u64) -> io::Result<bool> {
+    let (mut at, mut pos) = (h.base, HEAD as usize);
+    let mut held = Vec::new();
+    while let Some(bytes) = log.get(pos..).and_then(|l| entry(l, h.generation, at)) {
+        if at >= len {
+            break;
+        }
+        held.resize(bytes.len().min((len - at) as usize), 0);
+        main.read_exact_at(&mut held, at)?;
+        if held.iter().zip(bytes).any(|(&f, &l)| f != l && f != 0) {
+            return Ok(false);
+        }
+        at += bytes.len() as u64;
+        pos += ENTRY_HEAD + bytes.len();
+    }
+    Ok(true)
+}
+
+/// The log at `log_path` and its header, where it names `main`
+/// ([`names`]): what [`applied`] reads.
+fn naming(main: &File, log_path: &Path) -> io::Result<Option<(Vec<u8>, Header)>> {
+    let Some((log, h)) = in_force(log_path)? else {
         return Ok(None);
     };
-    let len = main.metadata()?.len();
-    if h.file.1 != identity(main)?.1 || len < h.base || fingerprint(main, h.base)? != h.print {
-        return Ok(None);
-    }
-    Ok(Some((log, h)))
+    Ok(names(main, &log, &h)?.then_some((log, h)))
 }
 
 /// `main`'s bytes with what the log beside it holds and the file lost put
@@ -236,7 +288,8 @@ fn naming(main: &File, log_path: &Path) -> io::Result<Option<(Vec<u8>, Header)>>
 /// machine went down, the log applied to the file only by the next open
 /// that writes it. Read as they were, the file's last durable writes were
 /// damage its records' sums refused. `None` where no log names the file
-/// or it puts nothing back, the file read as it is.
+/// or it puts nothing back, the file read as it is; a log that does not
+/// name it is left in force, for the open that writes to retire.
 pub(crate) fn applied(main: &File, log_path: &Path) -> io::Result<Option<Vec<u8>>> {
     let Some((log, h)) = naming(main, log_path)? else {
         return Ok(None);
@@ -515,7 +568,7 @@ mod tests {
 
     /// The log's header as another boot, or another file, would have
     /// written it: its fields changed by `with`, its own hash made again,
-    /// so that only what [`naming`] compares can refuse it.
+    /// so that only what [`names`] compares can refuse it.
     fn rewrite_header(log: &Path, with: impl FnOnce(&mut Header)) {
         let mut raw = std::fs::read(log).unwrap();
         let mut h = Header::decode(&raw).expect("a header in force");
@@ -604,6 +657,68 @@ mod tests {
                 b"012345678X",
                 "device +{device}"
             );
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// A log the open that writes the file does not apply is retired by
+    /// it, its header wiped before anything is written: left in force, it
+    /// named the file again at a later open -- the inode a vfat mount
+    /// numbered otherwise come back, 0.2.0's device come back -- and wrote
+    /// its entries over what was written since. The reader that writes
+    /// nothing leaves it.
+    #[test]
+    fn a_log_an_open_does_not_apply_is_retired() {
+        let refusals: [(&str, fn(&mut Header)); 4] = [
+            ("inode", |h| h.file.1 = h.file.1.wrapping_add(1)),
+            ("print", |h| h.print ^= 1),
+            ("base past the file", |h| h.base = 1 << 20),
+            ("written past, another device", |h| {
+                h.file.0 = h.file.0.wrapping_add(16)
+            }),
+        ];
+        for (i, (why, with)) in refusals.into_iter().enumerate() {
+            let d = dir(&format!("retired-{i}"));
+            let (main_path, main) = lost_seven(&d);
+            let log = path_for(&main_path);
+            rewrite_header(&log, with);
+            main.write_all_at(b"XY", 10).unwrap();
+            assert_eq!(applied(&main, &log).unwrap(), None, "{why}");
+            assert!(in_force(&log).unwrap().is_some(), "{why}: the reader");
+            recover(&main, &log).unwrap();
+            assert!(in_force(&log).unwrap().is_none(), "{why}: retired");
+            assert_eq!(std::fs::read(&main_path).unwrap(), b"0123456789XY", "{why}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Under another device than the header's, the file's bytes from the
+    /// generation's start on are held to the log's: another writer's there
+    /// -- 0.2.0's, which refused the log for its device and wrote on --
+    /// take none of it. What a power cut leaves of the log's bytes does: a
+    /// part of them, zeros where a length reached the disk before them,
+    /// and bytes past the log's end, which it does not hold.
+    #[test]
+    fn under_another_device_the_file_is_held_to_the_log() {
+        let cases: [(&[u8], Option<&[u8]>); 6] = [
+            (b"0123456789XY", None),
+            (b"0123456789abX", None),
+            (b"0123456789\0\0\0\0", Some(b"0123456789abcdefg")),
+            (b"0123456789ab", Some(b"0123456789abcdefg")),
+            (b"0123456789a\0c\0\0f", Some(b"0123456789abcdefg")),
+            (b"0123456789abcdefgzz", Some(b"0123456789abcdefgzz")),
+        ];
+        for (i, (file, after)) in cases.into_iter().enumerate() {
+            let d = dir(&format!("held-{i}"));
+            let (main_path, main) = lost_seven(&d);
+            let log = path_for(&main_path);
+            rewrite_header(&log, |h| h.file.0 = h.file.0.wrapping_add(16));
+            main.write_all_at(&file[10..], 10).unwrap();
+            let read = applied(&main, &log).unwrap();
+            let expect = after.unwrap_or(file);
+            assert_eq!(read.as_deref().unwrap_or(file), expect, "case {i}");
+            recover(&main, &log).unwrap();
+            assert_eq!(std::fs::read(&main_path).unwrap(), expect, "case {i}");
             let _ = std::fs::remove_dir_all(&d);
         }
     }
