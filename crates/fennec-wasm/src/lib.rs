@@ -936,6 +936,117 @@ mod tests {
         fennec_close(h);
     }
 
+    /// A page's buffers go through the exports as a page hands them: a
+    /// text, its parameters and its vectors each in a `fennec_alloc` buffer
+    /// of its own length, the image taken a chunk at a time, loaded from a
+    /// buffer the page keeps (`fennec_load`) and from one the module takes
+    /// (`fennec_load_owned`), a description handed back as a request and
+    /// read to its length, and bytes that are no chunk of collation data,
+    /// every answer freed as its length says. The page's own tests run
+    /// these in the module, where nothing watches its memory; here they
+    /// run natively, each pointer's use read by Miri (`make miri`,
+    /// docs/design/conventions.md#miri).
+    #[cfg(feature = "schema")]
+    #[test]
+    fn a_pages_buffers_go_through_the_exports() {
+        /// A buffer the page made for `bytes` and wrote them into.
+        fn handed(bytes: &[u8]) -> *mut u8 {
+            let p = fennec_alloc(bytes.len());
+            assert!(!p.is_null());
+            // SAFETY: `fennec_alloc(len)`'s block of `len` bytes, which
+            // nothing else points at -- or, for none, its dangling
+            // pointer, through which a copy of no byte writes nothing.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len()) };
+            p
+        }
+        /// An answer's bytes, its buffer freed as its length says.
+        fn taken(ptr: *mut u8) -> Vec<u8> {
+            // SAFETY: as `read`'s: a buffer `boxed` made, its length's four
+            // bytes and then that many, freed once with its whole length.
+            unsafe {
+                let mut len = [0u8; 4];
+                std::ptr::copy_nonoverlapping(ptr, len.as_mut_ptr(), 4);
+                let len = u32::from_le_bytes(len) as usize;
+                let bytes = std::slice::from_raw_parts(ptr.add(4), len).to_vec();
+                fennec_free(ptr, 4 + len);
+                bytes
+            }
+        }
+        fn ask(h: u32, text: &str, params: &str, vectors: &[u8]) -> String {
+            let bufs = [text.as_bytes(), params.as_bytes(), vectors].map(|b| (handed(b), b.len()));
+            let [(t, tn), (p, pn), (v, vn)] = bufs;
+            // SAFETY: each pointer is `fennec_alloc`'s for the length beside
+            // it, written whole and alive across the call.
+            let out = unsafe { fennec_query(h, t, tn, p, pn, v, vn, 0.0) };
+            for (ptr, len) in bufs {
+                // SAFETY: `fennec_alloc(len)`'s, freed once.
+                unsafe { fennec_free(ptr, len) };
+            }
+            read(out)
+        }
+        let h = fennec_open();
+        let r = ask(h, "create collection t (a int, e vector<17>)", "", &[]);
+        assert!(r.contains("\"ok\""), "{r}");
+        // The vector beside the JSON (`fennec_abi::with_vectors`): its
+        // place, its length, its `f32`s -- seventeen, a block of sixteen
+        // and one past it (`value::held_copy`).
+        let e: Vec<f32> = (0..17).map(|i| i as f32 * 0.5).collect();
+        let mut beside = [1u32.to_le_bytes(), 17u32.to_le_bytes()].concat();
+        e.iter().for_each(|x| beside.extend(x.to_le_bytes()));
+        let r = ask(h, "put t {a: $1, e: $2}", "[7, null]", &beside);
+        assert!(r.contains("\"affected\""), "{r}");
+        let rows = ask(h, "get t select a, e", "", &[]);
+        assert!(rows.contains("\"a\":7") && rows.contains("7.5"), "{rows}");
+
+        // The image, a chunk at a time as a page stores it, then none.
+        let mut image = Vec::new();
+        for _ in 0..fennec_snapshot_chunks(h) {
+            image.extend(taken(fennec_snapshot_chunk(h)));
+        }
+        assert!(!image.is_empty() && taken(fennec_snapshot_chunk(h)).is_empty());
+        let (kept, owned) = (fennec_open(), fennec_open());
+        let p = handed(&image);
+        // SAFETY: the page's buffer of the image's length, alive across
+        // the load, which copies what it keeps, and freed once after it.
+        unsafe {
+            assert_eq!(fennec_load(kept, p, image.len()), 0);
+            fennec_free(p, image.len());
+        }
+        assert_eq!(fennec_loaded(kept), image.len());
+        // SAFETY: `fennec_alloc`'s buffer for the image's length, written
+        // whole, and the module's from here: neither used nor freed after.
+        let loaded = unsafe { fennec_load_owned(owned, handed(&image), image.len()) };
+        assert_eq!(loaded, 0);
+        for copy in [kept, owned] {
+            assert_eq!(ask(copy, "get t select a, e", "", &[]), rows);
+        }
+
+        // The database described, and its description handed back as a
+        // request: a plan, read to its length.
+        // SAFETY: mode 3 reads no request, whatever comes with it.
+        let described = taken(unsafe { fennec_schema(h, std::ptr::null(), 0, 3, 0.0) });
+        let p = handed(&described);
+        // SAFETY: the page's buffer of the description's length, alive
+        // across the call and freed once after it.
+        let plan = unsafe {
+            let plan = fennec_schema(owned, p, described.len(), 0, 0.0);
+            fennec_free(p, described.len());
+            read(plan)
+        };
+        assert!(plan.contains("\"kind\":\"schema\""), "{plan}");
+
+        let junk = b"no chunk of collation data";
+        let p = handed(junk);
+        // SAFETY: the page's buffer of that length, freed once after.
+        unsafe {
+            assert_eq!(fennec_add_chunk(p, junk.len()), -1);
+            fennec_free(p, junk.len());
+        }
+        for h in [h, kept, owned] {
+            fennec_close(h);
+        }
+    }
+
     #[test]
     fn query_through_abi() {
         let h = fennec_open();

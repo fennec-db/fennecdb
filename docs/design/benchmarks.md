@@ -4046,7 +4046,7 @@ sides, only 231 a call would bring it to +1%. `perf (instructions)` stayed
 a check no merge required until the corrected workflow had a green run on
 main (the holdout's, 43709604383); since 2026-11-21 it is required, one of
 the 38 checks every merge group passes, `size (browser module)` and
-`sanitize` left out ([conventions.md](conventions.md#reruns)).
+`sanitize` left out, and `miri` since #731 ([conventions.md](conventions.md#reruns)).
 
 Those runs were the compiler's the gate built with then, 1.99.1. The third
 on main (45307241987, at a1a0348c, 2026-11-24, dispatched minutes after
