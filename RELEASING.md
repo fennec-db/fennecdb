@@ -41,7 +41,9 @@ nothing reaches a registry before the notes have had a read.
    alone (`CFBundleShortVersionString` takes no more;
    `integrations/swift/build-xcframework.sh`). The site needs
    nothing more: `site/build.py` writes the workspace's version into every
-   `{{version}}` of the docs (Install's lines and the image's tag among them).
+   `{{version}}` of the docs (Install's lines and the image's tag among them),
+   a candidate's as a release's (["1.0"](#10) says what a visitor then
+   reads).
    Then `cargo check` moves `Cargo.lock`, and the change goes through a pull
    request like any other. Once the release is published, run the commands of
    the Quickstart, Quickstart: in the browser, Install and The shell once
@@ -820,13 +822,32 @@ V=1.0.0-rc.N` (step 1), which is let through while the API baselines are
 not frozen (check 3, below): a candidate's API carries no promise either,
 and what holds it is `make api-check` green on its commit, as on every
 pull request. A candidate of a later version (`1.0.1-rc.1`, `1.1.0-rc.1`)
-comes after the freeze and is refused without it, as its release is. The
-site reads the workspace's version (step 1): deployed while `main` holds
-a candidate's, it names the candidate wherever a page says
-`{{version}}` -- the release the install page says its commands install,
-where `install.sh` installs GitHub's Latest, and the app's downloads,
-which a candidate does not have (step 5) -- until the release's version
-lands. Before a 1.x tag, check:
+comes after the freeze and is refused without it, as its release is.
+
+The site names the workspace's version, a candidate's as a release's
+(step 1): nothing holds a page to the release before it. `site.yml`
+deploys from `main`, so from the pull request that writes a candidate's
+version until the one that writes the release's, every `{{version}}` of
+a page is the candidate's, and a visitor reads:
+
+- on the download page, `release 1.0.0-rc.N` as its heading, and links to
+  the candidate's own binaries, `.deb` and `.rpm`, `SHA256SUMS` and image
+  tag, which are there once the candidate is published (step 4);
+- the same page's links to the app asking for five
+  `fennec-studio-v1.0.0-rc.N-*` files, which no candidate has (step 5):
+  its first button is a 404 until the release's version lands and its app
+  is attached;
+- on the install page, that its commands install release `1.0.0-rc.N`,
+  where `install.sh` and `install.ps1` install GitHub's Latest, the
+  release before it (step 4), and Homebrew that release too;
+  `FENNEC_VERSION=1.0.0-rc.N`, which both pages name, is what installs
+  the candidate;
+- on the comparison pages, that fennecdb is at version `1.0.0-rc.N`.
+
+The site's build reads those pages at a candidate's version as at a
+release's (`tools/test_version.py`).
+
+Before a 1.x tag, check:
 
 1. `make openapi-check` is green against the previous 1.x tag's documents,
    and `make types-check`, `make builder-golden`, `make schema-golden` and
