@@ -3919,10 +3919,18 @@ program, v0.2.0 and every one older, lists none: there every workload of
 this tree's is taken for the tag's too, as the holdout takes them for its
 pairs', so one the tag's build does not run fails rather than passing as
 new. Either way the summary names each workload the tag's build did not
-run, and under its table what the build said of it. *No I/O*: a count
-there is held to the call at every pull request, so nothing gathers under
-a threshold from one release to the next, and what was let through is
-`PERF_ACCEPTED`'s own history.
+run, and under its table what the build said of it. *No I/O is counted*:
+since the gate counts it (#677, 2026-11-21) a count there is held to the
+call at every pull request, so nothing gathers under a threshold from one
+release to the next, and what was let through is `PERF_ACCEPTED`'s own
+history. That holds for a tag the I/O gate was in, and not for v0.2.0: of
+the 121 landings since it, 84 came before #677, 25 of them touching
+`crates/`, and what those did to a durable write's syncs, its calls and
+the bytes it writes was held by no pull request's gate and is counted by
+no run, this job's among them. A green run against v0.2.0 says nothing of
+it. `make perf-gate-io BASE=v0.2.0` is the count there would be, by hand;
+it has not been run against that tag, and whether v0.2.0's server answers
+what `IO_WORKLOADS` sends is untried.
 
 The table goes to the job's summary and, as `notes.md`, into the
 `perf-release` artifact (90 days): a heading, the two commits, the
@@ -3934,7 +3942,12 @@ out, which no reading takes for `perf (count)` or `perf (instructions)`
 (`edits` names a job that could be). Both inputs are typed by whoever
 dispatches: they reach the scripts as variables, held to a tag's and a
 ref's form in the job's first step
-([integrations.md](integrations.md#workflows)). On a pull request that
+([integrations.md](integrations.md#workflows)), which
+`tools/test_release_verify.py` runs over the forms it must take and
+refuse -- a range among the refused, `a..b` being two commits where the
+count takes one -- with the count's reading of each as one commit, in a
+repository it makes: `tools/workflow_check.py` passes the workflow with
+that step loosened or gone. On a pull request that
 edits the workflow it runs by the `perf-release` label, as the holdout
 does by its own: the pull request's merge held to the newest release tag
 below it (`git describe`).
@@ -3943,8 +3956,9 @@ below it (`git describe`).
 BASE=v0.2.0` with `RUSTUP_TOOLCHAIN=1.100.0`, in Docker on an M1 -- main at
 49683904 against v0.2.0, e5d5424e, aarch64 musl, valgrind 3.25.1). v0.2.0's
 crates build this tree's program and run all 25 workloads, and none is over
-the bar. The nearest is `file-open`, +0.98%: 14 instructions a record of
-its 100 000, the walk and the replay of a record 31 more between them
+the bar in that read; the job's own, below, has one. The nearest is
+`file-open`, +0.98%: 14 instructions a record of its 100 000, the walk
+and the replay of a record 31 more between them
 (`Store::replay_mapped` 13, `record_at` 10, `Walk::next` 6,
 `Database::load_from` 2) and the id index's insert 17 fewer. Then
 `core-json-page` +0.50%, `core-order` +0.27%, `http-put` +0.25%,
@@ -3956,6 +3970,50 @@ two instructions an op, and the other eighteen are under it:
 bytes an op grew by 0.34% in `core-lookup` and by 0.01% or less in
 `file-open`, `sync-apply` and `file-compact`. That read is aarch64's code;
 the job's is x86_64's, the one that ships and the one the bar is read on.
+
+*The job's first run, and its verdict* (47313698581, 2026-12-04, by the
+`perf-release` label on the pull request that brought the workflow, #718:
+its merge, a1de83dc, main's code at 49683904, held to v0.2.0 as `git
+describe` found it, both binaries naming rustc 1.100.0 and the tag's build
+running all 25 workloads). **The release is not green against v0.2.0:**
+the job fails, as the gate fails, on `file-open` -- 152,624,816
+instructions at the tag, 155,127,773 here, +1.64%. That is 25.0 a record
+of its 100 000 over the tag's 1,526.2, where +1% is 15.3: 9.8 a record to
+win back. By function in the run's two profiles, `Walk::next` +16.0 a
+record (`whole_record` inlined into it, and `framed_at`, which the tag
+had not), `Store::replay_mapped` +7.0, `record_at` +4.0,
+`IdIndex::insert` +1.0 and the load's own loop 3.0 fewer (`load_mapped`'s
+151.0, now `load_from`'s 148.0). By landing, each merge group's own count
+of it: #670 +14.0 a record (+0.91%, run 43706349189, the collection id a
+record names held to one a create gives, in the walk and again in
+`record_at`), #672 +5.0, #678 +2.0, #681 +6.0 (the compiler's move to
+1.100.0 on the code as it stood), #685 +1.0, and #683, #693 and #702 1.0,
+4.0 and 2.0 fewer; the 4.0 those leave of the 25.0 is from before the gate
+counted, 2026-11-11 to 11-15, or the compiler's on the tag's own code. No
+one of them reached the bar, which is what this job is for. The other 24
+workloads pass: 19 under the tag's count (`http-put-keyed` -23.57%,
+`file-compact` -9.76%, `core-get-id` -7.11%, `core-filter-limit` -5.94%,
+`http-get-row` -4.45%, `http-patch` -3.68%, `http-scoped-get` -3.34%) and
+five above it, `core-order` +0.36%, `core-near-filtered` +0.30%,
+`core-json-page` +0.24%, `core-near` +0.10% and `core-facet` +0.09%. What
+would most likely win `file-open` back -- a record's head is decoded and
+its collection id checked twice, by the walk and again by `record_at` --
+is unmeasured, and the pull request changed no code for it. Nor does a
+`PERF_ACCEPTED` entry let it through: the job stays red against v0.2.0
+until a change of its own wins `file-open` back under the bar.
+
+The two reads beside each other: the bytes' deltas are the same to the
+hundredth of a point in all 25, being the code's, and the instructions'
+agree within 0.5 points in 20 of 25 and stand up to 1.41 apart
+(`core-near-filtered`, -1.10% and +0.30%; `core-lookup` 1.29, `core-match`
+1.11, `core-fuzzy` 0.69, `file-open` 0.66) -- and apart on the one verdict
+there is. That is two targets' code, not two machines' draw: one code on
+two runners stays within 0.04% (above), and this run's head build is the
+merge queue's own build of 49683904 (47207970702) to 0.031% at the most
+(`core-group`), `file-open` to the instruction, the bytes to the byte. So
+an aarch64 read on a Mac says which workloads to look at and does not
+stand in for the job's: "green against v0.2.0" is this job's table on
+x86_64, and nothing else.
 
 *Why fennec-http's examples.* The program reaches every crate a request
 does and no more. In `fennec-bench`, its bundled SQLite, the MongoDB

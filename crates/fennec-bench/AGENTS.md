@@ -74,12 +74,17 @@ floor (`IO_FLOORS`: a durable sync a durable write answered, a write
 call) fails, and a count that is not the base's, up or down, fails unless
 an entry names it, its file, its call and the move, exactly. A release
 is held to the tag before it by the same checker, unchanged
-(`perf-release.yml`, by dispatch: `base` a release's tag, `head` a ref):
-this tree's program on both sides, both built by the one compiler
-`rust-toolchain.toml` pins, each binary read for it; the workloads the
-tag's own list, this tree's where the tag is from before the program,
-never held to nothing there; its job named as none of the gate's; and
-its table taken as it is, nothing of the gate's changed to pass it.
+(`perf-release.yml`, by dispatch: `base` a release's tag, `head` a ref,
+each held to its form in the job's first step, which
+`tools/test_release_verify.py` runs): this tree's program on both sides,
+both built by the one compiler `rust-toolchain.toml` pins, each binary
+read for it; the workloads the tag's own list, this tree's where the tag
+is from before the program, never held to nothing there; its job named as
+none of the gate's; its table on x86_64 the verdict, taken as it is --
+never another target's read for it, nothing of the gate's changed to pass
+it; and no I/O, which a tag from before the I/O gate (#677) leaves counted
+by no run -- v0.2.0, over the 84 landings between them -- as its text
+says.
 
 **[Two builds' instruction counts](../../docs/design/benchmarks.md#instruction-counts)**
 differing by under ~500 a request are read over re-signed copies'
