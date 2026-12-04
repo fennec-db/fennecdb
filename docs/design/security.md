@@ -923,8 +923,13 @@ the `http` target the request a guard is asked of, not the guard. The
 `unsafe` code of the crates an app's or a page's pointers reach --
 fennec-ffi, fennec-abi, fennec-core -- runs its tests under
 AddressSanitizer in CI's `sanitize` job, and every `unsafe` block says
-why it is sound ([conventions.md](conventions.md#sanitizers)); Miri over
-the pure-Rust `unsafe` paths is the plan's G50 still to come.
+why it is sound ([conventions.md](conventions.md#sanitizers)). What of it
+calls nothing outside Rust -- the lanes, the kernels' calls, the arenas,
+the buffers a page hands fennec-wasm's exports and an app the C ABI -- is
+interpreted by Miri in CI's `miri` job, for x86-64 and for aarch64; the
+mapping, the lock and every system call are not, and
+[conventions.md](conventions.md#miri) lists each module's sites with what
+reaches them (the plan's G50).
 
 ### Open questions
 

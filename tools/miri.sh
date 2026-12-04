@@ -96,8 +96,9 @@ PLAIN=$(plain)
 # f16 sweep is, the first with its quick test, the second with
 # `the_code_kernels_are_dot_over_widened_codes`.
 slow() { names <<'END'
-# 245 KiB a bit at a time, by table and by instruction: 290. Its lanes are
-# safe code; the `unsafe` is the call, which `the_published_values` makes.
+# 245 KiB a bit at a time, by table and by instruction: 290, and 210 for
+# aarch64. Its lanes are safe code; the `unsafe` is the call, which
+# `the_published_values` makes.
 crc::tests::every_way_gives_the_same_bits
 # Every length to 70 and three long ones, 30 rounds: >240. The same body
 # runs once over a strip and its tail (`..._at_a_strip_and_its_tail`).

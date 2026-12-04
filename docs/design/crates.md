@@ -1451,4 +1451,4 @@ release could ship a compiler no CI run of its commit used; setting
 leaves the file out of the image's build and two places naming the release
 with nothing holding them alike; `X.Y`, which rustup follows to its newest
 patch, moving as `stable` does if less often; a nightly, which only a
-scheduled or sanitizer job takes, pinned to a date.
+scheduled, sanitizer or Miri job takes, pinned to a date.
