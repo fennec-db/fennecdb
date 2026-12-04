@@ -2659,9 +2659,10 @@ jobs:
   # skips its tests where a change touches no crate, the schedule runs it
   # whole, and RELEASING.md asks it green at a release's commit. Nothing is
   # cached: the nightly, Miri and the two libraries Miri builds for itself
-  # are a minute and a half of the job. Bounded at 30 minutes: the tests
-  # take three and a half on an M-series Mac, and nothing here waits on a
-  # clock, a port or another process.
+  # were under a minute of its first run's eight (9 s, and 23 s a library).
+  # Bounded at 30 minutes: nothing here waits on a clock, a port or another
+  # process, so a run that long is a test that hangs or a sweep a filter
+  # picked by mistake.
   miri:
     name: miri (the tests of the unsafe code Miri can run, x86_64 and aarch64)
     if: github.event_name != 'merge_group'

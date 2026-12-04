@@ -925,9 +925,9 @@ transcendental functions), which the tests holding our numbers to the
 standard library's bit for bit are written against
 (`codec::tests::half_precision_roundtrip` takes 2^-24 from `powi`) and
 which says nothing of memory. Every crate's tests run isolated -- no file,
-no clock, a commit's run the same on any machine -- but fennec-ffi's, which
-see the clock (`-Zmiri-disable-isolation`): the native library asks the
-time a schema is compared at.
+no clock, no variable of the machine's -- but fennec-ffi's, which see the
+clock (`-Zmiri-disable-isolation`): the native library asks the time a
+schema is compared at.
 
 *What it reaches*, of the 449 `unsafe` blocks and impls `tools/lints_check.py`
 counts, 276 outside tests, examples, benchmarks and the fuzzer, found as
@@ -970,18 +970,23 @@ block's ends (`a_block_is_held_through_the_lanes_as_its_components_answer`,
 `a_block_is_copied_through_the_lanes_as_its_components_answer`) -- so a
 new site of `unsafe` code Miri can run owes a test Miri finishes in
 seconds, named in `tools/miri.sh`. A name there that no test bears any more
-fails the run before anything is interpreted: a renamed test is not left
-out in silence.
+fails the run before any test of its crate is interpreted: a renamed test
+is not left out in silence.
 
 Its first run, on an M-series Mac on 2026-12-04, found nothing: 80 tests,
-no report, in 208 s, the two libraries Miri builds for itself 26 s each
-before them. It is no required check, for `sanitize`'s reason
+no report, in 208 s and, the machine busier, 246, the two libraries Miri
+builds for itself 26 s each before them. CI's first (run 47387585434) took
+8 minutes 17 seconds, the nightly's install 9 s of them and each library
+23: fennec-core's x86-64 leg three and a half minutes, its aarch64 leg two,
+the other three crates a minute between them. It is no required check, for
+`sanitize`'s reason
 ([above](#reruns)) and one more -- Miri builds those libraries from sources
 crates.io serves at each run -- and it runs as `sanitize` does: for a pull
 request, a push to main, the schedule and a dispatch, never for a merge
 group, skipping its tests where a change touches no crate, `tools/miri.sh`,
-the Makefile, a manifest or `ci.yml`. Bounded at 30 minutes; nothing is
-cached, the nightly, Miri and its libraries installed and built each run.
+the Makefile, a manifest or `ci.yml`. Bounded at 30 minutes, expected
+within 10: nothing is cached, the nightly, Miri and its libraries
+installed and built each run, under a minute of it.
 A release waits for a green one at its commit (RELEASING.md).
 
 ## Coverage

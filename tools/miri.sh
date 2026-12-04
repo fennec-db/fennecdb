@@ -24,7 +24,8 @@
 # intrinsic, and it runs a test some hundreds of times slower than the CPU
 # does, so a sweep is left to the test job and a quick test of the same code
 # stands in. A name below that no test bears any more fails the run before
-# anything is interpreted: a renamed test is never left out in silence.
+# any test of its crate is interpreted: a renamed test is never left out
+# in silence.
 set -eu
 # (No apostrophe in the message: a Mac's `sh` reads one inside `${...}` as
 # a quote's start.)
@@ -45,7 +46,8 @@ skips() { for name in $1; do printf ' --skip %s' "$name"; done; }
 FLAGS=-Zmiri-deterministic-floats
 # fennec-ffi's tests alone see the machine's clock: the native library asks
 # the time a schema is compared at, which Miri's isolation refuses a
-# program. The others run isolated, a commit's run the same on any machine.
+# program. The others run isolated: no file, no clock, no variable of the
+# machine's.
 FFI_FLAGS="$FLAGS -Zmiri-disable-isolation"
 
 # fennec-core's tests of the `unsafe` code each target writes for itself.
