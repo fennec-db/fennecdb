@@ -49,14 +49,19 @@ from a writer before (`times::kept`). An entry counts by its number and its
 epoch together, the head naming the epoch of each life kept at or before
 its base (`times::Lives`): the head an open writes counts nothing the one
 it found did not, whichever of the two a power cut leaves, with whatever
-pages of the ring. An open syncs its head, once, after writing it and
-before anything is appended, wherever the head it found may be this file's
--- kept or begun over: that one may be a head an open wrote and died before
-syncing -- and nothing under the database's lock: times begun beside a file
-renamed in, which no head on the disk names, sync nothing
-(`Feed::replaced`), and a writer its own process starts again reads no ring
-and syncs nothing (`Writer::again`, a follower's image adopted). A failed
-fsync ends them as a failed write does, never asked again. An error writing
+pages of the ring. A database's own open (`Writer::open`, from `open_as`)
+syncs its head, once, after writing it and before anything is appended,
+wherever a head was there -- kept or begun over, whichever file that head
+names: it may be one an open wrote and died before syncing, and one that
+names another file may be this file's, a device's number being its boot's
+or its mount's (`times::device`), back to name it with every entry it
+counted -- and nothing under the database's lock, whose opens say that
+they are (`Writer::replaced`, from `Feed::replaced` and a feed started
+with no writer): times begun beside a file renamed in, which no head on
+the disk names by its inode, sync nothing, and a writer its own process
+starts again reads no ring and syncs nothing (`Writer::again`, a
+follower's image adopted). A failed fsync ends them as a failed write
+does, never asked again. An error writing
 them ends them, the file removed under the notes' lock, never the
 database's writes (`FileTimes::end`); an open to write whose sink keeps
 none removes them durably, and in a build that keeps none at all -- a
@@ -76,11 +81,13 @@ such a release has written a file, `<file>.times` is removed before a later
 server opens it (`times.rs`, *what they cannot settle*). A new way to
 write or replace a database's file keeps them or removes them, says where
 its appends end after (`Sink::appended_end`), and opens them under the
-database's lock only where that syncs nothing; `times::tests` hold the cut,
-a gap, a torn entry, an entry ahead of its bytes, a file renamed in, notes
-written in either order or never, an entry past a gap and one of an epoch
-before, what each open syncs, and kills, power cuts and reopens by seed
-against a disk that keeps any version of each page since its last fsync
+database's lock by `Writer::replaced` alone, where that syncs nothing;
+`times::tests` hold the cut, a gap, a torn entry, an entry ahead of its
+bytes, a file renamed in, notes written in either order or never, an entry
+past a gap and one of an epoch before, what each open syncs, a device
+numbered anew and back, and kills, power cuts and reopens by seed against
+a disk that keeps any version of each page since its last fsync, in a
+machine that numbers its devices anew
 (`no_history_of_kills_and_power_cuts_gives_a_write_anothers_time`);
 `fs::tests` and fennec-http's `replication::tests` where the appends end
 after a cut, a rewrite and an image adopted, the writes after each timed, a

@@ -1362,10 +1362,18 @@ inode and a CRC of its first 4 KiB as the head was written, as the sync
 log names its file -- and a reader takes no time from times beside another
 file (`times::is`): a file a compact, a restore or a replica's image put
 in the place is another, and its writer starts the times over
-(`Feed::replaced`, `Feed::start`). And each entry names the bytes it was
-noted after (`times::Mark`): `end`, where the file's appends ended as it
-was noted -- every record it times ends at or before it -- and `tail`, the
-8 bytes before that point, the last record's checksum among them. The
+(`Feed::replaced`, `Feed::start`). The name is no better than the numbers
+the system gives a file, and a device's is its boot's or its mount's
+(`times::device`): a device-mapper volume, a second disk found in another
+order, a file system that numbers its own -- btrfs, overlayfs, NFS -- may
+come up under another number, and under the first again later. The times
+then read as another file's and begin over, an image for a replica behind
+at that restart, as the sync log refuses its file there; what the open
+owes the head it begins them over is below (*settled at the open*). And
+each entry names the bytes it was noted after (`times::Mark`): `end`,
+where the file's appends ended as it was noted -- every record it times
+ends at or before it -- and `tail`, the 8 bytes before that point, the
+last record's checksum among them. The
 `Tee` follows both as it appends: the file's sink says where its appends
 end with no lock (`Sink::appended_end`, `origin + appended`, the disk's
 lock being held through every fsync), and the `Tee` loads each record's
@@ -1450,43 +1458,61 @@ order of the head's page and the ring's pages on the disk of no account:
   under its head: no head before it and no page as it stood before can
   come back, and what is written from there on is of its epoch.
 
-The fsync runs at every open beside a head that names the file, whether
-the open cut an entry or not: the head it found may be one an open before
-wrote to cut an entry and died before syncing, the disk still holding the
-head before, and nothing in the page cache says which. Where no entry
-holds -- every one is past the file's end, the ring is of another size,
-the head begins as one and cannot be read -- the times start over under a
-head of a new generation, which no entry before is checked under, synced
-the same way: the head it replaces, back after a power cut, would count
-every entry it did. A failed fsync is the open's error, as a failed write
-is: the times end, the database's writes go on, and nothing asks for the
-fsync again (`an_open_whose_fsync_fails_opens_no_times`).
+The fsync runs at every open of a database beside a head, whether the
+open cut an entry or not and whichever file the head names: the head it
+found may be one an open before wrote to cut an entry and died before
+syncing, the disk still holding the head before, and nothing in the page
+cache says which. Where no entry holds -- every one is past the file's
+end, the ring is of another size, the head begins as one and cannot be
+read, the head names another file -- the times start over under a head of
+a new generation, which no entry before is checked under, synced the same
+way: the head it replaces, back after a power cut, would count every
+entry it did. A head that names another file is no exception, since it
+may be this file's: it names a device by its number (*whose times they
+are*, above), and a machine that comes up with the device numbered anew,
+where the open begins the times over, comes up under the first number
+again later. The third review's round left that head unsynced, taking a
+head that names another file for none of this one's, and the last check
+before the change landed found what it cost (below). So a database's own
+open asks of no head which file it names before it syncs its own; only
+where nothing that begins as a head was there -- a file's own zeros, all
+the disk holds of it -- does it sync nothing. A failed fsync is the
+open's error, as a failed write is: the times end, the database's writes
+go on, and nothing asks for the fsync again
+(`an_open_whose_fsync_fails_opens_no_times`).
 
-No fsync of the times runs under the database's lock. A head that names
-another file is none of this one's: a file renamed into the database's
-place -- a compact's, a rewrite's, an image adopted -- has an inode no
-head on the disk was written beside, so the times begun beside it sync
-nothing, and that is the one open made under the write lock
-(`Feed::replaced`: the head there names the file before, or the times
-are new). A feed started again under that lock -- a follower's, at the
-last write of the image it adopted -- goes on with the writer `replaced`
-opened (`Writer::again`): it reads no ring and syncs nothing, where
-opened anew it found its own head and synced it with every reader and
-writer of the database waiting. Two things could still sync there, and
-neither was seen: a head that begins as one and cannot be read, and an
-inode a file system gave again to the file renamed in.
+No fsync of the times runs under the database's lock, and what opens
+them says which open it is: `Writer::open` a database's own, which holds
+no lock anyone waits on, `Writer::replaced` the one made under the write
+lock (`Feed::replaced`, `FileTimes::times_from`). Only that one leaves
+the times begun over a head naming another file unsynced, and there the
+head is another file's whatever the system numbers: a file renamed into
+the database's place -- a compact's, a rewrite's, an image adopted -- has
+an inode no head was written beside, in the page cache or on the disk, so
+the head the times replace (the file before's, or none) names it under no
+number of its device, and back after a power cut it is another file's
+still, to an open that then syncs its own. A feed started again under
+that lock -- a follower's, at the last write of the image it adopted --
+goes on with the writer `replaced` opened (`Writer::again`): it reads no
+ring and syncs nothing, where opened anew it found its own head and
+synced it with every reader and writer of the database waiting. Two
+things could still sync there, and neither was seen: a head that begins
+as one and cannot be read, and an inode a file system gave again to the
+file renamed in -- a head that names the file is settled as any open
+settles it, the fsync the lesser harm.
 
 | What opens the times | Lock held | It runs | Fsyncs of the times |
 |---|---|---|---|
-| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open` | 1 beside times that name the file, kept or begun over; 0 beside a new file or one that had none |
-| A file put in the database's place: a compact, a rewrite, an image adopted (`Tee::rewrite`, `rewrite_with`, `adopt`, then `Feed::replaced`) | the database's write lock | `Writer::open` beside a file no head names | 0 |
-| A follower's feed started at its adopted image's last write (`Feed::start`) | the database's write lock | `Writer::again` | 0 |
+| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start_opened`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open` | 1 wherever a head was beside the file, kept or begun over, whichever file it names; 0 beside a new file or one that had none |
+| A file put in the database's place: a compact, a rewrite, an image adopted (`Tee::rewrite`, `rewrite_with`, `adopt`, then `Feed::replaced`) | the database's write lock | `Writer::replaced` beside a file no head names | 0 |
+| A follower's feed started at its adopted image's last write (`Feed::start`) | the database's write lock | `Writer::again`; `Writer::replaced` where the times had ended and it holds no writer | 0 |
 
 (`times::tests`' `an_open_syncs_its_head_wherever_the_one_before_may_be_its_files`
 and `a_writer_started_again_goes_on_and_syncs_nothing`, and
 `replication::tests`' `what_settles_the_times_under_the_lock_syncs_none`,
-which counts the fsyncs a checkpoint and a feed started again make:
-none.)
+which counts the fsyncs a checkpoint and a feed started again make,
+none, and the one a database's open makes beside a head that names
+another file.)
 
 The second review found the epoch moved only where the walk cut
 something: an entry past a gap -- an earlier note's `Writes` never
@@ -1545,6 +1571,35 @@ The lives close the second and the third, an entry of another epoch
 counting nowhere, with no zeroing and no second fsync; the fsync at every
 open the first and the fourth.
 
+The last check before the change landed found a fifth, behind the one
+case that round's open still synced nothing in: a head that names another
+file. `times::is` compares the device's number, and that is one boot's or
+one mount's. A write is noted, its entry written, and the machine stops
+before its record reaches the file, the entry on the disk -- a clean
+reboot writes it back, or the power goes with its page written. The next
+boot numbers the device anew: the open reads its own head as another
+file's, begins the times over and, as it then stood, synced nothing. The
+client's retry of the lost write is appended at the same place byte for
+byte and made durable. A second hard stop comes before the kernel has
+written the new head back, and the next boot has the first number again:
+the head before is on the disk, names the file, and counts the lost
+write's entry, which the file now holds the bytes of. The retry went out
+with the time of the write the first boot lost
+(`times_begun_over_under_another_device_number_lend_no_lost_writes_time`).
+Its reviewer stated the premise from the kernel's behavior; its second
+reader saw it in Docker Desktop's Linux VM, one file of a container's own
+layer (overlayfs) keeping its inode across four stops and starts under
+device 62, 64 once another container was started first, and 62 again. So
+a database's own open syncs the head it begins the times over wherever a
+head was there, and the open made under the database's lock, which may
+not, is a call of its own (`Writer::replaced`). The model's machines kept
+each device's number, so no history of its million had the step; it has
+it now (`Op::Renumber`, one history in six, after half its deaths), and
+with the fix taken away its default 5 000 seeds find the history (seed
+4 331, shortened to twelve steps: the one above, its first stop a kill
+and a clean reboot), held as
+`a_device_numbered_anew_and_back_brings_no_head_before_back`.
+
 *What the times cannot settle.* All of that is done by a binary that
 knows the file. An open to write whose sink keeps no times -- a server
 with no replicas, the shell, an app -- removes them and syncs the
@@ -1596,9 +1651,10 @@ seeded histories of a times file and its database file -- notes written
 in any order, late or never, kills and power cuts between any two steps
 and inside an open, a `Writes` or a writer's drop, the kernel's
 write-back, the same writes made again, a file renamed in, a binary that
-keeps no times and leaves them, as a release from before them does -- on
-a disk that keeps, at a power cut, any version each page had since the
-last fsync. Every `pwrite` and fsync of the times goes
+keeps no times and leaves them, as a release from before them does, a
+machine that comes up with the file's device numbered anew -- on a disk
+that keeps, at a power cut, any version each page had since the last
+fsync. Every `pwrite` and fsync of the times goes
 through a seam the model follows (`tests::wrote`, `times::synced`), and
 every time a reader is given, after each reopen and wherever one looks,
 must be the time noted for the record then in the file; a history
@@ -1612,11 +1668,18 @@ mark that note's entry was made at -- counted, and let through no more
 once an open of this binary has not kept that entry
 (`the_model_takes_the_limit_for_what_it_is_and_no_more`).
 At a6ffcdca its default 5 000 seeds found the first three histories above
-and 300 000 the fourth; at this head 1 000 000 seeds hold with nothing
-switched off (975 s on four threads, a debug build on macOS: 2 594 956
-reopens kept their times, 46 472 started over beside their own file,
-251 811 found no head naming it, and the limit was taken 15 978 times),
-and 300 000 on Linux (ext4 in Docker: 777 268, 13 917 and 75 480; 4 576).
+and 300 000 the fourth; at a87045b1, which the last check read, 1 000 000
+seeds held with nothing switched off (975 s on four threads, a debug
+build on macOS: 2 594 956 reopens kept their times, 46 472 started over
+beside their own file, 251 811 found no head naming it, and the limit was
+taken 15 978 times), and 300 000 on Linux (ext4 in Docker: 777 268,
+13 917 and 75 480; 4 576) -- in machines that never numbered a device
+anew, so with no history the fifth could be in. With that step in one
+history of six and the fifth closed, 1 000 000 hold at this head (779 s:
+2 519 169 kept, 44 236 started over beside their own file, 329 834 found
+no head naming it, the opens under another number among them; the limit
+14 932 times), and 300 000 on Linux (293 s: 754 591, 13 256 and 98 818;
+4 293).
 Its author's run at a6ffcdca, every shape it then knew switched off, was
 1 500 000 seeds: 3 840 161 kept, 91 317 started over, 408 888 found no
 head; with nothing off 958 of 300 000 failed. What it leaves out: two
@@ -1755,9 +1818,9 @@ hands a run of one millisecond over as one; under `--sync always` an
 entry a write), held in its `Writes` with no allocation for two or fewer,
 and its writer writes them after the lock in one `pwrite`, where the first
 build stored each into the mapping with no system call. An open reads
-every slot of the ring once and, beside times that name its file, syncs
-them once, as the database's own open has just synced its file
-(`sync_existing`). For a full ring of 65 536 entries, release, the pages
+every slot of the ring once beside times that name its file and, beside
+any head, syncs them once, as the database's own open has just synced its
+file (`sync_existing`). For a full ring of 65 536 entries, release, the pages
 cached, the medians of 21 opens in each of three runs, a6ffcdca's open
 (synced only where it cut an entry) beside this one's -- macOS arm64 on
 APFS, where Rust's `sync_data` is `F_FULLFSYNC`, and Linux aarch64 in
@@ -1769,7 +1832,8 @@ Docker on ext4, where it is `fdatasync`:
 | a full ring kept, nothing to cut | 0 | 1 | 1.15-1.20 ms | 4.97-4.98 ms | 1.10 ms | 0.85-0.86 ms |
 | a full ring kept, an entry cut | 1 | 1 | 5.97 ms | 5.01-5.96 ms | 1.26-1.27 ms | 0.89 ms |
 | begun over beside its own file, no entry held | 0 | 1 | 71-81 us | 5.03-5.80 ms | 20-28 us | 0.74-0.75 ms |
-| beside a file renamed in; a writer started again | 0 | 0 | not timed | | | |
+| a database's open beside a head that names another file: one put in the place while it was closed, its own under another device number | 0 | 1, since the last check | not timed: the calls of the row above, less the read of the ring | | | |
+| under the database's lock: beside a file renamed in; a writer started again | 0 | 0 | not timed | | | |
 
 Beside them, an fsync of the times with their head's page written took
 3.99-4.01 ms on the Mac and 65-88 us on Linux, and the database file's
@@ -2037,12 +2101,16 @@ away, the rest passing:
 | Taken away | Fails |
 |---|---|
 | the kept open's fsync, or the fsync moved before the head's write | `an_open_killed_before_its_heads_fsync_leaves_no_cut_entry_to_count_again`, the three `times_started_over_...` tests, the model; removed, `an_open_syncs_its_head_wherever_the_one_before_may_be_its_files` too |
-| the fsync of times begun over, or that fsync moved before the head's write | `times_begun_over_where_every_entry_is_a_lost_writes_lend_none_its_time`, the model; removed, `an_open_syncs_its_head_...` too |
+| the fsync of times begun over, or that fsync moved before the head's write | `times_begun_over_where_every_entry_is_a_lost_writes_lend_none_its_time`, the model; removed, `an_open_syncs_its_head_...` too; moved, the two tests of a device numbered anew (the row below) too |
+| that fsync held to a head that names the file, as the third review's round had it: none where a database's own open begins the times over a head naming another file | `times_begun_over_under_another_device_number_lend_no_lost_writes_time`, `a_device_numbered_anew_and_back_brings_no_head_before_back`, `an_open_syncs_its_head_...`, the model (seed 4 331 of its default 5 000), `replication::tests`' `what_settles_the_times_under_the_lock_syncs_none` |
+| `open_as` starting its feed as one under the lock is started (`Feed::start` for `start_opened`) | `what_settles_the_times_under_the_lock_syncs_none` |
 | either fsync's error let go by | `an_open_whose_fsync_fails_opens_no_times` |
 | the fsync held to a head of this ring's size, or to one this binary reads | `an_open_syncs_its_head_...` |
-| an fsync where the head names another file | `an_open_syncs_its_head_...`, `a_writer_started_again_goes_on_and_syncs_nothing`, `replication::tests`' `what_settles_the_times_under_the_lock_syncs_none` |
+| the open under the lock (`Writer::replaced`) syncing beside a head that names another file, as a database's own does | `an_open_syncs_its_head_...`, `a_writer_started_again_goes_on_and_syncs_nothing`, `what_settles_the_times_under_the_lock_syncs_none` |
+| a replaced file's times opened as a database's own are (`Writer::open` in `Feed::replaced`'s place) | `what_settles_the_times_under_the_lock_syncs_none` |
 | a feed started again opening its times anew | `what_settles_the_times_under_the_lock_syncs_none` |
-| `Writer::again` syncing, or never beginning over | `a_writer_started_again_goes_on_and_syncs_nothing` |
+| `Writer::again` syncing, never beginning over, or opening beside another file as a database does | `a_writer_started_again_goes_on_and_syncs_nothing` |
+| the model's `Renumber` numbering nothing anew | `a_device_numbered_anew_and_back_brings_no_head_before_back` |
 | an entry at or before the base counted whatever its epoch | `a_head_a_power_cut_kept_alone_counts_no_entry_an_open_cut`, `a_note_of_a_writer_two_opens_before_written_late_times_nothing`, `an_entry_of_an_epoch_before_among_those_kept_times_nothing`, the model |
 | an entry past the base counted by an epoch before the head's | `a_note_of_a_writer_before_written_after_the_open_times_nothing`, `an_entry_an_open_cut_is_not_the_one_the_next_keeps`, the model |
 | the lives not cut at the entry kept | `the_lives_an_open_keeps_end_at_the_entry_it_keeps` |
