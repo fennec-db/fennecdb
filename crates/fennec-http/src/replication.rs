@@ -269,6 +269,11 @@ struct Notes {
     /// feed's epoch and file alone: cleared as it starts, or its file is
     /// replaced, and each held to the bytes before it.
     places: VecDeque<Place>,
+    /// Moved as the feed starts and as its file is replaced: a place a read
+    /// begun before the move reached is not kept ([`reached`]). Cleared
+    /// alone, the places took one such read's after the move, its file the
+    /// one replaced, held off by its 8 bytes alone.
+    file: u64,
 }
 
 /// A place in the file a reader reached ([`Feed::file_tail`]): where the
@@ -446,6 +451,7 @@ impl Feed {
                 noted: 0,
                 started: 0,
                 places: VecDeque::new(),
+                file: 0,
             }),
         }));
     }
@@ -505,7 +511,8 @@ impl Feed {
     /// bytes there. A follower's records are noted with their primary's
     /// times, which [`Self::sent_times`] gave them under the lock that
     /// applied them, before any flush. One mutex a write to the file, under
-    /// the database's lock, and no system call: the entries are written by
+    /// the database's lock, no system call and no allocation but where a
+    /// note hands over three entries or more: the entries are written by
     /// whoever writes the file after it ([`fennec_core::times::Writes`]).
     pub(crate) fn note(&self, mark: Option<(u64, u64)>) -> Noted {
         #[cfg(not(all(unix, target_pointer_width = "64")))]
@@ -575,10 +582,20 @@ impl Feed {
     /// before.
     pub(crate) fn write_noted(&self, noted: Noted) {
         #[cfg(all(unix, target_pointer_width = "64"))]
-        if let Some(Err(e)) = noted.map(fennec_core::times::Writes::write) {
-            if let Some(f) = self.file.get() {
-                lock(&f.notes).times = None;
-                f.end(&e);
+        if let Some(w) = noted {
+            if let Err(e) = w.write() {
+                if let Some(f) = self.file.get() {
+                    // Under the notes' lock to the removal: let go of
+                    // before it, a start or a replacement between opened
+                    // new times, which the removal then took away. And the
+                    // error of the writer it came from alone: one a start
+                    // or a replacement let go of is no news of the next.
+                    let mut n = lock(&f.notes);
+                    if n.times.as_ref().is_some_and(|t| w.is_of(t)) {
+                        n.times = None;
+                        f.end(&e);
+                    }
+                }
             }
         }
         #[cfg(not(all(unix, target_pointer_width = "64")))]
@@ -775,6 +792,7 @@ impl Feed {
             let mut n = lock(&f.notes);
             n.started = seq;
             n.places.clear();
+            n.file += 1;
             f.times_from(&mut n, seq);
         }
         drop(r);
@@ -801,6 +819,7 @@ impl Feed {
             let r = lock(&self.ring);
             let mut n = lock(&f.notes);
             n.places.clear();
+            n.file += 1;
             f.times_from(&mut n, r.seq);
         }
     }
@@ -1109,6 +1128,8 @@ pub(crate) struct FileTail {
     /// The feed's epoch it was opened in: the records lead to the database
     /// only while the feed has not started over.
     epoch: u64,
+    /// The file it maps, as the feed counts them ([`Notes::file`]).
+    file: u64,
 }
 
 #[cfg(all(unix, target_pointer_width = "64"))]
@@ -1151,7 +1172,7 @@ impl Feed {
     pub(crate) fn file_tail(&self, cursor: u64, exact: bool) -> Option<FileTail> {
         let f = self.file.get()?;
         let path = &f.path;
-        let (epoch, from) = {
+        let (epoch, file_n, from) = {
             let r = lock(&self.ring);
             let n = lock(&f.notes);
             // Only a place before the feed started: one it held and let
@@ -1165,7 +1186,7 @@ impl Feed {
                 .filter(|p| p.epoch == r.epoch && p.at.seq <= cursor)
                 .max_by_key(|p| p.at.seq)
                 .copied();
-            (r.epoch, from)
+            (r.epoch, n.file, from)
         };
         let file = std::fs::File::open(path).ok()?;
         let len = file.metadata().ok()?.len() as usize;
@@ -1175,7 +1196,7 @@ impl Feed {
             .filter(|p| tail_before(bytes, p.at.pos) == Some(p.tail))
             .map(|p| p.at);
         let at = fennec_core::engine::tail_find_from(bytes, from, cursor + 1).ok()??;
-        reached(f, at, bytes, epoch);
+        reached(f, at, bytes, epoch, file_n);
         if exact && at.seq != cursor {
             return None;
         }
@@ -1203,6 +1224,7 @@ impl Feed {
             times,
             at,
             epoch,
+            file: file_n,
         })
     }
 
@@ -1216,7 +1238,7 @@ impl Feed {
             return None;
         }
         // Where the next page begins.
-        reached(self.file.get()?, t.at, t.map.as_ref(), t.epoch);
+        reached(self.file.get()?, t.at, t.map.as_ref(), t.epoch, t.file);
         Some(Tail::Records {
             first,
             lasts,
@@ -1235,13 +1257,17 @@ fn tail_before(bytes: &[u8], pos: usize) -> Option<u64> {
 
 /// `at`, a place of the file `bytes` a reader reached in `epoch`, kept
 /// for the readers after it ([`Notes::places`]): the oldest let go of past
-/// [`PLACES`].
+/// [`PLACES`]. None where `file` is no longer the feed's: a file replaced,
+/// or the feed started over, since the read began.
 #[cfg(all(unix, target_pointer_width = "64"))]
-fn reached(f: &FileTimes, at: fennec_core::engine::TailAt, bytes: &[u8], epoch: u64) {
+fn reached(f: &FileTimes, at: fennec_core::engine::TailAt, bytes: &[u8], epoch: u64, file: u64) {
     let Some(tail) = tail_before(bytes, at.pos) else {
         return;
     };
     let mut n = lock(&f.notes);
+    if n.file != file {
+        return;
+    }
     n.places.retain(|p| p.at.seq != at.seq);
     if n.places.len() == PLACES {
         n.places.pop_front();
@@ -4280,6 +4306,17 @@ mod tests {
         assert!(places(&feed).contains(&next), "{:?}", places(&feed));
         feed.replaced();
         assert!(places(&feed).is_empty());
+        // A read begun before the file was replaced keeps no place in the
+        // one after it.
+        let f = feed.file.get().unwrap();
+        let (epoch, file) = (feed.epoch(), lock(&f.notes).file);
+        let at = fennec_core::engine::TailAt { pos: 8, seq: 1 };
+        feed.replaced();
+        reached(f, at, &[0; 8], epoch, file);
+        assert!(places(&feed).is_empty(), "{:?}", places(&feed));
+        let now = lock(&f.notes).file;
+        reached(f, at, &[0; 8], epoch, now);
+        assert_eq!(places(&feed), [1]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

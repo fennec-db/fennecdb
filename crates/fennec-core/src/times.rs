@@ -421,6 +421,20 @@ impl Words for Map {
     }
 }
 
+/// A mapping an open to write reads ([`Writer::open`]): no writer of this
+/// open stores into it yet, so an entry that fails its check is read once
+/// rather than 64 times, 56 of them after a yield -- for each torn slot of
+/// a ring an open reads whole. A store still on its way from a writer
+/// before, in this process, is of an epoch the open moves past.
+struct Still<'a>(&'a Map);
+
+impl Words for Still<'_> {
+    const LIVE: bool = false;
+    fn word(&self, at: usize) -> u64 {
+        self.0.word(at)
+    }
+}
+
 impl Drop for Map {
     fn drop(&mut self) {
         // SAFETY: what `mmap` made, unmapped once; every reference into it
@@ -458,13 +472,14 @@ fn counts(head: &Head, e: &Entry) -> bool {
 /// Entry `n` as it stands, if a whole one of the file's generation is
 /// there and counts. Where the slot holds entry `n` and its check fails it
 /// is read again a few times: a writer's `pwrite` caught half way ends
-/// within them; one torn by a power cut stays torn.
+/// within them; one torn by a power cut stays torn. A check word of zero
+/// is a slot never written -- a real entry's is one in 2^64 -- read once.
 fn read_slot<W: Words + ?Sized>(map: &W, head: &Head, n: u64) -> Option<Entry> {
     let at = slot_at(n, head.slots);
     for round in 0..64 {
         let c1 = map.word(at + 48);
         let (e, c2) = words_at(map, at);
-        if e.n != n && c1 == c2 {
+        if c1 == c2 && (e.n != n || c1 == 0) {
             // Another wrap's, never written, or another file's.
             return None;
         }
@@ -533,10 +548,14 @@ pub struct Writer {
     top: Entry,
     mine: bool,
     /// The entries noted since the last [`Self::writes`], each with its
-    /// place in the file, and the hint to store once they are.
+    /// place in the file, and the hint to store once they are. Its buffer
+    /// is kept from note to note.
     queued: Vec<(u64, [u8; SLOT])>,
     hint: Option<u64>,
 }
+
+/// An entry's place in the file, and its bytes.
+type Slot = (u64, [u8; SLOT]);
 
 /// Entries a [`Writer`] noted, to be written by the caller of a write
 /// behind the database's lock or of its durability, once that lock is let
@@ -557,34 +576,66 @@ pub struct Writer {
 #[must_use]
 pub struct Writes {
     file: Arc<File>,
-    entries: Vec<(u64, [u8; SLOT])>,
+    /// The entries: up to two here -- a note's as a rule, a write's under
+    /// `--sync always` -- or every one in `more`, so that a note allocates
+    /// nothing under the database's lock but where it hands over three or
+    /// more (a write behind's, once in 64 KiB appended, or a sync's).
+    two: [Slot; 2],
+    held: usize,
+    more: Vec<Slot>,
     hint: Option<u64>,
 }
 
 impl Writes {
     /// Each run of entries in slots one after another in one `pwrite` --
     /// a note's, as a rule, but where the ring wraps -- then the hint.
-    pub fn write(self) -> io::Result<()> {
-        let mut run: Vec<u8> = Vec::new();
-        let mut at = 0;
-        for (place, bytes) in &self.entries {
-            if !run.is_empty() && *place != at + run.len() as u64 {
-                self.file.write_all_at(&run, at)?;
-                run.clear();
-            }
-            if run.is_empty() {
-                at = *place;
-            }
-            run.extend_from_slice(bytes);
-        }
-        if !run.is_empty() {
-            self.file.write_all_at(&run, at)?;
+    pub fn write(&self) -> io::Result<()> {
+        if self.more.is_empty() {
+            write_runs(&self.file, &self.two[..self.held], &mut [0; 2 * SLOT])?;
+        } else {
+            write_runs(&self.file, &self.more, &mut vec![0; self.more.len() * SLOT])?;
         }
         if let Some(n) = self.hint {
             self.file.write_all_at(&n.to_le_bytes(), HINT as u64)?;
         }
         Ok(())
     }
+
+    /// Whether `w` handed it out: an error writing it is news of `w`'s
+    /// file alone.
+    pub fn is_of(&self, w: &Writer) -> bool {
+        Arc::ptr_eq(&self.file, &w.file)
+    }
+
+    /// How many entries it holds.
+    pub fn len(&self) -> usize {
+        self.held + self.more.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// `entries` into `file`, those in slots one after another in one `pwrite`
+/// through `run`, which holds them all.
+fn write_runs(file: &File, entries: &[Slot], run: &mut [u8]) -> io::Result<()> {
+    let (mut at, mut len) = (0, 0);
+    for (place, bytes) in entries {
+        if len > 0 && *place != at + len as u64 {
+            file.write_all_at(&run[..len], at)?;
+            len = 0;
+        }
+        if len == 0 {
+            at = *place;
+        }
+        run[len..len + SLOT].copy_from_slice(bytes);
+        len += SLOT;
+    }
+    if len > 0 {
+        file.write_all_at(&run[..len], at)?;
+    }
+    Ok(())
 }
 
 impl Writer {
@@ -618,7 +669,7 @@ impl Writer {
             let map = Map::new(&file, size as usize)?;
             Head::decode(&map.bytes(0, HINT))
                 .filter(|h| h.slots == slots && is(&db_file, &h.id))
-                .and_then(|head| kept(&map, head, &db_file, len, now))
+                .and_then(|head| kept(&Still(&map), head, &db_file, len, now))
         };
         let file = Arc::new(file);
         if let Some(k) = kept {
@@ -646,7 +697,7 @@ impl Writer {
                 // through as they were appended, a kill before their entry,
                 // or by a database that kept none -- have none.
                 w.push(now, UNKNOWN, opened);
-                w.writes().map_or(Ok(()), Writes::write)?;
+                w.writes().map_or(Ok(()), |q| q.write())?;
             }
             return Ok(w);
         }
@@ -677,7 +728,7 @@ impl Writer {
             hint: None,
         };
         w.store(top);
-        w.writes().map_or(Ok(()), Writes::write)?;
+        w.writes().map_or(Ok(()), |q| q.write())?;
         w.store_head()?;
         Ok(w)
     }
@@ -716,9 +767,20 @@ impl Writer {
             return None;
         }
         self.mine = false;
+        let mut two = [(0, [0; SLOT]); 2];
+        let (held, more) = match self.queued.len() {
+            n @ 0..=2 => {
+                two[..n].copy_from_slice(&self.queued);
+                self.queued.clear();
+                (n, Vec::new())
+            }
+            _ => (0, self.queued.drain(..).collect()),
+        };
         Some(Writes {
             file: Arc::clone(&self.file),
-            entries: std::mem::take(&mut self.queued),
+            two,
+            held,
+            more,
             hint: self.hint.take(),
         })
     }
@@ -1174,7 +1236,7 @@ mod tests {
         w.note(3, 3, 102, m);
         assert_eq!(times(&p, 0).unwrap().of(1), None);
         let q = w.writes().unwrap();
-        assert_eq!(q.entries.len(), 3);
+        assert_eq!(q.len(), 3);
         q.write().unwrap();
         assert!(w.writes().is_none());
         let t = times(&p, 0).unwrap();
