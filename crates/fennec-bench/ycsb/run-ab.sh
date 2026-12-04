@@ -34,7 +34,10 @@
 # compiler, this tree's pin, builds both sides, natively and in the images
 # (v0.2.0's own files say `stable` and `rust:alpine`, whatever those are
 # that day); the native binaries of each; the server's image of each,
-# plain and with `--features timing`, tagged and labelled with its commit;
+# plain and with `--features timing`, tagged and labelled with its commit,
+# its server under the user its own Dockerfile runs it as (v0.2.0's `USER
+# 65534:65534`, which this tree's Dockerfile does not say: its server
+# becomes FENNEC_USER by itself, and v0.2.0's under it would stay root);
 # BEIR's dataset, by its checksum, and the vectors beir/embed.mjs writes
 # beside it. Then it looks at each as a run does, with no network. The
 # output names the compiler.
@@ -270,6 +273,24 @@ laid() {
 laid_hash() {
     # shellcheck disable=SC2046 # a word a file
     cat $(laid "$1") | git hash-object --stdin
+}
+
+# The user a side's own Dockerfile runs its server as, where it names one.
+# v0.2.0's ends `USER 65534:65534`; this tree's names none, its server
+# becoming FENNEC_USER by itself -- a variable a server from before that
+# never reads, so this tree's Dockerfile alone ran the base's as root
+# beside a candidate that is not, in every cell measured in Docker. An
+# image takes its side's own line back under this tree's Dockerfile.
+own_user() {
+    git show "$s_commit:Dockerfile" 2>/dev/null |
+        sed -n 's/^USER[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\1/p' | tail -n 1
+}
+
+# What an image of the side `side` set is labelled as built by: the
+# compiler, this tree's recipe, and the user its own Dockerfile gave it.
+image_built() {
+    ib_user=$(own_user)
+    echo "$channel-$(laid_hash recipe)${ib_user:+-user-$ib_user}"
 }
 
 # How the base's own `ycsb` writes its cells: `wide` before the schema
@@ -589,10 +610,11 @@ binaries() {
 }
 
 # ab_image TAG: whether the image TAG is one the pre-flight built
-# for the side `side` set -- labelled with its commit, the compiler and
-# this tree's recipe; its id in AB_IMAGE then, which every container
-# starts from, never the tag. ENV_WHY says why not. The labels are read by
-# ranging over the config, as env-check.sh's `env_image` reads them.
+# for the side `side` set -- labelled with its commit, the compiler,
+# this tree's recipe and its user; its id in AB_IMAGE then, which every
+# container starts from, never the tag. ENV_WHY says why not. The labels
+# are read by ranging over the config, as env-check.sh's `env_image` reads
+# them.
 ab_image() {
     AB_IMAGE=
     ai_out=$ENV_DIR/ab-image
@@ -615,8 +637,9 @@ ab_image() {
         ENV_WHY="$1 is labelled for ${ai_commit:-no commit}, not $s_commit"
         return 1
     fi
-    if [ "$ai_built" != "$channel-$(laid_hash recipe)" ]; then
-        ENV_WHY="$1 was built by another compiler or recipe (${ai_built:-unlabelled}; this tree's is $channel-$(laid_hash recipe))"
+    ai_want=$(image_built)
+    if [ "$ai_built" != "$ai_want" ]; then
+        ENV_WHY="$1 was built by another compiler or recipe, or for another user (${ai_built:-unlabelled}; this tree's is $ai_want)"
         return 1
     fi
     AB_IMAGE=$ai_id
@@ -778,17 +801,27 @@ make_side() {
         ms_rustc=$(cd "$s_dir" && RUSTUP_TOOLCHAIN=$channel rustc -V 2>/dev/null) || ms_rustc="rustc $channel"
         echo "  built by $ms_rustc"
     fi
-    ms_label="--label com.fennecdb.commit=$s_commit --label com.fennecdb.built=$channel-$(laid_hash recipe)"
+    ms_label="--label com.fennecdb.commit=$s_commit --label com.fennecdb.built=$(image_built)"
+    # The Dockerfile an image is built by, beside the export and no part
+    # of what is built: this tree's, and under it the side's own `USER`.
+    ms_file=$WORK/Dockerfile.$ms_side
+    ms_user=$(own_user)
+    cp "$s_dir/Dockerfile" "$ms_file"
+    ms_as=
+    if [ -n "$ms_user" ]; then
+        echo "USER $ms_user" >>"$ms_file"
+        ms_as=", its server as $s_ref's own Dockerfile's USER $ms_user"
+    fi
     if [ "$need_image" = 1 ] && ! ab_image "fennecdb-ab:$s_short"; then
-        echo "  building the image fennecdb-ab:$s_short: $ENV_WHY"
+        echo "  building the image fennecdb-ab:$s_short$ms_as: $ENV_WHY"
         # shellcheck disable=SC2086 # a word a flag
-        env_within 3600 "the image's build" docker build -q $ms_label -t "fennecdb-ab:$s_short" "$s_dir" \
+        env_within 3600 "the image's build" docker build -q $ms_label -f "$ms_file" -t "fennecdb-ab:$s_short" "$s_dir" \
             >"$ENV_DIR/build" 2>&1 || tail -n 20 "$ENV_DIR/build" | sed 's/^/    | /'
     fi
     if [ "$need_timing" = 1 ] && ! ab_image "fennecdb-ab-timing:$s_short"; then
-        echo "  building the image fennecdb-ab-timing:$s_short: $ENV_WHY"
+        echo "  building the image fennecdb-ab-timing:$s_short$ms_as: $ENV_WHY"
         # shellcheck disable=SC2086
-        env_within 3600 "the image's build" docker build -q $ms_label --build-arg FEATURES=timing \
+        env_within 3600 "the image's build" docker build -q $ms_label -f "$ms_file" --build-arg FEATURES=timing \
             -t "fennecdb-ab-timing:$s_short" "$s_dir" \
             >"$ENV_DIR/build" 2>&1 || tail -n 20 "$ENV_DIR/build" | sed 's/^/    | /'
     fi

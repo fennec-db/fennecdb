@@ -3306,7 +3306,11 @@ and `tools/bench_compare.py` is its judge. The bar, which 1.0's plan sets
 (P4): every blocking family has three runs of the candidate's commit and
 three of the base's, and no cell's median at the candidate is worse than
 the base's by more than the larger of the two sides' run spreads and 3%.
-The pages' figures are the candidate's alone.
+The pages' figures are the candidate's alone. The candidate of a night
+that counts is the commit that already carries the release's version
+(`make version`), not main's head before it: the rows name the commit
+measured and land in a later one, and rows of a commit before the bump
+name one no release is built from, the nights owed again.
 
 **What is measured.** Nine units, each a command of one bench, in five
 families of results:
@@ -3339,6 +3343,18 @@ two sides, and the output's second line says which. The images are tagged
 `fennecdb-ab:<commit>` and `fennecdb-ab-timing:<commit>` and labelled with
 the commit and with the compiler and the recipe's hash; a run starts them
 by id, once it found the labels to be its own.
+
+One line of a side's own Dockerfile is kept, its `USER`. v0.2.0's ends
+`USER 65534:65534`; this tree's names none, its server becoming
+`FENNEC_USER` by itself, a variable v0.2.0's server never reads -- so
+this tree's Dockerfile alone ran the base's server as root beside a
+candidate that is not, in every cell measured in Docker (YCSB's
+`server-docker`, the round trip's). A side whose own Dockerfile names a
+user has its images built by this tree's with that line under it
+(`WORK/Dockerfile.<side>`, beside the export and no part of what is
+built), the user is in the image's label, and an image built without it
+is refused: each side's server runs as its release ships it. Whether
+root moves a figure was not measured.
 
 A bench that only talks to a server is one program for both sides: the
 candidate's build of this tree's `ycsb`, `scale` and `roundtrip`, each

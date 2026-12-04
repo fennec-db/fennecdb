@@ -278,11 +278,11 @@ fi
 '''
 
 DOCKER = r'''#!/bin/sh
-# Docker as the night asks it: images by tag with their labels, and every
-# call in the toys' log.
+# Docker as the night asks it: images by tag with their labels and the
+# user their Dockerfile names, and every call in the toys' log.
 set -eu
 echo "$*" >>"$TOY/docker.log"
-mkdir -p "$TOY/docker/tags" "$TOY/docker/ids"
+mkdir -p "$TOY/docker/tags" "$TOY/docker/ids" "$TOY/docker/users"
 case $1 in
 info) echo 8000000000 ;;
 run)
@@ -295,11 +295,15 @@ image)
     cat "$TOY/docker/tags/$5"
     ;;
 build)
-    labels= tag= context=
+    labels= tag= context= file=
     shift
     while [ $# -gt 0 ]; do
         case $1 in
         -q) ;;
+        -f)
+            file=$2
+            shift
+            ;;
         --label)
             labels="$labels $2"
             shift
@@ -316,6 +320,7 @@ build)
     id=sha256:$(printf '%s' "$tag$labels" | git hash-object --stdin)
     echo "$id$labels" >"$TOY/docker/tags/$tag"
     basename "$context" >"$TOY/docker/ids/$(printf '%s' "$id" | tr -d ':')"
+    sed -n 's/^USER //p' "${file:-$context/Dockerfile}" >"$TOY/docker/users/$tag"
     echo "$id"
     ;;
 volume)
@@ -367,9 +372,14 @@ class Night(unittest.TestCase):
             shutil.copy(os.path.join(REPO, path), os.path.join(self.repo, path))
         for path in STANDINS:
             self.write(path, f"// {path} at v0\n")
+        # As v0.2.0's Dockerfile and this tree's: the release before runs
+        # its server as a user its Dockerfile names, the candidate's
+        # becomes one by itself.
+        self.write("Dockerfile", "FROM scratch\nUSER 65534:65534\nVOLUME /data\n")
         self.git("init", "-q")
         self.commit("the release before")
         self.git("tag", "v0")
+        self.write("Dockerfile", "FROM scratch\nENV FENNEC_USER=65534:65534\nVOLUME /data\n")
         self.write("crates/fennec-bench/src/bin/ycsb.rs", '// rows in the schema: "--family"\n')
         self.write("crates/fennec-core/src/lib.rs", "// the candidate's engine\n")
         self.commit("the candidate")
@@ -494,6 +504,25 @@ class Night(unittest.TestCase):
                 self.assertTrue(any(f"--label com.fennecdb.commit={commit} " in line and f"--label com.fennecdb.built={pin}-" in line
                                     and line.endswith(f"{timing}-t {tag}:{commit[:8]} {os.path.join(self.work, side)}")
                                     for line in images), (tag, side, images))
+                # Each side's server under the user its own Dockerfile
+                # runs it as: this tree's Dockerfile names none, and laid
+                # over v0 alone it would run v0's server as root beside a
+                # candidate that becomes 65534.
+                self.assertEqual(self.log(f"docker/users/{tag}:{commit[:8]}"), ["65534:65534"] if side == "base" else [])
+                line = next(line for line in images if f"-t {tag}:{commit[:8]} " in line)
+                self.assertIn(f"-f {os.path.join(self.work, 'Dockerfile.' + side)} ", line)
+                self.assertEqual("-user-65534:65534 " in line, side == "base", line)
+        # Both are this tree's Dockerfile but for that line, and the
+        # export's own copy is left as the recipe laid it.
+        with open(os.path.join(self.work, "Dockerfile.base"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "FROM scratch\nENV FENNEC_USER=65534:65534\nVOLUME /data\nUSER 65534:65534\n")
+        for name in ("Dockerfile.cand", "base/Dockerfile", "cand/Dockerfile"):
+            with open(os.path.join(self.work, name), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "FROM scratch\nENV FENNEC_USER=65534:65534\nVOLUME /data\n", name)
+        said = f", its server as v0's own Dockerfile's USER 65534:65534: no image fennecdb-ab"
+        self.assertIn(f"building the image fennecdb-ab:{self.base[:8]}{said}", out)
+        self.assertIn(f"building the image fennecdb-ab-timing:{self.base[:8]}{said}", out)
+        self.assertIn(f"building the image fennecdb-ab:{self.cand[:8]}: no image", out)
         self.assertEqual(self.log("npm.log"), ["ci --no-audit --no-fund"])
         self.assertTrue(os.path.exists(os.path.join(self.work, "beir/scifact/corpus.f32")))
         self.assertFalse(os.path.exists(os.path.join(self.repo, "crates/fennec-bench/beir/node_modules")))
@@ -747,6 +776,14 @@ class Night(unittest.TestCase):
         status, out = self.night(FAMILIES="ycsb")
         self.assertEqual(status, 2, out)
         self.assertIn("was built by another compiler or recipe", out)
+        # One built before its side's user was put back -- the base's
+        # server as root -- is no image of this night's either.
+        self.assertIn("-user-65534:65534", mine)
+        with open(tag, "w", encoding="utf-8") as f:
+            f.write(mine.replace("-user-65534:65534", ""))
+        status, out = self.night(FAMILIES="ycsb")
+        self.assertEqual(status, 2, out)
+        self.assertIn("or for another user", out)
         self.assertEqual(self.log("bench.log"), [])
 
     def test_a_dataset_of_other_bytes_is_not_unpacked(self):
