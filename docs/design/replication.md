@@ -1494,15 +1494,19 @@ before the change landed found what it cost (below). So a database's own
 open asks of no head which file it names before it syncs its own; where
 nothing that begins as a head was there -- a file's own zeros, all the
 disk holds of it -- it syncs their directory instead (*a writer's failed
-write*, below), so it syncs once at every open. A failed fsync is the
+write*, below), so it syncs at every open: once where it makes or keeps
+them, and where it cannot make them their directory as it removes them,
+found or not, but where no file can have their name. A failed fsync is the
 open's error, as a failed write is: the times end, the database's writes
 go on, and nothing asks for the fsync again
 (`an_open_whose_fsync_fails_opens_no_times`). Times a database's open
-could not open or settle -- no descriptor, no memory for the mapping, that
-fsync failed -- are the ones a process before left, never settled, so
-they are removed durably before the database serves, the directory
-synced, as an open keeping none removes them, and where they cannot be the
-open fails naming them (`times::remove_durably`, from `FileTimes::end`).
+could not open, make or settle -- no descriptor, no memory for the
+mapping, that fsync failed -- are the ones a process before left, never
+settled, so they are removed durably before the database serves, the
+directory synced, as an open keeping none removes them, and where they
+cannot be, or that sync fails, the open fails naming them, with `cannot
+remove <file>.times` or `cannot make the removal of <file>.times durable`
+(`times::remove_durably`, from `FileTimes::end`).
 Removed and left to the file system, as the third review's round did, a
 power cut after the database's first durable write -- the write a kill
 lost made again byte for byte -- brought back the head before with the
@@ -1535,7 +1539,7 @@ settles it, the fsync the lesser harm.
 
 | What opens the times | Lock held | It runs | Fsyncs of the times |
 |---|---|---|---|
-| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start_opened`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open`; where it fails, `times::remove_durably` | 1 wherever a head was beside the file, kept or begun over, whichever file it names; the directory's 1 where none was, made there or found holding no head; the directory's 1 more where times it could not open or settle were removed |
+| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start_opened`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open`; where it fails, `times::remove_durably` | 1 wherever a head was beside the file, kept or begun over, whichever file it names; the directory's 1 where none was, made there or found holding no head; the directory's 1 more where `Writer::open` failed, their removal's, found or not; 0 where no file can have their name |
 | A file put in the database's place: a compact, a rewrite, an image adopted (`Tee::rewrite`, `rewrite_with`, `adopt`, then `Feed::replaced`) | the database's write lock | `Writer::replaced` beside a file no head names | 0, where it makes them too |
 | A follower's feed started at its adopted image's last write (`Feed::start`) | the database's write lock | `Writer::again`; `Writer::replaced` where the times had ended and it holds no writer | 0 |
 
@@ -1644,7 +1648,15 @@ gone on, as it did until the last review, it reached the limit below as
 that release does (`an_open_that_keeps_no_times_and_cannot_remove_them_fails`).
 Finding none, it syncs nothing, which an app's every open would pay, so a
 kill between an open's unlink and its directory's sync is the one window
-left to the file system. And `forget_sync_log`,
+left to the file system. A name no file can have is none there, for both
+removals, with no sync: `<file>.times` beside a database named in 250 to
+255 bytes, or within 6 of `PATH_MAX`, which std reads as `InvalidFilename`
+(`ENAMETOOLONG` on Linux and macOS, `ERROR_INVALID_NAME` or
+`ERROR_FILENAME_EXCED_RANGE` on Windows; `fs::no_such_name`). The round
+that made a failed removal the open's took it for one, and refused every
+open to write of such a database, which had opened with no times
+(`a_file_whose_name_leaves_no_room_for_its_times_...`, in fennec-core's
+`side_files` and fennec-http's `replication::tests`). And `forget_sync_log`,
 which whatever renames a file into a database's place from outside runs,
 removes them too, not durably: the head's name and the entries' bytes keep
 them from another file. Both go by the times' name (`fs::beside`), in
@@ -1804,7 +1816,15 @@ at ec4803bb). Taken out, that test fails, with
 and `what_settles_the_times_under_the_lock_syncs_none`; run under the
 lock too, `Writer::replaced` making them, the first and the last do;
 held to times the open made itself, the test's killed half and
-`an_open_syncs_its_head_...` do. Left to the file system: an open that
+`an_open_syncs_its_head_...` do. An open that cannot make them -- the
+create refused: no descriptor, no inode, the directory's leave -- fails
+before that sync, and until the last round's reader the removal after it
+found none and synced nothing: the retry made durable, a power cut undid
+the unlink, and the next open kept the lost write's entry (`Some(110)` at
+92d81a97). That removal syncs their directory, found or not, its failure
+the open's
+(`times_a_writer_ended_are_gone_before_an_open_that_cannot_make_them_serves`).
+Left to the file system: an open that
 keeps none and finds none syncs nothing (*what they cannot settle*), so
 such an end, a kill, the shell making the lost write again and a power
 cut bring them back to a later server's open, as a release before the

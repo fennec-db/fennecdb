@@ -73,12 +73,16 @@ follower's image adopted). A failed fsync ends them as a failed write
 does, never asked again. An error writing
 them ends them, the file removed under the notes' lock, never the
 database's writes (`FileTimes::end`); at a database's own open, which
-could not open or settle them, removed durably before it serves, the
-directory synced, the open failing, naming them, where they cannot be
-(`times::remove_durably`). An open to write whose sink keeps
+could not open, make or settle them, removed durably before it serves,
+the directory synced where none were there too -- a writer's failed
+write unlinked them unsynced -- the open failing, naming them, where they
+cannot be removed or that sync fails (`times::remove_durably`). An open
+to write whose sink keeps
 none removes them durably, failing, naming them, where it cannot -- a
 writer of the file's group in a directory it may not write -- and before
-it writes; none there, it syncs nothing. In a build that keeps none at all -- a
+it writes; none there, it syncs nothing. Both take a name no file can
+have -- too long, `<file>.times` beside a name of 250 bytes or more --
+for none there, with no sync (`fs::no_such_name`). In a build that keeps none at all -- a
 32-bit one, Windows's -- every open to write does, whatever its sink
 answers (`Sink::keeps_times`, `fs::forget_times_unless_kept`), and
 `forget_sync_log` removes them with no directory sync, their head's name
@@ -109,7 +113,9 @@ machine that numbers its devices anew
 times an open ended and the power cut after its writes
 (`times_an_open_could_not_open_are_gone_before_it_serves`), times a
 writer ended, made anew by the next open
-(`times_a_writer_ended_are_gone_once_an_open_makes_them_anew`), a base moved
+(`times_a_writer_ended_are_gone_once_an_open_makes_them_anew`), and once
+an open that cannot make them removes them
+(`times_a_writer_ended_are_gone_before_an_open_that_cannot_make_them_serves`), a base moved
 back, an entry past the database's last write, one outside its slot and a
 ring grown;
 `fs::tests` and fennec-http's `replication::tests` where the appends end
@@ -118,7 +124,11 @@ note's entries out of the times until its durability or its write behind
 runs, a note that cannot be written, no fsync of the times under the lock,
 the file synced before an open opens them
 (`an_open_syncs_its_file_before_it_opens_the_times`), an open that cannot
-remove them failing (`an_open_whose_times_cannot_be_removed_fails_rather_than_serves`,
-`an_open_that_keeps_no_times_and_cannot_remove_them_fails`), and an open
+remove them, or make their removal durable, failing (`an_open_whose_times_cannot_be_removed_fails_rather_than_serves`,
+`an_open_that_keeps_no_times_and_cannot_remove_them_fails`,
+`..._cannot_make_their_removal_durable_fails`,
+`a_removal_the_directory_cannot_make_durable_fails_the_open`), an open
 keeping none removing them
-(`an_open_whose_sink_keeps_no_times_removes_them`).
+(`an_open_whose_sink_keeps_no_times_removes_them`), and a name with no
+room for them opening (`side_files`' and `replication::tests`'
+`a_file_whose_name_leaves_no_room_for_its_times_...`).

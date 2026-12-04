@@ -129,7 +129,9 @@ release has written a database, delete
 build that keeps no times — Windows's, a 32-bit one — deletes the file
 itself whenever it opens the database to write, as the shell and an app
 do; an open that cannot delete it fails with <code>cannot remove
-&lt;file&gt;.times</code>, for you to delete it.) A
+&lt;file&gt;.times</code>, for you to delete it, or with <code>cannot make
+the removal of &lt;file&gt;.times durable</code> where its directory cannot
+be synced.) A
 replication stream's head and <code>/_changes</code> read them the same
 way; a node's archive of every tenant is sent each tenant's image after a
 node's restart, as before.</p>
