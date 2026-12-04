@@ -135,14 +135,25 @@ END
 }
 ABI=$(abi)
 
-# fennec-ffi's test of `fennec_open`, the one function of the C ABI whose
-# test opens a file: the open locks it (`fcntl`'s `F_SETLK`) and maps it,
-# and Miri models neither. Every other function's is called at its edges.
+# fennec-ffi's test of `fennec_open` over a file, the one function of the C
+# ABI whose test opens one: the open locks it (`fcntl`'s `F_SETLK`) and maps
+# it, and Miri models neither. Every other function's is called at its edges.
 ffi_files() { names <<'END'
 bounds::an_open_reads_its_path_to_its_length
 END
 }
 FFI_FILES=$(ffi_files)
+
+# What stands in for it: `fennec_open`'s refusals, which read its path and
+# write its answer and open nothing. `bounds::` picks this test already; it
+# is named so that a run with no test of that name fails, and `fennec_open`
+# never goes uninterpreted in silence. The one site of its three left out is
+# the write of the handle, which follows an open.
+ffi_open() { names <<'END'
+bounds::an_open_is_refused_before_it_touches_a_file
+END
+}
+FFI_OPEN=$(ffi_open)
 
 # miri <target> <target feature> <Miri's flags> <cargo's arguments> -- <filters and skips>
 miri() {
@@ -173,5 +184,5 @@ miri $X86 +sse4.2 "$FLAGS" -p fennec-core --lib -- $KERNELS $PLAIN $(skips "$SLO
 miri $X86 +sse4.2 "$FLAGS" -p fennec-core --test all -- changes::held_lists
 miri $X86 +sse4.2 "$FLAGS" -p fennec-abi --lib -- $ABI
 miri $X86 +sse4.2 "$FLAGS" -p fennec-wasm --lib --
-miri $X86 +sse4.2 "$FFI_FLAGS" -p fennec-ffi --lib --test all -- tests:: bounds:: $(skips "$FFI_FILES")
+miri $X86 +sse4.2 "$FFI_FLAGS" -p fennec-ffi --lib --test all -- tests:: bounds:: $FFI_OPEN $(skips "$FFI_FILES")
 miri $ARM +crc "$FLAGS" -p fennec-core --lib -- $KERNELS $(skips "$SLOW") $(skips "$ARM_LACKS")
