@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs and `.github/workflows/perf-holdout.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -72,7 +72,19 @@ sends or the server writes then is sized by a clock or a draw, so every
 run of a side counts the same to the call; a run under its workload's
 floor (`IO_FLOORS`: a durable sync a durable write answered, a write
 call) fails, and a count that is not the base's, up or down, fails unless
-an entry names it, its file, its call and the move, exactly.
+an entry names it, its file, its call and the move, exactly. A release
+is held to the tag before it by the same checker, unchanged
+(`perf-release.yml`, by dispatch: `base` a release's tag, `head` a ref,
+each held to its form in the job's first step, which
+`tools/test_release_verify.py` runs): this tree's program on both sides,
+both built by the one compiler `rust-toolchain.toml` pins, each binary
+read for it; the workloads the tag's own list, this tree's where the tag
+is from before the program, never held to nothing there; its job named as
+none of the gate's; its table on x86_64 the verdict, taken as it is --
+never another target's read for it, nothing of the gate's changed to pass
+it; and no I/O, which a tag from before the I/O gate (#677) leaves counted
+by no run -- v0.2.0, over the 84 landings between them -- as its text
+says.
 
 **[Two builds' instruction counts](../../docs/design/benchmarks.md#instruction-counts)**
 differing by under ~500 a request are read over re-signed copies'

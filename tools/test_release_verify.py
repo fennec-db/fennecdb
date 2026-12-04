@@ -840,10 +840,10 @@ class Assets(unittest.TestCase):
 
 
 # The one form a release's tag takes: vX.Y.Z, or vX.Y.Z-rc.N for a
-# candidate, N from 1. release.yml's jobs and swift-binary.yml's (the
-# version, without its `v`) hold it in their first step, before any
-# checkout, where no file of the tree can be read: so each copy of it is
-# held here to this one, and run.
+# candidate, N from 1. release.yml's jobs, swift-binary.yml's (the
+# version, without its `v`) and perf-release.yml's (its `base`) hold it in
+# their first step, before any checkout, where no file of the tree can be
+# read: so each copy of it is held here to this one, and run.
 TAG_FORM = r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$"
 TAKEN = ("v0.2.0", "v1.0.0", "v1.4.2", "v1.0.0-rc.1", "v1.0.0-rc.10", "v12.34.56-rc.7")
 REFUSED = ("v01.0.0", "v1.00.0", "v1.0.00", "v1.0.0-1", "v1.0.0-rc.0", "v1.0.0-rc.01", "v1.0.0-beta.1", "v1.0.0-rc", "v1.0.0-rc.1.2", "v1.0.0-RC.1",
@@ -853,6 +853,13 @@ REFUSED = ("v01.0.0", "v1.00.0", "v1.0.00", "v1.0.0-1", "v1.0.0-rc.0", "v1.0.0-r
 # the string's end, so each copy is run with these as well.
 HOLES = ("{ok}\nversion=$(id)", "version=$(id)\n{ok}", "{ok}\n", "{ok}\r", "\n{ok}", "{ok}\x01", "")
 WORDS = "vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"
+# A ref's name as perf-release.yml takes its `head`, to hand git one commit:
+# a branch's, a tag's or a commit's, with no character a revision's syntax
+# reads, no leading `-` an option would be, and no `..`, a range of two.
+REFS = ("main", "v1-p10-release-perf", "release/1.0", "refs/heads/main", "61d67750907b69c5dff935bf51f81677a11fdd2e", "a" * 200)
+NO_REFS = ("-main", "--upload-pack=x", ".main", "/main", "main^", "main~1", "main:tools", "main@{1}", "@", "v0.1.4..main",
+           "v0.1.4...main", "main topic", "main;id", "main$(id)", "main|id", "a" * 201)
+REF_WORDS = "a branch, a tag or a commit, of letters, digits, '.', '_', '/' and '-', never '..'"
 
 
 class TagForm(unittest.TestCase):
@@ -917,6 +924,116 @@ class TagForm(unittest.TestCase):
                     got = on(version, "branch", "main")
                     self.assertEqual(got.returncode, 1, version)
                     self.assertIn("no release's: X.Y.Z, or X.Y.Z-rc.N for a candidate, N from 1", got.stdout)
+
+    def test_perf_release_holds_its_base_and_its_head_first(self):
+        # A dispatch's two inputs, typed by whoever dispatches: `base` the
+        # tag's one form, `head` a ref's name. Each reaches the job as one
+        # variable and nothing else of the workflow names an input; the
+        # first step, before the checkout, holds both, and the label's run
+        # on a pull request names neither.
+        text = (ROOT / ".github" / "workflows" / "perf-release.yml").read_text(encoding="utf-8")
+        named = [line.strip() for line in text.splitlines() if "inputs." in line and not line.lstrip().startswith("#")]
+        self.assertEqual(named, ["BASE: ${{ inputs.base }}", "HEAD_REF: ${{ inputs.head }}"])
+        jobs = self.workflow("perf-release.yml")["jobs"]
+        self.assertEqual(list(jobs), ["against"])
+        job = jobs["against"]
+        self.assertEqual({k: str(v) for k, v in job["env"].items()},
+                         {"BASE": "${{ inputs.base }}", "HEAD_REF": "${{ inputs.head }}"})
+        first = wc.steps(job)[0]
+        self.assertEqual(str(first.get("name")), "The base is a release's tag and the head a ref's name")
+        run = str(first["run"])
+        self.assertIn(f"re='{TAG_FORM}'", run)
+
+        def on(event, base, head):
+            return self.bash(run, GITHUB_EVENT_NAME=event, BASE=base, HEAD_REF=head)
+
+        for tag in TAKEN:
+            for event in ("workflow_dispatch", "pull_request"):
+                got = on(event, tag, "")
+                self.assertEqual((got.returncode, got.stdout), (0, ""), (tag, got.stderr))
+        for tag in list(REFUSED) + self.holes("v0.2.0"):
+            with self.subTest(base=tag):
+                got = on("workflow_dispatch", tag, "")
+                self.assertEqual((got.returncode, got.stdout),
+                                 (1, f"::error::the base asked for is no release's tag: {WORDS}\n"), tag)
+                # The label's run names no base, and takes none but a tag's.
+                self.assertEqual(on("pull_request", tag, "").returncode, 0 if tag == "" else 1, tag)
+        for ref in REFS + TAKEN + ("",):
+            with self.subTest(head=ref):
+                got = on("workflow_dispatch", "v0.2.0", ref)
+                self.assertEqual((got.returncode, got.stdout), (0, ""), (ref, got.stderr))
+        for ref in list(NO_REFS) + self.holes("main")[:-1]:
+            for event, base in (("workflow_dispatch", "v0.2.0"), ("pull_request", "")):
+                with self.subTest(head=ref, event=event):
+                    got = on(event, base, ref)
+                    self.assertEqual((got.returncode, got.stdout),
+                                     (1, f"::error::the head asked for is no ref's name: {REF_WORDS}\n"), ref)
+
+    def test_perf_release_takes_each_for_one_commit(self):
+        # The count's step up to its builds, in a repository of four
+        # commits: the base a tag alone -- the newest release's below the
+        # tree where none is asked for, never a candidate's -- and the
+        # head a tag before origin's branch of its name before a commit,
+        # `run` handed that one commit, or none for the tree's own.
+        count = self.cut(self.step("perf-release.yml", "against", "perf_gate.py run"), "rustc=$(rustc -V)")
+        self.assertIn("re='" + TAG_FORM.replace(r"(-rc\.[1-9][0-9]*)?", "") + "'", count)
+        count = count.replace("echo PASSED", 'printf "PASSED %s|%s|%s|%s|%s\\n" "$BASE" "$base" "$head" "$said" "$*"')
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+
+        def repo(name, tags):
+            """A repository of one commit for each of `tags`, tagged by it
+            where it is a name: its path, the commits, and git run in it."""
+            where = pathlib.Path(scratch.name) / name
+            where.mkdir()
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                       "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], cwd=where,
+                                      check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            at = []
+            for tag in tags:
+                git("commit", "-q", "--allow-empty", "-m", f"commit {len(at)}")
+                at.append(git("rev-parse", "HEAD"))
+                if tag:
+                    git("tag", tag)
+            return where, at, git
+
+        def on(where, base="", head="", ref="main"):
+            return self.bash(f'cd "$REPO"\n{count}', REPO=str(where), RUNNER_TEMP=scratch.name, BASE=base, HEAD_REF=head,
+                             GITHUB_REF_NAME=ref)
+
+        tagged, (a, b, c, d), git = repo("tagged", ("v0.1.0", "v0.2.0", "v0.3.0-rc.1", None))
+        git("update-ref", "refs/remotes/origin/topic", a)
+        git("update-ref", "refs/remotes/origin/v0.2.0", d)
+        for given, want in (
+            ({"ref": "718/merge"}, f"v0.2.0|{b}|{d}|718/merge|"),
+            ({"base": "v0.1.0"}, f"v0.1.0|{a}|{d}|main|"),
+            ({"base": "v0.3.0-rc.1"}, f"v0.3.0-rc.1|{c}|{d}|main|"),
+            ({"base": "v0.1.0", "head": "topic"}, f"v0.1.0|{a}|{a}|topic|--head {a}"),
+            ({"base": "v0.1.0", "head": "v0.2.0"}, f"v0.1.0|{a}|{b}|v0.2.0|--head {b}"),
+            ({"base": "v0.1.0", "head": c}, f"v0.1.0|{a}|{c}|{c}|--head {c}"),
+            ({"base": "v0.1.0", "head": c[:12]}, f"v0.1.0|{a}|{c}|{c[:12]}|--head {c}"),
+            # A branch's name is a person's too: what the summary says of it.
+            ({"base": "v0.1.0", "ref": "a`b$(id) c"}, f"v0.1.0|{a}|{d}|a?b??id??c|"),
+        ):
+            with self.subTest(given=given):
+                got = on(tagged, **given)
+                self.assertEqual((got.returncode, got.stdout), (0, f"PASSED {want}\n"), got.stderr)
+        git("tag", "v1")
+        untagged, _, _ = repo("untagged", (None,))
+        for where, given, why in (
+            (tagged, {"base": "v9.9.9"}, "this repository has no tag v9.9.9"),
+            (tagged, {"base": "main"}, "this repository has no tag main"),
+            (tagged, {"base": "v0.1.0", "head": "nothing"}, "this repository has no tag, branch or commit nothing"),
+            (tagged, {}, "the newest tag below this tree is no release's"),
+            (untagged, {}, "no release's tag is below this tree"),
+        ):
+            with self.subTest(given=given, why=why):
+                got = on(where, **given)
+                self.assertEqual((got.returncode, got.stdout), (1, f"::error::{why}\n"), got.stderr)
 
     def holes(self, ok):
         return [h.replace("{ok}", ok) for h in HOLES]
