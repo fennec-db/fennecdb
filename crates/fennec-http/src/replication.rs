@@ -532,12 +532,24 @@ impl FileTimes {
     /// The times beside the file written from write `seq` on: kept where
     /// they are the file's, what it does not hold cut (`Writer::open`), and
     /// started over where the file is another -- opened, compacted, an image
-    /// taken in its place. A file whose times cannot be written has none:
-    /// its readers take an image, as before ([`Self::end`]).
-    fn times_from(&self, n: &mut Notes, seq: u64) {
+    /// taken in its place. `again`: the feed starts again beside the file
+    /// its writer, where it has one, was opened beside -- an image adopted
+    /// and followed, under the database's lock -- so that writer goes on
+    /// (`Writer::again`): opened anew it read the whole ring there, and
+    /// would sync its head, which no open under that lock may. A file
+    /// whose times cannot be written has none: its readers take an image,
+    /// as before ([`Self::end`]).
+    fn times_from(&self, n: &mut Notes, seq: u64, again: bool) {
         n.noted = seq;
-        n.times = None;
-        match fennec_core::times::Writer::open(&self.path, seq, self.slots) {
+        let opened = match n.times.take() {
+            Some(w) if again => w.again(&self.path, seq),
+            // Let go of first: its drop writes what it still holds.
+            before => {
+                drop(before);
+                fennec_core::times::Writer::open(&self.path, seq, self.slots)
+            }
+        };
+        match opened {
             Ok(w) => n.times = Some(w),
             Err(e) => self.end(&e),
         }
@@ -863,7 +875,7 @@ impl Feed {
             n.started = seq;
             n.places.clear();
             n.file += 1;
-            f.times_from(&mut n, seq);
+            f.times_from(&mut n, seq, true);
         }
         drop(r);
         self.cv.notify_all();
@@ -890,7 +902,7 @@ impl Feed {
             let mut n = lock(&f.notes);
             n.places.clear();
             n.file += 1;
-            f.times_from(&mut n, r.seq);
+            f.times_from(&mut n, r.seq, false);
         }
     }
 
@@ -4496,6 +4508,115 @@ mod tests {
         db.sync().unwrap();
         assert_eq!(db.change_seq(), 2);
         assert!(std::fs::symlink_metadata(&times).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A note's `pwrite` fails, as on a full disk, when its durability
+    /// runs it after the lock (`Feed::write_noted`): the times end -- their
+    /// file removed, the feed's writer let go of -- and the write the note
+    /// came before goes on to the file. For an error of the writer the
+    /// feed then holds alone: a note a writer handed out before a replaced
+    /// file opened the times anew, failing after it, is no news of those,
+    /// which stay. Taken for theirs, the removal took away times just
+    /// opened, and every replica behind after the next restart an image.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_note_that_cannot_be_written_ends_the_times_of_its_writer_alone() {
+        let (d, path) = scratch("note-fails");
+        let times = fennec_core::times::path_for(std::path::Path::new(&path));
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        let f = feed.file.get().unwrap();
+        // The writer the feed holds, every `pwrite` of its notes failing
+        // from here.
+        let refuse = || {
+            let mut n = lock(&f.notes);
+            n.times.as_mut().expect("times").refuse_writes().unwrap();
+        };
+        run(&mut db, "create collection c (n int)");
+        db.sync().unwrap();
+        assert!(times.exists());
+
+        // A note handed out, its durability stalled while the times are
+        // opened anew: its error is the writer before's.
+        refuse();
+        run(&mut db, "put c {n: 1}");
+        let late = db.flush().unwrap().expect("a durability to run");
+        feed.replaced();
+        late().expect("the write goes on");
+        assert!(
+            lock(&f.notes).times.is_some() && times.exists(),
+            "a note of the writer before, failing late, ended the times opened after it"
+        );
+
+        // The same of the writer the feed holds: the times end.
+        refuse();
+        run(&mut db, "put c {n: 2}");
+        let durable = db.flush().unwrap().expect("a durability to run");
+        durable().expect("the write goes on");
+        assert!(
+            lock(&f.notes).times.is_none(),
+            "a note that could not be written left its writer in place"
+        );
+        assert!(!times.exists(), "the times not removed");
+        run(&mut db, "put c {n: 3}");
+        db.sync().unwrap();
+        assert_eq!(db.change_seq(), 4);
+        assert!(!times.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What settles the times under the database's lock runs no fsync of
+    /// them. A file renamed into the database's place -- a checkpoint's
+    /// image here, `Feed::replaced` -- is named by no head, so the times
+    /// begin beside it unsynced; and a feed started again beside the file
+    /// its writer is open beside, as a follower's is once it has adopted
+    /// an image and followed it, goes on with that writer
+    /// (`times::Writer::again`). Opened anew there, it read the ring and
+    /// synced its head with every writer and reader of the database
+    /// waiting. The open at a database's own, which holds no lock, does
+    /// sync, once; and the writes after all of it keep their times.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn what_settles_the_times_under_the_lock_syncs_none() {
+        let synced = fennec_core::times::synced_here;
+        let (d, path) = scratch("times-lock");
+        let began = synced();
+        {
+            let (mut db, _feed) = open(&path, 1 << 20).unwrap();
+            assert_eq!(synced(), began, "times begun where none were synced");
+            run(&mut db, "create collection c (n int)");
+            for i in 0..5 {
+                run(&mut db, &format!("put c {{n: {i}}}"));
+            }
+            db.sync().unwrap();
+        }
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        assert_eq!(
+            synced(),
+            began + 1,
+            "an open beside its own times syncs its head, once"
+        );
+        run(&mut db, "put c {n: 5}");
+        db.sync().unwrap();
+        // Both as under the lock: the image over the file, then the feed
+        // begun at its last write.
+        db.checkpoint().unwrap();
+        feed.start(db.change_seq());
+        assert_eq!(
+            synced(),
+            began + 1,
+            "the times were synced where a file was replaced, or its feed started again"
+        );
+        let s = db.change_seq();
+        run(&mut db, "put c {n: 6}");
+        run(&mut db, "put c {n: 7}");
+        db.sync().unwrap();
+        let ring = stamps(feed.changes_after(s, usize::MAX));
+        assert_eq!(ring.len(), 2, "{ring:?}");
+        drop(db);
+        drop(feed);
+        let (_db, feed) = open(&path, 1 << 20).unwrap();
+        assert_eq!(feed.file_changes(s, usize::MAX).map(stamps), Some(ring));
         let _ = std::fs::remove_dir_all(&d);
     }
 
