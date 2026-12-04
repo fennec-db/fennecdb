@@ -114,11 +114,19 @@ candidates' nights replace those rows with measured runs.
 what it names and nothing else: every claim passed while 23 measured figures
 stood on those pages under none (the mirror's two latencies, the 4-writer
 cells, three nDCG scores, a ratio of sizes that had gone from 21 to 13), so
-the build sweeps the pages too (`unheld_figures`) and fails on a number
-written like a measurement -- a unit of time, size or rate, a ratio's, a
+the build sweeps the pages too (`sweep_report`) and fails on a number
+written like a measurement -- a unit of time, size or rate however it is
+written (`400 MB/s`, `40 milliseconds`, `3s`, `1,234 ms`), a ratio's, a
 score's decimal point, a numeric cell -- that neither a claim's group covers
 nor `figures.NOT_MEASURED` names with the reason it is none: a version, a
-limit, a setting of the run. A ratio a page draws from two held figures is
+limit, a setting of the run. The scripts that draw the home page's scenes
+are swept for a number with a unit (the hero's log line drew the round
+trip's 0.022 ms under no claim beside the page's own held cell), and a
+passing build prints the sweep's counts and files, so its log tells a sweep
+that found nothing from one that did not run. Out of its reach: a figure
+spelled in words, a count with no unit outside a numeric cell, what stands
+in code (a flag's value: reading it would ask an entry of every example)
+and a number a script computes. A ratio a page draws from two held figures is
 computed from them (`figures.RATIOS`), and what a cell did on a day whose
 runs were replaced is held to that day's lines, which stay in the file
 (`ycsbwas:<date>:...`). Rejected: an allowlist by number alone (the same

@@ -106,18 +106,29 @@ commit that first wrote it, until a night measures it; the detail pages
 (`{{measured: <families>}}`) instead of a claim for each figure.
 
 A claim holds the figure it names and nothing else, so the build also sweeps
-those pages for a measured figure under no claim (`unheld_figures`): a number
-with a unit of time, size or rate or a ratio's (`%`, `×`, `times`), a score
-with a decimal point, a number set against a figure, and every number of a
-numeric cell or of a home page stat. Each is under a claim's group or named in
-`figures.py`'s `NOT_MEASURED` with the reason it is no measurement (a
-version, a limit, a setting of the run beside it); an entry that matches
-nothing, or whose figure a claim has taken, fails like a stale claim. A ratio
-a page draws from two held figures is a `RATIOS` entry, computed from them,
-and what a YCSB cell did on a day whose runs were since replaced a `ycsbwas:`
-claim, the median of that day's runs. A figure spelled in words ("a tenth of
-a millisecond") is out of the sweep's reach: write the number, or leave the
-claim out of the page.
+those pages for a measured figure under no claim (`sweep_report`): a number
+with a unit of time, size or rate or a ratio's (`%`, `×`, `times`) however
+the unit is written (`400 MB/s`, `3 ms/op`, `40 milliseconds`, `3s`, `545k`,
+`1,234 ms`, `p50=0.16 ms`), a score with a decimal point, a number set
+against a figure, and every number of a numeric cell or of a home page stat.
+The home page's scenes are swept in the scripts that draw them (`hero.js`,
+`motion.js`), for a number with a unit outside their comments. Each is under
+a claim's group or named in `figures.py`'s `NOT_MEASURED` with the reason it
+is no measurement (a version, a limit, a setting of the run beside it); an
+entry that matches nothing, or whose figure a claim has taken, fails like a
+stale claim. A ratio a page draws from two held figures is a `RATIOS` entry,
+computed from them, and what a YCSB cell did on a day whose runs were since
+replaced a `ycsbwas:` claim, the median of that day's runs. A build that
+passes says what the sweep read, the line CI's log keeps of it: `figures
+swept: 0 unheld of <n> (<n> under a claim, <n> named no measurement) in
+README.md, index.html, ...`.
+
+Out of the sweep's reach: a figure spelled in words ("a tenth of a
+millisecond"); a count with no unit outside a numeric cell, which a Markdown
+table has none of; what stands in code (`<code>`, `<pre>`, backticks), where
+a number with a unit is a flag's value or an example's; and a number a script
+computes rather than writes. Write the figure as a number in prose, or leave
+the claim out of the page.
 
 Because it has the module in hand, `build.py` also checks the numbers the prose
 puts on it. The module's size is written into eight files and had drifted by
