@@ -845,10 +845,11 @@ thread_local! {
     static SYNCED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many fsyncs of the times this thread has run, the directory's that
-/// makes their removal durable among them ([`remove_durably`]): what a
-/// test of another crate holds an open under the database's lock to
-/// (fennec-http's `what_settles_the_times_under_the_lock_syncs_none`).
+/// How many fsyncs of the times this thread has run, their directory's
+/// that makes their removal or their making durable among them
+/// ([`dir_synced`]): what a test of another crate holds an open under the
+/// database's lock to (fennec-http's
+/// `what_settles_the_times_under_the_lock_syncs_none`).
 #[doc(hidden)]
 pub fn synced_here() -> u64 {
     SYNCED_HERE.with(|n| n.get())
@@ -873,6 +874,28 @@ fn synced(file: &File) -> io::Result<()> {
         return Ok(());
     }
     file.sync_data()
+}
+
+/// The directory of the times at `path` synced, so that the name is on the
+/// disk as it now stands -- removed, or made anew -- and no times it named
+/// before, ended by an unlink no sync followed, can come back under it: a
+/// removal's ([`remove_durably`]) and that of an open that found no head
+/// ([`Writer::open`]), counted with the times' fsyncs ([`synced_here`]),
+/// never under the database's lock. A history of the crash model, whose
+/// disk holds one file from its start, takes it in the device's place.
+fn dir_synced(path: &Path) -> io::Result<()> {
+    SYNCED_HERE.with(|n| n.set(n.get() + 1));
+    #[cfg(test)]
+    if tests::sync_fails() {
+        return Err(io::Error::other(
+            "the times' directory sync, failed by its test",
+        ));
+    }
+    #[cfg(test)]
+    if tests::dir_synced() {
+        return Ok(());
+    }
+    crate::fs::sync_dir(path).map_err(|e| io::Error::other(e.to_string()))
 }
 
 /// The times beside `db` removed, and their directory synced where they
@@ -900,10 +923,7 @@ pub fn remove_durably(db: &Path) -> io::Result<bool> {
             return Err(io::Error::new(e.kind(), why));
         }
     }
-    SYNCED_HERE.with(|n| n.set(n.get() + 1));
-    #[cfg(test)]
-    tests::dir_synced();
-    crate::fs::sync_dir(&path).map_err(|e| {
+    dir_synced(&path).map_err(|e| {
         io::Error::other(format!(
             "cannot make the removal of {} durable: {e}",
             path.display()
@@ -968,8 +988,16 @@ impl Writer {
     /// taken the same way. One fsync is enough, and its order with the
     /// ring's pages of no account: a head kept counts nothing the one
     /// before did not ([`Lives`]), and one begun over nothing written
-    /// before it. None where nothing that begins as a head was there: the
-    /// file's own zeros are all the disk holds of it.
+    /// before it. Where nothing that begins as a head was there -- none,
+    /// made here, or what an open killed before this sync made -- their
+    /// directory's instead, before the head's write: times a writer ended
+    /// under a lock were unlinked with no sync, and until a sync of their
+    /// directory a power cut brings them back in the place of these, with
+    /// the entry of a write a kill lost that this open's writes made again
+    /// (`times_a_writer_ended_are_gone_once_an_open_makes_them_anew`). So
+    /// every such open syncs once, its head or, at a database's first open
+    /// that keeps times, the first after they ended and the first after a
+    /// death left them holding no head, their directory.
     pub fn open(db: &Path, now: u64, slots: u64) -> io::Result<Writer> {
         Writer::opened(db, now, slots, false)
     }
@@ -1051,7 +1079,18 @@ impl Writer {
             // it did
             // (`times_started_over_beside_their_own_file_lend_no_lost_writes_time`).
             // To an open that holds no lock, any head may: one that names
-            // another device's file is this one's under that number.
+            // another device's file is this one's under that number. Where
+            // none was -- made here, or left by an open killed before this
+            // sync -- the name may still be the disk's for times ended
+            // under a lock with no sync, a lost write's entry among them,
+            // back at a power cut after this open's writes
+            // (`times_a_writer_ended_are_gone_once_an_open_makes_them_anew`):
+            // their directory, before anything is written in them.
+            if !begun && !locked {
+                dir_synced(&path).map_err(|e| {
+                    io::Error::other(format!("cannot make {} durable: {e}", path.display()))
+                })?;
+            }
             w.begin(now, opened)?;
             if own || (begun && !locked) {
                 synced(&w.file)?;
@@ -1590,14 +1629,18 @@ mod tests {
         /// Which of its numbers this thread's device goes by, 0 the one
         /// the system gives it ([`renumber`]).
         static DEVICE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-        /// The directory syncs this thread's removals of the times ran
-        /// ([`dir_synced`]): an unlink is on the disk once one follows it.
+        /// The syncs of the times' directory this thread ran, a removal's
+        /// or an open's that found no head ([`dir_synced`]): an unlink or
+        /// a making of them is on the disk once one follows it.
         static DIRS_SYNCED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
-    /// A removal of the times made durable (`super::remove_durably`).
-    pub(super) fn dir_synced() {
+    /// The times' directory synced (`super::dir_synced`). Whether a
+    /// history's disk ([`Disk`]), one file there from its start, took it
+    /// in the device's place.
+    pub(super) fn dir_synced() -> bool {
         DIRS_SYNCED.with(|n| n.set(n.get() + 1));
+        DISK.with(|d| d.borrow().is_some())
     }
 
     /// What tells the number a file's device goes by now from the system's
@@ -2305,15 +2348,27 @@ mod tests {
     /// entry or not; begun over for a ring of another size; begun over
     /// what begins as a head and reads as none, a later version's; begun
     /// over one that names another file, which is this file's under
-    /// another number of its device -- and nothing where none was there.
-    /// The open a replaced file's times take under the database's lock
-    /// syncs nothing beside a file renamed in, which no head names, and
-    /// settles as any open does a head that names its file.
+    /// another number of its device -- and, where none was there, their
+    /// directory, once, made there or found holding no head. The open a
+    /// replaced file's times take under the database's lock syncs nothing
+    /// beside a file renamed in, which no head names, nor where it makes
+    /// them, and settles as any open does a head that names its file.
     #[test]
     fn an_open_syncs_its_head_wherever_the_one_before_may_be_its_files() {
         let d = dir("syncs");
         let p = db(&d);
-        assert_eq!(syncs_of(|| Writer::open(&p, 0, 1024).unwrap()), 0);
+        let dirs = || DIRS_SYNCED.with(|n| n.get());
+        let before = dirs();
+        assert_eq!(syncs_of(|| Writer::open(&p, 0, 1024).unwrap()), 1);
+        assert_eq!(dirs(), before + 1, "made, and their directory unsynced");
+        // What an open killed before that sync left: no head.
+        std::fs::write(path_for(&p), b"").unwrap();
+        assert_eq!(syncs_of(|| Writer::open(&p, 0, 1024).unwrap()), 1);
+        assert_eq!(
+            dirs(),
+            before + 2,
+            "found with no head, the directory unsynced"
+        );
         let five = append(&p, 1, 5);
         assert_eq!(syncs_of(|| Writer::open(&p, 5, 1024).unwrap()), 1);
         // An entry to cut, and the open after the one that cut it.
@@ -2342,6 +2397,11 @@ mod tests {
         // The same open beside the head it then wrote, which names the
         // file: not left to a power cut, though no caller was seen there.
         assert_eq!(syncs_of(|| Writer::replaced(&p, 5, 2048).unwrap()), 1);
+        // Times ended, and made again under the lock beside a file renamed
+        // in: their directory left to the file system.
+        std::fs::remove_file(path_for(&p)).unwrap();
+        renamed_in();
+        assert_eq!(syncs_of(|| Writer::replaced(&p, 5, 2048).unwrap()), 0);
         // A database's own open beside a head that names another file: one
         // renamed in while it was closed, then its own under another number
         // of its device, and under the first again.
@@ -2358,8 +2418,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// An open whose fsync fails is no open: it hands back the error, kept
-    /// or begun over, and asks no second fsync -- the kernel lets go of
+    /// An open whose fsync fails is no open: it hands back the error, kept,
+    /// begun over or made, the sync then their directory's, and asks no
+    /// second fsync -- the kernel lets go of
     /// the pages a write-back failed for, and the next fsync answers for
     /// none of them. Its caller removes the times, durably, or fails the
     /// database's open ([`remove_durably`]), and the database's writes go
@@ -2378,6 +2439,9 @@ mod tests {
         };
         assert_eq!(failed(1024), (true, 1), "its entries kept");
         assert_eq!(failed(2048), (true, 1), "begun over beside its own file");
+        // None there: the sync of their directory, made anew.
+        std::fs::remove_file(path_for(&p)).unwrap();
+        assert_eq!(failed(1024), (true, 1), "made beside the file");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2443,6 +2507,85 @@ mod tests {
         assert_eq!(
             given, None,
             "write 6 made again given the lost write's time"
+        );
+    }
+
+    /// Times a writer's failed write ended, `end`, once write 6's entry was
+    /// written, and a kill before write 6 reached the file: removed as
+    /// fennec-http's `FileTimes::end` removes them, under a lock, with no
+    /// directory sync. The next open finds none and makes them, or,
+    /// `killed`, finds what an open that made them left when it was killed
+    /// before its directory's sync: no head. Write 6 made again byte for
+    /// byte and durable, the power goes; the unlink and the making are on
+    /// the disk where the directory was synced after them, and otherwise
+    /// the times are back as the disk held them. The time the next open's
+    /// reader is given for write 6.
+    fn after_a_writer_ended_its_times(
+        name: &str,
+        end: impl FnOnce(Writer, &Path),
+        killed: bool,
+    ) -> Option<u64> {
+        let d = dir(name);
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let five = mark(&p);
+        noted(&mut w, 6, 6, 110, append(&p, 6, 6));
+        // Written back by the kernel before they end.
+        let disk = cached(&p);
+        let synced = DIRS_SYNCED.with(|n| n.get());
+        end(w, &p);
+        std::fs::remove_file(path_for(&p)).unwrap();
+        cut_to(&p, five);
+        if killed {
+            std::fs::write(path_for(&p), b"").unwrap();
+        }
+        let mut w = Writer::open(&p, 5, 1024).unwrap();
+        noted(&mut w, 6, 6, 120, append(&p, 6, 6));
+        drop(w);
+        if DIRS_SYNCED.with(|n| n.get()) == synced {
+            std::fs::write(path_for(&p), &disk).unwrap();
+        }
+        drop(Writer::open(&p, 6, 1024).unwrap());
+        let given = times(&p, 5).and_then(|t| t.of(6));
+        let _ = std::fs::remove_dir_all(&d);
+        given
+    }
+
+    /// Times a writer ended after a write -- a note's `pwrite` failed, or
+    /// its start again under the database's lock (`Writer::again`), each
+    /// of a head that names this file -- are gone for good once an open
+    /// makes them anew: it syncs their directory before the database
+    /// serves, where it found no head, so the write a kill lost, made
+    /// again, is never given the lost write's time. Made with no sync, a
+    /// power cut after that write brought the times ended back, the lost
+    /// write's entry among them, and it held.
+    #[test]
+    fn times_a_writer_ended_are_gone_once_an_open_makes_them_anew() {
+        let note = |mut w: Writer, p: &Path| {
+            w.refuse_writes().unwrap();
+            w.note(7, 7, 130, mark(p));
+            assert!(w.writes().unwrap().write().is_err());
+            std::mem::forget(w);
+        };
+        let again = |mut w: Writer, p: &Path| {
+            w.refuse_writes().unwrap();
+            assert!(w.again(p, 7).is_err());
+        };
+        let mut wrong = Vec::new();
+        for killed in [false, true] {
+            let by_note = after_a_writer_ended_its_times("ended-by-a-note", note, killed);
+            let by_again = after_a_writer_ended_its_times("ended-again", again, killed);
+            for (how, given) in [("a note", by_note), ("its start again", by_again)] {
+                if given != Some(120) {
+                    wrong.push((how, killed, given));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "write 6 made again given another time than its own, 120 (ended by, the open \
+             that made them killed, the time given): {wrong:?}"
         );
     }
 

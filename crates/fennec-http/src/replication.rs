@@ -4667,8 +4667,10 @@ mod tests {
     /// an image and followed it, goes on with that writer
     /// (`times::Writer::again`). Opened anew there, it read the ring and
     /// synced its head with every writer and reader of the database
-    /// waiting. The open at a database's own, which holds no lock, does
-    /// sync, once; and the writes after all of it keep their times. It
+    /// waiting; made there, where none were, their directory is left to
+    /// the file system. The open at a database's own, which holds no lock,
+    /// does sync, once -- their directory where it made them, its head
+    /// beside its own -- and the writes after all of it keep their times. It
     /// syncs beside a head that names another file too -- here a copy
     /// renamed into the place while the database was closed, as the file
     /// itself is under another number of its device: left unsynced, the
@@ -4683,7 +4685,11 @@ mod tests {
         let began = synced();
         {
             let (mut db, _feed) = open(&path, 1 << 20).unwrap();
-            assert_eq!(synced(), began, "times begun where none were synced");
+            assert_eq!(
+                synced(),
+                began + 1,
+                "times made where none were: their directory synced, once"
+            );
             run(&mut db, "create collection c (n int)");
             for i in 0..5 {
                 run(&mut db, &format!("put c {{n: {i}}}"));
@@ -4693,19 +4699,22 @@ mod tests {
         let (mut db, feed) = open(&path, 1 << 20).unwrap();
         assert_eq!(
             synced(),
-            began + 1,
+            began + 2,
             "an open beside its own times syncs its head, once"
         );
         run(&mut db, "put c {n: 5}");
         db.sync().unwrap();
         // Both as under the lock: the image over the file, then the feed
-        // begun at its last write.
+        // begun at its last write -- the times gone from beside it, as an
+        // end leaves them, so that they are made there.
+        std::fs::remove_file(fennec_core::times::path_for(std::path::Path::new(&path))).unwrap();
         db.checkpoint().unwrap();
         feed.start(db.change_seq());
         assert_eq!(
             synced(),
-            began + 1,
-            "the times were synced where a file was replaced, or its feed started again"
+            began + 2,
+            "the times were synced where a file was replaced, made there, or its feed started \
+             again"
         );
         let s = db.change_seq();
         run(&mut db, "put c {n: 6}");
