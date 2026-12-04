@@ -274,7 +274,18 @@ before the file is read or mapped (`synclog::recover`), fsyncs the file
 and wipes the header, so a file cut below the log's end after that open
 is not written over at the next; a log it does not apply it wipes too,
 before anything is written, so no log outlives an open to write in
-force. Everything that renames a file into a database's place removes
+force. So a log that open refuses and cannot write -- of mode 0444, or
+another user's -- fails it, the file and the log unwritten: `could not open
+<file>: io error: Permission denied (os error 13)` from a server, where up
+to 0.2.0 an open went on beside a log it did not apply and its sink
+fsynced the file (one it applied failed the open then too). Left in
+force, the log could be applied later over a file that moved on, so the
+open does not go on without retiring it; the operator removes
+`<file>.sync` -- refused, it holds nothing an open would apply; applied,
+the file was synced before the wipe -- or makes it writable, as
+`file-format.html` tells them. `a_log_an_open_cannot_retire_fails_it`
+holds it, skipped where the test runs as root, which opens a file of any
+mode to write. Everything that renames a file into a database's place removes
 the log first and makes the removal durable -- `swap_in` after syncing
 the file it replaces, a restore, a backup unsealed, a tenant's import
 (`fs::forget_sync_log`) -- and syncs the directory after the rename
@@ -383,16 +394,30 @@ device:
   power cut leaves a part of the bytes the log made durable, and zeros
   where a length reached the disk before them (ext4's unwritten extents,
   XFS's), where another writer's records are other bytes. A cut that left
-  other bytes there has its log refused, as every build before this one
-  refused it under another device; [the rig](#a-power-cut) renumbers the
-  disk at two of its cuts, and `synclog.py` says where a log is refused
-  so. Under the header's own device that log is applied as 0.2.0 itself
-  would apply it.
-  `a_log_an_open_refuses_is_retired`, `a_log_refused_and_written_past_is_not_applied`
-  and `synclog::tests`' `a_log_an_open_does_not_apply_is_retired` and
+  other bytes there has its log refused and retired by this build's open.
+  Every build before refused it under another device too but left it in
+  force, and a boot back under the header's device applied it: the one
+  history known in which this build loses what main kept. It needs a file
+  system that leaves other bytes past a file's synced end at a cut --
+  ext4's `data=writeback` with delayed allocation off, which [the
+  rig](#a-power-cut) does not cover -- and the device numbered otherwise
+  for one boot that writes nothing and does not close cleanly, then as
+  before at the next: main's clean close removes the log too, and a
+  boot's writes there main's apply at the next writes over, as above. The
+  rig renumbers the disk at two of its cuts, and `synclog.py` says where a
+  log is refused so. Under the header's own device that log is applied as
+  0.2.0 itself would apply it, over other bytes or none
+  (`under_the_headers_own_device_the_log_is_applied_over_other_bytes`,
+  which failed with the file held to the log there too).
+  `a_log_an_open_refuses_is_retired`, `a_log_refused_and_written_past_is_not_applied`,
+  `a_log_refused_past_its_first_entries_is_not_applied` and
+  `synclog::tests`' `a_log_an_open_does_not_apply_is_retired` and
   `under_another_device_the_file_is_held_to_the_log` hold it; each failed
   without the wipe or without the check -- 20 rows where 1 was answered,
-  and the header still in force.
+  and the header still in force -- and the third and the last with a check
+  that stops at the log's first entry: the file kept the first three, the
+  other binary wrote on after them, and 20 rows came back where 4 were
+  answered, its row written over.
 - *The file through another name* -- a hard link, the file renamed away
   and back -- which nothing refuses: the log lies beside one name, as a
   lock does ([engine.md](engine.md#single-writer)), and a session through

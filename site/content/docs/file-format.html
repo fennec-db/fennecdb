@@ -176,6 +176,15 @@ ignored it there, and lost the writes it alone held; on vfat and exfat,
 whose inode numbers change at every mount, it is ignored still). Do not
 copy another database over a file's name while a log lies beside it:
 remove the log first, as <code>fennec restore</code> does.
+Since the open wipes the header of a log it ignores too, a log it cannot
+write -- read-only (<code>0444</code>), or another user's -- stops the
+open, even where the file itself can be written: the server exits with
+<code>could not open data.fennec: io error: Permission denied (os error
+13)</code>. Remove <code>data.fennec.sync</code>, or make it writable by
+the user that opens the database, and open it again: an ignored log
+holds nothing the open would apply, and one it applied went into the
+file, synced, before the wipe. Releases up to 0.2.0 went on beside a log
+they ignored.
 A clean close syncs the file and removes the log, and so does a
 server's stop (<code>SIGTERM</code>, <code>docker stop</code>) and the
 shell's <code>-c</code>: a crash, or a storage error, leaves it beside the
