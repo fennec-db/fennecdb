@@ -525,7 +525,10 @@ remove_containers() {
 # shellcheck disable=SC2329 # the EXIT trap's
 cleanup() {
     cl_s=$?
-    trap '' INT TERM
+    # A second signal ends no cleanup -- and is not ignored either: what
+    # is ignored here stays ignored in every watch a bounded call starts,
+    # which then sleeps out its second instead of being stopped.
+    trap : INT TERM
     if [ -n "$child" ]; then
         stop_tree "$child"
         wait "$child" 2>/dev/null || true
