@@ -62,6 +62,9 @@ jobs:
       # each directory how many packages npm audited and how many `--omit=dev`
       # left out -- every package the lockfile flags dev, a peer that is a
       # devDependency too (react, @langchain/core) and its tree among them.
+      # The report does not record the flag, so that line is its count read
+      # under this step's `--omit=dev`: tools/test_osv_check.py holds the
+      # command below to it, and a change of one is a change of both.
       - name: npm audit of each published npm package
         run: |
           for d in web integrations/react integrations/cloudflare integrations/langchain; do

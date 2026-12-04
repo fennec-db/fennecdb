@@ -4,11 +4,13 @@ import datetime
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import osv_check as o  # noqa: E402
 
 
@@ -104,7 +106,12 @@ class Others(unittest.TestCase):
     )
 
     def test_npm_error_report_fails(self):
-        for rep in self.NOT_REPORTS + (dict(self.npm_report({}), error={}), dict(self.npm_report({}), auditReportVersion=3)):
+        # Each report above also lacks a field the check of its shape asks
+        # for. These two are whole but for the one key, so only the line that
+        # refuses `error` or another version stands between them and a clean
+        # answer.
+        whole = (dict(self.npm_report({}), error={}), dict(self.npm_report({}), auditReportVersion=3))
+        for rep in self.NOT_REPORTS + whole:
             with self.assertRaises(o.AuditError, msg=repr(rep)):
                 o.npm_findings(rep, {})
         self.assertEqual(o.npm_findings(self.npm_report({}), {}), [])
@@ -136,6 +143,21 @@ class Others(unittest.TestCase):
             self.assertEqual(code, 1, text)
             self.assertIn("audit: npm audit", said, text)
             self.assertNotIn("packages audited", said, text)
+
+    def test_npm_step_names_npms_own_failure(self):
+        # The line a red run is read by: npm's code and summary, or its message.
+        lockless, unanswered = (self.run_npm(json.dumps(rep), "web")[1] for rep in self.NOT_REPORTS[:2])
+        self.assertEqual(lockless, "audit: npm audit wrote no report: ENOLOCK This command requires an existing lockfile.\n")
+        self.assertEqual(unanswered, "audit: npm audit wrote no report: request to https://registry.npmjs.org/-/npm/v1/security/advisories/bulk failed, reason: connect ECONNREFUSED\n")
+
+    def test_the_workflow_omits_dev_as_the_line_says(self):
+        # npm's report does not record the flags it was made under, and "N
+        # dev, left out" is true only of `--omit=dev`: the one `npm audit`
+        # whose report the workflow hands over passes it, or the line changes
+        # with the step.
+        with open(os.path.join(os.path.dirname(HERE), ".github", "workflows", "audit.yml")) as f:
+            flags = re.findall(r"npm audit((?: --[\w=-]+)+)", f.read())
+        self.assertEqual(flags, [" --omit=dev --json"])
 
 
 if __name__ == "__main__":

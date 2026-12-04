@@ -262,6 +262,9 @@ def main():
             # A green step says what it read: `--omit=dev` leaves out every
             # package the lockfile flags dev, a peer that is a devDependency
             # too among them, and with none left npm asks the registry nothing.
+            # The report does not record the flag: the line is its count read
+            # under the one audit.yml passes, to which test_osv_check.py holds
+            # the workflow.
             path, *where = args[args.index("--npm-audit") + 1:]
             try:
                 with open(path) as f:

@@ -208,8 +208,11 @@ found and read) and by hand.
   prints for each directory how many packages npm audited and how many
   `--omit=dev` left out: every package the lockfile flags dev, a peer that
   is a devDependency too (`react`, `@langchain/core`) and its tree among
-  them. None of the four has a runtime dependency, so on 2026-12-04 it
-  audited 0 of 0, 48, 91 and 12 packages, and asked the registry nothing.
+  them. The report does not record the flag, so the line is its count read
+  under the step's own `--omit=dev`, to which `test_osv_check.py` holds the
+  workflow's command. None of the four has a runtime dependency, so on
+  2026-12-04 it audited 0 of 0, 48, 91 and 12 packages, and asked the registry
+  nothing.
 - `govulncheck` (v1.9.0, `-format json`, on the newest Go: `go 1.22` in
   `go.mod` is the oldest a user may build with, and a standard-library fix is
   theirs to take). The Go module has no `require`, so what it audits is the
