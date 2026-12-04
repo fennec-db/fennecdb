@@ -110,7 +110,24 @@ recorded run backs is a `hand` run on the machine `hand-measured`, its
 commit and date those of when the figure was first published, not of a
 build that measured it; the release
 candidates' nights replace those rows with measured runs.
-`tools/bench_record.py` appends a run's values in the schema. Docker's VM syncs a
+`tools/bench_record.py` appends a run's values in the schema. A claim holds
+what it names and nothing else: every claim passed while 23 measured figures
+stood on those pages under none (the mirror's two latencies, the 4-writer
+cells, three nDCG scores, a ratio of sizes that had gone from 21 to 13), so
+the build sweeps the pages too (`unheld_figures`) and fails on a number
+written like a measurement -- a unit of time, size or rate, a ratio's, a
+score's decimal point, a numeric cell -- that neither a claim's group covers
+nor `figures.NOT_MEASURED` names with the reason it is none: a version, a
+limit, a setting of the run. A ratio a page draws from two held figures is
+computed from them (`figures.RATIOS`), and what a cell did on a day whose
+runs were replaced is held to that day's lines, which stay in the file
+(`ycsbwas:<date>:...`). Rejected: an allowlist by number alone (the same
+`1` is a lease in one sentence and a percentage in the next; an entry is a
+pattern over its sentence, and fails once it matches nothing or excuses
+nothing), and sweeping every page of the docs at once (the sweep finds
+some 500 figures under no claim on benchmarks-requests, -text and -vector
+alone, which their dated note covers until a night measures them).
+Docker's VM syncs a
 write in 0.08-0.10 ms where the Mac's `F_FULLFSYNC` takes 3.9
 (`ycsb/fsync.txt`), so the durable server comparison is `server-docker`
 against PostgreSQL and MongoDB, all in the VM, the native server beside

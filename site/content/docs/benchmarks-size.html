@@ -42,7 +42,7 @@ container memory is a sensible <code>--max-memory</code>: it covers both this
 
 <p>How large each build is. The binaries are what a release ships for
 x86-64 Linux, static with musl, as CI measures them on every change. For the
-module and the client together, what the browser pays is <b>355 KB
+module and the client together, what the browser pays is <b>366 KB
 brotli</b>; for an app whose queries run on a server, the client alone in
 its bundle.</p>
 
@@ -66,7 +66,7 @@ its bundle.</p>
 <details class="deep"><summary>Method, and where the module's bytes go</summary>
 <p>The compressed columns are filled in only where they mean something: the
 wasm module and the client are fetched over HTTP, so what the browser pays is
-<b>363 KB brotli</b> for both together. A binary you execute and an image
+<b>366 KB brotli</b> for both together. A binary you execute and an image
 whose layers are already compressed are not served that way, hence the
 dashes.</p>
 
@@ -74,8 +74,9 @@ dashes.</p>
   <p><b>The brotli column is <code>-q 11</code>, and the level matters.</b>
   That is the right number for a file compressed once at build time and served
   as a static asset, which is how this site ships the module. A server
-  compressing on the fly does not spend that: the same two files come out at
-  306 KB at <code>-q 5</code>, nginx's dynamic default, and 325 KB at
+  compressing on the fly does not spend that: on 2026-10-12, when the two
+  files were 272 KB at <code>-q 11</code>, they came out at 306 KB at
+  <code>-q 5</code>, nginx's dynamic default, and 325 KB at
   <code>-q 4</code>. Quoting the best case without naming it would flatter the
   number by 12–19%.</p>
   <p>The on-disk column is not the transfer size and is not trying to be. It is
@@ -126,17 +127,17 @@ every pull request's CI run shows the same against the branch it goes into.</p>
 <thead><tr><th>Code, 756.2 KB of the 851.8</th><th class="n">KB</th><th class="n">Share</th></tr></thead>
 <tbody>
 <tr><td><b>fennecdb's own</b></td><td class="n"><b>619.9</b></td><td class="n"><b>82.0%</b></td></tr>
-<tr><td>the engine, <code>fennec_core::engine</code></td><td class="n">226.8</td><td class="n">30.2%</td></tr>
-<tr><td>FennecQL's parser and lexer</td><td class="n">83.6</td><td class="n">11.2%</td></tr>
+<tr><td>the engine, <code>fennec_core::engine</code></td><td class="n">226.8</td><td class="n">30.0%</td></tr>
+<tr><td>FennecQL's parser and lexer</td><td class="n">83.6</td><td class="n">11.0%</td></tr>
 <tr><td>the vector index</td><td class="n">42.1</td><td class="n">5.6%</td></tr>
 <tr><td><code>@sorted</code></td><td class="n">19.5</td><td class="n">2.6%</td></tr>
-<tr><td>the rest</td><td class="n">241.8</td><td class="n">32.3%</td></tr>
+<tr><td>the rest</td><td class="n">248.0</td><td class="n">32.8%</td></tr>
 <tr><td><b>the standard library's</b></td><td class="n"><b>136.3</b></td><td class="n"><b>18.0%</b></td></tr>
 <tr><td><code>Vec</code>, <code>String</code>, <code>Box</code></td><td class="n">51.8</td><td class="n">6.8%</td></tr>
-<tr><td>the sort</td><td class="n">23.0</td><td class="n">3.1%</td></tr>
+<tr><td>the sort</td><td class="n">23.0</td><td class="n">3.0%</td></tr>
 <tr><td><code>HashMap</code></td><td class="n">12.5</td><td class="n">1.6%</td></tr>
 <tr><td><code>core::fmt</code></td><td class="n">4.6</td><td class="n">0.6%</td></tr>
-<tr><td>the rest</td><td class="n">44.3</td><td class="n">5.9%</td></tr>
+<tr><td>the rest</td><td class="n">44.4</td><td class="n">5.9%</td></tr>
 </tbody>
 </table>
 </div>

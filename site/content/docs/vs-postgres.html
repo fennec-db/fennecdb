@@ -163,8 +163,9 @@ below.</p>
     its network a quarter of a millisecond a request: fennec-server on the
     Mac against PostgreSQL in Docker would compare those, not the two.</li>
   <li><b>C, reads alone, is where PostgreSQL leads,</b> by 2% at one
-    client, and F by 1%: each server's own part of a read is under 0.02 ms
-    of a 0.29 ms round trip, and the rest is Docker's network, which moves
+    client, and F by 1%: fennec-server's own part of a read is 0.023 ms
+    of a 0.288 ms round trip and PostgreSQL's 0.016 ms, and the rest is
+    Docker's network, which moves
     more than that from one day to the next (PostgreSQL's C at one client
     did 3.66 k on 2026-10-05, its median now 3.14 k). At 4 and 16 clients
     fennec-server leads every workload; at 16 fennec-server leads C,

@@ -105,6 +105,20 @@ commit that first wrote it, until a night measures it; the detail pages
 (`benchmarks-vector`, `-requests`, `-text`) carry a dated "measured at" note
 (`{{measured: <families>}}`) instead of a claim for each figure.
 
+A claim holds the figure it names and nothing else, so the build also sweeps
+those pages for a measured figure under no claim (`unheld_figures`): a number
+with a unit of time, size or rate or a ratio's (`%`, `×`, `times`), a score
+with a decimal point, a number set against a figure, and every number of a
+numeric cell or of a home page stat. Each is under a claim's group or named in
+`figures.py`'s `NOT_MEASURED` with the reason it is no measurement (a
+version, a limit, a setting of the run beside it); an entry that matches
+nothing, or whose figure a claim has taken, fails like a stale claim. A ratio
+a page draws from two held figures is a `RATIOS` entry, computed from them,
+and what a YCSB cell did on a day whose runs were since replaced a `ycsbwas:`
+claim, the median of that day's runs. A figure spelled in words ("a tenth of
+a millisecond") is out of the sweep's reach: write the number, or leave the
+claim out of the page.
+
 Because it has the module in hand, `build.py` also checks the numbers the prose
 puts on it. The module's size is written into eight files and had drifted by
 13 KB across all of them before this existed; `CLAIMS` at the top of the
@@ -582,8 +596,8 @@ first install on an Apple silicon Mac, the release is the figure's
 `data-version`, and the checksum is a bar the width of 64 hex digits, never
 digits that would be no file's sum. On a phone its boxes stand in a column
 and the terminal wraps at its width. Change a `say` line of `install.sh`
-and change the scene's lines with it. Its `345 KB` is held to the module (`CLAIMS`); the image's `7 MB` is, as on the
-Install page, not.
+and change the scene's lines with it. Its `353 KB` is held to the module and the image's `8 MB` to what CI's build
+job measures of its one file (`CLAIMS`), as the Install page's two are.
 
 ## The language sessions
 

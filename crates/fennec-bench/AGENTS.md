@@ -16,7 +16,10 @@ measurement is the median of a `(family, cell, metric)` in
 value), appended to, never rewritten (a replaced run named in
 `results/superseded.tsv`), and `site/build.py` fails on one it does not hold;
 a figure no run has measured is a `hand` run on `hand-measured`, its commit
-the one that first wrote it.
+the one that first wrote it. The build sweeps README.md, the home page,
+benchmarks.html and the `vs-*` pages (`unheld_figures`) and fails on a
+figure under no claim: one that is no measurement is a
+`figures.NOT_MEASURED` entry saying why, never a pattern loosened to pass.
 
 **[A pull request is held to its base in instructions and heap bytes an op, and in I/O to the call.](../../docs/design/benchmarks.md#the-gate)**
 CI's `perf (count)` counts each workload of
