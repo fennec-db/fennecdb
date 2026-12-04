@@ -230,8 +230,66 @@ pub struct Feed {
     /// primary under `--sync 250` wrote 2.6% fewer rows than main's on a
     /// quiet machine though no write did more: one binary keeping times and
     /// keeping none wrote alike (`the_times_stay_out_of_the_feed`).
+    /// And one pointer of 8 bytes, not a `OnceLock<Box<_>>`'s 16: the feed
+    /// is then 216 bytes, and with its `Arc`'s counts a block of 232 that
+    /// musl's allocator, a release's, puts in its 240-byte class as it does
+    /// main's 224, where one of 240 goes to the 288-byte class beside the
+    /// times themselves. A block every write uses moved out of main's class
+    /// cost a primary under `--sync 250` rows though no write did more --
+    /// the file's sink 8 bytes larger, 3-5% (`FileSink::origin`) -- and
+    /// with the sink kept in its class, the feed at 224 bytes wrote 1.3%
+    /// fewer than at 216 (docs/design/replication.md, *What it costs*).
     #[cfg(all(unix, target_pointer_width = "64"))]
-    file: OnceLock<Box<FileTimes>>,
+    file: OnceBox<FileTimes>,
+}
+
+/// A box set once and read with no lock: one pointer, where a
+/// `OnceLock<Box<T>>` is two words -- what keeps the feed in the
+/// allocator class main's is in ([`Feed::file`]).
+#[cfg(all(unix, target_pointer_width = "64"))]
+struct OnceBox<T>(
+    std::sync::atomic::AtomicPtr<T>,
+    std::marker::PhantomData<Box<T>>,
+);
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl<T> OnceBox<T> {
+    const fn new() -> Self {
+        OnceBox(
+            std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            std::marker::PhantomData,
+        )
+    }
+
+    fn get(&self) -> Option<&T> {
+        // SAFETY: the pointer is null or a box's, set once by `set` and
+        // freed only by the drop, which no borrow of `self` outlives.
+        unsafe { self.0.load(Ordering::Acquire).as_ref() }
+    }
+
+    /// `b`, unless a box was set before: then `b` is handed back.
+    fn set(&self, b: Box<T>) -> std::result::Result<(), Box<T>> {
+        let p = Box::into_raw(b);
+        match self
+            .0
+            .compare_exchange(std::ptr::null_mut(), p, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => Ok(()),
+            // SAFETY: `p` came from `into_raw` above and was never shared.
+            Err(_) => Err(unsafe { Box::from_raw(p) }),
+        }
+    }
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl<T> Drop for OnceBox<T> {
+    fn drop(&mut self) {
+        let p = *self.0.get_mut();
+        if !p.is_null() {
+            // SAFETY: the box `set` stored, freed once, here.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
 }
 
 /// The entries a note handed out, to be written before the bytes they time
@@ -433,7 +491,7 @@ impl Feed {
             told: OnceLock::new(),
             waited_out: AtomicU64::new(0),
             #[cfg(all(unix, target_pointer_width = "64"))]
-            file: OnceLock::new(),
+            file: OnceBox::new(),
         })
     }
 
@@ -4200,12 +4258,28 @@ mod tests {
     /// the feed: held there, its 200 bytes took the feed from main's 208
     /// to 408 (Linux aarch64), and a primary under `--sync 250` wrote 2.6%
     /// fewer rows than main's with no write doing more ([`Feed::file`]).
+    /// And the feed stays in the allocator class main's is in: musl's
+    /// (a release's) puts a block of `n` bytes in the smallest class of
+    /// `n + 4` or more, and main's feed, 208 bytes and its `Arc`'s 16, is
+    /// in the 240-byte class. A feed of 224 bytes -- the times behind a
+    /// `OnceLock<Box<_>>` -- went to the 288-byte class, and a primary
+    /// under `--sync 250` wrote 1.3% fewer rows, as the file's sink out of
+    /// its class cost 3-5% (`the_file_sink_keeps_mains_size`, fennec-core).
     #[cfg(all(unix, target_pointer_width = "64"))]
     #[test]
     fn the_times_stay_out_of_the_feed() {
         let feed = Feed::new(1 << 20);
         let held = std::mem::size_of_val(&feed.file);
-        assert!(held <= 16, "the feed holds {held} bytes of its times");
+        assert!(held <= 8, "the feed holds {held} bytes of its times");
+        // Where the platform's locks are main's alike: a futex word each.
+        #[cfg(target_os = "linux")]
+        {
+            let block = std::mem::size_of::<Feed>() + 2 * std::mem::size_of::<usize>();
+            assert!(
+                block + 4 <= 240,
+                "the feed's block is {block} bytes, past the allocator class main's is in"
+            );
+        }
     }
 
     /// Two writes of one millisecond, each flushed under the lock as
