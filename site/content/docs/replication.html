@@ -992,7 +992,10 @@ happen, both ways round:</p>
     dropped on the primary keeps its place, but the 0.2.0 standby's own
     <code>--auto-compact</code> takes it out of its documents, and it reads
     every later write of that collection one field late, with nothing to
-    tell it. After a failover those values are the tenant's. The primary
+    tell it; the primary's next <code>alter</code> of the collection then
+    hands it the place again, and it reads those writes right and its
+    older rows one field early instead. After a failover those values are
+    the tenant's. The primary
     cannot tell an older replica from its connection, so nothing refuses
     the drop.</li>
 </ul>
