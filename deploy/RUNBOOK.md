@@ -1279,8 +1279,17 @@ nothing reads``; the tenant's hooks are answered 401 until set again.
 The file holds the secrets, mode 0600 (on Windows an ACL granting the node's
 account alone). Nothing reads or removes it: it stays through a delete and a
 re-creation of the tenant, and on the source node of a move, which does not
-carry it. Read the secrets from it, set the hooks again through the router
-(`PUT /_shard/tenants/<t>/hooks/<h>`), then remove it by hand; `ls
+carry it. Its secrets go back only onto the file they were written for:
+the node cannot tell a tenant's own file, restored or copied by hand, from
+another owner's file of the name -- the tenant deleted and its name
+created again for someone else -- and set again onto that one, the first
+owner's sender's events are taken into the second owner's database. A
+line saying the set names another file than the tenant's, or none, says
+``set them again from it only if the file there is the tenant's own``.
+Read the secrets from it and set the hooks again through the router (`PUT
+/_shard/tenants/<t>/hooks/<h>`) only if the file now at `<t>.fennec` is
+the tenant's own and the tenant was not deleted after the set was set
+aside; then remove it by hand, unused otherwise. `ls
 "$FENNEC_DIR"/*.hooks.unread*` finds every one.
 
 **The weekly restore**, from the bucket and on a machine of no role, as a

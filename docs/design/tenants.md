@@ -970,7 +970,11 @@ tenant opens, and before an admin route changes or exports it
 Unlinking bought no safety: a set arms from memory alone, which only
 `<t>.hooks` fills, so one renamed aside arms nothing, a later file of the
 name included, as one unlinked did; and a judgment gone wrong -- this one
--- unlinked the only copy. An identity naming another file is still
+-- unlinked the only copy. Its log line asks the operator to set it
+again only onto a file that is the tenant's own, a restore or a copy, and
+to remove it if the file is another owner's of the name, which no node can
+tell apart ([named-statements.md](named-statements.md#where-the-secret-lives)).
+An identity naming another file is still
 forgotten at a close: the router holds it, and one left beside a file it
 does not name could be carried by a later file given that inode. A close or
 a rebind finding the same file leaves either sidecar as written, so it
@@ -1179,7 +1183,7 @@ nodes: the old primary followed by the identity its create gave, a follow
 naming another refused 409 and the file unchanged; noted instead, 502 and
 no copy); the failover tests of `regions.rs`, `replicas.rs`, `leases.rs`,
 `lease_stalls.rs` and `read_replicas.rs` as on main; and `instance::tests`
-(`a_file_system_keeping_no_birth_time_binds_device_and_inode`), a file
+(`a_file_system_keeping_no_birth_time_binds_the_inode`), a file
 with no birth time bound by its device and inode, another renamed into the
 place carrying none, and a sidecar put away beside a file and through a
 link never brought back by a close; with the device and inode alone, the

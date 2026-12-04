@@ -71,7 +71,10 @@ longer the tenant's is the one 401 (`Store::opened`, `is_current`) --
 carried by its open's own renames alone (`rebind`) and kept by a
 promotion. One that does not read, names another file or none, or whose
 file an error hides, is set aside (`Store::set_aside`, `<t>.hooks.unread`),
-never removed nor written over: no router keeps a secret. A set 0.2.0 kept with `key delivery` reads, written back as kept
+never removed nor written over: no router keeps a secret; one naming
+another file or none is logged as set again only onto a file that is the
+tenant's own (`ASKED`), which no node can tell from another owner's of
+the name, and the runbook and `webhooks.html` say so. A set 0.2.0 kept with `key delivery` reads, written back as kept
 (`Hook::delivery`), so a move carries it. `hook-secrets` answers a set to the node's admin token alone,
 never logged or traced. The router's `PUT` is refused (409) while the
 tenant moves -- its claim, its moving mark (`unmoving`), the frozen source

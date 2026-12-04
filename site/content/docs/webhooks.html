@@ -335,8 +335,17 @@ of its own beside it. The file holds the secrets, mode <code>0600</code> as
 the set's (on Windows the same ACL). Nothing reads it, so it arms nothing,
 and nothing of fennecdb removes it: it stays through a delete of the
 tenant and a create of one of its name, and on the node a move takes the
-tenant off, where it is not carried. Read the secrets from it, set the
-hooks again through the router, and remove it by hand.</p>
+tenant off, where it is not carried. Its secrets go back only onto the
+file they were written for: the node cannot tell the tenant's own file,
+restored or copied by hand, from another owner's file of the name — the
+tenant deleted and its name created again for someone else — and set
+again onto that one, the first owner's events would be taken into the
+second owner's database. A line saying the set names another file than
+the tenant's, or none, says <code>set them again from it only if the file
+there is the tenant's own</code>. Read the secrets from it and set the
+hooks again through the router only if the file now at the tenant's place
+is the tenant's own and the tenant was not deleted after the set was set
+aside; then remove it by hand, unused otherwise.</p>
 
 <p>An event is verified against the secrets in the node's memory before its
 tenant is looked up, so a forged one opens no tenant. A verified one is
