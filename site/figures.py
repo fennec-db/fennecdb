@@ -45,6 +45,8 @@ def td(label, *cells):
 fig(IX, r"A row by id over HTTP in " + NUM + r" ms", "requests", "http:get_by_id:1_client", "p50_us", 1000)
 fig(IX, r"A row by id over HTTP</dt><dd><b>" + NUM + r" ms", "requests", "http:get_by_id:1_client", "p50_us", 1000)
 fig(IX, r"Rows by id, eight clients at once</dt><dd><b>" + NUM + r"/s", "requests", "http:get_by_id:8_clients", "ops_s")
+# the hero's scene draws the same round trip in its terminal's log
+fig("site/hero.js", r"GET /menu/\$\{id\}   200   " + NUM + r" ms`", "requests", "http:get_by_id:1_client", "p50_us", 1000)
 for label, cell in (("a row by id", "get_by_id"), ("a filter, limit 10", "filter_limit_10"), ("put a row", "put_row")):
     fig(BH, rf"<td>{label}</td><td class=\"n\"><b>{NUM} ms</b>", "requests", f"http:{cell}:1_client", "p50_us", 1000)
     fig(BH, rf"<td>{label}</td><td class=\"n\"><b>[\d.]+ ms</b></td><td class=\"n\">{NUM}/s", "requests", f"http:{cell}:8_clients", "ops_s")
@@ -347,6 +349,8 @@ not_measured(RM, r"asked for after 1 s doubling to 60 s",
 not_measured(RM, r"\[1 000 requests a second\]", "a limit an operator sets (--request-rate)")
 not_measured(RM, r"\[32 bytes at least\]", "a limit: the least length of a token taken past loopback")
 not_measured(RM, r"alike: 10 s from its first byte", "a limit: the time a request is read in")
+not_measured("site/motion.js", r"waits twice the last, 5 s at most",
+             "a limit: the longest a request refused for its token is made to wait (--auth-delay)")
 SETTING = "a setting of the run beside it, not its result: "
 not_measured(RM, r"network, 1 KB records", SETTING + "YCSB's record size")
 not_measured(IX, r"records of 1 KB,", SETTING + "YCSB's record size")

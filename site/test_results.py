@@ -2,7 +2,9 @@
 (family, cell, metric), superseded runs left out, a re-measured cell counted
 once, and no figure of a page left unheld: the claims hold what they name,
 and the sweep finds a measured figure no claim names."""
+import inspect
 import os
+import re
 import tempfile
 import unittest
 
@@ -97,8 +99,33 @@ class Pages(unittest.TestCase):
         pages = build.swept_pages()
         for rel in ("README.md", "site/content/index.html", "site/content/docs/benchmarks.html",
                     "site/content/docs/vs-sqlite.html", "site/content/docs/vs-postgres.html",
-                    "site/content/docs/vs-pglite.html"):
+                    "site/content/docs/vs-pglite.html", "site/hero.js", "site/motion.js"):
             self.assertIn(rel, pages)
+
+    def test_a_build_says_what_the_sweep_read(self):
+        # A passing build's log is the record that the sweep ran, over which
+        # files and with what counts: the line is made with the problems, and
+        # the build prints it.
+        problems, line = build.sweep_report()
+        self.assertEqual(problems, [])
+        said = re.fullmatch(r"figures swept: 0 unheld of (\d+) \((\d+) under a claim, "
+                            r"(\d+) named no measurement\) in (.+)", line)
+        self.assertTrue(said, line)
+        figures_read, claimed, excused = (int(said.group(i)) for i in (1, 2, 3))
+        self.assertEqual(figures_read, claimed + excused)
+        self.assertGreater(claimed, 200)
+        self.assertEqual(said.group(4).split(", "), [os.path.basename(rel) for rel in build.swept_pages()])
+        self.assertRegex(inspect.getsource(build.build), r"= sweep_report\(\)\n\s+print\(")
+
+    def test_the_line_counts_a_figure_left_unheld(self):
+        tally = {}
+        body = "<p>held: 0.022 ms, a lease of 1 s, and 0.09 ms</p>"
+        held = [(body.index("0.022"), body.index("0.022") + 5)]
+        problems = build.sweep("a.html", body, held, [(r"a lease of 1 s", "a setting")], tally)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertEqual(tally, {"figures": 3, "claimed": 1, "excused": 1, "unheld": 1})
+        build.sweep("b.html", body, [], [], tally)
+        self.assertEqual(tally, {"figures": 6, "claimed": 1, "excused": 1, "unheld": 4})
 
     def test_a_ratio_is_held_to_the_figures_it_is_made_of(self):
         truth = {"a": 3143.0, "b": 3070.0, "c": 3740.0, "d": 291.99}
@@ -154,6 +181,34 @@ class Sweep(unittest.TestCase):
         ):
             self.assertEqual(self.said(f"<p>{text}</p>"), numbers, text)
 
+    def test_a_unit_is_read_however_it_is_written(self):
+        for text, numbers in (
+            # over another unit
+            ("the archive is read back at 400 MB/s on an M1", ["400"]),
+            ("a put costs 3 ms/op, a scan 80 ns/op and 4 µs/row", ["3", "80", "4"]),
+            ("needs 300 KB/row at 9 KB/s, 2 GB/h", ["300", "9", "2"]),
+            # spelled out
+            ("read in 40 milliseconds, 12 microseconds or 3 nanoseconds", ["40", "12", "3"]),
+            ("it is 40 percent faster", ["40"]),
+            ("it does 2 million reads a second", ["2"]),
+            ("ahead by 3 orders of magnitude", ["3"]),
+            # one letter against its number
+            ("opens in 3s, 0.5s warm", ["3", "0.5"]),
+            ("it does 545k reads and 1.2M ops/s", ["545", "1.2"]),
+            ("is 10X faster", ["10"]),
+            ("took 1200 s and 1 200 s", ["1200", "1 200"]),
+            # thousands by a comma
+            ("it answers in 1,234 ms", ["1,234"]),
+            ("it writes 12,500 rows a second", ["12,500"]),
+            # a second, shortened
+            ("5000 ops/sec, 5 000 requests/sec, 250 writes per sec", ["5000", "5 000", "250"]),
+            ("300 rows/ms and 40 requests a minute", ["300", "40"]),
+            # behind a sign
+            ("p50=0.16 ms, p99=3.9 ms", ["0.16", "3.9"]),
+            ("a run of 252/487/516 ms", ["252", "487", "516"]),
+        ):
+            self.assertEqual(self.said(f"<p>{text}</p>"), numbers, text)
+
     def test_numbers_that_share_a_unit_are_each_a_figure(self):
         self.assertEqual(self.said("<b>63.5–79 ms</b> and 1.41-1.70 s"), ["63.5", "79", "1.41", "1.70"])
         self.assertEqual(self.said("(5 to 6 times smaller)"), ["5", "6"])
@@ -170,6 +225,8 @@ class Sweep(unittest.TestCase):
         row = '<tr><td>writers, 1 / 4 / 16</td><td class="n">252 / 487 / <b>516</b></td><td class="n">not measured</td></tr>'
         self.assertEqual(self.said(row), ["252", "487", "516"])
         self.assertEqual(self.said("<dl><dt>Scenarios, 3 kinds</dt><dd><b>119</b><span>of 4</span></dd></dl>"), ["119"])
+        self.assertEqual(self.said('<td class="n">252/487/<b>516</b></td><td class="n">p50=0.16 ms</td>'),
+                         ["252", "487", "516", "0.16"])
 
     def test_a_tag_between_a_number_and_its_unit_hides_neither(self):
         self.assertEqual(self.said("the module is <b>292</b> KB brotli"), ["292"])
@@ -192,6 +249,26 @@ class Sweep(unittest.TestCase):
     def test_a_pages_description_is_read(self):
         page = "<!--\ntitle: t\ndescription: compiles to 353 KB of gzipped WebAssembly\n-->\n<p>none</p><!-- 5 ms -->"
         self.assertEqual(self.said(page), ["353"])
+
+    def test_a_sign_of_less_or_more_is_no_tag(self):
+        text = "reads in <1 ms at 545 k a second and a p99 of 3.9 ms, writes >500/s"
+        self.assertEqual(self.said(text, markdown=True), ["1", "545", "3.9", "500"])
+        self.assertEqual(self.said('<p>a <a href="/x?t=5ms">read</a> in < 1 ms, a write in > 2 ms</p>'), ["1", "2"])
+        self.assertEqual(self.said('in 3 ms <img\n width="80%" src="a.png"> and 5 ms', markdown=True), ["3", "5"])
+
+    def test_a_script_is_read_for_what_it_writes(self):
+        script = (
+            "// 0.6 s in, the terminal types its 3 ms\n"
+            "const F = { off: 3.4, type: 3.9 }; /* a cycle of 14 s */\n"
+            "const LOG = [[0.6, 17]].map(([t, id]) => [t, `GET /menu/${id}   200   0.022 ms`, P.sand2]);\n"
+            "mono(c, 'https://x.example/a took 0.09 ms', 792, 300, { size: 14, alpha: a * 0.5 });\n"
+            "c.fillStyle = `rgba(79,224,196,${0.14 * hi})`; // 5 MB\n"
+            'mono(c, "waits 5 s at most", 40, y);\n')
+        self.assertEqual([script[a:b] for a, b, _ in build.figures_in(script, script=True)], ["0.022", "0.09", "5"])
+        problems = build.sweep("site/a.js", script, [(script.index("0.022"), script.index("0.022") + 5)],
+                               [(r"waits 5 s at most", "a limit")])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("site/a.js:4: 0.09 ms is under no claim"), problems[0])
 
     def test_markdown_is_read_outside_its_code_and_links(self):
         text = ("| **Size** | 353 KB gzip, `--sync 250 ms` and [10 s](https://x.example/a?t=5ms&b=2%) |\n"

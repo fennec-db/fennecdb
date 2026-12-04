@@ -2023,70 +2023,93 @@ def claims_against(truth, unit, wanted):
 # reads those pages as built, takes for a measured figure whatever is
 # written like one (`figures_in`), and fails the build on each that neither
 # a claim's group covers nor `figures.NOT_MEASURED` names with the reason it
-# is no measurement: a version, a limit, a setting of a run. A figure
-# spelled in words ("a tenth of a millisecond") and, outside a numeric
-# cell, a count with no unit ("135 500 words") are out of its reach.
+# is no measurement: a version, a limit, a setting of a run. Out of its
+# reach, and named so in site/README.md: a figure spelled in words ("a
+# tenth of a millisecond"), outside a numeric cell a count with no unit
+# ("135 500 words"), what stands in code (`--sync 250 ms`, a flag's value)
+# and a number a script computes rather than writes.
 SWEPT = ("README.md", "site/content/index.html", BENCH)
 SWEPT_DOCS = "vs-"
+# A scene the home page draws is on the page with no trace in its source:
+# the hero's log line said 0.022 ms under no claim beside the page's own
+# cell of the same round trip, which was held. The two scripts that draw
+# the scenes are read for what they write (`_MASK_JS`).
+SWEPT_SCRIPTS = ("site/hero.js", "site/motion.js")
 
 
 def swept_pages():
-    """The pages whose every measured figure is under a claim: README.md, the
-    home page, the benchmarks overview and each comparison page."""
+    """The files whose every measured figure is under a claim: README.md, the
+    home page, the benchmarks overview, each comparison page and the scripts
+    that draw the home page's scenes."""
     docs = os.path.join(ROOT, "content", "docs")
     return list(SWEPT) + sorted(f"site/content/docs/{n}" for n in os.listdir(docs)
-                                if n.startswith(SWEPT_DOCS) and n.endswith(".html"))
+                                if n.startswith(SWEPT_DOCS) and n.endswith(".html")) + list(SWEPT_SCRIPTS)
 
 
 # A number as the pages write one: its thousands apart by one space (plain,
-# no-break or thin), a decimal part.
-_NUMBER = r"\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+# no-break or thin) or by a comma, a decimal part.
+_NUMBER = r"\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 # Not the tail of a name, a path, a parameter or another number: x86_64,
 # /64, $1, k1=1.2, x86-64. A sign may stand before it.
 _BEFORE = r"(?<![\w.,/#$@=])(?<!\w[-\u2212])"
+# A unit says what a number is whatever stands before it (p50=0.16 ms), and
+# so does a numeric cell, where one more of a run stands behind a slash
+# (252/487/516).
+_BEFORE_UNIT = r"(?<![\w.,/#$@])(?<!\w[-\u2212])"
+_BEFORE_IN_CELL = r"(?:(?<![\w.,/#$@])|(?<=\d/))(?<!\w[-\u2212])"
+_MANY = r"(?:(?:k|thousand|million|billion)\s)?"
 _UNIT = (
-    # time, size and rate, and a ratio's word
-    r"\s?(?:ns|µs|μs|us|ms|min|seconds?|minutes?|hours?|days?"
-    r"|bytes?|KB|kB|MB|GB|TB|KiB|MiB|GiB"
-    r"|(?:k\s)?[a-z]*/s|[KMG]bit(?:/s)?|(?:k\s)?(?:[a-z]+\s)?(?:a|per)\ssecond"
-    r"|times|-fold)(?![\w/])"
-    # one letter stands apart from its number: 0.3 s and 545 k, not 1990s
-    r"|\s(?:s|h|k|M|B)(?![\w/])"
+    # time and size, alone or over something (400 MB/s, 3 ms/op), a rate
+    # and a ratio's word
+    r"\s?(?:(?:ns|µs|μs|us|ms|msec|secs?|mins?|hrs?|(?:nano|micro|milli)?seconds?|minutes?|hours?|days?"
+    r"|bytes?|[kKMGT]i?[Bb])(?:/[A-Za-zµμ]+)?"
+    rf"|{_MANY}[a-z]*/(?:s|sec|second|ms|min|minute|h|hour)|[KMG]bit(?:/s)?"
+    rf"|{_MANY}(?:[a-z]+\s)?(?:a|per)\s(?:second|sec|minute|hour)"
+    r"|times|-fold|percent|orders?\sof\smagnitude)(?![\w/])"
+    # one letter, apart from its number or not: 0.3 s, 545 k and 545k, 3s
+    # but not the 1990s
+    r"|\s?(?:h|k|K|M)(?![\w/])|\s[sB](?![\w/])|(?<!(?<![\d.])[12]\d\d0)s(?![\w/])"
     r"|\s?%"
     # 3× and 5.25x, not 100 000 × 128
-    r"|\s?[×x](?!\w|\s?\d)")
+    r"|\s?[×xX](?!\w|\s?\d)")
 # Figures that share a unit: 63.5–79 ms, 5 to 6 times, 252 → 516/s.
-_JOIN = r"(?:\s?[–-]\s?|\s?→\s?|\s/\s|,\s|\s(?:to|and|or)\s)"
-_FIGURE = re.compile(rf"{_BEFORE}((?:{_NUMBER})(?:{_JOIN}(?:{_NUMBER}))*)({_UNIT})")
+_JOIN = r"(?:\s?[–-]\s?|\s?→\s?|\s?/\s?|,\s|\s(?:to|and|or)\s)"
+_FIGURE = re.compile(rf"{_BEFORE_UNIT}((?:{_NUMBER})(?:{_JOIN}(?:{_NUMBER}))*)({_UNIT})")
 _DECIMAL = re.compile(rf"{_BEFORE}(\d+\.\d+)(?!\w|\.\d)")
 _AGAINST = re.compile(rf"\b(?:against|rather\sthan|versus)\s+(?:[\w.-]+(?:'s|’s|&rsquo;s)\s+)?"
                       rf"({_NUMBER})(?!\w|\.\d)")
-_ANY = re.compile(rf"{_BEFORE}({_NUMBER})(?!\w|\.\d)")
+_ANY = re.compile(rf"{_BEFORE_IN_CELL}({_NUMBER})(?!\w|\.\d)")
 _CELL = re.compile(r'<td class="n">[\s\S]*?</td>|<dd><b>[\s\S]*?</b>')
 # What is not prose: comments, code, drawings and the tags themselves; in
-# Markdown code, a link's address and a bare one.
-_MASK_HTML = re.compile(r"<!--[\s\S]*?-->|<(pre|script|style|svg|code)\b[\s\S]*?</\1>|<[^>]+>")
-_MASK_MD = re.compile(r"<!--[\s\S]*?-->|```[\s\S]*?```|`[^`\n]*`|\]\([^)\s]*\)|<[^>\s][^>]*>|https?://\S+")
+# Markdown code, a link's address and a bare one. A tag begins with a
+# letter, so `<1 ms ... >500/s` hides nothing between its two signs.
+_MASK_HTML = re.compile(r"<!--[\s\S]*?-->|<(pre|script|style|svg|code)\b[\s\S]*?</\1>|<[A-Za-z/!?][^>]*>")
+_MASK_MD = re.compile(r"<!--[\s\S]*?-->|```[\s\S]*?```|`[^`\n]*`|\]\([^)\s]*\)|<[A-Za-z/!][^>]*>|https?://\S+")
+# In a script, its comments: what a scene draws is a string among its code,
+# and a string is taken whole before a `//` inside it (an address) can read
+# as a comment.
+_MASK_JS = re.compile(r"/\*[\s\S]*?\*/|//[^\n]*|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`")
 _INLINE = re.compile(r"</?(?:b|i|em|strong|u|mark|sub|sup)>")
 # A date, and a version or an address of three parts or more.
 _NOT_NUMBERS = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d+(?:\.\d+){2,}")
 
 
-def _prose(body, markdown, joined):
-    """`(text, index)`: `body` with what is not prose cut down to one NUL, and
-    where each character of the text is in `body`. A page's leading comment,
-    its title and description, is prose; `joined` takes the tags of bold and
-    the like out whole, so `<b>292</b> KB` reads as one figure, and a date or
-    a version is blanked."""
+def _prose(body, mask, joined):
+    """`(text, index)`: `body` with what is not prose (`mask`) cut down to one
+    NUL, and where each character of the text is in `body`. A page's leading
+    comment, its title and description, is prose, and so is a script's
+    string; `joined` takes the tags of bold and the like out whole, so
+    `<b>292</b> KB` reads as one figure, and a date or a version is blanked."""
     text, index, at = [], [], 0
 
     def keep(a, b):
         text.append(body[a:b])
         index.extend(range(a, b))
 
-    for m in (_MASK_MD if markdown else _MASK_HTML).finditer(body):
+    for m in mask.finditer(body):
         keep(at, m.start())
-        if m.start() == 0 and not markdown and m.group(0).startswith("<!--"):
+        if (m.start() == 0 and mask is _MASK_HTML and m.group(0).startswith("<!--")
+                or mask is _MASK_JS and not m.group(0).startswith("/")):
             keep(m.start(), m.end())
         elif not (joined and _INLINE.fullmatch(m.group(0))):
             text.append("\x00")
@@ -2096,7 +2119,7 @@ def _prose(body, markdown, joined):
     return _NOT_NUMBERS.sub(lambda d: "\x00" * len(d.group(0)), "".join(text)), index
 
 
-def figures_in(body, markdown=False):
+def figures_in(body, markdown=False, script=False):
     """What `body` writes like a measured figure, as `(start, end, said)`,
     its number's span in `body`:
 
@@ -2109,10 +2132,12 @@ def figures_in(body, markdown=False):
       `<dd><b>`), a count among them.
 
     Code, comments and tags are not read, nor is a date or a version of
-    three parts."""
+    three parts. Of a `script` only the first kind is taken, outside its
+    comments: its other numbers are its code's, an opacity or a coordinate."""
     found = {}
+    mask = _MASK_JS if script else _MASK_MD if markdown else _MASK_HTML
     for joined in (True, False):
-        text, index = _prose(body, markdown, joined)
+        text, index = _prose(body, mask, joined)
 
         def add(a, b, said):
             found.setdefault((index[a], index[b - 1] + 1), said)
@@ -2120,6 +2145,8 @@ def figures_in(body, markdown=False):
         for m in _FIGURE.finditer(text):
             for n in re.finditer(_NUMBER, m.group(1)):
                 add(m.start(1) + n.start(), m.start(1) + n.end(), f"{n.group(0)} {m.group(2).strip()}")
+        if script:
+            continue
         for m in _DECIMAL.finditer(text):
             add(m.start(1), m.end(1), m.group(1))
         for m in _AGAINST.finditer(text):
@@ -2132,14 +2159,17 @@ def figures_in(body, markdown=False):
     return sorted((a, b, said) for (a, b), said in found.items())
 
 
-def sweep(rel, body, held, allowed):
+def sweep(rel, body, held, allowed, tally=None):
     """The figures of `body` (`figures_in`) that no span of `held` covers and
     no entry of `allowed` names, one line each, and the entries of `allowed`
     -- `(pattern, why)`, the pattern's group or its whole match what it
     excuses -- that match nothing, excuse no figure or give no reason: an
-    entry outlives neither the sentence nor the claim that takes its figure."""
+    entry outlives neither the sentence nor the claim that takes its figure.
+    A `tally`, where one is given, takes how many figures were read and, of
+    them, how many a claim held, an entry excused and nothing did."""
     over = lambda a, b, spans: any(a < e and b > s for s, e in spans)
-    unheld = [f for f in figures_in(body, rel.endswith(".md")) if not over(f[0], f[1], held)]
+    read = figures_in(body, rel.endswith(".md"), rel.endswith(".js"))
+    unheld = [f for f in read if not over(f[0], f[1], held)]
     problems, excused = [], []
     for pattern, why in allowed:
         spans = [m.span(1 if m.re.groups else 0) for m in re.finditer(pattern, body, re.MULTILINE)]
@@ -2152,9 +2182,12 @@ def sweep(rel, body, held, allowed):
             problems.append(f"{rel}: NOT_MEASURED's /{pattern}/ excuses no figure: what it matches is "
                             f"under a claim, or nothing the sweep takes for a figure")
         excused += spans
-    for a, b, said in unheld:
-        if over(a, b, excused):
-            continue
+    left = [f for f in unheld if not over(f[0], f[1], excused)]
+    if tally is not None:
+        for name, n in (("figures", len(read)), ("claimed", len(read) - len(unheld)),
+                        ("excused", len(unheld) - len(left)), ("unheld", len(left))):
+            tally[name] = tally.get(name, 0) + n
+    for a, b, said in left:
         # What stands around it, without the tags, one cut at either end too.
         around = re.sub(r"^[^<>]*>|<[^<>]*$", "", body[max(0, a - 40):b + 40]) if rel.endswith(".html") \
             else body[max(0, a - 40):b + 40]
@@ -2165,22 +2198,33 @@ def sweep(rel, body, held, allowed):
     return problems
 
 
-def unheld_figures():
-    """Every measured figure of the swept pages that no claim holds (`sweep`),
-    each page read as built, as the claims read it."""
+def sweep_report():
+    """`(problems, line)`: every measured figure of the swept pages that no
+    claim holds (`sweep`), each page read as built, as the claims read it,
+    and the line a build prints of the sweep whatever it found. A passing
+    build said nothing of it, so its log could not tell a sweep that found
+    nothing from one that never ran, or that had lost a page."""
     claims = all_claims({**bench_facts()[0], **size_facts()[0]})
-    problems = []
-    for rel in swept_pages():
+    problems, tally, pages = [], {}, swept_pages()
+    for rel in pages:
         with open(os.path.join(REPO, rel), encoding="utf-8") as f:
             body = filled(ycsb_redis(f.read()))
         held = [m.span(1) for crel, pattern, _, _ in claims if crel == rel
                 for m in re.finditer(pattern, body, re.MULTILINE)]
         problems += sweep(rel, body, held, [(pattern, why) for page, pattern, why in figures.NOT_MEASURED
-                                            if page == rel])
+                                            if page == rel], tally)
     listed = {page for page, _, _ in figures.NOT_MEASURED}
     problems += [f"{page}: figures.NOT_MEASURED names a page the sweep does not read"
-                 for page in sorted(listed - set(swept_pages()))]
-    return problems
+                 for page in sorted(listed - set(pages))]
+    line = (f"figures swept: {tally['unheld']} unheld of {tally['figures']} "
+            f"({tally['claimed']} under a claim, {tally['excused']} named no measurement) in "
+            + ", ".join(os.path.basename(rel) for rel in pages))
+    return problems, line
+
+
+def unheld_figures():
+    """The sweep's problems (`sweep_report`)."""
+    return sweep_report()[0]
 
 
 # ------------------------------------------------------------------ llms.txt
@@ -2934,7 +2978,9 @@ def build():
             print(f"    {p}")
         raise SystemExit("\n  refusing to build: name the folds above")
 
-    problems = check_claims() + check_router_flags() + unheld_figures()
+    unheld, swept = sweep_report()
+    print(f"  {swept}")
+    problems = check_claims() + check_router_flags() + unheld
     if problems:
         print("\n  the docs disagree with what was just built:")
         for p in problems:
