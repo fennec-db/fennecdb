@@ -24,38 +24,60 @@ never drops -- a server's shutdown -- asks for it (`Database::close_log`),
 and a sink around a file's passes it on.
 
 **[A record's time is kept beside its file, and names it](../../../../docs/design/replication.md#a-reopened-primarys-records)**
-(`<file>.times`, `times.rs`): written in place with `pwrite`, never
-through a writable mapping -- a store a full disk cannot place is a
-`SIGBUS` -- never grown nor synced as it goes, and read through a
-read-only mapping. A note's entries are written after the database's lock
--- a `pwrite` waits on the journal a commit holds -- by whoever then writes
-the file, before that write (`times::Writes`); under it only where the
-sink writes the file there (`Tee::note_now`: a sync, a rewrite, an image
-adopted, a close) and where an open or a replaced file settles them
-(`Writer::open`). Each entry goes out in one `Writes` alone, never written
-again with other words (`Writer::writes`): they reach the file in any
-order, before or after the bytes they time -- a durability writes every
-writer's pending bytes -- and one that never does is a gap. Read only
-beside the file its head names -- device, inode and a CRC of its first 4
-KiB (`times::is`) -- a torn entry ending its chain, and an entry only
-where the file holds the bytes it was noted after, where its appends then
-ended (`Mark::held_by`): a write a crash lost lends its time to no write
-under its number, whoever wrote it. An open to write reads every slot and
-moves the epoch past every one the ring holds before the database serves,
-so no entry past the one it keeps counts again -- past the file's end,
-past a gap, on its way from a writer before (`times::kept`); an entry of
-an epoch before that the new base would count is zeroed and that synced
-first, and the head is synced where an entry that counted stops counting.
-An error writing them ends them, the file removed under the notes' lock,
-never the database's writes (`FileTimes::end`); an open whose sink keeps
-none removes them durably (`Sink::keeps_times`, `fs::open_with`), and
+(`<file>.times`, `times.rs`): written in place with `pwrite`, never through
+a writable mapping -- a store a full disk cannot place is a `SIGBUS` --
+never grown nor synced as it goes, and read through a read-only mapping. A
+note's entries are written after the database's lock -- a `pwrite` waits on
+the journal a commit holds -- by whoever then writes the file, before that
+write (`times::Writes`); under it only where the sink writes the file there
+(`Tee::note_now`: a sync, a rewrite, an image adopted, a close) and where a
+replaced file's times begin or a feed started again goes on
+(`Feed::replaced`, `Writer::again`). Each entry goes out in one `Writes`
+alone, never written again with other words (`Writer::writes`): they reach
+the file in any order, before or after the bytes they time -- a durability
+writes every writer's pending bytes -- and one that never does is a gap.
+Read only beside the file its head names -- device, inode and a CRC of its
+first 4 KiB (`times::is`) -- a torn entry ending its chain, and an entry
+only where the file holds the bytes it was noted after, where its appends
+then ended (`Mark::held_by`): a write a crash lost lends its time to no
+record of other bytes at its place, whoever wrote it, and to none made
+after an open of this binary. An open to write reads every slot, keeps the
+newest entry that counts and that the file holds, and moves the epoch past
+every one the ring holds before the database serves, so no entry past the
+one it keeps counts again -- past the file's end, past a gap, on its way
+from a writer before (`times::kept`). An entry counts by its number and its
+epoch together, the head naming the epoch of each life kept at or before
+its base (`times::Lives`): the head an open writes counts nothing the one
+it found did not, whichever of the two a power cut leaves, with whatever
+pages of the ring. An open syncs its head, once, after writing it and
+before anything is appended, wherever the head it found may be this file's
+-- kept or begun over: that one may be a head an open wrote and died before
+syncing -- and nothing under the database's lock: times begun beside a file
+renamed in, which no head on the disk names, sync nothing
+(`Feed::replaced`), and a writer its own process starts again reads no ring
+and syncs nothing (`Writer::again`, a follower's image adopted). A failed
+fsync ends them as a failed write does, never asked again. An error writing
+them ends them, the file removed under the notes' lock, never the
+database's writes (`FileTimes::end`); an open whose sink keeps none removes
+them durably (`Sink::keeps_times`, `fs::forget_times_unless_kept`), and
 `forget_sync_log` removes them with no directory sync, their head's name
-and their entries' bytes keeping them from another file. A new way to
-write or replace a database's file keeps them or removes them, and says
-where its appends end after (`Sink::appended_end`); `times::tests` hold
-the cut, a gap, a torn entry, an entry ahead of its bytes, a file renamed
-in, notes written in either order or never, an entry past a gap and one
-of an epoch before, `fs::tests` and fennec-http's `replication::tests`
-where the appends end after a cut, a rewrite and an image adopted, the
-writes after each timed, and a note's entries out of the times until its
-durability or its write behind runs.
+and their entries' bytes keeping them from another file. A binary that
+keeps none and leaves them -- a release from before them, a 32-bit or
+Windows build -- settles nothing: where it makes the last record noted
+before a kill again byte for byte at the same place, the lost writes'
+entries hold and time what lies at their numbers -- a record made again by
+its earlier attempt's time, a record of other bytes before it, as long, by
+the lost write's (`times.rs`, *what they cannot settle*). A new way to
+write or replace a database's file keeps them or removes them, says where
+its appends end after (`Sink::appended_end`), and opens them under the
+database's lock only where that syncs nothing; `times::tests` hold the cut,
+a gap, a torn entry, an entry ahead of its bytes, a file renamed in, notes
+written in either order or never, an entry past a gap and one of an epoch
+before, what each open syncs, and kills, power cuts and reopens by seed
+against a disk that keeps any version of each page since its last fsync
+(`no_history_of_kills_and_power_cuts_gives_a_write_anothers_time`);
+`fs::tests` and fennec-http's `replication::tests` where the appends end
+after a cut, a rewrite and an image adopted, the writes after each timed, a
+note's entries out of the times until its durability or its write behind
+runs, a note that cannot be written, and no fsync of the times under the
+lock.

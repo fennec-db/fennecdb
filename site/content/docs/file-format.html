@@ -187,9 +187,10 @@ of 56 bytes, 3.5 MiB at the default buffer (made sparse: a few pages where
 a database writes little), written in place, and no write waits for an
 fsync of it: a time a power cut takes leaves its write with none.
 Each entry names where the file ended as it was written and the bytes it
-ended in, and counts only while the file holds those bytes there, so a
-write a crash lost never lends its time to the write made next under its
-number. Beside another file, a copy or a file renamed into the place, it is
+ended in, and counts only while the file holds those bytes there; and a
+server opening the file drops every entry the file does not hold and
+syncs the times once before it takes a write, so a write a crash lost
+never lends its time to the write made next under its number. Beside another file, a copy or a file renamed into the place, it is
 ignored, and a restore or an import removes it. A full disk ends the times
 -- the file is removed and the database's writes go on. Deleting it loses
 nothing but those times: a replica behind at the next restart is sent an

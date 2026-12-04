@@ -1374,9 +1374,10 @@ keeping no times never does. A reader takes an entry only where the file
 holds those 8 bytes there (`Mark::held_by`). A file only grows and a crash
 cuts its end, so then the file holds every record the entry times as the
 process that noted it appended them, and the entry is their time, whoever
-reads it. An entry for writes the file lost does not hold once another
-record takes their place, whoever wrote it, and times nothing: a reader
-passes back over it to the newest entry that holds.
+reads it. An entry for writes the file lost does not hold once a record
+of other bytes takes their place, whoever wrote it, and times nothing: a
+reader passes back over it to the newest entry that holds. The same bytes
+there are the open's to settle (*settled at the open*, below).
 
 The first build's entries named their writes' numbers alone, and its
 review found two ways a write was sent another's time. A note runs before
@@ -1405,48 +1406,215 @@ for a record written through or a buffer written out under the lock since
 the note before.
 
 *Settled at the open.* An open to write settles the times before the
-database serves (`Writer::open`, from `Feed::start`; `times::kept`): the
-newest entry that holds and whose writes the file has is kept, a gap is
-written for the writes the file holds past it, and the epoch is moved on
-past every epoch the ring holds, at every open, so that no entry written
-after the one kept counts again. To know them all the open reads every
-slot once -- the walk to the newest stops at the first slot missing its
-entry -- 3.5 MiB at the default. The second review found the epoch moved
-only where the walk cut something: an entry past a gap -- an earlier
-note's `Writes` never written, a later one's written, then a kill that
-lost their records -- kept its epoch, and the next process's record made
-byte for byte at its place (a client's retry, an id given again) took the
-lost one's time (`an_entry_past_a_gap_never_survives_the_open`). Moved at
-every open, not only at a cut, the epoch also passes over an entry a
-writer before it in this process still has on its way -- a tenant closed
-and opened again before a durability of the one before had run. Moved
-past the epochs the ring holds, not the head's alone: a head a power cut
-lost leaves entries of the epoch it named, which the next move would
-count again. And a base moved past an entry of an epoch before -- one a
-process cut back below it left in a slot whose own entry the next process
-never wrote, a gap until then -- would count it, the gap become a bridge
-to a lost write's time; the open zeroes those, and syncs that, before it
-writes the head (`an_entry_of_an_epoch_before_among_those_kept_times_nothing`).
-The head is synced only where an entry that counted stops counting, the
-one `fsync` an open may make, two where it zeroed entries; otherwise a
-power cut that loses the new head leaves the old, under which no entry of
-this open counts and every one before counts as it did. The first build
-cut at the first note after an open, from a flush or a write behind under
-the database's write lock and the ring's, every stream waiting out that
-fsync -- and a write written through before that note was the first
-finding above. The binding holds without the epoch, and the epoch without
-the binding wherever every writer keeps times; together nothing is left
-to a coincidence of bytes but a record written again byte for byte at a
-lost one's place by a binary keeping no times, before any open of this
-one. An open of a file another took the place of -- a compact's, an image
-adopted, under the write lock -- starts the times over, which writes no
-head it must sync. Every writer keeps them or removes them: an open to
-write whose sink keeps none -- a server with no replicas, the shell, an
-app -- removes them and syncs the directory once it did (`Sink::keeps_times`,
-`fs::open_with`), so a power cut cannot bring back what it removed; and
-`forget_sync_log`, which whatever renames a file into a database's place
-runs, removes them too, not durably: the head's name and the entries'
-bytes keep them from another file.
+database serves (`Writer::open`, from `Feed::start`; `times::kept`). It
+reads every slot once -- 3.5 MiB at the default -- and keeps the newest
+entry that counts, whose writes the file has and whose bytes it holds,
+wherever in the ring it lies. It writes a head whose base is that entry
+and whose epoch is past every epoch the ring holds, syncs the times, and
+only then writes a gap for the writes the file holds past the entry kept.
+No entry written after the one kept counts again: one noted for a write a
+crash lost, one past a gap a `Writes` never written left, one still on
+its way from a writer before in this process -- a tenant closed and
+opened again before a durability of the one before had run.
+
+Which entries count is the head's to say, by number and epoch together
+(`times::counts`, `times::Lives`). Past its base an entry counts only
+where it is of the head's own epoch. At or before the base it counts only
+where it is of the epoch of the life its number falls in: the head lists,
+for each run of entries an open kept, the last of them and the epoch of
+the open they were written under -- 249 lives in its 4 KiB, the oldest
+let go of with its entries where an open would make more
+(`a_head_lets_go_of_the_oldest_life_it_has_no_room_for`). The head an open
+writes takes its lives from the head it found, cut at the entry it keeps
+(`Lives::kept`), so it counts nothing that head did not, but entries of
+its own epoch, and of those the ring holds none and no writer of the
+process has one on its way. So whichever of the two heads a power cut
+leaves, over whatever pages of the ring, no entry counts that did not
+count before the open, and the open is one `pwrite` and one fsync, the
+order of the head's page and the ring's pages on the disk of no account:
+
+- killed before the head's write, nothing has changed;
+- killed between the write and the fsync, the page cache holds the new
+  head: the next open reads it, moves the epoch on again and syncs;
+- the power lost before the fsync returns, the disk holds the head found,
+  the new one, or one an open before wrote and died before syncing, and
+  each page of the ring as it stood at any moment since the last fsync
+  that returned. Under the oldest of those heads the entries for lost
+  writes count as they did, under a later one fewer do, and the file
+  holds none of their bytes -- nothing is appended before an open's fsync
+  returns, so nothing has been since the death that lost them -- and the
+  next open cuts them as this one would have;
+- once the fsync returns, the disk holds the times as the open read them
+  under its head: no head before it and no page as it stood before can
+  come back, and what is written from there on is of its epoch.
+
+The fsync runs at every open beside a head that names the file, whether
+the open cut an entry or not: the head it found may be one an open before
+wrote to cut an entry and died before syncing, the disk still holding the
+head before, and nothing in the page cache says which. Where no entry
+holds -- every one is past the file's end, the ring is of another size,
+the head begins as one and cannot be read -- the times start over under a
+head of a new generation, which no entry before is checked under, synced
+the same way: the head it replaces, back after a power cut, would count
+every entry it did. A failed fsync is the open's error, as a failed write
+is: the times end, the database's writes go on, and nothing asks for the
+fsync again (`an_open_whose_fsync_fails_opens_no_times`).
+
+No fsync of the times runs under the database's lock. A head that names
+another file is none of this one's: a file renamed into the database's
+place -- a compact's, a rewrite's, an image adopted -- has an inode no
+head on the disk was written beside, so the times begun beside it sync
+nothing, and that is the one open made under the write lock
+(`Feed::replaced`: the head there names the file before, or the times
+are new). A feed started again under that lock -- a follower's, at the
+last write of the image it adopted -- goes on with the writer `replaced`
+opened (`Writer::again`): it reads no ring and syncs nothing, where
+opened anew it found its own head and synced it with every reader and
+writer of the database waiting. Two things could still sync there, and
+neither was seen: a head that begins as one and cannot be read, and an
+inode a file system gave again to the file renamed in.
+
+| What opens the times | Lock held | It runs | Fsyncs of the times |
+|---|---|---|---|
+| A database's open: a server's, a router's, a tenant's (`open_as`, `Feed::start`) | none of the database's, which nothing shares yet; a tenant's own slot of the registry | `Writer::open` | 1 beside times that name the file, kept or begun over; 0 beside a new file or one that had none |
+| A file put in the database's place: a compact, a rewrite, an image adopted (`Tee::rewrite`, `rewrite_with`, `adopt`, then `Feed::replaced`) | the database's write lock | `Writer::open` beside a file no head names | 0 |
+| A follower's feed started at its adopted image's last write (`Feed::start`) | the database's write lock | `Writer::again` | 0 |
+
+(`times::tests`' `an_open_syncs_its_head_wherever_the_one_before_may_be_its_files`
+and `a_writer_started_again_goes_on_and_syncs_nothing`, and
+`replication::tests`' `what_settles_the_times_under_the_lock_syncs_none`,
+which counts the fsyncs a checkpoint and a feed started again make:
+none.)
+
+The second review found the epoch moved only where the walk cut
+something: an entry past a gap -- an earlier note's `Writes` never
+written, a later one's written, then a kill that lost their records --
+kept its epoch, and the next process's record made byte for byte at its
+place (a client's retry, an id given again) took the lost one's time
+(`an_entry_past_a_gap_never_survives_the_open`). The epoch is moved past
+the epochs the ring holds, not the head's alone: a head a power cut lost
+leaves entries of the epoch it named, which the next move would count
+again (`an_entry_of_a_head_a_power_cut_lost_counts_no_more`). That
+round's open synced its head only where it cut an entry, counted an entry
+at or before the base whatever its epoch, zeroing the ones of an epoch
+before that a moved base would count, and kept the first entry a walk
+back from the newest reached. The third review found three histories of
+kills, power cuts and reopens it gave a wrong time in, and the crash
+model written after it (below) a fourth:
+
+- An open whose walk back ended at a gap past every entry the file held
+  kept none and started the times over, under a head it never synced. A
+  power cut brought the head before back with every entry it counted, and
+  a lost write made again byte for byte took the lost one's time
+  (`times_started_over_beside_their_own_file_lend_no_lost_writes_time`,
+  `times_started_over_past_the_hint_lend_no_lost_writes_time`,
+  `times_begun_over_where_every_entry_is_a_lost_writes_lend_none_its_time`).
+  The same open threw away the times before the gap, which held
+  (`a_gap_past_every_entry_kept_loses_no_time_before_it`): the entry kept
+  is now the newest that holds wherever it lies.
+- A head whose base had moved forward reached the disk before the ring it
+  counted. A power cut that kept the head's page and not the ring's left,
+  under the new base, an entry an earlier open had cut, in the slot of
+  the entry noted for the same writes made again
+  (`a_head_on_disk_before_its_ring_counts_no_entry_an_open_cut`,
+  `a_head_a_power_cut_kept_alone_counts_no_entry_an_open_cut`).
+- A `Writes` of a writer two opens back, written after the second open,
+  put its entry where the base had passed its number, over the gap the
+  first open wrote, and the entry after it then timed writes that had no
+  time (`a_note_of_a_writer_two_opens_before_written_late_times_nothing`).
+  Whether a server can do it was looked for and not settled. A `Writes`
+  lives in the durability or the write behind it was handed to, run by
+  the thread that took it from under the database's lock. A file put in
+  the place and a feed started again open no second time beside the same
+  file: the first begins a generation the `Writes` still out are not
+  of, the second goes on with its writer. That leaves a tenant closed and
+  opened twice inside one durability's stall, which a close refuses while
+  anything holds the tenant or its database (`Tenants::close_with`,
+  `Tenant::db_in_use`) and the next open waits out by `<file>.lock`; a
+  thread that let go of the database before running what `flush` handed
+  it was not ruled out. The times no longer depend on it.
+- An open killed between its head's write and the fsync it owed that head
+  left a head in the page cache alone. The next open read it, found
+  nothing to cut and synced nothing, and a power cut brought back the
+  entry the first had cut
+  (`an_open_killed_before_its_heads_fsync_leaves_no_cut_entry_to_count_again`).
+
+The lives close the second and the third, an entry of another epoch
+counting nowhere, with no zeroing and no second fsync; the fsync at every
+open the first and the fourth.
+
+*What the times cannot settle.* All of that is done by a binary that
+knows the file. An open to write whose sink keeps no times -- a server
+with no replicas, the shell, an app -- removes them and syncs the
+directory once it did (`Sink::keeps_times`, `fs::forget_times_unless_kept`),
+so a power cut cannot bring back what it removed; and `forget_sync_log`,
+which whatever renames a file into a database's place from outside runs,
+removes them too, not durably: the head's name and the entries' bytes keep
+them from another file. A binary that keeps none and leaves them beside
+the file -- a release from before them, a 32-bit or a Windows build --
+does neither. Opened after a kill that lost writes already noted, it cuts
+nothing, and what it appends there is in the file when this binary next
+opens it. An entry for the lost writes then holds wherever the file ends,
+at the place the entry was noted at, in the 8 bytes it was noted after:
+where that binary made the last record noted before the kill again byte
+for byte, at the same place. Such an entry times whatever lies at its
+writes' numbers. A record made again byte for byte is given the time of
+the earlier attempt at it. A record of other bytes before the last, as
+long as the one it took the place of, is given that lost write's time --
+the one wrong time left, which a mark of 8 bytes cannot tell from the
+first. Anything else that binary appends there leaves the entry holding
+nothing. No open can settle it: an entry is written ahead of the bytes it
+times, and the file with those bytes made again is to the byte the file
+had the kill come a moment later. The model met this as the most frequent
+history it failed at a6ffcdca. It was ruled a wrong sentence, not a
+defect -- the text had said such an entry "times nothing" once another
+record took the lost ones' place, whoever wrote it -- and the code is as
+it was; the wider form, the record of other bytes before the last, the
+model met once the first was built into it, in 2 of 800 000 seeds.
+Remove `<file>.times` before a file goes to such a binary
+(`what_a_binary_keeping_no_times_makes_again_is_given_the_lost_writes_times`).
+
+*Held by a model.* Three reviews in a row each found a history of kills,
+power cuts and reopens nobody had thought of, so a machine makes them
+(`times::tests`' `no_history_of_kills_and_power_cuts_gives_a_write_anothers_time`):
+seeded histories of a times file and its database file -- notes written
+in any order, late or never, kills and power cuts between any two steps
+and inside an open, a `Writes` or a writer's drop, the kernel's
+write-back, the same writes made again, a file renamed in, a binary that
+keeps no times -- on a disk that keeps, at a power cut, any version each
+page had since the last fsync. Every `pwrite` and fsync of the times goes
+through a seam the model follows (`tests::wrote`, `times::synced`), and
+every time a reader is given, after each reopen and wherever one looks,
+must be the time noted for the record then in the file; a history
+nothing has died in must give every noted write within the ring's reach
+its time, and the run prints how many reopens kept their times, so the
+property is not held by keeping nothing. The one outcome it lets through
+is the limit above, exactly: a write a binary keeping no times made in a
+lost one's place, before any open of this one had its head on the disk,
+given the time noted for the lost one, and only where the file holds the
+mark that note's entry was made at -- counted, and let through no more
+once an open of this binary has not kept that entry
+(`the_model_takes_the_limit_for_what_it_is_and_no_more`).
+At a6ffcdca its default 5 000 seeds found the first three histories above
+and 300 000 the fourth; at this head 1 000 000 seeds hold with nothing
+switched off (975 s on four threads, a debug build on macOS: 2 594 956
+reopens kept their times, 46 472 started over beside their own file,
+251 811 found no head naming it, and the limit was taken 15 978 times),
+and 300 000 on Linux (ext4 in Docker: 777 268, 13 917 and 75 480; 4 576).
+Its author's run at a6ffcdca, every shape it then knew switched off, was
+1 500 000 seeds: 3 840 161 kept, 91 317 started over, 408 888 found no
+head; with nothing off 958 of 300 000 failed. What it leaves out: two
+threads at once and a reader
+beside a writer's `pwrite`, an error of a `pwrite` or an fsync, a ring
+of another size at the next open, a torn record at the file's end (the
+database's open cuts it first), a page torn within itself, a clock that
+goes back, `Writer::again`, and an inode given again: ext4 gives a
+closed file's inode to the next file made, so that the second of two
+files renamed in can be, by device and inode, the one a head still on
+the disk names (its first 4 KiB the same, that head's entries hold
+wherever the file has their 8 bytes at their places), and the model
+holds the files it replaced open so that none is (`Run::gone`); a file
+taken out of its place and put back by hand is the same.
 
 *Never through a writable mapping.* The first build stored its entries
 into a shared writable mapping of its sparse file. A store into a page the
@@ -1465,11 +1633,18 @@ that cannot make them, a link at their name, which is removed, and the
 writes after it). The removal runs under the notes' lock, or a start or a
 replacement between opened new times it then took away, and for an error
 of the writer then current alone: one a start or a replacement let go of
-is no news of the next (`Feed::write_noted`, `Writes::is_of`). No test
-holds either, nor reaches the branch they are in: none makes a note's
-`pwrite` fail, which takes a seam in `times.rs`. The third review found
-the test above cited here for both, and it holds neither; the test of a
-failing `pwrite` is owed with that seam, by the change after this one.
+is no news of the next (`Feed::write_noted`, `Writes::is_of`). The third
+review found the test above cited here for both, and it reaches neither:
+it fails the open, after which no note is handed out. A note's `pwrite`
+is made to fail now (`Writer::refuse_writes`, the writer's descriptor
+swapped for one opened to read alone) in
+`a_note_that_cannot_be_written_ends_the_times_of_its_writer_alone`: a
+note of a writer a replaced file let go of fails late and the times
+opened after it stay, then one of the writer the feed holds fails and
+the times end, their file removed, the write going on. The error branch
+replaced by `let _ = w.write();` fails it, and so does the `is_of` check
+replaced by `n.times.is_some()`; the removal moved out from under the
+notes' lock fails nothing, a race no test of one thread reaches.
 
 *Written after the lock.* A note runs under the database's write lock --
 a flush's, a write behind's -- and the first `pwrite` build wrote its
@@ -1488,8 +1663,10 @@ lock writes them before that write, a note's run of slots in one `pwrite`
 (`Writes::write`): the write behind the lock a `Tee` hands out, or the
 durability of a flush. Under the lock only where the file is written
 there, rare -- the `Tee` itself (`note_now`: a sync, a rewrite, an image
-adopted, a close) -- and where an open or a file put in the place settles
-them (`Writer::open`, from `Feed::start` and `Feed::replaced`).
+adopted, a close) -- and where the times begin beside a file put in the
+place or go on as a feed starts again (`Feed::replaced`, `Writer::again`),
+neither of which syncs them (*settled at the open*, above); the open that
+does is a database's own, before anything shares it.
 
 Neither the order of two writers' entries nor that of an entry and its
 bytes is held. A durability writes every writer's pending appends, so a
@@ -1561,9 +1738,33 @@ hands a run of one millisecond over as one; under `--sync always` an
 entry a write), held in its `Writes` with no allocation for two or fewer,
 and its writer writes them after the lock in one `pwrite`, where the first
 build stored each into the mapping with no system call. An open reads
-every slot of the ring once: 1.1-1.6 ms for a full ring of 65 536
-entries (macOS arm64, release, its pages cached; seven opens), where the
-times' own open took 49 us when it walked from the hint alone. Counted in a primary under `--sync 250` taking 30 000 writes
+every slot of the ring once and, beside times that name its file, syncs
+them once, as the database's own open has just synced its file
+(`sync_existing`). For a full ring of 65 536 entries, release, the pages
+cached, the medians of 21 opens in each of three runs, a6ffcdca's open
+(synced only where it cut an entry) beside this one's -- macOS arm64 on
+APFS, where Rust's `sync_data` is `F_FULLFSYNC`, and Linux aarch64 in
+Docker on ext4, where it is `fdatasync`:
+
+| An open | Fsyncs of the times, a6ffcdca | Now | macOS, a6ffcdca | macOS, now | Linux, a6ffcdca | Linux, now |
+|---|---:|---:|---:|---:|---:|---:|
+| beside a new file, no times there | 0 | 0 | 0.11-0.17 ms | 0.11-0.19 ms | 24-25 us | 24-32 us |
+| a full ring kept, nothing to cut | 0 | 1 | 1.15-1.20 ms | 4.97-4.98 ms | 1.10 ms | 0.85-0.86 ms |
+| a full ring kept, an entry cut | 1 | 1 | 5.97 ms | 5.01-5.96 ms | 1.26-1.27 ms | 0.89 ms |
+| begun over beside its own file, no entry held | 0 | 1 | 71-81 us | 5.03-5.80 ms | 20-28 us | 0.74-0.75 ms |
+| beside a file renamed in; a writer started again | 0 | 0 | not timed | | | |
+
+Beside them, an fsync of the times with their head's page written took
+3.99-4.01 ms on the Mac and 65-88 us on Linux, and the database file's
+own fsync 3.98-4.00 ms and 0.34-0.39 ms with a record appended since the
+last (2 us and 31-32 us with none). So an open beside its own times pays
+one fsync more than a6ffcdca's did where that cut nothing: 3.8 ms on a
+Mac, as much again as the open's fsync of the file. On Linux the fsync
+is under 0.1 ms and the open with it in is quicker than a6ffcdca's was
+(why was not looked for), but for the open that begins over: it reads
+the whole ring now, 0.65 ms, where it walked back from the newest entry
+alone. The times' own open took 49 us when it walked from the hint and
+read no more. Counted in a primary under `--sync 250` taking 30 000 writes
 a second, a note ran 64 times a second (1 505 of 1 600 for write-behinds,
 the rest for flushes), 6.1 ms in all over 25 s with the mapping, 8 ns a
 write. Its `pwrite`s, counted at the head (`perf stat` of the primary
@@ -1721,7 +1922,8 @@ entries back to its place (16 bytes each, at most a megabyte at the
 default) and a message's bytes. Opened as a primary, a 766 MB file of
 3.6 million records took 0.48-0.51 s against main's 0.83-0.88 s, three
 runs each (macOS arm64, its pages cached, the 1-minute load under 3): the
-times' own open is 49 us, so main's longer opens are noise this change
+times' own open was 49 us in that build and is 5 ms on a Mac now (above),
+so main's longer opens are noise this change
 did not make, and the resident set after it 828-874 MB against 826-890,
 the file's pages. `fennec-server`'s `__text` is 20 736
 bytes more (5 124 564 to 5 145 300, macOS arm64, release with its
@@ -1779,10 +1981,9 @@ third; a time one off the first two. The second review's round added
 `a_place_the_file_does_not_hold_is_passed_over` and
 `times_that_cannot_be_written_are_removed_and_the_writes_go_on`; and each
 claim of this section's code fails one with the code taken away: an entry
-extended once handed out, the first two; the epoch check of `read_slot`,
-the note of a writer before and the epoch before among those kept (the
-entry past a gap the zeroing holds too); no zeroing, the epoch before; the
-epoch moved only where something was cut, the note of a writer before;
+extended once handed out, the first two; an entry of another epoch
+counted (`times::counts`, past the base or at or before it), the note of
+a writer before and the epoch before among those kept; the epoch
 moved past the head's alone, the head a power cut lost; `FileTimes::end`
 removing nothing, the times that cannot be written; a place's 8 bytes
 unread, the place the file does not hold; a place of a file replaced since
@@ -1804,13 +2005,44 @@ entries written after the lock,
 `a_flushs_times_are_written_by_its_durability_after_the_lock` and
 `a_write_behinds_times_are_written_as_it_runs_after_the_lock`
 (`Feed::write_noted` moved under the lock in `Tee::flush`, and in
-`Tee::write_behind`). The fourth, a note's `pwrite` failing, no test makes
-yet (*never through a writable mapping*, above); and the stream's own call
+`Tee::write_behind`). The fourth, a note's `pwrite` failing, is
+`a_note_that_cannot_be_written_ends_the_times_of_its_writer_alone` (*never
+through a writable mapping*, above); and the stream's own call
 of `FileTail::next` is held through that function alone, no test reading a
 stream while the file holds a record past the durable write. The order of
 an entry and its bytes holds no claim (*written after the lock*, above),
-and no test holds it. The fuzzer's `tail` and `times` targets walk a file's
-tail and read a times file as these do
+and no test holds it.
+
+The open's own claims (*settled at the open*, above) are held by
+`times::tests`, each fsync and each check failing one with its code taken
+away, the rest passing:
+
+| Taken away | Fails |
+|---|---|
+| the kept open's fsync, or the fsync moved before the head's write | `an_open_killed_before_its_heads_fsync_leaves_no_cut_entry_to_count_again`, the three `times_started_over_...` tests, the model; removed, `an_open_syncs_its_head_wherever_the_one_before_may_be_its_files` too |
+| the fsync of times begun over, or that fsync moved before the head's write | `times_begun_over_where_every_entry_is_a_lost_writes_lend_none_its_time`, the model; removed, `an_open_syncs_its_head_...` too |
+| either fsync's error let go by | `an_open_whose_fsync_fails_opens_no_times` |
+| the fsync held to a head of this ring's size, or to one this binary reads | `an_open_syncs_its_head_...` |
+| an fsync where the head names another file | `an_open_syncs_its_head_...`, `a_writer_started_again_goes_on_and_syncs_nothing`, `replication::tests`' `what_settles_the_times_under_the_lock_syncs_none` |
+| a feed started again opening its times anew | `what_settles_the_times_under_the_lock_syncs_none` |
+| `Writer::again` syncing, or never beginning over | `a_writer_started_again_goes_on_and_syncs_nothing` |
+| an entry at or before the base counted whatever its epoch | `a_head_a_power_cut_kept_alone_counts_no_entry_an_open_cut`, `a_note_of_a_writer_two_opens_before_written_late_times_nothing`, `an_entry_of_an_epoch_before_among_those_kept_times_nothing`, the model |
+| an entry past the base counted by an epoch before the head's | `a_note_of_a_writer_before_written_after_the_open_times_nothing`, `an_entry_an_open_cut_is_not_the_one_the_next_keeps`, the model |
+| the lives not cut at the entry kept | `the_lives_an_open_keeps_end_at_the_entry_it_keeps` |
+| the oldest life never let go of | `a_head_lets_go_of_the_oldest_life_it_has_no_room_for` |
+| a check of the lives a head is read with: their count, their order, the last the base's, the floor | `a_head_whose_lives_no_writer_leaves_is_none` |
+| the epoch moved past the ring's and the head's, not its lives' | `an_open_moves_its_epoch_past_every_life_its_head_names` |
+| the epoch moved past the head's alone | `an_entry_of_a_head_a_power_cut_lost_counts_no_more` |
+| the entry kept found by a walk back from the newest | `a_gap_past_every_entry_kept_loses_no_time_before_it`, `an_entry_numbered_past_any_writers_reach_is_not_kept` |
+| an entry that does not count kept | `an_entry_an_open_cut_is_not_the_one_the_next_keeps` |
+| no entry kept where the newest is not held | `entries_past_the_files_end_never_time_the_writes_after_it` |
+| an entry numbered 2^62 or past it kept | `an_entry_numbered_past_any_writers_reach_is_not_kept` |
+| `write_noted`'s error branch (`let _ = w.write();`), or its `is_of` check (`n.times.is_some()`) | `a_note_that_cannot_be_written_ends_the_times_of_its_writer_alone` |
+
+The removal moved out from under the notes' lock in `write_noted` fails
+none: two threads' race, which no test here runs. The fuzzer's `tail` and
+`times` targets walk a file's tail, read a times file and settle one as an
+open does (`times::settled`), as these do
 ([conventions.md](conventions.md#fuzzing)).
 
 ## A node's archive
