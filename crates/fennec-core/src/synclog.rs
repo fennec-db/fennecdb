@@ -184,7 +184,13 @@ fn entry(log: &[u8], generation: u64, at: u64) -> Option<&[u8]> {
 /// one, after the writes made since, and wrote its entries over them; and
 /// one applied would write over a file cut below the log's end after this
 /// open (an older binary's, or this one's cut of a torn record past the
-/// entries) at the next.
+/// entries) at the next. So a log that cannot be opened to write -- of
+/// mode 0444, another user's -- fails the open (`PermissionDenied`, before
+/// anything is written where the log is refused), where up to 0.2.0 an
+/// open went on beside a log it did not apply and its sink fsynced the
+/// file. The operator removes the log -- refused, it holds nothing an
+/// open would apply; applied, the file was synced before its wipe -- or
+/// makes it writable (`file-format.html`).
 pub(crate) fn recover(main: &File, log_path: &Path) -> io::Result<()> {
     let Some((log, h)) = in_force(log_path)? else {
         return Ok(());
@@ -695,12 +701,18 @@ mod tests {
     /// -- 0.2.0's, which refused the log for its device and wrote on --
     /// take none of it. What a power cut leaves of the log's bytes does: a
     /// part of them, zeros where a length reached the disk before them,
-    /// and bytes past the log's end, which it does not hold.
+    /// and bytes past the log's end, which it does not hold. Held past the
+    /// first entry too: a file that kept the first entries and holds
+    /// another writer's bytes in a later one -- the commonest shape of
+    /// that history, the cut having left the first syncs' bytes -- takes
+    /// none, where a check of the first entry alone wrote the rest of the
+    /// log over that writer's records.
     #[test]
     fn under_another_device_the_file_is_held_to_the_log() {
-        let cases: [(&[u8], Option<&[u8]>); 6] = [
+        let cases: [(&[u8], Option<&[u8]>); 7] = [
             (b"0123456789XY", None),
             (b"0123456789abX", None),
+            (b"0123456789abcdX", None),
             (b"0123456789\0\0\0\0", Some(b"0123456789abcdefg")),
             (b"0123456789ab", Some(b"0123456789abcdefg")),
             (b"0123456789a\0c\0\0f", Some(b"0123456789abcdefg")),
@@ -719,6 +731,28 @@ mod tests {
             assert_eq!(std::fs::read(&main_path).unwrap(), expect, "case {i}");
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    /// Under the header's own device the file is not held to the log's
+    /// bytes: other bytes past the generation's start -- a block's tail a
+    /// cut left there -- are written over by the log's, as main and 0.2.0
+    /// write them. Only under another device did a binary refuse the log
+    /// and write past it (0.2.0's device compared), so only there are the
+    /// file's bytes past the start another writer's records.
+    #[test]
+    fn under_the_headers_own_device_the_log_is_applied_over_other_bytes() {
+        let d = dir("own-device");
+        let (main_path, main) = lost_seven(&d);
+        let log = path_for(&main_path);
+        main.write_all_at(b"XY", 10).unwrap();
+        assert_eq!(
+            applied(&main, &log).unwrap().as_deref(),
+            Some(&b"0123456789abcdefg"[..])
+        );
+        recover(&main, &log).unwrap();
+        assert_eq!(std::fs::read(&main_path).unwrap(), b"0123456789abcdefg");
+        assert!(in_force(&log).unwrap().is_none(), "spent");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A new generation leaves the entries of the one before out, though

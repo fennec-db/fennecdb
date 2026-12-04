@@ -427,6 +427,108 @@ fn a_log_refused_and_written_past_is_not_applied() {
     }
 }
 
+/// Where the log's first `n` entries end in the file: an entry is its
+/// 32-byte head -- its length at 4, its place in the file at 16 -- and its
+/// bytes, the first at the log's 4 KB (`synclog::entry`).
+fn end_of_entries(path: &Path, n: usize) -> u64 {
+    let log = std::fs::read(log_of(path)).unwrap();
+    let word = |at: usize| u64::from_le_bytes(log[at..at + 8].try_into().unwrap());
+    let (mut pos, mut end) = (4096, 0);
+    for _ in 0..n {
+        let len = u32::from_le_bytes(log[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        end = word(pos + 16) + len as u64;
+        pos += 32 + len;
+    }
+    end
+}
+
+/// The commonest shape of the history above: the cut left the file the
+/// log's first entries -- the first syncs' bytes reached the disk -- and a
+/// torn record after them, which the binary that refused the log cut off
+/// before it wrote on, its row, from where the log's next entry lies. An open
+/// under another device than the header's holds the file to the log past
+/// the entries it kept, and the first that is not the file's refuses it:
+/// held to the first entry alone, it wrote the log's 17 entries past the
+/// third over that binary's row, 20 rows where 4 were answered.
+#[test]
+fn a_log_refused_past_its_first_entries_is_not_applied() {
+    let dir = Dir::new("past-first");
+    let path = dir.0.join("db.fennec");
+    let aside = dir.0.join("refused.sync");
+    let mut db = fs::open(&path).unwrap();
+    run(&mut db, "create collection t (n int)");
+    durable(&mut db);
+    for i in 0..20 {
+        run(&mut db, &format!("put t {{n: {i}}}"));
+        durable(&mut db);
+    }
+    let kept = end_of_entries(&path, 3);
+    let at = base(&path).unwrap();
+    power_loss(db, &path, kept - at + 3);
+    on_another_device(&path);
+    // The older binary's open, the log out of its sight ...
+    std::fs::rename(log_of(&path), &aside).unwrap();
+    let mut db = fs::open(&path).unwrap();
+    assert_eq!(count(&mut db), 3, "the torn record cut");
+    run(&mut db, "put t {n: 1000}");
+    durable(&mut db);
+    std::mem::forget(db);
+    // ... and the log left in force beside the file.
+    std::fs::rename(&aside, log_of(&path)).unwrap();
+    let mut db = fs::open(&path).unwrap();
+    assert_eq!(count(&mut db), 4);
+    let stmt = fennec_ql::parse_one("get t where n = 1000").unwrap();
+    match db.query(&stmt, &[]).unwrap() {
+        Response::Rows(rs) => assert_eq!(rs.rows.len(), 1, "that binary's row"),
+        _ => unreachable!(),
+    }
+    std::mem::forget(db);
+    assert_eq!(base(&path), None, "retired");
+    let mut db = fs::open(&path).unwrap();
+    assert_eq!(count(&mut db), 4, "again");
+}
+
+/// A log the open that writes the file refuses and cannot open to write
+/// -- of mode 0444 here, or another user's -- fails the open, which
+/// writes neither the file nor the log: retiring it is what keeps it from
+/// being applied later over a file that moved on, where up to 0.2.0 the
+/// open went on beside it. Removed, or made writable, the log is the
+/// operator's remedy, and the open then retires it. Root opens a file of
+/// any mode to write, so there the test is skipped.
+#[test]
+fn a_log_an_open_cannot_retire_fails_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("unwritable");
+    let path = dir.0.join("db.fennec");
+    let mut db = fs::open(&path).unwrap();
+    run(&mut db, "create collection t (n int)");
+    durable(&mut db);
+    for i in 0..5 {
+        run(&mut db, &format!("put t {{n: {i}}}"));
+        durable(&mut db);
+    }
+    power_loss(db, &path, 0);
+    renumbered(&path, 48);
+    let log = log_of(&path);
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&log).is_ok() {
+        eprintln!("run as root, `a_log_an_open_cannot_retire_fails_it` skipped");
+        return;
+    }
+    let (file, held) = (std::fs::read(&path).unwrap(), std::fs::read(&log).unwrap());
+    match fs::open(&path) {
+        Err(Error::Io(m)) => assert!(m.contains("ermission denied"), "{m}"),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("the open went on beside a log it could not retire"),
+    }
+    assert!(std::fs::read(&path).unwrap() == file, "the file written");
+    assert!(std::fs::read(&log).unwrap() == held, "the log written");
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut db = fs::open(&path).unwrap();
+    assert_eq!(count(&mut db), 0);
+    assert_eq!(base(&path), None, "retired once writable");
+}
+
 /// A log applied once is spent: a file cut below its end after the open --
 /// a binary from before the log, a cut of a torn record -- is not written
 /// over again at the next.
