@@ -669,19 +669,17 @@ mod tests {
     /// nothing leaves it.
     #[test]
     fn a_log_an_open_does_not_apply_is_retired() {
-        let refusals: [(&str, fn(&mut Header)); 4] = [
-            ("inode", |h| h.file.1 = h.file.1.wrapping_add(1)),
-            ("print", |h| h.print ^= 1),
-            ("base past the file", |h| h.base = 1 << 20),
-            ("written past, another device", |h| {
-                h.file.0 = h.file.0.wrapping_add(16)
-            }),
-        ];
-        for (i, (why, with)) in refusals.into_iter().enumerate() {
+        let refusals = ["inode", "print", "base", "written past, another device"];
+        for (i, why) in refusals.into_iter().enumerate() {
             let d = dir(&format!("retired-{i}"));
             let (main_path, main) = lost_seven(&d);
             let log = path_for(&main_path);
-            rewrite_header(&log, with);
+            rewrite_header(&log, |h| match why {
+                "inode" => h.file.1 = h.file.1.wrapping_add(1),
+                "print" => h.print ^= 1,
+                "base" => h.base = 1 << 20,
+                _ => h.file.0 = h.file.0.wrapping_add(16),
+            });
             main.write_all_at(b"XY", 10).unwrap();
             assert_eq!(applied(&main, &log).unwrap(), None, "{why}");
             assert!(in_force(&log).unwrap().is_some(), "{why}: the reader");
