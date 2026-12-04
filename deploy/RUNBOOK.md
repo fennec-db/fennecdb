@@ -927,8 +927,9 @@ until every node runs the release. Upgrading from 0.2.0, drop no field
 node's compact -- its `--auto-compact` too -- takes a dropped field's place
 out of its documents and tells no copy, so a 1.x standby of a 0.2.0
 primary takes an image at the next write, and a 0.2.0 standby of a 1.x
-primary reads every later write of that collection a field late, which a
-failover onto it makes the tenant's. Where a drop cannot wait, run the
+primary reads every later write of that collection a field late -- and,
+from the primary's next `alter` of it, its older rows a field early
+instead -- which a failover onto it makes the tenant's. Where a drop cannot wait, run the
 0.2.0 nodes with `--auto-compact off`, and no `compact` on their tenants,
 until they are upgraded (docs/design/compatibility.md, *A 0.2.0 node and
 a compact*).

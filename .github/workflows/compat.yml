@@ -5,8 +5,9 @@
 # router built from its tag, which no release ships (tools/release-bins.sh)
 # -- through tools/compat-matrix.sh: replication both ways, archives and
 # backups plain and sealed, the values 0.2.0 wrote that this tree does not
-# read whole, a router over nodes of the other release, and a rolling
-# upgrade of a router and a node pair under durable writes.
+# read whole, a router over nodes of the other release, a rolling upgrade
+# of a router and a node pair under durable writes, and a dropped field
+# across a compact, which 0.2.0 takes the places out at, both ways round.
 #
 # Minutes, and a check of a release rather than of a change: weekly, on a
 # release's tag, and by hand with the release to hold this tree to. Not

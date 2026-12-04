@@ -58,7 +58,19 @@
 #       the release refuses: a single server's hooks file line, and a
 #       tenant's set kept by an old node, the router and node upgraded;
 #   g1-g2  a node serving HTTPS, recorded at https:// by a router of the
-#       other release.
+#       other release;
+#   h1-h4  a field dropped and a compact, at which every release up to
+#       0.2.0 took the field's places out of the documents and told no
+#       copy, and this tree keeps them (compatibility.md, "A 0.2.0 node and
+#       a compact"): an old primary's compact and its next write, which a
+#       new copy refuses by name, taking an image and ending with the
+#       primary's rows -- its next `alter` where the dropped field was the
+#       last -- and the same with the copy compacting first; a new primary's
+#       compact and write beside an old copy run `--auto-compact off`, a
+#       compaction of its own due and a look for it waited out, ending with
+#       the primary's rows, and beside one whose own compaction runs, which
+#       reads the write a field late and, from the primary's next `alter`,
+#       the rows it rewrote a field early, as compatibility.md says.
 #
 # Not driven, each for its reason (compatibility.md says the same):
 # `token_expired` and a seed sent in parts (#665) are the sync client's,
@@ -1586,6 +1598,285 @@ https_case() {
 case_g1() { https_case g1 "$OLD" "$NEW"; }
 case_g2() { https_case g2 "$NEW" "$OLD"; }
 
+# --- h: a dropped field across a compact -----------------------------------------
+
+# compatibility.md, "A 0.2.0 node and a compact": every release from 0.1.7 to
+# 0.2.0 takes a dropped field's places out of the documents at a compact and
+# tells no copy; this tree's compact keeps every place. The two releases
+# beside each other meet it both ways round. h1 and h2: the old primary's
+# compact took the places out, and this tree's copy reads each write as it
+# was made, so it refuses the first one made by other places than it holds,
+# by name, takes an image of its primary and holds the primary's rows from
+# there -- no value read a field off reaches it. h3 and h4: this tree's
+# primary keeps the places through its compact, and the old copy applies its
+# writes by them for as long as it does not compact itself (`--auto-compact
+# off`, h3); the one whose own compaction runs (h4) took the places out of
+# its documents and reads the next write a field late, with nothing to tell
+# it, and from the primary's next `alter`, whose record hands it the schema
+# with the place again, that write right and the rows its compact rewrote a
+# field early -- the window compatibility.md closes by its rule (drop no
+# field until every node runs this release), asserted here as it is written
+# there so that a change to it shows.
+#
+# The four stand for as long as the old side takes the places out. Against a
+# release that keeps them, h1's and h2's refusal never comes and h4's copy
+# reads as its primary does: each fails by name, and what is left to hold
+# then is a copy agreeing with its primary across a compact, both ways.
+#
+# `x` holds two fields after the dropped one, so a write made after a
+# stripping compact holds a value less than the other side's places. `y`'s
+# dropped field is its last, a place a write leaves out on both sides: the
+# writes agree, and the copy tells at the primary's next `alter` instead.
+X_ONE='{"id":1,"a":1,"c":3,"d":4}'
+X_TWO='{"id":2,"a":5,"c":6,"d":7}'
+X_THREE='{"id":3,"a":10,"c":30,"d":40}'
+# The same write read a field late: `d`'s value where `c`'s is, as a copy
+# that took the place out reads a document holding it.
+X_LATE='{"id":3,"a":10,"c":null,"d":30}'
+# `x` after the primary's `alter collection x add field e int`, as the
+# primary answers it, and as a copy does that took the place out and was
+# handed the schema holding it again by the alter's record: the rows its
+# compact rewrote read a field early, `c` holding `d`'s value and `d` none,
+# and the write it read late reads right.
+X_ALTERED='[{"id":1,"a":1,"c":3,"d":4,"e":null},{"id":2,"a":5,"c":6,"d":7,"e":null},{"id":3,"a":10,"c":30,"d":40,"e":null}]'
+X_EARLY='[{"id":1,"a":1,"c":4,"d":null,"e":null},{"id":2,"a":5,"c":7,"d":null,"e":null},{"id":3,"a":10,"c":30,"d":40,"e":null}]'
+
+# follows COPY PRIMARY IMAGES WHEN: waits, bounded, for COPY to stand at
+# PRIMARY's change counter, connected and `behind` 0, having taken IMAGES
+# images in all: one more is a copy seeded again where none was promised,
+# one less a refusal that never came.
+follows() {
+    local st= pseq
+    pseq=$(seq_of "$2") || fail "the primary said no change counter $4"
+    for _ in $(seq 1 600); do
+        st=$(status "$1" 2>/dev/null || true)
+        if echo "$st" | jq -e --argjson s "$pseq" --argjson i "$3" \
+            '.connected == true and .behind == 0 and .seq == $s and .images == $i' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    fail "the copy does not stand at its primary's counter $pseq with $3 image(s) taken, $4: $(echo "$st" | cut -c1-300); its log: $(grep 'could not apply' "$C/copy.log" | tail -1 | cut -c1-200 || true)"
+}
+
+# both PRIMARY COPY QUERY WANT WHEN: QUERY answered WANT, to the byte, by
+# the primary and by its copy.
+both() {
+    answers "$1" "$3" "$4" "the primary's rows $5"
+    answers "$2" "$3" "$4" "the copy's rows $5"
+}
+
+# moved COPY COLLECTION: the copy's log names COLLECTION as one whose fields
+# its primary's writes moved, the words a copy refuses such a write in. A
+# copy that says nothing has read the write: what it answers is said.
+moved() {
+    said "$C/copy.log" "could not apply a write: .*the primary's writes moved the fields of \`$2\`" ||
+        fail "the copy did not refuse its primary's write of \`$2\` by name (\"the primary's writes moved the fields of \`$2\`\") in 30 s: it answers $(q "$1" "get $2 order id" | cut -c1-200), and its log says $(grep 'could not apply' "$C/copy.log" | tail -1 | cut -c1-200 || echo nothing of a write it could not apply)"
+}
+
+# old_primary_dropped NAME [first]: the old release's primary and a copy of
+# this tree across a drop, the primary's compact and a write, in both
+# layouts; with `first`, the copy compacts before its primary does.
+old_primary_dropped() {
+    local name=$1 first=${2:-} P R RP want other
+    local -a READS
+    READS=(
+        "get x order id"
+        "get y order id"
+    )
+    server primary "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
+    P=$ADDR
+    server copy "$NEW" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P"
+    R=$ADDR RP=$PID
+
+    w "$P" "create collection x (a int, b int, c int, d int)"
+    w "$P" "put x {a: 1, b: 2, c: 3, d: 4}"
+    w "$P" "alter collection x drop field b"
+    follows "$R" "$P" 0 "after the drop"
+    both "$P" "$R" "get x order id" "[$X_ONE]" "after the drop"
+    if [ -n "$first" ]; then
+        compacted_ok "$R" || fail "the copy's own compact was refused: $(cat "$C/compact.refused.log")"
+        both "$P" "$R" "get x order id" "[$X_ONE]" "after the copy's compact"
+    fi
+    # A write the primary makes before its compact holds a value at every
+    # place: it lands as a record, the copy having compacted or not -- this
+    # tree's compact took no place out, or the copy would refuse this
+    # write, a value over.
+    w "$P" "put x {a: 5, c: 6, d: 7}"
+    follows "$R" "$P" 0 "after a write between the drop and the primary's compact"
+    both "$P" "$R" "get x order id" "[$X_ONE,$X_TWO]" "after a write between the drop and the primary's compact"
+    compacted_ok "$P" || fail "$OLD_SAYS refused a compact: $(cat "$C/compact.refused.log")"
+    # A compact is no record: the copy stands where it stood.
+    follows "$R" "$P" 0 "after the primary's compact"
+    both "$P" "$R" "get x order id" "[$X_ONE,$X_TWO]" "after the primary's compact"
+    # The write past the compact: a value less than the copy's places.
+    w "$P" "put x {a: 10, c: 30, d: 40}"
+    moved "$R" x
+    follows "$R" "$P" 1 "after the write its primary made past its compact"
+    both "$P" "$R" "get x order id" "[$X_ONE,$X_TWO,$X_THREE]" "after the write past the compact"
+
+    # The dropped field last. The copy follows these by records from the
+    # image it took: it holds `y`'s dropped place until the primary's alter.
+    w "$P" "create collection y (a int, c int, z int)"
+    w "$P" "put y {a: 1, c: 3, z: 9}"
+    w "$P" "alter collection y drop field z"
+    follows "$R" "$P" 1 "after the drop of a last field"
+    both "$P" "$R" "get y order id" '[{"id":1,"a":1,"c":3}]' "after the drop of a last field"
+    if [ -n "$first" ]; then
+        compacted_ok "$R" || fail "the copy's own compact was refused, a last field dropped: $(cat "$C/compact.refused.log")"
+    fi
+    compacted_ok "$P" || fail "$OLD_SAYS refused a compact, a last field dropped: $(cat "$C/compact.refused.log")"
+    both "$P" "$R" "get y order id" '[{"id":1,"a":1,"c":3}]' "after the compact, a last field dropped"
+    w "$P" "put y {a: 10, c: 30}"
+    follows "$R" "$P" 1 "after a write past the compact, a last field dropped"
+    both "$P" "$R" "get y order id" '[{"id":1,"a":1,"c":3},{"id":2,"a":10,"c":30}]' "after a write past the compact, a last field dropped"
+    w "$P" "alter collection y add field e int"
+    moved "$R" y
+    follows "$R" "$P" 2 "after its primary's alter past the compact"
+    w "$P" "put y {a: 100, c: 300, e: 500}"
+    follows "$R" "$P" 2 "after a write past the alter"
+    both "$P" "$R" "get y order id" '[{"id":1,"a":1,"c":3,"e":null},{"id":2,"a":10,"c":30,"e":null},{"id":3,"a":100,"c":300,"e":500}]' "after the alter and a write"
+    both "$P" "$R" "get x order id" "[$X_ONE,$X_TWO,$X_THREE]" "at the end"
+    # Nothing else was refused, and the file the images landed in reads the same.
+    other=$(grep 'could not apply' "$C/copy.log" | grep -v 'moved the fields of `[xy]`' | head -1 | cut -c1-200 || true)
+    [ -z "$other" ] || fail "the copy refused something else of its primary's: $other"
+    want=$(state "$P")
+    answered "the old primary's reads at the end" "$want"
+    stop "$RP"
+    opened reopened "$NEW" "$(copy_of "$C/r.fennec")" --promote
+    state_holds "$want" "$OPENED" ||
+        fail "the copy's file, opened again, does not hold what the old primary answered: $(first_difference "$want" "$OPENED")"
+    held "$name" "a field dropped on $OLD_SAYS's primary${first:+, the new copy compacting before its primary each time}: a write before the primary's compact landed as a record; the first write past the compact, a value less than the copy's places, was refused by name (\"the primary's writes moved the fields of \`x\`\") and the copy took an image; the dropped field last, the write past the compact read alike on both and the primary's next \`alter\` was refused by name instead (\`y\`), an image again (\`images\` 2 in all); the primary's rows and the copy's the same after each drop, compact and write, and the copy's file opened again the primary's"
+}
+
+case_h1() { old_primary_dropped h1; }
+case_h2() { old_primary_dropped h2 first; }
+
+# The dead bytes the old release's own compaction waits for -- half the file
+# and 64 MB (`--auto-compact`'s default, looked for every 5 s, on a replica
+# too), which no flag lowers -- made beside `x`: CHURN_ROWS rows of
+# CHURN_PAD bytes, written over CHURN_PASSES times, a mebibyte dead a pass.
+# A row a statement: `w` hands curl its body as one argument, and Linux
+# gives an argument 128 KiB. The copy is waited for every CHURN_STEP passes:
+# a primary keeps 64 MiB of writes for a copy behind and sends one further
+# behind an image, which holds nothing dead -- a copy that fell that far
+# back under a loaded machine would never compact, and the case would fail
+# for the machine's speed.
+CHURN_ROWS=16
+CHURN_PAD=65536
+CHURN_PASSES=72
+CHURN_STEP=16
+CHURN_FLOOR=$((64 << 20))
+# A look: the old release's compacter sleeps 5 s between two
+# (`AUTO_COMPACT_EVERY`), and one that finds `--auto-compact off` says
+# nothing. What holds the flag is therefore no event but a wait, read from
+# below: a look, and CHURN_SPARE seconds for a thread woken late, begun once
+# the copy's file is seen past the floor. Without it the case ended inside
+# one sleep of the compacter's, 4 s from its start, and passed alike with
+# the flag taken out of the copy's command line.
+CHURN_LOOK=5
+CHURN_SPARE=3
+
+# churn PRIMARY COPY
+churn() {
+    local pad i
+    pad=$(printf '%*s' "$CHURN_PAD" '' | tr ' ' x)
+    w "$1" "create collection bulk (pad text, n int)"
+    for ((i = 0; i < CHURN_ROWS; i++)); do
+        w "$1" "put bulk {pad: '$pad', n: 0}"
+    done
+    for ((i = 1; i <= CHURN_PASSES; i++)); do
+        w "$1" "set bulk {n: $i}"
+        if [ $((i % CHURN_STEP)) = 0 ]; then
+            follows "$2" "$1" 0 "after $i of the $CHURN_PASSES passes of updates"
+        fi
+    done
+}
+
+# dead_bytes URL: the dead bytes URL's /_metrics says its file holds.
+dead_bytes() {
+    curl -sS --max-time 30 -H 'Authorization: Bearer t' "$1/_metrics" |
+        awk '/^fennec_dead_bytes[{ ]/ { s += $NF } END { printf "%d\n", s }'
+}
+
+# new_primary_dropped NAME [off]: this tree's primary and a copy of the old
+# release across a drop, the primary's compact and a write; with `off` the
+# copy runs `--auto-compact off`, else its own compaction runs first.
+new_primary_dropped() {
+    local name=$1 off=${2:-} P R got early dead compacted
+    # The primary's compact is the one the case asks of it: its own
+    # compaction, which keeps the places alike, is off so that none runs
+    # beside the one asked for.
+    server primary "$NEW" --file "$C/p.fennec" --http-token t --replication-token r --auto-compact off
+    P=$ADDR
+    server copy "$OLD" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P" \
+        ${off:+--auto-compact off}
+    R=$ADDR
+    w "$P" "create collection x (a int, b int, c int, d int)"
+    w "$P" "put x {a: 1, b: 2, c: 3, d: 4}"
+    w "$P" "alter collection x drop field b"
+    follows "$R" "$P" 0 "after the drop"
+    both "$P" "$R" "get x order id" "[$X_ONE]" "after the drop"
+    w "$P" "put x {a: 5, c: 6, d: 7}"
+    churn "$P" "$R"
+    follows "$R" "$P" 0 "after the updates that leave $CHURN_PASSES MiB dead"
+    compacted_ok "$P" || fail "the new primary refused a compact: $(cat "$C/compact.refused.log")"
+    if [ -z "$off" ]; then
+        # The event: the copy's own compaction, at its next look.
+        said "$C/copy.log" ': compacted, ' ||
+            fail "the old copy did not compact on its own in 30 s, $(dead_bytes "$R") bytes of its file dead: $(tail -2 "$C/copy.log" | tr '\n' ' ' | bare)"
+    else
+        # No event: a compact is due by the policy the flag turned off, and
+        # the look it would come at is waited out.
+        dead=$(dead_bytes "$R")
+        [ "$dead" -ge "$CHURN_FLOOR" ] ||
+            fail "the old copy's file holds $dead bytes dead, under the $CHURN_FLOOR its own compaction waits for: the case would hold nothing of \`--auto-compact off\`"
+        sleep $((CHURN_LOOK + CHURN_SPARE))
+    fi
+    follows "$R" "$P" 0 "after the primary's compact"
+    both "$P" "$R" "get x order id" "[$X_ONE,$X_TWO]" "after the compact"
+    w "$P" "put x {a: 10, c: 30, d: 40}"
+    follows "$R" "$P" 0 "after the write past the compact"
+    answers "$P" "get x order id" "[$X_ONE,$X_TWO,$X_THREE]" "the primary's rows after the write past its compact"
+    got=$(q "$R" "get x order id")
+    compacted=$(grep -c ': compacted, ' "$C/copy.log" || true)
+    if grep -q 'could not apply' "$C/copy.log"; then
+        fail "the old copy refused a write of its primary's: $(grep -m1 'could not apply' "$C/copy.log" | cut -c1-200)"
+    fi
+    if [ -n "$off" ]; then
+        # None ran, by the copy's log and by its file, which holds the dead
+        # bytes it held before the wait.
+        [ "$compacted" = 0 ] || fail "the old copy compacted under \`--auto-compact off\`: $(grep -m1 ': compacted, ' "$C/copy.log" | bare)"
+        dead=$(dead_bytes "$R")
+        [ "$dead" -ge "$CHURN_FLOOR" ] ||
+            fail "the old copy's file holds $dead bytes dead at the end, under the $CHURN_FLOOR it held before the wait: it was compacted under \`--auto-compact off\`, its log saying nothing of it"
+        [ "$got" = "[$X_ONE,$X_TWO,$X_THREE]" ] ||
+            fail "the old copy under \`--auto-compact off\` does not hold its primary's rows after the write past the compact: $(echo "$got" | cut -c1-200)"
+        held "$name" "a field dropped on the new primary, its compact and a write, followed by $OLD_SAYS's copy under \`--auto-compact off\`: the new compact kept the place, so the copy applied the write past it by the places both hold; the primary's rows and the copy's the same after the drop, the compact and the write, the copy's file still holding $((dead >> 20)) MiB dead (its own compaction, due past 64 MB and looked for every $CHURN_LOOK s, never ran: $((CHURN_LOOK + CHURN_SPARE)) s were waited before the write, more than a look)"
+    elif [ "$compacted" != 1 ] || [ "$got" != "[$X_ONE,$X_TWO,$X_LATE]" ]; then
+        differs "$name" "the old copy that compacted on its own ($compacted times) answers $(echo "$got" | cut -c1-200) after its primary's write past the compact, not that write a field late ([$X_ONE,$X_TWO,$X_LATE]) as compatibility.md says a 0.2.0 copy reads it: the window moved, and what is written there no longer says what happens"
+    else
+        # The window's other side: the primary's next `alter` of the
+        # collection is a record holding its schema, the dropped place in
+        # it, which the copy takes for its own.
+        w "$P" "alter collection x add field e int"
+        follows "$R" "$P" 0 "after the primary's alter past the copy's compact"
+        answers "$P" "get x order id" "$X_ALTERED" "the primary's rows after its alter past the copy's compact"
+        early=$(q "$R" "get x order id")
+        if grep -q 'could not apply' "$C/copy.log"; then
+            fail "the old copy refused its primary's alter: $(grep -m1 'could not apply' "$C/copy.log" | cut -c1-200)"
+        fi
+        if [ "$early" != "$X_EARLY" ]; then
+            differs "$name" "the old copy that compacted on its own and read its primary's next write a field late answers $(echo "$early" | cut -c1-300) after the primary's \`alter collection x add field e int\`, not the rows its compact rewrote a field early and that write right ($X_EARLY) as compatibility.md says a 0.2.0 copy reads them: the window moved, and what is written there no longer says what happens"
+        else
+            held "$name" "a field dropped on the new primary, its compact and a write, followed by $OLD_SAYS's copy compacting on its own (\`--auto-compact\`, once: $(grep -m1 ': compacted, ' "$C/copy.log" | sed -E 's/^.*: compacted, ([^,]* MB -> [^ ]* MB).*$/\1/')): the rows the same after the drop and the compact, and the write past the copy's own compact read a field late there, as compatibility.md says a 0.2.0 copy reads it ($X_LATE where the primary answers $X_THREE); the primary's next \`alter\` of the collection handed the copy the schema with the place again, and from it the rows the copy's compact rewrote read a field early there and that write right ($(echo "$early" | jq -c '.[0]') where the primary answers $(echo "$X_ALTERED" | jq -c '.[0]')), nothing refused, no image taken and nothing said -- the window its rule closes: drop no field until every copy runs this release, or run each old copy \`--auto-compact off\`"
+        fi
+    fi
+}
+
+case_h3() { new_primary_dropped h3 off; }
+case_h4() { new_primary_dropped h4; }
+
 # --- The run -----------------------------------------------------------------------
 
 # Every case, and the parts it owes: each prints exactly one line a part,
@@ -1604,6 +1895,10 @@ CASES=(
     "f:f1 f2"
     "g1:g1"
     "g2:g2"
+    "h1:h1"
+    "h2:h2"
+    "h3:h3"
+    "h4:h4"
 )
 
 # consts ROOT REGEX: every `const NAME: u8` of ROOT's crates/fennec-core/src
@@ -2055,7 +2350,7 @@ done
 check_tables "$ROOT" || exit 1
 
 SPECS=()
-for c in ${COMPAT_CASES:-a1 a2 a3 a3b a4 b c d1 d2 e f g1 g2}; do
+for c in ${COMPAT_CASES:-a1 a2 a3 a3b a4 b c d1 d2 e f g1 g2 h1 h2 h3 h4}; do
     found=
     for spec in "${CASES[@]}"; do
         if [ "${spec%%:*}" = "$c" ]; then found=$spec; fi
