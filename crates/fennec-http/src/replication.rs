@@ -491,11 +491,14 @@ impl FileTimes {
 
 impl Feed {
     /// Hands the times of the records appended since the last call to the
-    /// times beside the file, for its caller to write before their bytes
-    /// reach it ([`Self::write_noted`]): a sink calls it before each write
-    /// to its file (the [`Tee`]'s flush, sync and a write-behind that
-    /// writes), so a process killed leaves no record there whose time it
-    /// did not leave beside it but for one a sink wrote through as it came.
+    /// times beside the file, for its caller to write before the write it
+    /// makes to the file ([`Self::write_noted`]): a sink calls it before
+    /// each write to its file (the [`Tee`]'s flush, sync and a write-behind
+    /// that writes). Another writer's durability may write these records'
+    /// bytes first -- it writes every append pending -- and a kill between
+    /// leaves them untimed, a gap; nothing more, as a reader takes an entry
+    /// only where the file holds the bytes it was noted after, whichever
+    /// reached the file first ([`fennec_core::times::Writes`]).
     /// Each entry is bound to `mark`, where the file's appends end and the 8
     /// bytes before it ([`Tee::mark`]): every record noted ends at or before
     /// it, and a reader takes the entry only where the file holds those
@@ -1492,7 +1495,9 @@ impl Sink for Tee {
             Some(durable) => {
                 let feed = Arc::clone(&self.feed);
                 Ok(Some(Box::new(move || {
-                    // The times first, as the file's write comes after.
+                    // The times first: a kill between them and the file's
+                    // write leaves an entry its next open cuts rather than
+                    // a record untimed. Neither order times a write wrongly.
                     feed.write_noted(noted);
                     // Spans of the request this runs for, when it is
                     // traced: the disk's part and the replicas' apart.
@@ -4175,6 +4180,65 @@ mod tests {
         let feed = Feed::new(1 << 20);
         let held = std::mem::size_of_val(&feed.file);
         assert!(held <= 16, "the feed holds {held} bytes of its times");
+    }
+
+    /// Two writes of one millisecond, each flushed under the lock as
+    /// `--sync always` does, their durabilities run after it in the other
+    /// order, a later write, the primary opened again: the records read
+    /// from its file keep the times the ring gave them. Their two notes
+    /// wrote one entry, extended in place, and the older copy written last
+    /// gave the first write the later write's time
+    /// (`times::Writer::writes`).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn two_durabilities_of_one_millisecond_run_in_the_other_order() {
+        let d = std::env::temp_dir().join(format!("fennec-two-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec");
+        let path = path.to_str().unwrap();
+        let run = |db: &mut Database, sql: &str| {
+            db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+        };
+        let pairs = |t: Tail| -> Vec<(u64, u64)> {
+            match t {
+                Tail::Records { lasts, times, .. } => lasts.into_iter().zip(times).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let (mut db, feed) = open(path, 1 << 20).unwrap();
+        run(&mut db, "create collection c (n int)");
+        if let Some(d) = db.flush().unwrap() {
+            d().unwrap();
+        }
+        let mut hit = None;
+        for i in 0..500 {
+            let s0 = db.change_seq();
+            run(&mut db, &format!("put c {{n: {i}}}"));
+            let d1 = db.flush().unwrap().unwrap();
+            run(&mut db, &format!("put c {{n: {}}}", i + 1000));
+            let d2 = db.flush().unwrap().unwrap();
+            d2().unwrap();
+            d1().unwrap();
+            let got = pairs(feed.changes_after(s0, usize::MAX));
+            if got.len() == 2 && got[0].1 == got[1].1 {
+                hit = Some((s0, got));
+                break;
+            }
+        }
+        let (s0, ring) = hit.expect("two writes in one millisecond");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        run(&mut db, "put c {n: 9999}");
+        if let Some(d) = db.flush().unwrap() {
+            d().unwrap();
+        }
+        let later = pairs(feed.changes_after(s0 + 2, usize::MAX));
+        drop(db);
+        drop(feed);
+        let (_db, feed) = open(path, 1 << 20).unwrap();
+        let file = pairs(feed.file_changes(s0, usize::MAX).expect("records"));
+        assert_eq!(file[..2], ring[..], "ring {ring:?} later {later:?} file {file:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A page of `/_changes` read from the file leaves where it ended for

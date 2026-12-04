@@ -23,10 +23,13 @@
 //!
 //! Entry `n` lies in slot `n % slots` and says the writes after entry
 //! `n - 1`'s `last`, up to its own `last`, were appended at `ms` --
-//! consecutive records of one millisecond are one entry -- or that no time
-//! is known for them ([`UNKNOWN`]): a gap, which ends what is served there.
-//! `check` binds an entry to its words, its file's generation and the
-//! epoch it was written in; a torn one fails it.
+//! consecutive records of one millisecond a note hands over are one entry
+//! -- or that no time is known for them ([`UNKNOWN`]): a gap, which ends
+//! what is served there. `check` binds an entry to its words, its file's
+//! generation and the epoch it was written in; a torn one fails it. An
+//! entry is written once, by the [`Writes`] it was handed out in, never
+//! again with other words: those of two writers may reach the file in
+//! either order, and one that never does leaves a gap.
 //!
 //! **Never through a writable mapping.** A store into a shared mapping's
 //! page that the file system cannot allocate -- a full disk, the file made
@@ -55,9 +58,11 @@
 //!
 //! **Settled at the open.** Before the database serves, an open to write
 //! cuts what of the times its file does not hold: the newest entry that
-//! holds and whose writes the file has is kept, the epoch moved on past it
-//! so that no entry a crashed process wrote after it counts again, written
-//! and synced -- only where something was cut ([`Writer::open`]).
+//! holds and whose writes the file has is kept, and the epoch moved on past
+//! every one the ring holds, so that no entry written after it -- by a
+//! crashed process past its file's end, past a gap, or on its way from a
+//! writer before -- counts again; synced only where an entry that counted
+//! stops counting ([`Writer::open`]).
 //!
 //! **Never synced as it is written.** A process killed leaves what it
 //! wrote in the page cache, so its times as well as its records. A machine
@@ -97,7 +102,9 @@ pub fn path_for(db: &Path) -> PathBuf {
 /// How many entries a feed of `buffer` bytes keeps beside its file: one a
 /// KiB of it, between 1 024 and 65 536 -- a 3.5 MiB file for the default
 /// 64 MiB, which holds the times of a minute or more of a sustained 1 000
-/// writes a second, and far more where writes share a millisecond.
+/// writes a second under `--sync always`, an entry a write, and far more
+/// where a note hands over many writes of one millisecond as one entry (a
+/// write behind's, under `--sync <ms>`).
 pub fn slots_for(buffer: usize) -> u64 {
     ((buffer >> 10) as u64).clamp(1 << 10, 1 << 16)
 }
@@ -426,33 +433,43 @@ fn slot_at(n: u64, slots: u64) -> usize {
     HEAD + (n % slots) as usize * SLOT
 }
 
+/// The words of the slot at byte `at`, and its check word.
+fn words_at<W: Words + ?Sized>(map: &W, at: usize) -> (Entry, u64) {
+    let e = Entry {
+        n: map.word(at),
+        last: map.word(at + 8),
+        ms: map.word(at + 16),
+        epoch: map.word(at + 24),
+        mark: Mark {
+            end: map.word(at + 32),
+            tail: map.word(at + 40),
+        },
+    };
+    (e, map.word(at + 48))
+}
+
+/// Whether `e` counts under `head`: at or before the base, whatever its
+/// epoch, and past it only the epoch's own -- the entries a process before
+/// wrote past what its open kept are an epoch before (`Writer::open`).
+fn counts(head: &Head, e: &Entry) -> bool {
+    e.n <= head.base || e.epoch == head.epoch
+}
+
 /// Entry `n` as it stands, if a whole one of the file's generation is
-/// there. Where the slot holds entry `n` and its check fails it is read
-/// again a few times: a writer's `pwrite` extending it in place, caught
-/// half way, ends within them; one torn by a power cut stays torn.
+/// there and counts. Where the slot holds entry `n` and its check fails it
+/// is read again a few times: a writer's `pwrite` caught half way ends
+/// within them; one torn by a power cut stays torn.
 fn read_slot<W: Words + ?Sized>(map: &W, head: &Head, n: u64) -> Option<Entry> {
     let at = slot_at(n, head.slots);
     for round in 0..64 {
         let c1 = map.word(at + 48);
-        let e = Entry {
-            n: map.word(at),
-            last: map.word(at + 8),
-            ms: map.word(at + 16),
-            epoch: map.word(at + 24),
-            mark: Mark {
-                end: map.word(at + 32),
-                tail: map.word(at + 40),
-            },
-        };
-        let c2 = map.word(at + 48);
+        let (e, c2) = words_at(map, at);
         if e.n != n && c1 == c2 {
             // Another wrap's, never written, or another file's.
             return None;
         }
         if e.n == n && c1 == c2 && c1 == check(head.generation, &e) {
-            // Past the base only the epoch's own: the entries a crash's
-            // process wrote past its file's end are an epoch before.
-            return (e.n <= head.base || e.epoch == head.epoch).then_some(e);
+            return counts(head, &e).then_some(e);
         }
         if !W::LIVE {
             return None;
@@ -510,7 +527,8 @@ fn generation() -> u64 {
 pub struct Writer {
     file: Arc<File>,
     head: Head,
-    /// The newest entry, and whether this writer wrote it: only its own is
+    /// The newest entry, and whether it is still this writer's alone --
+    /// noted and not yet handed out ([`Self::writes`]): only then is it
     /// extended in place.
     top: Entry,
     mine: bool,
@@ -520,15 +538,22 @@ pub struct Writer {
     hint: Option<u64>,
 }
 
-/// Entries a [`Writer`] noted, to be written before the bytes they time
-/// reach the file: by the caller of a write behind the database's lock or
-/// of its durability, once that lock is let go. Not under it: a `pwrite`
+/// Entries a [`Writer`] noted, to be written by the caller of a write
+/// behind the database's lock or of its durability, once that lock is let
+/// go, before that call's own write to the file. Not under it: a `pwrite`
 /// changes the file's modification time, which takes a handle on the file
 /// system's journal (ext4's), and a commit of the database's own fsync can
 /// hold that for milliseconds, every writer waiting meanwhile -- under
 /// `--sync 250`, a pwrite an entry under the lock wrote 3-10% fewer rows.
-/// Dropped unwritten, its entries are a gap: the times after them lead
-/// back to no entry before.
+///
+/// Each entry is in one `Writes` alone, never written again with other
+/// words (`Writer::writes`): the `Writes` of two writers may reach the
+/// file in either order, and an entry whose `Writes` never does -- a
+/// durability dropped unrun, a panic, a kill -- is a gap, the times after
+/// it leading back to no entry before. Nor need it reach the file before
+/// the bytes it times: a durability writes every writer's pending bytes,
+/// whose entries their own callers write, and a reader takes an entry only
+/// where the file holds the bytes it was noted after.
 #[must_use]
 pub struct Writes {
     file: Arc<File>,
@@ -565,12 +590,16 @@ impl Writes {
 impl Writer {
     /// The times beside `db`, a database whose last write is `now`, as it
     /// is opened to be written: those its file holds kept, a new file's
-    /// head written otherwise. What the file does not hold is cut first,
-    /// before a write of this open can reach the file -- an entry noted for
-    /// a write a crash lost, or past the writes it has -- the epoch moved
-    /// on past the entry kept, and that synced: the one `fsync` an open
-    /// may make, only where something was cut, before the database serves.
-    /// Its own sink's writes are what a sink notes ([`Self::note`]).
+    /// head written otherwise. Settled first, before a write of this open
+    /// can reach the file ([`kept`]): the newest entry the file holds is
+    /// kept, and the epoch moved on past every epoch the ring holds, so
+    /// that no entry past it counts again -- one noted for a write a crash
+    /// lost, or past a gap a `Writes` never written left, or still on its
+    /// way from a writer before. Synced only where an entry that counted
+    /// stops counting, the open's one `fsync`, or two where an entry of an
+    /// epoch before lies among those kept: it is zeroed and that synced
+    /// before the head counts it. Its own sink's writes are what a sink
+    /// notes ([`Self::note`]).
     pub fn open(db: &Path, now: u64, slots: u64) -> io::Result<Writer> {
         let db_file = File::open(db)?;
         let len = db_file.metadata()?.len();
@@ -592,17 +621,24 @@ impl Writer {
                 .and_then(|head| kept(&map, head, &db_file, len, now))
         };
         let file = Arc::new(file);
-        if let Some((head, top, cut)) = kept {
+        if let Some(k) = kept {
+            let top = k.top;
             let mut w = Writer {
                 file,
-                head,
+                head: k.head,
                 top,
                 mine: false,
                 queued: Vec::new(),
                 hint: None,
             };
-            if cut {
-                w.store_head()?;
+            if !k.stale.is_empty() {
+                for &at in &k.stale {
+                    w.file.write_all_at(&[0; SLOT], at as u64)?;
+                }
+                w.file.sync_data()?;
+            }
+            w.store_head()?;
+            if k.cut {
                 w.file.sync_data()?;
             }
             if top.last < now {
@@ -655,8 +691,8 @@ impl Writer {
 
     /// An entry queued for its slot, whole: written in one `pwrite` with
     /// those beside it ([`Writes::write`]), a reader meets the whole of it
-    /// or fails its check. Stored again, the newest -- extended in place --
-    /// takes the place of what was queued for it.
+    /// or fails its check. Stored again before it is handed out, the newest
+    /// -- extended in place -- takes the place of what was queued for it.
     fn store(&mut self, e: Entry) {
         let at = slot_at(e.n, self.head.slots) as u64;
         let bytes = e.bytes(self.head.generation);
@@ -667,12 +703,19 @@ impl Writer {
     }
 
     /// The entries noted since this was last asked, for the caller to write
-    /// before the bytes they time are written ([`Writes`]); `None` where
-    /// there are none.
+    /// ([`Writes`]); `None` where there are none. The newest of them is no
+    /// longer extended in place: a note after it in the same millisecond
+    /// takes an entry of its own. Extended, two copies of one slot went out
+    /// in two `Writes`, and the older reaching the file last -- two
+    /// durabilities run in the other order, or the newer never run -- left
+    /// the slot short of the writes the entry after it starts from, those
+    /// writes then sent with that entry's time, an hour later on a quiet
+    /// primary (`two_notes_of_one_millisecond_written_in_the_other_order`).
     pub fn writes(&mut self) -> Option<Writes> {
         if self.queued.is_empty() && self.hint.is_none() {
             return None;
         }
+        self.mine = false;
         Some(Writes {
             file: Arc::clone(&self.file),
             entries: std::mem::take(&mut self.queued),
@@ -736,22 +779,65 @@ impl Drop for Writer {
     }
 }
 
+/// What an open keeps of its times ([`kept`]).
+struct Kept {
+    /// The head to go on under: an epoch past every one in the ring, its
+    /// base the entry kept.
+    head: Head,
+    top: Entry,
+    /// Whether an entry past `top` counted under the head before: the new
+    /// head must reach the disk before the database serves, or a power cut
+    /// brings that entry back.
+    cut: bool,
+    /// The places of entries of an epoch before that lie past the old base
+    /// and at or before `top`: counted by the new base, they are zeroed
+    /// first, and that synced.
+    stale: Vec<usize>,
+}
+
 /// The newest entry of `head`'s times the database file `db` -- `len`
-/// bytes, its last write `now` -- holds, for an open to go on from, and
-/// whether entries after it were cut: the head moved to an epoch past it
-/// where they were. `None` where none holds: the times start over.
-fn kept(map: &Map, mut head: Head, db: &File, len: u64, now: u64) -> Option<(Head, Entry, bool)> {
-    let newest = newest(map, &head)?;
-    let mut e = newest;
-    while e.last > now || !e.mark.held_in(db, len) {
-        e = before(map, &head, &e)?;
+/// bytes, its last write `now` -- holds, for an open to go on from, and the
+/// head to go on under. `None` where none holds: the times start over.
+///
+/// The walk to the newest stops at the first slot missing an entry, so an
+/// entry past a gap -- a `Writes` never written, a page a power cut lost --
+/// is not met by it: so every slot is read once (3.5 MiB at most, an open's
+/// alone), and the epoch moved past every one they hold, at every open.
+/// Moved only where the walk cut something, an entry past a gap kept its
+/// epoch, and the next process's write made byte for byte at its place --
+/// a client's retry, an id given again -- took its time
+/// (`an_entry_past_a_gap_never_survives_the_open`). Moved past the ring's,
+/// not the head's alone: a head a power cut lost leaves entries of the
+/// epoch it named, which the next move would otherwise count again.
+fn kept<W: Words + ?Sized>(map: &W, head: Head, db: &File, len: u64, now: u64) -> Option<Kept> {
+    let mut top = newest(map, &head)?;
+    while top.last > now || !top.mark.held_in(db, len) {
+        top = before(map, &head, &top)?;
     }
-    let cut = e.n != newest.n;
-    if cut {
-        head.epoch += 1;
-        head.base = e.n;
+    let (mut cut, mut stale, mut epoch) = (false, Vec::new(), head.epoch);
+    for i in 0..head.slots {
+        let at = HEAD + i as usize * SLOT;
+        let (e, c) = words_at(map, at);
+        if c == 0 || c != check(head.generation, &e) || slot_at(e.n, head.slots) != at {
+            continue;
+        }
+        epoch = epoch.max(e.epoch);
+        match (counts(&head, &e), e.n > top.n) {
+            (true, true) => cut = true,
+            (false, false) => stale.push(at),
+            _ => {}
+        }
     }
-    Some((head, e, cut))
+    Some(Kept {
+        head: Head {
+            epoch: epoch.checked_add(1)?,
+            base: top.n,
+            ..head
+        },
+        top,
+        cut,
+        stale,
+    })
 }
 
 /// The times of the writes after a point, read for a reader of the file's
@@ -1222,6 +1308,186 @@ mod tests {
         assert_eq!(t.of(5000), Some(6000));
         assert_eq!(t.of(5000 - 1000), Some(5000));
         assert_eq!(t.of(10), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Two notes of one millisecond, each handed out, their `Writes` run on
+    /// two threads after the lock, the later note's first: each its own
+    /// entry, so whichever reaches the file last, every write keeps the
+    /// time it was appended at. Extended in place, the older copy of the
+    /// slot written last left it short, and write 8 went out with the next
+    /// entry's time, an hour later.
+    #[test]
+    fn two_notes_of_one_millisecond_written_in_the_other_order() {
+        let d = dir("order");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        w.note(1, 5, 100, append(&p, 1, 5));
+        let a = w.writes().unwrap();
+        w.note(6, 8, 100, append(&p, 6, 8));
+        let b = w.writes().unwrap();
+        b.write().unwrap();
+        a.write().unwrap();
+        // The next write, an hour later.
+        noted(&mut w, 9, 12, 3_600_100, append(&p, 9, 12));
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(5), Some(100));
+        assert_eq!(t.of(12), Some(3_600_100));
+        assert_eq!(t.of(8), Some(100), "write 8 was appended at 100");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The same, the later note's `Writes` dropped unwritten -- a
+    /// durability never run: a panic, an exit holding the lock: a gap, its
+    /// writes timed by no entry after it.
+    #[test]
+    fn a_notes_writes_never_written_are_a_gap() {
+        let d = dir("dropped");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        w.note(6, 8, 100, append(&p, 6, 8));
+        drop(w.writes().unwrap());
+        noted(&mut w, 9, 12, 3_600_100, append(&p, 9, 12));
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(8), None, "write 8 timed by write 9's run");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An entry past a gap -- a later note's `Writes` written, an earlier
+    /// one's not, then a kill that lost their records -- which the next
+    /// open's walk does not reach, stopping at the gap, counts no more once
+    /// it is open: the epoch moved past it, a record the next process makes
+    /// byte for byte at its place is not given the lost one's time.
+    #[test]
+    fn an_entry_past_a_gap_never_survives_the_open() {
+        let d = dir("hole");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let five = mark(&p);
+        w.note(6, 8, 110, append(&p, 6, 8));
+        let a = w.writes().unwrap();
+        noted(&mut w, 9, 12, 120, append(&p, 9, 12));
+        drop(a); // killed before its pwrite
+        std::mem::forget(w); // a kill: no drop
+        cut_to(&p, five); // the records were lost too
+        let mut w = Writer::open(&p, 5, 1024).unwrap();
+        assert_eq!((w.head.epoch, w.head.base), (1, 1), "entry 3 cut");
+        // The next process writes 6-8 (noted), then 9-12 with the same
+        // bytes, written through and killed before its note.
+        noted(&mut w, 6, 8, 500, append(&p, 6, 8));
+        append(&p, 9, 12);
+        std::mem::forget(w);
+        let w = Writer::open(&p, 12, 1024).unwrap();
+        drop(w);
+        let t = times(&p, 5).unwrap();
+        assert_eq!(t.of(8), Some(500));
+        assert_eq!(t.of(12), None, "the lost write's time lent to write 12");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An entry of an epoch before, left in a slot whose own entry was
+    /// never written, and counted by no head while it lay past the base,
+    /// would count once an open moved the base past it: zeroed first, it
+    /// lends a lost write's time to no write made byte for byte at its
+    /// place.
+    #[test]
+    fn an_entry_of_an_epoch_before_among_those_kept_times_nothing() {
+        let d = dir("stale");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        let five = mark(&p);
+        noted(&mut w, 6, 8, 110, append(&p, 6, 8));
+        drop(w);
+        // A crash lost writes 6 to 8; the next process makes them again,
+        // byte for byte, its entry for them never written.
+        cut_to(&p, five);
+        let mut w = Writer::open(&p, 5, 1024).unwrap();
+        w.note(6, 8, 500, append(&p, 6, 8));
+        drop(w.writes().unwrap());
+        noted(&mut w, 9, 12, 600, append(&p, 9, 12));
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(8), None, "the first entry 2 counts past the base");
+        // Opened again, its base past entry 2.
+        let w = Writer::open(&p, 12, 1024).unwrap();
+        assert_eq!(w.head.base, 3);
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(8), None, "write 8 given the lost write 8's time");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A note's `Writes` of a writer before, in this process, written after
+    /// an open of the same file -- a tenant closed and opened again before a
+    /// durability of the one before had run -- times nothing: the open
+    /// moved the epoch though it cut nothing. Kept, the entry stood before
+    /// the new writer's next, which starts past writes 9 and 10 the file
+    /// held at the open with no time, and gave them its time.
+    #[test]
+    fn a_note_of_a_writer_before_written_after_the_open_times_nothing() {
+        let d = dir("late");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        w.note(6, 8, 110, append(&p, 6, 8));
+        let late = w.writes().unwrap();
+        append(&p, 9, 10); // written through, never noted
+        drop(w);
+        let mut w = Writer::open(&p, 10, 1024).unwrap();
+        late.write().unwrap();
+        noted(&mut w, 11, 12, 500, append(&p, 11, 12));
+        drop(w);
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(10), None, "write 10 given write 12's time");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An open moves the epoch past every one its ring holds, not past its
+    /// head's alone: a head a power cut lost -- the one before back in its
+    /// place -- leaves entries of the epoch it named, which a move past the
+    /// head's would count again, and a record made byte for byte at a lost
+    /// one's place would take its time.
+    #[test]
+    fn an_entry_of_a_head_a_power_cut_lost_counts_no_more() {
+        let d = dir("lost-head");
+        let p = db(&d);
+        let mut w = Writer::open(&p, 0, 1024).unwrap();
+        noted(&mut w, 1, 5, 100, append(&p, 1, 5));
+        drop(w);
+        let five = mark(&p);
+        let head = |b: Option<&[u8]>| {
+            let f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path_for(&p))
+                .unwrap();
+            let mut h = vec![0u8; HEAD];
+            match b {
+                Some(b) => f.write_all_at(b, 0).unwrap(),
+                None => f.read_exact_at(&mut h, 0).unwrap(),
+            }
+            h
+        };
+        let before = head(None);
+        let mut w = Writer::open(&p, 5, 1024).unwrap();
+        noted(&mut w, 6, 8, 500, append(&p, 6, 8));
+        drop(w);
+        // The power cut: writes 6 to 8 lost, and the head this open wrote.
+        cut_to(&p, five);
+        head(Some(&before));
+        // The next process makes them again, byte for byte, written through
+        // and killed before its note.
+        let w = Writer::open(&p, 5, 1024).unwrap();
+        append(&p, 6, 8);
+        std::mem::forget(w);
+        drop(Writer::open(&p, 8, 1024).unwrap());
+        let t = times(&p, 0).unwrap();
+        assert_eq!(t.of(8), None, "write 8 given the lost write 8's time");
         let _ = std::fs::remove_dir_all(&d);
     }
 
