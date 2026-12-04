@@ -13,7 +13,7 @@
 //! `compat::`, `fennec verify` and `fennec restore` fennec's, the server
 //! fennec-server's, the page's stores `web/fennec.compat.test.js`'s.
 
-mod answers;
+pub(crate) mod answers;
 mod walk;
 
 use answers::{
@@ -966,11 +966,12 @@ fn a_spent_sync_log_is_never_put_back_again() {
 
 /// A sync log is put back only over the file it was written beside, as
 /// that file stood when its generation began: its header names the file by
-/// device and inode and fingerprints the 4 096 bytes below `base`, where
-/// the generation began (`synclog::fingerprint`). Each begun log of a
-/// release's set, stamped as its copy's, is put back over the copy; with a
-/// byte below `base` changed -- another file at that inode, or the file
-/// rewritten -- it is not, and the copy reads as its own bytes.
+/// inode and fingerprints the 4 096 bytes below `base`, where the
+/// generation began (`synclog::fingerprint`). Each begun log of a
+/// release's set, stamped with its copy's inode and left the device the
+/// release's machine gave it, is put back over the copy; with a byte below
+/// `base` changed -- another file at that inode, or the file rewritten --
+/// it is not, and the copy reads as its own bytes.
 #[cfg(unix)]
 #[test]
 fn a_sync_log_is_put_back_only_over_the_bytes_it_fingerprints() {

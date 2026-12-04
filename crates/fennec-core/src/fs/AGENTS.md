@@ -10,7 +10,8 @@ fennec-core's durability of a file's writes -- writes behind the lock, the sync 
 (`Database::write_behind`), asked after every write no fsync follows.
 
 **[A durable write syncs a log beside the file, not the file](../../../../docs/design/durability.md#the-sync-log)**
-(Linux and Android, `synclog.rs`). Whatever renames a file into a
+(Linux and Android, `synclog.rs`), applied by inode and print, never by
+device alone, and spent by any open to write. Whatever renames a file into a
 database's place gives it that file's mode (`fs::mode_like`), removes the
 log first, durably (`fs::forget_sync_log`), and syncs the directory after
 (`fs::sync_dir`, which on Windows flushes the renamed file, then its

@@ -266,18 +266,31 @@ file -- whose bytes an earlier process may have left unsynced -- and the
 log then begins a generation from where the file stands. An entry is the
 file's bytes at a place, with its generation and a hash, so a cut one
 ends the log; the header names the generation, where the file stood
-synced, the file's device and inode, and a hash of the 4 KB before that
-point, so a log is applied to its own file alone -- not to one renamed
-into the place, even one holding the same bytes. `create` applies it
+synced, the file's inode, and a hash of the 4 KB before that point, so a
+log is applied to its own file alone -- not to one renamed into the place,
+even one holding the same bytes -- and the file's device, which never
+refuses a log alone ([below](#what-names-the-file)). `create` applies it
 before the file is read or mapped (`synclog::recover`), fsyncs the file
 and wipes the header, so a file cut below the log's end after that open
-is not written over at the next. Everything that renames a file into a
-database's place removes the log first and makes the removal durable --
-`swap_in` after syncing the file it replaces, a restore, a backup
-unsealed, a tenant's import (`fs::forget_sync_log`) -- and syncs the
-directory after the rename (`fs::sync_dir`; on Windows, which keeps no
-log, the renamed file flushed and then its directory,
-[windows.md](windows.md#3-durability-on-ntfs)), which a tenant's import
+is not written over at the next; a log it does not apply it wipes too,
+before anything is written, so no log outlives an open to write in
+force. So a log that open refuses and cannot write -- of mode 0444, or
+another user's -- fails it, the file and the log unwritten: `could not open
+<file>: io error: Permission denied (os error 13)` from a server, where up
+to 0.2.0 an open went on beside a log it did not apply and its sink
+fsynced the file (one it applied failed the open then too). Left in
+force, the log could be applied later over a file that moved on, so the
+open does not go on without retiring it; the operator removes
+`<file>.sync` -- refused, it holds nothing an open would apply; applied,
+the file was synced before the wipe -- or makes it writable, as
+`file-format.html` tells them. `a_log_an_open_cannot_retire_fails_it`
+holds it, skipped where the test runs as root, which opens a file of any
+mode to write. Everything that renames a file into a database's place removes
+the log first and makes the removal durable -- `swap_in` after syncing
+the file it replaces, a restore, a backup unsealed, a tenant's import
+(`fs::forget_sync_log`) -- and syncs the directory after the rename
+(`fs::sync_dir`; on Windows, which keeps no log, the renamed file
+flushed and then its directory, [windows.md](windows.md#3-durability-on-ntfs)), which a tenant's import
 missed until the #495 review, as a tenant's create missed fsyncing the
 file its open made (`tenants.md`); a clean close syncs
 the file and removes it, so a node keeps none beside a closed tenant, and
@@ -301,8 +314,9 @@ the exit. A storage error leaves the log, which may hold what the file
 lacks, and `fennec-shard`'s router catches no signal, so its stop is a
 crash and leaves its directory's log. A log that cannot be made is not
 tried again until the next open, each try being 260 KB of writes. `open_read_only`
-applies none: after a power loss, `fennec types` or a raw copy taken
-before the next open may lack the last durable writes. On macOS
+and `fennec verify` read the log's writes over the file and write neither
+(`synclog::applied`): after a power loss only a raw copy taken before the
+next open may lack the last durable writes. On macOS
 `F_FULLFSYNC` flushes the drive either way, 3.9 ms appended or not, so
 there is no log (`ENABLED`; `fs::keep_sync_log` has a test thread keep
 one). In Docker a durable update went 624 -> 325 us p50 (`make
@@ -317,6 +331,152 @@ kept to the exit to `close_log` and a durability run after it
 `the_shell_leaves_no_sync_log`, failed on Linux before the close was
 asked, each finding the log after the stop; fennec-core's and
 fennec-http's tests pass on Linux, where every file keeps one.
+
+### What names the file
+
+**Its inode and its bytes, not its device** (`synclog::identity`,
+`names`, which `recover` and the reader's `applied` both ask). A device
+number is the boot's or the mount's, not the file's: a cloud volume
+attached again after its node went down, device-mapper minors, NVMe or
+SCSI probe order with more than one disk, a dynamic major after a kernel
+change, and every file system numbered anonymously -- btrfs subvolumes,
+ZFS, NFS, overlayfs -- can bring the same file back under another
+`st_dev` after a restart. In Docker Desktop's Linux VM one file in a
+container's own layer kept its inode across four stops and starts while
+its `st_dev` was 62, then 64 when another container was started first,
+then 62 again. The header compared it, so a machine that lost power
+before its file was synced and came back with the device renumbered
+applied nothing: the open read the file without the writes the log alone
+held -- answered durable under `--sync always` -- and the sink's next
+generation wrote over the log, so nothing told it.
+
+What the log must never be applied to, and what refuses each without the
+device:
+
+- *A file renamed into the place* -- a restore, a backup unsealed, a
+  tenant's import, a `compact`'s image: another inode. A rename never
+  crosses a file system (`EXDEV`) and two files alive at once on one file
+  system never share an inode number, so the file renamed in and the one
+  it replaced differ; and every such rename removes the log first
+  (`fs::forget_sync_log`). The device of the two was the same: it never
+  told them apart. `a_log_is_not_applied_to_a_file_renamed_in` and
+  `a_log_naming_another_inode_is_not_applied` hold it.
+- *Another database's file copied over the name*, in place (`cp` keeps
+  the inode) or after the file was removed: the print, the hash of the
+  4 KB before the generation's start seeded with that place, where the
+  two differ there. They need not: two databases begun by the same
+  synced statement hold the same bytes before a first generation's start
+  (the magic and that statement: 24 bytes for `create collection t (n
+  int)`), and a log of the one is then applied over the other's bytes
+  copied over its name -- under the header's device, as the device never
+  refused it either; under another, the other's records past that start
+  refuse it (below). A copy over a live database's name is the
+  operator's to make with the log removed; `fennec restore` and every
+  rename of fennecdb's own remove it first.
+  `a_log_names_its_file` and `a_log_whose_print_is_not_the_files_is_not_applied`
+  hold the print, the second under the header's device and another.
+- *A file an older binary, or this one, cut below the log's end*: the
+  header wiped by the open that applied it. The entries themselves are
+  whole by their own hashes and follow each other from the generation's
+  start, and a file shorter than that start takes none.
+- *A file that moved on after an open refused its log*: the inode a vfat
+  mount numbered otherwise come back at a later one (below), or a log
+  0.2.0 refused for its device and wrote past. A sink writes its own
+  header only with its first entry, so a session of one sync, or of syncs
+  past an entry, left the refused header in force, and the open that
+  named the file again wrote its entries over every write made since --
+  a row answered durable gone, or after syncs past an entry the open
+  refused as `Corrupt`. An open that writes the file now wipes the header
+  of a log it does not apply, before anything is written (`recover`).
+  0.2.0 does not, so under another device than the header's -- the case
+  0.2.0 refused -- the file's bytes from the generation's start on must
+  also be the log's, or zeros where the file lost them (`lost_only`): a
+  power cut leaves a part of the bytes the log made durable, and zeros
+  where a length reached the disk before them (ext4's unwritten extents,
+  XFS's), where another writer's records are other bytes. A cut that left
+  other bytes there has its log refused and retired by this build's open.
+  Every build before refused it under another device too but left it in
+  force, and a boot back under the header's device applied it: the one
+  history known in which this build loses what main kept. It needs a file
+  system that leaves other bytes past a file's synced end at a cut --
+  ext4's `data=writeback` with delayed allocation off, which [the
+  rig](#a-power-cut) does not cover -- and the device numbered otherwise
+  for one boot that writes nothing and does not close cleanly, then as
+  before at the next: main's clean close removes the log too, and a
+  boot's writes there main's apply at the next writes over, as above. The
+  rig renumbers the disk at two of its cuts, and `synclog.py` says where a
+  log is refused so. Under the header's own device that log is applied as
+  0.2.0 itself would apply it, over other bytes or none
+  (`under_the_headers_own_device_the_log_is_applied_over_other_bytes`,
+  which failed with the file held to the log there too).
+  `a_log_an_open_refuses_is_retired`, `a_log_refused_and_written_past_is_not_applied`,
+  `a_log_refused_past_its_first_entries_is_not_applied` and
+  `synclog::tests`' `a_log_an_open_does_not_apply_is_retired` and
+  `under_another_device_the_file_is_held_to_the_log` hold it; each failed
+  without the wipe or without the check -- 20 rows where 1 was answered,
+  and the header still in force -- and the third and the last with a check
+  that stops at the log's first entry: the file kept the first three, the
+  other binary wrote on after them, and 20 rows came back where 4 were
+  answered, its row written over.
+- *The file through another name* -- a hard link, the file renamed away
+  and back -- which nothing refuses: the log lies beside one name, as a
+  lock does ([engine.md](engine.md#single-writer)), and a session through
+  another neither applies nor retires it, so the next open by the first
+  name, under the header's device, writes it over that session's writes.
+- *An inode number given again* -- ext4 hands a removed file's number to
+  the next file it makes: on one file system, so under the same device,
+  which never refused it. An open that makes a file removes any log
+  beside its name, the print refuses another database's bytes where they
+  differ before the generation's start, and a copy of this one's -- a
+  restore by `rm` and `cp` -- is rolled forward as a `cp` over the file
+  in place is, with the device compared or not.
+- *A directory copied to another file system*, the file and its log: the
+  copy's inode is often the original's -- a fresh file system numbers in
+  creation order, and `cp -a` onto a new ext4 gave the copy the original's
+  14 -- and its device another, so the file is held to the log's bytes
+  too (above). Where the inode is the same and the print matches, the
+  copy holds the file's bytes as they stood and the log the writes the
+  file lacked, so applying it is what the open would have done on the
+  original; where it is not, the copy reads as its own bytes, as before. The device refused that coincidence, and nothing it
+  refused was wrong to apply.
+
+The header keeps its layout -- version 2, which 0.2.0 wrote and reads --
+and still holds the device, written as before: 0.2.0 compares it, so a
+log this build leaves is applied by 0.2.0 on the boot that wrote it, and
+a log 0.2.0 left is applied by this build under any device, under another
+than its header's only where the file holds the log's bytes or zeros past
+its start (above; `compat::`'s fixture logs, written on a macOS volume,
+are stamped with their copy's inode alone and opened under the test
+machine's device).
+`synclog::tests::a_log_is_applied_under_another_device_number` and
+`tests/synclog.rs`'s `a_log_is_applied_after_the_device_was_renumbered`
+write a header as another boot would -- the device another number, the
+header's own hash made again -- and failed before the fix: the reader
+found nothing to apply, and an open to write read 0 of the 20 rows written
+durably. The Linux rig renumbers the data disk at two of its five cuts
+([a power cut](#a-power-cut)).
+
+**What the inode does not cover.** A file system whose inode numbers do
+not outlive a mount refuses a log after a reboot as the device did: Linux
+numbers a vfat or exfat inode as it reads it (`iunique`) -- in Docker
+Desktop's VM a file on a loop-mounted vfat image was inode 116, and 122
+once mounted again after another image's files were read; on exfat 125,
+then 131 -- and libfuse's high-level API numbers a FUSE file system's
+inodes itself unless told `use_ino`. A database on such a file system
+under Linux -- a removable card, a stick -- loses what its log alone held
+at a power cut, as every Linux file did before this fix; the open that
+refused the log retires it, so the mount that numbers the file as before
+does not write it over what was written since. Naming the file
+there would take what the file and its log share and no rename carries,
+such as an id written into both: a new header, which this fix did not
+need.
+
+**Lost before this.** From #223 (2026-10-04, which put the device and
+the inode into the header to refuse a file renamed in) until this fix,
+0.2.0 among them: on Linux and Android, every write a sync log alone held
+when the machine went down, where the file's device came back numbered
+otherwise. Found on 2026-12-04 by reading, in a review of #715's fix of
+the same comparison in `times.rs`; no report from the field.
 
 ## Files' modes
 
@@ -764,7 +924,7 @@ A pass's tenants added to every tenant's gap -- 2 tenants 8 to 15 ms at the medi
 
 **Held to a kill first.** Before the rig ran them, both checks were run on a laptop against a process killed, which keeps the page cache (`client.py` as the rig runs it, macOS, a debug build). `--sync 250` killed twice lost 7 and 10 acknowledged writes, still in the server's buffer, kept a prefix and passed, its pages one every 261 ms and an acknowledged write handed over 133 ms after its answer at the median, 288 ms at most; the node and its standby passed too. A file cut short after the kill -- what a lost fsync would leave -- failed each: under `--sync 250` naming every write a page had held that was gone, and on the node the acknowledged writes gone, the standby holding writes the tenant had not, and the rows apart.
 
-**What the sync log held.** Before the server opens the file after a cut, `synclog.py` reads the log in the guest as `recover` reads it -- the header's hash, the file's device and inode, the fingerprint of the 4 KiB before the generation's start, each entry whole by its hash -- and says how many entries the file does not hold as written and how many of their bytes lie past its end: what the open writes back (`SYNCLOG` in the summary). The guest's page cache holds an append until writeback, 5 to 30 s under the kernel's defaults, so a cut finds the file shorter than what was answered and the log holding the rest; a cut whose log puts nothing back tested the file's own fsync instead, which the log's end (a full log, a sync past an entry, a compact's new file) asks for.
+**What the sync log held.** Before the server opens the file after a cut, `synclog.py` reads the log in the guest as `recover` reads it -- the header's hash, the file's inode, the fingerprint of the 4 KiB before the generation's start, each entry whole by its hash -- and says how many entries the file does not hold as written and how many of their bytes lie past its end: what the open writes back (`SYNCLOG` in the summary), and the device the header was written under where it is not the file's now. The boots after cuts 2 and 3 attach a blank spare disk before the data disk, the others none, so the guest names the data disk vdc at those and vdb at the rest: at cuts 2 and 4, both lost-cache cuts, the log is applied under another device number than it was written under, as a cloud volume attached again or a second disk probed first gives a file after a power cut ([what names the file](#what-names-the-file)); a `--sync always` run whose cuts found no such log fails as the rig's. The guest's page cache holds an append until writeback, 5 to 30 s under the kernel's defaults, so a cut finds the file shorter than what was answered and the log holding the rest; a cut whose log puts nothing back tested the file's own fsync instead, which the log's end (a full log, a sync past an entry, a compact's new file) asks for.
 
 **A disk whose cache was lost**, as on Windows: cuts 2 and 4 rebuild the data disk as of the last flush the guest asked for, from the log `blklogwrites` kept of it since the boot before, and both disks are checked; the root disk stays as QEMU left it -- the database's disk alone loses its cache. A write the server answered under `--sync always` was the sync log's `fdatasync` first, which ext4 and XFS end with the device's flush, so it is before that flush in the log. The logged disk merges no adjacent requests (`request-merging=off`): virtio-blk merges them up to IOV_MAX buffers, 1024, and `blklogwrites` writes a request's log entry as its buffers and two of its own, which `pwritev` refuses past IOV_MAX -- QEMU 8.2's `blk_log_writes_refresh_limits` leaves `max_iov` as its child's. Run 43010736756, the first, met it: four adjacent writes of a compact's image, 256 buffers each, merged into one of 1024, its log entry refused, the guest answered EIO -- the compact answered 500, rightly, every acknowledged write there after the cut -- and the log left with a hole where the entry's place was taken, which the replay's walk stopped at, 4 531 entries of the 34 581 its superblock counted. Replayed, that log would have rebuilt a disk older than its last flush, an acknowledged write gone by the rig's doing; so `replay.py` refuses a log that breaks off further back than a queue's depth from its count (only writes still in flight can be missing at a kill), and a cut whose boot logged a disk's I/O error fails as the rig's (`RIG`), before any check.
 
