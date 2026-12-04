@@ -1,5 +1,5 @@
 # What packages.yml publishes, audited for known advisories in what it
-# depends on: the npm packages' runtime (and peer) dependencies, the Go
+# depends on: the npm packages' runtime dependencies (not their peers), the Go
 # module's reachable code and standard library, FennecDb's NuGet graph, and
 # the Kotlin and Dart packages' declared dependencies by OSV. Not part of
 # ci.yml and never a merge-queue check: an advisory with no fix yet must not

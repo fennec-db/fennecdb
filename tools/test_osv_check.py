@@ -104,7 +104,7 @@ class Others(unittest.TestCase):
     )
 
     def test_npm_error_report_fails(self):
-        for rep in self.NOT_REPORTS:
+        for rep in self.NOT_REPORTS + (dict(self.npm_report({}), error={}), dict(self.npm_report({}), auditReportVersion=3)):
             with self.assertRaises(o.AuditError, msg=repr(rep)):
                 o.npm_findings(rep, {})
         self.assertEqual(o.npm_findings(self.npm_report({}), {}), [])
