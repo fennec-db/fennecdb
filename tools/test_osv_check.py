@@ -1,5 +1,7 @@
 """Tests of tools/osv_check.py's parsing: python3 -I tools/test_osv_check.py"""
+import contextlib
 import datetime
+import io
 import json
 import os
 import sys
@@ -79,10 +81,61 @@ class Others(unittest.TestCase):
         self.assertTrue(o.nuget_findings("restored, nothing printed", {}))
         self.assertEqual(o.nuget_findings("The given project `F` has no vulnerable packages given the current sources.", {}), [])
 
+    def npm_report(self, vulnerabilities, total=48, dev=48):
+        """A report as npm 11 writes one: its root counted in `prod`, out of `total`."""
+        count = {"prod": 1 + total - dev, "dev": dev, "optional": 0, "peer": 0, "peerOptional": 0, "total": total}
+        return {"auditReportVersion": 2, "vulnerabilities": vulnerabilities, "metadata": {"vulnerabilities": {}, "dependencies": count}}
+
     def test_npm_ignore(self):
-        rep = {"vulnerabilities": {"x": {"via": [{"severity": "high", "title": "t", "url": "https://github.com/advisories/GHSA-aaaa-bbbb-cccc", "source": 1}]}}}
+        rep = self.npm_report({"x": {"via": [{"severity": "high", "title": "t", "url": "https://github.com/advisories/GHSA-aaaa-bbbb-cccc", "source": 1}]}})
         self.assertEqual(len(o.npm_findings(rep, {})), 1)
         self.assertEqual(o.npm_findings(rep, {"GHSA-AAAA-BBBB-CCCC": {}}), [])
+
+    # What npm 11.19.0 wrote, exit 1 as for a finding, with no lockfile and
+    # with a registry that did not answer; then what is no report at all.
+    NOT_REPORTS = (
+        {"error": {"code": "ENOLOCK", "summary": "This command requires an existing lockfile.", "detail": "Try creating one first with: npm i --package-lock-only"}},
+        {"message": "request to https://registry.npmjs.org/-/npm/v1/security/advisories/bulk failed, reason: connect ECONNREFUSED", "error": {"summary": "", "detail": ""}},
+        {}, [], None,
+        {"vulnerabilities": {}},
+        {"auditReportVersion": 2, "vulnerabilities": {}},
+        {"auditReportVersion": 2, "vulnerabilities": {}, "metadata": {"dependencies": {"total": 1, "dev": 2}}},
+        {"actions": [], "advisories": {}, "metadata": {"vulnerabilities": {"high": 0}, "dependencies": 12}},
+    )
+
+    def test_npm_error_report_fails(self):
+        for rep in self.NOT_REPORTS:
+            with self.assertRaises(o.AuditError, msg=repr(rep)):
+                o.npm_findings(rep, {})
+        self.assertEqual(o.npm_findings(self.npm_report({}), {}), [])
+
+    def run_npm(self, text, *where):
+        f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        f.write(text)
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        out, argv = io.StringIO(), sys.argv
+        sys.argv = ["osv_check.py", "--npm-audit", f.name, *where]
+        try:
+            with contextlib.redirect_stdout(out):
+                code = o.main()
+        finally:
+            sys.argv = argv
+        return code, out.getvalue()
+
+    def test_npm_step_says_what_it_audited(self):
+        code, said = self.run_npm(json.dumps(self.npm_report({})), "integrations/react")
+        self.assertEqual((code, said), (0, "npm integrations/react: 0 of 48 packages audited (48 dev, left out), 0 high or critical outside the ignore list\n"))
+        code, said = self.run_npm(json.dumps(self.npm_report({"x": {"via": [{"severity": "critical", "title": "t", "url": "u"}]}}, total=5, dev=2)), "web")
+        self.assertEqual(code, 1)
+        self.assertIn("npm web: 3 of 5 packages audited (2 dev, left out), 1 high or critical outside the ignore list\nnpm: x: t (u)\n", said)
+
+    def test_npm_step_fails_on_an_error_report(self):
+        for text in [json.dumps(r) for r in self.NOT_REPORTS] + ["", "npm error code ENOLOCK"]:
+            code, said = self.run_npm(text, "web")
+            self.assertEqual(code, 1, text)
+            self.assertIn("audit: npm audit", said, text)
+            self.assertNotIn("packages audited", said, text)
 
 
 if __name__ == "__main__":

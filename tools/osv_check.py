@@ -11,7 +11,7 @@ resolved to the newest version it admits, as a consumer's `pub get` would.
 
     python3 tools/osv_check.py [--self-test]       # Kotlin and Dart, by OSV
     python3 tools/osv_check.py --ignores           # the list alone: an entry past its expiry fails
-    python3 tools/osv_check.py --npm-audit FILE    # `npm audit --json` output
+    python3 tools/osv_check.py --npm-audit FILE [DIR]  # `npm audit --omit=dev --json` output, of DIR's package
     python3 tools/osv_check.py --govulncheck FILE  # `govulncheck -format json` output
     python3 tools/osv_check.py --nuget FILE        # `dotnet list package --vulnerable` text
 """
@@ -145,12 +145,38 @@ def ignored(ids, ignores):
     return any(i.upper() in ignores for i in ids)
 
 
+def npm_audited(report):
+    """(packages below the root, those of them that are dev) by an `npm audit
+    --json` report's own count; under `--omit=dev` npm audits the rest. Raises
+    on anything that is not a report: npm writes its own failure as JSON too
+    -- `{"error": {...}}` where it found no lockfile, a `message` where the
+    registry did not answer -- and exits 1 for it as for a finding, so the
+    step reads the file whatever the exit, and a failure, having no
+    `vulnerabilities`, was read as a clean report."""
+    if not isinstance(report, dict):
+        raise AuditError("npm audit wrote no report")
+    if "error" in report or report.get("auditReportVersion") != 2:
+        err = report.get("error") if isinstance(report.get("error"), dict) else {}
+        said = " ".join(str(x) for x in (err.get("code"), err.get("summary"), report.get("message")) if x)
+        raise AuditError(f"npm audit wrote no report: {said or 'not an auditReportVersion 2'}")
+    meta = report.get("metadata")
+    deps = meta.get("dependencies") if isinstance(meta, dict) else None
+    if not isinstance(report.get("vulnerabilities"), dict) or not isinstance(deps, dict):
+        raise AuditError("npm audit's report lacks its vulnerabilities or its count of packages")
+    total, dev = deps.get("total"), deps.get("dev")
+    if type(total) is not int or type(dev) is not int or not 0 <= dev <= total:
+        raise AuditError(f"npm audit's report counts {total!r} packages, {dev!r} of them dev")
+    return total, dev
+
+
 def npm_findings(report, ignores):
     """High and critical advisories of an `npm audit --json` report that the
-    list does not cover. Transitive entries (string `via`) are the advisories
-    of another entry, so only the objects are read."""
+    list does not cover; a report that is not one raises (`npm_audited`).
+    Transitive entries (string `via`) are the advisories of another entry, so
+    only the objects are read."""
+    npm_audited(report)
     bad = []
-    for name, v in report.get("vulnerabilities", {}).items():
+    for name, v in report["vulnerabilities"].items():
         for via in v.get("via", []):
             if isinstance(via, dict) and via.get("severity") in ("high", "critical"):
                 ids = ADVISORY.findall(via.get("url", "")) + [str(via.get("source", ""))]
@@ -232,10 +258,23 @@ def main():
         if "--ignores" in args:
             print(f"{len(ignores)} ignore entries, none expired")
             return 0
-        for flag, fn, label in (("--npm-audit", npm_findings, "npm"), ("--nuget", nuget_findings, "nuget")):
-            if flag in args:
-                text = open(args[args.index(flag) + 1]).read()
-                return report(fn(json.loads(text) if flag == "--npm-audit" else text, ignores), label)
+        if "--npm-audit" in args:
+            # A green step says what it read: `--omit=dev` leaves out every
+            # package the lockfile flags dev, a peer that is a devDependency
+            # too among them, and with none left npm asks the registry nothing.
+            path, *where = args[args.index("--npm-audit") + 1:]
+            try:
+                with open(path) as f:
+                    audit = json.load(f)
+            except ValueError:
+                raise AuditError(f"npm audit wrote no JSON to {path}")
+            bad = npm_findings(audit, ignores)
+            total, dev = npm_audited(audit)
+            print(f"npm {' '.join(where[:1]) or path}: {total - dev} of {total} packages audited ({dev} dev, left out), "
+                  f"{len(bad)} high or critical outside the ignore list")
+            return report(bad, "npm")
+        if "--nuget" in args:
+            return report(nuget_findings(open(args[args.index("--nuget") + 1]).read(), ignores), "nuget")
         if "--govulncheck" in args:
             return report(govuln_findings(open(args[args.index("--govulncheck") + 1]).read(), ignores), "govulncheck")
         checked, bad = [], []
