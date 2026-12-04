@@ -16,9 +16,12 @@ measurement is the median of a `(family, cell, metric)` in
 value), appended to, never rewritten (a replaced run named in
 `results/superseded.tsv`), and `site/build.py` fails on one it does not hold;
 a figure no run has measured is a `hand` run on `hand-measured`, its commit
-the one that first wrote it. A bench's figure reaches a results file
-through `tools/bench_record.py`, as measured (`FENNECBENCH_RECORD`), never
-as printed. [A release's night](../../docs/design/benchmarks.md#the-night)
+the one that first wrote it. The build sweeps README.md, the home page,
+benchmarks.html and the `vs-*` pages (`unheld_figures`) and fails on a
+figure under no claim: one that is no measurement is a
+`figures.NOT_MEASURED` entry saying why, never a pattern loosened to pass.
+A bench's figure reaches a results file through `tools/bench_record.py`,
+as measured (`FENNECBENCH_RECORD`), never as printed. [A release's night](../../docs/design/benchmarks.md#the-night)
 (`ycsb/run-ab.sh`) measures the candidate and the release before in turns,
 pair by pair, both built by this tree's compiler pin, never one side on
 another night; the base's rows go to `results/base/`, which no page's

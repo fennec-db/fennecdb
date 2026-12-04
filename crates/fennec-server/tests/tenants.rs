@@ -275,3 +275,67 @@ fn a_tenants_waits_are_a_share_of_the_nodes_connections() {
     assert_eq!(held.status, 200, "{}", held.body);
     drop((acme, beta));
 }
+
+/// A tenant's hook secrets naming another file than the tenant's -- its
+/// file replaced by hand while the node was down -- are set aside as the
+/// node starts, and the line saying so asks its operator to set them again
+/// only onto a file that is the tenant's own: the node cannot tell a copy
+/// of the tenant's own file from another owner's file of the name, whose
+/// database the secrets would arm. A set that does not read asks nothing
+/// of the kind.
+#[test]
+fn a_set_naming_another_file_is_set_aside_asking_whose_the_file_is() {
+    let dir = tmp("tenants", "aside");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_str().unwrap();
+    let args = ["--admin-token", ADMIN, "--dir", path];
+    let server = start(&args);
+    let mut admin = server.http().with_token(ADMIN);
+    for t in ["acme", "beta"] {
+        let r = admin.ask("PUT", &format!("/_admin/tenants/{t}"), "");
+        assert_eq!(r.status, 201, "{t}: {}", r.body);
+        let mut c = server.http();
+        for q in [
+            "create collection orders (ref text @hash, status text)",
+            "create statement paid($order text from event.order) on hook stripe as set orders \
+             {status: 'paid'} where ref = $order and status = 'open' require 1",
+        ] {
+            run(&mut c, &format!("/t/{t}"), q);
+        }
+        let r = admin.ask(
+            "PUT",
+            &format!("/_admin/tenants/{t}/hooks/stripe"),
+            &format!(r#"{{"scheme":"stripe","secrets":["whsec_{t}"],"tolerance":"5m"}}"#),
+        );
+        assert_eq!(r.status, 200, "{t}: {}", r.body);
+    }
+    let _ = server.terminate();
+    // acme's file replaced by a copy, another file; beta's set cut short.
+    let file = dir.join("acme.fennec");
+    let copy = dir.join("acme.copy");
+    std::fs::copy(&file, &copy).unwrap();
+    std::fs::rename(&copy, &file).unwrap();
+    std::fs::write(dir.join("beta.hooks"), "1").unwrap();
+    let server = start(&args);
+    let asked = "set them again from it only if the file there is the tenant's own";
+    // The line of `t`'s set aside, which the start writes before it
+    // listens.
+    let said = |t: &str| {
+        let log = server.log.lock().unwrap();
+        let line = log.lines().find(|l| {
+            l.starts_with(&format!("tenant `{t}`'s hook secrets ")) && l.contains("set aside as")
+        });
+        line.unwrap_or_else(|| panic!("{t}: {log}")).to_string()
+    };
+    let acme = said("acme");
+    assert!(
+        acme.contains("name another file than the tenant's") && acme.contains(asked),
+        "{acme}"
+    );
+    let beta = said("beta");
+    assert!(!beta.contains(asked), "{beta}");
+    let kept = std::fs::read_to_string(dir.join("acme.hooks.unread")).unwrap();
+    assert!(kept.contains("whsec_acme"), "set aside whole: {kept}");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

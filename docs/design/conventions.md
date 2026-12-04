@@ -1,6 +1,6 @@
 # Conventions
 
-The long form of the test and docs conventions [CLAUDE.md](../../CLAUDE.md) lists under *Conventions*: where tests live and which run alone, a test that fails on one run, a browser's launch and a page's reload, the clock, ports, what a change a user meets owes the docs, the fuzzing of every parser of untrusted bytes, why each `unsafe` block is sound and the sanitized tests that hold it, and how a secret is compared and a primitive held to its vectors. They hold no invariant of the code, so [README.md](README.md#the-original-order) does not number them. Each section below is a bullet moved word for word from CLAUDE.md, which keeps its rule in a sentence or two; those on test binaries, fuzzing, unsafe code and secrets are now kept by [crates/CLAUDE.md](../../crates/CLAUDE.md).
+The long form of the test and docs conventions [CLAUDE.md](../../CLAUDE.md) lists under *Conventions*: where tests live and which run alone, a test that fails on one run, a browser's launch and a page's reload, the clock, ports, what a change a user meets owes the docs, the fuzzing of every parser of untrusted bytes, why each `unsafe` block is sound and the sanitized and interpreted tests that hold it, and how a secret is compared and a primitive held to its vectors. They hold no invariant of the code, so [README.md](README.md#the-original-order) does not number them. Each section below is a bullet moved word for word from CLAUDE.md, which keeps its rule in a sentence or two; those on test binaries, fuzzing, unsafe code and secrets are now kept by [crates/CLAUDE.md](../../crates/CLAUDE.md).
 
 ## Test binaries
 
@@ -64,6 +64,27 @@ Rust, JS and Python alike. The program-dependent checks in
 installs none of them (a Mac image has swiftc, an Ubuntu one not), and a developer's machine
 without one skips only that language's syntax check of a generated file. The Windows jobs run `cargo test`
 by hand, outside `make test`, and are not counted yet.
+
+The guard is held by taking the module away, since a run that built it
+never meets it: PR #604 tried it on one suite by hand, and no CI run had
+`web/fennec.wasm` missing. The last step of `test (ubuntu-latest)` that
+reads the module moves it aside, runs `make test-js` -- `make test`'s own
+JS command, so a suite it gains is held with the rest -- and passes only if
+that fails, a suite saying `CI needs web/fennec.wasm (make wasm)`, with
+node's summary saying `skipped 0`; then the module is put back. The suites
+that read no module run whole again beside the ones that throw, which is
+its cost, some ten seconds. Its first run, before it landed, found one
+suite that skipped before it failed: `web/fennec.file.test.js` asked for
+the module where it asks for the binaries, after its first 23 tests, and
+node reported those skipped before the suite failed at that line; it asks
+before its first test now. Not held so: the modules without the indexes
+(`fennec-lite.wasm`, `fennec-min.wasm`) and the binaries, each asked for
+by the same `needs`. Outside `make test`, `integrations/cloudflare/`'s
+`example.test.js`, `entry.test.js` and `worker.test.js` throw under CI
+without what they need; its `test.js` and the React, LangChain.js and AI
+SDK suites the integrations job runs still skip themselves there, with no
+guard and no count, as the Grafana data source's Go test of a live server
+does.
 
 ## Reruns
 
@@ -239,7 +260,9 @@ ours -- a kernel laying out more of the address space at random than the
 sanitizer's shadow memory leaves room for has done so to ASan before -- and
 a merge queue held by that holds every change (a red `sanitize` is read and
 fixed in a change of its own, and a release waits for a green one:
-RELEASING.md); and a job is left out until it has passed on main: a new job
+RELEASING.md), and `miri` ([below](#miri)) beside it, the same nightly's
+interpreter, read and waited for as `sanitize` is; and a job is left out
+until it has passed on main: a new job
 until the merge group that brought it has. `perf (instructions)` was left
 out until the gate's holdout had a green run on main, and is required since
 2026-11-21 ([benchmarks.md](benchmarks.md#the-gate)). A job skipped by an `if:` reports success
@@ -383,6 +406,23 @@ none while a connection its listener accepted was open or closing, so a
 stand-in node closed after it answered keeps its port while the test holds
 that connection or has just closed it.
 
+A Python server a test starts binds without the resolver. CI run 47369108230
+(`windows (release zip, x86_64)`, pull request #719, 2026-12-04) failed at
+`site/test_install.ps1` with "the test server wrote no port in 30 s", the
+pull request's change a version tool. `HTTPServer.server_bind` calls
+`socket.getfqdn` on the address it bound, a reverse lookup of 127.0.0.1
+through the machine's resolver that nothing in these tests reads: the same
+server took 35 s to bind on a developer's Mac, where the wait was for a name
+and not for the port. Every Python server a test or a tool of ours starts
+(`site/test_install.sh` and `.ps1`, `tools/release-bins.sh`,
+`deploy/drill/test_drill.py`, `crates/fennec-bench/browser/serve.py`) is a
+`ThreadingHTTPServer` whose `server_bind` is `TCPServer`'s, setting
+`server_name` and `server_port` from the bound address; no wait was
+lengthened. With `socket.getfqdn` patched to sleep 5 s the stock class takes
+5 s to bind and this one under a millisecond. `site/build.py --serve` binds a
+plain `socketserver.TCPServer`, which never looks the name up, and the
+Makefile's `python3 -m http.server` is a developer's convenience.
+
 ## Docs a change owes
 
 A change that adds or alters something a user meets says so where a user
@@ -433,7 +473,17 @@ node's stream of every tenant as its archiver reads it, whole or a few
 bytes a read; its
 seeds hold the two findings that came before it, a count of writes
 wrapping its message and writes of a terabyte announced,
-[replication.md](replication.md#replication)). `make fuzz`
+[replication.md](replication.md#replication)), `tail` (a `.fennec` file's
+records after its image walked as a reopened primary walks them to send
+a replica behind it -- `engine::tail_find`, `tail_find_from`, `tail_read`,
+a land joined with the spills it names into one block record -- the walk
+from a place it reached held to the walk from the image's end) and
+`times` (`<file>.times` read beside the database file's bytes as a
+reopened primary reads it: `Head::decode`, the newest entry from the
+hint, `read_slot`, each entry held to the bytes it names; the first byte
+says whether its head's CRC and its entries' checks are made anew,
+`times::resum`, so that a mutation reaches past them,
+[replication.md](replication.md#a-reopened-primarys-records)). `make fuzz`
 lists them, `make fuzz TARGET=<name>` runs one; a new parser of untrusted
 bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
@@ -885,6 +935,117 @@ the job and the nightly's date beside `Cargo.lock` and
 AddressSanitizer's flags, the registry's crates among it, and never a
 stable build's `target/`. The nightly itself is installed each run.
 
+## Miri
+
+The `unsafe` code that calls nothing outside Rust runs its tests under
+Miri, the interpreter a nightly ships: `make miri` (`tools/miri.sh`), CI's
+`miri` job, is `cargo miri test` on the Makefile's `FUZZ_NIGHTLY`, the
+fuzzer's dated nightly with its `miri` and `rust-src` components (`make
+miri-toolchain`). Where AddressSanitizer watches a compiled program's
+blocks, Miri reads each step against the language's rules: a pointer used
+past what it was made from or beside a reference that claims its place
+(Stacked Borrows), memory read before it was written, a value no type
+holds, two threads at one place with no lock between them, a block never
+freed. A report ends the run, failed. It needs no CPU of its target, so
+both legs run on any host, CI's x86-64 runner and a Mac alike:
+
+- **x86_64-unknown-linux-gnu**, built with `-Ctarget-feature=+sse4.2`:
+  fennec-core's CRC instruction, the lanes of `value::held` and
+  `held_copy`, a graph's arena restored a share at a time, the number
+  writers' unchecked digits and a stream's lists (`--lib` and `--test
+  all`'s `changes::held_lists`), the codec, which the plan names though it
+  holds no `unsafe` block; fennec-abi's reading of the vectors and lists a
+  caller hands beside the JSON; fennec-wasm's exports, called natively as a
+  page calls them, each buffer `fennec_alloc`'s own
+  (`a_pages_buffers_go_through_the_exports`, whose loads adopt an image's
+  index, `store::adopt_shares`); and fennec-ffi's C ABI, each function at
+  its edges (`tests/bounds.rs`, as under ASan), `fennec_open` at what it
+  refuses before it opens a file.
+- **aarch64-unknown-linux-gnu**, built with `-Ctarget-feature=+crc`:
+  fennec-core's own again where aarch64 writes its own -- the CRC
+  instruction, `held`'s lanes, the NEON kernels held to the scalar strips.
+
+The target feature is named to the build because Miri's CPU has none a
+build did not name: detection at run time finds nothing, and the CRC's
+table would answer where the instruction is what the test is for. Miri's
+floats are the host's (`-Zmiri-deterministic-floats`): left alone it adds
+an error in the last place to what Rust leaves unspecified (`powi`, the
+transcendental functions), which the tests holding our numbers to the
+standard library's bit for bit are written against
+(`codec::tests::half_precision_roundtrip` takes 2^-24 from `powi`) and
+which says nothing of memory. Every crate's tests run isolated -- no file,
+no clock, no variable of the machine's -- but fennec-ffi's, which see the
+clock (`-Zmiri-disable-isolation`): the native library asks the time a
+schema is compared at.
+
+*What it reaches*, of the 457 `unsafe` blocks and impls `tools/lints_check.py`
+counts, 284 outside tests, examples, benchmarks and the fuzzer, found as
+the sanitized tests' sites were, by a probe never committed (each site
+said its number the first time a process reached it):
+
+| Module | Sites | Miri runs a test through |
+|---|---|---|
+| fennec-core `crc.rs` | 3 | 2: the instruction on each target. Not its detection at run time on an aarch64 built without `crc`, which an interpreter's CPU never answers. |
+| fennec-core `value.rs` | 9 | 6: `held` and `held_copy`, x86-64's lanes, aarch64's `reach`. Not aarch64's `copy_reach` (2), whose store is `vst1q_u8_x4`, an intrinsic Miri has no model of, nor wasm32's (1). |
+| fennec-core `vector.rs` | 13 | 11: every NEON kernel's call, the arena's `set_len` after its shares. Not `prefetch`, an instruction written in assembly, nor `Rows::row`, wasm32's. |
+| fennec-core `engine.rs`, `json.rs`, `num.rs`, `store.rs` | 4 | 4. |
+| fennec-core `fs.rs`, `fs/release.rs`, `cache.rs`, `times.rs` | 41 | 0: the mapping, the times' among them, `fcntl`, `fstatfs`, `getrusage`, Mach's calls. Miri maps no file and calls no function it has no model of. |
+| fennec-core `fs/windows.rs`, `fs/windows/map.rs` | 31 | 0: Windows'. |
+| fennec-wasm `lib.rs` | 27 | 27, its tests' own 14 among them. |
+| fennec-ffi `lib.rs` | 32 | 31. Not `fennec_open`'s write of its handle, which follows an open: the file is locked (`F_SETLK`) and mapped. Its read of the path and its write of the answer are reached by what it refuses first. |
+| fennec-ffi `jni.rs` | 55 | 12, by its unit tests over a function table of their own. The rest need a JVM. |
+| fennec-abi `lock.rs` | 8 | 0: `fcntl`, `flock`, kernel32. |
+| fennec-http, fennec-server, fennec-shard, fennec-wire, fennec-import, the shell | 61 | 0: sockets, `poll`, `getrandom`, signals, ACLs, the user switch. Seven call nothing outside Rust and are not run either: the box a feed sets once and reads with no lock (`OnceBox` in `fennec-http/src/replication.rs`, three), in a crate the run does not take, and the buffer a message's or an answer's length allocates (`zeroed` in `fennec-wire/src/proto.rs` and `fennec-shard/src/upstream.rs`), whose one test each builds 20 MiB a byte at a time and asks the allocator for a gibibyte or a petabyte, which an interpreter would take. |
+
+*What it leaves out* is named in `tools/miri.sh`, each test with its
+reason beside it, and falls under three heads. What Miri cannot run:
+whatever locks or maps a file or asks the kernel, so every test over a
+file; on aarch64 a graph's walk, which prefetches (`prfm`), and
+`held_copy`'s lanes. What no test of a native build reaches: the browser
+module's wasm32 paths, the JNI functions past their unit tests. And the
+sweeps, which take an interpreter some hundreds of times what they take a
+CPU: the CRC against its definition over 245 KiB (210 s interpreted for
+aarch64 on an M-series Mac and 290 for x86-64, and its lanes are safe
+code -- the `unsafe` is the call, which `the_published_values` makes), the
+f32, f16, int8 and four-at-a-time kernels at every length to 70 over 10 to
+30 rounds (past 240 s each), `held` and `held_copy` at every place of 79
+lengths (past 600 s), and five of the codec's and the JSON reader's (past
+100 s each). The test job runs those
+compiled; for Miri a quick test of the same code stands in -- the sweeps'
+own bodies handed a strip and its tail once
+(`f32_and_f16_kernels_match_at_a_strip_and_its_tail`,
+`four_at_a_time_is_one_at_a_time_at_a_strip_and_its_tail`), the lanes at a
+block's ends (`a_block_is_held_through_the_lanes_as_its_components_answer`,
+`a_block_is_copied_through_the_lanes_as_its_components_answer`) -- so a
+new site of `unsafe` code Miri can run owes a test Miri finishes in
+seconds, named in `tools/miri.sh`. A test over a file is split the same
+way where part of it opens none: `fennec_open`'s one test was skipped
+whole at first, and with it the only reads of that function's path and
+writes of its answer, two of its three sites, which a review found. The
+four calls it refuses before it locks anything -- no path, a NULL with the
+largest length, no handle, a path that is not UTF-8 -- are a test of their
+own (`an_open_is_refused_before_it_touches_a_file`), named beside the
+skip; a path read one byte too long there, which the test job's build
+passes, is Miri's report. A name there that no test bears any more
+fails the run before any test of its crate is interpreted: a renamed test
+is not left out in silence.
+
+Its first run, on an M-series Mac on 2026-12-04, found nothing: 80 tests,
+no report, in 208 s and, the machine busier, 246, the two libraries Miri
+builds for itself 26 s each before them. CI's first (run 47387585434) took
+8 minutes 17 seconds, the nightly's install 9 s of them and each library
+23: fennec-core's x86-64 leg three and a half minutes, its aarch64 leg two,
+the other three crates a minute between them. It is no required check, for
+`sanitize`'s reason
+([above](#reruns)) and one more -- Miri builds those libraries from sources
+crates.io serves at each run -- and it runs as `sanitize` does: for a pull
+request, a push to main, the schedule and a dispatch, never for a merge
+group, skipping its tests where a change touches no crate, `tools/miri.sh`,
+the Makefile, a manifest or `ci.yml`. Bounded at 30 minutes, expected
+within 10: nothing is cached, the nightly, Miri and its libraries
+installed and built each run, under a minute of it.
+A release waits for a green one at its commit (RELEASING.md).
+
 ## Coverage
 
 `.github/workflows/coverage.yml` runs weekly (Wednesday 03:41 UTC) and by
@@ -907,8 +1068,8 @@ by the tool or the workflow: a percentage measures how much code ran, not
 whether its behaviour is right, and a bar such as 85% would be arbitrary and
 steer toward tests that execute lines without asserting anything. What
 guards the boundary modules is their fuzz targets ([Fuzzing](#fuzzing)); the
-report shows where a target or a test reaches little. Miri is a separate
-item; the sanitized tests are [above](#sanitizers).
+report shows where a target or a test reaches little. The sanitized
+tests and the interpreted ones are [above](#sanitizers).
 
 *The boundary list is data at the top of `tools/coverage_report.py`*
 (`BOUNDARIES`): each module with one line saying what untrusted bytes it
@@ -1120,7 +1281,15 @@ says `null` until `python3 tools/api_compat.py --freeze 1.0` (once, at the
 tag; it needs the dumps current and no entry for a release not made), and
 until then an entry's release is `"1.0"`; after it, a break is a major
 version above the frozen one, and `make version` refuses 1.0.0 or later while
-the baselines are not frozen. The header is read
+the baselines are not frozen. A candidate of 1.0.0 is written without the
+freeze (`tools/version.py`'s `guard`): by semver's order `1.0.0-rc.N` comes
+before 1.0.0, it carries no promise, and the freeze is the 1.0 tag's own
+step, so what holds a candidate's API is this check on its commit; a later
+version's candidate (`1.0.1-rc.1`, `1.1.0-rc.1`) comes after the freeze and
+is refused without it, as its release is. Refusing a candidate until the
+freeze was the alternative: the baselines would have been frozen before
+the first candidate, and a break a candidate then showed to be needed
+would have been a major version above 1.0. The header is read
 as macros (one under an `#if` carries its condition) and prototypes (return
 type, each parameter's type and name, in order; whitespace and comments do
 not count). The `.d.ts` files are read by

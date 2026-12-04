@@ -111,7 +111,32 @@ commit and date those of when the figure was first published, not of a
 build that measured it; the release
 candidates' nights replace those rows with measured runs ([the night](#the-night)).
 `tools/bench_record.py` appends a run's values in the schema, a bench's
-as it measured them (`make requests-bench RECORD=<run id>`). Docker's VM syncs a
+as it measured them (`make requests-bench RECORD=<run id>`). A claim holds
+what it names and nothing else: every claim passed while 23 measured figures
+stood on those pages under none (the mirror's two latencies, the 4-writer
+cells, three nDCG scores, a ratio of sizes that had gone from 21 to 13), so
+the build sweeps the pages too (`sweep_report`) and fails on a number
+written like a measurement -- a unit of time, size or rate however it is
+written (`400 MB/s`, `40 milliseconds`, `3s`, `1,234 ms`), a ratio's, a
+score's decimal point, a numeric cell -- that neither a claim's group covers
+nor `figures.NOT_MEASURED` names with the reason it is none: a version, a
+limit, a setting of the run. The scripts that draw the home page's scenes
+are swept for a number with a unit (the hero's log line drew the round
+trip's 0.022 ms under no claim beside the page's own held cell), and a
+passing build prints the sweep's counts and files, so its log tells a sweep
+that found nothing from one that did not run. Out of its reach: a figure
+spelled in words, a count with no unit outside a numeric cell, what stands
+in code (a flag's value: reading it would ask an entry of every example)
+and a number a script computes. A ratio a page draws from two held figures is
+computed from them (`figures.RATIOS`), and what a cell did on a day whose
+runs were replaced is held to that day's lines, which stay in the file
+(`ycsbwas:<date>:...`). Rejected: an allowlist by number alone (the same
+`1` is a lease in one sentence and a percentage in the next; an entry is a
+pattern over its sentence, and fails once it matches nothing or excuses
+nothing), and sweeping every page of the docs at once (the sweep finds
+some 500 figures under no claim on benchmarks-requests, -text and -vector
+alone, which their dated note covers until a night measures them).
+Docker's VM syncs a
 write in 0.08-0.10 ms where the Mac's `F_FULLFSYNC` takes 3.9
 (`ycsb/fsync.txt`), so the durable server comparison is `server-docker`
 against PostgreSQL and MongoDB, all in the VM, the native server beside
@@ -4046,7 +4071,7 @@ sides, only 231 a call would bring it to +1%. `perf (instructions)` stayed
 a check no merge required until the corrected workflow had a green run on
 main (the holdout's, 43709604383); since 2026-11-21 it is required, one of
 the 38 checks every merge group passes, `size (browser module)` and
-`sanitize` left out ([conventions.md](conventions.md#reruns)).
+`sanitize` left out, and `miri` since #731 ([conventions.md](conventions.md#reruns)).
 
 Those runs were the compiler's the gate built with then, 1.99.1. The third
 on main (45307241987, at a1a0348c, 2026-11-24, dispatched minutes after

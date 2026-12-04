@@ -6,7 +6,8 @@ name: fennecdb
 arch: ${NFPM_ARCH}
 platform: linux
 version: ${NFPM_VERSION}
-# 0.2.0-rc1 becomes 0.2.0~rc1, which sorts before 0.2.0 as a pre-release must.
+# A candidate's 0.2.0-rc.1 becomes 0.2.0~rc.1, which sorts before 0.2.0 as a
+# pre-release must.
 version_schema: semver
 release: "1"
 section: database

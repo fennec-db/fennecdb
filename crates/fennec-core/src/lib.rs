@@ -66,6 +66,8 @@ pub mod cache;
 pub mod fs;
 #[cfg(all(feature = "std-fs", unix))]
 mod synclog;
+#[cfg(all(feature = "std-fs", unix, target_pointer_width = "64"))]
+pub mod times;
 
 pub mod prelude {
     pub use crate::changes::{ChangeLog, Since};

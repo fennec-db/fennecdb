@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -96,8 +97,18 @@ def spread(s):
     return f"p50 {ms(s['p50'])}, mean {ms(s['mean'])}, at most {ms(s['max'])}"
 
 
+class Bound(http.server.ThreadingHTTPServer):
+    # HTTPServer.server_bind calls socket.getfqdn on the address it bound, a
+    # reverse lookup nothing here reads. Where the resolver is slow it took
+    # 35 s on a developer's Mac, and CI run 47369108230 gave up waiting 30 s
+    # for the port file. Binding without it waits for the port alone.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Bound(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://localhost:{server.server_address[1]}/{PAGE}"
     print(f"serving {url}", flush=True)

@@ -194,8 +194,10 @@ request is read off, 2 s at most and 512 a process at most (a quarter of
 `LimitNOFILE` where that is fewer): count 512 more descriptors, a node's
 and a router's alike. Each tenant a node has open holds three on Linux: its
 file, its sync log and its `<tenant>.fennec.lock` (on macOS, which keeps no
-sync log, 500 open tenants held 1 006 descriptors, 506 before the lock), so
-the tenants `--idle-close` lets stay open count too.
+sync log, 500 open tenants held 1 006 descriptors, 506 before the lock) --
+four where the node has a `--replication-token`, the times of its
+writes beside the file (`<tenant>.fennec.times`) -- so the tenants
+`--idle-close` lets stay open count too.
 `FennecConnectionsNearCeiling` fires at four fifths. A router's ceiling (its
 default, 1 000) is its clients' and the regions' relays.
 `FennecNoThreadForConnection` fires once a process could make no thread for
@@ -751,11 +753,13 @@ and the replica goes elsewhere. It is looked at as below, and the move is
 run again once it is gone.
 
 **Remove `<t>.instance` when you replace a tenant's file by hand.** The
-identity is bound to the file's device, inode and birth time; where the
-node reads no birth time -- every Linux release binary, and file systems
-keeping none -- or the node that wrote the sidecar read none, to its device
-and inode alone, and a file copied into place after
-an `rm` may be given
+identity is bound to the file's inode and birth time (on Windows its
+volume too; on Linux and macOS never its device number, which a restart
+may change -- a volume attached again, disks probed in another order);
+where the node reads no birth time -- every Linux release binary, and file
+systems keeping none -- or the node that wrote the sidecar read none, to
+its inode alone, and a file copied into place after an `rm`, or one of
+another file system a link is pointed at, may be given
 the inode of the one it replaced -- and with the sidecar kept, its
 identity, which a router's reclaim or follow would then act on. Every way
 the node removes or replaces a file, and `fennec restore` and `fennec
@@ -925,8 +929,9 @@ until every node runs the release. Upgrading from 0.2.0, drop no field
 node's compact -- its `--auto-compact` too -- takes a dropped field's place
 out of its documents and tells no copy, so a 1.x standby of a 0.2.0
 primary takes an image at the next write, and a 0.2.0 standby of a 1.x
-primary reads every later write of that collection a field late, which a
-failover onto it makes the tenant's. Where a drop cannot wait, run the
+primary reads every later write of that collection a field late -- and,
+from the primary's next `alter` of it, its older rows a field early
+instead -- which a failover onto it makes the tenant's. Where a drop cannot wait, run the
 0.2.0 nodes with `--auto-compact off`, and no `compact` on their tenants,
 until they are upgraded (docs/design/compatibility.md, *A 0.2.0 node and
 a compact*).
@@ -1265,19 +1270,29 @@ account alone, and another account is refused it -- and the command with it
 file the folder's rules do not reach), where on Linux the directory's write
 permission is enough.
 
-**A tenant's hook secrets set aside**: a node that cannot read a tenant's
-`<t>.hooks` as it starts -- cut short or changed by hand, written by a later
-release and met after a downgrade, or its tenant's file not looked at for
-another reason than its not being there (a directory the node may not
-search, an I/O error) -- renames it `<t>.hooks.unread` (`.unread.2` and on,
-never over one) and logs ``tenant `<t>`'s hook secrets ...: set aside as
-<path>, which nothing reads``; the tenant's hooks are answered 401 until set
-again. Only a tenant's file that is not there makes its set one to put away.
+**A tenant's hook secrets set aside**: a node that does not take a
+tenant's `<t>.hooks` as the tenant's -- cut short or changed by hand,
+written by a later release and met after a downgrade, naming another file
+than the tenant's or none (the file replaced or removed by hand), or its
+tenant's file not looked at (a directory the node may not search, an I/O
+error) -- as it starts, as the tenant opens or before a hook of it is
+changed, renames it `<t>.hooks.unread` (`.unread.2` and on, never over
+one) and logs ``tenant `<t>`'s hook secrets ...: set aside as <path>, which
+nothing reads``; the tenant's hooks are answered 401 until set again.
 The file holds the secrets, mode 0600 (on Windows an ACL granting the node's
 account alone). Nothing reads or removes it: it stays through a delete and a
 re-creation of the tenant, and on the source node of a move, which does not
-carry it. Read the secrets from it, set the hooks again through the router
-(`PUT /_shard/tenants/<t>/hooks/<h>`), then remove it by hand; `ls
+carry it. Its secrets go back only onto the file they were written for:
+the node cannot tell a tenant's own file, restored or copied by hand, from
+another owner's file of the name -- the tenant deleted and its name
+created again for someone else -- and set again onto that one, the first
+owner's sender's events are taken into the second owner's database. A
+line saying the set names another file than the tenant's, or none, says
+``set them again from it only if the file there is the tenant's own``.
+Read the secrets from it and set the hooks again through the router (`PUT
+/_shard/tenants/<t>/hooks/<h>`) only if the file now at `<t>.fennec` is
+the tenant's own and the tenant was not deleted after the set was set
+aside; then remove it by hand, unused otherwise. `ls
 "$FENNEC_DIR"/*.hooks.unread*` finds every one.
 
 **The weekly restore**, from the bucket and on a machine of no role, as a

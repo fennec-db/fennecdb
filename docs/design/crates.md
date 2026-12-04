@@ -1419,8 +1419,10 @@ holds each entry's `rustc -V` to the file's release and, on Linux, to the
 as the image job's build stage resolves it: a difference stops the release
 before its draft, whose notes open with the compiler. The size job's summary
 names the compiler each side was built by (`size_report.py`, the base by its
-own toolchain file), and `site/build.py` names the one beside the sizes it
-holds.
+own toolchain file), `site/build.py` names the one beside the sizes it
+holds, in the test job, and the build job writes `rustc -V` before it
+builds what a release ships: three logs of one pull request's run, one
+line each to hold to the others.
 
 Each stable release is taken, one pull request a bump, carrying in its
 body `make wasm-sizes`, the size report, `make instr-compare` and `make
@@ -1451,4 +1453,4 @@ release could ship a compiler no CI run of its commit used; setting
 leaves the file out of the image's build and two places naming the release
 with nothing holding them alike; `X.Y`, which rustup follows to its newest
 patch, moving as `stable` does if less often; a nightly, which only a
-scheduled or sanitizer job takes, pinned to a date.
+scheduled, sanitizer or Miri job takes, pinned to a date.

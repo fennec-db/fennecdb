@@ -6947,6 +6947,19 @@ mod tests {
     /// pattern go through them.
     #[test]
     fn f32_and_f16_kernels_match_the_scalar_strips() {
+        f32_and_f16_kernels((0..70).chain([767, 768, 1536]), 30);
+    }
+
+    /// The same once over a strip, its tail and the lengths beside them:
+    /// what an interpreter reads in seconds (`make miri`,
+    /// docs/design/conventions.md#miri), where the sweep above takes one
+    /// minutes.
+    #[test]
+    fn f32_and_f16_kernels_match_at_a_strip_and_its_tail() {
+        f32_and_f16_kernels([0, 1, 7, 8, 9, 16, 17, 33], 1);
+    }
+
+    fn f32_and_f16_kernels(lens: impl IntoIterator<Item = usize>, rounds: usize) {
         let mut x = 0x2545_f491_4f6c_dd1du64;
         let mut next = move || {
             x ^= x << 13;
@@ -6956,8 +6969,8 @@ mod tests {
         };
         let odd = [0.0, -0.0, 1e-40, -1e-40, 3.0e38, -65504.0, 1e-8, 1.0];
         let same = |a: f32, b: f32| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
-        for len in (0..70).chain([767, 768, 1536]) {
-            for _ in 0..30 {
+        for len in lens {
+            for _ in 0..rounds {
                 let mut f = |_| match next() % 16 {
                     0 => odd[(next() % odd.len() as u64) as usize],
                     _ => (next() % 20_001) as f32 / 10_000.0 - 1.0,
@@ -6998,6 +7011,20 @@ mod tests {
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[test]
     fn four_at_a_time_is_one_at_a_time() {
+        four_at_a_time((0..70).chain([767, 768, 1536]), 10);
+    }
+
+    /// The same once over a strip, its tail and the lengths beside them,
+    /// for an interpreter (`make miri`), as
+    /// `f32_and_f16_kernels_match_at_a_strip_and_its_tail` is.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[test]
+    fn four_at_a_time_is_one_at_a_time_at_a_strip_and_its_tail() {
+        four_at_a_time([0, 1, 7, 8, 9, 16, 17, 33], 1);
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    fn four_at_a_time(lens: impl IntoIterator<Item = usize>, rounds: usize) {
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = move || {
             x ^= x << 13;
@@ -7007,8 +7034,8 @@ mod tests {
         };
         let odd = [0.0, -0.0, 1e-40, -1e-40, 3.0e38, -65504.0, 1e-8, 1.0];
         let same = |a: f32, b: f32| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
-        for len in (0..70).chain([767, 768, 1536]) {
-            for _ in 0..10 {
+        for len in lens {
+            for _ in 0..rounds {
                 let mut f = |_| match next() % 16 {
                     0 => odd[(next() % odd.len() as u64) as usize],
                     _ => (next() % 20_001) as f32 / 10_000.0 - 1.0,

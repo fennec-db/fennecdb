@@ -7,9 +7,10 @@
 //!
 //! **Bound to its file, as `.instance` is.** The sidecar's first line names
 //! the file it was written for -- its device, inode and birth time
-//! ([`crate::instance::binding`]), the birth time held only where the node
-//! that wrote it and the one reading it both read one
-//! ([`crate::instance::same`]: 0.2.0's Linux binary, musl, reads none) --
+//! ([`crate::instance::binding`]) -- held to its inode, to its birth time
+//! only where the node that wrote it and the one reading it both read one
+//! (0.2.0's Linux binary, musl, reads none), and on a Unix never to its
+//! device, which a restart may number anew ([`crate::instance::same`]);
 //! and every way of fennec's that makes,
 //! removes or replaces a tenant's file puts it away first, synced: a
 //! create, an install, a follow, a delete, a reclaim, `fennec restore`,
@@ -17,18 +18,22 @@
 //! One naming another file is never adopted: read as the node starts, or
 //! held in memory as the tenant opens -- a file a restore put in its place
 //! under a running node, whose memory no `fennec restore` reaches -- it is
-//! put away and logged ([`Store::opened`]), and an event verified before
-//! that open against the set put away is the one 401
-//! ([`Store::is_current`]). So a set a deleted tenant left -- a failed
-//! remove, a crash between two removals, a binary from before -- never
-//! arms a later tenant of its name. The node's own renames -- a `compact`,
-//! a checkpoint, a follower taking its primary's image -- carry the binding
-//! to the file they made, from the binding the open found alone: at the
-//! tenant's close and the node's shutdown, as `.instance`'s, at a
-//! follower's hello, which comes once its image is in place, and at the
-//! tick after a compact ([`Store::rebind`]). A promotion keeps it; a
-//! follow drops it, and the router sends the set again once the copy
-//! follows.
+//! out of memory, its sidecar set aside and logged ([`Store::opened`],
+//! [`Store::set_aside`]), and an event verified before that open against
+//! the set no longer held is the one 401 ([`Store::is_current`]). So a set
+//! a deleted tenant left -- a failed remove, a crash between two removals,
+//! a binary from before -- never arms a later tenant of its name; and set
+//! aside, never removed, a set a binding judged wrongly keeps its secrets
+//! for its operator, of which no router keeps a copy -- its line asking
+//! that they be set again from it only onto a file that is the tenant's
+//! own, which the node cannot tell from another owner's. The node's own
+//! renames -- a `compact`, a checkpoint, a follower taking its primary's
+//! image -- carry the binding to the file they made, from the binding the
+//! open found alone: at the tenant's close and the node's shutdown, as
+//! `.instance`'s, at a follower's hello, which comes once its image is in
+//! place, and at the tick after a compact ([`Store::rebind`]). A promotion
+//! keeps it; a follow drops it, and the router sends the set again once the
+//! copy follows.
 //!
 //! **Set by the node's admin token alone.** `PUT
 //! /_admin/tenants/<t>/hooks/<name>` (`{scheme, secrets, keep, tolerance,
@@ -50,13 +55,13 @@
 //! the set as `hook-secrets` answers it, which [`Store::install`]'s reader
 //! reads. A later layout raises the number, which this one reads as no
 //! set. One that does not read -- that layout, a file cut short or changed
-//! by hand, a rule another binary reads otherwise -- or whose tenant's file
-//! could not be looked at for another reason than its not being there, is
-//! set aside as `<t>.hooks.unread`, never removed nor written over
-//! ([`Store::set_aside`]): no router keeps a secret, so it may be the only
-//! copy. A `github` hook 0.2.0 saved with `key delivery` reads, kept as it
-//! was and its events refused ([`hooks::Hook::delivery`]), its listings
-//! saying it is not armed ([`Store::armed`]).
+//! by hand, a rule another binary reads otherwise -- one naming another
+//! file than the tenant's or none, and one whose tenant's file could not be
+//! looked at, is set aside as `<t>.hooks.unread`, never removed nor written
+//! over ([`Store::set_aside`]): no router keeps a secret, so it may be the
+//! only copy. A `github` hook 0.2.0 saved with `key delivery` reads, kept
+//! as it was and its events refused ([`hooks::Hook::delivery`]), its
+//! listings saying it is not armed ([`Store::armed`]).
 
 use crate::crypto::HmacKey;
 use crate::hooks::{self, Check, Hook, Scheme, CEILING};
@@ -121,16 +126,30 @@ pub struct Store {
 /// the entry it changes.
 type Changing<'a> = MutexGuard<'a, ()>;
 
-/// Why a sidecar was not taken as the node started.
+/// Why a sidecar is not taken as the tenant's, each set aside, never
+/// removed ([`Store::set_aside`]), and said apart in its log line.
+#[derive(Clone, Copy)]
 enum Unread {
-    /// Bound to another file than the tenant's, or to none -- no file at
-    /// the tenant's place, `NotFound` alone: a set no longer the tenant's,
-    /// put away ([`Store::forget`]).
-    Bound(&'static str),
-    /// It does not read, or the tenant's file could not be looked at: set
-    /// aside, never removed ([`Store::set_aside`]).
+    /// It does not read, or the tenant's file could not be looked at:
+    /// nothing says it is not the tenant's set.
     Unread(&'static str),
+    /// It names another file than the tenant's, or none: the tenant's own
+    /// file restored or copied by hand, or a compact a power loss kept
+    /// from rebinding -- or another owner's file of the name, made after
+    /// the tenant went, into which the set's secrets, set again, would
+    /// verify the first owner's deliveries. The node cannot tell which;
+    /// its log line asks the operator to ([`ASKED`]).
+    Bound(&'static str),
 }
+
+/// What the line setting aside a set naming another file, or none, asks of
+/// its operator, who alone can tell the tenant's own file from another
+/// owner's: set again onto another's, the set arms the very tenant its
+/// binding refused. Until such a set was set aside rather than unlinked, a
+/// set aside was only ever the tenant's, and the runbook's "set the hooks
+/// again from it" asked nothing more.
+const ASKED: &str = "set them again from it only if the file there is the tenant's own, \
+                     restored or copied, and remove it if the file is another owner's";
 
 struct Entry {
     set: Arc<Set>,
@@ -178,11 +197,11 @@ impl Verified {
 
 impl Store {
     /// The node's store over `dir`, each `<tenant>.hooks` there read and
-    /// held to the file it names: one naming another, or none, put away and
-    /// logged; one that does not read set aside, logged, never removed
-    /// ([`Self::set_aside`]); a sidecar a crash left half written removed, a
-    /// device's name passed over, said. Refused where the system's randomness cannot be
-    /// read: a stand-in key is never the clock's.
+    /// held to the file it names: one naming another, or none, or that does
+    /// not read, set aside, logged, never removed ([`Self::set_aside`]); a
+    /// sidecar a crash left half written removed, a device's name passed
+    /// over, said. Refused where the system's randomness cannot be read: a
+    /// stand-in key is never the clock's.
     pub fn open(dir: &Path) -> io::Result<Store> {
         let key = hooks::stand_in().map_err(io::Error::other)?;
         let store = Store {
@@ -221,8 +240,7 @@ impl Store {
                     refusing(name, &entry.set);
                     store.write_map().insert(name.to_string(), entry);
                 }
-                Err(Unread::Bound(why)) => store.forget(&store.changing(), name, why),
-                Err(Unread::Unread(why)) => store.set_aside(&store.changing(), name, why),
+                Err(why) => store.set_aside(&store.changing(), name, why),
             }
         }
         if !store.read_map().is_empty() {
@@ -342,24 +360,22 @@ impl Store {
             return Err(Unread::Unread("name no file it can read"));
         };
         let bound = (dev, ino, born);
+        // A set naming another file than the one at the tenant's place, or
+        // none, is no longer the tenant's as far as this node can tell; an
+        // error but `NotFound` -- a directory on the way the node may not
+        // search, a file where a directory should be, a link that loops, an
+        // I/O error that passes -- says nothing of whose it is. Each is set
+        // aside, never removed: no router keeps a secret, and a judgment
+        // gone wrong -- a device a restart numbered anew, compared until
+        // #730's review found it -- unlinked the only copy. On Windows the
+        // binding is read through an open asking no access, which no other
+        // handle's sharing refuses (`fennec_abi::lock::file_id`).
         match instance::binding(&self.file(name)) {
             Ok(now) if instance::same(bound, now) => {}
             Ok(_) => return Err(Unread::Bound("name another file than the tenant's")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(Unread::Bound("lie beside no file of the tenant"))
             }
-            // Only a file that is not there says the set is no longer the
-            // tenant's. Any other error -- a directory on the way the node
-            // may not search, a file where a directory should be, a link
-            // that loops, an I/O error that passes -- says nothing of whose
-            // it is, and the tenant's file may be there as it was: removing
-            // the sidecar then lost what may be the only copy of its
-            // secrets, which no router keeps. Set aside as one that does not
-            // read. On Windows the binding is read through an open of the
-            // file asking no access, which no other handle's sharing refuses
-            // (`fennec_abi::lock::file_id`): a file or a directory not found
-            // is `NotFound`, put away; access denied -- an ACL, a file
-            // pending its deletion -- sets it aside.
             Err(_) => return Err(Unread::Unread("name a file the node could not look at")),
         }
         // The version line is a reader's: the set holds its own.
@@ -386,7 +402,7 @@ impl Store {
     /// Writes `name`'s sidecar beside and renames it into place, synced: a
     /// set a router was told is held must survive a power loss, and a
     /// binding carried past a rename of the node's own lost to one would
-    /// name the file before, the set put away at the next start. Readable
+    /// name the file before, which the next start sets aside. Readable
     /// by the node's user alone.
     fn write(&self, name: &str, text: &str) -> io::Result<()> {
         let path = self.path(name);
@@ -428,31 +444,29 @@ impl Store {
         remove(&self.path(name))
     }
 
-    /// Puts `name`'s set away from disk, then memory, saying why: one naming
-    /// another file than the tenant's, or none -- a set no longer the
-    /// tenant's, whose secrets must arm no later file of the name.
-    fn forget(&self, _: &Changing<'_>, name: &str, why: &str) {
-        crate::log!(
-            "tenant `{name}`'s hook secrets {why}: put away, and its hooks answer 401 until \
-             they are set again"
-        );
-        if let Err(e) = self.unlink(name) {
-            crate::log!("tenant `{name}`'s hook secrets could not be put away: {e}");
-        }
-        self.write_map().remove(name);
-    }
-
-    /// Sets `name`'s sidecar aside, out of memory, where it does not read --
-    /// cut short or changed by hand, of a later layout after a downgrade,
-    /// refused by a rule another binary reads otherwise -- renamed to
-    /// `<name>.hooks.unread` (`.unread.2` and on where one is there), synced,
-    /// and said where. Never removed nor left for a `PUT` to write over: it
-    /// may hold the only copy of a secret, which no router keeps, and 0.2.0's
-    /// `key delivery` read so was its tenant's every secret removed. Nothing
-    /// reads a file set aside, so it arms nothing; its operator reads it,
-    /// sets the hooks again and removes it. One that cannot be renamed is
-    /// left where it is, unread, and said: a `PUT` then writes over it.
-    fn set_aside(&self, _: &Changing<'_>, name: &str, why: &str) {
+    /// Sets `name`'s sidecar aside, out of memory, where it is not taken as
+    /// the tenant's: it does not read -- cut short or changed by hand, of a
+    /// later layout after a downgrade, refused by a rule another binary
+    /// reads otherwise -- or it names another file than the tenant's, or
+    /// none, as the node starts or the tenant opens ([`Self::opened`],
+    /// [`Self::settle`]). Renamed to `<name>.hooks.unread` (`.unread.2` and
+    /// on where one is there), synced, and said where. Never removed nor
+    /// left for a `PUT` to write over: it may hold the only copy of a
+    /// secret, which no router keeps -- 0.2.0's `key delivery` read so, and
+    /// every set of a node a restart gave another device number, were their
+    /// tenants' every secret removed. Nothing reads a file set aside, so it
+    /// arms nothing, as one unlinked would: no later file of the name is
+    /// armed by it. Its operator reads it, sets the hooks again and removes
+    /// it -- one naming another file or none set again only onto a file
+    /// that is the tenant's own, which its line asks ([`ASKED`]). One that
+    /// cannot be renamed is left where it is, unread, and said: a `PUT`
+    /// then writes over it; one no longer there -- a restore put it away
+    /// before the open met its set in memory -- is said so.
+    fn set_aside(&self, _: &Changing<'_>, name: &str, why: Unread) {
+        let (why, asked) = match why {
+            Unread::Unread(why) => (why, String::new()),
+            Unread::Bound(why) => (why, format!("; {ASKED}")),
+        };
         let path = self.path(name);
         let moved = (1..=1000)
             .map(|n| match n {
@@ -469,12 +483,16 @@ impl Store {
         match moved {
             Ok(aside) => crate::log!(
                 "tenant `{name}`'s hook secrets {why}: set aside as {}, which nothing reads, \
-                 and its hooks answer 401 until they are set again",
+                 and its hooks answer 401 until they are set again{asked}",
                 aside.display()
+            ),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => crate::log!(
+                "tenant `{name}`'s hook secrets {why}: none on disk, put away from memory, and \
+                 its hooks answer 401 until they are set again"
             ),
             Err(e) => crate::log!(
                 "tenant `{name}`'s hook secrets {why}, and could not be set aside: {e}; left \
-                 unread, and its hooks answer 401 until they are set again"
+                 unread, and its hooks answer 401 until they are set again{asked}"
             ),
         }
         self.write_map().remove(name);
@@ -494,10 +512,11 @@ impl Store {
 
     /// Tenant `name`'s file opened, open `open` of it, found as `at` before
     /// anything here could rename it: the set is that open's where it names
-    /// that file, and put away otherwise -- one a file put in its place
-    /// left, `fennec restore`, `backup --force` or `unseal` under the
-    /// running node, or a hand, whose memory no such tool reaches. Asked
-    /// under the tenant's slot. A tenant holding no set pays a map's look.
+    /// that file, and out of memory otherwise, its sidecar set aside -- one
+    /// a file put in its place left, `fennec restore`, `backup --force` or
+    /// `unseal` under the running node, or a hand, whose memory no such
+    /// tool reaches. Asked under the tenant's slot. A tenant holding no set
+    /// pays a map's look.
     pub(crate) fn opened(&self, name: &str, at: Option<Binding>, open: u64) {
         if !self.holds(name) {
             return;
@@ -513,14 +532,18 @@ impl Store {
                 return;
             }
         }
-        self.forget(&changing, name, "name another file than the one opened");
+        self.set_aside(
+            &changing,
+            name,
+            Unread::Bound("name another file than the one opened"),
+        );
     }
 
     /// Before a change or a read of `name`'s set through the admin routes,
     /// under its slot, `open` the tenant's open (0 where it is closed): a
     /// set naming another file than the one there -- a restore over the
-    /// closed tenant -- is put away first, never changed, exported or
-    /// carried onto the file that took its place.
+    /// closed tenant, a hand -- is set aside first, never changed, exported
+    /// or carried onto the file that took its place.
     pub(crate) fn settle(&self, name: &str, open: u64) {
         let Some((bound, held)) = self.read_map().get(name).map(|e| (e.bound, e.held)) else {
             return;
@@ -530,10 +553,10 @@ impl Store {
             open => held == open,
         };
         if !mine {
-            self.forget(
+            self.set_aside(
                 &self.changing(),
                 name,
-                "name another file than the tenant's",
+                Unread::Bound("name another file than the tenant's"),
             );
         }
     }
@@ -546,7 +569,7 @@ impl Store {
     /// that open did not find bound to its file, or set, is not carried; nor
     /// one replaced between the `stat` and the write -- a delete, a create,
     /// a `PUT` -- which its own writing bound. Synced: a binding lost to a
-    /// power loss names the file before, which the next start puts away. A
+    /// power loss names the file before, which the next start sets aside. A
     /// tenant holding no set pays a map's look.
     pub(crate) fn rebind(&self, name: &str, open: u64) {
         if !self.holds(name) {

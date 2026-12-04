@@ -246,11 +246,15 @@ tenant. <b>Remove <code>&lt;tenant&gt;.instance</code> when you replace a
 tenant's file by hand.</b> Where the node reads no birth time — every Linux
 release binary of fennecdb, and file systems keeping none — or the node
 that wrote the sidecar read none, the identity is bound to the file's
-device and inode, so a node moved between a release's Linux binary and a
+inode alone, so a node moved between a release's Linux binary and a
 build of your own keeps its tenants' identities and hook secrets; a file
 put in place may then be given the inode of the one it replaced; every way the node and <code>fennec restore</code> or
 <code>fennec backup --force</code> remove or replace a file removes it
-first. On Windows it is bound to the file's volume and its id there too,
+first. On Linux and macOS the file's device number is no part of it: a
+restart may give a volume another — attached again, its disks probed in
+another order — and the node keeps every identity and hook secret through
+it. On Windows it is bound to the file's volume, whose serial the volume
+keeps, and its id there too,
 as NTFS gives a file renamed into the place the creation time of the one it
 replaced; on FAT32 and exFAT a file's id is its place in the directory,
 which a file made by hand at the name may take, so keep a node's directory

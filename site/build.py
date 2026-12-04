@@ -722,7 +722,9 @@ CLAIMS = [
     ("site/content/download.html", r"Embedded in the binary: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
     ("README.md", r"\*\*Runtime size\*\* \| (\d+) KB gzip wasm", "kb_gz", 0),
     ("README.md", r"gzip wasm \+ (\d+) KB gzip client", "kb_client_gz", 0),
-    ("README.md", r"fennec-server:(\d+\.\d+\.\d+)", "version", 0),
+    # A candidate's tag whole (`1.0.0-rc.1`, which tools/version.py writes
+    # there as it does a release's): its three numbers alone never equal it.
+    ("README.md", r"fennec-server:(\d+\.\d+\.\d+(?:-rc\.\d+)?)", "version", 0),
     ("README.md", r"(\d+) KB of gzipped WebAssembly and", "kb_gz", 0),
     ("README.md", r"as (\d+) KB of\s+gzipped WebAssembly", "kb_gz", 0),
     ("README.md", r"and an? (\d+) KB gzipped client", "kb_client_gz", 0),
@@ -750,20 +752,27 @@ CLAIMS = [
     (BENCH_SIZE,
      r'the client</td><td class="n">\d+ KB</td><td class="n">\d+ KB</td><td class="n">(\d+) KB</td>',
      "kb_client_gz", 0),
+    # Both places the page says it: the first breaks its line between the
+    # figure and "brotli", and a pattern that wanted them on one line held
+    # the second alone while the first stood 11 KB behind.
     (BENCH_SIZE,
-     r"browser pays is\s*\n?\s*<b>(\d+) KB brotli</b>", "kb_br_all", 0),
-    # The comparison pages set the module beside another engine's files.
+     r"browser pays is\s+<b>(\d+) KB\s+brotli</b>", "kb_br_all", 0),
+    # The comparison pages set the module beside another engine's files,
+    # under the version the build writes there (`{{version}}`), a
+    # candidate's `1.0.0-rc.1` as a release's: read as digits and periods
+    # alone, these four matched nothing at one and the build CI runs
+    # refused the pull request writing it (tools/test_version.py).
     ("site/content/docs/vs-sqlite.html",
-     r'<code>fennec\.wasm</code> [\d.]+</td><td class="n"><b>(\d+) KB</b>', "kb_br", 0),
+     r'<code>fennec\.wasm</code> [\d.]+(?:-rc\.\d+)?</td><td class="n"><b>(\d+) KB</b>', "kb_br", 0),
     ("site/content/docs/vs-sqlite.html",
-     r'<code>fennec\.wasm</code> [\d.]+</td><td class="n"><b>\d+ KB</b></td><td class="n"><b>(\d+) KB</b>',
+     r'<code>fennec\.wasm</code> [\d.]+(?:-rc\.\d+)?</td><td class="n"><b>\d+ KB</b></td><td class="n"><b>(\d+) KB</b>',
      "kb_gz", 0),
     ("site/content/docs/vs-sqlite.html",
      r"<tr><td>Browser module, brotli</td>\s*<td>(\d+) KB", "kb_br", 0),
     ("site/content/docs/vs-pglite.html",
-     r'<code>fennec\.wasm</code> [\d.]+</td><td class="n"><b>(\d+) KB</b>', "kb_br", 0),
+     r'<code>fennec\.wasm</code> [\d.]+(?:-rc\.\d+)?</td><td class="n"><b>(\d+) KB</b>', "kb_br", 0),
     ("site/content/docs/vs-pglite.html",
-     r'<code>fennec\.wasm</code> [\d.]+</td><td class="n"><b>\d+ KB</b></td><td class="n"><b>(\d+) KB</b>',
+     r'<code>fennec\.wasm</code> [\d.]+(?:-rc\.\d+)?</td><td class="n"><b>\d+ KB</b></td><td class="n"><b>(\d+) KB</b>',
      "kb_gz", 0),
     ("site/content/docs/vs-pglite.html",
      r"<tr><td>Download, brotli</td>\s*<td>(\d+) KB", "kb_br", 0),
@@ -840,6 +849,10 @@ CLAIMS = [
     ("site/content/docs/server.html", r"The image is <b>([\d.]+) MB</b> on\s+amd64", "mb_image", 0),
     ("site/content/download.html", r"fennec-server(?:</code>)? alone, (\d+) MB on amd64", "mb_image", 0),
     ("site/content/download.html", r'<p class="dl-fig"><b>(\d+) MB</b> the amd64 image', "mb_image", 0),
+    # The Install page's two, which no claim named: they said 7 MB of an
+    # image whose one file had grown to 8.6.
+    ("site/content/docs/install.html", r"<code>fennec-server</code> alone, (\d+) MB</td>", "mb_image", 0),
+    ("site/content/docs/install.html", r"no shell, no\s+libc, (\d+) MB\.", "mb_image", 0),
     ("site/content/docs/build.html", r"<code>--profile cli --no-default-features</code>: (\d+) KB on x86-64 Linux", "kb_bin_small", 0),
     ("site/content/docs/import.html", r"<code>fennec</code> is (\d+) KB on x86-64 Linux", "kb_bin_fennec", 0),
     ("site/content/docs/import.html", r"and (\d+) KB without its default features \(<code>make small</code>\)", "kb_bin_small", 0),
@@ -952,6 +965,11 @@ CLAIMS = [
     ("site/content/docs/mobile.html", r'Linux x86-64, with the JNI functions</td><td class="n">([\d.]+) MB', "ffi:x86_64-unknown-linux-gnu", 0),
     ("docs/design/native-and-sync.md", r"([\d.]+) MB stripped on aarch64-apple-darwin", "ffi:aarch64-apple-darwin", 0),
     ("docs/design/native-and-sync.md", r"aarch64-apple-darwin, ([\d.]+) on\s+x86_64 Linux with JNI", "ffi:x86_64-unknown-linux-gnu", 0),
+    # The scenarios both sync runners are held to, counted from the file: the
+    # home page said 88 and the mobile page 112 of its 119.
+    ("site/content/index.html", r"are both held to</dt><dd><b>(\d+)</b>", "scenarios", 0),
+    ("site/content/docs/mobile.html", r"(\d+) scenarios of shapes, writes, answers and server events", "scenarios", 0),
+    ("docs/design/native-and-sync.md", r"says what both do: (\d+) scenarios", "scenarios", 0),
 ]
 
 
@@ -1169,14 +1187,70 @@ def res_facts():
     return out
 
 
+# What a YCSB cell did on a day whose runs a later night replaced
+# (`ycsbwas:<date>:<system>:<mode>:<workload>:<threads>`): a page that says
+# what a cell read before a change, or on another day, quotes a median the
+# current one has left behind. The lines are still in results/ycsb.tsv,
+# superseded and in no current median, so the figure is held to them: the
+# median of that day's runs of the cell, each run its last line of the day.
+def ycsb_was_facts():
+    wanted = {fact for _, _, fact in figures.YCSB if fact.startswith("ycsbwas:")}
+    if not wanted:
+        return {}
+    latest = {}
+    for r in result_rows():
+        if r["family"] == "ycsb" and r["metric"] in ("ops_s", "failed", "env_failed"):
+            latest[(r["date"], r["cell"], r["run"], r["metric"])] = r["value"]
+    runs = {}
+    for (date, cell, run, metric), v in latest.items():
+        if metric != "ops_s" or any(latest.get((date, cell, run, f), "0").strip() in ("1", "1.0")
+                                    for f in ("failed", "env_failed")):
+            continue
+        try:
+            runs.setdefault(f"ycsbwas:{date}:{cell}", []).append(float(v))
+        except ValueError:
+            pass
+    return {fact: sorted(v)[len(v) // 2] for fact, v in runs.items() if fact in wanted}
+
+
+# A ratio a page draws from two figures (`figures.RATIOS`) is computed from
+# the two facts, so it moves with them: "about 21 times fennecdb's module"
+# stood on vs-pglite.html while the module grew from 174 KB to 292 and the
+# ratio fell to 13, each size beside it held and the sentence held by
+# nothing. `lead_pct` is how far the first is ahead of the second, in
+# percent; `times` the first over the second.
+RATIO_KINDS = {
+    "lead_pct": (lambda a, b: (a / b - 1) * 100, "%"),
+    "times": (lambda a, b: a / b, " times"),
+}
+
+
+def ratio_fact(kind, over, under):
+    return f"ratio:{kind}:{over} over {under}"
+
+
+def ratio_units(ratios):
+    return {fact: RATIO_KINDS[fact.split(":")[1]][1] for fact in ratios}
+
+
+def ratio_facts(truth):
+    """Each ratio of `figures.RATIOS` whose two facts `truth` holds."""
+    out = {}
+    for _, _, kind, over, under in figures.RATIOS:
+        a, b = truth.get(over), truth.get(under)
+        if a is not None and b:
+            out[ratio_fact(kind, over, under)] = RATIO_KINDS[kind][0](a, b)
+    return out
+
+
 # What the bench's figures give: every fact with the unit a drifted claim is
 # reported in, and the prefixes that say a fact is one of them.
-BENCH_FACTS = ("ycsb:", "ycsbms:", "redis:", "rt:", "res:")
+BENCH_FACTS = ("ycsb:", "ycsbwas:", "ycsbms:", "redis:", "rt:", "res:")
 SIZE_FACTS = ("ffi:", "sz:")
 
 
 def bench_facts():
-    ycsb = ycsb_facts()
+    ycsb = {**ycsb_facts(), **ycsb_was_facts()}
     latency = {**ycsb_latency_facts(), **round_trip_facts()}
     counts = redis_facts()
     # The counts are of cells; a page says `none` for how many Redis led in.
@@ -1439,8 +1513,20 @@ def studio_gz():
     return total / 1024
 
 
+SYNC_SCENARIOS = os.path.join(REPO, "integrations", "sync-scenarios.json")
+
+
+def sync_scenarios():
+    """How many scenarios both sync runners are held to: the file's, every
+    one of which `make sync-scenarios-check` asks both to have passed."""
+    with open(SYNC_SCENARIOS, encoding="utf-8") as f:
+        return len(json.load(f)["scenarios"])
+
+
 FFI_SIZES = os.path.join(REPO, "integrations", "ffi-sizes.md")
 WASM_SIZES = os.path.join(REPO, "crates", "fennec-wasm", "sizes.json")
+# The features the design file counts as plugins, extras one kind of app needs.
+EXTRAS = ("geo", "collate", "sparse", "analytics")
 
 
 def size_facts():
@@ -1448,7 +1534,8 @@ def size_facts():
     measurement: the native library's in MB (`ffi:<target>`, CI's own table,
     held to a fresh run by integrations/ffi_sizes_check.py) and the browser
     module's in KB (`sz:...`, `make wasm-sizes JSON=1`, regenerated at each
-    release), which a page quotes to the digit it writes."""
+    release; `sz:share:...` a part's share of the module's code, in
+    percent), which a page quotes to the digit it writes."""
     truth = {}
     if os.path.exists(FFI_SIZES):
         for target, nbytes in FFI_ROW.findall(open(FFI_SIZES, encoding="utf-8").read()):
@@ -1462,6 +1549,11 @@ def size_facts():
             for way in ("added", "saved"):
                 for k, v in row[way].items():
                     truth[f"sz:{f}:{way}:{k}"] = v / 1024
+        # The plugins of docs/design/browser-module.md's rule, what leaving
+        # each out of the full module saves, and the core that is left.
+        truth["sz:extras:brotli"] = sum(truth[f"sz:{f}:saved:brotli"] for f in EXTRAS if f"sz:{f}:saved:brotli" in truth)
+        truth["sz:core:brotli"] = truth["sz:full:brotli"] - truth["sz:extras:brotli"]
+        truth["sz:share:extras"] = 100 * truth["sz:extras:brotli"] / truth["sz:full:brotli"]
         code = rec["code"]
         truth["sz:code"] = code["code"] / 1024
         truth["sz:data"] = code["data"] / 1024
@@ -1485,7 +1577,13 @@ def size_facts():
         truth["sz:std:hashmap"] = group(std, r"^std: HashMap$")
         truth["sz:std:fmt"] = group(std, r"^std: core::fmt, the rest$")
         truth["sz:std:rest"] = truth["sz:std"] - sum(truth[f"sz:std:{n}"] for n in ("vec", "sort", "hashmap", "fmt"))
-    return truth, {k: " MB" if k.startswith("ffi:") else " KB" for k in truth}
+        # Each row's share of the code, which the table writes beside its KB:
+        # computed from the same parts, so a share cannot stay behind the
+        # figure it is a share of (three did, by 0.1 to 0.5 of a point).
+        for k in [k for k in truth if k.startswith(("sz:own", "sz:std"))]:
+            truth["sz:share:" + k[len("sz:"):]] = 100 * truth[k] / truth["sz:code"]
+    unit = lambda k: " MB" if k.startswith("ffi:") else "%" if k.startswith("sz:share:") else " KB"
+    return truth, {k: unit(k) for k in truth}
 
 
 # sizes.json is committed from a release's measurement, so nothing else holds
@@ -1547,10 +1645,14 @@ def check_claims():
         bench, bench_unit = bench_facts()
         sizes, sizes_unit = size_facts()
         binaries, binaries_unit = binary_facts()
-        unit = {**bench_unit, **sizes_unit, **binaries_unit, "kb_studio_gz": " KB"}
-        return claims_against({**bench, **sizes, **binaries, "kb_studio_gz": studio_gz()}, unit,
+        truth = {**bench, **sizes, **binaries, "kb_studio_gz": studio_gz(), "scenarios": sync_scenarios()}
+        # The ratios both of whose figures need no module.
+        ratios = ratio_facts(truth)
+        unit = {**bench_unit, **sizes_unit, **binaries_unit, "kb_studio_gz": " KB",
+                "scenarios": " scenarios", **ratio_units(ratios)}
+        return claims_against({**truth, **ratios}, unit,
                               lambda f: f.startswith(BENCH_FACTS + SIZE_FACTS) or f in binaries
-                              or f == "kb_studio_gz")
+                              or f in ("kb_studio_gz", "scenarios") or f in ratios)
     size = os.path.getsize(wasm)
     wasm_gz, wasm_br = compressed(wasm)
     # The client is fennec.js and the two modules it imports, as a page loads
@@ -1595,15 +1697,18 @@ def check_claims():
         # has shipped.
         "version": workspace_version(),
         "kb_studio_gz": studio_gz(),
+        "scenarios": sync_scenarios(),
     }
     bench, bench_unit = bench_facts()
     sizes, sizes_unit = size_facts()
     binaries, binaries_unit = binary_facts()
-    unit = {"glue": " lines", "version": "", "bytes": " bytes"}
+    unit = {"glue": " lines", "version": "", "bytes": " bytes", "scenarios": " scenarios"}
     # Every size fact is in KB; without a default the report of a drifted
     # size died on a KeyError instead of saying which file drifted.
     unit = {**{k: " KB" for k in truth}, **bench_unit, **sizes_unit, **binaries_unit, **unit}
-    return (claims_against({**truth, **bench, **sizes, **binaries}, unit, lambda f: True)
+    truth = {**truth, **bench, **sizes, **binaries}
+    ratios = ratio_facts(truth)
+    return (claims_against({**truth, **ratios}, {**unit, **ratio_units(ratios)}, lambda f: True)
             + wasm_sizes_drift({"full": wasm, "none": web("fennec-min.wasm")}))
 
 
@@ -1760,6 +1865,8 @@ PARTS_ROWS = [
     ("<code>Vec</code>, <code>String</code>, <code>Box</code>", "sz:std:vec"), ("the sort", "sz:std:sort"),
     ("<code>HashMap</code>", "sz:std:hashmap"), ("<code>core::fmt</code>", "sz:std:fmt"),
 ]
+# "the rest" of each group, by the first cell of the row above it.
+REST_ROWS = [("<code>@sorted</code>", "sz:own:rest"), ("<code>core::fmt</code>", "sz:std:rest")]
 DESIGN = "docs/design/browser-module.md"
 
 
@@ -1783,6 +1890,16 @@ def size_claims(truth):
         (DESIGN, r"brotli, against [\d.]+ and ([\d.]+) with\s+every one", "sz:full:brotli", 0),
         (DESIGN, r"smallest module is\s+(\d+) KB brotli", "sz:none:brotli", 0),
         (DESIGN, r"the schema check ([\d.]+) and [\d.]+\.", "sz:schema:added:brotli", 0),
+        # The sentence that weighs the plugins against the core: it stood at
+        # 223, 21 and 9% of 244 while the lines above it said 292.0.
+        (DESIGN, r"the core is about (\d+) KB brotli", "sz:core:brotli", 0),
+        (DESIGN, r"and the extras about (\d+) together", "sz:extras:brotli", 0),
+        (DESIGN, r"together \(`geo`\s+([\d.]+),", "sz:geo:saved:brotli", 0),
+        (DESIGN, r"together \(`geo`\s+[\d.]+, `collate` ([\d.]+),", "sz:collate:saved:brotli", 0),
+        (DESIGN, r"`collate` [\d.]+, `sparse` ([\d.]+),", "sz:sparse:saved:brotli", 0),
+        (DESIGN, r"`bucket` and the sketches ([\d.]+)\)", "sz:analytics:saved:brotli", 0),
+        (DESIGN, r"sketches [\d.]+\), (\d+)% of\s+the full module's", "sz:share:extras", 0),
+        (DESIGN, r"% of\s+the full module's (\d+):", "sz:full:brotli", 0),
         (DESIGN, r"the schema check [\d.]+ and ([\d.]+)\.", "sz:schema:saved:brotli", 0),
         ("docs/design/js-client.md", r"the schema\s+check, ([\d.]+) KB brotli\)", "sz:full:brotli", 0),
         ("web/README.md", r"`FEATURES=none SCHEMA=0` for none \(([\d.]+) KB\s+brotli against", "sz:none:brotli", 0),
@@ -1802,16 +1919,34 @@ def size_claims(truth):
                 (DESIGN, rf"`{f}`\s+([\d.]+)\s+and\s+[\d.]+", f"sz:{f}:added:brotli", 0),
                 (DESIGN, rf"`{f}`\s+[\d.]+\s+and\s+([\d.]+)", f"sz:{f}:saved:brotli", 0),
             ]
-    for label, fact in PARTS_ROWS:
-        out.append((BENCH_SIZE, re.escape(f"<tr><td>{label}</td>") + r'<td class="n">(?:<b>)?([\d.]+)', fact, 0))
+    # The table of the code by crate: each row's KB and its share of the
+    # code. The two rows of "the rest" are told apart by the row above each.
+    kb = r'<td class="n">(?:<b>)?([\d.]+)'
+    share = r'<td class="n">(?:<b>)?[\d.]+(?:</b>)?</td><td class="n">(?:<b>)?([\d.]+)%'
+    rows = [(re.escape(f"<tr><td>{label}</td>"), fact) for label, fact in PARTS_ROWS]
+    rows += [(re.escape(f"<tr><td>{above}</td>") + r"[^\n]*</tr>\s*<tr><td>the rest</td>", fact)
+             for above, fact in REST_ROWS]
+    for head, fact in rows:
+        out.append((BENCH_SIZE, head + kb, fact, 0))
+        out.append((BENCH_SIZE, head + share, "sz:share:" + fact[len("sz:"):], 0))
     return out
+
+
+RATIO_CLAIMS = [(rel, pattern, ratio_fact(kind, over, under), 0)
+                for rel, pattern, kind, over, under in figures.RATIOS]
+
+
+def all_claims(truth):
+    """Every claim there is, `(file, pattern, fact, tol)`: the lists above and
+    the ones made from what `truth` holds (the full YCSB grid, the sizes)."""
+    return (CLAIMS + SIZE_PAGE_CLAIMS + YCSB_PAGE_CLAIMS + FIGURE_CLAIMS + RATIO_CLAIMS
+            + ycsb_grid_claims(truth) + size_claims(truth))
 
 
 def claims_against(truth, unit, wanted):
     """The CLAIMS whose fact `wanted` takes, each held to `truth`."""
     problems = []
-    for rel, pattern, fact, tol in (CLAIMS + SIZE_PAGE_CLAIMS + YCSB_PAGE_CLAIMS + FIGURE_CLAIMS
-                                    + ycsb_grid_claims(truth) + size_claims(truth)):
+    for rel, pattern, fact, tol in all_claims(truth):
         if not wanted(fact):
             continue
         path = os.path.join(REPO, rel)
@@ -1836,7 +1971,9 @@ def claims_against(truth, unit, wanted):
             why = ("a binary tools/size-budgets.json does not hold"
                    if fact.startswith(("kb_bin_", "mb_image")) else why)
             why = ("a YCSB cell crates/fennec-bench/results/ycsb.tsv does not hold"
-                   if fact.startswith(("ycsb:", "ycsbms:", "redis:")) else
+                   if fact.startswith(("ycsb:", "ycsbwas:", "ycsbms:", "redis:")) else
+                   f"a ratio ({fact[len('ratio:'):]}) one of whose figures this build does not hold"
+                   if fact.startswith("ratio:") else
                    "a figure crates/fennec-bench/results/requests.tsv does not hold"
                    if fact.startswith("rt:") else
                    f"a result ({fact[4:].rpartition('|')[0]}) crates/fennec-bench/results/ does not hold"
@@ -1849,7 +1986,7 @@ def claims_against(truth, unit, wanted):
             written, want = m.group(1), truth[fact]
             if fact == "version":
                 drifted = written != want
-            elif fact.startswith("ycsb:"):
+            elif fact.startswith(("ycsb:", "ycsbwas:")):
                 # Thousands a second, to the last digit written.
                 places = len(written.partition(".")[2])
                 room = 0.5 * 10 ** -places + tol + 1e-9
@@ -1872,6 +2009,11 @@ def claims_against(truth, unit, wanted):
                 drifted = abs(float(text) - want / scale) > room
                 want = f"{want / scale:.{places}f}"
                 written = text
+            elif fact.startswith("ratio:"):
+                # A ratio of two held figures, to the last digit written.
+                places = len(written.partition(".")[2])
+                drifted = abs(float(written) - want) > 0.5 * 10 ** -places + tol + 1e-9
+                want = f"{want:.{places}f}"
             elif fact.startswith("redis:"):
                 # A count of cells; a page says `none` for zero.
                 said = 0 if written == "none" else int(written)
@@ -1902,6 +2044,219 @@ def claims_against(truth, unit, wanted):
                 else:
                     problems.append(f"{rel}:{line}: says {written}{unit[fact]}, it is {want}{unit[fact]}")
     return problems
+
+
+# ---- the sweep: a measured figure no claim names
+#
+# A claim holds the figure it names and nothing else, so the checks above
+# cannot report a figure written into a page with no claim beside it: every
+# claim passed while 23 measured figures stood on the pages below under
+# none, one a ratio the module's growth had taken from 21 to 13. The sweep
+# reads those pages as built, takes for a measured figure whatever is
+# written like one (`figures_in`), and fails the build on each that neither
+# a claim's group covers nor `figures.NOT_MEASURED` names with the reason it
+# is no measurement: a version, a limit, a setting of a run. Out of its
+# reach, and named so in site/README.md: a figure spelled in words ("a
+# tenth of a millisecond"), outside a numeric cell a count with no unit
+# ("135 500 words"), what stands in code (`--sync 250 ms`, a flag's value)
+# and a number a script computes rather than writes.
+SWEPT = ("README.md", "site/content/index.html", BENCH)
+SWEPT_DOCS = "vs-"
+# A scene the home page draws is on the page with no trace in its source:
+# the hero's log line said 0.022 ms under no claim beside the page's own
+# cell of the same round trip, which was held. The two scripts that draw
+# the scenes are read for what they write (`_MASK_JS`).
+SWEPT_SCRIPTS = ("site/hero.js", "site/motion.js")
+
+
+def swept_pages():
+    """The files whose every measured figure is under a claim: README.md, the
+    home page, the benchmarks overview, each comparison page and the scripts
+    that draw the home page's scenes."""
+    docs = os.path.join(ROOT, "content", "docs")
+    return list(SWEPT) + sorted(f"site/content/docs/{n}" for n in os.listdir(docs)
+                                if n.startswith(SWEPT_DOCS) and n.endswith(".html")) + list(SWEPT_SCRIPTS)
+
+
+# A number as the pages write one: its thousands apart by one space (plain,
+# no-break or thin) or by a comma, a decimal part.
+_NUMBER = r"\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+# Not the tail of a name, a path, a parameter or another number: x86_64,
+# /64, $1, k1=1.2, x86-64. A sign may stand before it.
+_BEFORE = r"(?<![\w.,/#$@=])(?<!\w[-\u2212])"
+# A unit says what a number is whatever stands before it (p50=0.16 ms), and
+# so does a numeric cell, where one more of a run stands behind a slash
+# (252/487/516).
+_BEFORE_UNIT = r"(?<![\w.,/#$@])(?<!\w[-\u2212])"
+_BEFORE_IN_CELL = r"(?:(?<![\w.,/#$@])|(?<=\d/))(?<!\w[-\u2212])"
+_MANY = r"(?:(?:k|thousand|million|billion)\s)?"
+_UNIT = (
+    # time and size, alone or over something (400 MB/s, 3 ms/op), a rate
+    # and a ratio's word
+    r"\s?(?:(?:ns|µs|μs|us|ms|msec|secs?|mins?|hrs?|(?:nano|micro|milli)?seconds?|minutes?|hours?|days?"
+    r"|bytes?|[kKMGT]i?[Bb])(?:/[A-Za-zµμ]+)?"
+    rf"|{_MANY}[a-z]*/(?:s|sec|second|ms|min|minute|h|hour)|[KMG]bit(?:/s)?"
+    rf"|{_MANY}(?:[a-z]+\s)?(?:a|per)\s(?:second|sec|minute|hour)"
+    r"|times|-fold|percent|orders?\sof\smagnitude)(?![\w/])"
+    # one letter, apart from its number or not: 0.3 s, 545 k and 545k, 3s
+    # but not the 1990s
+    r"|\s?(?:h|k|K|M)(?![\w/])|\s[sB](?![\w/])|(?<!(?<![\d.])[12]\d\d0)s(?![\w/])"
+    r"|\s?%"
+    # 3× and 5.25x, not 100 000 × 128
+    r"|\s?[×xX](?!\w|\s?\d)")
+# Figures that share a unit: 63.5–79 ms, 5 to 6 times, 252 → 516/s.
+_JOIN = r"(?:\s?[–-]\s?|\s?→\s?|\s?/\s?|,\s|\s(?:to|and|or)\s)"
+_FIGURE = re.compile(rf"{_BEFORE_UNIT}((?:{_NUMBER})(?:{_JOIN}(?:{_NUMBER}))*)({_UNIT})")
+_DECIMAL = re.compile(rf"{_BEFORE}(\d+\.\d+)(?!\w|\.\d)")
+_AGAINST = re.compile(rf"\b(?:against|rather\sthan|versus)\s+(?:[\w.-]+(?:'s|’s|&rsquo;s)\s+)?"
+                      rf"({_NUMBER})(?!\w|\.\d)")
+_ANY = re.compile(rf"{_BEFORE_IN_CELL}({_NUMBER})(?!\w|\.\d)")
+_CELL = re.compile(r'<td class="n">[\s\S]*?</td>|<dd><b>[\s\S]*?</b>')
+# What is not prose: comments, code, drawings and the tags themselves; in
+# Markdown code, a link's address and a bare one. A tag begins with a
+# letter, so `<1 ms ... >500/s` hides nothing between its two signs.
+_MASK_HTML = re.compile(r"<!--[\s\S]*?-->|<(pre|script|style|svg|code)\b[\s\S]*?</\1>|<[A-Za-z/!?][^>]*>")
+_MASK_MD = re.compile(r"<!--[\s\S]*?-->|```[\s\S]*?```|`[^`\n]*`|\]\([^)\s]*\)|<[A-Za-z/!][^>]*>|https?://\S+")
+# In a script, its comments: what a scene draws is a string among its code,
+# and a string is taken whole before a `//` inside it (an address) can read
+# as a comment.
+_MASK_JS = re.compile(r"/\*[\s\S]*?\*/|//[^\n]*|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`")
+_INLINE = re.compile(r"</?(?:b|i|em|strong|u|mark|sub|sup)>")
+# A date, and a version or an address of three parts or more.
+_NOT_NUMBERS = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d+(?:\.\d+){2,}")
+
+
+def _prose(body, mask, joined):
+    """`(text, index)`: `body` with what is not prose (`mask`) cut down to one
+    NUL, and where each character of the text is in `body`. A page's leading
+    comment, its title and description, is prose, and so is a script's
+    string; `joined` takes the tags of bold and the like out whole, so
+    `<b>292</b> KB` reads as one figure, and a date or a version is blanked."""
+    text, index, at = [], [], 0
+
+    def keep(a, b):
+        text.append(body[a:b])
+        index.extend(range(a, b))
+
+    for m in mask.finditer(body):
+        keep(at, m.start())
+        if (m.start() == 0 and mask is _MASK_HTML and m.group(0).startswith("<!--")
+                or mask is _MASK_JS and not m.group(0).startswith("/")):
+            keep(m.start(), m.end())
+        elif not (joined and _INLINE.fullmatch(m.group(0))):
+            text.append("\x00")
+            index.append(m.start())
+        at = m.end()
+    keep(at, len(body))
+    return _NOT_NUMBERS.sub(lambda d: "\x00" * len(d.group(0)), "".join(text)), index
+
+
+def figures_in(body, markdown=False, script=False):
+    """What `body` writes like a measured figure, as `(start, end, said)`,
+    its number's span in `body`:
+
+    - a number with a unit of time, size or rate, or a ratio's (`%`, `×`,
+      `times`), each number of a run that shares one;
+    - a number with a decimal point and no unit, a score (nDCG 0.636);
+    - a bare number a figure is set against ("516 a second ... against
+      SQLite's 258");
+    - every number in a numeric cell (`<td class="n">`, and the home page's
+      `<dd><b>`), a count among them.
+
+    Code, comments and tags are not read, nor is a date or a version of
+    three parts. Of a `script` only the first kind is taken, outside its
+    comments: its other numbers are its code's, an opacity or a coordinate."""
+    found = {}
+    mask = _MASK_JS if script else _MASK_MD if markdown else _MASK_HTML
+    for joined in (True, False):
+        text, index = _prose(body, mask, joined)
+
+        def add(a, b, said):
+            found.setdefault((index[a], index[b - 1] + 1), said)
+
+        for m in _FIGURE.finditer(text):
+            for n in re.finditer(_NUMBER, m.group(1)):
+                add(m.start(1) + n.start(), m.start(1) + n.end(), f"{n.group(0)} {m.group(2).strip()}")
+        if script:
+            continue
+        for m in _DECIMAL.finditer(text):
+            add(m.start(1), m.end(1), m.group(1))
+        for m in _AGAINST.finditer(text):
+            add(m.start(1), m.end(1), f"{m.group(1)} (set against a figure)")
+        if not joined and not markdown:
+            cells = [c.span() for c in _CELL.finditer(body)]
+            for m in _ANY.finditer(text):
+                if any(a <= index[m.start(1)] < b for a, b in cells):
+                    add(m.start(1), m.end(1), f"{m.group(1)} (in a numeric cell)")
+    return sorted((a, b, said) for (a, b), said in found.items())
+
+
+def sweep(rel, body, held, allowed, tally=None):
+    """The figures of `body` (`figures_in`) that no span of `held` covers and
+    no entry of `allowed` names, one line each, and the entries of `allowed`
+    -- `(pattern, why)`, the pattern's group or its whole match what it
+    excuses -- that match nothing, excuse no figure or give no reason: an
+    entry outlives neither the sentence nor the claim that takes its figure.
+    A `tally`, where one is given, takes how many figures were read and, of
+    them, how many a claim held, an entry excused and nothing did."""
+    over = lambda a, b, spans: any(a < e and b > s for s, e in spans)
+    read = figures_in(body, rel.endswith(".md"), rel.endswith(".js"))
+    unheld = [f for f in read if not over(f[0], f[1], held)]
+    problems, excused = [], []
+    for pattern, why in allowed:
+        spans = [m.span(1 if m.re.groups else 0) for m in re.finditer(pattern, body, re.MULTILINE)]
+        if not why.strip():
+            problems.append(f"{rel}: NOT_MEASURED's /{pattern}/ does not say why it is no measurement")
+        if not spans:
+            problems.append(f"{rel}: nothing matched NOT_MEASURED's /{pattern}/ -- reworded? "
+                            f"update the entry or take it out")
+        elif not any(over(a, b, spans) for a, b, _ in unheld):
+            problems.append(f"{rel}: NOT_MEASURED's /{pattern}/ excuses no figure: what it matches is "
+                            f"under a claim, or nothing the sweep takes for a figure")
+        excused += spans
+    left = [f for f in unheld if not over(f[0], f[1], excused)]
+    if tally is not None:
+        for name, n in (("figures", len(read)), ("claimed", len(read) - len(unheld)),
+                        ("excused", len(unheld) - len(left)), ("unheld", len(left))):
+            tally[name] = tally.get(name, 0) + n
+    for a, b, said in left:
+        # What stands around it, without the tags, one cut at either end too.
+        around = re.sub(r"^[^<>]*>|<[^<>]*$", "", body[max(0, a - 40):b + 40]) if rel.endswith(".html") \
+            else body[max(0, a - 40):b + 40]
+        around = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", around)).strip()
+        problems.append(f"{rel}:{body.count(chr(10), 0, a) + 1}: {said} is under no claim (…{around}…): "
+                        f"hold it to a results row (site/figures.py) or, if it is no measurement, "
+                        f"name it in figures.NOT_MEASURED and say why")
+    return problems
+
+
+def sweep_report():
+    """`(problems, line)`: every measured figure of the swept pages that no
+    claim holds (`sweep`), each page read as built, as the claims read it,
+    and the line a build prints of the sweep whatever it found. A passing
+    build said nothing of it, so its log could not tell a sweep that found
+    nothing from one that never ran, or that had lost a page."""
+    claims = all_claims({**bench_facts()[0], **size_facts()[0]})
+    problems, tally, pages = [], {}, swept_pages()
+    for rel in pages:
+        with open(os.path.join(REPO, rel), encoding="utf-8") as f:
+            body = filled(ycsb_redis(f.read()))
+        held = [m.span(1) for crel, pattern, _, _ in claims if crel == rel
+                for m in re.finditer(pattern, body, re.MULTILINE)]
+        problems += sweep(rel, body, held, [(pattern, why) for page, pattern, why in figures.NOT_MEASURED
+                                            if page == rel], tally)
+    listed = {page for page, _, _ in figures.NOT_MEASURED}
+    problems += [f"{page}: figures.NOT_MEASURED names a page the sweep does not read"
+                 for page in sorted(listed - set(pages))]
+    line = (f"figures swept: {tally['unheld']} unheld of {tally['figures']} "
+            f"({tally['claimed']} under a claim, {tally['excused']} named no measurement) in "
+            + ", ".join(os.path.basename(rel) for rel in pages))
+    return problems, line
+
+
+def unheld_figures():
+    """The sweep's problems (`sweep_report`)."""
+    return sweep_report()[0]
 
 
 # ------------------------------------------------------------------ llms.txt
@@ -2655,7 +3010,9 @@ def build():
             print(f"    {p}")
         raise SystemExit("\n  refusing to build: name the folds above")
 
-    problems = check_claims() + check_router_flags()
+    unheld, swept = sweep_report()
+    print(f"  {swept}")
+    problems = check_claims() + check_router_flags() + unheld
     if problems:
         print("\n  the docs disagree with what was just built:")
         for p in problems:

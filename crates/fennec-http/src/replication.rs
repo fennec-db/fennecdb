@@ -212,7 +212,156 @@ pub struct Feed {
     /// was then let lag: what a stream that holds writes up costs, counted
     /// so a test asks the count rather than a clock.
     waited_out: AtomicU64,
+    /// The database's file and the times kept beside it: a feed of a file
+    /// reads the records after its image from it when a reader's place is
+    /// past what the ring holds -- a primary opened again after a crash, a
+    /// replica too far behind -- each sent with the time the times beside
+    /// the file keep for it ([`FileTail`]). Unset for a feed of no file.
+    /// Here, never in the [`Ring`]: its writer, 136 bytes there, was laid
+    /// out ahead of the fields every write's [`Self::push`] touches, which
+    /// then lay 144-232 bytes past the ring's lock rather than within 96 --
+    /// a cache line or two more to hand from core to core with the
+    /// database's write lock -- and a primary under `--sync 250` wrote
+    /// about 3% fewer rows (`push_stays_within_128_bytes_of_the_ring_lock`).
+    /// And behind a box, 16 bytes of the feed rather than 200: held in it,
+    /// they took the feed from main's 208 bytes to 408 (Linux aarch64),
+    /// which the allocator placed elsewhere -- the ring's lock at byte 80
+    /// of a 128-byte line rather than 96, beside other neighbours -- and a
+    /// primary under `--sync 250` wrote 2.6% fewer rows than main's on a
+    /// quiet machine though no write did more: one binary keeping times and
+    /// keeping none wrote alike (`the_times_stay_out_of_the_feed`).
+    /// And one pointer of 8 bytes, not a `OnceLock<Box<_>>`'s 16: the feed
+    /// is then 216 bytes, and with its `Arc`'s counts a block of 232 that
+    /// musl's allocator, a release's, puts in its 240-byte class as it does
+    /// main's 224, where one of 240 goes to the 288-byte class beside the
+    /// times themselves. A block every write uses moved out of main's class
+    /// cost a primary under `--sync 250` rows though no write did more --
+    /// the file's sink 8 bytes larger, 3-5% (`FileSink::origin`) -- and
+    /// with the sink kept in its class, the feed at 224 bytes wrote 1.3%
+    /// fewer than at 216 (docs/design/replication.md, *What it costs*).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    file: OnceBox<FileTimes>,
 }
+
+/// A box set once and read with no lock: one pointer, where a
+/// `OnceLock<Box<T>>` is two words -- what keeps the feed in the
+/// allocator class main's is in ([`Feed::file`]).
+///
+/// Shared between threads only as the `OnceLock` it stands for is, for a
+/// `T` that is `Send` as well as `Sync`: a thread lent the box sets a
+/// value it made (`set` takes `&self`), which whoever drops the box then
+/// drops. An `AtomicPtr<T>` is `Sync` whatever `T` is, and with a
+/// `PhantomData<Box<T>>` beside it the box was `Sync` for a `T` only
+/// `Sync` -- a value that must stay on its thread moved off it with no
+/// `unsafe` in sight. The marker takes the `OnceLock`'s own bounds, and
+/// no byte.
+#[cfg(all(unix, target_pointer_width = "64"))]
+struct OnceBox<T>(
+    std::sync::atomic::AtomicPtr<T>,
+    std::marker::PhantomData<OnceLock<Box<T>>>,
+);
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl<T> OnceBox<T> {
+    const fn new() -> Self {
+        OnceBox(
+            std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            std::marker::PhantomData,
+        )
+    }
+
+    fn get(&self) -> Option<&T> {
+        // SAFETY: the pointer is null or a box's, set once by `set` and
+        // freed only by the drop, which no borrow of `self` outlives.
+        unsafe { self.0.load(Ordering::Acquire).as_ref() }
+    }
+
+    /// `b`, unless a box was set before: then `b` is handed back.
+    fn set(&self, b: Box<T>) -> std::result::Result<(), Box<T>> {
+        let p = Box::into_raw(b);
+        match self
+            .0
+            .compare_exchange(std::ptr::null_mut(), p, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => Ok(()),
+            // SAFETY: `p` came from `into_raw` above and was never shared.
+            Err(_) => Err(unsafe { Box::from_raw(p) }),
+        }
+    }
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl<T> Drop for OnceBox<T> {
+    fn drop(&mut self) {
+        let p = *self.0.get_mut();
+        if !p.is_null() {
+            // SAFETY: the box `set` stored, freed once, here.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
+}
+
+/// The entries a note handed out, for its caller to write once the
+/// database's lock is let go, before its own write to the file -- at once
+/// where the file is written under the lock -- and in no order with the
+/// bytes they time, which another writer's durability may write first
+/// ([`Feed::note`], [`Feed::write_noted`]).
+#[cfg(all(unix, target_pointer_width = "64"))]
+pub(crate) type Noted = Option<fennec_core::times::Writes>;
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+pub(crate) type Noted = Option<std::convert::Infallible>;
+
+/// A feed's file ([`Feed::file`]), and what writes its records' times
+/// beside it.
+#[cfg(all(unix, target_pointer_width = "64"))]
+struct FileTimes {
+    path: std::path::PathBuf,
+    /// The entries the times beside it hold (`times::slots_for`).
+    slots: u64,
+    /// Taken under the ring's lock, never before it.
+    notes: Mutex<Notes>,
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+struct Notes {
+    /// What writes each record's time beside the file, and the last write
+    /// it was handed ([`Feed::note`]).
+    times: Option<fennec_core::times::Writer>,
+    noted: u64,
+    /// Where the feed last started: the writes up to it it never held, and
+    /// reads from its file ([`Feed::file_tail`]). A place it held and let
+    /// go of takes an image as before.
+    started: u64,
+    /// The last places in the file readers reached, newest last: a page of
+    /// `/_changes` behind the ring walks the file from the nearest one at
+    /// or before its cursor -- where the page before it ended -- not from
+    /// the image's end, 0.19-0.20 s a page for a 766 MB file. Of the
+    /// feed's epoch and file alone: cleared as it starts, or its file is
+    /// replaced, and each held to the bytes before it.
+    places: VecDeque<Place>,
+    /// Moved as the feed starts and as its file is replaced: a place a read
+    /// begun before the move reached is not kept ([`reached`]). Cleared
+    /// alone, the places took one such read's after the move, its file the
+    /// one replaced, held off by its 8 bytes alone.
+    file: u64,
+}
+
+/// A place in the file a reader reached ([`Feed::file_tail`]): where the
+/// record after write `at.seq` begins, the 8 bytes before it in the file it
+/// was reached in -- another file put in the place holds others there --
+/// and the feed's epoch then.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[derive(Clone, Copy)]
+struct Place {
+    at: fennec_core::engine::TailAt,
+    tail: u64,
+    epoch: u64,
+}
+
+/// How many places a feed keeps ([`Notes::places`]): a few readers paging
+/// behind the ring at once each find their own.
+#[cfg(all(unix, target_pointer_width = "64"))]
+const PLACES: usize = 8;
 
 /// A stream as a durable write waits for it: the last write it put into its
 /// socket, and whether it missed a wait and has not caught up since.
@@ -353,7 +502,250 @@ impl Feed {
             sent_cv: Condvar::new(),
             told: OnceLock::new(),
             waited_out: AtomicU64::new(0),
+            #[cfg(all(unix, target_pointer_width = "64"))]
+            file: OnceBox::new(),
         })
+    }
+
+    /// Backs the feed with the database's file at `path` (resolved): its
+    /// records' times are written beside it from the next [`Self::start`]
+    /// on, and read from it with them ([`Self::file_tail`]).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    pub(crate) fn back_with(&self, path: std::path::PathBuf) {
+        let slots = fennec_core::times::slots_for(lock(&self.ring).cap);
+        let _ = self.file.set(Box::new(FileTimes {
+            path,
+            slots,
+            notes: Mutex::new(Notes {
+                times: None,
+                noted: 0,
+                started: 0,
+                places: VecDeque::new(),
+                file: 0,
+            }),
+        }));
+    }
+}
+
+/// Who has a feed's times opened ([`FileTimes::times_from`]), which says
+/// whether an fsync of them may run: one an open owes them, wherever a
+/// head was beside the file, and none may run under the database's lock.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[derive(Clone, Copy)]
+enum TimesBy {
+    /// The database's own open ([`open_as`]), which holds no lock anyone
+    /// waits on: settled and synced (`Writer::open`).
+    Open,
+    /// The feed started again under the database's lock, an image adopted
+    /// and followed: the writer it has, opened beside that image as it
+    /// took the file's place, goes on (`Writer::again`) -- opened anew it
+    /// read the whole ring there and synced its head -- and with none, the
+    /// times ended since, they are opened as beside any file put there.
+    Start,
+    /// A file put in the database's place under its lock, a rewrite, a
+    /// compact, an image adopted: begun over beside it, unsynced
+    /// (`Writer::replaced`).
+    Replaced,
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl FileTimes {
+    /// The times beside the file written from write `seq` on, as `by` says
+    /// who asks: kept where they are the file's, what it does not hold cut,
+    /// and started over where the file is another -- opened, compacted, an
+    /// image taken in its place. A file whose times cannot be written has
+    /// none: its readers take an image, as before ([`Self::end`]). An
+    /// error only at the database's own open, whose times could not be
+    /// removed for good: the open fails with it.
+    fn times_from(&self, n: &mut Notes, seq: u64, by: TimesBy) -> io::Result<()> {
+        use fennec_core::times::Writer;
+        #[cfg(test)]
+        tests::times_opened();
+        n.noted = seq;
+        let opened = match (n.times.take(), by) {
+            (Some(w), TimesBy::Start) => w.again(&self.path, seq),
+            // Let go of first: its drop writes what it still holds.
+            (before, by) => {
+                drop(before);
+                match by {
+                    TimesBy::Open => Writer::open(&self.path, seq, self.slots),
+                    TimesBy::Start | TimesBy::Replaced => {
+                        Writer::replaced(&self.path, seq, self.slots)
+                    }
+                }
+            }
+        };
+        match opened {
+            Ok(w) => {
+                n.times = Some(w);
+                Ok(())
+            }
+            Err(e) if matches!(by, TimesBy::Open) => self.end_opened(&e),
+            Err(e) => {
+                self.end(&e);
+                Ok(())
+            }
+        }
+    }
+
+    /// The times ended by `e`, an error writing them -- never the
+    /// database's, whose writes go on: the file beside it removed, so that
+    /// no reader takes what an open or a note left of them half done, and
+    /// a replica behind takes an image, as before. Under the database's
+    /// lock, or after it for a note, nothing syncs and the removal is left
+    /// to the file system: where an image took the file's place
+    /// (`Writer::replaced`), what a power cut brings back has a head that
+    /// names the file renamed away, another inode, or one torn, which an
+    /// open begins over beside and syncs; nothing of it counts beside the
+    /// file there.
+    fn end(&self, e: &io::Error) {
+        let times = fennec_core::times::path_for(&self.path);
+        let removed = match std::fs::remove_file(&times) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        };
+        self.said(e, &removed);
+    }
+
+    /// [`Self::end`] at the database's own open, which holds no lock: the
+    /// times it could not open or settle are the ones a process before
+    /// left, their head never synced by this one, and an entry of a write
+    /// a kill lost among them. Their removal is durable before the open
+    /// returns, or the open fails with why (`times::remove_durably`): left
+    /// to a power cut after the database served on, the unlink came
+    /// undone, and the next open kept that entry for the write made again
+    /// byte for byte (`times::tests`'
+    /// `times_an_open_could_not_open_are_gone_before_it_serves`). Found
+    /// none, their directory is synced all the same -- the unlink a
+    /// writer's failed write made, unsynced, where this open could not
+    /// make them -- but where no file can have their name.
+    fn end_opened(&self, e: &io::Error) -> io::Result<()> {
+        let removed = fennec_core::times::remove_durably(&self.path);
+        self.said(e, &removed);
+        removed.map(|_| ())
+    }
+
+    /// The line an end of the times logs, `removed` its removal.
+    fn said(&self, e: &io::Error, removed: &io::Result<bool>) {
+        crate::log!(
+            "{}: no write's time is kept beside it from here ({e}; {}): a replica behind it \
+             after a restart takes an image",
+            self.path.display(),
+            match removed {
+                Ok(true) => "removed".to_string(),
+                Ok(false) => "none there".to_string(),
+                Err(e) => format!("not removed: {e}"),
+            }
+        );
+    }
+}
+
+impl Feed {
+    /// Hands the times of the records appended since the last call to the
+    /// times beside the file, for its caller to write before the write it
+    /// makes to the file ([`Self::write_noted`]): a sink calls it before
+    /// each write to its file (the [`Tee`]'s flush, sync and a write-behind
+    /// that writes). Another writer's durability may write these records'
+    /// bytes first -- it writes every append pending -- and a kill between
+    /// leaves them untimed, a gap; nothing more, as a reader takes an entry
+    /// only where the file holds the bytes it was noted after, whichever
+    /// reached the file first ([`fennec_core::times::Writes`]).
+    /// Each entry is bound to `mark`, where the file's appends end and the 8
+    /// bytes before it ([`Tee::mark`]): every record noted ends at or before
+    /// it, and a reader takes the entry only where the file holds those
+    /// bytes there. A follower's records are noted with their primary's
+    /// times, which [`Self::sent_times`] gave them under the lock that
+    /// applied them, before any flush. One mutex a write to the file, under
+    /// the database's lock, no system call and no allocation but where a
+    /// note hands over three entries or more: the entries are written by
+    /// whoever writes the file after it ([`fennec_core::times::Writes`]).
+    pub(crate) fn note(&self, mark: Option<(u64, u64)>) -> Noted {
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        {
+            let _ = mark;
+            None
+        }
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        {
+            let (Some(f), Some((end, tail))) = (self.file.get(), mark) else {
+                return None;
+            };
+            let mark = fennec_core::times::Mark { end, tail };
+            let r = lock(&self.ring);
+            let mut g = lock(&f.notes);
+            let n = &mut *g;
+            if r.seq <= n.noted {
+                return None;
+            }
+            let w = n.times.as_mut()?;
+            let noted = n.noted;
+            // The chunks holding records after `noted`: the last, as a
+            // rule, and its last record. A run of records of one
+            // millisecond, which is most of them under load, is handed
+            // over as one: one entry stored, not one a record.
+            let from = r
+                .chunks
+                .iter()
+                .rposition(|c| c.first <= noted + 1)
+                .unwrap_or(0);
+            let mut run: Option<(u64, u64, u64)> = None;
+            for c in r.chunks.range(from..) {
+                let k0 = c.lasts.partition_point(|&l| l <= noted);
+                for k in k0..c.lasts.len() {
+                    let first = if k == 0 { c.first } else { c.lasts[k - 1] + 1 };
+                    let (last, ms) = (c.lasts[k], c.times[k]);
+                    match run {
+                        Some((f, l, m)) if m == ms && l + 1 == first => run = Some((f, last, m)),
+                        Some((f, l, m)) => {
+                            w.note(f, l, m, mark);
+                            run = Some((first, last, ms));
+                        }
+                        None => run = Some((first, last, ms)),
+                    }
+                }
+            }
+            if let Some((f, l, m)) = run {
+                w.note(f, l, m, mark);
+            }
+            // Writes the ring let go of before they were noted.
+            if r.chunks
+                .back()
+                .and_then(|c| c.lasts.last())
+                .is_none_or(|&l| l < r.seq)
+            {
+                w.gap(r.seq, mark);
+            }
+            n.noted = r.seq;
+            w.writes()
+        }
+    }
+
+    /// The entries a [`Self::note`] handed out, written: by the caller of a
+    /// durability or a write behind the lock as it runs, before the file's
+    /// write, or at once where the file is written under the lock. An
+    /// error ends the times ([`FileTimes::end`]), never the write it comes
+    /// before.
+    pub(crate) fn write_noted(&self, noted: Noted) {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        if let Some(w) = noted {
+            if let Err(e) = w.write() {
+                if let Some(f) = self.file.get() {
+                    // Under the notes' lock to the removal: let go of
+                    // before it, a start or a replacement between opened
+                    // new times, which the removal then took away. And the
+                    // error of the writer it came from alone: one a start
+                    // or a replacement let go of is no news of the next.
+                    let mut n = lock(&f.notes);
+                    if n.times.as_ref().is_some_and(|t| w.is_of(t)) {
+                        n.times = None;
+                        f.end(&e);
+                    }
+                }
+            }
+        }
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let _ = noted;
     }
 
     /// How many durable writes waited out their whole wait for a stream.
@@ -531,17 +923,56 @@ impl Feed {
     }
 
     /// Starts over at `seq`, every write up to it on disk and none kept:
-    /// the database was opened there, or replaced by an image.
+    /// the database was replaced by an image there, under its lock, which
+    /// the times beside its file are opened as (`TimesBy::Start`).
     pub fn start(&self, seq: u64) {
+        // Never an error: under the lock times that cannot be written end
+        // and the feed goes on ([`FileTimes::end`]).
+        let _ = self.start_by(seq, false);
+    }
+
+    /// [`Self::start`] where the database was opened at `seq`
+    /// ([`open_as`]): no lock of it is held, and the times beside its file
+    /// are settled as an open owes them, synced (`TimesBy::Open`). Its
+    /// error is the open's: times it could not open or settle, and could
+    /// not remove for good either.
+    fn start_opened(&self, seq: u64) -> io::Result<()> {
+        self.start_by(seq, true)
+    }
+
+    /// `opened`: by the database's own open, not under its lock.
+    fn start_by(&self, seq: u64, opened: bool) -> io::Result<()> {
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let _ = opened;
         let mut r = lock(&self.ring);
         r.chunks.clear();
         r.bytes = 0;
         r.seq = seq;
         r.durable = seq;
         r.epoch += 1;
+        // Under the ring's lock, so a reader takes the start and the epoch
+        // of one moment ([`Self::file_tail`]).
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        let ended = match self.file.get() {
+            Some(f) => {
+                let mut n = lock(&f.notes);
+                n.started = seq;
+                n.places.clear();
+                n.file += 1;
+                let by = match opened {
+                    true => TimesBy::Open,
+                    false => TimesBy::Start,
+                };
+                f.times_from(&mut n, seq, by)
+            }
+            None => Ok(()),
+        };
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let ended = Ok(());
         drop(r);
         self.cv.notify_all();
         self.tell();
+        ended
     }
 
     /// Ends every stream reading from this feed. A tenant being deleted or
@@ -551,6 +982,22 @@ impl Feed {
         lock(&self.ring).closed = true;
         self.cv.notify_all();
         self.tell();
+    }
+
+    /// The file was replaced -- a rewrite, a compact, an image adopted --
+    /// by one holding every write up to the last appended: its times start
+    /// over there, the records before it in the image, which no reader is
+    /// sent from the file.
+    fn replaced(&self) {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        if let Some(f) = self.file.get() {
+            let r = lock(&self.ring);
+            let mut n = lock(&f.notes);
+            n.places.clear();
+            n.file += 1;
+            // Never an error under the lock ([`FileTimes::end`]).
+            let _ = f.times_from(&mut n, r.seq, TimesBy::Replaced);
+        }
     }
 
     /// Takes streams again after a [`Self::close`] whose reason fell through.
@@ -843,12 +1290,237 @@ impl Feed {
     }
 }
 
+/// The records of a feed's file after a write the ring no longer holds,
+/// read from the file itself: each sent with the time the times beside the
+/// file keep for it, and none after the first they keep none for -- a gap,
+/// where its reader is sent an image or a 410 as before. Mapped for as long
+/// as it is read; what it sends at once is held to the message's bound, so
+/// a feed of a database no one reads holds nothing more than before.
+#[cfg(all(unix, target_pointer_width = "64"))]
+pub(crate) struct FileTail {
+    map: fennec_core::fs::Mapping,
+    times: fennec_core::times::Times,
+    at: fennec_core::engine::TailAt,
+    /// The feed's epoch it was opened in: the records lead to the database
+    /// only while the feed has not started over.
+    epoch: u64,
+    /// The file it maps, as the feed counts them ([`Notes::file`]).
+    file: u64,
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl FileTail {
+    /// The records after the last it read, on disk by `durable` and timed,
+    /// about `max` bytes of them: the first write, each record's last write
+    /// and time, the records; `None` where there are none.
+    #[allow(clippy::type_complexity)]
+    fn next(&mut self, durable: u64, max: usize) -> Option<(u64, Vec<u64>, Vec<u64>, Vec<u8>)> {
+        let first = self.at.seq + 1;
+        let (mut records, mut lasts) = (Vec::new(), Vec::new());
+        let times = &self.times;
+        let read = fennec_core::engine::tail_read(
+            self.map.as_ref(),
+            &mut self.at,
+            durable,
+            max,
+            &mut |last| times.of(last).is_some(),
+            &mut records,
+            &mut lasts,
+        );
+        if read.is_err() || lasts.is_empty() {
+            return None;
+        }
+        let stamps = lasts.iter().filter_map(|&l| times.of(l)).collect();
+        Some((first, lasts, stamps, records))
+    }
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl Feed {
+    /// The file's records after write `cursor`, a place before the feed
+    /// last started -- the writes of the process before, which the ring
+    /// never held -- where the file holds them after its image and the
+    /// times beside it hold a time for the first:
+    /// `exact`, from a record that begins right after it, as a replica
+    /// applies a record whole; otherwise from the record holding the write
+    /// after it, as `/_changes` reads. Read with no lock held, the file
+    /// mapped as far as it is long.
+    pub(crate) fn file_tail(&self, cursor: u64, exact: bool) -> Option<FileTail> {
+        let f = self.file.get()?;
+        let path = &f.path;
+        let (epoch, file_n, from) = {
+            let r = lock(&self.ring);
+            let n = lock(&f.notes);
+            // Only a place before the feed started: one it held and let
+            // go of is sent an image, as before.
+            if cursor >= n.started {
+                return None;
+            }
+            let from = n
+                .places
+                .iter()
+                .filter(|p| p.epoch == r.epoch && p.at.seq <= cursor)
+                .max_by_key(|p| p.at.seq)
+                .copied();
+            (r.epoch, n.file, from)
+        };
+        let file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len() as usize;
+        let map = fennec_core::fs::map_to_read(&file, len).ok()?;
+        let bytes = map.as_ref();
+        let from = from
+            .filter(|p| tail_before(bytes, p.at.pos) == Some(p.tail))
+            .map(|p| p.at);
+        let at = fennec_core::engine::tail_find_from(bytes, from, cursor + 1).ok()??;
+        reached(f, at, bytes, epoch, file_n);
+        if exact && at.seq != cursor {
+            return None;
+        }
+        let times = fennec_core::times::Times::read(&file, path, at.seq, map.as_ref())?;
+        // Its first record timed, or nothing: a stream that said hello
+        // with no image and then had nothing to send would end, and its
+        // replica ask again for ever.
+        let mut probe = at;
+        let mut first = Vec::new();
+        fennec_core::engine::tail_read(
+            map.as_ref(),
+            &mut probe,
+            u64::MAX,
+            0,
+            &mut |last| times.of(last).is_some(),
+            &mut Vec::new(),
+            &mut first,
+        )
+        .ok()?;
+        if first.is_empty() {
+            return None;
+        }
+        Some(FileTail {
+            map,
+            times,
+            at,
+            epoch,
+            file: file_n,
+        })
+    }
+
+    /// [`Self::changes_after`] from the file, for a cursor the ring no
+    /// longer reaches.
+    pub(crate) fn file_changes(&self, cursor: u64, max: usize) -> Option<Tail> {
+        let mut t = self.file_tail(cursor, false)?;
+        let durable = self.durable();
+        let (first, lasts, times, bytes) = t.next(durable, max)?;
+        if self.epoch() != t.epoch {
+            return None;
+        }
+        // Where the next page begins.
+        reached(self.file.get()?, t.at, t.map.as_ref(), t.epoch, t.file);
+        Some(Tail::Records {
+            first,
+            lasts,
+            times,
+            bytes,
+        })
+    }
+}
+
+/// The 8 bytes before `pos` in `bytes`, as a [`Place`] holds them.
+#[cfg(all(unix, target_pointer_width = "64"))]
+fn tail_before(bytes: &[u8], pos: usize) -> Option<u64> {
+    let b = bytes.get(pos.checked_sub(8)?..pos)?;
+    Some(u64::from_le_bytes(b.try_into().unwrap()))
+}
+
+/// `at`, a place of the file `bytes` a reader reached in `epoch`, kept
+/// for the readers after it ([`Notes::places`]): the oldest let go of past
+/// [`PLACES`]. None where `file` is no longer the feed's: a file replaced,
+/// or the feed started over, since the read began.
+#[cfg(all(unix, target_pointer_width = "64"))]
+fn reached(f: &FileTimes, at: fennec_core::engine::TailAt, bytes: &[u8], epoch: u64, file: u64) {
+    let Some(tail) = tail_before(bytes, at.pos) else {
+        return;
+    };
+    let mut n = lock(&f.notes);
+    if n.file != file {
+        return;
+    }
+    n.places.retain(|p| p.at.seq != at.seq);
+    if n.places.len() == PLACES {
+        n.places.pop_front();
+    }
+    n.places.push_back(Place { at, tail, epoch });
+}
+
+/// No platform but a 64-bit Unix keeps times beside its file: its feed
+/// reads nothing from it, and a reader past the ring takes an image.
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+#[allow(dead_code)] // Never made: nothing is read from the file here.
+pub(crate) struct FileTail {
+    epoch: u64,
+}
+
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+impl FileTail {
+    #[allow(clippy::type_complexity)]
+    fn next(&mut self, _: u64, _: usize) -> Option<(u64, Vec<u64>, Vec<u64>, Vec<u8>)> {
+        None
+    }
+}
+
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+impl Feed {
+    pub(crate) fn file_tail(&self, _: u64, _: bool) -> Option<FileTail> {
+        None
+    }
+
+    pub(crate) fn file_changes(&self, _: u64, _: usize) -> Option<Tail> {
+        None
+    }
+}
+
 /// The sink a server with replicas writes through: its file, and the feed
 /// they are sent from. A write enters the feed as it is appended and
 /// becomes sendable once the file's fsync has covered it.
 pub struct Tee {
     file: Box<dyn Sink>,
     feed: Arc<Feed>,
+    /// The last 8 bytes appended to the file, as it ends once they are
+    /// written: what the times noted are bound to beside where the appends
+    /// end ([`Self::mark`]), followed here as they pass -- a load of a
+    /// record's last word -- so a sink keeping no times pays nothing.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    tail: u64,
+}
+
+impl Tee {
+    /// Where the file's appends end, written or not, and the 8 bytes
+    /// before it: what each entry the feed notes now is bound to
+    /// ([`Feed::note`]). `None` for a file that says no end.
+    fn mark(&self) -> Option<(u64, u64)> {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        return self.file.appended_end().map(|end| (end, self.tail));
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        None
+    }
+
+    /// The times noted and written at once: before a write to the file the
+    /// sink makes under the database's lock (a sync, a rewrite, an image
+    /// adopted, a close), rare where every write's goes after the lock
+    /// ([`Feed::write_noted`]).
+    fn note_now(&self) {
+        self.feed.write_noted(self.feed.note(self.mark()));
+    }
+
+    /// `bytes`, appended to the file.
+    #[inline(always)]
+    fn appended(&mut self, bytes: &[u8]) {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        {
+            self.tail = fennec_core::times::tail_after(self.tail, bytes);
+        }
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let _ = bytes;
+    }
 }
 
 impl Sink for Tee {
@@ -856,12 +1528,14 @@ impl Sink for Tee {
     /// moves the feed's lineage, which no write's record carries.
     fn append(&mut self, bytes: &[u8]) -> fennec_core::error::Result<()> {
         self.file.append(bytes)?;
+        self.appended(bytes);
         if let Some(h) = history_in(bytes) {
             self.feed.set_lineage(&h.lineage);
         }
         Ok(())
     }
     fn append_deferred(&mut self, record: Vec<u8>, from: usize) -> fennec_core::error::Result<()> {
+        self.appended(&record[from..]);
         self.file.append_deferred(record, from)
     }
     fn sync_existing(&mut self) -> fennec_core::error::Result<()> {
@@ -873,6 +1547,10 @@ impl Sink for Tee {
     }
     /// Passed on: the records it writes are the file's, which a replica is
     /// sent once an fsync covers them, as before.
+    /// Passed on with no times noted: a follower hands its pending writes
+    /// over to the file in the middle of an apply, before their times are
+    /// its primary's ([`Feed::sent_times`]). A kill after leaves them with
+    /// none, a gap: an image for a reader behind them, as before.
     #[cfg(not(target_arch = "wasm32"))]
     fn written_through(&mut self) -> fennec_core::error::Result<Option<fennec_core::store::Base>> {
         self.file.written_through()
@@ -881,10 +1559,26 @@ impl Sink for Tee {
     fn syncing(&self) -> bool {
         self.file.syncing()
     }
-    /// Passed on: a write with no fsync makes nothing sendable.
+    /// Passed on: a write with no fsync makes nothing sendable. The times
+    /// are noted only where the file's sink hands back a write to run,
+    /// before it runs: under a `--sync` interval it is asked after every
+    /// write, under the database's lock, and most asks write nothing -- a
+    /// note at each would take the ring's lock a second time a write for
+    /// nothing.
     #[cfg(not(target_arch = "wasm32"))]
     fn write_behind(&mut self, all: bool) -> Option<fennec_core::engine::Durability> {
-        self.file.write_behind(all)
+        let behind = self.file.write_behind(all)?;
+        // Where no times are kept (`Noted` holds nothing), the write as it
+        // was handed out.
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        if let Some(noted) = self.feed.note(self.mark()) {
+            let feed = Arc::clone(&self.feed);
+            return Some(Box::new(move || {
+                feed.write_noted(Some(noted));
+                behind()
+            }));
+        }
+        Some(behind)
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn written_all(&self) -> bool {
@@ -910,12 +1604,15 @@ impl Sink for Tee {
         side: &std::path::Path,
         written: &std::fs::File,
     ) -> fennec_core::error::Result<()> {
+        self.note_now();
         self.file.adopt(side, written)?;
         self.feed.mark_durable(self.feed.seq());
+        self.feed.replaced();
         Ok(())
     }
     fn record(&mut self, seq: u64, bytes: &[u8]) -> fennec_core::error::Result<()> {
         self.file.record(seq, bytes)?;
+        self.appended(bytes);
         self.feed.push(seq, bytes);
         Ok(())
     }
@@ -928,6 +1625,9 @@ impl Sink for Tee {
         parts: &[&[u8]],
     ) -> fennec_core::error::Result<()> {
         self.file.record_parts(seq, original, parts)?;
+        for p in parts {
+            self.appended(p);
+        }
         self.feed.push(seq, original);
         Ok(())
     }
@@ -949,14 +1649,17 @@ impl Sink for Tee {
     ) -> fennec_core::error::Result<()> {
         let block = fennec_core::engine::landed_block(spilled, record)?;
         self.file.land(seq, spilled, record)?;
+        self.appended(record);
         self.feed.push(seq, &block);
         Ok(())
     }
     fn rewrite(&mut self, bytes: &[u8]) -> fennec_core::error::Result<()> {
         // The image holds every write, and is fsynced before it replaces
         // the file.
+        self.note_now();
         self.file.rewrite(bytes)?;
         self.feed.mark_durable(self.feed.seq());
+        self.feed.replaced();
         Ok(())
     }
     /// Passed on, so the file streams the image into place as it would
@@ -969,26 +1672,35 @@ impl Sink for Tee {
             &mut dyn fennec_core::engine::ImageOut,
         ) -> fennec_core::error::Result<()>,
     ) -> fennec_core::error::Result<()> {
+        self.note_now();
         self.file.rewrite_with(image)?;
         self.feed.mark_durable(self.feed.seq());
+        self.feed.replaced();
         Ok(())
     }
     fn sync(&mut self) -> fennec_core::error::Result<()> {
         let upto = self.feed.seq();
+        self.note_now();
         self.file.sync()?;
         self.feed.mark_durable(upto);
         Ok(())
     }
     fn flush(&mut self) -> fennec_core::error::Result<Option<Durability>> {
         let upto = self.feed.seq();
+        let noted = self.feed.note(self.mark());
         match self.file.flush()? {
             None => {
+                self.feed.write_noted(noted);
                 self.feed.mark_durable(upto);
                 Ok(None)
             }
             Some(durable) => {
                 let feed = Arc::clone(&self.feed);
                 Ok(Some(Box::new(move || {
+                    // The times first: a kill between them and the file's
+                    // write leaves an entry its next open cuts rather than
+                    // a record untimed. Neither order times a write wrongly.
+                    feed.write_noted(noted);
                     // Spans of the request this runs for, when it is
                     // traced: the disk's part and the replicas' apart.
                     let syncing = crate::trace::span("fsync");
@@ -1009,7 +1721,28 @@ impl Sink for Tee {
     /// told it, and a durability still running tells it as before.
     #[cfg(not(target_arch = "wasm32"))]
     fn close_log(&mut self) {
+        self.note_now();
         self.file.close_log()
+    }
+    /// It keeps them, through its feed ([`Feed::note`]) -- where the build
+    /// keeps any: in a 32-bit one and Windows's a note is nothing, and the
+    /// file's open removes the times whatever this answers
+    /// (`fs::forget_times_unless_kept`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keeps_times(&self) -> bool {
+        true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn appended_end(&self) -> Option<u64> {
+        self.file.appended_end()
+    }
+}
+
+/// The records' times before the file's last write: the file's own drop,
+/// after this, writes what it still holds.
+impl Drop for Tee {
+    fn drop(&mut self) {
+        self.note_now();
     }
 }
 
@@ -1080,14 +1813,21 @@ fn open_as(
             Some(lock) => fennec_abi::lock::holding(lock)(file)?,
             None => file,
         };
-        Ok(Box::new(Tee { file, feed: made }) as Box<dyn Sink>)
+        Ok(Box::new(Tee {
+            file,
+            feed: made,
+            #[cfg(all(unix, target_pointer_width = "64"))]
+            tail: 0,
+        }) as Box<dyn Sink>)
     });
     let db = match serving {
         true => fennec_core::fs::open_serving(path, mapped, wrap)?,
         false => fennec_core::fs::open_with(path, mapped, wrap)?,
     };
     feed.set_lineage(&db.history().lineage);
-    feed.start(db.change_seq());
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    feed.back_with(fennec_core::fs::resolved(std::path::Path::new(path)));
+    feed.start_opened(db.change_seq())?;
     Ok((db, feed))
 }
 
@@ -1650,20 +2390,48 @@ fn stream(
     // Where the replica stands is judged against the database and the feed
     // at one moment, under the read lock: a write in between would leave
     // the image or the cursor one record off.
-    let (seq, lineage, epoch, image) = {
-        // An image of what has landed: a block's writes reach the replica
-        // as the record it lands as, or never. Pinned, and written out
-        // once the lock is let go ([`image_message`]); plain where the
-        // follower reads no sums.
+    //
+    // A place the ring no longer holds -- a primary opened again after a
+    // crash, a replica that fell behind it -- may be in the file, after its
+    // image, with a time for each record beside it ([`FileTail`]): looked
+    // for once the lock is let go, the walk being the file's, and an image
+    // pinned under it again only where the file has no such place.
+    // An image of what has landed: a block's writes reach the replica as
+    // the record it lands as, or never. Pinned, and written out once the
+    // lock is let go ([`image_message`]); plain where the follower reads no
+    // sums.
+    let image_now = || {
+        let g = crate::held::read(db);
+        (
+            g.change_seq(),
+            g.history().clone(),
+            feed.epoch(),
+            Some(g.pin_image(!sums)),
+        )
+    };
+    let mut tail = None;
+    let judged = {
         let g = crate::held::read(db);
         let now = g.change_seq();
         let epoch = feed.epoch();
-        let go_on = !force && g.history().continues(history, since, now) && feed.serves(since);
-        if go_on {
-            (since, g.history().clone(), epoch, None)
+        let continues = !force && g.history().continues(history, since, now);
+        if continues && feed.serves(since) {
+            Ok((since, g.history().clone(), epoch, None))
+        } else if continues && since < now {
+            Err((g.history().clone(), epoch))
         } else {
-            (now, g.history().clone(), epoch, Some(g.pin_image(!sums)))
+            Ok((now, g.history().clone(), epoch, Some(g.pin_image(!sums))))
         }
+    };
+    let (seq, lineage, epoch, image) = match judged {
+        Ok(judged) => judged,
+        Err((lineage, epoch)) => match feed.file_tail(since, true) {
+            Some(t) if t.epoch == epoch => {
+                tail = Some(t);
+                (since, lineage, epoch, None)
+            }
+            _ => image_now(),
+        },
     };
     let image = match image.transpose() {
         Ok(i) => i,
@@ -1749,11 +2517,28 @@ fn stream(
     // When the replica was last told where this disk stands: the hello
     // told it.
     let mut told = Instant::now();
+    // Where the file was last looked in for a place the ring let go of: once
+    // a place, so a gap there ends the stream.
+    let mut looked = tail.as_ref().map(|_| cursor);
     loop {
         if crate::conn::ending() {
             return;
         }
-        match feed.next(cursor, epoch, MESSAGE) {
+        let next = match tail.as_mut() {
+            Some(t) if t.epoch == feed.epoch() => match t.next(feed.durable(), MESSAGE) {
+                Some((first, lasts, times, records)) => {
+                    Next::Records(first, lasts[lasts.len() - 1], times, records)
+                }
+                // Its end, a gap or the disk: the ring from here.
+                None => {
+                    tail = None;
+                    feed.next(cursor, epoch, MESSAGE)
+                }
+            },
+            Some(_) => Next::Moved,
+            None => feed.next(cursor, epoch, MESSAGE),
+        };
+        match next {
             Next::Records(first, last, times, records) => {
                 let n = times.len() as u64;
                 let Ok(records) = plain_unless(sums, records) else {
@@ -1808,6 +2593,14 @@ fn stream(
                 }
             }
             Next::Behind => {
+                // The ring let go of the place: the file may hold it still.
+                if looked != Some(cursor) {
+                    looked = Some(cursor);
+                    if let Some(t) = feed.file_tail(cursor, true).filter(|t| t.epoch == epoch) {
+                        tail = Some(t);
+                        continue;
+                    }
+                }
                 let _ = message(
                     &mut w,
                     b'E',
@@ -3546,6 +4339,833 @@ mod tests {
         );
         // 0's bottom half is 1, which the first history holds.
         assert_eq!(fork_id(&again, 0), 0xaaaa_bbbb_0000_0002);
+    }
+
+    /// What every write's `Feed::push` touches under the ring's lock -- its
+    /// chunks, their sizes and its last write -- lies within 128 bytes of
+    /// the lock, as it did before a feed kept times. The lock passes from
+    /// writer to writer with the database's, and so does every cache line
+    /// it touches: with the times' writer, 136 bytes, laid out in the ring
+    /// ahead of them, they lay 144-232 bytes past it, a line or two more,
+    /// and a primary under `--sync 250` wrote about 3% fewer rows. What a
+    /// feed adds goes beside the ring ([`Feed::file`]).
+    #[test]
+    fn push_stays_within_128_bytes_of_the_ring_lock() {
+        let feed = Feed::new(1 << 20);
+        let lock_at = &feed.ring as *const Mutex<Ring> as usize;
+        let r = lock(&feed.ring);
+        let end = |at: usize, len: usize| at + len - lock_at;
+        for (field, past) in [
+            (
+                "chunks",
+                end(
+                    &r.chunks as *const _ as usize,
+                    std::mem::size_of_val(&r.chunks),
+                ),
+            ),
+            ("bytes", end(&r.bytes as *const _ as usize, 8)),
+            ("cap", end(&r.cap as *const _ as usize, 8)),
+            ("chunk", end(&r.chunk as *const _ as usize, 8)),
+            ("seq", end(&r.seq as *const _ as usize, 8)),
+        ] {
+            assert!(
+                past <= 128,
+                "the ring's {field} ends {past} bytes past its lock's start"
+            );
+        }
+    }
+
+    /// What keeps the times is reached through one pointer, never held in
+    /// the feed: held there, its 200 bytes took the feed from main's 208
+    /// to 408 (Linux aarch64), and a primary under `--sync 250` wrote 2.6%
+    /// fewer rows than main's with no write doing more ([`Feed::file`]).
+    /// And the feed stays in the allocator class main's is in: musl's
+    /// (a release's) puts a block of `n` bytes in the smallest class of
+    /// `n + 4` or more, and main's feed, 208 bytes and its `Arc`'s 16, is
+    /// in the 240-byte class. A feed of 224 bytes -- the times behind a
+    /// `OnceLock<Box<_>>` -- went to the 288-byte class, and a primary
+    /// under `--sync 250` wrote 1.3% fewer rows, as the file's sink out of
+    /// its class cost 3-5% (`the_file_sink_keeps_mains_size`, fennec-core).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_times_stay_out_of_the_feed() {
+        let feed = Feed::new(1 << 20);
+        let held = std::mem::size_of_val(&feed.file);
+        assert!(held <= 8, "the feed holds {held} bytes of its times");
+        // Where the platform's locks are main's alike: a futex word each.
+        #[cfg(target_os = "linux")]
+        {
+            let block = std::mem::size_of::<Feed>() + 2 * std::mem::size_of::<usize>();
+            assert!(
+                block + 4 <= 240,
+                "the feed's block is {block} bytes, past the allocator class main's is in"
+            );
+        }
+    }
+
+    /// Two writes of one millisecond, each flushed under the lock as
+    /// `--sync always` does, their durabilities run after it in the other
+    /// order, a later write, the primary opened again: the records read
+    /// from its file keep the times the ring gave them. Their two notes
+    /// wrote one entry, extended in place, and the older copy written last
+    /// gave the first write the later write's time
+    /// (`times::Writer::writes`).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn two_durabilities_of_one_millisecond_run_in_the_other_order() {
+        let d = std::env::temp_dir().join(format!("fennec-two-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec");
+        let path = path.to_str().unwrap();
+        let run = |db: &mut Database, sql: &str| {
+            db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+        };
+        let pairs = |t: Tail| -> Vec<(u64, u64)> {
+            match t {
+                Tail::Records { lasts, times, .. } => lasts.into_iter().zip(times).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let (mut db, feed) = open(path, 1 << 20).unwrap();
+        run(&mut db, "create collection c (n int)");
+        if let Some(d) = db.flush().unwrap() {
+            d().unwrap();
+        }
+        let mut hit = None;
+        for i in 0..500 {
+            let s0 = db.change_seq();
+            run(&mut db, &format!("put c {{n: {i}}}"));
+            let d1 = db.flush().unwrap().unwrap();
+            run(&mut db, &format!("put c {{n: {}}}", i + 1000));
+            let d2 = db.flush().unwrap().unwrap();
+            d2().unwrap();
+            d1().unwrap();
+            let got = pairs(feed.changes_after(s0, usize::MAX));
+            if got.len() == 2 && got[0].1 == got[1].1 {
+                hit = Some((s0, got));
+                break;
+            }
+        }
+        let (s0, ring) = hit.expect("two writes in one millisecond");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        run(&mut db, "put c {n: 9999}");
+        if let Some(d) = db.flush().unwrap() {
+            d().unwrap();
+        }
+        let later = pairs(feed.changes_after(s0 + 2, usize::MAX));
+        drop(db);
+        drop(feed);
+        let (_db, feed) = open(path, 1 << 20).unwrap();
+        let file = pairs(feed.file_changes(s0, usize::MAX).expect("records"));
+        assert_eq!(
+            file[..2],
+            ring[..],
+            "ring {ring:?} later {later:?} file {file:?}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A page of `/_changes` read from the file leaves where it ended for
+    /// the page after it, which walks the file from there
+    /// (`Notes::places`); a file put in the place takes them away.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_page_from_the_file_leaves_its_end_for_the_next() {
+        let d = std::env::temp_dir().join(format!("fennec-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec");
+        let path = path.to_str().unwrap();
+        let run = |db: &mut Database, sql: &str| {
+            db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+        };
+        {
+            let (mut db, _feed) = open(path, 1 << 20).unwrap();
+            run(&mut db, "create collection c (n int)");
+            for i in 0..10 {
+                run(&mut db, &format!("put c {{n: {i}}}"));
+            }
+            db.sync().unwrap();
+        }
+        let (_db, feed) = open(path, 1 << 20).unwrap();
+        let places = |feed: &Feed| -> Vec<u64> {
+            let n = lock(&feed.file.get().unwrap().notes);
+            n.places.iter().map(|p| p.at.seq).collect()
+        };
+        let page = |since: u64| match feed.file_changes(since, 1) {
+            Some(Tail::Records { first, lasts, .. }) => (first, *lasts.last().unwrap()),
+            _ => panic!("no page from the file after {since}"),
+        };
+        let (first, last) = page(0);
+        assert_eq!(first, 1);
+        assert!(places(&feed).contains(&last), "{:?}", places(&feed));
+        let (first, next) = page(last);
+        assert_eq!(first, last + 1);
+        assert!(places(&feed).contains(&next), "{:?}", places(&feed));
+        feed.replaced();
+        assert!(places(&feed).is_empty());
+        // A read begun before the file was replaced keeps no place in the
+        // one after it.
+        let f = feed.file.get().unwrap();
+        let (epoch, file) = (feed.epoch(), lock(&f.notes).file);
+        let at = fennec_core::engine::TailAt { pos: 8, seq: 1 };
+        feed.replaced();
+        reached(f, at, &[0; 8], epoch, file);
+        assert!(places(&feed).is_empty(), "{:?}", places(&feed));
+        let now = lock(&f.notes).file;
+        reached(f, at, &[0; 8], epoch, now);
+        assert_eq!(places(&feed), [1]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A place is a hint, held to the 8 bytes before it: one whose bytes
+    /// the file does not hold there is passed over, the page read from the
+    /// image's end as with none.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_place_the_file_does_not_hold_is_passed_over() {
+        let d = std::env::temp_dir().join(format!("fennec-place-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec");
+        let path = path.to_str().unwrap();
+        {
+            let (mut db, _feed) = open(path, 1 << 20).unwrap();
+            db.execute(&fennec_ql::parse_one("create collection c (n int)").unwrap())
+                .unwrap();
+            for i in 0..10 {
+                db.execute(&fennec_ql::parse_one(&format!("put c {{n: {i}}}")).unwrap())
+                    .unwrap();
+            }
+            db.sync().unwrap();
+        }
+        let (_db, feed) = open(path, 1 << 20).unwrap();
+        let page = |since: u64| match feed.file_changes(since, usize::MAX) {
+            Some(Tail::Records {
+                first,
+                lasts,
+                times,
+                bytes,
+            }) => (first, lasts, times, bytes),
+            _ => panic!("no page from the file after {since}"),
+        };
+        let f = feed.file.get().unwrap();
+        let want = page(4);
+        assert_eq!((want.0, want.1.len()), (5, 7));
+        // Where the record after write 5 begins, as the page after it
+        // reached it.
+        page(5);
+        let real = *lock(&f.notes)
+            .places
+            .iter()
+            .find(|p| p.at.seq == 5)
+            .unwrap();
+        // That place said to follow write 4, its bytes not the file's:
+        // read from, the page after write 4 would start a record late.
+        let epoch = feed.epoch();
+        let mut n = lock(&f.notes);
+        n.places.clear();
+        n.places.push_back(Place {
+            at: fennec_core::engine::TailAt {
+                pos: real.at.pos,
+                seq: 4,
+            },
+            tail: real.tail ^ 1,
+            epoch,
+        });
+        drop(n);
+        assert_eq!(page(4), want);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Times that cannot be opened end (`FileTimes::end`): whatever is at
+    /// their name removed, so no reader takes what an open or a note left
+    /// of them half done, and the database's writes go on.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn times_that_cannot_be_written_are_removed_and_the_writes_go_on() {
+        let d = std::env::temp_dir().join(format!("fennec-times-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec");
+        // A link at their name: the writer opens none (`O_NOFOLLOW`).
+        let times = fennec_core::times::path_for(&path);
+        std::os::unix::fs::symlink(d.join("elsewhere"), &times).unwrap();
+        let (mut db, feed) = open(path.to_str().unwrap(), 1 << 20).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&times).is_err(),
+            "the times' name still taken"
+        );
+        assert!(lock(&feed.file.get().unwrap().notes).times.is_none());
+        db.execute(&fennec_ql::parse_one("create collection c (n int)").unwrap())
+            .unwrap();
+        db.execute(&fennec_ql::parse_one("put c {n: 1}").unwrap())
+            .unwrap();
+        db.sync().unwrap();
+        assert_eq!(db.change_seq(), 2);
+        assert!(std::fs::symlink_metadata(&times).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A note's `pwrite` fails, as on a full disk, when its durability
+    /// runs it after the lock (`Feed::write_noted`): the times end -- their
+    /// file removed, the feed's writer let go of -- and the write the note
+    /// came before goes on to the file. For an error of the writer the
+    /// feed then holds alone: a note a writer handed out before a replaced
+    /// file opened the times anew, failing after it, is no news of those,
+    /// which stay. Taken for theirs, the removal took away times just
+    /// opened, and every replica behind after the next restart an image.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_note_that_cannot_be_written_ends_the_times_of_its_writer_alone() {
+        let (d, path) = scratch("note-fails");
+        let times = fennec_core::times::path_for(std::path::Path::new(&path));
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        let f = feed.file.get().unwrap();
+        // The writer the feed holds, every `pwrite` of its notes failing
+        // from here.
+        let refuse = || {
+            let mut n = lock(&f.notes);
+            n.times.as_mut().expect("times").refuse_writes().unwrap();
+        };
+        run(&mut db, "create collection c (n int)");
+        db.sync().unwrap();
+        assert!(times.exists());
+
+        // A note handed out, its durability stalled while the times are
+        // opened anew: its error is the writer before's.
+        refuse();
+        run(&mut db, "put c {n: 1}");
+        let late = db.flush().unwrap().expect("a durability to run");
+        feed.replaced();
+        late().expect("the write goes on");
+        assert!(
+            lock(&f.notes).times.is_some() && times.exists(),
+            "a note of the writer before, failing late, ended the times opened after it"
+        );
+
+        // The same of the writer the feed holds: the times end.
+        refuse();
+        run(&mut db, "put c {n: 2}");
+        let durable = db.flush().unwrap().expect("a durability to run");
+        durable().expect("the write goes on");
+        assert!(
+            lock(&f.notes).times.is_none(),
+            "a note that could not be written left its writer in place"
+        );
+        assert!(!times.exists(), "the times not removed");
+        run(&mut db, "put c {n: 3}");
+        db.sync().unwrap();
+        assert_eq!(db.change_seq(), 4);
+        assert!(!times.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What settles the times under the database's lock runs no fsync of
+    /// them. A file renamed into the database's place -- a checkpoint's
+    /// image here, `Feed::replaced` -- is named by no head, so the times
+    /// begin beside it unsynced; and a feed started again beside the file
+    /// its writer is open beside, as a follower's is once it has adopted
+    /// an image and followed it, goes on with that writer
+    /// (`times::Writer::again`). Opened anew there, it read the ring and
+    /// synced its head with every writer and reader of the database
+    /// waiting; made there, where none were, their directory is left to
+    /// the file system. The open at a database's own, which holds no lock,
+    /// does sync, once -- their directory where it made them, its head
+    /// beside its own -- and the writes after all of it keep their times. It
+    /// syncs beside a head that names another file too -- here a copy
+    /// renamed into the place while the database was closed, as the file
+    /// itself is under another number of its device: left unsynced, the
+    /// head it begins over gives way at a power cut to the one before
+    /// (`times::tests`'
+    /// `times_begun_over_under_another_device_number_lend_no_lost_writes_time`).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn what_settles_the_times_under_the_lock_syncs_none() {
+        let synced = fennec_core::times::synced_here;
+        let (d, path) = scratch("times-lock");
+        let began = synced();
+        {
+            let (mut db, _feed) = open(&path, 1 << 20).unwrap();
+            assert_eq!(
+                synced(),
+                began + 1,
+                "times made where none were: their directory synced, once"
+            );
+            run(&mut db, "create collection c (n int)");
+            for i in 0..5 {
+                run(&mut db, &format!("put c {{n: {i}}}"));
+            }
+            db.sync().unwrap();
+        }
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        assert_eq!(
+            synced(),
+            began + 2,
+            "an open beside its own times syncs its head, once"
+        );
+        run(&mut db, "put c {n: 5}");
+        db.sync().unwrap();
+        // Both as under the lock: the image over the file, then the feed
+        // begun at its last write -- the times gone from beside it, as an
+        // end leaves them, so that they are made there.
+        std::fs::remove_file(fennec_core::times::path_for(std::path::Path::new(&path))).unwrap();
+        db.checkpoint().unwrap();
+        feed.start(db.change_seq());
+        assert_eq!(
+            synced(),
+            began + 2,
+            "the times were synced where a file was replaced, made there, or its feed started \
+             again"
+        );
+        let s = db.change_seq();
+        run(&mut db, "put c {n: 6}");
+        run(&mut db, "put c {n: 7}");
+        db.sync().unwrap();
+        let ring = stamps(feed.changes_after(s, usize::MAX));
+        assert_eq!(ring.len(), 2, "{ring:?}");
+        drop(db);
+        drop(feed);
+        let (db, feed) = open(&path, 1 << 20).unwrap();
+        assert_eq!(feed.file_changes(s, usize::MAX).map(stamps), Some(ring));
+        drop(db);
+        drop(feed);
+        let copy = d.join("copy.fennec");
+        std::fs::copy(&path, &copy).unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+        let before = synced();
+        let (_db, feed) = open(&path, 1 << 20).unwrap();
+        assert_eq!(
+            synced(),
+            before + 1,
+            "an open beside a head naming another file left the one it began unsynced"
+        );
+        assert!(
+            feed.file_changes(s, usize::MAX).is_none(),
+            "times kept beside a file their head does not name"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    thread_local! {
+        /// The fsyncs of a file as its open found it this thread had run
+        /// when it last opened a feed's times ([`times_opened`]).
+        static FILE_SYNCED_AT_TIMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A feed's times are opened (`FileTimes::times_from`).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    pub(super) fn times_opened() {
+        let synced = fennec_core::fs::existing_synced_here();
+        FILE_SYNCED_AT_TIMES.with(|n| n.set(synced));
+    }
+
+    /// The times' first promise rests on the database's own fsync of its
+    /// file at the open, before the times are opened (`times.rs`, *Settled
+    /// at the open*): their head names the file by up to its first 4 KiB as
+    /// it then stood and an entry by the bytes it was noted after, and the
+    /// next open finds the file as this one did only where no power cut
+    /// can take a byte of it. Taken out, a power cut could leave the file
+    /// shorter than a head's print, the open after it took the head for
+    /// another file's and began over unsynced, and once the bytes were
+    /// made again the head before named the file again with the lost
+    /// write's entry (the crash model with no such fsync: 3 of 200 000
+    /// histories). A new file and one opened again.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn an_open_syncs_its_file_before_it_opens_the_times() {
+        let (d, path) = scratch("synced-first");
+        for again in [false, true] {
+            let before = fennec_core::fs::existing_synced_here();
+            let (mut db, _feed) = open(&path, 1 << 20).unwrap();
+            assert!(
+                FILE_SYNCED_AT_TIMES.with(|n| n.get()) > before,
+                "the times opened before the file was synced, opened again {again}"
+            );
+            if !again {
+                run(&mut db, "create collection c (n int)");
+            }
+            run(&mut db, "put c {n: 1}");
+            db.sync().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An open whose times it can neither open nor remove fails rather
+    /// than serves (`FileTimes::end`): served on beside them, never
+    /// settled, it made durable writes a later open timed by their entries
+    /// -- one made again byte for byte by the time of the attempt a kill
+    /// lost. Here a directory at their name, which no open takes for a
+    /// file and no unlink removes, root's either. And where they can be
+    /// removed -- a link at their name -- their directory is synced
+    /// before the database serves (`times::remove_durably`), its one sync;
+    /// where none are there to remove and none can be made -- a writer's
+    /// failed write unlinked them with no sync, and the directory refuses
+    /// the create -- it is synced all the same, once, and the database
+    /// serves with none. Unsynced, a power cut could undo that unlink
+    /// once a write a kill lost was made again (`times::tests`'
+    /// `times_a_writer_ended_are_gone_before_an_open_that_cannot_make_them_serves`).
+    /// That last skipped where the directory refuses no create, as to root.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn an_open_whose_times_cannot_be_removed_fails_rather_than_serves() {
+        let (d, path) = scratch("times-left");
+        let times = fennec_core::times::path_for(std::path::Path::new(&path));
+        drop(open(&path, 1 << 20).unwrap());
+        std::fs::remove_file(&times).unwrap();
+        std::fs::create_dir(&times).unwrap();
+        std::fs::write(times.join("x"), b"").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let refused = match open(&path, 1 << 20) {
+            Ok(_) => panic!("an open served beside times it could not remove"),
+            Err(e) => e.to_string(),
+        };
+        let named = format!("cannot remove {}", times.display());
+        assert!(refused.contains(&named), "{refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the file written");
+        std::fs::remove_dir_all(&times).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), &times).unwrap();
+        let synced = fennec_core::times::synced_here();
+        drop(open(&path, 1 << 20).unwrap());
+        assert!(std::fs::symlink_metadata(&times).is_err());
+        assert_eq!(
+            fennec_core::times::synced_here(),
+            synced + 1,
+            "the removal left to the file system, or more synced"
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m: u32| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        if std::fs::write(d.join("probe"), b"").is_ok() {
+            mode(0o755).unwrap();
+            let _ = std::fs::remove_dir_all(&d);
+            eprintln!(
+                "an_open_whose_times_cannot_be_removed_fails_rather_than_serves: none to make \
+                 skipped, the directory refuses no create here (root)"
+            );
+            return;
+        }
+        let synced = fennec_core::times::synced_here();
+        let opened = open(&path, 1 << 20).map(|(mut db, feed)| {
+            run(&mut db, "create collection c (n int)");
+            (
+                db.sync().is_ok(),
+                feed.file_changes(0, usize::MAX).is_none(),
+            )
+        });
+        let after = fennec_core::times::synced_here();
+        mode(0o755).unwrap();
+        assert_eq!(
+            opened.map_err(|e| e.to_string()),
+            Ok((true, true)),
+            "served, its writes durable, with no times"
+        );
+        assert_eq!(
+            after,
+            synced + 1,
+            "none there and none made: their directory synced once before it served"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A database whose file name leaves no room for `.times` beside it --
+    /// 250 bytes, `.times` past the 255 a name may have -- serves with no
+    /// times, as before they were kept, and keeps what it wrote: their
+    /// create refused, the unlink at the open says no file of that name can
+    /// be there (`ENAMETOOLONG`, std's `InvalidFilename`), which is none
+    /// there, and needs no sync: nothing can come back under it
+    /// (`times::remove_durably`). Taken for a removal that failed, every
+    /// open of it was refused.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_file_whose_name_leaves_no_room_for_its_times_serves_with_none() {
+        let (d, _) = scratch("long-name");
+        let name = format!("{}.fennec", "a".repeat(243));
+        assert_eq!(name.len(), 250);
+        let path = d.join(name).to_str().unwrap().to_string();
+        for again in [false, true] {
+            let synced = fennec_core::times::synced_here();
+            let (mut db, feed) = open(&path, 1 << 20).unwrap();
+            assert_eq!(
+                fennec_core::times::synced_here(),
+                synced,
+                "a sync of no times"
+            );
+            if !again {
+                run(&mut db, "create collection c (n int)");
+            }
+            run(&mut db, "put c {n: 1}");
+            db.sync().unwrap();
+            assert!(feed.file_changes(0, usize::MAX).is_none(), "times kept");
+        }
+        let (db, _feed) = open(&path, 1 << 20).unwrap();
+        let q = fennec_ql::parse_one("get c count").unwrap();
+        let r = fennec_core::json::response_to_string(&db.query(&q, &[]).unwrap());
+        assert!(r.contains(r#""count":2"#), "{r}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A directory of a test's own, made anew, and a database file's name
+    /// in it.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn scratch(name: &str) -> (std::path::PathBuf, String) {
+        let d = std::env::temp_dir().join(format!("fennec-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("p.fennec").to_str().unwrap().to_string();
+        (d, path)
+    }
+
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn run(db: &mut Database, sql: &str) {
+        db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+    }
+
+    /// Each record's last write and its time; none where no records came.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn stamps(t: Tail) -> Vec<(u64, u64)> {
+        match t {
+            Tail::Records { lasts, times, .. } => lasts.into_iter().zip(times).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The time the times beside the file at `path` hold for the record
+    /// whose last write is `last`, where the file holds the record.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn time_in_file(path: &str, last: u64) -> Option<u64> {
+        let file = std::fs::File::open(path).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        fennec_core::times::Times::read(&file, std::path::Path::new(path), last - 1, &bytes)?
+            .of(last)
+    }
+
+    /// A primary killed in the middle of an append and opened again cuts
+    /// the torn record off its file, and what it writes then is noted
+    /// where the file's appends end after the cut (`Tee::mark`, the file
+    /// sink's `appended_end`): opened once more, it reads those records
+    /// from its file with the times its feed stamped them. Noted against
+    /// the length the open found, the torn record's bytes in it, every
+    /// entry of that open names bytes the file does not hold there and
+    /// times nothing, and each replica behind is sent an image -- after
+    /// the very kill the times are kept for. A cut marked, the process
+    /// killed with no close's mark ending its records, and unmarked, a
+    /// torn record after a close's mark.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_writes_of_an_open_that_cut_a_torn_record_keep_their_times() {
+        for killed in [true, false] {
+            let (d, path) = scratch(&format!("torn-times-{killed}"));
+            let (mut db, feed) = open(&path, 1 << 20).unwrap();
+            run(&mut db, "create collection c (n int)");
+            run(&mut db, "put c {n: 1}");
+            db.sync().unwrap();
+            match killed {
+                // Nothing of it runs from here: no close, no mark.
+                true => std::mem::forget(db),
+                false => drop(db),
+            }
+            drop(feed);
+            let whole = std::fs::metadata(&path).unwrap().len();
+            // A record cut short, 23 bytes: not a mark's 8, which a marked
+            // cut would put the file's end back at.
+            let torn = [&[3u8, 1, 100][..], &[0xab; 20]].concat();
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(&torn)
+                .unwrap();
+
+            let (mut db, feed) = open(&path, 1 << 20).unwrap();
+            let cut = std::fs::metadata(&path).unwrap().len();
+            assert!(
+                (whole..whole + torn.len() as u64).contains(&cut),
+                "the torn record was not cut: {whole} bytes whole, {cut} after the open"
+            );
+            let s = db.change_seq();
+            run(&mut db, "put c {n: 2}");
+            db.sync().unwrap();
+            let ring = stamps(feed.changes_after(s, usize::MAX));
+            assert_eq!(ring.len(), 1, "{ring:?}");
+            drop(db);
+            drop(feed);
+
+            let (_db, feed) = open(&path, 1 << 20).unwrap();
+            let file = feed.file_changes(s, usize::MAX).map(stamps);
+            assert_eq!(
+                file,
+                Some(ring),
+                "the write made after the cut (killed: {killed}) is read from the file with no \
+                 time, or another's"
+            );
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// The writes after a checkpoint -- an image written over the file
+    /// under the database's lock (`Sink::rewrite_with`) -- are noted where
+    /// the new file's appends end, and the primary opened again reads them
+    /// from its file with their times. A compact over HTTP goes beside the
+    /// database (`Sink::adopt`), which
+    /// `a_replica_behind_a_compacted_primarys_kill_goes_on_by_records`
+    /// holds; this is the rewrite's own place.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_writes_after_a_checkpoint_keep_their_times() {
+        let (d, path) = scratch("checkpoint-times");
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        run(&mut db, "create collection c (n int)");
+        for i in 0..20 {
+            run(&mut db, &format!("put c {{n: {i}}}"));
+        }
+        db.sync().unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
+        db.checkpoint().unwrap();
+        let image = std::fs::metadata(&path).unwrap().len();
+        assert_ne!(
+            before, image,
+            "an image as long as the file it replaced: the place would be right by chance"
+        );
+        let s = db.change_seq();
+        run(&mut db, "put c {n: 100}");
+        run(&mut db, "put c {n: 101}");
+        db.sync().unwrap();
+        let ring = stamps(feed.changes_after(s, usize::MAX));
+        assert_eq!(ring.len(), 2, "{ring:?}");
+        drop(db);
+        drop(feed);
+
+        let (_db, feed) = open(&path, 1 << 20).unwrap();
+        let file = feed.file_changes(s, usize::MAX).map(stamps);
+        assert_eq!(
+            file,
+            Some(ring),
+            "the writes made after the checkpoint are read from the file with no time, or \
+             another's"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The file's records are sent as far as the feed's durable write and
+    /// no further, as the ring's are (`only_what_is_on_disk_is_sent`). A
+    /// primary opened again under `--sync <ms>` has in its file a record
+    /// its write behind the lock put there, its time beside it, which no
+    /// fsync has covered: a reader behind its start is sent the records
+    /// before it, and that one once an fsync has (`FileTail::next`'s
+    /// `durable`). Sent before, a replica held a write a power cut then
+    /// took from its primary.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_record_in_the_file_no_fsync_covered_is_not_sent_from_it() {
+        let (d, path) = scratch("file-durable");
+        {
+            let (mut db, _feed) = open(&path, 1 << 20).unwrap();
+            run(&mut db, "create collection c (n int, s text)");
+            for i in 0..5 {
+                run(&mut db, &format!("put c {{n: {i}, s: \"s\"}}"));
+            }
+            db.sync().unwrap();
+        }
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        let started = db.change_seq();
+        // Past the mark a write behind writes at (`fs::BEHIND_AT`).
+        let big = format!("put c {{n: 9, s: \"{}\"}}", "w".repeat(100 << 10));
+        run(&mut db, &big);
+        let behind = db.write_behind().expect("a write past the buffer's mark");
+        behind().unwrap();
+        assert_eq!((feed.seq(), feed.durable()), (started + 1, started));
+        assert!(
+            time_in_file(&path, started + 1).is_some(),
+            "the write behind left its record or its time out of the file: nothing is held here"
+        );
+        let last_sent = |feed: &Feed| {
+            let sent = feed.file_changes(0, usize::MAX).map(stamps);
+            sent.and_then(|s| s.last().map(|&(last, _)| last))
+        };
+        assert_eq!(
+            last_sent(&feed),
+            Some(started),
+            "a record no fsync covered was sent from the file"
+        );
+        db.sync().unwrap();
+        assert_eq!(feed.durable(), started + 1);
+        assert_eq!(last_sent(&feed), Some(started + 1));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A flush notes its writes' times under the database's lock and
+    /// writes none there: the entries go into the times as its durability
+    /// runs, after the lock (`Tee::flush`, `Feed::write_noted`). A `pwrite`
+    /// changes the file's modification time, which waits on the journal an
+    /// fsync's commit holds, and under the lock every writer waited with
+    /// it: a primary under `--sync 250` wrote 2.9% and 10.4% fewer rows
+    /// (docs/design/replication.md, *Written after the lock*).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_flushs_times_are_written_by_its_durability_after_the_lock() {
+        let (d, path) = scratch("flush-times");
+        let times = fennec_core::times::path_for(std::path::Path::new(&path));
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        run(&mut db, "create collection c (n int)");
+        db.sync().unwrap();
+        let s = db.change_seq();
+        run(&mut db, "put c {n: 1}");
+        let before = std::fs::read(&times).unwrap();
+        // What a write's request runs holding the lock, and after it.
+        let durable = db.flush().unwrap().expect("a durability");
+        assert!(
+            std::fs::read(&times).unwrap() == before,
+            "the flush wrote to the times under the database's lock, before its durability ran"
+        );
+        durable().unwrap();
+        let ring = stamps(feed.changes_after(s, usize::MAX));
+        assert_eq!(ring.len(), 1, "{ring:?}");
+        assert_eq!(
+            time_in_file(&path, s + 1),
+            Some(ring[0].1),
+            "the durability left the write's time out of the times"
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A write behind the lock is handed out with its times noted, none
+    /// written: they go into the times as it runs, after the database's
+    /// lock, before its write to the file (`Tee::write_behind`). Under
+    /// `--sync <ms>` it is where nearly every entry is written, and under
+    /// the lock it is the `pwrite` every writer waits on
+    /// (`a_flushs_times_are_written_by_its_durability_after_the_lock`).
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_write_behinds_times_are_written_as_it_runs_after_the_lock() {
+        let (d, path) = scratch("behind-times");
+        let times = fennec_core::times::path_for(std::path::Path::new(&path));
+        let (mut db, feed) = open(&path, 1 << 20).unwrap();
+        run(&mut db, "create collection c (n int, s text)");
+        db.sync().unwrap();
+        let s = db.change_seq();
+        // Past the mark a write behind writes at (`fs::BEHIND_AT`).
+        let big = format!("put c {{n: 1, s: \"{}\"}}", "w".repeat(100 << 10));
+        run(&mut db, &big);
+        let before = std::fs::read(&times).unwrap();
+        let behind = db.write_behind().expect("a write past the buffer's mark");
+        assert!(
+            std::fs::read(&times).unwrap() == before,
+            "the times were written under the database's lock, before the write behind it ran"
+        );
+        behind().unwrap();
+        let noted = time_in_file(&path, s + 1);
+        assert!(noted.is_some(), "the write behind left its time unwritten");
+        db.sync().unwrap();
+        let ring = stamps(feed.changes_after(s, usize::MAX));
+        assert_eq!(ring.len(), 1, "{ring:?}");
+        assert_eq!(noted, Some(ring[0].1));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn record(n: usize) -> Vec<u8> {

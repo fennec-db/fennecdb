@@ -14,3 +14,4 @@ hand	60f42c19	hand-measured	2026-10-02	size	sqlite3.wasm_3.53.4-build2	gzip_kb	3
 hand	a4e4d5a0	hand-measured	2026-11-02	size	fennec-server:container_image	mb	7.18
 hand	ad251c8a	hand-measured	2026-11-01	size	fennec-binaries	min_kb	2091
 hand	ad251c8a	hand-measured	2026-11-01	size	fennec-binaries	max_kb	4355
+hand	60f42c19	hand-measured	2026-10-02	size	pgvector:archive	bytes	46549

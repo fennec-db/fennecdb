@@ -25,17 +25,25 @@
 //! sidecar where it deletes the file; put in place by an install's rename
 //! or a hand -- is another file under an old identity, so the sidecar
 //! names the file it was written for: its device, inode and birth time, 0
-//! where none was read, the birth time held only where both the sidecar
-//! and the node reading it name one ([`same`]). An inode is given another
-//! file only once the file holding it goes, and every way of fennec's that removes
-//! or replaces a tenant's file puts the sidecar away first -- a create, an
+//! where none was read, held to the inode, the birth time only where both
+//! the sidecar and the node reading it name one, and on a Unix never to the
+//! device ([`same`]): a device number is the boot's, which a restart may
+//! make another -- a volume attached again, disks probed in another order,
+//! btrfs, ZFS, NFS, overlayfs -- and compared it lost every identity, and
+//! every hook set, of a node started so. A later file at the place is on
+//! the file system the one before was on, made there or renamed in, so the
+//! device never told it apart. An inode is given another file only once
+//! the file holding it goes, and every way of fennec's that removes or
+//! replaces a tenant's file puts the sidecar away first -- a create, an
 //! install, a follow, a delete or a reclaim, `fennec restore` and `backup
 //! --force` ([`put_away_beside`]) -- so a later file at the place never
 //! meets one naming its inode, birth time or none; the node's own renames
 //! (a `compact`, a checkpoint) keep the file what it was ([`closing`]).
 //! Left: a file replaced by hand, or by a binary from before, the sidecar
-//! kept, on a file system keeping no birth time -- the operator removes
-//! `<tenant>.instance` with the file. An open notes the file's binding, one `stat` (a read of the
+//! kept, where one side reads no birth time -- a file on another file
+//! system put at the place by hand, a link pointed elsewhere, among them --
+//! the operator removes `<tenant>.instance` with the file. An open notes
+//! the file's binding, one `stat` (a read of the
 //! sidecar there added 15-20 us to an empty tenant's 67); a close forgets an
 //! identity naming another file than the one opened, and binds it to what
 //! this process's own renames made of that one (a `compact`, a checkpoint, a
@@ -103,7 +111,7 @@ pub(crate) type Word = u128;
 /// A file's birth time in nanoseconds, 0 where its file system keeps none
 /// -- and on Linux wherever std asks no `statx`, which it asks under glibc
 /// alone: every musl binary a release ships reads none -- whose files are
-/// bound by their device and inode alone. Given no identity there, as a
+/// bound by their inode alone ([`same`]). Given no identity there, as a
 /// review of this branch had it, the drill's musl nodes reported every old
 /// primary back from a failover and followed none (`make drill`). An
 /// inode is another file's only once its file goes, and every fennec way
@@ -152,24 +160,38 @@ pub(crate) fn binding(file: &Path) -> io::Result<Binding> {
 }
 
 /// Whether a sidecar's binding `a` names the file bound as `b`: the same
-/// device and inode, and the same birth time where both name one. A birth
-/// time is 0 where none was read -- a file system keeping none, and on
-/// Linux every musl binary, every release's ([`birth`]) -- so a node moved
-/// between a release's Linux binary and a build reading one, either way,
-/// meets its files under bindings naming none. Compared as written, 0
-/// against a birth time was another file: `compat.yml`'s f2, a 0.2.0 musl
-/// node's tenant opened by a glibc build, its hook secrets put away -- the
-/// only copy: no router keeps one -- and its identity lost. Held there to
-/// the device and inode, the inode not 0, as each of those binaries holds
-/// every sidecar it reads; where both name a birth time, to it as before
-/// (docs/design/tenants.md, *A birth time is held where both sides name
-/// one*).
+/// inode, and the same birth time where both name one; on Windows the same
+/// volume too. A birth time is 0 where none was read -- a file system
+/// keeping none, and on Linux every musl binary, every release's
+/// ([`birth`]) -- so a node moved between a release's Linux binary and a
+/// build reading one, either way, meets its files under bindings naming
+/// none. Compared as written, 0 against a birth time was another file:
+/// `compat.yml`'s f2, a 0.2.0 musl node's tenant opened by a glibc build,
+/// its hook secrets put away -- the only copy: no router keeps one -- and
+/// its identity lost. Held there to the inode, not 0, as each of those
+/// binaries holds every sidecar it reads; where both name a birth time, to
+/// it as before (docs/design/tenants.md, *A birth time is held where both
+/// sides name one*).
+///
+/// A Unix device number is the boot's, not the file's: a cloud volume
+/// attached again, device-mapper minors, disks probed in another order, a
+/// dynamic major, and btrfs, ZFS, NFS and overlayfs, whose numbers are
+/// handed out as they mount, give a file another after a restart -- Docker
+/// Desktop's VM gave one 62, then 64, then 62. Compared, a node started so
+/// lost every identity and put away every hook set. Written still, as
+/// 0.2.0 reads it, and never compared: a later file at the tenant's place
+/// -- made there, or renamed in, a rename never crossing a file system --
+/// is on the one the file before was on, so the device never told the two
+/// apart; the inode with the birth time does (docs/design/tenants.md, *A
+/// device number is the boot's*). A Windows volume's serial is written
+/// into the volume as it is formatted, and no boot numbers it anew.
 pub(crate) fn same(a: Binding, b: Binding) -> bool {
     let born = match (a.2, b.2) {
         (0, _) | (_, 0) => a.1 != 0,
         (x, y) => x == y,
     };
-    a.0 == b.0 && a.1 == b.1 && born
+    let volume = cfg!(not(windows)) || a.0 == b.0;
+    volume && a.1 == b.1 && born
 }
 
 /// Whether the tenant was told to follow: its `.follows` is there.
@@ -496,12 +518,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// No birth time, the device and inode: a file system that keeps none
-    /// -- the drill's containers -- binds a file by those, another file
+    /// No birth time, the inode: a file system that keeps none -- the
+    /// drill's containers -- binds a file by it (the device written, and
+    /// on Windows compared as the volume's serial), another file
     /// renamed into the place is another, and an identity put away as its
     /// file goes never comes back on a later one given the inode.
     #[test]
-    fn a_file_system_keeping_no_birth_time_binds_device_and_inode() {
+    fn a_file_system_keeping_no_birth_time_binds_the_inode() {
         use std::time::{Duration, UNIX_EPOCH};
         let unsupported = || Err(io::Error::from(io::ErrorKind::Unsupported));
         assert_eq!(birth(unsupported()), 0);
@@ -563,7 +586,7 @@ mod tests {
 
     /// A sidecar naming no birth time -- written by 0.2.0's Linux binary,
     /// musl, whose std reads none -- names its file to a node that reads
-    /// one, by its device and inode, and one naming a birth time to a node
+    /// one, by its inode, and one naming a birth time to a node
     /// that reads none: compared as written, 0 against a birth time was
     /// another file, and `compat.yml`'s f2 lost a tenant's hook secrets so.
     /// Where both name a birth time it is held as before, and a close
@@ -574,7 +597,7 @@ mod tests {
         assert!(same((d, i, 0), (d, i, 123)) && same((d, i, 123), (d, i, 0)));
         assert!(same((d, i, 0), (d, i, 0)) && same((d, i, 123), (d, i, 123)));
         assert!(!same((d, i, 123), (d, i, 124)), "a birth time each, two");
-        assert!(!same((d, i, 0), (d, i + 1, 123)) && !same((d, i, 0), (d + 1, i, 123)));
+        assert!(!same((d, i, 0), (d, i + 1, 123)));
         assert!(!same((d, 0, 0), (d, 0, 123)) && !same((d, 0, 0), (d, 0, 0)));
         assert!(
             same((d, 0, 123), (d, 0, 123)),
@@ -607,6 +630,55 @@ mod tests {
         assert_eq!(carried(&dir, "acme", &file), Some(6));
         assert_eq!(held(&dir, "acme", Some((made.0, made.1, 0))), Some(6));
         NO_BIRTH.with(|c| c.set(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Unix device number is the boot's, not the file's -- a volume
+    /// attached again, a disk probed in another order, btrfs, ZFS, NFS,
+    /// overlayfs -- so a sidecar naming another device than the one its
+    /// file is read on now names the file by its inode and birth time, and
+    /// a close leaves it as written. Another inode is another file under
+    /// either device, and so is another birth time where both name one: an
+    /// inode given again (ext4) is told as it was, by its birth time, or by
+    /// the sidecar put away before its file went. On Windows the device is
+    /// the volume's serial, written as it was formatted, which no boot
+    /// numbers anew: still compared.
+    #[test]
+    fn a_sidecar_names_its_file_under_another_device_number() {
+        let (d, i) = (7, 11);
+        assert_eq!(same((d, i, 123), (d + 1, i, 123)), cfg!(unix));
+        assert_eq!(same((d, i, 0), (d + 1, i, 123)), cfg!(unix));
+        assert!(!same((d, i, 0), (d + 1, i + 1, 0)), "another inode");
+        assert!(!same((d, i, 123), (d + 1, i, 124)), "another birth time");
+        assert!(!same((d, 0, 0), (d + 1, 0, 123)), "no inode, a birth time");
+
+        let dir = scratch("device");
+        let file = dir.join("acme.fennec");
+        std::fs::write(&file, b"one").unwrap();
+        let now = binding(&file).unwrap();
+        let renumbered = (now.0 + 1, now.1, now.2);
+        write(&dir, "acme", 5, renumbered, false).unwrap();
+        #[cfg(unix)]
+        {
+            assert_eq!(carried(&dir, "acme", &file), Some(5));
+            assert_eq!(held(&dir, "acme", Some(now)), Some(5));
+            closing(&dir, "acme", Some(now), &file);
+            let kept = read(&dir, "acme");
+            assert_eq!(kept, Some((5, renumbered, false)), "left as written");
+        }
+        #[cfg(windows)]
+        assert_eq!(carried(&dir, "acme", &file), None);
+        for dev in [now.0, now.0 + 1] {
+            // Another inode, no birth time named: the inode alone tells.
+            write(&dir, "acme", 6, (dev, now.1 + 1, 0), false).unwrap();
+            assert_eq!(carried(&dir, "acme", &file), None);
+            assert_eq!(held(&dir, "acme", Some(now)), None);
+            // The inode given again, both naming a birth time.
+            if now.2 != 0 {
+                write(&dir, "acme", 6, (dev, now.1, now.2 + 1), false).unwrap();
+                assert_eq!(carried(&dir, "acme", &file), None);
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

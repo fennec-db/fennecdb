@@ -1,0 +1,3 @@
+run	commit	machine	date	family	cell	metric	value
+hand	83d76860	hand-measured	2026-11-09	gzip	query_1000_rows	times_fewer_bytes	5.25
+hand	83d76860	hand-measured	2026-11-09	gzip	seed_300000_rows	times_fewer_bytes	5.59

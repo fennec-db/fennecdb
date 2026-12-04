@@ -556,7 +556,11 @@ void main() {
     expect(iso(DateTime.fromMillisecondsSinceEpoch(-1, isUtc: true)), '1969-12-31T23:59:59.999Z');
   });
 
+  // The workspace's, as `make version` writes it: three numbers, and a
+  // release candidate's `-rc.N` after them (1.0.0-rc.1), which is four
+  // parts between its periods.
   test('the version is the library\'s', () async {
-    expect((await Fennec.version()).split('.'), hasLength(3));
+    final form = RegExp(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$');
+    expect(await Fennec.version(), matches(form));
   });
 }

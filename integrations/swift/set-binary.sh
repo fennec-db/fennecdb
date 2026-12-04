@@ -6,14 +6,20 @@
 # already holds the checksum of the zip the release will attach.
 #
 #   integrations/swift/set-binary.sh 0.2.0 <checksum>
+#
+# The version is a release's or a candidate's, X.Y.Z or X.Y.Z-rc.N with N
+# from 1, as swift-binary.yml's first step holds it and `make version`
+# writes it: the tag SwiftPM fetches a candidate by is a pre-release's, and
+# its zip is on that pre-release.
 set -eu
-[ $# -eq 2 ] || { echo "usage: $0 X.Y.Z checksum" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: $0 X.Y.Z|X.Y.Z-rc.N checksum" >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 python3 - "$ROOT/Package.swift" "$1" "$2" <<'EOF'
 import re, sys
 path, version, checksum = sys.argv[1:]
-if not re.fullmatch(r"\d+\.\d+\.\d+", version) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
-    sys.exit("a version X.Y.Z and a 64-digit hex checksum")
+form = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?"
+if not re.fullmatch(form, version) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+    sys.exit("a version X.Y.Z, or X.Y.Z-rc.N for a candidate, N from 1, and a 64-digit hex checksum")
 text = open(path).read()
 text, n = re.subn(r'^let release = "[^"]*"', f'let release = "{version}"', text, flags=re.M)
 text, m = re.subn(r'^let checksum = "[^"]*"', f'let checksum = "{checksum}"', text, flags=re.M)

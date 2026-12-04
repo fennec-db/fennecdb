@@ -37,7 +37,11 @@ own. Clippy's `undocumented_unsafe_blocks` and rustc's
 `cfg`. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
 ASan](../docs/design/conventions.md#sanitizers) (`make sanitize`, CI's
 `sanitize`, no required check, never a merge group's): every unsafe site
-they hold is reached by one, and a new site owes its test.
+they hold is reached by one, and a new site owes its test. [Miri
+interprets](../docs/design/conventions.md#miri) the tests of the sites
+that call nothing outside Rust, fennec-wasm's among them (`make miri`,
+CI's `miri`, run as `sanitize` is): such a site owes a test Miri finishes
+in seconds, named in `tools/miri.sh` with whatever is left out and why.
 
 **[A secret is compared by `crypto::ct_eq` alone](../docs/design/conventions.md#secrets-compared)**
 -- a token, a mark, a MAC, a signature, a proof, a password -- never by

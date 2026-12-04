@@ -671,6 +671,39 @@ jobs:
       - name: Both sync runners ran every scenario
         run: node integrations/sync-scenarios-check.mjs
 
+      # docs/design/conventions.md#skips: under CI a suite that finds no
+      # web/fennec.wasm throws, it does not skip (web/ci-prereq.mjs) -- which
+      # no run showed, every run building the module first. So the module is
+      # taken away and `make test`'s own JS command run without it, a suite
+      # it gains held with the rest: it must fail, a suite naming the module
+      # as what CI needs, and node's summary must say nothing skipped. The
+      # suites that read no module run whole again beside the ones that
+      # throw, which is the step's cost: the client's and the replicas',
+      # some 10 s each of the JS run's 20 (run 47207970702), at once. One
+      # runner is enough, the guard being the same JavaScript on each. After
+      # every step that reads the module, which is put back whatever this
+      # one finds; the log left in target/skips/ is this run's, and nothing
+      # reads it after.
+      - name: With web/fennec.wasm gone the JS suites fail, and none skips
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          log="$RUNNER_TEMP/js-without-the-module.log"
+          mv web/fennec.wasm "$RUNNER_TEMP/fennec.wasm"
+          trap 'mv "$RUNNER_TEMP/fennec.wasm" web/fennec.wasm' EXIT
+          status=0
+          make test-js > "$log" 2>&1 || status=$?
+          echo "::group::make test-js without web/fennec.wasm (exit $status: a failure is what is asked of it)"
+          cat "$log"
+          echo "::endgroup::"
+          wrong() { echo "::error title=skips::without web/fennec.wasm, $1"; exit 1; }
+          [ "$status" -ne 0 ] || wrong "the JS suites passed: one that needs the module tested nothing"
+          grep -q 'CI needs web/fennec.wasm (make wasm)' "$log" \
+            || wrong "no suite named the module as what CI needs (web/ci-prereq.mjs)"
+          skipped=$(sed -n 's/^[^ ]* skipped \([0-9][0-9]*\)$/\1/p' "$log")
+          [ "$skipped" = 0 ] \
+            || wrong "node's summary says skipped '$skipped', not 0: a suite skipped itself where it must throw"
+          echo "without web/fennec.wasm: make test-js failed (exit $status), a suite naming the module, skipped 0"
+
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -2394,8 +2427,9 @@ jobs:
         run: python3 tools/homebrew-formula.py --verify packaging/homebrew/Formula/fennecdb.rb
 
       # The latest release's tarball, packed as it is and again named as a
-      # pre-release (0.2.0-rc1 is 0.2.0~rc1 in a package), which the first
-      # release of a series would otherwise be the first to meet.
+      # candidate, in the one form a candidate's tag takes (0.2.0-rc.1 is
+      # 0.2.0~rc.1 in a package), which the first candidate would
+      # otherwise be the first to meet.
       - name: The .deb and .rpm of the latest release's tarball
         if: steps.latest.outputs.fennec == '1'
         env:
@@ -2410,7 +2444,7 @@ jobs:
           version=${version%%-x86_64*}
           tools/linux-packages.sh "$version" "$RUNNER_TEMP/tarballs" "$RUNNER_TEMP/packages" amd64
           tools/linux-packages-check.sh "$version" "$RUNNER_TEMP/packages" amd64
-          pre="$version-rc1"
+          pre="$version-rc.1"
           mkdir "$RUNNER_TEMP/pre" "$RUNNER_TEMP/pre-tarballs"
           tar -xzf "$RUNNER_TEMP/tarballs/$file" -C "$RUNNER_TEMP/pre"
           mv "$RUNNER_TEMP/pre/fennec-v$version-x86_64-unknown-linux-musl" "$RUNNER_TEMP/pre/fennec-v$pre-x86_64-unknown-linux-musl"
@@ -2437,10 +2471,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # musl-tools is the C compiler ring's C and assembly are built with
-      # for musl, as release.yml's Linux builds take it.
+      # for musl, as release.yml's Linux builds take it. `rustc -V` writes
+      # the compiler these binaries are built by into the log, the line the
+      # test job's size check and the size job's report write for theirs
+      # (docs/design/crates.md#toolchain): the three are read side by side.
       - name: Install the pinned toolchain, its musl target and musl-tools
         run: |
           rustup show
+          rustc -V
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends musl-tools
@@ -2519,7 +2557,7 @@ jobs:
   # shows, walked to its signature's hash, a primary's stream -- fuzzed for a
   # count of runs each (about 30 s of this runner), built with AddressSanitizer
   # and LLVM's coverage counters on the Makefile's dated nightly (a nightly
-  # only here, in sanitize and in fuzz.yml). A count, not a time: the same
+  # only here, in sanitize, miri and fuzz.yml). A count, not a time: the same
   # commit hands each target the same inputs on any runner, so the job passes
   # or fails by the commit, never by the runner's speed, and anyone makes a
   # finding again with `make fuzz-smoke` -- which is why it says a panic's
@@ -2560,8 +2598,8 @@ jobs:
   # unsafe code an app's or a page's pointers reach -- fennec-ffi's C ABI
   # (tests/bounds.rs calls each function at its edges), fennec-abi, and
   # fennec-core's mapping, kernels and arenas -- under AddressSanitizer, on
-  # the Makefile's dated nightly (a nightly only here, in fuzz-smoke and in
-  # fuzz.yml), built for the runner's triple so build scripts run plain. A
+  # the Makefile's dated nightly (a nightly only here, in fuzz-smoke, miri
+  # and fuzz.yml), built for the runner's triple so build scripts run plain. A
   # report ends the run, failed. Leaks are not looked for: the engine's
   # tests forget a database on purpose, as a killed process leaves one. Not
   # a required check (conventions.md, "Reruns", says why), so it does not
@@ -2653,6 +2691,82 @@ jobs:
             ~/.cargo/git/db/
             target/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # docs/design/conventions.md#miri: the tests Miri can run of the crates'
+  # unsafe code, interpreted on the Makefile's dated nightly (a nightly
+  # only here, in sanitize, in fuzz-smoke and in fuzz.yml) -- fennec-core's
+  # CRC instruction, lanes, kernels and arenas, what fennec-abi reads of a
+  # caller's buffers, the buffers a page hands fennec-wasm's exports and an
+  # app fennec-ffi's C ABI, for x86_64-unknown-linux-gnu, and fennec-core's
+  # own again for aarch64-unknown-linux-gnu, whose NEON this runner has
+  # none of: an interpreter needs no CPU of its target. What
+  # AddressSanitizer does not see ends the run, failed: a pointer used past
+  # what it was made from or beside a reference claiming its place, memory
+  # read before it was written, two threads at one place, a leak.
+  #
+  # Left out, each by name with its reason in tools/miri.sh: whatever locks
+  # or maps a file or asks the kernel, which Miri runs none of -- the
+  # mapping, the lock, the sockets, and with them every test over a file,
+  # fennec_open's past what it refuses before it opens one (a test of its
+  # own, which runs); on aarch64 a graph's walk, whose prefetch is
+  # an instruction written in assembly, and `held_copy`'s lanes, whose
+  # store is an intrinsic Miri has no model of; the browser module's own
+  # (wasm32's) and Windows'; and the sweeps -- the CRC's 245 KiB a bit at a
+  # time, the kernels and the lanes at every length and place -- which take
+  # an interpreter four to ten minutes each and the test job a second, a
+  # quick test of each standing in.
+  #
+  # Not a required check, as sanitize is not and for its reason
+  # (conventions.md, "Reruns"), so it does not run for a merge group: it
+  # skips its tests where a change touches no crate, the schedule runs it
+  # whole, and RELEASING.md asks it green at a release's commit. Nothing is
+  # cached: the nightly, Miri and the two libraries Miri builds for itself
+  # were under a minute of its first run's eight (9 s, and 23 s a library).
+  # Bounded at 30 minutes: nothing here waits on a clock, a port or another
+  # process, so a run that long is a test that hangs or a sweep a filter
+  # picked by mistake.
+  miri:
+    name: miri (the tests of the unsafe code Miri can run, x86_64 and aarch64)
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # As sanitize's: a pull request's and a push's files against the
+      # commit each starts from; a scheduled or dispatched run, and one
+      # whose base cannot be fetched, tests whatever it finds.
+      - name: Whether the change touches what the job tests
+        id: touched
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          run=1
+          case "$EVENT" in
+            pull_request|push)
+              if [ -n "$BASE" ] && git fetch --no-tags --depth=1 origin "$BASE"; then
+                files=$(git diff --name-only "$BASE" HEAD)
+                if ! printf '%s\n' "$files" | grep -qE '^(crates/|tools/miri\.sh$|Makefile$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|\.github/workflows/ci\.yml$)'; then
+                  run=0
+                  echo "::notice::No crate, tools/miri.sh, Makefile, manifest or ci.yml changed: the interpreted tests are skipped."
+                fi
+              fi
+              ;;
+          esac
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Install the fuzzer's nightly with Miri, pinned to a date
+        if: steps.touched.outputs.run == '1'
+        run: make miri-toolchain
+
+      - name: The tests of fennec-core, fennec-abi, fennec-wasm and fennec-ffi that Miri can run
+        if: steps.touched.outputs.run == '1'
+        run: make miri
 
   # The native library an app links (crates/fennec-ffi) on Android and the
   # JVM, and its Kotlin, Dart and Flutter bindings: the Kotlin library's

@@ -88,6 +88,7 @@ mod storage;
 mod stored;
 mod subquery;
 mod synclog;
+mod tail;
 mod ttl;
 mod two_indexes;
 mod unique;

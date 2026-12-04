@@ -91,6 +91,24 @@ pub static TARGETS: &[Target] = &[
         dictionary: STREAM_TOKENS,
         run: stream,
     },
+    Target {
+        name: "tail",
+        about: "fennec_core::engine::tail_find, tail_find_from and tail_read: a .fennec file's records after its image walked as a reopened primary walks them to send them, a land joined with the spills it names into the block record the feed held",
+        max_len: 256 << 10,
+        smoke: 60_000,
+        seeds: tail_seeds,
+        dictionary: IMAGE_TOKENS,
+        run: tail,
+    },
+    Target {
+        name: "times",
+        about: "fennec_core::times: a <file>.times head and ring of entries read as a reopened primary reads them beside its file (Head::read, the newest entry from the hint, read_slot, each entry held to the file's bytes) and settled as its open settles them (every slot read, the newest entry held kept, the head to go on under), its head and checks made anew or as they came",
+        max_len: 64 << 10,
+        smoke: 120_000,
+        seeds: times_seeds,
+        dictionary: TIMES_TOKENS,
+        run: times,
+    },
 ];
 
 /// The repository, where the fixtures the seeds are read from are.
@@ -1242,3 +1260,235 @@ impl fennec_core::engine::Sink for Remapped {
         self.0.take()
     }
 }
+
+// ----------------------------------------------------------------- tail
+
+/// Files with records after an image, as a primary's file holds them once
+/// it checkpointed or compacted and wrote on: statements' writes, a block
+/// across collections, a block that spilled and landed naming its spills,
+/// a schema change, a delete. And the `image` target's files, whose
+/// records follow no image: the walk counts them all.
+fn tail_seeds() -> Vec<Vec<u8>> {
+    let run = |db: &mut Database, sql: &str| {
+        db.execute(&fennec_ql::parse_one(sql).expect("a statement"))
+            .expect("a statement");
+    };
+    let block = |db: &mut Database, sqls: &[&str]| {
+        let s: Vec<Statement> = sqls
+            .iter()
+            .map(|q| fennec_ql::parse_one(q).expect("a statement"))
+            .collect();
+        let b: Vec<(&Statement, &[Value])> = s.iter().map(|s| (s, &[][..])).collect();
+        db.execute_block(&b).map_err(|(_, e)| e).expect("a block");
+    };
+    let long = |from: usize, n: usize, len: usize| -> String {
+        let docs: Vec<String> = (from..from + n)
+            .map(|i| format!("{{title: \"{}\", n: {i}}}", "x".repeat(len)))
+            .collect();
+        format!("put notes [{}]", docs.join(", "))
+    };
+    let mut files = Vec::new();
+    for (i, spill) in [None, Some(1024u64)].into_iter().enumerate() {
+        let path = work().join(format!("tail-{i}.fennec"));
+        let _ = std::fs::remove_file(&path);
+        let mut db = fennec_core::fs::open(&path).expect("a seed's file");
+        run(
+            &mut db,
+            "create collection notes (title text, n int @sorted)",
+        );
+        run(&mut db, "create collection tags (t text @hash)");
+        run(&mut db, &long(0, 3, 8));
+        db.checkpoint().expect("a checkpoint");
+        run(&mut db, "put notes {title: \"one\", n: 100}");
+        block(&mut db, &[&long(10, 2, 16), "put tags {t: \"a\"}"]);
+        if let Some(at) = spill {
+            db.set_spill(at);
+        }
+        block(&mut db, &[&long(20, 2, 900), &long(30, 2, 900)]);
+        run(&mut db, "alter collection tags add field u int");
+        run(&mut db, "del notes where n = 100");
+        db.sync().expect("a sync");
+        drop(db);
+        files.push(std::fs::read(&path).expect("a seed's file"));
+        let _ = std::fs::remove_file(&path);
+    }
+    let mut seeds = each_way(&files, 8);
+    seeds.extend(kept_seeds("image").into_iter().take(8));
+    seeds.extend(kept_seeds("tail"));
+    seeds
+}
+
+/// The first byte says how the file is read: summed anew or as it came
+/// (its low bit), which writes are asked for, and how many bytes a read
+/// of records takes at once.
+fn tail(data: &[u8]) {
+    let Some((&how, bytes)) = data.split_first() else {
+        return;
+    };
+    let mut file = bytes.to_vec();
+    if how & 1 == 1 {
+        fennec_core::engine::resum_all(&mut file);
+    }
+    // The image's last write, where its counter header names one.
+    let image = match file.get(8..25) {
+        Some(h) if h[0] == 6 => u64::from_le_bytes(h[1..9].try_into().unwrap()),
+        _ => 0,
+    };
+    let max = [0, 64, 4096, usize::MAX][usize::from(how >> 1 & 3)];
+    let step = u64::from(how >> 3) + 1;
+    for next in [
+        image.saturating_add(1),
+        image.saturating_add(step),
+        image.saturating_add(step * 7),
+        1,
+        u64::MAX,
+    ] {
+        let Ok(Some(at)) = fennec_core::engine::tail_find(&file, next) else {
+            continue;
+        };
+        let (mut place, mut out, mut lasts) = (at, Vec::new(), Vec::new());
+        let read = fennec_core::engine::tail_read(
+            &file,
+            &mut place,
+            u64::MAX,
+            max,
+            &mut |last| (last ^ u64::from(how)) % 13 != 0,
+            &mut out,
+            &mut lasts,
+        );
+        if read.is_err() {
+            continue;
+        }
+        // The walk from a place it reached is the walk from the image's
+        // end, from there on: what a page of `/_changes` goes on from.
+        let on = place.seq.saturating_add(step);
+        assert_eq!(
+            fennec_core::engine::tail_find_from(&file, Some(at), on).ok(),
+            fennec_core::engine::tail_find(&file, on).ok(),
+            "from {at:?} to {on}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------- times
+
+const TIMES_TOKENS: &[&[u8]] = &[
+    b"FENECTIM",
+    &[1, 0, 0, 0],
+    &[0, 0, 0, 0, 0, 0, 0, 0],
+    &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+    &[1, 0, 0, 0, 0, 0, 0, 0],
+    &[8, 0, 0, 0, 0, 0, 0, 0],
+    &[0, 4, 0, 0, 0, 0, 0, 0],
+];
+
+/// A times file and the database file it was written beside, each the
+/// way a primary leaves them: entries of a run of milliseconds, a gap,
+/// writes noted ahead of their bytes, a ring wrapped past its slots, and
+/// an open cutting what a crash lost. Each seed is `[how][since u64][the
+/// database's length u16][the database][the times]`, the database's bytes
+/// what the entries are held to.
+#[cfg(all(unix, target_pointer_width = "64"))]
+fn times_seeds() -> Vec<Vec<u8>> {
+    use fennec_core::times::{tail_after, Mark, Writer};
+    let noted = |w: &mut Writer, first: u64, last: u64, ms: u64, mark: Mark| {
+        w.note(first, last, ms, mark);
+        if let Some(q) = w.writes() {
+            q.write().expect("a note written");
+        }
+    };
+    let db = work().join("times.fennec");
+    let mut seeds = Vec::new();
+    let mut seed = |since: u64| {
+        let d = std::fs::read(&db).expect("a seed's database");
+        let mut t = std::fs::read(fennec_core::times::path_for(&db)).expect("a seed's times");
+        // The same in every process: the generation and the file's inode
+        // a process's own otherwise.
+        fennec_core::times::renamed(&mut t, 0x5eed, 1, 2);
+        for how in 0..2u8 {
+            let mut s = vec![how];
+            s.extend_from_slice(&since.to_le_bytes());
+            s.extend_from_slice(&(d.len() as u16).to_le_bytes());
+            s.extend_from_slice(&d);
+            s.extend_from_slice(&t);
+            seeds.push(s);
+        }
+    };
+    // Writes appended as 16 bytes each, and where the file then stands.
+    let append = |from: u64, to: u64| -> Mark {
+        let mut bytes = std::fs::read(&db).unwrap_or_else(|_| b"FENECDB\x01".to_vec());
+        for w in from..=to {
+            bytes.extend_from_slice(&w.to_le_bytes());
+            bytes.extend_from_slice(&(w * 31).to_le_bytes());
+        }
+        std::fs::write(&db, &bytes).expect("a seed's database");
+        Mark {
+            end: bytes.len() as u64,
+            tail: tail_after(0, &bytes),
+        }
+    };
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(fennec_core::times::path_for(&db));
+    append(1, 2);
+    let mut w = Writer::open(&db, 2, 8).expect("a seed's times");
+    noted(&mut w, 3, 4, 100, append(3, 4));
+    noted(&mut w, 5, 5, 100, append(5, 5));
+    noted(&mut w, 6, 9, 120, append(6, 9));
+    w.gap(10, append(10, 10));
+    noted(&mut w, 11, 11, 130, append(11, 11));
+    let ahead = Mark {
+        end: append(12, 12).end + 16,
+        tail: 7,
+    };
+    noted(&mut w, 12, 13, 140, ahead);
+    seed(2);
+    seed(6);
+    for n in 14..30 {
+        noted(&mut w, n, n, 140 + n, append(n, n));
+    }
+    drop(w);
+    seed(20);
+    // Cut back by a crash past what an entry noted: the next open cuts it.
+    let mut bytes = std::fs::read(&db).expect("a seed's database");
+    bytes.truncate(bytes.len() - 3 * 16);
+    std::fs::write(&db, &bytes).expect("a seed's database");
+    drop(Writer::open(&db, 26, 8).expect("a seed's times"));
+    seed(22);
+    let _ = std::fs::remove_file(fennec_core::times::path_for(&db));
+    let _ = std::fs::remove_file(&db);
+    seeds.extend(kept_seeds("times"));
+    seeds
+}
+
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+fn times_seeds() -> Vec<Vec<u8>> {
+    vec![vec![0]]
+}
+
+/// The times read as a primary reads them beside its file, every write
+/// after `since` asked for, and settled as an open to write settles them
+/// beside a file whose last write is `since`: with the head's CRC and the
+/// entries' checks made anew where the first byte's low bit says, so that
+/// what lies past them is reached.
+#[cfg(all(unix, target_pointer_width = "64"))]
+fn times(data: &[u8]) {
+    let Some((&how, rest)) = data.split_first() else {
+        return;
+    };
+    let (Some(since), Some(len)) = (rest.get(..8), rest.get(8..10)) else {
+        return;
+    };
+    let since = u64::from_le_bytes(since.try_into().unwrap());
+    let len = usize::from(u16::from_le_bytes(len.try_into().unwrap()));
+    let rest = &rest[10..];
+    let (db, times) = rest.split_at(len.min(rest.len()));
+    let mut times = times.to_vec();
+    if how & 1 == 1 {
+        fennec_core::times::resum(&mut times);
+    }
+    let _ = std::hint::black_box(fennec_core::times::read_bytes(&times, db, since));
+    let _ = std::hint::black_box(fennec_core::times::settled(&times, db, since));
+}
+
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+fn times(_: &[u8]) {}

@@ -99,6 +99,43 @@ writes for this (<code>--replication-buffer</code>); a replica further behind
 than that is sent an image of the whole database instead, and follows write
 by write from there.</p>
 
+<p>A primary that restarts — after a crash too — sends a replica behind it
+the writes its file holds after its last compaction as records, each with
+the time it was appended. The file holds no times, so the primary keeps
+them beside it in <code>&lt;file&gt;.times</code> as it writes: a small
+write before each write to the file, made after the database's lock as
+that write is (a sync or a compaction makes both under it), and no fsync
+as they are written; a killed process leaves them, and a
+replica one message short at the kill goes on by records. As it opens, the
+primary settles them before it serves: it drops what the file does not
+hold and syncs them once, beside the file's own fsync, so nothing a kill
+or a power cut left counts again later. Where a time is
+missing — the machine lost power before it reached the disk, the file was
+deleted or the disk filled, or a write of a megabyte or more was cut off by
+the kill before its time was kept — the records end there, and the replica
+is sent an image, as one further behind the restart's last compaction is.
+A time is never sent for a write it was not kept for: one the kill lost
+lends its time to no write made after it under its number, and the order
+the server's threads write the times in, or a write of them a crash cut
+off, leaves a write with no time, never another's. (One limit: a release
+from before the times — 0.2.0 and earlier — keeps none and leaves
+<code>&lt;file&gt;.times</code> where it finds it. Opened over the same
+database after a kill, it settles nothing: where it makes the lost writes
+again byte for byte, each is later sent with the time of the first attempt
+at it, and a different write it made just before one of those, of the
+same length, with the time of the write it replaced. So after such a
+release has written a database, delete
+<code>&lt;file&gt;.times</code> before a later server opens it. A later
+build that keeps no times — Windows's, a 32-bit one — deletes the file
+itself whenever it opens the database to write, as the shell and an app
+do; an open that cannot delete it fails with <code>cannot remove
+&lt;file&gt;.times</code>, for you to delete it, or with <code>cannot make
+the removal of &lt;file&gt;.times durable</code> where its directory cannot
+be synced.) A
+replication stream's head and <code>/_changes</code> read them the same
+way; a node's archive of every tenant is sent each tenant's image after a
+node's restart, as before.</p>
+
 <p>Only writes on the primary's disk are sent. A write enters the feed when it
 is appended and leaves it once an fsync has covered it, so a primary that
 crashes comes back holding every write any replica was sent, and a replica
@@ -120,7 +157,8 @@ through; otherwise it is sent a fresh copy.</p>
 <table>
 <thead><tr><th>A replica that…</th><th>is sent</th></tr></thead>
 <tbody>
-<tr><td>reconnects to a primary that restarted, even after a crash</td><td>the writes it missed</td></tr>
+<tr><td>reconnects to a primary that restarted, even after a crash</td><td>the writes it missed, read from the primary's file</td></tr>
+<tr><td>reconnects to a primary that restarted, its place before the primary's last compaction or a write with no time kept</td><td>an image</td></tr>
 <tr><td>was stopped and started again over its file</td><td>the writes it missed</td></tr>
 <tr><td>is pointed at a promoted replica, holding nothing past the fork</td><td>the writes it missed, and the new history</td></tr>
 <tr><td>is pointed at a promoted replica, holding writes past the fork — the old primary, say</td><td>an image</td></tr>
@@ -992,7 +1030,10 @@ happen, both ways round:</p>
     dropped on the primary keeps its place, but the 0.2.0 standby's own
     <code>--auto-compact</code> takes it out of its documents, and it reads
     every later write of that collection one field late, with nothing to
-    tell it. After a failover those values are the tenant's. The primary
+    tell it; the primary's next <code>alter</code> of the collection then
+    hands it the place again, and it reads those writes right and its
+    older rows one field early instead. After a failover those values are
+    the tenant's. The primary
     cannot tell an older replica from its connection, so nothing refuses
     the drop.</li>
 </ul>

@@ -1,12 +1,42 @@
 #!/usr/bin/env python3
-"""One version wherever a release reads it: `make version V=0.1.5`.
+"""One version wherever a release reads it: `make version V=0.1.5`, or
+`V=1.0.0-rc.1` for a release candidate.
 
 The workspace's version and every crate's where the workspace names it (a
 `version = "0.1.3"` is `^0.1.3`, which 0.2.0 does not meet), the
 Python package's, the npm packages' and their lock files, NuGet's FennecDb, and
 the image the README pulls -- site/build.py holds the README to the
 workspace, and packages.yml refuses a release whose packages say another
-number. Cargo.lock follows at the next build."""
+number. Cargo.lock follows at the next build.
+
+A version is X.Y.Z, or X.Y.Z-rc.N for a candidate, N from 1: a release's
+tag without its `v`, the one form every job of release.yml holds a tag to
+in its first step ([`FORM`]). Nothing else is taken, each refusal saying
+why ([`refusal`]): a version of another form could be written and never
+tagged. A candidate goes wherever a release's number does, since what a
+release publishes a candidate publishes too, as a pre-release, but for
+Homebrew's formula and the app, neither of which reads a file written here
+(RELEASING.md, step 4). Each file gets its ecosystem's spelling of one:
+
+  semver's own, `1.0.0-rc.1`  Cargo (the workspace, and each crate where the
+                              workspace names it: `^1.0.0-rc.1` is met by
+                              that candidate, the later ones and 1.0.0), npm
+                              and its lock files, NuGet, Maven (Kotlin's
+                              library and the AAR), pub (Dart's package, the
+                              Flutter plugin and its pods), Package.swift's
+                              release -- the tag SwiftPM fetches by, and the
+                              zip's URL -- the Go module's tag in the
+                              example's go.mod, and the image's tag;
+  PEP 440's, `1.0.0rc1`       PyPI: pyproject.toml, and the example's
+                              requirements.txt ([`pep440`]);
+  a range naming it           the two npm packages that take @fennecdb/web
+                              as a peer: `>=0.1.5` alone holds no
+                              pre-release, and npm does not install a
+                              candidate's web client beside them ([`peer`]).
+
+A candidate asks for no fixture set and no tag of its own, and does not
+need the API baselines frozen: its files and its API carry no promise
+(RELEASING.md, "1.0"; [`missing_set`], [`guard`])."""
 
 import hashlib
 import pathlib
@@ -15,6 +45,71 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# The one form a version takes: a release's tag without its `v`, as
+# release.yml's and swift-binary.yml's first steps hold it -- letter for
+# letter tools/test_release_verify.py's TAG_FORM between its `^v` and its
+# `$`, which tools/test_version.py holds this to. ASCII digits, never
+# `\d`: that takes any script's.
+FORM = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?")
+WORDS = "X.Y.Z, or X.Y.Z-rc.N for a release candidate, N from 1"
+
+
+def parsed(v):
+    """`v` as (X, Y, Z, N), N the candidate's number and None for a
+    release's; None where `v` is not the one form."""
+    m = FORM.fullmatch(v)
+    return (int(m[1]), int(m[2]), int(m[3]), int(m[4][4:]) if m[4] else None) if m else None
+
+
+def refusal(v):
+    """Why `v` is no version this writes, or None for one it does: the
+    form, and which part of `v` is not of it."""
+    if parsed(v):
+        return None
+    m = re.fullmatch(r"(v?)([0-9]+\.[0-9]+\.[0-9]+)(-[^+]*)?(\+.*)?", v)
+    if not m:
+        why = "it is not three numbers, a pre-release part after them or not"
+    elif m[1]:
+        why = "a version is written without its tag's `v`" + (f": {v[1:]}" if parsed(v[1:]) else "")
+    elif not FORM.fullmatch(m[2]):
+        why = "a number written with a leading zero is no semver number, which Cargo and npm refuse"
+    elif m[4]:
+        why = (f"build metadata (`{m[4]}`) names no version of its own: semver orders nothing by it, npm and "
+               "NuGet drop it and PyPI refuses it")
+    else:
+        why = (f"`{m[3]}` is not a candidate's `-rc.N`, N from 1 with no leading zero, the one pre-release "
+               "release.yml takes a tag of and the one each registry's spelling is written for here (PyPI's "
+               "X.Y.ZrcN)")
+    return (f"{v!r} is refused: a version is {WORDS} -- the form every job of release.yml holds a tag to in its "
+            f"first step, so another could be written and never tagged; {why}")
+
+
+def pep440(v):
+    """`v` as PyPI spells it: a release's as it is, a candidate's
+    `X.Y.ZrcN` (PEP 440), which the wheel's and the sdist's names carry and
+    `pip install fennecdb==X.Y.ZrcN` names -- what setuptools would make of
+    `X.Y.Z-rc.N` anyway, written so that pyproject.toml says what is
+    uploaded (integrations/packages.sh and tools/release-verify.sh spell it
+    the same way)."""
+    x, y, z, rc = parsed(v)
+    return f"{x}.{y}.{z}" + (f"rc{rc}" if rc else "")
+
+
+def peer(v):
+    """What follows the floor in the range an npm package takes
+    @fennecdb/web by as a peer (`>=0.1.5`): nothing for a release, and
+    ` || >=X.Y.Z-rc.N` for a candidate. A range holds a pre-release only
+    where one of its comparators names a pre-release of the same X.Y.Z, so
+    under `>=0.1.5` alone npm 11 does not take a candidate's @fennecdb/web
+    beside the candidate's @fennecdb/cloudflare or @fennecdb/langchain:
+    `ERESOLVE could not resolve`, or, where the registry offers it no
+    version in the range, an install that leaves the web client out under
+    a warning, exit 0 -- either of which integrations/packages.sh's install
+    would meet, packages.yml then publishing nothing to npm or PyPI. Named
+    so, the candidate, the ones after it and X.Y.Z are taken; the release's
+    own range is the floor alone again."""
+    return f" || >={v}" if parsed(v)[3] else ""
 
 
 def sub(path, pattern, repl):
@@ -37,13 +132,14 @@ def tagged(root, version):
 def released_tags(root):
     """Every release this clone has the tag of from v0.2.0 on, oldest
     first, by its version: `vX.Y.Z` alone -- a release candidate's
-    `v1.0.0-rc.1` writes no set, its release does."""
+    `v1.0.0-rc.1` writes no set, its release does, so a candidate's tag a
+    clone holds asks for nothing, before its release or after it."""
     out = subprocess.run(["git", "-C", str(root), "tag", "-l", "v*"], capture_output=True, text=True).stdout
     versions = []
     for tag in out.split():
-        m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
-        if m and tuple(map(int, m.groups())) >= (0, 2, 0):
-            versions.append(tuple(map(int, m.groups())))
+        at = parsed(tag[1:])
+        if at and at[3] is None and at[:3] >= (0, 2, 0):
+            versions.append(at[:3])
     return [".".join(map(str, v)) for v in sorted(versions)]
 
 
@@ -94,9 +190,14 @@ def missing_set(root, current, new, released=tagged):
     version a release already has asks for nothing. A version whose tag
     this clone lacks is refused too, never taken for one never released:
     `make version` is a release step, run in a full clone, and a clone
-    without the tags would let every release through."""
-    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", current)
-    if current == new or not m or tuple(map(int, m.groups())) < (0, 2, 0):
+    without the tags would let every release through. Moving on from a
+    candidate's version asks for nothing of it, neither a set nor its tag:
+    a candidate gets no set (RELEASING.md, step 7), and its version may be
+    in the tree before its tag is pushed, or with no tag ever made. The
+    releases before it are still held, by their tags and by `RELEASES`
+    ([`refuse_without_set`])."""
+    at = parsed(current)
+    if current == new or not at or at[3] is not None or at[:3] < (0, 2, 0):
         return None
     if not released(root, current):
         return (f"v{current}, the version this tree holds, has no tag in this clone (refs/tags/v{current}): "
@@ -224,12 +325,21 @@ def current_version(root):
     if not m:
         sys.exit("Cargo.toml: no workspace version")
     return m.group(1)
+
+
 def guard(v, root=ROOT):
     """A 1.0.0 or later release needs the API baselines frozen
     (integrations/api-golden/frozen.json): until then a break is named for
     "1.0" and the baselines are only today's dumps. The checker says which
-    command freezes them (docs/design/conventions.md#api-baselines)."""
-    if int(v.split(".")[0]) < 1:
+    command freezes them (docs/design/conventions.md#api-baselines). A
+    candidate of 1.0.0 comes before 1.0.0, as semver orders the two, and is
+    let through unfrozen: it carries no promise, the freeze being the 1.0
+    tag's own step (RELEASING.md, "1.0"), and what holds its API is `make
+    api-check`, which CI runs on every pull request. A later version's
+    candidate (1.0.1-rc.1, 1.1.0-rc.1) comes after the freeze and needs it
+    as its release does."""
+    x, y, z, rc = parsed(v)
+    if (x, y, z) < (1, 0, 0) or ((x, y, z) == (1, 0, 0) and rc is not None):
         return
     r = subprocess.run([sys.executable, str(root / "tools" / "api_compat.py"), "--root", str(root), "--require-frozen"])
     if r.returncode != 0:
@@ -237,15 +347,18 @@ def guard(v, root=ROOT):
 
 
 def main():
-    if len(sys.argv) != 2 or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
-        sys.exit("usage: version.py X.Y.Z")
+    if len(sys.argv) != 2:
+        sys.exit("usage: version.py X.Y.Z | X.Y.Z-rc.N")
     v = sys.argv[1]
+    why = refusal(v)
+    if why:
+        sys.exit(why)
     refuse_without_set(ROOT, v)
     guard(v)
     sub("Cargo.toml", r'^version = "[^"]+"', f'version = "{v}"')
     for crate in ("core", "ql", "abi", "http", "wire", "import", "tls"):
         sub("Cargo.toml", rf'^(fennec-{crate} = \{{ version = )"[^"]+"', rf'\g<1>"{v}"')
-    sub("integrations/python/pyproject.toml", r'^version = "[^"]+"', f'version = "{v}"')
+    sub("integrations/python/pyproject.toml", r'^version = "[^"]+"', f'version = "{pep440(v)}"')
     for path in ("web/package.json", "integrations/react/package.json", "integrations/cloudflare/package.json", "integrations/langchain/package.json",
                  "integrations/grafana/package.json"):
         sub(path, r'^(  "version": )"[^"]+"', rf'\g<1>"{v}"')
@@ -257,13 +370,21 @@ def main():
         lock = f"integrations/{name}/package-lock.json"
         sub(lock, r'^(  "version": )"[^"]+"', rf'\g<1>"{v}"')
         sub(lock, rf'^(    "": \{{\n      "name": "@fennecdb/{name}",\n      "version": )"[^"]+"', rf'\g<1>"{v}"')
+    # The web client as a peer: the range's floor kept, a candidate named
+    # after it and taken off again by the next version ([`peer`]), in the
+    # package and in its lock file's copy of it.
+    for name in ("cloudflare", "langchain"):
+        for path in (f"integrations/{name}/package.json", f"integrations/{name}/package-lock.json"):
+            sub(path, r'^( +"@fennecdb/web": ">=[0-9]+\.[0-9]+\.[0-9]+)(?: \|\| >=[^"]+)?"', rf'\g<1>{peer(v)}"')
     # The Grafana data source's, published by no registry: mage writes the
     # number into the backend's build info and webpack into plugin.json,
     # which Grafana's catalog reads.
     lock = "integrations/grafana/package-lock.json"
     sub(lock, r'^(  "version": )"[^"]+"', rf'\g<1>"{v}"')
     sub(lock, r'^(    "": \{\n      "name": "fennecdb-datasource",\n      "version": )"[^"]+"', rf'\g<1>"{v}"')
-    sub("README.md", r"(ghcr\.io/fennec-db/fennec-server:)\d+\.\d+\.\d+", rf"\g<1>{v}")
+    # A candidate's tag whole: read as three numbers alone, the next version
+    # would be written before the `-rc.N` this one left.
+    sub("README.md", r"(ghcr\.io/fennec-db/fennec-server:)[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?", rf"\g<1>{v}")
     # NuGet's FennecDb. The Go module has no number of its own to write: it
     # is the tag release.yml pushes beside the release's (RELEASING.md).
     sub("integrations/dotnet/FennecDb/FennecDb.csproj", r"(<Version>)[^<]+(</Version>)", rf"\g<1>{v}\g<2>")
@@ -286,8 +407,9 @@ def main():
     sub("integrations/swift/README.md", r'(\.package\(url: "https://github\.com/fennec-db/fennecdb", from: )"[^"]+"', rf'\g<1>"{v}"')
     changelogs(v)
     examples(v)
-    print(f"version {v}: Cargo.toml, pyproject.toml, every package.json and lock, FennecDb.csproj, README.md, "
-          "the Kotlin and Dart packages and their changelogs, the Flutter plugin, Package.swift, the examples")
+    print(f"version {v}: Cargo.toml, pyproject.toml{'' if pep440(v) == v else f' ({pep440(v)})'}, every "
+          "package.json and lock, FennecDb.csproj, README.md, the Kotlin and Dart packages and their changelogs, "
+          "the Flutter plugin, Package.swift, the examples")
 
 
 def changelogs(v):
@@ -295,9 +417,12 @@ def changelogs(v):
     names no entry for the version: 0.1.8 to 0.1.11 went up with only
     0.1.7's. Each release's entry points at its notes, written once. What a
     change a user must act on wrote under `## Unreleased` as it landed -- a
-    break before 1.0 -- becomes the release's entry, its notes' link first:
-    an entry put above it would have left it under the release it came
-    before."""
+    break before 1.0 -- becomes the entry of the first version written
+    after it, its notes' link first: an entry put above it would have left
+    it under the release it came before. That version is a candidate's
+    where one comes first (`## 1.0.0-rc.1`), the first a user meets the
+    change in, and the entries after it, 1.0.0's among them, are their
+    notes' links alone."""
     for package in ("fennecdb", "fennecdb_flutter"):
         p = ROOT / f"integrations/dart/{package}/CHANGELOG.md"
         text = p.read_text(encoding="utf-8")
@@ -318,7 +443,7 @@ def examples(v):
     for name in ("web-local", "react", "node-server"):
         sub(f"examples/{name}/package.json", r'^(    "@fennecdb/web": )"[^"]+"', rf'\g<1>"^{v}"')
     sub("examples/react/package.json", r'^(    "@fennecdb/react": )"[^"]+"', rf'\g<1>"^{v}"')
-    sub("examples/python/requirements.txt", r"^fennecdb==\S+$", f"fennecdb=={v}")
+    sub("examples/python/requirements.txt", r"^fennecdb==\S+$", f"fennecdb=={pep440(v)}")
     # The Go module is fetched by the tag release.yml pushes beside the release's.
     # Its path is the repository's name, which v0.1.11 and earlier (published
     # as .../fennec/integrations/go) do not declare: the first release after

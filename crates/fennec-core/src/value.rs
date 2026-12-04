@@ -2029,4 +2029,50 @@ mod tests {
             }
         }
     }
+
+    /// The vectors the two tests below hand the lanes, each with whether
+    /// it is held: a block of sixteen and the components past it -- one
+    /// block, the four a turn takes on aarch64 and more -- as they are, with
+    /// a number the top bits reach and the exact pass holds at a block's
+    /// first place, its last and past the last block, and with one it
+    /// refuses there. The test above at a few of its lengths and places:
+    /// what an interpreter reads in a second (`make miri`,
+    /// docs/design/conventions.md#miri), where the whole of it takes one
+    /// ten minutes.
+    fn blocks_at_their_ends(mut see: impl FnMut(&[f32], VecPrec, bool)) {
+        for n in [16, 17, 33, 64, 83] {
+            let base: Vec<f32> = (0..n).map(|i| i as f32 * 0.25 - 4.0).collect();
+            for (prec, reached, refused) in [
+                (VecPrec::F32, f32::from_bits(0x7f00_0000), f32::INFINITY),
+                (VecPrec::F32, f32::MAX, f32::NAN),
+                (VecPrec::F16, 32_768.0, 65_520.0),
+            ] {
+                see(&base, prec, true);
+                for at in [0, 15, n - 1] {
+                    let mut v = base.clone();
+                    v[at] = reached;
+                    see(&v, prec, true);
+                    v[at] = -refused;
+                    see(&v, prec, false);
+                }
+            }
+        }
+    }
+
+    /// `held`'s pass over a block's top bits answers as its components do.
+    #[test]
+    fn a_block_is_held_through_the_lanes_as_its_components_answer() {
+        blocks_at_their_ends(|v, prec, want| assert_eq!(held(v, prec), want, "{v:?}, {prec:?}"));
+    }
+
+    /// `held_copy`'s copy in the same pass is the vector to the bit where
+    /// its components are held, and none where one is not.
+    #[test]
+    fn a_block_is_copied_through_the_lanes_as_its_components_answer() {
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        blocks_at_their_ends(|v, prec, want| {
+            let copy = held_copy(v, prec).map(|c| bits(&c));
+            assert_eq!(copy, want.then(|| bits(v)), "{v:?}, {prec:?}");
+        });
+    }
 }

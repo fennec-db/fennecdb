@@ -345,6 +345,11 @@ struct Note: Codable, Equatable, FennecValue {
         #expect(Value.number(Float(0.1)) == "0.1")
         #expect(isoText(seconds: 1_789_821_296.789) == "2026-09-19T12:34:56.789Z")
         #expect(isoText(seconds: -0.001) == "1969-12-31T23:59:59.999Z")
-        #expect(Fennec.version.split(separator: ".").count == 3)
+        // The workspace's version, as `make version` writes it: three numbers,
+        // and a release candidate's `-rc.N` after them (1.0.0-rc.1).
+        let version = Fennec.version.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let numbers = version[0].split(separator: ".", omittingEmptySubsequences: false)
+        #expect(numbers.count == 3 && numbers.allSatisfy { UInt($0) != nil }, "\(Fennec.version)")
+        #expect(version.count == 1 || (version[1].hasPrefix("rc.") && UInt(version[1].dropFirst(3)) != nil), "\(Fennec.version)")
     }
 }

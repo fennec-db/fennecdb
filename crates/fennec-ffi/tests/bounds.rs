@@ -100,6 +100,40 @@ fn the_version_is_static_and_ended() {
     assert_eq!(v.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
 }
 
+/// `fennec_open` over a raw path and the place its handle goes.
+fn open(path: (*const u8, usize), handle: *mut u64) -> (i32, String) {
+    let (mut out, mut len) = (std::ptr::null_mut(), 0usize);
+    // SAFETY: `path` is a live buffer of its length or NULL, `handle` a
+    // local's or NULL, the out pointers locals'.
+    let code = unsafe { fennec_open(path.0, path.1, 0, handle, &mut out, &mut len) };
+    taken(code, out, len)
+}
+
+/// What `fennec_open` refuses, it refuses before it locks or maps anything:
+/// its path read and its answer written, and no file. A test of its own
+/// because an interpreter runs no lock and no mapping (`make miri`, where
+/// tools/miri.sh names it and leaves the opens below out): these four calls
+/// are all of `fennec_open` that Miri runs.
+#[test]
+fn an_open_is_refused_before_it_touches_a_file() {
+    let mut h = 0u64;
+    // No path, and a NULL with the largest length: refused, nothing read.
+    assert_eq!(open(NONE, &mut h).0, FENNEC_MISUSE);
+    assert_eq!(open(NULL_MAX, &mut h).0, FENNEC_MISUSE);
+    // A path, and a handle to write it to: none, refused. The path's
+    // directory is never made, so an open that went on would make no file
+    // either: it would answer another code.
+    let p = exact(b"fennec-ffi-bounds-never-made/app.fennec");
+    assert_eq!(
+        open((p.as_ptr(), p.len()), std::ptr::null_mut()).0,
+        FENNEC_MISUSE
+    );
+    // A path that is not UTF-8, in a block of exactly its two bytes.
+    let bad = exact(&[0xff, 0xfe]);
+    assert_eq!(open((bad.as_ptr(), bad.len()), &mut h).0, FENNEC_MISUSE);
+    assert_eq!(h, 0, "a refusal writes no handle");
+}
+
 #[test]
 fn an_open_reads_its_path_to_its_length() {
     let dir = std::env::temp_dir().join(format!("fennec-ffi-bounds-{}", std::process::id()));
@@ -107,26 +141,8 @@ fn an_open_reads_its_path_to_its_length() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("app.fennec");
     let path = path.to_str().unwrap();
-    let open = |bytes: (*const u8, usize), handle: *mut u64| {
-        let (mut out, mut len) = (std::ptr::null_mut(), 0usize);
-        // SAFETY: `bytes` is a live buffer of its length or NULL, `handle` a
-        // local's or NULL, the out pointers locals'.
-        let code = unsafe { fennec_open(bytes.0, bytes.1, 0, handle, &mut out, &mut len) };
-        taken(code, out, len)
-    };
     let mut h = 0u64;
-    // No path, and a NULL with the largest length: refused, nothing read.
-    assert_eq!(open(NONE, &mut h).0, FENNEC_MISUSE);
-    assert_eq!(open(NULL_MAX, &mut h).0, FENNEC_MISUSE);
-    // A path, and a handle to write it to: none, refused.
     let p = exact(path.as_bytes());
-    assert_eq!(
-        open((p.as_ptr(), p.len()), std::ptr::null_mut()).0,
-        FENNEC_MISUSE
-    );
-    // A path that is not UTF-8.
-    let bad = exact(&[0xff, 0xfe]);
-    assert_eq!(open((bad.as_ptr(), bad.len()), &mut h).0, FENNEC_MISUSE);
     // The path read to its length and no further: the bytes after it in
     // the same block name another file, which is never made.
     let b = before(path, ".not-this-one");
