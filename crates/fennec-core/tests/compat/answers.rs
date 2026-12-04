@@ -722,11 +722,15 @@ pub fn written_then_compacted(path: &Path, name: &str) {
 }
 
 /// The sync log's header names the file it was written beside by its
-/// device and inode (`synclog.rs`), so a copy's log is never applied to
-/// the copy -- by design. Stamped with the copy's, the log is its file's
-/// as it was on the machine that went down. The header's hash is the
-/// log's own (`synclog::hash`), a part of its format: a build that read
-/// another would refuse the stamped log, and the answers would show it.
+/// inode (`synclog.rs`), so a copy's log is not applied to the copy -- by
+/// design. Stamped with the copy's, the log is its file's as it was on the
+/// machine that went down. The device the header holds beside it is the
+/// release's machine's, left so: a boot may number the file's device
+/// otherwise, and a log is applied whatever device it names
+/// (`synclog::identity`) -- here a macOS volume's, under any other
+/// volume's tests. The header's hash is the log's own (`synclog::hash`), a
+/// part of its format: a build that read another would refuse the stamped
+/// log, and the answers would show it.
 #[cfg(unix)]
 pub fn stamp_log(file: &Path) {
     use std::os::unix::fs::MetadataExt;
@@ -734,7 +738,6 @@ pub fn stamp_log(file: &Path) {
     let m = std::fs::metadata(file).unwrap();
     let mut b = std::fs::read(&log).unwrap();
     assert_eq!(&b[..8], b"FENECSYN", "{}", log.display());
-    b[40..48].copy_from_slice(&m.dev().to_le_bytes());
     b[48..56].copy_from_slice(&m.ino().to_le_bytes());
     let h = log_hash(0, &b[..56]);
     b[56..64].copy_from_slice(&h.to_le_bytes());

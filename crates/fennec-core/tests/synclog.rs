@@ -285,6 +285,58 @@ fn a_log_is_not_applied_to_a_file_renamed_in() {
     assert!(!log_of(&path).exists());
 }
 
+/// The log's header as a boot that numbered the file's device otherwise
+/// wrote it -- a cloud volume attached again, a second disk probed first,
+/// vdb become vdc -- its own hash made again (`synclog::Header`).
+fn on_another_device(path: &Path) {
+    let log = log_of(path);
+    let mut b = std::fs::read(&log).unwrap();
+    let dev = u64::from_le_bytes(b[40..48].try_into().unwrap());
+    b[40..48].copy_from_slice(&dev.wrapping_add(16).to_le_bytes());
+    let h = crate::compat::answers::log_hash(0, &b[..56]);
+    b[56..64].copy_from_slice(&h.to_le_bytes());
+    std::fs::write(&log, b).unwrap();
+}
+
+/// What the log made durable is the file's again after the machine went
+/// down and came back with the file's device numbered otherwise: the same
+/// file, at the same inode, beside the same log, which an open to write,
+/// mapped or read, and a reader that writes nothing all apply. Refused for
+/// its device, every write the log alone held was gone, answered durable.
+#[test]
+fn a_log_is_applied_after_the_device_was_renumbered() {
+    let dir = Dir::new("device");
+    let path = dir.0.join("db.fennec");
+    for mapped in [true, false] {
+        let _ = std::fs::remove_file(&path);
+        let mut db = fs::open_with(&path, mapped, Box::new(Ok)).unwrap();
+        run(&mut db, "create collection t (n int)");
+        durable(&mut db);
+        for i in 0..20 {
+            run(&mut db, &format!("put t {{n: {i}}}"));
+            durable(&mut db);
+        }
+        let whole = std::fs::read(&path).unwrap();
+        let at = power_loss(db, &path, 0);
+        assert!((whole.len() as u64) > at);
+        on_another_device(&path);
+        assert!(
+            fs::read_with_sync_log(&path).unwrap().as_deref() == Some(&whole[..]),
+            "the reader's bytes, mapped {mapped}"
+        );
+        let mut db = fs::open_read_only(&path).unwrap();
+        assert_eq!(count(&mut db), 20, "read-only, mapped {mapped}");
+        drop(db);
+        let mut db = fs::open_with(&path, mapped, Box::new(Ok)).unwrap();
+        assert_eq!(count(&mut db), 20, "mapped {mapped}");
+        assert!(
+            std::fs::read(&path).unwrap() == whole,
+            "the file, mapped {mapped}"
+        );
+        drop(db);
+    }
+}
+
 /// A log applied once is spent: a file cut below its end after the open --
 /// a binary from before the log, a cut of a torn record -- is not written
 /// over again at the next.

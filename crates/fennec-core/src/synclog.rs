@@ -18,14 +18,16 @@
 //! if the file lost them. An entry carries a hash, so one cut short by a
 //! crash ends the log; a generation, so the entries of an earlier pass of
 //! the log are not taken for this one's; and the log's header names where
-//! the file stood synced when the generation began, the file's device and
-//! inode, and a hash of the bytes before that point, so a log is applied
-//! only to the file it was written beside -- not to one renamed into its
-//! place. Applied once, its header is wiped; whatever renames a file into
-//! a database's place removes the log first (`fs::forget_sync_log`), and a
-//! clean close removes it once the file is synced: the drop, or where the
-//! process exits holding the database and drops nothing -- a server's
-//! shutdown -- `Database::close_log`.
+//! the file stood synced when the generation began, the file's inode, and
+//! a hash of the bytes before that point, so a log is applied only to the
+//! file it was written beside -- not to one renamed into its place. The
+//! header holds the file's device too, which nothing compares: a device
+//! number is a boot's, not the file's ([`identity`]). Applied once, its
+//! header is wiped; whatever renames a file into a database's place
+//! removes the log first (`fs::forget_sync_log`), and a clean close
+//! removes it once the file is synced: the drop, or where the process
+//! exits holding the database and drops nothing -- a server's shutdown --
+//! `Database::close_log`.
 //!
 //! On macOS `F_FULLFSYNC` flushes the drive whatever was written, 3.9 ms
 //! either way, so the log is used only where it pays (`ENABLED`).
@@ -60,11 +62,20 @@ pub(crate) fn path_for(main: &Path) -> PathBuf {
     crate::fs::beside(main, "sync")
 }
 
-/// What names the file a log was written for beside the hash of its bytes:
-/// its device and inode. A file renamed into the place -- a restore, a
-/// tenant's import, a `compact` -- is another inode, and its log is not
-/// applied to it even where the bytes before the generation's start are
-/// the same.
+/// The file's device and inode, as a generation's header holds them. The
+/// inode names the file a log was written for beside the hash of its
+/// bytes: a file renamed into the place -- a restore, a tenant's import, a
+/// `compact` -- is another inode, and its log is not applied to it even
+/// where the bytes before the generation's start are the same. A rename
+/// never crosses a file system, and the log lies in its file's directory,
+/// so the inode is compared within one file system, and the device is
+/// not: a device number is the boot's or the mount's, not the file's -- a
+/// cloud volume attached again, a second disk probed first, a dynamic
+/// major, the anonymous numbers of btrfs, ZFS, NFS and overlayfs -- and
+/// compared, a log written before a power cut was refused after the boot
+/// that renumbered its file, and every write it alone held lost. It is
+/// written still, where 0.2.0 compares it: a log this build leaves is
+/// applied by 0.2.0 on the boot that wrote it, as before.
 fn identity(main: &File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let m = main.metadata()?;
@@ -105,7 +116,8 @@ struct Header {
     generation: u64,
     base: u64,
     print: u64,
-    /// The file's device and inode.
+    /// The file's device, which nothing here compares ([`identity`]), and
+    /// its inode.
     file: (u64, u64),
 }
 
@@ -161,11 +173,11 @@ fn entry(log: &[u8], generation: u64, at: u64) -> Option<&[u8]> {
 
 /// Puts back into `main` what the log beside it holds and the file lost:
 /// run before the file is read. A log that does not name this file -- its
-/// inode and the bytes before the generation's start -- or none, changes
-/// nothing. A log that does is spent once the file is synced: its header
-/// is wiped, so that a file cut below the log's end after this open (an
-/// older binary's, or this one's cut of a torn record past the entries)
-/// is not written over again at the next.
+/// inode and the bytes before the generation's start, whatever its device
+/// -- or none, changes nothing. A log that does is spent once the file is
+/// synced: its header is wiped, so that a file cut below the log's end
+/// after this open (an older binary's, or this one's cut of a torn record
+/// past the entries) is not written over again at the next.
 pub(crate) fn recover(main: &File, log_path: &Path) -> io::Result<()> {
     let Some((log, h)) = naming(main, log_path)? else {
         return Ok(());
@@ -195,7 +207,9 @@ pub(crate) fn recover(main: &File, log_path: &Path) -> io::Result<()> {
 }
 
 /// The log at `log_path` and its header, where it names `main`: its
-/// inode, and the bytes before the generation's start.
+/// inode, and the bytes before the generation's start. Not its device
+/// ([`identity`]): what [`recover`] writes and what [`applied`] reads both
+/// ask here.
 fn naming(main: &File, log_path: &Path) -> io::Result<Option<(Vec<u8>, Header)>> {
     // Something else at the log's name is no log: the sink then finds it
     // cannot make one, and fsyncs the file.
@@ -210,7 +224,7 @@ fn naming(main: &File, log_path: &Path) -> io::Result<Option<(Vec<u8>, Header)>>
         return Ok(None);
     };
     let len = main.metadata()?.len();
-    if h.file != identity(main)? || len < h.base || fingerprint(main, h.base)? != h.print {
+    if h.file.1 != identity(main)?.1 || len < h.base || fingerprint(main, h.base)? != h.print {
         return Ok(None);
     }
     Ok(Some((log, h)))
@@ -497,6 +511,101 @@ mod tests {
         recover(&rw(&main_path), &path_for(&main_path)).unwrap();
         assert_eq!(std::fs::read(&main_path).unwrap(), b"short");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The log's header as another boot, or another file, would have
+    /// written it: its fields changed by `with`, its own hash made again,
+    /// so that only what [`naming`] compares can refuse it.
+    fn rewrite_header(log: &Path, with: impl FnOnce(&mut Header)) {
+        let mut raw = std::fs::read(log).unwrap();
+        let mut h = Header::decode(&raw).expect("a header in force");
+        with(&mut h);
+        raw[..HEADER].copy_from_slice(&h.encode());
+        std::fs::write(log, &raw).unwrap();
+    }
+
+    /// `db.fennec` in `d` holding ten bytes, synced, and a log beside it
+    /// holding seven more the file then lost, as a machine's power cut
+    /// leaves them.
+    fn lost_seven(d: &Path) -> (PathBuf, File) {
+        let main_path = d.join("db.fennec");
+        let main = rw(&main_path);
+        main.write_all_at(b"0123456789", 0).unwrap();
+        let mut log = SyncLog::open(&path_for(&main_path), &main).unwrap();
+        log.begin(&main, 10).unwrap();
+        log.append(10, b"abc").unwrap();
+        log.append(13, b"defg").unwrap();
+        main.set_len(10).unwrap();
+        (main_path, main)
+    }
+
+    /// A log is its file's though the file's device now has another number
+    /// than the one its header was written under: a device number is a
+    /// boot's or a mount's -- a volume attached again, a second disk probed
+    /// first, btrfs's, ZFS's and overlayfs's anonymous ones -- not the
+    /// file's, and a log refused for it lost every write it had made
+    /// durable. The reader that writes nothing ([`applied`]) and the open
+    /// ([`recover`]) agree.
+    #[test]
+    fn a_log_is_applied_under_another_device_number() {
+        let d = dir("device");
+        let (main_path, main) = lost_seven(&d);
+        rewrite_header(&path_for(&main_path), |h| {
+            h.file.0 = h.file.0.wrapping_add(16)
+        });
+        assert_eq!(
+            applied(&main, &path_for(&main_path)).unwrap().as_deref(),
+            Some(&b"0123456789abcdefg"[..])
+        );
+        recover(&main, &path_for(&main_path)).unwrap();
+        assert_eq!(std::fs::read(&main_path).unwrap(), b"0123456789abcdefg");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The inode names the file: a log whose header names another -- the
+    /// file that stood at the name before another was renamed into its
+    /// place -- is not applied, whether its device is this file's or not.
+    #[test]
+    fn a_log_naming_another_inode_is_not_applied() {
+        for device in [0, 16] {
+            let d = dir(&format!("inode-{device}"));
+            let (main_path, main) = lost_seven(&d);
+            rewrite_header(&path_for(&main_path), |h| {
+                h.file = (h.file.0.wrapping_add(device), h.file.1.wrapping_add(1));
+            });
+            assert_eq!(applied(&main, &path_for(&main_path)).unwrap(), None);
+            recover(&main, &path_for(&main_path)).unwrap();
+            assert_eq!(
+                std::fs::read(&main_path).unwrap(),
+                b"0123456789",
+                "device +{device}"
+            );
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// The bytes before the generation's start name the file as it stood
+    /// then: the same inode holding other bytes there -- written over in
+    /// place, another database's copied over the name -- takes none of
+    /// the log, whether its device is the header's or not.
+    #[test]
+    fn a_log_whose_print_is_not_the_files_is_not_applied() {
+        for device in [0, 16] {
+            let d = dir(&format!("print-{device}"));
+            let (main_path, main) = lost_seven(&d);
+            rewrite_header(&path_for(&main_path), |h| {
+                h.file.0 = h.file.0.wrapping_add(device);
+            });
+            main.write_all_at(b"X", 9).unwrap();
+            assert_eq!(applied(&main, &path_for(&main_path)).unwrap(), None);
+            recover(&main, &path_for(&main_path)).unwrap();
+            assert_eq!(
+                std::fs::read(&main_path).unwrap(),
+                b"012345678X",
+                "device +{device}"
+            );
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     /// A new generation leaves the entries of the one before out, though
