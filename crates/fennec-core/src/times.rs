@@ -771,11 +771,12 @@ impl Writer {
         let (held, more) = match self.queued.len() {
             n @ 0..=2 => {
                 two[..n].copy_from_slice(&self.queued);
-                self.queued.clear();
                 (n, Vec::new())
             }
-            _ => (0, self.queued.drain(..).collect()),
+            // A copy, the writer's buffer kept for the notes after.
+            _ => (0, self.queued.to_vec()),
         };
+        self.queued.clear();
         Some(Writes {
             file: Arc::clone(&self.file),
             two,

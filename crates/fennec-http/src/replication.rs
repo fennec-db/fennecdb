@@ -4263,7 +4263,11 @@ mod tests {
         drop(feed);
         let (_db, feed) = open(path, 1 << 20).unwrap();
         let file = pairs(feed.file_changes(s0, usize::MAX).expect("records"));
-        assert_eq!(file[..2], ring[..], "ring {ring:?} later {later:?} file {file:?}");
+        assert_eq!(
+            file[..2],
+            ring[..],
+            "ring {ring:?} later {later:?} file {file:?}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -4357,7 +4361,11 @@ mod tests {
         // Where the record after write 5 begins, as the page after it
         // reached it.
         page(5);
-        let real = *lock(&f.notes).places.iter().find(|p| p.at.seq == 5).unwrap();
+        let real = *lock(&f.notes)
+            .places
+            .iter()
+            .find(|p| p.at.seq == 5)
+            .unwrap();
         // That place said to follow write 4, its bytes not the file's:
         // read from, the page after write 4 would start a record late.
         let epoch = feed.epoch();
