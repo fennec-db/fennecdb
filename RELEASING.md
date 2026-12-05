@@ -208,13 +208,17 @@ nothing reaches a registry before the notes have had a read.
    owner's ninth decision): `gh run list --workflow windows-power-cut.yml
    --limit 1`, and if it ran before the commit being released, `gh workflow
    run windows-power-cut.yml --ref main` and wait for it. A red run whose
-   summary begins `NOT A CUT` stopped in the guest's install, before any
-   fennec code ran: the rig's or the runner's failure, no finding against
-   the release and no pass either -- read its `stall-install.txt`, record
-   it there, and the release still waits for a green run. After the draft is
-   published, run `irm https://fennecdb.com/install.ps1 | iex` once on a
-   Windows machine and the Quickstart's Windows line, as the other
-   installs are run once more.
+   summary is headed `The rig failed before any cut`, its `NOT A CUT` line
+   beneath, stopped at the guest's install or before it, before any fennec
+   code ran: the rig's or the runner's failure, no finding against the
+   release and no pass either -- read its `stall-install.txt` where the
+   install stalled, record it there, and the release still waits for a
+   green run. So does a run red for a `RIG` line after its cuts (exit 3: a
+   cut's files not taken out of the guest, the drill's report not whole):
+   the verdicts above that line stand. After the draft is published, run
+   `irm https://fennecdb.com/install.ps1 | iex` once on a Windows machine
+   and the Quickstart's Windows line, as the other installs are run once
+   more.
 
    **AddressSanitizer and Miri.** Every release needs `ci.yml`'s
    `sanitize` and `miri` jobs green at the release's commit, their tests
