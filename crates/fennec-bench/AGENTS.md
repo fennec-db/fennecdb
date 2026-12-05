@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too, the figures' rule `tools/bench_smoke.py` and `bench-smoke.yml`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs and their arm64 leg's, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too, the figures' rule `tools/bench_smoke.py` and `bench-smoke.yml`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -57,7 +57,26 @@ apart, fails a median 1% or more above the base's in instructions -- the
 allocator's own functions' self cost counted as the program's tally of
 calls at the base's cost a call, never a call line's inclusive cost -- or
 in the bytes asked of it: a call's cost moves with the heap's layout, the
-calls and bytes with the code. Both jobs run the base's copy of
+calls and bytes with the code. Beside the count, natively, `run` reads
+what each kind of index holds for `gate.rs`'s fixed dataset
+(`MEMORY_INDEXES`, 100 000 seeded rows on one processor, an index a
+write grows apart from its build made over half and written the rest):
+the engine's `memory_bytes` and the allocator's live bytes across its
+making, off a build of the program of its own (`FENNEC_GATE_MEMORY`) --
+the counted build's allocator keeps no live count, which cost workloads
+up to 1.2% an op and every regression as much of the bar -- three runs a
+side the same to the byte or failing, either figure failing at +2%, and
+results holding none where the base's program lists fixtures failing --
+judged from the pull request after the one that brought them, whose
+base's checker read none; the holdout replays none (`--no-memory`).
+`perf (count, arm64)` and `perf (instructions, arm64)` count and judge
+the workloads again in the aarch64 musl build on `ubuntu-24.04-arm` --
+the NEON strips x86_64 never runs -- the I/O aside, held to x86_64's steps
+by the tests: a merge requires them once the owner adds them to the
+required checks, their base against itself shown first within 0.2% on
+every workload over twenty rounds there (`perf-holdout.yml`'s `arm64`
+part, which a workload past it is held out of by name and why, never
+the bar raised). Both jobs run the base's copy of
 `tools/perf_gate.py`, written from the base's file as git reads it to a
 path the pull request tracks nothing at -- this tree's only where git
 lists the base's tree without one (`git ls-tree`), never on an error --
@@ -67,8 +86,9 @@ a `grep` held to `io_checker`, never Python of the change's: only the pull
 request that brought them was counted and judged by its own. A workload
 the base's `gate.rs` lists that this tree dropped, or that the base did
 not run, fails. A cost taken on purpose
-is a `PERF_ACCEPTED` entry the pull request adds -- the workload, its
-metric, the most and why -- never the threshold, the runs, `ALLOCATOR` or a
+is a `PERF_ACCEPTED` entry the pull request adds -- the workload (an
+index's fixture, `"metric": "memory_bytes"` or `"live"`), its metric, the
+most and why -- never the threshold, the runs, `ALLOCATOR` or a
 workload changed to pass. The owner approves each entry and each edit of
 the gate's own files, which the judge names: `gate.rs`, the checker, and
 whatever of the workflows reaches the two jobs -- the jobs, those they
@@ -114,7 +134,8 @@ none of the gate's; its table on x86_64 the verdict, taken as it is --
 never another target's read for it, nothing of the gate's changed to pass
 it; and no I/O, which a tag from before the I/O gate (#677) leaves counted
 by no run -- v0.2.0, over the 84 landings between them -- as its text
-says.
+says; an index's memory is held to the tag's as a workload is, by this
+tree's fixtures where the tag has no program, v0.2.0 among them.
 
 **[Two builds' instruction counts](../../docs/design/benchmarks.md#instruction-counts)**
 differing by under ~500 a request are read over re-signed copies'
