@@ -98,7 +98,9 @@ has live queries as `Lives` has them, the looks of a burst gathered a frame
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
 the shared one 4% larger. 3.17 MB stripped on aarch64-apple-darwin, 3.65 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
-`site/build.py`), the sync (below) 165 and 198 KB of them, measured by hand
+`site/build.py`; where the bytes went since v0.1.8 is
+[below](#where-the-librarys-bytes-went)), the sync (below) 165 and 198 KB
+of them, measured by hand
 when the libraries were 1.68 and 1.88 MB (written 2026-10-02, and by no run
 since: mobile.html dates it beside the figure); a buffered put of a 128-dim vector 4.6 us against
 the server handler's 23.2, a fsynced one 4.0 ms on an M1, `near` 97.8 us
@@ -128,6 +130,84 @@ glibc, the shared library with the JNI functions, the static one without,
 `fennec.h` and two pkg-config files, held to glibc 2.34 and run there before
 it is kept ([integrations.md](integrations.md#install-channels)); the JVM's
 jar loads that file on Linux.
+
+### Where the library's bytes went
+
+The plan that asked where the library's bytes went (B10) had it grow "from
+about 1.68 MB to about 3.03 MB". Both figures are aarch64-apple-darwin's
+shared library, stripped, but neither is v0.1.12's. 1.68 is the figure
+mobile.html quoted from 2026-10-02, measured by hand the day v0.1.8 was cut
+and still on the page at v0.1.12: v0.1.8's own macOS arm64 slice (the
+`FenecFFIDynamic.xcframework` it released) is 1 759 104 bytes, 1.68 MiB,
+and v0.1.12's is 2 570 240. 3.03 is v0.2.0's: its slice is 3 033 680
+bytes, and CI's first figure (`integrations/ffi-sizes.md`, 2026-11-13)
+3 034 720. So the growth here runs from v0.1.8, with v0.1.12 and v0.2.0 as
+columns: `make size-report BIN=fennec-ffi BASE=v0.1.8`, then `BASE=v0.1.12`
+and `BASE=v0.2.0`, at this tree (train-i, #754, at `1f049dc1`). One
+compiler built every side -- rustc 1.100.0, the head's pinned release --
+each build kept its symbols and was then stripped by `strip -x`, so a
+difference is the code's. A module three levels deep (`engine::stored`)
+and a sum over functions are the same builds' functions as the report's
+`measure_native` reads them, grouped further by hand, as
+[crates.md](crates.md#where-the-binaries-bytes-went) did for the server and
+the shell. The releases' slices -- a framework's binary, linked by the
+compiler of their day -- are within 0.7% of the same code built here:
+
+| bytes | v0.1.8 | v0.1.12 | v0.2.0 | this tree |
+| --- | ---: | ---: | ---: | ---: |
+| the library, as the report builds it | 1 759 704 | 2 587 608 | 3 051 272 | 3 183 848 |
+| the release's macOS arm64 slice | 1 759 104 | 2 570 240 | 3 033 680 | |
+
+The tables are aarch64-apple-darwin's, the machine the reports ran on; iOS's
+arm64 slice is the same code linked for another platform (2 566 432 ->
+3 042 696 bytes, v0.1.12's release to v0.2.0's). Android's and Linux's
+libraries, with the JNI functions, were not split: this Mac has no NDK, and
+Docker on it builds only arm64 Linux, which CI does not measure. The
+x86_64 slices grew more, macOS Intel's 1 877 680 -> 3 310 976 bytes from
+v0.1.8's release to v0.2.0's against arm64's 1 759 104 -> 3 033 680, which
+no table here splits.
+
+The library grew 1 424 144 bytes: 827 904 to v0.1.12, 463 664 more to
+v0.2.0 and 132 576 since. Its code by crate is 79.6% of that; with its
+unwind tables and the time zones' table, 94.1% is named below. From
+v0.1.12 (+596 240) the code is 82.5% and with the unwind tables 95.2%.
+
+| KB | v0.1.8 | v0.1.12 | v0.2.0 | this tree | growth, bytes | what it gained |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| fennec_core | 618.2 | 1 018.6 | 1 249.7 | 1 348.6 | +747 900 | To v0.1.12 (+410 052): composite indexes (`composite` 17 KB and the engine's plans: #273, #293), the analytics aggregates and a `lookup` that folds (`engine::aggregate` 38 KB, `query` +38 KB: #241, #297, #356, #367), `match` with `fuzzy` and the text index's own table of words (`text`, `text::terms`, `fuzzy` +26 KB: #303, #319), reads pinned beside a block (`engine::pinned` 12 KB: #256, #304), a graph grown and kept at an open (`vector` +32 KB: #260, #265, #267), `@geo` (#261), `nocase` (#275), facets (#207), the zones' rules (`tz`, #297). To v0.2.0 (+236 584): named statements and their records (`named` 56 KB, `engine::stored` 28 KB, `engine::call` 26 KB: #423-#443), schedules (`engine::due` 14 KB, #485), write-bound statements (`engine::bound` 11 KB, #472) and webhooks (`engine::hooked`, #498) -- 140 KB in all; a block undone through a panic (`rewind`, #475, #512), the records' checksum (#568), exact lists and every kind's order (`json`, `value`, `codec`: #511, #520, #524, #529). Since (+101 264): a compact in turns beside the database (`engine::maintenance` +30 KB, `store` +27 KB: #684, #692, #698, #702, #707, #713), a worn graph rebuilt and a vector's components held (`vector` +11 KB: #693, #694), the load's walk over a damaged tail (`load_from` +12 KB, #678), file modes and a stepped release (`fs`: #678, #709) |
+| fennec_ql | 65.7 | 179.9 | 255.5 | 254.8 | +193 684 | To v0.1.12 (+116 924): SQL's spellings (#356, #367), 58 KB in the functions only they reach (`join`, the `sql_*` readers, `create_table`, `tables_after`); statements over lines (#354), composite indexes' and aggregates' grammar (#273, #241). To v0.2.0 (+77 404): named statements' definitions -- `create statement`, `call`, the bound, scheduled and hooked statements (#423, #466, #484, #496) -- 56 KB, and exact lists (#524). Since: nothing |
+| core | 215.3 | 275.0 | 299.7 | 308.7 | +95 720 | The standard library's generics, for the new code's types: drop glue (`core::ptr` +78 KB), sorts (`core::slice::sort` +14 KB) |
+| fennec_abi | 107.6 | 132.6 | 168.1 | 176.9 | +70 972 | The sync (+41 KB): its quotas' refusals (#274) by v0.1.12, a refused write's rows held until the server has sent them (`heard`, `touched_by`: #456) by v0.2.0, since then a token's expiry told apart (#621) and a seed in parts (`seed` 11 KB, #665). The answers (+27 KB): exact lists (`read`, `exact_needed`: #524), the file lock (`lock`: #414, #420, #453) |
+| alloc | 31.8 | 40.8 | 43.2 | 43.7 | +12 200 | Generics: `Vec`, `Arc`, strings |
+| fennec_ffi | 56.9 | 77.1 | 71.3 | 65.4 | +8 720 | To v0.1.12 the writes behind the lock and the compaction's calls (#216, #238, #258, #316), +20.7 KB; since, 12 KB less (`fennec_ffi::query` -21 KB) |
+| std | 51.3 | 54.0 | 55.0 | 57.2 | +6 012 | Paths, files, threads |
+| hashbrown | 12.7 | 8.2 | 9.8 | 11.1 | -1 628 | |
+| the rest of the code | | | | | +48 | |
+| **code** (`__text`) | 1 235.4 | 1 862.1 | 2 228.2 | 2 342.4 | +1 133 628 | |
+| unwind and exception tables | 196.7 | 293.9 | 347.7 | 368.1 | +175 428 | The code's own: `ffi` unwinds, a call's panic caught at the boundary ([above](#the-native-library)): `__eh_frame` +105 264, `__gcc_except_tab` +53 524, `__unwind_info` +16 640 |
+| the time zones' table | -- | 29.8 | 29.8 | 29.8 | +30 562 | `tz/zones.bin`, the zones' rules since 2000 that `bucket(at, 1d, 'Europe/Berlin')` reads (#297), embedded in every native build |
+| left | | | | | +84 526 | |
+
+Left (5.9%): the rest of the code's constants (`__TEXT,__const`, +37 294
+beyond the zones), vtables and other relocated pointers
+(`__DATA_CONST,__const`, +21 096), panic messages and other strings
+(`__cstring`, +16 031), the file's own tables and page padding (+8 521),
+data and stubs (+1 584). The collation tables, 155.3 KB, did not change.
+`engine` itself, 229 440 bytes of fennec_core's growth, grew in some 300
+functions, none by more than 22 KB (`maintained`, the compact's turns).
+
+What a build could leave out: the library names fennec-core's `full`, and
+fennec-abi's `sync` turns on `statements` to name the statements it
+refuses ([below](#sync-core)), so an app gets every feature. Behind a
+feature are the composite indexes (`composite`), `@geo`, `nocase`,
+facets, the analytics aggregates (`analytics`), `fuzzy` (`text`) and the
+named statements (`statements`: 140 KB of fennec_core and 56 KB of the
+parser, which the sync turns on, so a library without them would sync
+without naming what it refuses).
+In every build: SQL's spellings ([fennecql.md](fennecql.md)), the
+compaction, pinned reads, a block undone through a panic, the checksums,
+exact numbers, the zones' table and the sync -- and the unwind tables,
+which the library keeps on purpose.
 
 ## Sync core
 

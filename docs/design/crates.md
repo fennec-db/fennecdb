@@ -1473,8 +1473,9 @@ stubs (+1 456). The files the shell embeds -- the collation tables and the
 zones, 185.2 KB -- did not change.
 
 `BIN=fennec-ffi` reads the native library the same way, the cdylib an app
-links (2 527.0 KB stripped at v0.1.12, 3 109.2 at this tree, fennec_core
-+338 KB of it); its attribution is plan item B10's.
+links: [native-and-sync.md](native-and-sync.md#where-the-librarys-bytes-went)
+attributes its growth from v0.1.8, whose size the docs quoted until
+2026-11-13, 1 759 704 bytes to 3 183 848 at train-i (#754).
 
 What could come out, from these tables -- candidates, none taken: a cut is a
 pull request of its own, with its measurement.
