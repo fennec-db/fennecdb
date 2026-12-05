@@ -2369,8 +2369,33 @@ mod tests {
         }
     }
 
+    /// Whether the request whose looks `looks` counts looked again past
+    /// `seen` within 20 s: a wake that must come, waited for as [`served`]
+    /// waits for an answer. Given the 2 ms [`looks_at`] gives a write, a
+    /// read woken but not yet run on a loaded runner read as one never
+    /// woken: a merge group's `test (ubuntu-latest)` failed so (2026-12-05),
+    /// and 80 of 1 000 runs under `docker run --cpus=2` beside three busy
+    /// loops. Those runs kept no times: in a build made to keep them, each
+    /// of its 8 failures in 400 runs, 7 of them beside eight busy loops,
+    /// was a read that looked once its thread ran, 4 to 66 ms after the
+    /// mark.
+    fn looks_again(looks: &AtomicUsize, seen: usize) -> bool {
+        let until = Instant::now() + Duration::from_secs(20);
+        while looks.load(Ordering::SeqCst) == seen {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
     /// Each of `writes` marked on `hub`, given 2 ms to wake the request
-    /// whose looks `looks` counts: how many more times it looked.
+    /// whose looks `looks` counts: how many more times it looked. For a
+    /// wake that must not come alone: a look later than its 2 ms is counted
+    /// at a later write or not at all, so a loaded runner makes the count
+    /// smaller, the test weaker, never false. A wake that must come is
+    /// [`looks_again`]'s.
     fn looks_at(hub: &Hub, looks: &AtomicUsize, writes: std::ops::RangeInclusive<u64>) -> usize {
         let before = looks.load(Ordering::SeqCst);
         for seq in writes {
@@ -2421,7 +2446,9 @@ mod tests {
     /// image landing below its change was left to its poll, and served
     /// 102 ms after the change. One woken by its change that does not find
     /// it -- on another history -- is listed on for an image, not woken by
-    /// each write after.
+    /// each write after. A wake that must come, the image's or the
+    /// change's, is waited for 20 s ([`looks_again`]); the 200 writes that
+    /// must not wake it are given 2 ms each ([`looks_at`]).
     #[test]
     fn a_waiting_read_stays_listed_past_an_image() {
         // An image lands the copy at 500, the write reaching 1 000 after.
@@ -2434,11 +2461,7 @@ mod tests {
         at.store(500, Ordering::SeqCst);
         let seen = looks.load(Ordering::SeqCst);
         hub.notify(500);
-        let woken = Instant::now() + Duration::from_secs(20);
-        while looks.load(Ordering::SeqCst) == seen {
-            assert!(Instant::now() < woken, "an image woke no waiting read");
-            std::thread::yield_now();
-        }
+        assert!(looks_again(&looks, seen), "an image woke no waiting read");
         at.store(1000, Ordering::SeqCst);
         hub.mark(1000);
         assert!(
@@ -2460,10 +2483,9 @@ mod tests {
             })
         };
         at.store(1000, Ordering::SeqCst);
-        assert!(
-            looks_at(&hub, &looks, 1000..=1000) >= 1,
-            "the change woke no waiting read"
-        );
+        let seen = looks.load(Ordering::SeqCst);
+        hub.mark(1000);
+        assert!(looks_again(&looks, seen), "the change woke no waiting read");
         at.store(1200, Ordering::SeqCst);
         let looked = looks_at(&hub, &looks, 1001..=1200);
         assert!(

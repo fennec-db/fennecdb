@@ -2918,11 +2918,13 @@ archive stream's (`write_or_hold`) nor the one a connection's end sends its
 held: the trickle tests passed there. The dialing side set its options
 through the session's socket already (`dial::Stream::socket`,
 `TlsStream::get_ref`). A follower's halt shuts its socket down from another
-thread through a duplicate: a shutdown is the socket's, not a handle's
-option, and on Windows it ends a read already waiting, not one begun after
-it, which is why the follower looks at its flag
-([replication.md](replication.md#replication)); the router's cut shuts the
-session's own descriptor, on Unix alone. The one shutdown's `SD_RECEIVE` and
+thread, through a duplicate until 2026-12-05 and through the session's own
+handle since ([replication.md](replication.md#replication)): a shutdown
+was taken to be the socket's, not a handle's option, and on Windows a
+duplicate's was then seen refused (`WSAENOTCONN`) in 2 of 158 cuts, a rate
+seen once; through the duplicate it ended a read already waiting, not one
+begun after it, which is why the follower looks at its flag; the router's
+cut shuts the session's own descriptor, on Unix alone. The one shutdown's `SD_RECEIVE` and
 `CancelIoEx` (`end_all`, `conn/windows.rs`) act on the socket and its file
 object, which a duplicate shares -- they ended a read through the other
 handle -- and act on the one handle now. A setter needs no borrow of the

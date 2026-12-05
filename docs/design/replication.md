@@ -38,10 +38,11 @@ and never answers (the follower's 10 s of silence where the stream reached
 `halt` only with the head). The session looks at the halt before each
 message it reads (`Follower::session`), as an archiver's looks at its
 stop (`archive.rs`, `node_archive.rs`), and never at the socket's cut
-alone: the cut is a `shutdown` through a duplicate of the socket
-(`try_clone`), which on Unix shares the socket, every read after it
-reading its end, and on Windows (`WSADuplicateSocket`) ends a read already
-waiting but not one begun after it -- that read reads on, the primary's
+alone: the cut was a `shutdown` through a duplicate of the socket
+(`try_clone`; through the session's own handle since 2026-12-05, below),
+which on Unix shares the socket, every read after it
+reading its end, and on Windows (`WSADuplicateSocket`) ended a read already
+waiting but not one begun after it -- that read read on, the primary's
 keep-alive every 2 s (`ALIVE`) keeping it short of its 10 s of silence. A
 follower between two reads at the halt -- landing a write, its fsync under
 `--sync always`, or not yet back at its read -- so followed on for good,
@@ -75,7 +76,78 @@ at each turn of the halt's wait (`CancelIoEx`, as `conn::end_all` ends a
 TLS connection's) -- Windows' own call, behind `tls` today, for a read the
 flag ends within one message; and a read timeout under `ALIVE` -- a wake
 for every follower, every second, to look at a flag the primary's next
-message brings it to anyway. A durable
+message brings it to anyway.
+
+**The cut goes through the session's own socket, never a duplicate**
+(`replication::Link`, `Follower::conn`, `Receiver::handle`). The dial runs
+on a `fennec-dial` thread of its own and hands its socket over
+(`dial::connect_unless`); the session then took a `try_clone` of it for
+`halt` on its own thread, before its request went out, and another for its
+`Receiver` once the request had (`Upstream::request`). On Windows a
+`try_clone` is `WSADuplicateSocketW`: a `SOCKET` of its own, whose Winsock
+state is its own -- a timeout set through one bounded none of a TLS
+session's reads ([windows.md](windows.md#7-what-else-windows-differs-in),
+7g). `windows (http)` run 47526926985 (2026-12-05, a pull request touching
+no Rust; its base and its next head passed) failed
+`a_halt_ends_a_follower_held_between_two_reads` at its 20 s: the relay
+between the follower and its primary never saw the follower's side end
+after the halt had set its flag and shut the duplicate. The halt dropped
+what the shutdown answered, so the run cannot tell a refusal from a cut
+answered and lost. The reading taken -- a cut through the duplicate that
+reached nothing, refused or acting on the duplicate alone -- was read from
+the code and that log before any run had seen one: there is no Windows
+machine but CI's, and off Windows the cut cannot miss, a `dup` sharing the
+socket whole. The
+test alone passed 500 runs of 500 on macOS and 500 of 500 in Docker on
+Linux, `--cpus=3` beside three busy loops, before the change, after it,
+and again once the halt kept what its cut answered. A mutation does not
+stand in for the failure: with `halt`'s shutdown dropped the test fails on
+macOS at the same line with the same words, in 20.04 s on main's code and
+20.05 s on this, which shows the test notices a cut that reaches nothing
+and nothing of whether the change makes one reach; with a duplicate put
+back in `halt`'s slot it passes on macOS in 0.06 s. Off Windows only
+`replication::tests::a_halts_cut_is_the_sessions_own_socket` tells the two
+apart, by the handle: the halt's is shared with the session's stream, one
+holder with a `try_clone` in its place, and its shutdown answers Ok. What
+watches Windows itself: the halt keeps what its shutdown answered
+(`Follower::cut`: Ok, the error, or no socket to cut), and the relay test
+names it when the cut never comes, so a failure again says which it was;
+and `replication::tests::what_a_cut_through_a_dials_duplicate_reaches`
+dials 200 times through each handle as a session does -- through
+`connect_unless`, a byte out and one back, the cut between two reads, the
+far side's read of the end -- holding the session's own handle to cut
+every time, a duplicate taken as the dial returns too off Windows, and on
+Windows printing what each cut through a duplicate answered and reached
+(`windows (http)`'s printed step), a miss given `SILENCE` and the
+duplicate let go at its second. Its first run there saw the refusal
+(`windows (http)`, run 47557610168, 2026-12-05, at 11a90566): of the 158
+cuts made through a duplicate before it was let go, 2 -- the 63rd and the
+158th, the log's dials 125 and 315, which it numbers over both handles --
+answered `WSAENOTCONN` (os error 10057) and the far side read no end in
+10 s, though the connection was alive (cut again through the dial's own
+handle, it answered Ok and the far side read its end); the other 156
+answered Ok and reached it, as did every one of the 200 through the dial's
+own handle. A later step of the job ran the test again in the library's
+whole suite, its output captured: the 324 tests finished in 16.61 s, where
+two misses take 20, so at most one of that execution's 200 cuts through a
+duplicate missed. That is a rate seen in one run and no bound on it -- a run
+printing no miss takes nothing from it, as one green relay run shows
+nothing of a failure seen once -- and the mechanism seen, not the relay's
+failure traced to it: that run's halt kept no answer.
+Now a plain connection's socket is held in an `Arc` the session reads
+through and the halt shuts, and a TLS session's is its own already
+(`fennec_tls::TlsStream::socket`, as `conn.rs` keys a TLS connection's for
+the one shutdown): no `try_clone` is left in a stream, two duplications
+fewer a session -- the halt's and the `Receiver`'s -- for an `Arc` a
+session and a pointer's load a read. The cut's answer is kept as a code,
+the OS's or one of `Follower::cut`'s own, in an atomic a halt stores and a
+test words: 192 bytes of `fennec-server`'s text on macOS arm64, where
+words made at the halt were 704 bytes and the `io::Result` kept behind a
+mutex 576 bytes. Rejected: reading the cut's error and cutting again, or
+waiting for the duplicate's state to settle -- a poll on Winsock's state
+for a cut the session's own handle makes in one call.
+
+A durable
 write is answered once every stream has written it into its socket
 (`Feed::wait_sent` in the `Tee`'s durability, `SENT_WAIT` a second at
 most, a stream that missed it `lagging` and not waited for until it

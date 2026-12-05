@@ -120,13 +120,21 @@ nothing reaches a registry before the notes have had a read.
    counts no I/O: a write's syncs, calls and bytes were held by the gate
    only from #677, so against a tag from before then a green run says
    nothing of them (`make perf-gate-io BASE=<tag>` counts them by hand; it
-   has not been run against v0.2.0). Its two runs so far, 47313698581 and
+   has not been run against v0.2.0). Its first two runs, 47313698581 and
    47334745339 (2026-12-04, both by the `perf-release` label on the pull
-   request that brought the workflow, and both red against v0.2.0), took
-   the job 3 minutes 35 seconds and 3 minutes 41 seconds, 184 and 186
-   seconds of it the counting (its timeout is 50 minutes); no run of it
-   has been green yet, so what a green run's summary looks like is not
-   yet read. A failure is the release's own change over the bar, the sum of
+   request that brought the workflow), took the job 3 minutes 35 seconds
+   and 3 minutes 41 seconds, 184 and 186 seconds of it the counting (its
+   timeout is 50 minutes), and were red against v0.2.0 on `file-open`,
+   +1.64%, which #756 won back: dispatched on #756's branch, 47551112118,
+   47559609398 and 47561236105 (2026-12-05, the last on its final head,
+   db795515) were green against v0.2.0, every workload ok and `file-open`
+   -31.15% in the first and the last, -29.97% in the one between, under a
+   guard since taken out (docs/design/benchmarks.md#the-gate, *Won
+   back*). Those are the branch's runs, and the branch was cut before the
+   memory's read landed (#745), so none read an index's memory: until a
+   run dispatched on `main` is read, the count is green against v0.2.0 on
+   that branch's tree alone, and the memory's read has no run of the job.
+   A failure is the release's own change over the bar, the sum of
    pull requests each under it: win the workload back in a pull request
    and run it again. A `PERF_ACCEPTED` entry added since the tag is the
    one thing that lets a workload through, and it is the owner's alone to

@@ -63,7 +63,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -2747,7 +2747,8 @@ impl Upstream {
     /// Opens the stream for a database `since` changes in on `history`;
     /// `image` asks for one whatever the positions say.
     pub fn open(&self, since: u64, history: u64, image: bool) -> io::Result<Receiver> {
-        self.request(connect(&self.addr)?, since, history, image, false, None)
+        let s = Link::new(connect(&self.addr)?);
+        self.request(s, since, history, image, false, None)
     }
 
     /// [`Upstream::open`] over `s`, a connection to the primary made
@@ -2755,15 +2756,15 @@ impl Upstream {
     /// every read of the socket looks at it first ([`Watched`]).
     fn request(
         &self,
-        mut s: crate::dial::Stream,
+        mut s: Link,
         since: u64,
         history: u64,
         image: bool,
         reading: bool,
         stop: Option<Arc<AtomicBool>>,
     ) -> io::Result<Receiver> {
-        s.set_read_timeout(Some(SILENCE))?;
-        s.set_write_timeout(Some(SILENCE))?;
+        s.tcp().set_read_timeout(Some(SILENCE))?;
+        s.tcp().set_write_timeout(Some(SILENCE))?;
         // An archiver's stream and a read replica's say what they are: no
         // promotion takes a write from either, so no hook's answer waits
         // for them ([`Feed::standby_sent`]).
@@ -2779,7 +2780,7 @@ impl Upstream {
         );
         s.write_all(request.as_bytes())?;
         s.flush()?;
-        let conn = s.socket().try_clone()?;
+        let conn = s.socket();
         let mut r = BufReader::with_capacity(MESSAGE + 64, Watched { s, stop });
         let (status, length) = read_head(&mut r)?;
         answered(&mut r, status, length, "primary")?;
@@ -2854,7 +2855,7 @@ pub fn peer_words_within(bytes: &[u8], most: usize) -> String {
 /// liked. Looked at before each read of the socket: an atomic's load
 /// beside a system call.
 struct Watched {
-    s: crate::dial::Stream,
+    s: Link,
     stop: Option<Arc<AtomicBool>>,
 }
 
@@ -2867,18 +2868,101 @@ impl Read for Watched {
     }
 }
 
+/// The primary's connection as a stream holds it: its socket one handle,
+/// shared with whoever cuts the stream ([`Link::socket`]), never a `dup`.
+/// On Windows a `try_clone` is `WSADuplicateSocketW`, a `SOCKET` of its own
+/// whose Winsock state is its own -- a timeout set through one bounds none
+/// of the session's reads (`fennec_tls::TlsStream`) -- and a halt's cut
+/// through the duplicate a session took as it dialed once reached nothing
+/// the primary's side saw: the halt had set its flag and shut the
+/// duplicate, and 20 s later the relay before the primary had seen no end
+/// (`windows (http)` run 47526926985,
+/// `a_halt_ends_a_follower_held_between_two_reads`). Cut through the
+/// session's own handle, the shutdown is the one its reads and writes go
+/// through, as a `dup`'s is on Unix, where it shares the socket whole.
+enum Link {
+    /// A plain connection, its socket in an `Arc` read through `&TcpStream`.
+    Plain(Arc<TcpStream>),
+    /// A TLS session, whose socket is shared already
+    /// ([`fennec_tls::TlsStream::socket`]).
+    #[cfg(feature = "tls")]
+    Tls(Box<fennec_tls::TlsStream>),
+}
+
+impl Link {
+    fn new(s: crate::dial::Stream) -> Link {
+        match s {
+            crate::dial::Stream::Plain(s) => Link::Plain(Arc::new(s)),
+            #[cfg(feature = "tls")]
+            crate::dial::Stream::Tls(t) => Link::Tls(t),
+            #[cfg(not(feature = "tls"))]
+            crate::dial::Stream::Tls(t) => match t {},
+        }
+    }
+
+    /// The socket, for its options: the one the stream reads and writes.
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Link::Plain(s) => s,
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.get_ref(),
+        }
+    }
+
+    /// The socket as a handle to keep beside the stream, for a cut from
+    /// another thread: the stream's own, closed once the stream and every
+    /// such handle are gone.
+    fn socket(&self) -> Arc<TcpStream> {
+        match self {
+            Link::Plain(s) => Arc::clone(s),
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.socket(),
+        }
+    }
+}
+
+impl Read for Link {
+    #[inline]
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Link::Plain(s) => (&**s).read(out),
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.read(out),
+        }
+    }
+}
+
+impl Write for Link {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Link::Plain(s) => (&**s).write(buf),
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Link::Plain(_) => Ok(()),
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.flush(),
+        }
+    }
+}
+
 /// An open stream, and its socket, which a halt shuts down.
 pub struct Receiver {
     r: BufReader<Watched>,
-    conn: TcpStream,
+    conn: Arc<TcpStream>,
 }
 
 impl Receiver {
     /// A handle to cut the stream from another thread: a read waiting on
     /// it returns -- through a TLS session too, which reads the socket's
-    /// end as the stream's.
-    pub fn handle(&self) -> io::Result<TcpStream> {
-        self.conn.try_clone()
+    /// end as the stream's. The stream's own socket, never a `dup`
+    /// ([`Link`]).
+    pub fn handle(&self) -> Arc<TcpStream> {
+        Arc::clone(&self.conn)
     }
 
     pub fn receive(&mut self) -> io::Result<Message> {
@@ -3170,6 +3254,12 @@ pub enum Said {
 
 type Hello = Box<dyn Fn(Said) + Send + Sync>;
 
+/// [`Follower::cut`]'s codes beside the OS's own, which are positive.
+const NOT_CUT: i32 = i32::MIN;
+const CUT_OK: i32 = 0;
+const NO_SOCKET: i32 = -1;
+const NO_CODE: i32 = -2;
+
 pub struct Follower {
     upstream: Upstream,
     db: Arc<RwLock<Database>>,
@@ -3181,7 +3271,16 @@ pub struct Follower {
     state: Mutex<State>,
     /// Set by a halt; the session's reads look at it ([`Watched`]).
     stop: Arc<AtomicBool>,
-    conn: Mutex<Option<TcpStream>>,
+    /// The session's socket, which a halt shuts down: the session's own
+    /// handle, never a `dup` ([`Link`]).
+    conn: Mutex<Option<Arc<TcpStream>>>,
+    /// What the last halt's cut came to ([`Follower::cut`]): `CUT_OK`,
+    /// `NO_SOCKET`, the OS's code for the error its shutdown answered,
+    /// `NO_CODE` for one without, or `NOT_CUT` before a halt. A code, worded
+    /// only when asked, is 192 bytes of `fennec-server`'s text (macOS,
+    /// arm64); words made at the halt were 704, the `io::Result` kept behind
+    /// a mutex 576, for what a test reads.
+    cut: AtomicI32,
     /// Whether the thread has ended, set however it ends ([`Ends`]): what
     /// a halt waits on.
     ended: (Mutex<bool>, Condvar),
@@ -3480,6 +3579,7 @@ impl Follower {
             state: Mutex::new(State::default()),
             stop: Arc::new(AtomicBool::new(false)),
             conn: Mutex::new(None),
+            cut: AtomicI32::new(NOT_CUT),
             // Nothing to wait for until `run` starts.
             ended: (Mutex::new(true), Condvar::new()),
             hello: Mutex::new(None),
@@ -3663,12 +3763,19 @@ impl Follower {
         // follower before it forks, and one in the middle of reconnecting
         // to a dead primary waited out that connect -- its 5 s, and a
         // name's lookup besides -- and the failover with it.
-        let s = crate::dial::connect_unless(&self.upstream.addr, CONNECT, &self.stop)?;
+        let s = Link::new(crate::dial::connect_unless(
+            &self.upstream.addr,
+            CONNECT,
+            &self.stop,
+        )?);
         // Handed to `halt` before the request goes out, so a primary that
         // takes the connection and never answers is cut as a stream is, not
         // waited for to the head's SILENCE. The socket beneath a TLS
         // session: shut down, a read through the session meets its end.
-        *lock(&self.conn) = Some(s.socket().try_clone()?);
+        // The session's own handle, never a `dup` ([`Link`]): on Windows a
+        // duplicate is a `SOCKET` with state of its own, and a cut through
+        // one taken here once reached nothing the primary's side saw.
+        *lock(&self.conn) = Some(s.socket());
         if self.stop.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -3774,13 +3881,14 @@ impl Follower {
         loop {
             // A halt is looked at between messages, as an archiver looks at
             // its stop, never left to the socket's cut alone: on Windows the
-            // cut -- a `shutdown` through a duplicate of the socket -- ends a
-            // read already waiting, but a read begun after it reads on, the
-            // primary's keep-alive every `ALIVE` keeping it short of its
-            // `SILENCE`. A follower between two reads at the halt -- landing
-            // a write, its fsync -- followed on for good, and the halt
-            // waited for it for good: five runs of Windows CI hung so. One
-            // that looked just before the cut ends after its next message.
+            // cut -- through a duplicate of the socket until 2026-12-05,
+            // [`Link`] -- ended a read already waiting, but a read begun
+            // after it read on, the primary's keep-alive every `ALIVE`
+            // keeping it short of its `SILENCE`. A follower between two
+            // reads at the halt -- landing a write, its fsync -- followed on
+            // for good, and the halt waited for it for good: five runs of
+            // Windows CI hung so. One that looked just before the cut ends
+            // after its next message.
             if self.halted("between messages") {
                 return Ok(());
             }
@@ -3948,8 +4056,9 @@ impl Follower {
     /// says however it ends ([`Ends`]), as an event. What bounds the wait
     /// is what the thread does once the flag is set: a read of the primary
     /// ends at the cut -- on Unix at once, on Windows at once where it
-    /// waited already, and one begun after it at its next byte, which the
-    /// read looks at the flag before ([`Watched`]), or `SILENCE` (10 s),
+    /// waited already (as seen when the cut went through a duplicate of
+    /// the socket, [`Link`]), and one begun after it at its next byte,
+    /// which the read looks at the flag before ([`Watched`]), or `SILENCE` (10 s),
     /// the deadline every read has, from a primary gone silent; a connect
     /// is walked away from within 10 ms (`dial::connect_unless`), the
     /// back-off within 20; an image that has arrived is walked away from
@@ -3963,13 +4072,38 @@ impl Follower {
     /// for the tenant's slot a release holds as it halts.
     pub fn halt(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(s) = lock(&self.conn).take() {
-            let _ = s.shutdown(Shutdown::Both);
-        }
+        // What the shutdown answered is kept, not dropped: a cut that
+        // reached nothing on Windows once left no word of whether it was
+        // refused or answered and lost, and the test waiting for it names
+        // this when it never comes. A refusal is no failure here: the
+        // session's looks at the flag end it either way.
+        let cut = match lock(&self.conn).take().map(|s| s.shutdown(Shutdown::Both)) {
+            Some(Ok(())) => CUT_OK,
+            Some(Err(e)) => e.raw_os_error().unwrap_or(NO_CODE),
+            None => NO_SOCKET,
+        };
+        self.cut.store(cut, Ordering::Relaxed);
         let mut ended = lock(&self.ended.0);
         while !*ended {
             ended = self.ended.1.wait(ended).unwrap_or_else(|e| e.into_inner());
         }
+    }
+
+    /// What the last halt's cut came to, in words -- what its shutdown
+    /// answered, or that the session held no socket -- or `None` before
+    /// one: for a test that waits for the cut to say what the halt did
+    /// when it never comes.
+    pub fn cut(&self) -> Option<String> {
+        Some(match self.cut.load(Ordering::Relaxed) {
+            NOT_CUT => return None,
+            CUT_OK => "the shutdown answered Ok".into(),
+            NO_SOCKET => "no socket to cut".into(),
+            NO_CODE => "the shutdown answered an error with no OS code".into(),
+            code => format!(
+                "the shutdown answered {}",
+                io::Error::from_raw_os_error(code)
+            ),
+        })
     }
 
     /// Whether the follower's thread is running: started, and not halted.
@@ -6461,6 +6595,151 @@ mod tests {
             "the follower read on past its halt, the primary sending a byte every 20 ms"
         );
         f.halt();
+    }
+
+    /// A halt cuts the socket the session reads through, never a `dup` of
+    /// it ([`Link`]): on Windows a duplicate is a `SOCKET` with Winsock
+    /// state of its own, and a cut through the one a session took as it
+    /// dialed is the reading given of the one failure of
+    /// `a_halt_ends_a_follower_held_between_two_reads` (run 47526926985),
+    /// the primary's side seeing no end in 20 s -- a reading no run had
+    /// seen until [`what_a_cut_through_a_dials_duplicate_reaches`] printed
+    /// what one reaches there: 2 of 158 refused, reaching nothing (its
+    /// comment has the run). On Linux and macOS a `dup` shares the socket
+    /// whole and cuts as well, so the handle itself is held here, on every
+    /// platform: the one the halt is given is shared with the session's
+    /// stream, not a handle of its own, and its shutdown answers Ok.
+    #[test]
+    fn a_halts_cut_is_the_sessions_own_socket() {
+        let done = Arc::new(AtomicBool::new(false));
+        let _done = Done(Arc::clone(&done));
+        let url = primary(answer(false, 0, &[]), held(Arc::clone(&done)));
+        let (_db, f) = copy_of(&url);
+        let (said, hello) = std::sync::mpsc::channel();
+        f.on_hello(Box::new(move |_| {
+            let _ = said.send(());
+        }));
+        f.start("fennec-test-halt-own-socket".into()).unwrap();
+        hello
+            .recv_timeout(SILENCE)
+            .expect("the stand-in primary never said hello");
+        // Held as the stream is read: by the halt's slot, the session's
+        // stream and its `Receiver`.
+        let holders = lock(&f.conn).as_ref().map(Arc::strong_count);
+        assert!(
+            holders.is_some_and(|n| n > 1),
+            "the halt was handed a socket of its own, not the session's: {holders:?} holder(s)"
+        );
+        f.halt();
+        assert!(!f.running());
+        assert_eq!(f.cut().as_deref(), Some("the shutdown answered Ok"));
+    }
+
+    /// What a cut reaches through a dial's own handle, and through a
+    /// duplicate taken as the dial returns -- `halt`'s handle until
+    /// 2026-12-05 ([`Link`]) -- over many dials, each as a session makes
+    /// one: through `dial::connect_unless`, a byte out and one back through
+    /// the dial's own handle, then the cut, between two reads, and the far
+    /// side's read of the connection's end. Off Windows a `dup` shares the
+    /// socket whole and both cut every time, held so. On Windows a
+    /// duplicate is a `SOCKET` of its own (`WSADuplicateSocketW`), and the
+    /// one failure of `a_halt_ends_a_follower_held_between_two_reads` (run
+    /// 47526926985) was read as a cut through it that reached nothing -- a
+    /// reading no run had seen before this test's first there: what its
+    /// cuts answered and reached is printed (`windows (http)` runs this
+    /// with `--nocapture`), and the dial's own handle is held to cut every
+    /// time there too. That run, 47557610168, printed 2 of the 158 cuts
+    /// through a duplicate refused with `WSAENOTCONN` (os error 10057), the
+    /// far side reading no end in `SILENCE` and the connection alive -- cut
+    /// again through the dial's own handle, it answered Ok and the far side
+    /// read its end -- and 200 of 200 through the own handle reaching it:
+    /// a rate seen once, no bound on it. A cut is
+    /// given `SILENCE` to reach the far side, and a miss as long again
+    /// after a cut through the own handle: the duplicate is let go after
+    /// its second, the own handle's first ends the dials.
+    #[test]
+    fn what_a_cut_through_a_dials_duplicate_reaches() {
+        use io::ErrorKind::{TimedOut, WouldBlock};
+        const DIALS: usize = 200;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let never = AtomicBool::new(false);
+        // A read's timeout: `WouldBlock` on Unix, `TimedOut` on Windows.
+        let waited_out = |e: &io::Error| matches!(e.kind(), WouldBlock | TimedOut);
+        // [own handle, duplicate]: dials, cuts answered Ok, ends read.
+        let (mut dials, mut answered, mut reached) = ([0usize; 2], [0usize; 2], [0usize; 2]);
+        let (mut refused, mut missed) = (Vec::new(), Vec::new());
+        for i in 0..2 * DIALS {
+            let k = i % 2;
+            if k == 1 && missed.iter().filter(|(d, _)| *d).count() == 2 {
+                continue;
+            }
+            dials[k] += 1;
+            let dialed = crate::dial::connect_unless(&addr, CONNECT, &never).unwrap();
+            let mut s = Link::new(dialed);
+            // Taken as the dial returns, before the session's first write,
+            // as the session took it.
+            let dup = (k == 1).then(|| s.tcp().try_clone().unwrap());
+            let (mut far, _) = listener.accept().unwrap();
+            let mut byte = [0u8; 1];
+            s.write_all(b"?").unwrap();
+            far.read_exact(&mut byte).unwrap();
+            far.write_all(b"!").unwrap();
+            s.read_exact(&mut byte).unwrap();
+            let said = match &dup {
+                Some(d) => d.shutdown(Shutdown::Both),
+                None => s.tcp().shutdown(Shutdown::Both),
+            };
+            match &said {
+                Ok(()) => answered[k] += 1,
+                Err(e) => refused.push((k == 1, e.to_string())),
+            }
+            far.set_read_timeout(Some(SILENCE)).unwrap();
+            match far.read(&mut byte) {
+                // Its FIN, or a reset: either is the connection's end.
+                Ok(0) => reached[k] += 1,
+                Err(e) if !waited_out(&e) => reached[k] += 1,
+                read => {
+                    // Cut again through the dial's own handle: whether there
+                    // was a connection to cut.
+                    let again = s.tcp().shutdown(Shutdown::Both);
+                    let then = far.read(&mut byte);
+                    missed.push((
+                        k == 1,
+                        format!(
+                            "dial {i}: the cut answered {said:?} and the far side read {read:?} in \
+                             {SILENCE:?}; cut again through the dial's own handle, it answered \
+                             {again:?} and the far side read {then:?}"
+                        ),
+                    ));
+                    // The own handle's first miss fails the test, which
+                    // waits for no more: a miss costs `SILENCE` twice.
+                    if k == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "of {} cuts through a duplicate taken as the dial returned, {} answered Ok and {} \
+             reached the far side; of {} through the dial's own handle, {} and {}; refused: \
+             {refused:?}; missed: {missed:?}",
+            dials[1], answered[1], reached[1], dials[0], answered[0], reached[0]
+        );
+        assert_eq!(
+            (answered[0], reached[0]),
+            (DIALS, DIALS),
+            "a cut through the dial's own handle failed to cut: refused {refused:?}, missed \
+             {missed:?}"
+        );
+        if cfg!(not(windows)) {
+            assert_eq!(
+                (answered[1], reached[1]),
+                (DIALS, DIALS),
+                "a `dup` shares the socket whole off Windows, and cuts as the socket does: \
+                 refused {refused:?}, missed {missed:?}"
+            );
+        }
     }
 
     /// A file's sink in memory, as the fuzzer's `stream` target makes one:

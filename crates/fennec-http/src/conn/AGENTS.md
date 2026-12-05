@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-http's connections -- the thread a connection gets or its 503, the HTTPS listener, a request read and an answer written in time, a body's ceiling and chunked bodies -- for code in `crates/fennec-http/src/conn.rs` and `crates/fennec-http/src/conn/`, which binds the accept loops (`accept.rs`), a body's framing (`http.rs`), a connection's loop (`lib.rs`), the router's clients and fennec-tls's reads (`read_by`) too; the rest of fennec-http's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-http's connections -- the thread a connection gets or its 503, the HTTPS listener, a request read and an answer written in time, a body's ceiling and chunked bodies -- for code in `crates/fennec-http/src/conn.rs` and `crates/fennec-http/src/conn/`, which binds the accept loops (`accept.rs`), a body's framing (`http.rs`), a connection's loop (`lib.rs`), the router's clients, fennec-tls's reads (`read_by`) and a follower's cut (`replication::Link`) too; the rest of fennec-http's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -69,7 +69,19 @@ Held on every platform by the handles' numbers, which a `dup` shared on
 Linux and macOS cannot pass: `a_tls_connections_socket_is_its_sessions_own_handle`
 (`Conn::socket` against the session's `get_ref`) and fennec-tls's
 `what_is_set_through_the_socket_bounds_the_session` (`socket` against
-`get_ref`, a dial's and an accept's).
+`get_ref`, a dial's and an accept's). A follower's halt cuts its
+session's own socket too, plain or TLS, never a `dup`
+([`replication::Link`](../../../../docs/design/replication.md#replication)),
+and keeps what the shutdown answered (`Follower::cut`): a `dup`'s cut
+that reached nothing is how a Windows failure was read, and what
+`windows (http)` then saw -- 2 of 158 cuts through a dial's `dup` refused
+with `WSAENOTCONN`, the connection alive, and 200 of 200 through its own
+handle reaching the far side (run 47557610168: a rate seen once, no
+bound). Held by
+`a_halts_cut_is_the_sessions_own_socket`, the halt's handle shared with
+the stream and its cut answered Ok; on Windows,
+`what_a_cut_through_a_dials_duplicate_reaches` prints what a duplicate's
+cut reaches.
 
 **[`--tls-cert` and `--tls-key` make a listener HTTPS
 alone](../../../../docs/design/http.md#tls)**, `--metrics` too, each handshake on its
