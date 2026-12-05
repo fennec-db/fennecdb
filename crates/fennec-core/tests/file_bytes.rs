@@ -225,6 +225,17 @@ struct Part {
     check: u64,
 }
 
+/// A [`Part`], written on one line in the pins.
+const fn part(what: &'static str, count: u64, framing: u64, body: u64, check: u64) -> Part {
+    Part {
+        what,
+        count,
+        framing,
+        body,
+        check,
+    }
+}
+
 impl Part {
     fn bytes(&self) -> u64 {
         self.framing + self.body + self.check
@@ -376,7 +387,7 @@ fn held(stage: &str, path: &Path, pin: &Pin, moved: &mut String) {
         ));
         for p in &got {
             moved.push_str(&format!(
-                "        Part {{ what: {:?}, count: {}, framing: {}, body: {}, check: {} }},\n",
+                "        part({:?}, {}, {}, {}, {}),\n",
                 p.what, p.count, p.framing, p.body, p.check
             ));
         }
@@ -435,143 +446,41 @@ fn run_corpus(tag: &str, open: Open, pins: &Pins, schema: &str, load: impl Fn(&m
 
 const ITEMS_PINS: Pins = Pins {
     written: Pin {
-        len: 6278956,
+        len: 6_278_956,
         digest: 0xa9ce420e330fb470,
         without_graph: 0xa9ce420e330fb470,
         parts: &[
-            Part {
-                what: "signature",
-                count: 1,
-                framing: 0,
-                body: 8,
-                check: 0,
-            },
-            Part {
-                what: "schema",
-                count: 1,
-                framing: 3,
-                body: 46,
-                check: 5,
-            },
-            Part {
-                what: "documents",
-                count: 10000,
-                framing: 49873,
-                body: 6228921,
-                check: 0,
-            },
-            Part {
-                what: "data records",
-                count: 10,
-                framing: 50,
-                body: 0,
-                check: 50,
-            },
+            part("signature", 1, 0, 8, 0),
+            part("schema", 1, 3, 46, 5),
+            part("documents", 10000, 49873, 6228921, 0),
+            part("data records", 10, 50, 0, 50),
         ],
     },
     reopened: Pin {
-        len: 6680773,
+        len: 6_680_773,
         digest: 0x4673b5383dc9eeeb,
         without_graph: 0x39c3f48bdbc6733b,
         parts: &[
-            Part {
-                what: "signature",
-                count: 1,
-                framing: 0,
-                body: 8,
-                check: 0,
-            },
-            Part {
-                what: "schema",
-                count: 1,
-                framing: 3,
-                body: 46,
-                check: 5,
-            },
-            Part {
-                what: "documents",
-                count: 10000,
-                framing: 49873,
-                body: 6228921,
-                check: 0,
-            },
-            Part {
-                what: "data records",
-                count: 10,
-                framing: 50,
-                body: 0,
-                check: 50,
-            },
-            Part {
-                what: "graph",
-                count: 1,
-                framing: 5,
-                body: 401799,
-                check: 5,
-            },
-            Part {
-                what: "closing mark",
-                count: 1,
-                framing: 3,
-                body: 0,
-                check: 5,
-            },
+            part("signature", 1, 0, 8, 0),
+            part("schema", 1, 3, 46, 5),
+            part("documents", 10000, 49873, 6228921, 0),
+            part("data records", 10, 50, 0, 50),
+            part("graph", 1, 5, 401799, 5),
+            part("closing mark", 1, 3, 0, 5),
         ],
     },
     compacted: Pin {
-        len: 6720741,
+        len: 6_720_741,
         digest: 0x1e85fb93e0706e93,
         without_graph: 0x8a6cd3a0d6638ea7,
         parts: &[
-            Part {
-                what: "signature",
-                count: 1,
-                framing: 0,
-                body: 8,
-                check: 0,
-            },
-            Part {
-                what: "counter head",
-                count: 1,
-                framing: 1,
-                body: 16,
-                check: 0,
-            },
-            Part {
-                what: "schema",
-                count: 1,
-                framing: 3,
-                body: 46,
-                check: 5,
-            },
-            Part {
-                what: "id counter and frame index",
-                count: 1,
-                framing: 5,
-                body: 40038,
-                check: 5,
-            },
-            Part {
-                what: "documents",
-                count: 10000,
-                framing: 49873,
-                body: 6228921,
-                check: 0,
-            },
-            Part {
-                what: "data records",
-                count: 1,
-                framing: 6,
-                body: 0,
-                check: 5,
-            },
-            Part {
-                what: "graph",
-                count: 1,
-                framing: 5,
-                body: 401799,
-                check: 5,
-            },
+            part("signature", 1, 0, 8, 0),
+            part("counter head", 1, 1, 16, 0),
+            part("schema", 1, 3, 46, 5),
+            part("id counter and frame index", 1, 5, 40038, 5),
+            part("documents", 10000, 49873, 6228921, 0),
+            part("data records", 1, 6, 0, 5),
+            part("graph", 1, 5, 401799, 5),
         ],
     },
 };
@@ -579,143 +488,41 @@ const ITEMS_PINS: Pins = Pins {
 #[cfg(feature = "geo")]
 const KINDS_PINS: Pins = Pins {
     written: Pin {
-        len: 189706,
+        len: 189_706,
         digest: 0x50cc3aa3a757482e,
         without_graph: 0x50cc3aa3a757482e,
         parts: &[
-            Part {
-                what: "signature",
-                count: 1,
-                framing: 0,
-                body: 8,
-                check: 0,
-            },
-            Part {
-                what: "schema",
-                count: 1,
-                framing: 3,
-                body: 99,
-                check: 5,
-            },
-            Part {
-                what: "documents",
-                count: 675,
-                framing: 3212,
-                body: 186333,
-                check: 0,
-            },
-            Part {
-                what: "data records",
-                count: 5,
-                framing: 21,
-                body: 0,
-                check: 25,
-            },
+            part("signature", 1, 0, 8, 0),
+            part("schema", 1, 3, 99, 5),
+            part("documents", 675, 3212, 186333, 0),
+            part("data records", 5, 21, 0, 25),
         ],
     },
     reopened: Pin {
-        len: 216917,
+        len: 216_917,
         digest: 0x6bd10d76c82b5dea,
         without_graph: 0xd853024d1eaf2af9,
         parts: &[
-            Part {
-                what: "signature",
-                count: 1,
-                framing: 0,
-                body: 8,
-                check: 0,
-            },
-            Part {
-                what: "schema",
-                count: 1,
-                framing: 3,
-                body: 99,
-                check: 5,
-            },
-            Part {
-                what: "documents",
-                count: 675,
-                framing: 3212,
-                body: 186333,
-                check: 0,
-            },
-            Part {
-                what: "data records",
-                count: 5,
-                framing: 21,
-                body: 0,
-                check: 25,
-            },
-            Part {
-                what: "graph",
-                count: 1,
-                framing: 5,
-                body: 27193,
-                check: 5,
-            },
-            Part {
-                what: "closing mark",
-                count: 1,
-                framing: 3,
-                body: 0,
-                check: 5,
-            },
+            part("signature", 1, 0, 8, 0),
+            part("schema", 1, 3, 99, 5),
+            part("documents", 675, 3212, 186333, 0),
+            part("data records", 5, 21, 0, 25),
+            part("graph", 1, 5, 27193, 5),
+            part("closing mark", 1, 3, 0, 5),
         ],
     },
     compacted: Pin {
-        len: 193330,
+        len: 193_330,
         digest: 0x52a49208675eb1d1,
         without_graph: 0x123ebccf9b656832,
         parts: &[
-            Part {
-                what: "signature",
-                count: 1,
-                framing: 0,
-                body: 8,
-                check: 0,
-            },
-            Part {
-                what: "counter head",
-                count: 1,
-                framing: 1,
-                body: 16,
-                check: 0,
-            },
-            Part {
-                what: "schema",
-                count: 1,
-                framing: 3,
-                body: 99,
-                check: 5,
-            },
-            Part {
-                what: "id counter and frame index",
-                count: 1,
-                framing: 4,
-                body: 2345,
-                check: 5,
-            },
-            Part {
-                what: "documents",
-                count: 577,
-                framing: 2762,
-                body: 164860,
-                check: 0,
-            },
-            Part {
-                what: "data records",
-                count: 1,
-                framing: 5,
-                body: 0,
-                check: 5,
-            },
-            Part {
-                what: "graph",
-                count: 1,
-                framing: 5,
-                body: 23202,
-                check: 5,
-            },
+            part("signature", 1, 0, 8, 0),
+            part("counter head", 1, 1, 16, 0),
+            part("schema", 1, 3, 99, 5),
+            part("id counter and frame index", 1, 4, 2345, 5),
+            part("documents", 577, 2762, 164860, 0),
+            part("data records", 1, 5, 0, 5),
+            part("graph", 1, 5, 23202, 5),
         ],
     },
 };
@@ -737,11 +544,13 @@ fn a_fixed_corpus_is_the_bytes_it_was_pinned_to() {
     });
 }
 
-/// Every other kind a 1.0 file may hold, 600 rows in two blocks, a tenth
-/// of them written over and a tenth deleted: the dead versions, the `del`
-/// frames and the graph's tombstones the close keeps, then the compact
-/// that reclaims them. A build without `geo` refuses `@geo` where it is
-/// declared, so it leaves this corpus out.
+/// Every other kind a 1.0 file may hold, 600 rows in two blocks, then the
+/// rows of one `org` of 20 written over, another's given one vector (a
+/// node and its aliases) and a third's deleted: the dead versions, the
+/// `del` frames and the graph's tombstones the close keeps, then the
+/// compact that reclaims them -- opened mapped and read into memory, to the
+/// same bytes. A build without `geo` refuses `@geo` where it is declared,
+/// so it leaves this corpus out.
 #[cfg(feature = "geo")]
 #[test]
 fn every_kind_a_file_may_hold_is_the_bytes_it_was_pinned_to() {
