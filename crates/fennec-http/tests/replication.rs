@@ -1506,14 +1506,16 @@ fn a_promotion_does_not_wait_for_a_primary_that_never_answers() {
 
 /// A halt ends a follower that is between two reads as it comes, whatever
 /// its socket does with a read begun after the cut. On Windows the cut -- a
-/// `shutdown` through a duplicate of the socket -- ends a read already
-/// waiting, not one begun after it, which read on: the primary's keep-alive
-/// every 2 s kept it short of its 10 s of silence, the session never looked
-/// at the halt again, and the halt waited for it for good. Five runs of
-/// Windows CI hung so, each in a test halting a follower that had just
-/// landed a write. Here the follower is held in its hello's callback, past
-/// its read, until the cut has reached the primary's side of a relay
-/// between them; let go, it reads no more.
+/// `shutdown` through a duplicate of the socket until 2026-12-05, through
+/// the session's own handle since -- ended a read already waiting, not one
+/// begun after it, which read on: the primary's keep-alive every 2 s kept
+/// it short of its 10 s of silence, the session never looked at the halt
+/// again, and the halt waited for it for good. Five runs of Windows CI hung
+/// so, each in a test halting a follower that had just landed a write.
+/// Here the follower is held in its hello's callback, past its read, until
+/// the cut has reached the primary's side of a relay between them; let go,
+/// it reads no more. A cut that never reaches it fails the test with what
+/// the halt's shutdown answered (`Follower::cut`).
 #[test]
 fn a_halt_ends_a_follower_held_between_two_reads() {
     use std::sync::mpsc;
@@ -1579,8 +1581,12 @@ fn a_halt_ends_a_follower_held_between_two_reads() {
         f.halt();
         let _ = halted.send(());
     });
-    cut.recv_timeout(Duration::from_secs(20))
-        .expect("the halt never cut the follower's connection");
+    if let Err(e) = cut.recv_timeout(Duration::from_secs(20)) {
+        panic!(
+            "the halt never cut the follower's connection: {e:?}; the halt's cut: {}",
+            follower.cut().as_deref().unwrap_or("not made yet")
+        );
+    }
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     done.recv_timeout(Duration::from_secs(20))
