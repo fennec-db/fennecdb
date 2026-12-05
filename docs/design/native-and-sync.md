@@ -139,10 +139,12 @@ shared library, stripped, but neither is v0.1.12's. 1.68 is the figure
 mobile.html quoted from 2026-10-02, measured by hand the day v0.1.8 was cut
 and still on the page at v0.1.12: v0.1.8's own macOS arm64 slice (the
 `FenecFFIDynamic.xcframework` it released) is 1 759 104 bytes, 1.68 MiB,
-and v0.1.12's is 2 570 240. 3.03 is v0.2.0's: its slice is 3 033 680
-bytes, and CI's first figure (`integrations/ffi-sizes.md`, 2026-11-13)
-3 034 720. So the growth here runs from v0.1.8, with v0.1.12 and v0.2.0 as
-columns: `make size-report BIN=fennec-ffi BASE=v0.1.8`, then `BASE=v0.1.12`
+and v0.1.12's is 2 570 240. 3.03 is v0.2.0's, in decimal megabytes as
+`integrations/ffi-sizes.sh` prints a size (2.89 MiB; v0.1.8's is 1.76 MB):
+its slice is 3 033 680 bytes, and CI's first figure
+(`integrations/ffi-sizes.md`, 2026-11-13) 3 034 720. So the growth here
+runs from v0.1.8, with v0.1.12 and v0.2.0 as columns: `make size-report
+BIN=fennec-ffi BASE=v0.1.8`, then `BASE=v0.1.12`
 and `BASE=v0.2.0`, at this tree (train-i, #754, at `1f049dc1`). One
 compiler built every side -- rustc 1.100.0, the head's pinned release --
 each build kept its symbols and was then stripped by `strip -x`, so a
@@ -195,7 +197,8 @@ beyond the zones), vtables and other relocated pointers
 (`__cstring`, +16 031), the file's own tables and page padding (+8 521),
 data and stubs (+1 584). The collation tables, 155.3 KB, did not change.
 `engine` itself, 229 440 bytes of fennec_core's growth, grew in some 300
-functions, none by more than 22 KB (`maintained`, the compact's turns).
+functions, none by more than 15 608 bytes (`candidates_held`, a filter's
+rows picked from its indexes, `filter_candidates` in 5 184 at v0.1.8).
 
 What a build could leave out: the library names fennec-core's `full`, and
 fennec-abi's `sync` turns on `statements` to name the statements it
@@ -223,7 +226,7 @@ library comes built. That left the parser and fennec-abi, each tried at
 | --- | ---: | ---: | --- |
 | (as it ships) | 3 183 840 | | |
 | fennec-ql | 3 052 688 | 131 152 (4.1%) | the parser's code halved (fennec_ql 254.8 -> 128.7 KB); a put 16-21% slower in four rounds of five, reads beside a writer 24% fewer: every call's text is parsed (`fennec_abi::prepare`; `fennec.h` has no prepared statement) |
-| fennec-abi | 3 085 680 | 98 160 (3.1%) | its own code 176.9 -> 107.9 KB and 26.7 KB of fennec-core's it instantiates (`declared`); a replica's change of one text row 17% slower, of 100 rows 11%, a seed 5-7% |
+| fennec-abi | 3 085 680 | 98 160 (3.1%) | its own code 176.9 -> 107.9 KB and 26.7 KB of fennec-core's it instantiates (`declared`); a replica's change of one text row 17-29% slower, of 100 rows 11-22%, a text seed 5-10%, the benchmark's root held at 3 as the library's is |
 | both | 2 937 904 | 245 936 (7.7%) | both |
 
 The benchmarks were built in the `ffi` profile as each build's library was
@@ -245,10 +248,20 @@ calls stayed within their spread (`put alone` 1.96-2.38 us). Round 1 ran
 its first two builds, the shipped one's and the parser's, 2-3 times slower
 than every later round -- `put alone` 6.17 and 7.08 us, the sync
 benchmark's engine-alone row 2.9 us against 1.5-1.7 -- so no figure was
-read from it. A win is taken only inside the runs' own spread: none was.
-What would make one is the cold code in a crate of its own -- the named
-statements' definitions and records, SQL's spellings -- or a per-function
-opt-level once Rust has one.
+read from it. The override of fennec-abi reached `sync_bench` too, an
+example of that crate and so the link's root (`cargo build -v` gives it
+`-C opt-level=z`), where the library's root, fennec-ffi, stays at 3. Built
+again with its root held at 3 (`cargo rustc --profile ffi -p fennec-abi
+--example sync_bench --config <file> -- -C opt-level=3`) and run in seven
+rounds beside the shipped build and the one above (loads of 1.85 to 2.30
+at the starts; round 1, slower for all three, set aside), the change of
+one text row took 3.3-3.6 us against 2.8-2.9 as it ships, 1.17-1.29 times
+the same round's (with the root at `z` 3.3-3.4, 1.14-1.21 times), a row of
+a 100-row change 1.0-1.1 against 0.9 and a text seed 14.0-15.0 ms against
+13.2-13.8: the cost is fennec-abi's own. A win is taken only inside the
+runs' own spread: none was. What would make one is the cold code in a
+crate of its own -- the named statements' definitions and records, SQL's
+spellings -- or a per-function opt-level once Rust has one.
 
 ## Sync core
 
