@@ -15060,7 +15060,7 @@ impl Database {
             // Every row it scores above zero, as beside `count`: the
             // filter's rows the ranking read, read once.
             if wants_facets {
-                let filter = (&sel.collection[..], &sel.filter);
+                let filter = (sel.collection.as_str(), &sel.filter);
                 facet_ids = Some(self.matched_rows(c, filter, m, allowed, false, &ctx)?);
             }
         } else if let Some(near) = &sel.near {
@@ -15597,7 +15597,7 @@ impl Database {
         ctx: &EvalCtx,
     ) -> Result<(Vec<DocId>, bool)> {
         if let Some(m) = &sel.matcher {
-            let filter = (&sel.collection[..], filter);
+            let filter = (sel.collection.as_str(), filter);
             return Ok((self.matched_rows(c, filter, m, None, false, ctx)?, false));
         }
         let required = sel.lookup.as_ref().filter(|l| l.required);
