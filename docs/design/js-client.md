@@ -711,7 +711,7 @@ on to the next step.
 
 **The cells.** A row is family `browser`, cell
 `<browser>_<version>:<operation>:<size>` (the version the binary's
-`--version` gives; Safari's its user agent's), metric `ms`:
+`--version` gives), metric `ms`:
 
 - `build`, `near`, `filter`, `match`, `json`, `put`, `put_json`: the work
   `make wasm-speed` runs, from `crates/fennec-wasm/workload.mjs`, which
@@ -756,6 +756,12 @@ x 128 vectors, 2 000 rows, a 1 and a 3 MB image) and records only into
 figure. It is a step of `make bench-smoke`'s `wasm` group, each browser's
 every cell recorded and none failed (`tools/bench_smoke.py`,
 [the smoke run](benchmarks.md#the-smoke-run)).
+
+Safari is no column yet. `serve.py` opens it by name, as file-bench's
+`BROWSER=safari` does: in the user's own profile, in a window nothing
+here closes, and a step that hangs cannot be ended and its browser started
+again. A column of its own needs safaridriver, as `run.mjs` drives it,
+which is more than this harness costs today.
 
 The short run took 5 s for both browsers (Chrome 158.0.8127.108, Firefox
 161.0.1) on the Apple M1 at a load of 5, three times, each ending the

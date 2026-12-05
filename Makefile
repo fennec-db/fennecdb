@@ -647,7 +647,7 @@ file-bench: wasm
 ## crates/fennec-bench/results/browser.tsv, each run its own id (RECORD=<id>,
 ## the time's by default), not started over a load of QUIET_LOAD (1.5).
 ## SHORT=1 runs every cell once at a size of seconds, recording only into
-## RECORD_DIR; BROWSERS="chrome firefox safari" picks them.
+## RECORD_DIR; BROWSERS=chrome or firefox runs one (Safari is no column yet).
 browser-speed: wasm
 	@python3 crates/fennec-bench/browser/speed.py --browsers '$(or $(BROWSERS),chrome firefox)' \
 	  $(if $(SHORT),--short) $(if $(RECORD),--record '$(RECORD)') $(if $(RECORD_DIR),--results '$(RECORD_DIR)')

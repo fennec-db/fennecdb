@@ -39,7 +39,10 @@ over the same profile, and the run goes on. The full run refuses to start
 while the machine's one-minute load is over --quiet-load (QUIET_LOAD, 1.5):
 a figure measured beside someone else's work is theirs. Browsers are found
 as serve.py finds them (CHROME_PATH, FIREFOX_PATH, the system's, puppeteer's
-cache); Safari, opened by name, keeps its window.
+cache). Safari is no column yet: serve.py opens it by name, in the user's
+own profile and a window nothing here closes, and a step that hangs
+cannot be ended and started again; a column of its own needs
+safaridriver, as web/browser/run.mjs drives it.
 """
 import argparse
 import datetime
@@ -129,8 +132,7 @@ class Turn:
 
 def version(which, exe, agent):
     """The browser's version: its binary's `--version`, else the page's
-    user agent (Safari's, and Chrome's reduced one only where its binary
-    would not say)."""
+    user agent (Chrome's reduced one, only where its binary would not say)."""
     if exe:
         try:
             said = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=120).stdout
@@ -139,7 +141,7 @@ def version(which, exe, agent):
                 return m.group(1)
         except (OSError, subprocess.TimeoutExpired):
             pass
-    pattern = {"safari": r"Version/([\d.]+)", "firefox": r"Firefox/([\d.]+)"}.get(which, r"Chrome/([\d.]+)")
+    pattern = r"Firefox/([\d.]+)" if which == "firefox" else r"Chrome/([\d.]+)"
     m = re.search(pattern, agent or "")
     return m.group(1) if m else "unknown"
 
@@ -274,7 +276,7 @@ def record(by_run, run_id, results_dir):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--short", action="store_true", help="every cell once, at a size of seconds; records only into --results")
-    ap.add_argument("--browsers", default="chrome firefox", help="chrome, firefox, safari: space or comma separated")
+    ap.add_argument("--browsers", default="chrome firefox", help="chrome, firefox: space or comma separated")
     ap.add_argument("--runs", type=int, help="runs a cell (3, or 1 with --short)")
     ap.add_argument("--record", help="the run id: the date's by default for the full run; --short records only with it")
     ap.add_argument("--results", help="the results directory, the tree's unless given; --short needs one to record")
@@ -287,8 +289,8 @@ def main(argv=None):
     form["limit"] = args.limit or form["limit"]
     browsers = [b for b in re.split(r"[\s,]+", args.browsers.lower()) if b]
     for b in browsers:
-        if b not in ("chrome", "firefox", "safari"):
-            sys.exit(f"no browser {b}: chrome, firefox, safari")
+        if b not in ("chrome", "firefox"):
+            sys.exit(f"no browser {b}: chrome, firefox (Safari needs safaridriver, which this does not drive)")
     # Where the rows go: the full run's into the tree's results by default,
     # a short run's only into a directory named for them -- a figure
     # measured small is no figure, and the committed file never holds one.
