@@ -313,6 +313,69 @@ def ycsb_was(file, pattern, date, system, mode, wl, threads):
 ycsb_was(VS, r"C at\s+one thread read " + K + r" after the updates", "2026-10-03", "fennec", "buffered", "C", "1")
 ycsb_was(VP, r"C at one client\s+did " + K + r" on 2026-10-05", "2026-10-05", "pg", "buffered", "C", "1")
 
+# ---- live data larger than memory (benchmarks-ycsb.html#larger-than-memory):
+# results/ycsb_larger.tsv, which ycsb/run-larger-than-memory.sh writes -- a
+# family of its own, so that no median of the grid takes a run that read
+# from the disk. Sizes in decimal GB and MB, as the YCSB page writes them.
+YC = "site/content/docs/benchmarks-ycsb.html"
+SV = "site/content/docs/server.html"
+LM = "ycsb_larger"
+LM_LOAD = "server-docker:durable:load:1"
+# The live records' bytes and the cgroup's own limit, as `ycsb` read them
+# after the server's load, before its first cell.
+LM_SIZE = "server-docker:durable:B:1"
+
+
+def res(family, cell, metric, scale=1):
+    """A `res:` fact as build.py's `res_fact` names it, for a ratio."""
+    return f"res:{family}|{cell}|{metric}|{scale}"
+
+
+fig(YC, r"do not fit: " + NUM + r" of them", LM, LM_LOAD, "records")
+fig(YC, r"<b>" + NUM + r" GB live</b>", LM, LM_SIZE, "live", 1e9)
+fig(YC, r"was <b>" + NUM + r" GB</b>", LM, LM_SIZE, "limit", 1e9)
+fig(BH, r"memory:</b> " + NUM + r" records", LM, LM_LOAD, "records")
+fig(BH, r"records, " + NUM + r" GB live", LM, LM_SIZE, "live", 1e9)
+fig(BH, r"included, was " + NUM + r" GB\.", LM, LM_SIZE, "limit", 1e9)
+fig(BH, r"durable, at " + NUM + r" k\s+operations a second, reading", LM, "server-docker:durable:B:16", "ops_s", 1000)
+fig(BH, r"disk at\s+" + NUM + r" major faults a second", LM, "server-docker:durable:B:16", "majflt_s")
+fig(BH, r"its own memory " + NUM + r" MB at most", LM, "server-docker:durable:B:16", "anon_peak", 1e6)
+# Each cell's row: its operations a second, the p99 of a read (B, C) or a
+# scan (E) under it, its major faults a second and the most anonymous
+# memory its container held. C writes nothing, and one mode measures it.
+for system, who in (("server-docker", "client"), ("fennec", "thread")):
+    for wl, op in (("B", "read"), ("C", "read"), ("E", "scan")):
+        for mode in ("buffered",) if wl == "C" else ("durable", "buffered"):
+            for threads in ("1", "16"):
+                cell = f"{system}:{mode}:{wl}:{threads}"
+                row = rf'<td>{wl}, {mode}, {threads} {who}{"" if threads == "1" else "s"}</td><td class="n">'
+                fig(YC, row + NUM + r" k<br>", LM, cell, "ops_s", 1000)
+                fig(YC, row + rf"[\d.]+ k<br><small>{op} p99 " + NUM + r" ms<", LM, cell, f"{op.upper()}_p99", 1000)
+                fig(YC, row + r'.*?</td><td class="n">' + NUM + r"</td>", LM, cell, "majflt_s")
+                fig(YC, row + r'.*?</td><td class="n">[\d ]+</td><td class="n">' + NUM + r" MB<", LM, cell,
+                    "anon_peak", 1e6)
+# What the same server did over the grid's million records, set beside it.
+fig(YC, r"days; here " + NUM + r" k and", LM, "server-docker:durable:B:1", "ops_s", 1000)
+fig(YC, r"days; here [\d.]+ k and " + NUM + r" k\.", LM, "server-docker:durable:B:16", "ops_s", 1000)
+ycsb(YC, r"B durable at " + K + r" at one client", "server-docker", "durable", "B", "1")
+ycsb(YC, r"B durable at [\d.]+ k at one client and " + K + r" at 16,", "server-docker", "durable", "B", "16")
+# The heap a row of each index kind (`ycsb heap`): the server's own count
+# and, beside it, what the container's anonymous memory grew by.
+HEAP_KINDS = (
+    ("hash", "<code>@hash</code>, a 16-letter token", "count, ", " bytes a row as <code>@hash</code>"),
+    ("sorted", "<code>@sorted</code>, an integer", r"token,\s+", " as <code>@sorted</code>"),
+    ("text", "<code>@text</code>, eight words of a 10 000-word vocabulary", r"integer,\s+", " as <code>@text</code>"),
+    ("hnsw", "<code>@hnsw(cosine)</code>, a <code>vector&lt;32&gt;</code>", r"words and\s+",
+     r" as <code>@hnsw\(cosine\)</code>"),
+)
+fig(YC, r"the same " + NUM + r" rows:", LM, "server-docker:heap:hash", "rows")
+fig(SV, r"Over " + NUM + r" rows an index held", LM, "server-docker:heap:hash", "rows")
+for kind, label, before, after in HEAP_KINDS:
+    row = rf'<td>{re.escape(label)}</td><td class="n">'
+    fig(YC, row + NUM + r"</td>", LM, f"server-docker:heap:{kind}", "bytes_row")
+    fig(YC, row + r'[\d.]+</td><td class="n">' + NUM + r"</td>", LM, f"server-docker:heap:{kind}", "cg_anon_bytes_row")
+    fig(SV, before + NUM + after, LM, f"server-docker:heap:{kind}", "bytes_row")
+
 # ---- ratios of two held figures, `(file, pattern, kind, over, under)`:
 # `lead_pct` how far the first fact is ahead of the second in percent,
 # `times` the first over the second (build.py's `ratio_facts`)
@@ -322,6 +385,7 @@ RATIOS = [
     (VP, r"and F by (\d+)%:", "lead_pct", "ycsb:pg:buffered:F:1", "ycsb:server-docker:buffered:F:1"),
     (VG, r"PGlite's files are about (\d+) times fennecdb's module", "times",
      "res:size|pglite_0.5.8:the_three|brotli_kb|1", "kb_br"),
+    (YC, r"(\d+\.\d+) times the memory", "times", res(LM, LM_SIZE, "live", 1e9), res(LM, LM_SIZE, "limit", 1e9)),
 ]
 
 # ---- what the sweep takes for a measured figure and is none:

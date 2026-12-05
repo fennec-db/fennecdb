@@ -14,7 +14,8 @@
 //! either way -- one writer, and no snapshot but the lock.
 //!
 //! `FENNEC_SERVER` runs another build of the server (a binary from before,
-//! to compare in turns).
+//! to compare in turns); `FENNECBENCH_TRANSFERS` the journal's transfers,
+//! a multiple of 1 000 (500 000 unless set; `make bench-smoke` runs a few).
 
 #[path = "../http.rs"]
 mod http;
@@ -26,13 +27,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ACCOUNTS: usize = 1_000;
-const TRANSFERS: usize = 500_000;
 const START: i64 = 1_000_000_000;
 const CLIENTS: usize = 4;
 const READERS: usize = 2;
 const RUN: Duration = Duration::from_secs(10);
 
-fn ledger_file(path: &Path) {
+fn ledger_file(path: &Path, transfers: usize) {
     let _ = std::fs::remove_file(path);
     let mut db = fennec_core::fs::open(path).unwrap();
     let run = |db: &mut Database, sql: &str| {
@@ -52,7 +52,7 @@ fn ledger_file(path: &Path) {
     run(&mut db, &format!("put accounts [{}]", accounts.join(", ")));
     // Each transfer moves 1 between two accounts, so the balances stay
     // what the journal sums to with the starting balance beside it.
-    for b in 0..TRANSFERS / 1000 {
+    for b in 0..transfers / 1000 {
         let mut docs = Vec::with_capacity(2000);
         for i in 0..1000 {
             let tx = b * 1000 + i;
@@ -67,7 +67,7 @@ fn ledger_file(path: &Path) {
         run(&mut db, &format!("put journal [{}]", docs.join(", ")));
     }
     for a in 0..ACCOUNTS {
-        let moved: i64 = (0..TRANSFERS)
+        let moved: i64 = (0..transfers)
             .map(|tx| {
                 let (from, to) = (tx % ACCOUNTS, (tx * 7 + 1) % ACCOUNTS);
                 (to == a) as i64 - (from == a) as i64
@@ -192,11 +192,19 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("fennecbench-recon-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("ledger.fennec");
+    let transfers = match std::env::var("FENNECBENCH_TRANSFERS") {
+        Ok(n) => n
+            .parse()
+            .ok()
+            .filter(|n| n % 1000 == 0)
+            .unwrap_or_else(|| panic!("FENNECBENCH_TRANSFERS={n}: a multiple of 1 000")),
+        Err(_) => 500_000,
+    };
     let t = Instant::now();
-    ledger_file(&file);
+    ledger_file(&file, transfers);
     println!(
         "{ACCOUNTS} accounts, {} journal entries, made in {:.1} s",
-        2 * TRANSFERS,
+        2 * transfers,
         t.elapsed().as_secs_f64()
     );
     let port = http::free_port();

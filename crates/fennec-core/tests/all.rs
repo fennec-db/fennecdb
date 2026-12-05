@@ -30,6 +30,7 @@ mod exact_lists;
 mod exact_places;
 mod explain;
 mod facets;
+mod file_bytes;
 mod filtered;
 mod fuse;
 mod fuzzy;
