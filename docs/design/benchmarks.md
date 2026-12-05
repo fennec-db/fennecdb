@@ -366,7 +366,7 @@ records, `--memory 2g`, three runs, 30 s cells after a 5 s warm-up at 1 and
 16 threads, three idle minutes between the turns. The cgroup's
 `memory.max` read 2 147 483 648 bytes in every cell; the server counted
 4 824 786 339 live bytes after its load, 2.25 times it, and the process in
-a container 4.83 to 4.87 GB by the engine's stats. Its lines are
+a container 4.83 to 4.88 GB by the engine's stats. Its lines are
 `results/ycsb_larger.tsv`, runs `lm1` to `lm3` and the heap's `lmh`, as
 `ycsb` wrote them, and the verdicts `ycsb/verify-larger.tsv`. Each
 system's ten cells -- B and E durable and buffered, C buffered alone, at 1

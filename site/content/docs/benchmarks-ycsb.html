@@ -5,8 +5,8 @@ description: fennecdb as a general database on YCSB's six core workloads over a 
 
 <h1>YCSB benchmarks</h1>
 <p class="kicker">Everyday reads and writes: the six core workloads of YCSB against
-SQLite, PostgreSQL, MongoDB and Redis, every cell, how it was measured, and
-the same over data the memory cannot hold.</p>
+SQLite, PostgreSQL, MongoDB and Redis, every cell, how it was measured, and,
+for fennecdb alone, B, C and E over data the memory cannot hold.</p>
 
 <h2 id="ycsb">Everyday reads and writes (YCSB)</h2>
 
@@ -715,10 +715,12 @@ callers, the other answers each over HTTP through Docker's network.</p>
 
 <p><b>The heap a row of each index kind,</b> at the same 4 700 000 rows:
 a collection with a field for each kind, each index made on its own over
-the loaded rows and measured once built, by the server's own count of what
-its indexes hold (<code>fennec_memory_bytes</code>), with what the
-container's anonymous memory grew by beside it — the allocator's own and
-the buffers a build keeps. The documents are in the file, not here. These
+the loaded rows and measured once built, in one run rather than three, by
+the server's own count of what its indexes hold
+(<code>fennec_memory_bytes</code>), with what the container's anonymous
+memory grew by beside it — the allocator's own and the buffers a build
+keeps, which one look before and after takes. The documents are in the
+file, not here. These
 were measured with no memory limit: an index is heap and has to fit, and
 this says how much it takes.</p>
 <div class="tbl">
