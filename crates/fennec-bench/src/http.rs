@@ -554,7 +554,7 @@ impl Server {
                     return;
                 }
                 let text = String::from_utf8_lossy(&line).into_owned();
-                let listening = text.contains(LISTENING);
+                let listening = listening_on(&text).is_some();
                 if lines.send(text).is_err() || listening {
                     break;
                 }
@@ -570,9 +570,9 @@ impl Server {
         let mut wrote = String::new();
         loop {
             match said.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                Ok(line) => match line.split_once(LISTENING) {
-                    Some((_, rest)) => {
-                        server.addr = rest.split_whitespace().next().unwrap_or("").into();
+                Ok(line) => match listening_on(&line) {
+                    Some(addr) => {
+                        server.addr = addr.into();
                         return server;
                     }
                     None => wrote.push_str(&line),
@@ -623,6 +623,18 @@ impl Drop for Server {
 }
 
 const LISTENING: &str = "listening on: http://";
+
+/// The address a line of fennec-server's stderr says it listens on: what
+/// follows [`LISTENING`], where that is an address. The usage names the
+/// line too ("the `listening on: http://<address>` line"), and a server
+/// refusing a flag writes its usage and ends: that line taken for this
+/// one, `<address>` was the server's, a bench failed on it far from its
+/// cause, and the refusal was never shown.
+fn listening_on(line: &str) -> Option<&str> {
+    let (_, rest) = line.split_once(LISTENING)?;
+    let addr = rest.split_whitespace().next()?;
+    addr.parse::<std::net::SocketAddr>().ok().map(|_| addr)
+}
 
 /// fennec-server over `file`, on a port the system picks, with `extra`
 /// flags; `target` names the make target that builds it.
@@ -734,6 +746,28 @@ mod tests {
         let said = e.downcast_ref::<String>().unwrap();
         assert!(said.contains("ended before it listened"), "{said}");
         assert!(said.contains("x.fennec: no such file"), "{said}");
+    }
+
+    /// A server refusing a flag -- another commit's build that lacks one a
+    /// bench passes -- writes its usage, which names the line, and ends:
+    /// a panic with the refusal, not a server at `<address>`.
+    #[test]
+    fn a_server_refusing_a_flag_is_a_panic_with_the_refusal() {
+        let _spawns = spawns();
+        let e = std::panic::catch_unwind(|| {
+            Server::listening(
+                &mut sh("echo 'unknown option: --no-such-flag' >&2; \
+                     echo 'usage: fennec-server [options]' >&2; \
+                     echo '      system picks: the `listening on: http://<address>`' >&2; \
+                     echo '      line on stderr names it' >&2; exit 2"),
+                "sh",
+            )
+        })
+        .err()
+        .expect("a usage taken for the listening line");
+        let said = e.downcast_ref::<String>().unwrap();
+        assert!(said.contains("ended before it listened"), "{said}");
+        assert!(said.contains("unknown option: --no-such-flag"), "{said}");
     }
 
     #[test]

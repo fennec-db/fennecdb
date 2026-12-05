@@ -208,7 +208,12 @@ fn main() {
         t.elapsed().as_secs_f64()
     );
     let server = match std::env::var("FENNEC_SERVER") {
-        Ok(bin) => http::start_at(Path::new(&bin), &file, &bin, &["--sync", "250"]),
+        Ok(bin) => http::start_at(
+            Path::new(&bin),
+            &file,
+            "FENNEC_SERVER names it",
+            &["--sync", "250"],
+        ),
         Err(_) => http::start_fennec(&file, "recon-bench", &["--sync", "250"]),
     };
     let addr = server.addr().to_string();
