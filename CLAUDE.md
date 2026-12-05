@@ -422,7 +422,7 @@ Covers `crates/fennec-http/src/mcp/`.
 
 ### `crates/fennec-http/src/conn/CLAUDE.md`
 
-Covers `crates/fennec-http/src/conn.rs` and `src/conn/`; its rules bind the accept loops (`accept.rs`), a body's framing (`http.rs`), a connection's loop (`lib.rs`), the router's clients and fennec-tls's reads (`conn::Paced`, `read_by`) too.
+Covers `crates/fennec-http/src/conn.rs` and `src/conn/`; its rules bind the accept loops (`accept.rs`), a body's framing (`http.rs`), a connection's loop (`lib.rs`), the router's clients, fennec-tls's reads (`conn::Paced`, `read_by`) and a follower's cut (`replication::Link`) too.
 
 *The HTTP server*
 - A body is held to the ceiling its head earns.
