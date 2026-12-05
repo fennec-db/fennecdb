@@ -3323,6 +3323,203 @@ into the tail the p99 is judged on. An fsync in flight on a thread other
 than the primary's main one, where `--sync always` makes them: under it a
 kill takes nothing answered, so nothing turns on it.
 
+## Capacity
+
+`make capacity-bench` (`ycsb/run-capacity.sh`, `src/bin/capacity.rs`)
+measures what a connection and an open tenant cost fennec-server, which
+nothing measured before: the site's one figure, "each is about 50 KB of
+memory" (sharding-reference.html, of a connection), was hand text held by
+no run, and how many tenants a node holds and where `--max-memory` goes
+rested on it. Three parts, each a step of the script, three runs each:
+
+- **connections**: the server over a file of 1 000 rows, a fresh server
+  and volume a cell, `--idle-timeout 0`, `--max-connections` the largest
+  size and 64; 100, 1 000 and 10 000 connections from the client
+  container, each answered once -- a `get` by id -- before it counts, so
+  the server has made its thread for it; then held idle, or each sending
+  that `get` once a second from a thread of its own, the connections'
+  starts spread over the first second, 30 s measured after 5 s. A
+  request's time runs from when it was due, not when it went out: a stall
+  counts every request it held back. `errors` is every refused connect,
+  failed request and non-200 answer, the warm-up's too: the bar at 10 000
+  is none.
+- **tenants**: a `--dir` node of 1 000 and 10 000 tenants, each the copy of
+  one made with 1 000 rows under one kind -- `empty` (no collection),
+  `@hash` (a 16-letter token), `@sorted` (an integer), `@text` (eight words
+  of a 10 000-word vocabulary, skewed toward the common ones), `@hnsw` (a
+  `vector<32>`, cosine) -- installed through `PUT
+  /_admin/tenants/<t>/file`, as a router moves a tenant in, from the
+  template's image after a shutdown wrote its graph into it. The node
+  started again over them, read; each tenant opened by a read through its
+  index (`--warm` as it comes), read again. Then started once more under
+  `--max-memory` a tenth of what the open tenants held (`/_admin/stats`'
+  `memory`), every tenant opened again in turn: each open over the
+  ceiling closes idle tenants first, least recently used, and the reading
+  after says what those closes gave back (`given_back_kb`, the resident
+  set's fall) against what they would if every byte a tenant held went
+  back with it (`would_give_kb`). The gap between the two is what the
+  allocator keeps: musl's, in the image.
+- **seed**: the server over a file of 1 000 000 rows of `seed-bench`'s shape
+  (an int, a short title, an int), loaded from the client container and
+  the server started again over it; a replica's stream, `GET
+  /items/changes` as `fennec_abi::sync` asks it, read to its seed's last
+  part -- a part a mebibyte of rows (`sse::SEED_PART`), each read on a pin
+  -- while a shell in the server's process namespace reads its resident set
+  and its cgroup ten times a second. The peak of each, and `VmHWM` before
+  and after: where the seed raised the high-water mark past the open's,
+  the mark after it is the seed's peak to the page.
+
+**A reading** is a shell in the server's process namespace
+(`--pid=container:`, `CAP_SYS_PTRACE` to read another user's `/proc/1`),
+never `docker stats`, which rounds and mixes what follows. From
+`/proc/1/status`: `VmRSS` (`rss_kb`), its anonymous pages `RssAnon`
+(`anon_kb`: the heap and the threads' stacks) and file pages `RssFile`
+(`file_kb`: the binary and the mapped file's pages read -- none of them
+heap, and the kernel can drop them), `VmHWM` and `Threads`; the
+descriptors in `/proc/1/fd`. From the container's cgroup, what a
+`--memory` limit is held to: `memory.current` (`cg_kb`) and
+`memory.stat`'s `anon`, `file` (the page cache of the container's files,
+mapped or read), `kernel` (kernel stacks -- 16 KiB a thread on arm64 --,
+page tables and slab, a socket's structures among them) and `sock` (the
+sockets' buffers). The process's set leaves the kernel's part out; the
+cgroup's charge holds it. The server's container runs with no health
+check, whose `--ping` process would join the cgroup every ten seconds.
+
+**The figures are slopes.** KB a connection is the reading at the larger
+size less the reading at the smaller, over the sizes' difference, between
+the two largest sizes a run measured -- 1 000 and 10 000 -- and the line's
+intercept is its value at none: the server's own memory as the line sees
+it, beside `base_*`, the reading taken before any client connected. One
+size divided would count the server's own memory into every connection:
+at 100 connections the server's own 7 MB was most of the 11.5 MB reading. Each run
+writes its slopes as a cell of their own, `connections:<idle|rate>:slope:
+1000-10000` and `tenants:<kind>:slope:1000-10000` -- `kb_cg`, `kb_anon`,
+`kb_rss`, `kb_cg_kernel`, `kb_cg_sock`, each with its `intercept_*_kb`,
+`threads_each` and `fds_each`, and for tenants `kb_engine`, the engine's
+own count (`memory_bytes`) -- so a page's figure is the median of the
+runs' slopes, held by `site/build.py` as any other. Which column a page
+quotes: `kb_cg` for sizing a container's `--memory` (it holds the kernel
+stack and the socket a connection takes, which the process's set does
+not), `kb_anon` beside it as the process's own.
+
+**Everything in Docker, on a network of the run's own.** The clients run
+in a container of their own on `p7-<pid>-net`, made `--internal`, and
+reach the server by its container's name: never this machine's loopback,
+where many clients' ports ran out on 2026-10-25 and cut every program here
+off the network. Both containers get `--ulimit nofile` past twice the
+largest size; at a request a second the clients hold a thread a
+connection (64 KiB stacks), so the two sides take two threads a
+connection of the VM's `kernel.threads-max` (31 330 in Docker Desktop's
+4 GiB VM here): a cell past it, less 2 000 for the rest, is written
+`skipped` with the ceiling, never run to fail. A tenants cell is estimated
+from the size before it -- its cgroup charge over the base, a tenant at
+that -- and skipped past four fifths of the VM's memory, its line naming
+the estimate and the VM. `capacity` itself runs on both sides: on the
+host it starts the containers and reads the server, and the client
+containers run its static Linux build from the run's tools volume
+(`ycsb/linux-tools.sh`, which builds it beside `ycsb`).
+
+**The script** has `run-larger-than-memory.sh`'s shape and shares its
+checks (`ycsb/env-check.sh`): `--preflight` in a window where the network
+may be used builds the server's image from this tree, labelled with its
+identity; a run pulls, fetches and builds nothing but this tree's tools,
+offline, and refuses an image built from another tree. Before each part
+the load must be down to `QUIET_LOAD` and both disks must have the run's
+need, and while a part runs they are held to a gigabyte: a part the
+environment cannot take ends the run, written `env_failed` -- never a
+pass and never the server's. Everything it starts is named `p7-<pid>-*`
+and removed however it ends. Each part's lines go to `FENNECBENCH_RECORD`
+as each cell is measured and are appended to `results/capacity.tsv`
+through `tools/bench_record.py` as the part ends -- or as the script is
+stopped, the cells measured so far kept. `--self-test` holds the trap and
+the guard to their promises with the toys the other two scripts' use, in
+CI's clippy job.
+
+**What it cannot say.** One machine's VM: Docker Desktop's 8-CPU, 4.1 GiB
+Linux VM on the M1 Air, kernel 6.12, the server and its clients sharing
+its CPUs -- a p99 here is the server's and the clients' scheduling
+together, and says nothing of a machine where they are apart. One request,
+a `get` by id of a 1 000-row collection, at one rate; a heavier request
+holds more of a thread's stack and buffers while it runs. A connection's
+memory is its idle cost and its cost at that rate, not under a long
+answer or a subscription's stream (`--http-max-streams` counts those
+apart). Tenants are copies of one file, all of a kind, each opened by one
+read: a node's real tenants differ, and a tenant written to holds what its
+writes left. The seed's peak is sampled ten times a second, each column's
+peak its own, not one moment's; `VmHWM` bounds the process's set exactly
+but not the cgroup's. And the musl allocator in the image decides what
+`given_back_kb` is; another build's allocator would give back otherwise.
+
+**On this machine** every connections cell runs -- 10 000 at a request a
+second takes 22 000 threads of the VM's 31 330, and about a gigabyte --
+but two tenants cells do not: 10 000 tenants of 1 000 rows under `@text`
+and under `@hnsw`. The reduced grid's slopes put a tenant at 456 KB of the
+cgroup's charge under `@text` and 392 KB under `@hnsw`, 4.6 GB and 3.9 GB
+for 10 000, past four fifths of the VM's 3.9 GB (3.1 GB); the run writes
+each `skipped` with the estimate its own 1 000-tenant cell makes. `@hash`
+at 263 KB is 2.6 GB, under it but close, beside nothing else in the VM.
+A machine with more memory runs them as they are: every size is a
+variable (`CONNS`, `TENANTS`, `KINDS`, `ROWS`, `DIM`, `SEED_ROWS`).
+
+**The full run waits for a quiet night**, every other agent and build
+stopped, as `make ycsb`'s do:
+
+    make capacity-bench PREFLIGHT=1   # where the network may be used
+    nohup make capacity-bench > capacity.log 2>&1 &
+
+It needs the disk the script prints, about 5 GB of the host's and as much
+of the VM's -- the tenants' copies at 10 000 the most of it, twice the
+181 KB the largest tenant file measured -- and the VM's 4 GiB free of
+other containers. The time is estimated from the reduced grid below, not
+measured at full size: the tools' build 3 to 8 minutes once, then a run
+about 5 minutes of connections, 45 of tenants (a 10 000-tenant cell some
+12, its copies installed and every tenant opened twice) and 2 of the seed;
+three runs about three hours.
+After it, `./target/release/capacity report
+crates/fennec-bench/results/capacity.tsv` prints the medians, and the
+pages take the two figures -- server.html's limits, of a connection, and
+sharding-reference.html's tenants, of a tenant by kind -- replacing the
+hand "about 50 KB", each held by `site/figures.py` to its slope's median:
+
+    SR = "site/content/docs/sharding-reference.html"
+    SV = "site/content/docs/server.html"
+    fig(SR, r"each is about " + NUM + r" KB of memory", "capacity",
+        "connections:idle:slope:1000-10000", "kb_cg")
+    fig(SV, r"a connection holds about " + NUM + r" KB", "capacity",
+        "connections:idle:slope:1000-10000", "kb_cg")
+    for kind in ("empty", "hash", "sorted", "text", "hnsw"):
+        fig(SR, rf"<td>{kind}</td><td class=\"n\">{NUM} KB", "capacity",
+            f"tenants:{kind}:slope:1000-10000", "kb_cg")
+
+which would fail the build today: no run is behind them. A KB figure is
+rounded as the page writes it, never to a scale (`scale` 1).
+
+**Proven small**, 2026-12-05, on the M1 Air with other agents building
+beside it (a load of 3 to 8): what it shows is that every part runs whole,
+not the figures. The smallest cell (`CONNS=100 MODES=idle
+PARTS=connections RUNS=1`): 100 connections, 0 errors, 107 threads and 107
+descriptors against 7 and 7 before, the resident set 11.5 MB against 7.1
+(anonymous 6.6 against 2.4), the cgroup 10.5 MB against 3.3, 3.6 of it
+the kernel's against 0.7. The reduced grid once (`CONNS=100,1000
+TENANTS=10,100 SEED_ROWS=100000 RUNS=1`), 9.5 minutes, 3 of them the
+tools' build: 0 errors in every cell; at 1 000 connections 1 007 threads
+and 1 007 descriptors, and a connection, between 100 and 1 000, 73.6 KB
+anonymous and 28.9 KB of kernel idle (96.3 KB of the cgroup's charge), 57.8
+and 28.9 at a request a second (86.4), whose p50, p99 and p99.9 were 1.2,
+8.4 and 24.0 ms over 30 000 requests -- the clients beside the server and
+the agents' builds in the same CPUs. A tenant of 1 000 rows, between 10
+and 100 open, of the cgroup's charge: empty 62 KB, `@sorted` 74, `@hash`
+263, `@hnsw` 392, `@text` 456 (the engine's own count, `kb_engine`: 0, 31,
+160, 304, 357), and 2 descriptors each, no thread. The ceiling's closes
+at 100 gave back 87% of what the tenants they closed held under `@hash`
+(25.8 MB of 29.7), 96% under `@hnsw` (50.3 of 52.5): the rest the
+allocator kept. A 100 000-row seed went in 6 parts, 5.8 MB, in 103 ms, and
+raised the server's high-water mark from 7.7 MB to 14.8 MB. The first
+`--max-memory` pass opened sixteen tenants at once and closed none at 10:
+each open made room while the others' indexes were not built yet -- a read
+after the open builds them -- or were in flight; it opens them in turn
+since, and at 10 tenants of `@hash` left 7 open.
+
 ## The night
 
 `ycsb/run-ab.sh` is a release's night: the candidate against the release
