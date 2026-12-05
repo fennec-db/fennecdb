@@ -112,7 +112,11 @@ nothing reaches a registry before the notes have had a read.
    x86_64 musl, as the gate counts a pull request. It fails where a
    workload is 1% or more above the tag's in instructions or in heap bytes
    an op, where the tag's build did not run a workload the tag lists, or
-   where either binary names a compiler other than the pinned one. It
+   where either binary names a compiler other than the pinned one. Beside
+   the count it reads, natively, what each kind of index holds for the
+   gate's fixed dataset, and fails where one is 2% or more above the
+   tag's in the engine's `memory_bytes` or in the allocator's live bytes
+   (docs/design/benchmarks.md#the-gate, *An index's memory*). It
    counts no I/O: a write's syncs, calls and bytes were held by the gate
    only from #677, so against a tag from before then a green run says
    nothing of them (`make perf-gate-io BASE=<tag>` counts them by hand; it
@@ -136,7 +140,9 @@ nothing reaches a registry before the notes have had a read.
    callgrind does not: `crates/fennec-bench/ycsb/run-ab.sh` (`--preflight`
    once with the network, `--plan`, `--dry`, then the script itself, from
    the repository's root on a machine doing nothing else; `BASE=<the
-   previous tag> CANDIDATE=HEAD`), judged by `tools/bench_compare.py` at
+   previous tag> CANDIDATE=HEAD FENNEC_BENCH_MACHINE=<the hardware's
+   label, as m1-air>`, the label asked for by the run and its `--dry`
+   before anything starts), judged by `tools/bench_compare.py` at
    three runs a side and no cell's median worse than the base's by more
    than the larger of the sides' spreads and 3%
    (docs/design/benchmarks.md#the-night). It is measured on the commit
