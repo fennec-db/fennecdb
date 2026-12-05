@@ -7,7 +7,11 @@
 # weeks are 4 000 seeds no pull request saw. Its graph runs fill a graph
 # with 2 200 vectors, past the 1 024 nodes from which a batch links in
 # parallel and the 2 048 a bit index learns its centres from, where `make
-# test`'s fill one with 48.
+# test`'s fill one with 48. Beside it the compact's model
+# (crates/fennec-core/src/engine/maintenance/compact_model_tests.rs;
+# docs/design/storage.md, "A collection made meanwhile") runs 500 seeds a
+# side a job where `cargo test` runs 40: 8 000 a side a week, a primary's
+# and a replica's, from its run number times 4 000.
 #
 # A divergence fails its job, which prints the seed, the step and what
 # differed, the command that runs the seed again and the steps it shrank
@@ -49,6 +53,8 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
       FENNEC_MODEL_SEEDS: 125
+      FENNEC_COMPACT_MODEL_SEEDS: 500
+      FENNEC_COMPACT_MODEL_PROGRESS: 1
       FENNEC_MODEL_OPS: 100000
       FENNEC_MODEL_GRAPH: 2200
       FENNEC_MODEL_PROGRESS: 1
@@ -81,15 +87,29 @@ jobs:
           first=$((base + SHARD * FENNEC_MODEL_SEEDS))
           echo "FENNEC_MODEL_FIRST=$first" >> "$GITHUB_ENV"
           echo "seeds $first to $((first + FENNEC_MODEL_SEEDS - 1)), $FENNEC_MODEL_OPS steps each"
+          # The compact's seeds in proportion: shard s of run r takes
+          # r * 4 000 + s * 500 onwards.
+          compact=$((first / FENNEC_MODEL_SEEDS * FENNEC_COMPACT_MODEL_SEEDS))
+          echo "FENNEC_COMPACT_MODEL_FIRST=$compact" >> "$GITHUB_ENV"
+          echo "the compact's seeds $compact to $((compact + FENNEC_COMPACT_MODEL_SEEDS - 1)), a side"
       - name: Build
+        id: build
         run: |
           case "${{ matrix.build }}" in
-            indexes) cargo test -p fennec-core --release --test all --no-run ;;
-            scan) cargo test -p fennec-core --release --no-default-features --features std-fs,language --test features --no-run ;;
+            indexes) cargo test -p fennec-core --release --lib --test all --no-run ;;
+            scan) cargo test -p fennec-core --release --no-default-features --features std-fs,language --lib --test features --no-run ;;
           esac
       - name: The model
         run: |
           case "${{ matrix.build }}" in
             indexes) cargo test -p fennec-core --release --test all model::the_engine -- --nocapture ;;
             scan) cargo test -p fennec-core --release --no-default-features --features std-fs,language --test features model:: -- --nocapture ;;
+          esac
+      # Whatever the engine's model found: each names its own seeds.
+      - name: The compact's model
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          case "${{ matrix.build }}" in
+            indexes) cargo test -p fennec-core --release --lib compact_model_tests -- --nocapture ;;
+            scan) cargo test -p fennec-core --release --no-default-features --features std-fs,language --lib compact_model_tests -- --nocapture ;;
           esac

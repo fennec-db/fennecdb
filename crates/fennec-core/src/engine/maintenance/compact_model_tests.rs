@@ -23,9 +23,10 @@
 //! by field, every collection's next id past the ids it gave, and the
 //! change counter.
 //!
-//! `FENNEC_COMPACT_MODEL_SEEDS` seeds a side (40 by default) from
+//! `FENNEC_COMPACT_MODEL_SEEDS` seeds a side ([`SEEDS`] by default) from
 //! `FENNEC_COMPACT_MODEL_FIRST` (0), or the one `FENNEC_COMPACT_MODEL_SEED`
-//! names; a failing seed prints the line that runs it again.
+//! names, each named as it starts under `FENNEC_COMPACT_MODEL_PROGRESS=1`;
+//! a failing seed prints the line that runs it again.
 
 use super::*;
 use crate::engine::Sink;
@@ -947,9 +948,6 @@ fn knob(name: &str, or: u64) -> u64 {
 
 /// The seeds a run takes: `FENNEC_COMPACT_MODEL_SEED` alone, or
 /// `FENNEC_COMPACT_MODEL_SEEDS` of them from `FENNEC_COMPACT_MODEL_FIRST`.
-/// A seed costs 30 to 60 ms of a debug build on a laptop's core, the
-/// replica's the more (docs/design/storage.md, "A collection made
-/// meanwhile").
 fn seeds() -> std::ops::Range<u64> {
     if let Ok(one) = std::env::var("FENNEC_COMPACT_MODEL_SEED") {
         let one: u64 = one
@@ -962,7 +960,9 @@ fn seeds() -> std::ops::Range<u64> {
     first..first + knob("FENNEC_COMPACT_MODEL_SEEDS", SEEDS)
 }
 
-/// The seeds a side by default.
+/// The seeds a side by default: a third of a second each of a debug
+/// build on one core, a primary's or a replica's, from 0.07 s to 1.7
+/// (docs/design/storage.md, "A collection made meanwhile").
 const SEEDS: u64 = 40;
 
 /// The command that runs `seed` of `test` again, in the build this is.
@@ -984,9 +984,15 @@ fn again(seed: u64, test: &str) -> String {
 /// again; three failures end the run.
 fn all(replica: bool, test: &str) {
     let seeds = seeds();
+    // Each seed named as it starts: a run that hangs, or runs out of
+    // time, names the one it never finished.
+    let progress = knob("FENNEC_COMPACT_MODEL_PROGRESS", 0) == 1;
     let mut ran = Ran::default();
     let mut failed = Vec::new();
     for seed in seeds.clone() {
+        if progress {
+            eprintln!("compact model: seed {seed} of {seeds:?} starts, replica {replica}");
+        }
         // A panic is a failure of its seed too: an engine call the model
         // expects to pass, an assertion of the engine's own.
         let r = std::panic::catch_unwind(|| run(seed, replica)).unwrap_or_else(|p| {
