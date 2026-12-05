@@ -70,7 +70,7 @@ href="/docs/sharding">Tenants and sharding</a>.</p>
 <tr><td><code>--dir &lt;path&gt;</code></td><td>One file per tenant in this directory (<a href="/docs/sharding-reference#the-node-fennec-server-dir">Sharding reference</a>). Each open tenant holds <code>&lt;tenant&gt;.fennec.lock</code>, as <code>--file</code> holds its file's, so a shell or an app over a tenant's file is refused while the node has it open, and the node is refused it while they do. A deleted tenant's lock file stays, for the name made again.</td></tr>
 <tr><td><code>--http &lt;address&gt;</code></td><td>Where to listen. Default <code>127.0.0.1:8080</code>.</td></tr>
 <tr><td><code>--http-token &lt;value&gt;</code></td><td>Requires <code>Authorization: Bearer &lt;value&gt;</code>. Also read from <code>FENNEC_HTTP_TOKEN</code>, since <code>argv</code> shows up in <code>ps</code>. Past loopback 32 bytes at least, as every token is (<a href="#token-length">Security</a>).</td></tr>
-<tr><td><code>--tls-cert &lt;pem&gt;</code>, <code>--tls-key &lt;pem&gt;</code></td><td>Serves HTTPS alone, with this certificate chain (the server's certificate first, then its intermediates) and its private key; both or neither. <code>--metrics</code> speaks it too. Read at the start: a renewed certificate takes a restart (<a href="#tls">HTTPS</a>).</td></tr>
+<tr><td><code>--tls-cert &lt;pem&gt;</code>, <code>--tls-key &lt;pem&gt;</code></td><td>Serves HTTPS alone, with this certificate chain (the server's certificate first, then its intermediates) and its private key; both or neither. <code>--metrics</code> speaks it too. Read again as the files change, so a renewed certificate needs no restart (<a href="#tls">HTTPS</a>).</td></tr>
 <tr><td><code>--tls-ca &lt;pem&gt;</code></td><td>The CAs every <code>https://</code> this server dials is held to, in place of Mozilla's roots, which it trusts without the flag: a replica's <code>--replica-of</code> primary, <code>--otlp-endpoint</code>, a tenant's primary. A PEM file of one or more CAs, for a private CA (<a href="#dialing-https">Dialing HTTPS</a>).</td></tr>
 <tr><td><code>--jwt-secret</code>, <code>--jwt-secret-file</code>, <code>--jwt-keys</code>, <code>--jwt-require-exp</code>, <code>--jwt-max-age</code>, <code>--jwt-tenant-claim</code>, <code>--jwt-unbound-tenants</code>, <code>--policy</code></td><td>Tokens held to rules: which collections, which rows (<a href="#security">Security</a>).</td></tr>
 <tr><td><code>--jwt-issuer &lt;iss&gt;</code>, <code>--jwt-audience &lt;aud&gt;</code></td><td>Takes only a token whose <code>iss</code> is one of the issuers given, and whose <code>aud</code> (a text or a list) holds one of the audiences given; each repeatable, the two lists independent rather than paired. A token refused is 401 naming the check. Without them any token the keys sign is taken, as before, and with <code>--jwt-keys</code> the server says so as it starts. Required for Firebase, whose keys sign every project's tokens; not enough where the caller names its own audience (Google identity tokens, GitHub Actions, Kubernetes), where the rules pin <code>sub</code> too (<a href="/docs/http-access#whom-a-token-is-for">Whom a token is for</a>).</td></tr>
@@ -358,10 +358,29 @@ itself. No proxy goes in front.</p>
     scrape's token never travels in the clear. A Prometheus job sets
     <code>scheme: https</code>, and <code>tls_config</code> with the CA's file
     for a private CA (<a href="/docs/monitoring">Monitoring</a>).</li>
-  <li><b>Renewal takes a restart.</b> The certificate and key are read at the
-    start. With certbot, <code>--deploy-hook "systemctl restart
-    fennec-server"</code> does it. Reading a renewed certificate without a
-    restart is planned.</li>
+  <li><b>A renewal needs no restart.</b> While connections come, the server
+    looks at both files once a second at most, following their links, so
+    certbot retargeting <code>live/&lt;name&gt;/</code>, a Kubernetes secret
+    volume swapping its <code>..data</code>, a file renamed into place and
+    one copied over in place are all seen. A change is read once it has
+    stood still for a second, and the connections accepted after are served
+    the new certificate, within two seconds of the last write; open
+    connections keep theirs. The look runs beside the listener, so files on
+    storage that stops answering, such as a hard-mounted NFS share, hold up
+    no connection: the old certificate is served until they answer. certbot
+    needs no <code>--deploy-hook</code>, and the server's user must be able
+    to read the new files as it read the first, a key open to other users
+    warned about as at the start.</li>
+  <li><b>A broken renewal keeps the old certificate.</b> A certificate
+    replaced before its key, a file half written, a PEM that does not parse
+    or a key that is not the certificate's leaves the pair served before
+    served. It is said once in the log, counted once in
+    <code>fennec_tls_reloads_total{outcome="failed"}</code>, and the files
+    are read again when they next change; a pair taken counts
+    <code>outcome="loaded"</code>. Alert on
+    <code>increase(fennec_tls_reloads_total{outcome="failed"}[1h]) &gt; 0</code>
+    (<a href="/docs/monitoring">Monitoring</a>). <code>SIGHUP</code> does not
+    reload: it stops the server, as <code>SIGTERM</code> does.</li>
 </ul>
 
 <details class="deep"><summary>Handshakes, refused connections, health checks and a proxy in front</summary>

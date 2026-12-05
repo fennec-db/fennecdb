@@ -196,6 +196,12 @@
   ],
   "type": "counter"
  },
+ "fennec_router_tls_reloads_total": {
+  "labels": [
+   "outcome"
+  ],
+  "type": "counter"
+ },
  "fennec_router_upstream_duration_seconds": {
   "labels": [],
   "type": "histogram"

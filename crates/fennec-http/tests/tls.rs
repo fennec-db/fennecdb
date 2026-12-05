@@ -754,3 +754,388 @@ fn past_the_ceiling_is_told_an_alert() {
         200
     );
 }
+
+/// A directory of a test's own, for the files its listener is told:
+/// removed with it, a failed assertion's unwinding too.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let at = std::env::temp_dir().join(format!("fennec-renewal-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        Scratch(at)
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `tests/certs/<name>`'s bytes.
+fn cert_file(name: &str) -> Vec<u8> {
+    std::fs::read(certs().join(name)).unwrap()
+}
+
+/// The certificate `tests/certs/<name>` holds, by its channel binding --
+/// the hash of its bytes, its serial among them -- as a dial is shown it.
+fn binding_of(name: &str) -> Vec<u8> {
+    let der = fennec_tls::pem_certs(&cert_file(name)).unwrap();
+    fennec_tls::server_end_point(&der[0]).unwrap()
+}
+
+/// The certificate a connection accepted now is shown, by its binding.
+fn shown(port: u16) -> Vec<u8> {
+    dial(port).unwrap().server_end_point().unwrap()
+}
+
+/// `bytes` renamed over `path`, as an atomic writer puts a file in place.
+fn renamed_in(path: &Path, bytes: &[u8]) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, bytes).unwrap();
+    std::fs::rename(&next, path).unwrap();
+}
+
+/// `path`'s modified time set an hour back, as `install -p` keeps a
+/// source's: a write over it in place then moves that time whatever the
+/// file system's tick. Its other times may not move: a rename and a copy
+/// in place a handshake apart can land in one tick (4 ms on a Linux of 250
+/// ticks a second), and the same inode and length are then the same stamp.
+fn an_hour_old(path: &Path) {
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    let back = std::time::SystemTime::now() - Duration::from_secs(3600);
+    f.set_modified(back).unwrap();
+}
+
+/// The pair in `cert` and `key` as a listener serves it, its files looked
+/// at every `every`, and each accept waiting for its look as long as a
+/// loaded machine takes one: a connection is served what the look it
+/// began read, never the pair before for a look outwaited.
+fn watching(cert: &Path, key: &Path, every: Duration) -> Arc<Tls> {
+    let tls = Tls::from_pem_files(cert, key).unwrap().looking_every(every);
+    tls.waiting_for_looks(Duration::from_secs(60));
+    Arc::new(tls)
+}
+
+/// What `/_metrics` counts of a listener's renewals.
+fn reloads(port: u16) -> Vec<String> {
+    let got = scrape(port).unwrap();
+    let text = String::from_utf8_lossy(&got);
+    text.lines()
+        .filter(|l| l.starts_with("fennec_tls_reloads_total{"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A certificate renewed is served to the connections accepted after,
+/// with no restart (docs/design/http.md#renewal), each way one is renewed:
+/// a Kubernetes secret volume's `..data` link swapped to a new directory,
+/// the files' own links untouched; certbot's links retargeted to new files;
+/// a pair renamed into place (an atomic writer); a copy over the files in
+/// place, their inodes kept. A connection opened before keeps its session;
+/// the files touched with their bytes as they were load nothing. Every
+/// accept looks here (`looking_every(ZERO)`): the second between two
+/// looks, and the wait for a change to stand still, are held by
+/// `a_renewal_is_read_at_a_look_once_it_stands_still`.
+#[test]
+fn a_renewed_certificate_is_served_without_a_restart() {
+    use fennec_http::conn::Reload;
+    let dir = Scratch::new("renewed");
+    let (old, new) = (binding_of("server.pem"), binding_of("renewed.pem"));
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    // A secret volume's layout where links can be made: each file a link
+    // through `..data`, itself a link to the directory of the version.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        std::fs::create_dir(dir.join("..v1")).unwrap();
+        std::fs::write(dir.join("..v1/cert.pem"), cert_file("server.pem")).unwrap();
+        std::fs::write(dir.join("..v1/key.pem"), cert_file("server.key")).unwrap();
+        symlink("..v1", dir.join("..data")).unwrap();
+        symlink("..data/cert.pem", &cert).unwrap();
+        symlink("..data/key.pem", &key).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&cert, cert_file("server.pem")).unwrap();
+        std::fs::write(&key, cert_file("server.key")).unwrap();
+    }
+    let tls = watching(&cert, &key, Duration::ZERO);
+    let (port, _server) = start(|c| c.tls = Some(Arc::clone(&tls)));
+    let before = dial(port).unwrap();
+    assert_eq!(before.server_end_point().unwrap(), old);
+    let mut before = BufReader::new(before);
+    let made = ask(
+        &mut before,
+        "/query",
+        &query("create collection notes (n int)"),
+    );
+    assert_eq!(made.status, 200, "{}", made.text());
+    let mut loaded = 0;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // The volume renewed: a new directory, and `..data` swapped to it
+        // by a link renamed over it. The files' links did not move.
+        std::fs::create_dir(dir.join("..v2")).unwrap();
+        std::fs::write(dir.join("..v2/cert.pem"), cert_file("renewed.pem")).unwrap();
+        std::fs::write(dir.join("..v2/key.pem"), cert_file("renewed.key")).unwrap();
+        symlink("..v2", dir.join("..data.next")).unwrap();
+        std::fs::rename(dir.join("..data.next"), dir.join("..data")).unwrap();
+        assert_eq!(shown(port), new, "a swapped ..data is not served");
+        loaded += 1;
+        assert_eq!(tls.reloads(Reload::Loaded), loaded);
+
+        // certbot: the renewal written to files of its own in `archive/`,
+        // each link in `live/` retargeted by a link renamed over it.
+        std::fs::write(dir.join("cert3.pem"), cert_file("server.pem")).unwrap();
+        std::fs::write(dir.join("key3.pem"), cert_file("server.key")).unwrap();
+        for (link, to) in [(&cert, "cert3.pem"), (&key, "key3.pem")] {
+            let next = link.with_extension("link");
+            symlink(dir.join(to), &next).unwrap();
+            std::fs::rename(&next, link).unwrap();
+        }
+        assert_eq!(shown(port), old, "a link retargeted is not served");
+        loaded += 1;
+        assert_eq!(tls.reloads(Reload::Loaded), loaded);
+    }
+    // The connection from before keeps its session.
+    let a = ask(&mut before, "/query", &query("put notes {n: 1}"));
+    assert_eq!(a.status, 200, "{}", a.text());
+
+    // A pair renamed into place, the times of its source kept.
+    renamed_in(&cert, &cert_file("renewed.pem"));
+    renamed_in(&key, &cert_file("renewed.key"));
+    an_hour_old(&cert);
+    an_hour_old(&key);
+    assert_eq!(shown(port), new, "a pair renamed into place is not served");
+    loaded += 1;
+    assert_eq!(tls.reloads(Reload::Loaded), loaded);
+
+    // A copy over the files in place: the same inodes and lengths, new
+    // bytes and a new modified time.
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    assert_eq!(shown(port), old, "a copy in place is not served");
+    loaded += 1;
+    assert_eq!(tls.reloads(Reload::Loaded), loaded);
+
+    // Touched, its bytes as they were: a change of its times alone, which
+    // loads nothing and counts nothing.
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    let f = std::fs::File::options().write(true).open(&cert).unwrap();
+    f.set_modified(later).unwrap();
+    drop(f);
+    assert_eq!(shown(port), old);
+    assert_eq!(tls.reloads(Reload::Loaded), loaded);
+    assert_eq!(tls.reloads(Reload::Failed), 0);
+    assert_eq!(
+        reloads(port),
+        [
+            format!("fennec_tls_reloads_total{{outcome=\"loaded\"}} {loaded}"),
+            "fennec_tls_reloads_total{outcome=\"failed\"} 0".to_string()
+        ]
+    );
+    let a = ask(&mut before, "/query", &query("get notes select n"));
+    assert_eq!(a.status, 200, "{}", a.text());
+    assert!(a.text().contains("\"n\":1"), "{}", a.text());
+}
+
+/// A renewal that cannot be served leaves the pair served before served,
+/// each way one breaks -- the certificate replaced and its key not yet, a
+/// copy in place cut short, a key not the certificate's, a key missing --
+/// counted once a change, never once a look; and the files fixed are
+/// served. A connection opened before keeps its session throughout.
+#[test]
+fn a_broken_renewal_keeps_the_old_certificate() {
+    use fennec_http::conn::Reload;
+    let dir = Scratch::new("broken");
+    let (old, new) = (binding_of("server.pem"), binding_of("renewed.pem"));
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    let tls = watching(&cert, &key, Duration::ZERO);
+    let (port, _server) = start(|c| c.tls = Some(Arc::clone(&tls)));
+    let mut before = BufReader::new(dial(port).unwrap());
+    let made = ask(
+        &mut before,
+        "/query",
+        &query("create collection notes (n int)"),
+    );
+    assert_eq!(made.status, 200, "{}", made.text());
+
+    // The certificate renewed, its key not yet: no pair. Looked at by
+    // two connections, counted once.
+    renamed_in(&cert, &cert_file("renewed.pem"));
+    assert_eq!(shown(port), old, "half a renewal was served");
+    assert_eq!(shown(port), old);
+    assert_eq!(tls.reloads(Reload::Failed), 1, "counted once a look");
+    // Its key comes: the pair is served.
+    renamed_in(&key, &cert_file("renewed.key"));
+    assert_eq!(shown(port), new);
+    assert_eq!(tls.reloads(Reload::Loaded), 1);
+
+    // A copy in place cut short: half the certificate's PEM.
+    let whole = cert_file("server.pem");
+    std::fs::write(&cert, &whole[..whole.len() / 2]).unwrap();
+    assert_eq!(shown(port), new, "a file half written was served");
+    assert_eq!(tls.reloads(Reload::Failed), 2);
+    // The copy done, the key the renewal's still: not the certificate's.
+    std::fs::write(&cert, &whole).unwrap();
+    assert_eq!(shown(port), new);
+    assert_eq!(tls.reloads(Reload::Failed), 3);
+    // The key gone a moment: unread, read again at every look, counted
+    // once.
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(shown(port), new);
+    assert_eq!(shown(port), new);
+    assert_eq!(
+        tls.reloads(Reload::Failed),
+        4,
+        "an unread pair counted a look"
+    );
+    // The key the certificate's: the pair is served.
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    assert_eq!(shown(port), old, "the files fixed are not served");
+    assert_eq!(tls.reloads(Reload::Loaded), 2);
+    assert_eq!(tls.reloads(Reload::Failed), 4);
+    assert_eq!(
+        reloads(port),
+        [
+            "fennec_tls_reloads_total{outcome=\"loaded\"} 2",
+            "fennec_tls_reloads_total{outcome=\"failed\"} 4"
+        ]
+    );
+    let a = ask(&mut before, "/query", &query("put notes {n: 1}"));
+    assert_eq!(a.status, 200, "{}", a.text());
+}
+
+/// At the interval a listener runs at, the files are looked at once an
+/// interval at most, and a change is read once it has stood still: seen
+/// by two looks, or older than the interval by its own times -- a pair
+/// renewed while nothing connected is served to the first connection
+/// after. The interval is an hour here, so no look falls due on its own
+/// while the test runs, and the test says when the next accept looks
+/// (`look_at_next_accept`) and what the wall clock reads at it.
+#[test]
+fn a_renewal_is_read_at_a_look_once_it_stands_still() {
+    use fennec_http::conn::Reload;
+    const HOUR: Duration = Duration::from_secs(3600);
+    let dir = Scratch::new("stands");
+    let (old, new) = (binding_of("server.pem"), binding_of("renewed.pem"));
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    let tls = watching(&cert, &key, HOUR);
+    let (port, _server) = start(|c| c.tls = Some(Arc::clone(&tls)));
+
+    // Renewed between two looks: no accept looks before the next is due.
+    renamed_in(&cert, &cert_file("renewed.pem"));
+    renamed_in(&key, &cert_file("renewed.key"));
+    assert_eq!(shown(port), old);
+    assert_eq!(shown(port), old, "looked at before the interval was out");
+    // A look sees it changed a moment ago: left for the next, due an
+    // interval on, so the accepts before it look at nothing.
+    tls.look_at_next_accept(Duration::ZERO);
+    assert_eq!(shown(port), old, "a change was read the moment it was seen");
+    assert_eq!(shown(port), old, "a look left the next one due at once");
+    // The next sees it as the one before did: read, and served.
+    tls.look_at_next_accept(Duration::ZERO);
+    assert_eq!(shown(port), new, "a change two looks saw is not served");
+    assert_eq!(tls.reloads(Reload::Loaded), 1);
+
+    // Renewed while nothing connects: the first look after, two hours on
+    // by the clock, judges it by the files' own times at once.
+    renamed_in(&cert, &cert_file("server.pem"));
+    renamed_in(&key, &cert_file("server.key"));
+    tls.look_at_next_accept(2 * HOUR);
+    assert_eq!(
+        shown(port),
+        old,
+        "a renewal older than a look is not served"
+    );
+    assert_eq!(tls.reloads(Reload::Loaded), 2);
+    assert_eq!(tls.reloads(Reload::Failed), 0);
+}
+
+/// A look whose files the storage does not answer -- a hard-mounted
+/// network file system gone quiet, here a FIFO at the certificate's path,
+/// whose read waits on its writer -- holds up no accept: the one that
+/// began it waits `LOOK_WITHIN` and is served the pair before, those after
+/// at once, a scrape among them, and a connection opened before answers.
+/// The look ends when the files answer, and the looks after it go on.
+#[cfg(unix)]
+#[test]
+fn a_look_at_files_that_do_not_answer_holds_up_no_accept() {
+    use fennec_http::conn::Reload;
+    let dir = Scratch::new("stalled");
+    let (old, new) = (binding_of("server.pem"), binding_of("renewed.pem"));
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    // Every accept looks, and waits for its look as a listener does.
+    let tls = Tls::from_pem_files(&cert, &key).unwrap();
+    let tls = Arc::new(tls.looking_every(Duration::ZERO));
+    let (port, _server) = start(|c| c.tls = Some(Arc::clone(&tls)));
+    let mut before = BufReader::new(dial(port).unwrap());
+    let made = ask(
+        &mut before,
+        "/query",
+        &query("create collection notes (n int)"),
+    );
+    assert_eq!(made.status, 200, "{}", made.text());
+
+    // The FIFO renamed over the certificate, and its writer, which opens
+    // it as the look does and writes what it is sent: dropped unsent, as
+    // a failed assertion drops it, it closes the FIFO with nothing
+    // written, so the look ends either way.
+    let fifo = dir.join("cert.fifo");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success(), "no mkfifo");
+    std::fs::rename(&fifo, &cert).unwrap();
+    let (send, sent) = std::sync::mpsc::channel::<Vec<u8>>();
+    let writer = {
+        let cert = cert.clone();
+        std::thread::spawn(move || {
+            let mut f = std::fs::OpenOptions::new().write(true).open(&cert).unwrap();
+            if let Ok(bytes) = sent.recv() {
+                f.write_all(&bytes).unwrap();
+            }
+        })
+    };
+    assert_eq!(shown(port), old, "an accept waited on a look");
+    assert_eq!(shown(port), old);
+    assert_eq!(
+        reloads(port),
+        [
+            "fennec_tls_reloads_total{outcome=\"loaded\"} 0",
+            "fennec_tls_reloads_total{outcome=\"failed\"} 0"
+        ]
+    );
+    let a = ask(&mut before, "/query", &query("put notes {n: 1}"));
+    assert_eq!(a.status, 200, "{}", a.text());
+
+    // The certificate comes, not the key's: the look ends refusing it.
+    send.send(cert_file("renewed.pem")).unwrap();
+    writer.join().unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while tls.reloads(Reload::Failed) == 0 {
+        assert!(Instant::now() < until, "the look never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The looks go on: a pair renamed into place is served, the look
+    // waited for from here as long as a loaded machine takes it.
+    tls.waiting_for_looks(Duration::from_secs(60));
+    renamed_in(&cert, &cert_file("renewed.pem"));
+    renamed_in(&key, &cert_file("renewed.key"));
+    assert_eq!(shown(port), new, "no look after one held up");
+    assert_eq!(tls.reloads(Reload::Loaded), 1);
+    assert_eq!(tls.reloads(Reload::Failed), 1);
+}

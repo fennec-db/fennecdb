@@ -1,14 +1,15 @@
 //! What HTTPS served by fennec-server itself costs, and that plain HTTP
 //! costs what it did: `make tls-bench` (`BASE=<another fennec-server>` to
-//! hold plain HTTP to a build from before, in turns).
+//! hold plain HTTP and HTTPS to a build from before, in turns).
 //!
 //! Each turn starts a server in memory with 10 000 rows and asks it a row by
 //! id (`POST /query`, the id a parameter) on connections kept alive: one
 //! client at a time for the round trip's p50 and p99, and eight at once for
-//! requests a second. Plain HTTP on the base binary and on this one, then
-//! HTTPS on this one; and connections a second, a request each with
-//! `Connection: close`, plain and with a full TLS handshake. The servers
-//! share the machine with the clients, so a figure is the pair's.
+//! requests a second. Plain HTTP and HTTPS on the base binary and on this
+//! one; and connections a second, a request each with `Connection: close`,
+//! plain and with a full TLS handshake -- what a change to the accept path
+//! of an HTTPS listener moves. The servers share the machine with the
+//! clients, so a figure is the pair's.
 //!
 //! A round runs only once the machine's 1-minute load is under 2.5, and the
 //! load each turn began at is printed beside it: a figure made beside
@@ -351,12 +352,16 @@ fn main() {
     let base = args.get(1).cloned();
     let rounds: usize = args.get(2).map_or(5, |r| r.parse().unwrap());
     let mut sides: Vec<(String, &str, bool, Figures)> = Vec::new();
+    // `PLAIN_ONLY=1`: two builds without TLS, held to each other alone.
+    let tls = std::env::var_os("PLAIN_ONLY").is_none();
     if let Some(b) = &base {
         sides.push((b.clone(), "base http", false, Figures::new()));
+        if tls {
+            sides.push((b.clone(), "base https", true, Figures::new()));
+        }
     }
     sides.push((bin.clone(), "http", false, Figures::new()));
-    // `PLAIN_ONLY=1`: two builds without TLS, held to each other alone.
-    if std::env::var_os("PLAIN_ONLY").is_none() {
+    if tls {
         sides.push((bin.clone(), "https", true, Figures::new()));
     }
     println!(
