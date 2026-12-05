@@ -29,7 +29,12 @@ median reads, and `tools/bench_compare.py` reads a base run only beside
 its pair's run at the candidate's commit and fails a cell whose median is
 worse than the base's by more than the larger of the two sides' run
 spreads and 3%, a cell short of three runs a side never passing, nor a
-night with a unit of its nine that has no cell.
+night with a unit of its nine that has no cell. [What a connection or an
+open tenant costs](../../docs/design/benchmarks.md#capacity) (`make
+capacity-bench`) is read from the server's `/proc` and cgroup, never
+`docker stats`, its clients in a container on a network of their own,
+never this machine's loopback; a page quotes a run's slope between two
+sizes, never one size divided.
 
 **[A pull request is held to its base in instructions and heap bytes an op, and in I/O to the call.](../../docs/design/benchmarks.md#the-gate)**
 CI's `perf (count)` counts each workload of

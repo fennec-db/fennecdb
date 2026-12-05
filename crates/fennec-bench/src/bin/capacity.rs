@@ -1095,13 +1095,18 @@ fn tenant_cell(
     let look = kit.look()?;
     kit.stop();
     // Again under a ceiling of a tenth of what they held: each open over it
-    // closes idle tenants, least recently used first.
+    // closes idle tenants, least recently used first. One open at a time:
+    // opened sixteen at once, ten tenants' opens each found the others
+    // holding nothing yet -- an index is built by the read after the open
+    // -- or in flight, and none was closed (2026-12-05).
     let ceiling = (memory / 10 >> 20).max(1);
     let c_s = ceiling.to_string();
     let mut capped_node = node.to_vec();
     capped_node.extend(["--max-memory", &c_s]);
     kit.start(&capped_node, true)?;
-    let again = kit.agent(&open_args, long)?;
+    let mut in_turn = open_args.to_vec();
+    in_turn.extend(["--parallel", "1"]);
+    let again = kit.agent(&in_turn, long)?;
     let o2 = said(&again, "opened")?;
     let s2 = said(&again, "stats")?;
     let (&[_, errors2, _], &[_, _, memory2, open2]) = (&o2[..], &s2[..]) else {
@@ -1936,14 +1941,15 @@ fn tenant_open(a: &Args, auth: &str, admin: &str) {
     let kind = a.need("kind");
     let read = kind_read(&kind, a.num("dim", 32));
     let read = &read;
+    let parallel = a.num("parallel", PARALLEL as u64).max(1);
     let t = Instant::now();
     let (ok, errors) = std::thread::scope(|s| {
-        let hands: Vec<_> = (0..PARALLEL as u64)
+        let hands: Vec<_> = (0..parallel)
             .map(|th| {
                 s.spawn(move || {
                     let (mut ok, mut errors) = (0u64, 0u64);
                     let mut c = Conn::open(to, Duration::from_secs(600)).ok();
-                    for i in (th..n).step_by(PARALLEL) {
+                    for i in (th..n).step_by(parallel as usize) {
                         let path = format!("/t/{}/query", tenant(i));
                         let r = c.as_mut().map(|c| c.query(&path, auth, read, ""));
                         if matches!(r, Some(Ok((200, _)))) {

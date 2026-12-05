@@ -122,15 +122,20 @@ done
 largest() {
     echo "$1" | tr , '\n' | sort -n | tail -n 1
 }
-# What a part may write, KB, on each disk: the tenants' files -- a row
-# about 300 bytes and its vector's components twice over, the copies made
-# and none removed until the cell ends -- or the seed's file and the image
-# its server writes beside it, and a GB more. The image the VM keeps of
-# its disk grows on this machine's as the VM writes.
-tenant_kb=$(($(largest "$TENANTS") * ROWS * (300 + DIM * 8) * 2 / 1024))
-seed_kb=$((SEED_ROWS * 300 / 1024))
-need=$tenant_kb
-[ "$seed_kb" -gt "$need" ] && need=$seed_kb
+# What the parts asked for may write, KB, on each disk, the largest of
+# them: the tenants' files, twice a row of 64 bytes and its vector's
+# components -- the largest tenant, 1 000 rows of `vector<32>` under
+# @hnsw, was 181 324 bytes, 181 a row (2026-12-05), and a cell's copies
+# stay until it ends -- or the seed's file and the image its server writes
+# beside it, and a GB more. The image the VM keeps of its disk grows on
+# this machine's as the VM writes.
+need=0
+case ,$PARTS, in
+*,tenants,*) need=$(($(largest "$TENANTS") * ROWS * (64 + DIM * 4) * 2 / 1024)) ;;
+esac
+case ,$PARTS, in
+*,seed,*) [ $((SEED_ROWS * 300 / 1024)) -gt "$need" ] && need=$((SEED_ROWS * 300 / 1024)) ;;
+esac
 need=$((need + (1 << 20)))
 ENV_FLOOR=$((1 << 20))
 free=$(df -k . | awk 'NR == 2 {print $4}')
