@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""size_report.py's native report, over small symbol tables and no build:
+a binary's code split by crate, module and function from the addresses
+`nm` lists; a base's names read as the head's across the rename of
+`fenec` to `fennec`; the diff naming new and gone crates and breaking the
+largest movers down by module; the pre-rename names a base tree builds;
+the base built by the head's pinned release, and by its own toolchain
+file, said so, where it does not build with it; and `--bin` taking a base.
+
+    python3 crates/fennec-wasm/test_size_report.py
+"""
+
+import collections
+import importlib.util
+import os
+import subprocess
+import tempfile
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("size_report", os.path.join(HERE, "size_report.py"))
+size = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(size)
+
+# v0 names, as `nm` lists them on Linux: a crate's disambiguator `s<n>_`,
+# then each identifier by its length.
+OPEN = "_RNvNtCs1_11fennec_core6engine4open"
+OPEN_THEN = "_RNvNtCs1_10fenec_core6engine4open"
+HANDLE = "_RNvNtCs2_11fennec_http3api6handle"
+HANDLE_THEN = "_RNvNtCs2_10fenec_http3api6handle"
+DECODE = "_RNvNtCs1_11fennec_core4wire6decode"
+MAIN = "_RNvCs3_6fennec4main"
+MAIN_THEN = "_RNvCs3_5fenec4main"
+WRITE = "_RNvNtCs4_4core3fmt5write"
+CONNECT = "_RNvNtCs5_6rustls6client7connect"
+# A function of fenec_core generic over a closure of fenec_http's: its code
+# is fenec_core's on both sides of the rename, as it is fennec_core's.
+MAP_THEN = "_RINvNtCs1_10fenec_core1x3mapNCNvNtCs2_10fenec_http3api6handle0E"
+MAP = "_RINvNtCs1_11fennec_core1x3mapNCNvNtCs2_11fennec_http3api6handle0E"
+
+
+def table(*sized, start=0x1000):
+    """`(symbols, start, size)`: the names laid end to end from `start`."""
+    out, at = [], start
+    for name, n in sized:
+        out.append((at, name))
+        at += n
+    return out, start, at - start
+
+
+def measured(*sized):
+    symbols, start, n = table(*sized)
+    crates, modules, fns = size.attribute(symbols, start, n)
+    return {"file": n + 50_000, "stripped": n + 10_000, "code": n,
+            "sections": {".text": n, ".rodata": 4_000}, "crates": crates, "modules": modules, "fns": fns}
+
+
+class Attribute(unittest.TestCase):
+    def test_each_symbol_is_the_way_to_the_next_and_the_last_to_the_end(self):
+        symbols, start, n = table((OPEN, 100), (DECODE, 30), (HANDLE, 70), (WRITE, 9))
+        # One before the section and one past it are not its code.
+        symbols = [(start - 8, CONNECT)] + symbols + [(start + n, CONNECT)]
+        crates, modules, fns = size.attribute(symbols, start, n)
+        self.assertEqual(crates, collections.Counter(fennec_core=130, fennec_http=70, core=9))
+        self.assertEqual(modules["fennec_core::engine"], 100)
+        self.assertEqual(modules["fennec_core::wire"], 30)
+        self.assertEqual(modules["core::fmt"], 9)
+        self.assertEqual(fns["fennec_core::engine::open"], 100)
+        self.assertNotIn("rustls", crates)
+        self.assertEqual(sum(crates.values()), n)
+
+    def test_unmangled_code_goes_to_its_crate_or_to_none(self):
+        symbols, start, n = table(("ring_core_0_17_14__aes_hw_encrypt", 40), ("fenec_open", 8),
+                                  ("memcpy", 16))
+        crates, _, _ = size.attribute(symbols, start, n)
+        self.assertEqual(crates, collections.Counter({"ring": 40, "fennec_ffi": 8, size.NOT_RUST: 16}))
+
+    def test_a_mach_o_name_loses_its_leading_underscore(self):
+        listing = ("0000000100000000 T __mh_execute_header\n"
+                   f"0000000100000840 t _{OPEN}\n"
+                   f"00000001000008b0 T _{HANDLE}\n"
+                   "0000000100004000 S _some_data\n")
+        self.assertEqual(size.text_symbols(listing, darwin=True),
+                         [(0x100000000, "_mh_execute_header"), (0x100000840, OPEN), (0x1000008b0, HANDLE)])
+        self.assertEqual(size.text_symbols(listing.replace("__R", "_R"), darwin=False)[1], (0x100000840, OPEN))
+
+    def test_the_rename_makes_one_row_of_both_names(self):
+        then, _, _ = size.attribute(*table((OPEN_THEN, 100), (HANDLE_THEN, 50), (MAIN_THEN, 5), (MAP_THEN, 7)))
+        now, modules, fns = size.attribute(*table((OPEN, 120), (HANDLE, 50), (MAIN, 5), (MAP, 7)))
+        self.assertEqual(then, collections.Counter(fennec_core=107, fennec_http=50, fennec=5))
+        self.assertEqual(set(then), set(now))
+        _, then_modules, then_fns = size.attribute(*table((OPEN_THEN, 100), (MAP_THEN, 7)))
+        self.assertEqual(set(then_modules), {"fennec_core::engine", "fennec_core::x"})
+        self.assertIn("fennec_core::x::map<fennec_http::api::handle::{closure#0}>", then_fns)
+        self.assertIn("fennec_core::x::map<fennec_http::api::handle::{closure#0}>", fns)
+
+
+class Sections(unittest.TestCase):
+    def test_mach_o_sections_hold_the_file_s_bytes(self):
+        load = ("Section\n  sectname __text\n   segname __TEXT\n      addr 0x0000000100000840\n"
+                "      size 0x00000000004a2c00\n    offset 2112\n"
+                "Section\n  sectname __const\n   segname __TEXT\n      addr 0x0000000100500000\n"
+                "      size 0x0000000000010000\n"
+                "Section\n  sectname __bss\n   segname __DATA\n      addr 0x0000000100600000\n"
+                "      size 0x0000000000002000\n")
+        self.assertEqual(size.macho_sections(load), [("__TEXT,__text", 0x100000840, 0x4a2c00),
+                                                     ("__TEXT,__const", 0x100500000, 0x10000)])
+
+    def test_elf_sections_are_those_a_load_maps_with_bytes(self):
+        listing = (
+            "  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al\n"
+            "  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0\n"
+            "  [ 1] .rodata           PROGBITS        0000000000200000 000200 01a000 00 AMS  0   0 32\n"
+            "  [ 2] .text             PROGBITS        0000000000300000 020000 6a2c31 00  AX  0   0 64\n"
+            "  [ 3] .bss              NOBITS          0000000000a00000 6c3000 002000 00  WA  0   0 64\n"
+            "  [ 4] .comment          PROGBITS        0000000000000000 6c3000 000040 01  MS  0   0  1\n"
+            "  [ 5] .symtab           SYMTAB          0000000000000000 6c3040 0a0000 18     7 900  8\n")
+        self.assertEqual(size.elf_sections(listing), [(".rodata", 0x200000, 0x1a000), (".text", 0x300000, 0x6a2c31)])
+
+
+class Report(unittest.TestCase):
+    def test_against_a_base_it_names_new_and_gone_crates_and_breaks_down_the_movers(self):
+        base = measured((OPEN_THEN, 100), (HANDLE_THEN, 50), (WRITE, 20), ("_RNvCs9_3old4gone", 11))
+        head = measured((OPEN, 100), (DECODE, 300), (HANDLE, 80), (WRITE, 20), (CONNECT, 1000))
+        text = size.native_report("fennec-server", head, base)
+        self.assertIn("| fennec_core | 0.4 | 26.7% | 0.1 | +300 |", text)
+        self.assertIn("| fennec_http | 0.1 | 5.3% | 0.0 | +30 |", text)
+        self.assertNotIn("fenec_", text)
+        self.assertIn("New since the base: rustls (+1 000). Gone: old (-11).", text)
+        # The movers by module: rustls, fennec_core, fennec_http, old; core did not move.
+        self.assertIn("fennec_core, +300 bytes, by module:", text)
+        self.assertIn("| `fennec_core::wire` | 0.3 | 0.0 | +300 |", text)
+        self.assertNotIn("| `fennec_core::engine` |", text)
+        self.assertNotIn("core, +", text.replace("fennec_core, +", ""))
+        self.assertIn("| +1 000 | `rustls::client::connect` |", text)
+        self.assertIn("| `.text` | 1.5 | 0.2 | +1 319 |", text)
+        self.assertIn("| `.rodata` | 3.9 | 3.9 |  |", text)
+        self.assertIn("| against the base, bytes | +1 319 | +1 319 |  | +1 319 |", text)
+
+    def test_only_the_largest_movers_are_broken_down(self):
+        crates = [f"_RNvNtCs{i}_6crate{i}1m1f" for i in range(8)]
+        base = measured(*[(c, 10) for c in crates])
+        head = measured(*[(c, 10 + 10 * (i + 1)) for i, c in enumerate(crates)])
+        text = size.native_report("fennec", head, base)
+        broken = [line for line in text.splitlines() if line.endswith("by module:")]
+        self.assertEqual(len(broken), size.MOVERS)
+        self.assertEqual(broken[0], "crate7, +80 bytes, by module:")
+
+    def test_without_a_base_it_lists_the_largest(self):
+        text = size.native_report("fennec", measured((OPEN, 100), (WRITE, 20)))
+        self.assertIn("The 10 largest functions:", text)
+        self.assertNotIn("against the base", text)
+
+
+class Base(unittest.TestCase):
+    def tree(self, *crates):
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root))
+        for c in crates:
+            os.makedirs(os.path.join(root, "crates", c))
+        return root
+
+    def test_a_tree_before_the_rename_builds_its_fenec_names(self):
+        old = self.tree("fenec-cli", "fenec-server", "fenec-ffi")
+        self.assertEqual(size.artifact(old, "fennec"), ("fenec-cli", "cli", "fenec"))
+        self.assertEqual(size.artifact(old, "fennec-server"), ("fenec-server", "release", "fenec-server"))
+        lib = size.artifact(old, "fennec-ffi")
+        self.assertEqual(lib[:2], ("fenec-ffi", "ffi"))
+        self.assertIn(lib[2], ("libfenec_ffi.dylib", "libfenec_ffi.so"))
+        new = self.tree("fennec-cli", "fennec-server")
+        self.assertEqual(size.artifact(new, "fennec"), ("fennec-cli", "cli", "fennec"))
+
+    def test_the_pinned_release_is_read_and_stable_is_none(self):
+        root = self.tree()
+        path = os.path.join(root, "rust-toolchain.toml")
+        with open(path, "w") as f:
+            f.write('[toolchain]\nchannel = "1.100.0"\ntargets = ["wasm32-unknown-unknown"]\n')
+        self.assertEqual(size.pinned(root), "1.100.0")
+        with open(path, "w") as f:
+            f.write('[toolchain]\nchannel = "stable"\n')
+        self.assertIsNone(size.pinned(root))
+
+    def runner(self, refuse):
+        """A stand-in for subprocess.run: records each cargo call's
+        toolchain and profile, fails a build by the toolchain `refuse`
+        names, and answers `rustc -V` by the toolchain asked for."""
+        calls = []
+
+        def run(cmd, env=None, **kw):
+            chain = (env or {}).get("RUSTUP_TOOLCHAIN")
+            if cmd[-1] == "-V":
+                return types.SimpleNamespace(stdout=f"rustc {chain or 'own'} (test)\n")
+            calls.append((chain, cmd[1], {k: v for k, v in env.items() if k.endswith("_STRIP")}))
+            if chain is not None and chain == refuse:
+                raise subprocess.CalledProcessError(101, cmd)
+            return types.SimpleNamespace(stdout="")
+        return run, calls
+
+    def test_the_base_is_built_by_the_head_s_release_with_its_symbols(self):
+        tree = self.tree("fenec-cli", "fenec-server")
+        run, calls = self.runner(refuse=None)
+        paths, how = size.build_base(tree, "/t", ["fennec-server", "fennec"], "1.100.0", run)
+        self.assertEqual(calls, [("1.100.0", "build", {"CARGO_PROFILE_RELEASE_STRIP": "false"}),
+                                 ("1.100.0", "build", {"CARGO_PROFILE_CLI_STRIP": "false"})])
+        self.assertEqual(paths, {"fennec-server": "/t/release/fenec-server", "fennec": "/t/cli/fenec"})
+        self.assertIn("by `rustc 1.100.0 (test)` too", how)
+        self.assertIn("one compiler built both sides", how)
+
+    def test_a_base_that_does_not_build_with_it_is_built_by_its_own_and_said_so(self):
+        tree = self.tree("fenec-server")
+        run, calls = self.runner(refuse="1.100.0")
+        paths, how = size.build_base(tree, "/t", ["fennec-server"], "1.100.0", run)
+        self.assertEqual([c[0] for c in calls], ["1.100.0", None])
+        self.assertIn("does not build with `rustc 1.100.0 (test)`", how)
+        self.assertIn("by its own toolchain file's `rustc own (test)`", how)
+
+    def test_the_native_library_is_built_as_its_shared_library(self):
+        tree = self.tree("fennec-ffi")
+        run, calls = self.runner(refuse=None)
+        size.build_base(tree, "/t", ["fennec-ffi"], "1.100.0", run)
+        self.assertEqual(calls, [("1.100.0", "rustc", {"CARGO_PROFILE_FFI_STRIP": "false"})])
+
+
+class Options(unittest.TestCase):
+    def test_a_binary_takes_the_base(self):
+        self.assertEqual(size.options(["v0.1.12", "--bin", "fennec-server"]),
+                         ("v0.1.12", "v0.1.12", None, None, ["fennec-server"]))
+        self.assertEqual(size.options(["--bin", "fennec-server fennec-ffi", "main", "the branch"])[::4],
+                         ("main", ["fennec-server", "fennec-ffi"]))
+        self.assertEqual(size.options([])[4], [])
+
+    def test_an_unknown_binary_is_refused(self):
+        with self.assertRaises(SystemExit):
+            size.options(["--bin", "fennec-cli"])
+
+
+if __name__ == "__main__":
+    unittest.main()

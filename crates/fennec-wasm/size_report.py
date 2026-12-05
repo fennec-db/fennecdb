@@ -24,10 +24,24 @@ through the line numbers the panics carry -- so a delta under that is marked
 as noise. The report fails nothing: site/build.py holds the sizes the docs
 quote, with the same allowance.
 
+`--bin` reports a native build instead -- `fennec`, `fennec-server`,
+`fennec-shard` or the native library `fennec-ffi`, several at once -- with
+its symbols kept: its sections, its code by crate, and the largest
+functions. With a base, the base is built in a worktree outside the
+repository by the same profile, and by the head's pinned release, so that
+one compiler builds both sides (a base from before the pin says `stable`);
+one that does not build with it is built by its own toolchain file, and
+the report says so. Its names are read as the head's across the rename of
+`fenec` to `fennec`. The report adds what moved by crate -- the new and
+the gone named -- by module within the crates that moved most, and by
+function: docs/design/crates.md#where-the-binaries-bytes-went is that
+report from v0.1.12 on.
+
     make size-report                 # the module as it stands
     make size-report BASE=main       # and against main, built in a worktree
     make size-report WHY=flt2dec     # which of fennec's functions pull that in
     make size-report BIN=fennec-server    # a native binary's code by crate
+    make size-report BIN="fennec-server fennec" BASE=v0.1.12   # and since then
 """
 
 import collections
@@ -271,6 +285,17 @@ class V0:
         raise ValueError(f"a constant at {c!r}")
 
 
+# Everything was named `fenec` until 2026-10-31 (#424): v0.1.12 and every
+# tree before it build `fenec-server` from crates/fenec-server, and its code
+# is `fenec_core`'s. A base's names are read as the head's, so that a crate,
+# a module and a function are one row on both sides of the rename.
+RENAMED = re.compile(r"\b([Ff])enec(?=_|[A-Z]|\b)")
+
+
+def renamed(text):
+    return RENAMED.sub(r"\1ennec", text)
+
+
 def demangle(name):
     """`(text, erased, home)`: the path with its generic arguments and
     without them, and where the code is attributed. A name that is not v0 --
@@ -281,7 +306,7 @@ def demangle(name):
             full = V0(name[2:], erase=False)
             text, home = full.path()
             erased = V0(name[2:], erase=True).path()[0]
-            if (full.closures and not home[0].startswith("fennec_")
+            if (full.closures and not renamed(home[0]).startswith("fennec_")
                     and not any(re.search(p, "::".join(home)) for _, p in AREAS)):
                 # An adapter -- a `fold`, an `extend`, a closure's `call_once`
                 # -- holds the closure it runs inlined: the code is the
@@ -736,78 +761,342 @@ def report(head, base=None):
     return "\n".join(out)
 
 
-# A native binary, its package and the profile it ships with.
+# A native artifact, its package and the profile it ships with. fennec-ffi is
+# the shared library an app links, built as integrations/ffi-sizes.sh builds
+# it: `cargo rustc --crate-type cdylib`, the one crate type of its three a
+# file of its own ships as.
 BINARIES = {"fennec": ("fennec-cli", "cli"), "fennec-server": ("fennec-server", "release"),
-            "fennec-shard": ("fennec-shard", "release")}
+            "fennec-shard": ("fennec-shard", "release"), "fennec-ffi": ("fennec-ffi", "ffi")}
+LIBRARIES = {"fennec-ffi"}
+
+# Code that no Rust name mangles, by the crate it comes from: ring's C and
+# assembly, every name under its version's prefix, and the C ABI fennec-ffi
+# exports. The rest of it -- the C library on Linux, the linker's own -- is
+# no crate's.
+UNMANGLED = [(re.compile(r"^ring_core_"), "ring"), (re.compile(r"^fennec_"), "fennec_ffi")]
+NOT_RUST = "(not Rust's: C, assembly)"
+
+# The crates a report breaks down by module: those that moved most.
+MOVERS = 5
 
 
-def native(name):
-    """Markdown: a native binary's code by crate, from the symbols of a
-    build that keeps them. A Mach-O symbol has no size, so each is the way to
-    the next one's address, the last the way to the end of the text."""
+def artifact(root, name):
+    """`(package, profile, file)`: what a build in `root` names `name`'s
+    package and the file it writes under target/<profile>/ -- by the names
+    before the rename in a tree from before it."""
     package, profile = BINARIES[name]
-    target = os.path.join(ROOT, "target", "size-report", "native")
+    if (not os.path.isdir(os.path.join(root, "crates", package))
+            and os.path.isdir(os.path.join(root, "crates", package.replace("fennec", "fenec")))):
+        package, file = package.replace("fennec", "fenec"), name.replace("fennec", "fenec")
+    else:
+        file = name
+    if name in LIBRARIES:
+        file = "lib" + file.replace("-", "_") + (".dylib" if sys.platform == "darwin" else ".so")
+    return package, profile, file
+
+
+def pinned(root):
+    """The release `root`'s rust-toolchain.toml names, or None for a channel
+    that is not one (`stable`, as every tree before 2026-11-12 says)."""
+    try:
+        with open(os.path.join(root, "rust-toolchain.toml"), encoding="utf-8") as f:
+            m = re.search(r'^channel\s*=\s*"([^"]+)"', f.read(), re.M)
+    except OSError:
+        return None
+    return m.group(1) if m and re.fullmatch(r"\d+\.\d+\.\d+", m.group(1)) else None
+
+
+def build_native(root, target, name, toolchain=None, run=subprocess.run):
+    """The path of `name` built in `root` with its symbols kept, by the
+    toolchain named (rustup's RUSTUP_TOOLCHAIN) or else the tree's own."""
+    package, profile, file = artifact(root, name)
     env = dict(os.environ, CARGO_TARGET_DIR=target, **{f"CARGO_PROFILE_{profile.upper()}_STRIP": "false"})
-    subprocess.run([CARGO, "build", "-q", "-p", package, "--profile", profile], check=True, cwd=ROOT, env=env)
-    path = os.path.join(target, profile, name)
-    listing = subprocess.run(["nm", "-n", "--defined-only", path], capture_output=True, text=True,
-                             check=True).stdout
-    text = []
+    if toolchain:
+        env["RUSTUP_TOOLCHAIN"] = toolchain
+    else:
+        env.pop("RUSTUP_TOOLCHAIN", None)
+    how = (["rustc", "-q", "-p", package, "--lib", "--profile", profile, "--crate-type", "cdylib"]
+           if name in LIBRARIES else ["build", "-q", "-p", package, "--profile", profile])
+    run([CARGO] + how, check=True, cwd=root, env=env)
+    return os.path.join(target, profile, file)
+
+
+def build_base(tree, target, names, toolchain, run=subprocess.run):
+    """`({name: path}, how)`: the base's builds, by the head's release where
+    they build with it, else by the base's own toolchain file -- and the
+    words that say which compiler built them."""
+    def compiler(toolchain):
+        env = dict(os.environ)
+        if toolchain:
+            env["RUSTUP_TOOLCHAIN"] = toolchain
+        else:
+            env.pop("RUSTUP_TOOLCHAIN", None)
+        tool = os.path.join(os.path.dirname(CARGO), "rustc") if os.path.dirname(CARGO) else "rustc"
+        try:
+            return run([tool, "-V"], cwd=tree, env=env, capture_output=True, text=True,
+                       check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return "an unknown rustc"
+
+    failed = None
+    if toolchain:
+        try:
+            paths = {n: build_native(tree, target, n, toolchain, run) for n in names}
+            return paths, (f"by `{compiler(toolchain)}` too, the head's release named for it: "
+                           "one compiler built both sides")
+        except subprocess.CalledProcessError:
+            failed = compiler(toolchain)
+    paths = {n: build_native(tree, target, n, None, run) for n in names}
+    own = compiler(None)
+    if failed:
+        return paths, (f"by its own toolchain file's `{own}`, since it does not build with "
+                       f"`{failed}`: the difference is the compiler's as well as the code's")
+    return paths, f"by its own toolchain file's `{own}`, the head naming no release"
+
+
+def text_symbols(listing, darwin):
+    """`[(address, name)]` of the code symbols `nm -n --defined-only`
+    lists, without the `_` Mach-O puts before every name."""
+    out = []
     for line in listing.splitlines():
         parts = line.split(None, 2)
-        if len(parts) == 3 and parts[1] in "tT":
-            text.append((int(parts[0], 16), parts[2]))
-    if sys.platform == "darwin":
-        load = subprocess.run(["otool", "-l", path], capture_output=True, text=True, check=True).stdout
-        m = re.search(r"sectname __text\n\s+segname __TEXT\n\s+addr (0x[0-9a-f]+)\n\s+size (0x[0-9a-f]+)", load)
-    else:
-        sections = subprocess.run(["readelf", "-S", "-W", path], capture_output=True, text=True, check=True).stdout
-        m = re.search(r"\s\.text\s+PROGBITS\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)", sections)
-    start, size = int(m.group(1), 16), int(m.group(2), 16)
-    text = [t for t in text if start <= t[0] < start + size]
-    crates, fns = collections.Counter(), collections.Counter()
-    for i, (at, symbol) in enumerate(text):
-        length = (text[i + 1][0] if i + 1 < len(text) else start + size) - at
-        # Mach-O puts a `_` before every name.
-        symbol = symbol[1:] if sys.platform == "darwin" and symbol.startswith("_") else symbol
-        path_, _, home = demangle(symbol)
-        crate = home[0] if symbol.startswith(("_R", "_ZN")) else "the rest"
+        if len(parts) == 3 and parts[1] in ("t", "T"):
+            name = parts[2][1:] if darwin and parts[2].startswith("_") else parts[2]
+            out.append((int(parts[0], 16), name))
+    return out
+
+
+def macho_sections(load):
+    """`[(name, address, size)]` of the sections `otool -l` lists that hold
+    bytes of the file -- not `__bss` and `__common`, which a load zeroes."""
+    out = []
+    for m in re.finditer(r"sectname (\S+)\n\s+segname (\S+)\n\s+addr (0x[0-9a-f]+)\n\s+size (0x[0-9a-f]+)", load):
+        if m.group(1) not in ("__bss", "__common", "__thread_bss"):
+            out.append((f"{m.group(2)},{m.group(1)}", int(m.group(3), 16), int(m.group(4), 16)))
+    return out
+
+
+def elf_sections(listing):
+    """`[(name, address, size)]` of the sections `readelf -S -W` lists that
+    hold bytes of the file: not NOBITS (`.bss`), nor those a load leaves
+    out (the symbol table's, which a stripped build has none of)."""
+    out = []
+    for m in re.finditer(r"\]\s+(\S+)\s+(\S+)\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+[0-9a-f]+\s+(\S*)",
+                         listing):
+        name, kind, addr, size, flags = m.groups()
+        if kind != "NOBITS" and "A" in flags:
+            out.append((name, int(addr, 16), int(size, 16)))
+    return out
+
+
+def module_of(home):
+    return "::".join(home[:2]) if len(home) > 2 else home[0]
+
+
+def attribute(symbols, start, size):
+    """`(crates, modules, fns)`: the code between `start` and `start + size`
+    by crate, by module and by function. A Mach-O symbol has no size, so
+    each is the way to the next one's address, the last the way to the end
+    of the section."""
+    inside = [s for s in symbols if start <= s[0] < start + size]
+    crates, modules, fns = collections.Counter(), collections.Counter(), collections.Counter()
+    for i, (at, symbol) in enumerate(inside):
+        length = (inside[i + 1][0] if i + 1 < len(inside) else start + size) - at
+        if symbol.startswith("_R"):
+            text, _, home = demangle(symbol)
+            text, home = renamed(text), [renamed(h) for h in home]
+            crate, module = home[0], module_of(home)
+        else:
+            text = renamed(symbol)
+            crate = next((c for pattern, c in UNMANGLED if pattern.search(text)), NOT_RUST)
+            module = crate
         crates[crate] += length
-        fns[path_] += length
-    stripped = os.path.getsize(path)
-    lines = [f"## `{name}`, `--profile {profile}`", "",
-             f"{kb(size)} KB of code in a {kb(stripped)} KB build that keeps its symbols.", "",
-             "| crate | KB | share |", "| --- | ---: | ---: |"]
-    for crate, v in crates.most_common():
-        lines.append(f"| {crate} | {kb(v)} | {100 * v / size:.1f}% |")
-    lines += ["", f"The {TOP} largest functions:", "", "| KB | function |", "| ---: | --- |"]
-    lines += [f"| {kb(v)} | `{short(f)}` |" for f, v in fns.most_common(TOP)]
+        modules[module] += length
+        fns[text] += length
+    return crates, modules, fns
+
+
+def measure_native(path):
+    """A native build's figures: its file with the symbols kept and
+    stripped, its sections, and its code by crate, module and function."""
+    darwin = sys.platform == "darwin"
+    listing = subprocess.run(["nm", "-n", "--defined-only", path], capture_output=True, text=True,
+                             check=True).stdout
+    if darwin:
+        load = subprocess.run(["otool", "-l", path], capture_output=True, text=True, check=True).stdout
+        sections, code_name = macho_sections(load), "__TEXT,__text"
+    else:
+        load = subprocess.run(["readelf", "-S", "-W", path], capture_output=True, text=True, check=True).stdout
+        sections, code_name = elf_sections(load), ".text"
+    _, start, size = next(s for s in sections if s[0] == code_name)
+    crates, modules, fns = attribute(text_symbols(listing, darwin), start, size)
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, "stripped")
+        shutil.copyfile(path, copy)
+        subprocess.run(["strip", "-x" if darwin else "--strip-all", copy], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stripped = os.path.getsize(copy)
+    return {"file": os.path.getsize(path), "stripped": stripped, "code": size,
+            "sections": {name: n for name, _, n in sections}, "crates": crates, "modules": modules,
+            "fns": fns}
+
+
+def native_report(name, head, base=None):
+    """Markdown: a native build's sections and code by crate, and against
+    a base's what moved -- by crate, by module within the crates that moved
+    most, and by function."""
+    package, profile = BINARIES[name]
+    d = lambda a, b: signed(a - b)
+    lines = ["| | stripped | code | the stripped file's rest | symbols kept |",
+             "| --- | ---: | ---: | ---: | ---: |"]
+    for label, m in (("KB", head),) + ((("the base, KB", base),) if base else ()):
+        lines.append(f"| {label} | {kb(m['stripped'])} | {kb(m['code'])} | {kb(m['stripped'] - m['code'])} "
+                     f"| {kb(m['file'])} |")
+    if base:
+        lines.append(f"| against the base, bytes | {d(head['stripped'], base['stripped'])} "
+                     f"| {d(head['code'], base['code'])} "
+                     f"| {d(head['stripped'] - head['code'], base['stripped'] - base['code'])} "
+                     f"| {d(head['file'], base['file'])} |")
+    lines += ["", "Stripped by `strip " + ("-x" if sys.platform == "darwin" else "--strip-all")
+              + "` from the build that keeps its symbols: the profile's own strip writes within a "
+              "fraction of a KB of it.", "", "By section:", "",
+              "| section | KB |" + (" the base, KB | against the base, bytes |" if base else ""),
+              "| --- | ---: |" + (" ---: | ---: |" if base else "")]
+    keys = set(head["sections"]) | set(base["sections"] if base else ())
+    for k in sorted(keys, key=lambda k: -max(head["sections"].get(k, 0), base["sections"].get(k, 0) if base else 0)):
+        v, was = head["sections"].get(k, 0), base["sections"].get(k, 0) if base else 0
+        line = f"| `{k}` | {kb(v)} |"
+        lines.append(line + (f" {kb(was)} | {d(v, was)} |" if base else ""))
+
+    lines += ["", "Code by crate:", "",
+              "| crate | KB | share |" + (" the base, KB | against the base, bytes |" if base else ""),
+              "| --- | ---: | ---: |" + (" ---: | ---: |" if base else "")]
+    keys = set(head["crates"]) | set(base["crates"] if base else ())
+    for c in sorted(keys, key=lambda c: (-head["crates"].get(c, 0), -(base["crates"].get(c, 0) if base else 0))):
+        v, was = head["crates"].get(c, 0), base["crates"].get(c, 0) if base else 0
+        line = f"| {c} | {kb(v)} | {100 * v / head['code']:.1f}% |"
+        lines.append(line + (f" {kb(was)} | {d(v, was)} |" if base else ""))
+    if not base:
+        lines += ["", f"The {TOP} largest functions:", "", "| KB | function |", "| ---: | --- |"]
+        lines += [f"| {kb(v)} | `{short(f)}` |" for f, v in head["fns"].most_common(TOP)]
+        return "\n".join(lines)
+
+    new = sorted((c for c in head["crates"] if c not in base["crates"]), key=lambda c: -head["crates"][c])
+    gone = sorted((c for c in base["crates"] if c not in head["crates"]), key=lambda c: -base["crates"][c])
+    lines += ["", "New since the base: " + (", ".join(f"{c} ({signed(head['crates'][c])})" for c in new) or "none")
+              + ". Gone: " + (", ".join(f"{c} ({signed(-base['crates'][c])})" for c in gone) or "none") + "."]
+
+    moved = sorted(keys, key=lambda c: -abs(head["crates"].get(c, 0) - base["crates"].get(c, 0)))[:MOVERS]
+    moved = [c for c in moved if head["crates"].get(c, 0) != base["crates"].get(c, 0)]
+    for c in moved:
+        mods = {m for m in set(head["modules"]) | set(base["modules"]) if m == c or m.startswith(c + "::")}
+        rows = sorted(((m, head["modules"].get(m, 0) - base["modules"].get(m, 0)) for m in mods),
+                      key=lambda kv: -abs(kv[1]))
+        rows = [(m, v) for m, v in rows if v]
+        lines += ["", f"{c}, {d(head['crates'].get(c, 0), base['crates'].get(c, 0))} bytes, by module:", "",
+                  "| module | KB | the base, KB | against the base, bytes |", "| --- | ---: | ---: | ---: |"]
+        for m, v in rows[:TOP]:
+            lines.append(f"| `{m}` | {kb(head['modules'].get(m, 0))} | {kb(base['modules'].get(m, 0))} | {signed(v)} |")
+        if len(rows) > TOP:
+            rest = sum(v for _, v in rows[TOP:])
+            lines.append(f"| {len(rows) - TOP} more modules | | | {signed(rest)} |")
+
+    fns = collections.Counter()
+    for f in set(head["fns"]) | set(base["fns"]):
+        fns[f] = head["fns"].get(f, 0) - base["fns"].get(f, 0)
+    fns = [(f, v) for f, v in sorted(fns.items(), key=lambda kv: -abs(kv[1])) if v][:TOP]
+    if fns:
+        lines += ["", f"The {len(fns)} functions that changed most:", "", "| bytes | function |", "| ---: | --- |"]
+        lines += [f"| {signed(v)} | `{short(f)}` |" for f, v in fns]
     return "\n".join(lines)
 
 
-def main():
-    """`size_report.py [base] [what to call it] [--why pattern] [--bin name]`:
-    CI passes the merge's first parent and the name of the branch it is."""
-    args = sys.argv[1:]
-    pattern = None
+def host():
+    tool = os.path.join(os.path.dirname(CARGO), "rustc") if os.path.dirname(CARGO) else "rustc"
+    try:
+        out = subprocess.run([tool, "-vV"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        return re.search(r"^host: (\S+)", out, re.M).group(1)
+    except (OSError, subprocess.CalledProcessError, AttributeError):
+        return "this machine"
+
+
+def natives(names, base_ref=None, called=None):
+    """Markdown: each native build named, against the base's if one is
+    given. The base is built in a worktree outside the repository, by the
+    head's pinned release where it builds with it, both binaries of one
+    report in one target directory."""
+    out = os.path.join(ROOT, "target", "size-report")
+    head = {n: measure_native(build_native(ROOT, os.path.join(out, "native"), n)) for n in names}
+    toolchain = pinned(ROOT)
+    note = f"Built for `{host()}`: the head by `{rustc(ROOT)}`"
+    base = {}
+    if base_ref:
+        # Outside the repository, as the module's base is (see main).
+        tree = os.path.join(tempfile.mkdtemp(prefix="fennec-size-base-"), "tree")
+        subprocess.run(["git", "worktree", "add", "--detach", "-f", tree, base_ref], check=True,
+                       cwd=ROOT, stdout=subprocess.DEVNULL)
+        try:
+            paths, how = build_base(tree, os.path.join(out, "native-base"), names, toolchain)
+            base = {n: measure_native(p) for n, p in paths.items()}
+            note += f", `{called}` {how}"
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=ROOT)
+            shutil.rmtree(os.path.dirname(tree), ignore_errors=True)
+    parts = []
+    for n in names:
+        _, profile = BINARIES[n]
+        title = f"## `{n}`, `--profile {profile}`" + (f", against `{called}`" if base_ref else "")
+        parts.append(title + "\n\n" + note + ".\n\n" + native_report(n, head[n], base.get(n)) + "\n")
+    return "\n".join(parts)
+
+
+def options(args):
+    """`(base, called, why, features, bins)` from the command line."""
+    args = list(args)
+    pattern = features = None
+    bins = []
     if "--why" in args:
         at = args.index("--why")
         pattern = args[at + 1]
         del args[at:at + 2]
-    features = None
     if "--features" in args:
         at = args.index("--features")
         features = [f for f in re.split(r"[ ,]+", args[at + 1]) if f]
         del args[at:at + 2]
     if "--bin" in args:
-        print(native(args[args.index("--bin") + 1]))
-        return
+        at = args.index("--bin")
+        bins = [b for b in re.split(r"[ ,]+", args[at + 1]) if b]
+        del args[at:at + 2]
+        unknown = [b for b in bins if b not in BINARIES]
+        if unknown:
+            raise SystemExit(f"size_report.py: no native build named {', '.join(unknown)}; "
+                             f"one of {', '.join(BINARIES)}")
     base_ref = args[0] if args and args[0] else None
     called = args[1] if len(args) > 1 and args[1] else base_ref
+    return base_ref, called, pattern, features, bins
+
+
+def main():
+    """`size_report.py [base] [what to call it] [--why pattern] [--bin names]`:
+    CI passes the merge's first parent and the name of the branch it is."""
+    base_ref, called, pattern, features, bins = options(sys.argv[1:])
     out = os.path.join(ROOT, "target", "size-report")
-    if pattern:
+    if bins:
+        text = natives(bins, base_ref, called)
+    elif pattern:
         print(why(ROOT, os.path.join(out, "why"), pattern))
         return
+    else:
+        text = module_report(out, base_ref, called, features)
+    print(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(text)
+
+
+def module_report(out, base_ref, called, features):
+    """Markdown: the browser module, against the base's if one is given."""
     head = measure(ROOT, os.path.join(out, "head"), features)
     head_others = others(ROOT, os.path.join(out, "head"))
     compilers = f"Built by `{rustc(ROOT)}`"
@@ -833,11 +1122,7 @@ def main():
     text += ("\n## Without the indexes (`make wasm-lite`), and without any feature"
              + (f", against `{called}`" if base_ref else "")
              + "\n\n" + others_report(head_others, base_others) + "\n")
-    print(text)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as f:
-            f.write(text)
+    return text
 
 
 if __name__ == "__main__":
