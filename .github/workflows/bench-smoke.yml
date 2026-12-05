@@ -11,11 +11,15 @@ name: bench-smoke
 # each script still runs, not what it measures
 # (docs/design/benchmarks.md#the-smoke-run).
 #
-# The systems compared against run in containers, by the digests the
-# benches and the Makefile pin (`make pgvector-up`'s PostgreSQL + pgvector;
-# ycsb's PostgreSQL, MongoDB and Redis; roundtrip's server image and
-# PostgreSQL); each step runs in a process group of its own, which a stop of
-# the script, a cancel among them, stops whole.
+# The systems compared against run in containers by the images their
+# recipes name: `make pgvector-up`'s PostgreSQL + pgvector by its digest, and
+# by the tags their published recipes name -- ycsb printing the version
+# each met -- ycsb's `postgres:17`, `mongo:8` and `redis:7`, roundtrip's
+# `postgres:17` and its strace image's `alpine:3`; roundtrip's server image
+# is built from the tree. Each step runs in a process group of its own,
+# which a stop of the script, a cancel among them, stops whole, and the
+# containers ycsb and roundtrip start, which a bench killed leaves, are
+# removed by name after a step that did not end 0.
 #
 # Run on a pull request that changes a bench or an example (or this smoke),
 # weekly for what comes with time (runner images, the pinned images), and by

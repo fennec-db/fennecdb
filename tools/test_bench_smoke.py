@@ -11,6 +11,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -72,6 +74,33 @@ class Steps(unittest.TestCase):
         self.assertIn("--verify", by["ycsb"].args[0])
         self.assertTrue(by["ycsb"].verify)
 
+    def test_the_containers_a_step_names_are_those_its_bench_starts(self):
+        """A name missing would be left up after a stop, holding its port."""
+        by = {s.target: s for s in self.steps}
+        ycsb = read("crates", "fennec-bench", "src", "bin", "ycsb.rs")
+        self.assertIn('format!("fennecycsb-{name}")', ycsb)
+        started = {"fennecycsb-" + n for n in re.findall(r'Container::start\("(\w+)"', ycsb)}
+        self.assertEqual(set(by["ycsb"].containers), started)
+        roundtrip = read("crates", "fennec-bench", "src", "bin", "roundtrip.rs")
+        named = set(re.findall(r'const \w+: &str = "(fennecrt-[\w-]+)"', roundtrip))
+        self.assertEqual(set(by["roundtrip-bench"].containers), named)
+
+    def test_the_images_run_by_tag_are_the_ones_the_texts_name(self):
+        """The compared systems' images run by a tag, the published
+        recipes', not a digest: each is in its bench, and the script's, the
+        workflow's and the design file's texts name it; the rest by digest."""
+        ycsb = read("crates", "fennec-bench", "src", "bin", "ycsb.rs")
+        roundtrip = read("crates", "fennec-bench", "src", "bin", "roundtrip.rs")
+        texts = (bench_smoke.__doc__, read(".github", "workflows", "bench-smoke.yml"),
+                 read("docs", "design", "benchmarks.md"))
+        for image, source in (("postgres:17", ycsb), ("mongo:8", ycsb), ("redis:7", ycsb),
+                              ("postgres:17", roundtrip), ("alpine:3", self.makefile)):
+            self.assertRegex(source, r'"%s"|FROM %s\\n' % (image, image), image)
+            for text in texts:
+                self.assertIn("`%s`" % image, text, image)
+        self.assertRegex(self.makefile, r"(?m)^PG_IMAGE \?= \S+@sha256:[0-9a-f]{64}$")
+        self.assertRegex(ycsb, r'const ALPINE: &str =\s*"alpine@sha256:[0-9a-f]{64}"')
+
 
 class Checks(unittest.TestCase):
     def setUp(self):
@@ -117,6 +146,22 @@ class Checks(unittest.TestCase):
         self.assertEqual(len(bench_smoke.check_verify(bad)), 1)
         self.assertNotEqual(bench_smoke.check_verify(self.write("e.tsv", head)), [])
         self.assertNotEqual(bench_smoke.check_verify(os.path.join(self.dir.name, "none")), [])
+
+    def test_quant_needs_each_mode_whole(self):
+        """Its recipe's loop ends with the last mode's status: a mode that
+        failed before it shows only as lines missing."""
+        expect = {s.target: s for s in bench_smoke.steps("/out")}["quant-bench"].expect
+
+        def mode(m, beams=3):
+            return (f"{m:<5} build    0.2 s   heap      3 MB, of it the arena    1.1 MB\n"
+                    + "".join(f"      ef {ef:3}   recall 0.99\n" for ef in (100, 200, 400)[:beams])
+                    + "      g = one of 1, 4000 rows, ef 100   recall 0.99\n")
+        whole = "".join(mode(m) for m in ("none", "int8", "bit"))
+        self.assertEqual(bench_smoke.check_output(whole, expect), [])
+        for cut in (mode("none", 2) + mode("int8") + mode("bit"),
+                    mode("none") + mode("bit"),
+                    "error: out of memory\n" * 2 + mode("bit")):
+            self.assertNotEqual(bench_smoke.check_output(cut, expect), [], cut)
 
     def test_output(self):
         self.assertEqual(bench_smoke.check_output("PostgreSQL on disk: 1 MB\n", [r"PostgreSQL on disk"]), [])
@@ -176,6 +221,41 @@ class Run(unittest.TestCase):
     def test_an_unknown_step_is_refused(self):
         with self.assertRaises(SystemExit):
             self.main("no-such-target")
+
+    def stub(self, name, body):
+        path = os.path.join(self.dir.name, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+        return path
+
+    def test_a_stopped_step_leaves_no_container(self):
+        """A bench killed runs no `Drop`: what it started in Docker is
+        removed by name, and after a step that ended 0, nothing is."""
+        calls = os.path.join(self.dir.name, "docker.calls")
+        docker = self.stub("docker", 'echo "$*" >> "%s"\n' % calls)
+        out = os.path.join(self.dir.name, "out")
+        s = bench_smoke.Step("ycsb", "ycsb", containers=["fennecycsb-pg", "fennecycsb-redis"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            ran = bench_smoke.Runner(self.make, out, docker=docker)
+            os.makedirs(out, exist_ok=True)
+            ran.step(s)
+            self.assertFalse(os.path.exists(calls), "a step that ended 0 removed something")
+
+            runner = bench_smoke.Runner(self.stub("make", "exec sleep 60\n"), out, docker=docker)
+            t = threading.Thread(target=runner.step, args=(s,))
+            t.start()
+            until = time.monotonic() + 30
+            while runner.child is None and t.is_alive():
+                self.assertLess(time.monotonic(), until, "the step never started")
+                time.sleep(0.01)
+            runner.stop()
+            t.join(30)
+            self.assertFalse(t.is_alive())
+        with open(calls, encoding="utf-8") as f:
+            said = f.read().splitlines()
+        self.assertEqual(said, ["rm -f -v fennecycsb-pg fennecycsb-redis",
+                                "volume rm -f fennecycsb-pg fennecycsb-redis"])
 
 
 class Synthetic(unittest.TestCase):

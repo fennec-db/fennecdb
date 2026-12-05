@@ -22,16 +22,23 @@ figure's), and holds:
     results;
   - `ycsb --verify`'s verdicts: every cell checked, no mismatch;
   - a line its output must hold, where a side it measures is skipped
-    without a word otherwise (PostgreSQL's arm, when nothing answers).
+    without a word otherwise (PostgreSQL's arm, when nothing answers), or
+    where its recipe's loop returns only the last turn's status
+    (`quant-bench`'s three modes, each to its last line).
 
 No time is held: a runner is shared, and a figure measured small is no
 figure. What each step took is printed, and written to <out>/steps.tsv.
 
 The `server` and `ycsb` groups need Docker: the systems compared against run
-in containers by their digests, as the benches pin them, and the `server`
-group's PostgreSQL is `make pgvector-up`'s, started here unless it is
-running already and then removed only if it was started here. Each step runs
-in a process group of its own, which a stop of this script stops whole.
+in containers by the images their recipes name -- `make pgvector-up`'s by
+its digest; ycsb's `postgres:17`, `mongo:8` and `redis:7` and roundtrip's
+`postgres:17` and strace's `alpine:3` by the tags their published recipes
+name, ycsb printing the version each one met -- and the `server` group's
+PostgreSQL is `make pgvector-up`'s, started here unless it is running
+already and then removed only if it was started here. Each step runs in a
+process group of its own, which a stop of this script stops whole; a bench
+killed so runs no `Drop`, so the containers it starts (`containers`) are
+removed by name after a step that did not end 0.
 """
 import argparse
 import os
@@ -50,6 +57,9 @@ import bench_record  # noqa: E402
 SYNTHETIC = "crates/fennec-bench/beir/synthetic"
 GROUPS = ("in-process", "server", "ycsb", "wasm")
 PANIC = r"panicked at"
+# A mode of `quant`, whole: its build line, a line a beam, the filtered set's.
+QUANT_MODE = r"(?m)^%s +build .*\n(?: +ef .*\n){3} +g = one of "
+OPEN_FILE = "open-5000.fennec"
 
 
 class Step:
@@ -59,16 +69,18 @@ class Step:
     patterns some cell of this run must match; `rows`/`verify`: the files
     `ycsb` writes itself; `expect`: patterns its output must hold;
     `env`: variables a bench reads itself; `pg`: needs `make pgvector-up`'s
-    PostgreSQL."""
+    PostgreSQL; `containers`: the names, and their volumes', of what the
+    bench starts in Docker and removes itself only as it ends."""
 
     def __init__(self, target, group, args=(), env=None, records=None, rows=None,
-                 verify=None, expect=(), pg=False):
+                 verify=None, expect=(), pg=False, containers=()):
         self.target, self.group, self.args = target, group, list(args)
         self.env = env or {}
         self.records = records or {}
         self.rows, self.verify = rows, verify
         self.expect = list(expect)
         self.pg = pg
+        self.containers = list(containers)
 
     @property
     def run(self):
@@ -93,10 +105,13 @@ def steps(out):
                                r"^synthetic:near_the_graph", r"^synthetic:near_sparse"]}),
         Step("bench", "in-process", ["BENCH_ROWS=2000", "BENCH_DIM=32"]),
         Step("sweep", "in-process", ["SWEEP_ROWS=2000", "SWEEP_DIM=32"]),
-        Step("quant-bench", "in-process", ["QUANT_ROWS=4000", "QUANT_DIM=64"]),
+        # Its recipe's loop returns the last mode's status alone: each mode
+        # must have printed its build, its three beams and its filtered line.
+        Step("quant-bench", "in-process", ["QUANT_ROWS=4000", "QUANT_DIM=64"],
+             expect=[QUANT_MODE % m for m in ("none", "int8", "bit")]),
         Step("memory", "in-process", ["MEMORY_ROWS=2000", "MEMORY_DIM=32"]),
         Step("open-bench", "in-process",
-             ["OPEN_ROWS=5000", "OPEN_FILE=" + os.path.join(out, "open-5000.fennec")]),
+             ["OPEN_ROWS=5000", "OPEN_FILE=" + os.path.join(out, OPEN_FILE)]),
         Step("small", "in-process"),
         # fennec-server over HTTP, PostgreSQL + pgvector in Docker beside it.
         Step("recon-bench", "server", env={"FENNECBENCH_TRANSFERS": "5000"}),
@@ -112,7 +127,8 @@ def steps(out):
              records={"vector": [r"^scale_2k_32:fennec-server", r"^scale_2k_32:pgvector"]}),
         Step("roundtrip-bench", "server", ["RT_ARGS=--records 2000 --ops 200"],
              records={"requests": [r"^fennec-server-(native|mac):",
-                                   r"^fennec-server-docker:", r"^postgres-docker:"]}),
+                                   r"^fennec-server-docker:", r"^postgres-docker:"]},
+             containers=["fennecrt-server", "fennecrt-pg", "fennecrt-strace"]),
         # YCSB against SQLite in process and PostgreSQL, MongoDB and Redis
         # in containers, every answer checked. No cooling: a probe base no
         # run is slower than, no gaps.
@@ -124,7 +140,8 @@ def steps(out):
               " --verify " + os.path.join(out, "verify.tsv")],
              rows=("ycsb", [r"^fennec:", r"^sqlite:", r"^server:", r"^pg:", r"^mongo:",
                             r"^redis:"]),
-             verify=os.path.join(out, "verify.tsv")),
+             verify=os.path.join(out, "verify.tsv"),
+             containers=["fennecycsb-pg", "fennecycsb-mongo", "fennecycsb-redis"]),
         # The browser module: its sizes, where its bytes go, its speed.
         Step("wasm-sizes", "wasm", ["ONLY=geo"], expect=[r"`geo`"]),
         Step("size-report", "wasm"),
@@ -190,8 +207,8 @@ def check_output(text, expect):
 # --------------------------------------------------------------------- run
 
 class Runner:
-    def __init__(self, make, out):
-        self.make, self.out = make, out
+    def __init__(self, make, out, docker="docker"):
+        self.make, self.out, self.docker = make, out, docker
         self.child = None
         self.pg_ours = False
 
@@ -211,20 +228,37 @@ class Runner:
     def call(self, args, env=None, log=None):
         """Runs `args` in a process group of its own, its output echoed and
         kept in `log`; its status and output."""
-        self.child = subprocess.Popen(args, cwd=REPO, env=dict(os.environ, **(env or {})),
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      start_new_session=True)
+        # Its own handle: `stop` lets go of `self.child` from a signal's
+        # handler or another thread while this still reads.
+        child = self.child = subprocess.Popen(args, cwd=REPO, env=dict(os.environ, **(env or {})),
+                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                              start_new_session=True)
         kept = []
         with open(log or os.devnull, "w", encoding="utf-8") as f:
-            for raw in self.child.stdout:
+            for raw in child.stdout:
                 line = raw.decode("utf-8", "replace")
                 sys.stdout.write(line)
                 sys.stdout.flush()
                 f.write(line)
                 kept.append(line)
-        status = self.child.wait()
-        self.child = None
+        status = child.wait()
+        if self.child is child:
+            self.child = None
         return status, "".join(kept)
+
+    def remove(self, names):
+        """A bench removes its containers in `Drop`, which a kill -- this
+        script's stop -- or a `process::exit` never runs: left, they hold
+        memory, ports and volumes until the bench's next run. By name, as
+        the bench names them, never by a prefix another run's may share."""
+        if not names:
+            return
+        for what in (["rm", "-f", "-v"], ["volume", "rm", "-f"]):
+            try:
+                subprocess.run([self.docker, *what, *names], cwd=REPO,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                return  # no docker here: the step had none to start either
 
     def pg_up(self):
         """`make pgvector-up`'s PostgreSQL: the one running, or started."""
@@ -255,7 +289,12 @@ class Runner:
         shown = " ".join(f"{k}={v}" for k, v in s.env.items())
         print(f"\n== {s.target}: {(shown + ' ') if shown else ''}{' '.join(args)}", flush=True)
         began = time.monotonic()
-        status, text = self.call(args, env, os.path.join(self.out, s.target + ".log"))
+        status = None
+        try:
+            status, text = self.call(args, env, os.path.join(self.out, s.target + ".log"))
+        finally:
+            if status != 0:
+                self.remove(s.containers)
         took = time.monotonic() - began
         problems = [] if status == 0 else [f"ended with {status}"]
         problems += check_output(text, s.expect)
@@ -292,7 +331,7 @@ def main(argv=None):
     # for this one's lines.
     for d in ("results",):
         shutil.rmtree(os.path.join(out, d), ignore_errors=True)
-    for f in ("verify.tsv", "steps.tsv"):
+    for f in ("verify.tsv", "steps.tsv", OPEN_FILE):
         if os.path.exists(os.path.join(out, f)):
             os.remove(os.path.join(out, f))
     os.makedirs(os.path.join(out, "results"), exist_ok=True)

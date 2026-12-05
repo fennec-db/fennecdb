@@ -3574,14 +3574,19 @@ and passes only where:
   every operation of every system checked against the model;
 - a target whose other side is skipped without a word when nothing
   answers -- `compare`'s and `load-bench`'s PostgreSQL arm -- printed a
-  line only that side prints (`PostgreSQL on disk`, `PostgreSQL, COPY`).
+  line only that side prints (`PostgreSQL on disk`, `PostgreSQL, COPY`);
+- a target whose recipe loops in the shell, which returns the last turn's
+  status alone -- `quant-bench`'s three modes, each a process -- printed
+  each turn whole (a mode's build, its three beams and its filtered line).
 
 `tools/test_bench_smoke.py`, in ci.yml's fmt job on every change, holds
 the steps to the page (a target its table names that no step runs fails),
 each variable a step sets to a recipe or a `main` that reads it (one no
 one reads would run the step at its published size, or not as asked, and
 pass), each check to the input it must refuse, `main` to a stand-in for
-make (a status, a panic, a step that should record and wrote nothing),
+make (a status, a panic, a step that should record and wrote nothing, a
+stopped step's containers removed), the containers a step names to those
+its bench starts, the images run by a tag to the texts that name them,
 and the synthetic dataset to its generator, byte for byte.
 
 **What it does not.** No time is held, nor a figure read: the runner is
@@ -3671,9 +3676,20 @@ noise, and the night holds the figures. The full sizes: hours a run.
 Committing a slice of a downloaded BEIR corpus: someone else's text under
 someone else's terms. Running the load itself in containers: the benches
 measure fennec-server natively by design and start the other systems in
-containers by their digests; the smoke runs them as a reader would, each
-step in a process group of its own that a stop of the script, a
-cancelled job among them, stops whole.
+containers; the smoke runs them as a reader would, each step in a process
+group of its own that a stop of the script, a cancelled job among them,
+stops whole. A bench killed so runs no `Drop`, where ycsb and roundtrip
+remove what they started: the containers they name (`fennecycsb-pg`,
+`-mongo`, `-redis`; `fennecrt-server`, `-pg`, `-strace`) and their
+volumes are removed by those names after any step that did not end 0,
+never by a prefix another run's may share. Pinning the compared systems'
+images by digest here: `make pgvector-up`'s is, by its digest, but
+ycsb's `postgres:17`, `mongo:8` and `redis:7` and roundtrip's
+`postgres:17` and `alpine:3` are the tags their published recipes name
+(benchmarks-ycsb.html: "the official `redis:7` image"), ycsb printing
+the version each met, so a weekly run meets the image a reader's would;
+pinning them is a change of the benches and their figures, not the
+smoke's.
 
 ## Instruction counts
 
