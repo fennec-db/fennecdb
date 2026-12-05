@@ -96,31 +96,32 @@ what the shutdown answered, so the run cannot tell a refusal from a cut
 answered and lost. The reading taken -- a cut through the duplicate that
 reached nothing, refused or acting on the duplicate alone -- is read from
 the code and that log, not seen: there is no Windows machine but CI's, and
-off Windows the cut cannot miss, a `dup` sharing the socket whole. The test
-alone passed 500 runs of 500 on macOS and 500 of 500 in Docker on Linux,
-`--cpus=3` beside three busy loops, before the change and after it. A
-mutation does not stand in for the failure: with `halt`'s shutdown dropped
-the test fails on macOS at the same line with the same words, in 20.04 s on
-main's code and 20.05 s on this, which shows the test notices a cut that
-reaches nothing and nothing of whether the change makes one reach; with a
-duplicate put back in `halt`'s slot it passes on macOS in 0.06 s. Off
-Windows only `replication::tests::a_halts_cut_is_the_sessions_own_socket`
-tells the two apart, by the handle: the halt's is shared with the session's
-stream, one holder with a `try_clone` in its place, and its shutdown answers
-Ok. What watches Windows itself: the halt keeps what its shutdown answered
+off Windows the cut cannot miss, a `dup` sharing the socket whole. The
+test alone passed 500 runs of 500 on macOS and 500 of 500 in Docker on
+Linux, `--cpus=3` beside three busy loops, before the change, after it,
+and again once the halt kept what its cut answered. A mutation does not
+stand in for the failure: with `halt`'s shutdown dropped the test fails on
+macOS at the same line with the same words, in 20.04 s on main's code and
+20.05 s on this, which shows the test notices a cut that reaches nothing
+and nothing of whether the change makes one reach; with a duplicate put
+back in `halt`'s slot it passes on macOS in 0.06 s. Off Windows only
+`replication::tests::a_halts_cut_is_the_sessions_own_socket` tells the two
+apart, by the handle: the halt's is shared with the session's stream, one
+holder with a `try_clone` in its place, and its shutdown answers Ok. What
+watches Windows itself: the halt keeps what its shutdown answered
 (`Follower::cut`: Ok, the error, or no socket to cut), and the relay test
 names it when the cut never comes, so a failure again says which it was;
 and `replication::tests::what_a_cut_through_a_dials_duplicate_reaches`
 dials 200 times through each handle as a session does -- through
 `connect_unless`, a byte out and one back, the cut between two reads, the
-far side's read of the end -- holding the session's own handle to cut every
-time, a duplicate taken as the dial returns too off Windows, and on Windows
-printing what each cut through a duplicate answered and reached (`windows
-(http)`'s printed step), a miss given `SILENCE` and the duplicate let go at
-its second. A run printing no miss leaves the reading as it was, as one
-green relay run shows nothing of a failure seen once. Now a plain
-connection's socket is held in an `Arc` the session reads through and the
-halt shuts, and a TLS session's is its own already
+far side's read of the end -- holding the session's own handle to cut
+every time, a duplicate taken as the dial returns too off Windows, and on
+Windows printing what each cut through a duplicate answered and reached
+(`windows (http)`'s printed step), a miss given `SILENCE` and the
+duplicate let go at its second. A run printing no miss leaves the reading
+as it was, as one green relay run shows nothing of a failure seen once.
+Now a plain connection's socket is held in an `Arc` the session reads
+through and the halt shuts, and a TLS session's is its own already
 (`fennec_tls::TlsStream::socket`, as `conn.rs` keys a TLS connection's for
 the one shutdown): no `try_clone` is left in a stream, two duplications
 fewer a session -- the halt's and the `Receiver`'s -- for an `Arc` a
