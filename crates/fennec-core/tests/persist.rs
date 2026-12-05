@@ -1774,6 +1774,34 @@ fn a_record_cut_short_inside_the_image_refuses_the_open_and_cuts_nothing() {
     cleanup(dir, path);
 }
 
+/// The counter's head at the front of a file, cut short, refuses the open
+/// by name every way a file is read: a rewrite writes it whole or not at
+/// all, so its bytes running out are no crash's torn tail. The walk reads
+/// it as `record_at` reads a record handed whole, where it reads every
+/// other head once, judging it and making its record of the one read
+/// (`whole_record`); a load's walk stops at what refuses it, and the load
+/// refuses the open with what the walk would have said, nothing before it
+/// carrying a sum.
+#[cfg(feature = "std-fs")]
+#[test]
+fn a_counter_head_cut_short_refuses_the_open_by_name() {
+    let (dir, path) = tmp_path("torn-counter");
+    let says = "truncated counter header";
+    // The magic and the counter's kind, then none, 9 or 15 of the 16 bytes
+    // after it.
+    for kept in [0, 9, 15] {
+        let mut bad = fennec_core::engine::MAGIC.to_vec();
+        bad.push(6);
+        bad.extend_from_slice(&vec![0; kept]);
+        match Database::new().load(&bad) {
+            Err(e) => assert!(e.to_string().contains(says), "load: {e}"),
+            Ok(_) => panic!("load: read, where it is {says}"),
+        }
+        refused_every_way(&path, &bad, says);
+    }
+    cleanup(dir, path);
+}
+
 #[cfg(feature = "std-fs")]
 fn varint(b: &[u8], p: &mut usize) -> u64 {
     let (mut v, mut shift) = (0u64, 0);

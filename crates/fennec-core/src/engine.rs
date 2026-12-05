@@ -1736,8 +1736,11 @@ fn unmade_collection(cid: u64) -> Error {
 
 /// The record at `*pos` -- `[kind][collection][length][body]`, its claim
 /// and sum after the body where its kind's high bit says, or the counter's
-/// fixed-width head -- and `*pos` moved past it: the one place a head is
-/// read. The claim's width is in the kind byte, so neither is read here.
+/// fixed-width head -- and `*pos` moved past it: how a record handed whole
+/// is read, a feed's or a block's. A walk over a file reads each head once,
+/// where it judges it ([`whole_record`]), and makes its record of what it
+/// read there, as this does, by [`Rec::framed`]. The claim's width is in the
+/// kind byte, so neither is read here.
 fn record_at<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Rec<'a>> {
     let at = *pos;
     let kind = bytes[at];
@@ -1766,31 +1769,44 @@ fn record_at<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Rec<'a>> {
         .get(p..p.saturating_add(len))
         .ok_or_else(|| Error::Corrupt("a record cut short".into()))?;
     *pos = p + len;
-    if kind & CHECKED == 0 {
-        return Ok(Rec {
-            kind,
+    Ok(Rec::framed(kind, cid, at, p, all))
+}
+
+impl<'a> Rec<'a> {
+    /// The record of `kind` whose head at `at` names `cid`, `all` its
+    /// bytes from its body's start at `body_at` to its end: a checked one's
+    /// claim and sum taken off their end. What [`record_at`] and a walk
+    /// ([`whole_record`]) each make of a head they have read. Natively in
+    /// each; the browser module holds it once, a call.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn framed(kind: u8, cid: u32, at: usize, body_at: usize, all: &'a [u8]) -> Rec<'a> {
+        if kind & CHECKED == 0 {
+            return Rec {
+                kind,
+                cid,
+                at,
+                body_at,
+                body: all,
+                claim_at: None,
+                sum_at: 0,
+            };
+        }
+        let len = all.len();
+        let trailer = (((kind & WIDTH) >> 5) + 1) as usize + SUM;
+        let (body, claim_at, sum_at) = match len.checked_sub(trailer) {
+            Some(n) => (&all[..n], body_at + n, body_at + len - SUM),
+            None => (&all[..0], usize::MAX, usize::MAX),
+        };
+        Rec {
+            kind: kind & KIND,
             cid,
             at,
-            body_at: p,
-            body: all,
-            claim_at: None,
-            sum_at: 0,
-        });
+            body_at,
+            body,
+            claim_at: Some(claim_at),
+            sum_at,
+        }
     }
-    let trailer = (((kind & WIDTH) >> 5) + 1) as usize + SUM;
-    let (body, claim_at, sum_at) = match len.checked_sub(trailer) {
-        Some(n) => (&all[..n], p + n, p + len - SUM),
-        None => (&all[..0], usize::MAX, usize::MAX),
-    };
-    Ok(Rec {
-        kind: kind & KIND,
-        cid,
-        at,
-        body_at: p,
-        body,
-        claim_at: Some(claim_at),
-        sum_at,
-    })
 }
 
 /// The whole records of a file, from `pos`: what a load, a repoint and the
@@ -1841,9 +1857,9 @@ impl<'a> Walk<'a> {
         if self.pos >= self.bytes.len() {
             return Ok(None);
         }
-        match whole_record(self.bytes, self.pos, self.edge) {
-            Ok(true) => record_at(self.bytes, &mut self.pos).map(Some),
-            Ok(false) => {
+        match whole_record(self.bytes, &mut self.pos, self.edge) {
+            Ok(Some(r)) => Ok(Some(r)),
+            Ok(None) => {
                 self.torn = true;
                 Ok(None)
             }
@@ -2223,12 +2239,13 @@ impl Block {
     }
 }
 
-/// Whether the record at `at` is all there, rather than cut short where the
-/// bytes end -- in its header or its body -- as a crash in the middle of an
-/// append leaves the last one. The counter header is only ever written by
-/// a rewrite, whole or not at all, at the file's front: a 6 anywhere else
-/// is stale bytes, which read as a counter moved the image's end. A kind
-/// this version does not know is refused here, by where it is.
+/// The record at `*pos` and `*pos` moved past it, if it is all there,
+/// rather than cut short where the bytes end -- in its header or its body
+/// -- as a crash in the middle of an append leaves the last one: `None`.
+/// The counter header is only ever written by a rewrite, whole or not at
+/// all, at the file's front: a 6 anywhere else is stale bytes, which read
+/// as a counter moved the image's end. A kind this version does not know
+/// is refused here, by where it is.
 ///
 /// Zeros from a head to the end are a torn tail too, when [`zero_tail`]
 /// says they start there; any other zero head is refused. Judged only once
@@ -2241,27 +2258,44 @@ impl Block {
 /// durable point read as one (`0a ff ff ff ff 0f 05`), and refused by
 /// [`record_at`] after this said whole, an open refused what a version
 /// before cut. One cut short is a torn tail whatever it names.
-fn whole_record(bytes: &[u8], at: usize, edge: usize) -> Result<bool> {
+///
+/// The record is made of the head read here ([`Rec::framed`]), and nothing
+/// reads that head again: judged here and read again by [`record_at`] to
+/// make the record, each head was decoded and its collection held to a
+/// create's twice, in each of an open's two walks (the survey's and the
+/// load's): 4 calls of `get_uvarint` a record more.
+fn whole_record<'a>(bytes: &'a [u8], pos: &mut usize, edge: usize) -> Result<Option<Rec<'a>>> {
+    let at = *pos;
     let kind = bytes[at];
     if !known(kind) {
         return match kind {
-            REC_SEQ if at == MAGIC.len() => Ok(true),
-            0 if zero_tail(bytes, at, edge) => Ok(false),
+            REC_SEQ if at == MAGIC.len() => record_at(bytes, pos).map(Some),
+            0 if zero_tail(bytes, at, edge) => Ok(None),
             _ => Err(unknown_kind(kind, at)),
         };
     }
     match framed_at(bytes, at)? {
-        None => Ok(false),
-        Some((cid, _)) if cid >= u32::MAX as u64 => Err(unmade_collection(cid)),
-        Some(_) => Ok(true),
+        None => Ok(None),
+        Some((cid, ..)) if cid >= u32::MAX as u64 => Err(unmade_collection(cid)),
+        Some((cid, body_at, end)) => {
+            *pos = end;
+            Ok(Some(Rec::framed(
+                kind,
+                cid as u32,
+                at,
+                body_at,
+                &bytes[body_at..end],
+            )))
+        }
     }
 }
 
 /// The collection the head at `at` of a kind this version knows names,
-/// and where its length ends its record: `None` where its head or its
-/// length runs past the end of the bytes. How a walk frames a record
-/// ([`whole_record`]), and what a cut counts ([`records_from`]).
-fn framed_at(bytes: &[u8], at: usize) -> Result<Option<(u64, usize)>> {
+/// where its body starts and where its length ends its record: `None`
+/// where its head or its length runs past the end of the bytes. How a walk
+/// frames a record ([`whole_record`]), and what a cut counts
+/// ([`records_from`]).
+fn framed_at(bytes: &[u8], at: usize) -> Result<Option<(u64, usize, usize)>> {
     let mut pos = at + 1;
     // The collection's id, then the body's length.
     let mut head = [0u64; 2];
@@ -2273,7 +2307,7 @@ fn framed_at(bytes: &[u8], at: usize) -> Result<Option<(u64, usize)>> {
         };
     }
     let [cid, len] = head;
-    Ok((len <= (bytes.len() - pos) as u64).then(|| (cid, pos + len as usize)))
+    Ok((len <= (bytes.len() - pos) as u64).then(|| (cid, pos, pos + len as usize)))
 }
 
 /// Whether `byte`, a record's first, is a kind this version reads with a
@@ -2529,7 +2563,7 @@ fn records_from(bytes: &[u8], at: usize) -> u64 {
     let (mut at, mut n) = (at, 0);
     while let Some(&kind) = bytes.get(at) {
         match framed_at(bytes, at) {
-            Ok(Some((_, end))) if known(kind) => {
+            Ok(Some((_, _, end))) if known(kind) => {
                 n += 1;
                 at = end;
             }
@@ -8280,7 +8314,7 @@ impl Database {
                     && known(bytes[at])
                     && matches!(
                         framed_at(bytes, at),
-                        Ok(Some((_, end))) if zero_tail(bytes, end, end)
+                        Ok(Some((_, _, end))) if zero_tail(bytes, end, end)
                     ))
             {
                 // In a file this version wrote to, a head no record reads
@@ -8564,17 +8598,19 @@ impl Database {
         index: Option<&[u8]>,
         replay: &mut Replay<'_>,
     ) -> Result<u64> {
+        // The name borrowed from `by_id`, which the load holds apart from
+        // the collections: copied, it was an allocation and a free a record,
+        // 300 instructions of `file-open`'s 1 551 a record on x86_64 musl.
         let name = by_id
             .get(&cid)
-            .cloned()
             .ok_or_else(|| Error::Corrupt(format!("unknown collection {cid}")))?;
         let chunk = &bytes[at..at + len];
-        let c = self.collections.get_mut(&name).unwrap();
-        let frames = if restored.iter().any(|(n, _, _)| *n == name) {
-            let i = match touched.iter().position(|(n, _)| *n == name) {
+        let c = self.collections.get_mut(name).unwrap();
+        let frames = if restored.iter().any(|(n, _, _)| n == name) {
+            let i = match touched.iter().position(|(n, _)| n == name) {
                 Some(i) => i,
                 None => {
-                    touched.push((name, Vec::new()));
+                    touched.push((name.clone(), Vec::new()));
                     touched.len() - 1
                 }
             };
