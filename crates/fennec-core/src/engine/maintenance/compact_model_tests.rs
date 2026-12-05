@@ -1049,11 +1049,11 @@ fn all(replica: bool, test: &str) {
 /// A collection made while a replica's compact runs, taken by a
 /// round, then dropped and made again under its name by a primary
 /// that compacted it away and opened its file again in between:
-/// the same name and the same id. The compact swaps or is refused --
-/// refused, as `BesidePart::held_by` finds the part held and its tail
-/// marked -- and either way the replica and its file hold what was
-/// applied; a compact alone then takes the collection as one it began
-/// with.
+/// the same name and the same id. `BesidePart::held_by` finds the part
+/// held and its tail, which the drop marked, reads as an alter does: the
+/// compact is refused, the replica and its file holding what was
+/// applied, and a compact alone then takes the collection as one it
+/// began with.
 #[test]
 fn a_replicas_compact_meets_a_collection_made_again_under_its_name_and_its_id() {
     let scratch = crate::engine::unwinding::Scratch::new("fennecdb-compact-model-sameid");
@@ -1115,8 +1115,10 @@ fn a_replicas_compact_meets_a_collection_made_again_under_its_name_and_its_id() 
     let given = given.borrow();
     assert_eq!(given.len(), 2, "made twice");
     assert_eq!(given[0], given[1], "the id handed out again");
-    if let Err(e) = &r {
-        assert!(refusal(e), "the compact ended in: {e}");
+    match &r {
+        Err(e) if refusal(e) => {}
+        Err(e) => panic!("the compact ended in: {e}"),
+        Ok(_) => panic!("the compact swapped over a collection dropped and made again"),
     }
     let s = st.borrow();
     agrees(&lock.read().expect("lock"), &s, "in memory").unwrap();

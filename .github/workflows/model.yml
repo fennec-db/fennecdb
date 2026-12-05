@@ -9,9 +9,9 @@
 # parallel and the 2 048 a bit index learns its centres from, where `make
 # test`'s fill one with 48. Beside it the compact's model
 # (crates/fennec-core/src/engine/maintenance/compact_model_tests.rs;
-# docs/design/storage.md, "A collection made meanwhile") runs 500 seeds a
-# side a job where `cargo test` runs 40: 8 000 a side a week, a primary's
-# and a replica's, from its run number times 4 000.
+# docs/design/storage.md, "A collection made meanwhile") runs 1 000 seeds
+# a side a job where `cargo test` runs 40: 8 000 a side a week in each
+# build, a primary's and a replica's, from its run number times 8 000.
 #
 # A divergence fails its job, which prints the seed, the step and what
 # differed, the command that runs the seed again and the steps it shrank
@@ -53,7 +53,7 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
       FENNEC_MODEL_SEEDS: 125
-      FENNEC_COMPACT_MODEL_SEEDS: 500
+      FENNEC_COMPACT_MODEL_SEEDS: 1000
       FENNEC_COMPACT_MODEL_PROGRESS: 1
       FENNEC_MODEL_OPS: 100000
       FENNEC_MODEL_GRAPH: 2200
@@ -88,7 +88,7 @@ jobs:
           echo "FENNEC_MODEL_FIRST=$first" >> "$GITHUB_ENV"
           echo "seeds $first to $((first + FENNEC_MODEL_SEEDS - 1)), $FENNEC_MODEL_OPS steps each"
           # The compact's seeds in proportion: shard s of run r takes
-          # r * 4 000 + s * 500 onwards.
+          # r * 8 000 + s * 1 000 onwards.
           compact=$((first / FENNEC_MODEL_SEEDS * FENNEC_COMPACT_MODEL_SEEDS))
           echo "FENNEC_COMPACT_MODEL_FIRST=$compact" >> "$GITHUB_ENV"
           echo "the compact's seeds $compact to $((compact + FENNEC_COMPACT_MODEL_SEEDS - 1)), a side"
