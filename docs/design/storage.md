@@ -158,14 +158,124 @@ too). What they superseded stays in the new file, dead, for the next compact.
 At 1.8 million x 128, a 1.1 GB file, writes waited at most 24 ms against 1.22
 s, for a peak of +67 MB; cloning the segments rather than sharing them held
 the read lock 508 ms and took +1.16 GB. One side file at a time; a collection
-created, dropped or altered meanwhile fails it, and so does a named statement
-defined or dropped; a scheduled statement's mark (kind 13, op 5) does not,
+dropped or altered meanwhile fails it, and so does a named statement
+defined or dropped, while one made meanwhile is carried
+([below](#a-collection-made-meanwhile)); a scheduled statement's mark
+(kind 13, op 5) does not,
 kept beside the statements' table rather than in it: the swap writes each
 schedule's last mark as it stands then (`last_marks`;
 `Statements::defines_as` asks the definitions alone,
 [named-statements.md](named-statements.md#what-f3-has-built)).
 Only a lone statement takes this path; a batch, the shell and `execute`
 hold the lock.
+
+### A collection made meanwhile
+
+**A collection made while a compact writes its file beside the database
+is carried into the new file** (`Database::made_beside`,
+`engine/maintenance.rs`). The finish compared the collections with the ones
+the rewrite began with -- as many, each with its id and no schema change
+on its tail -- so one made meanwhile refused the compact as an alter does,
+though nothing the image held had changed. A server makes collections of
+its own as it goes (`declared::OWN`): the keys' collection, `_idempotency`,
+at a file's first `Idempotency-Key`'d write, in that write's block
+(`idempotent::ensure`), and the others where they are first needed -- a
+`/_changes` consumer's cursors, a webhook consumer's keys, `--follow`'s
+slots, a declared schema's migrations. A client that changed no schema had its
+`compact` refused, a 400, and `--auto-compact` logged the refusal and tried
+again 5 s later; the power-cut rig met it twice, at a guest's first cut,
+where the load's first keyed write landed inside its fifth compact
+([durability.md](durability.md#a-power-cut)). A replica's own compact met
+it where its primary made one.
+
+Now the rewrite looks for them where it drains its tails: at each round,
+under the read lock, and at the finish, under the write lock. Every part
+it holds then is a collection the database holds -- a drop or an alter is
+noted on the part's tail, and its drain says so -- so as many collections
+as parts tells that none was made, a compare, and where one was, the
+collections none of the parts is are the ones, their ids looked up among
+the parts' sorted. It first went by the ids handed out since the last
+look, the database's next id against the one that look saw: a primary that
+compacted a dropped collection away and opened its file again hands that
+id out once more, below the next id a replica keeps -- the highest it
+applied -- and the replica's own compact missed the collection and was
+refused as before while it stood. Each is taken there as a part of the rewrite, a fresh store
+with its collection's counter and dropped places, watched from then on as
+the others are, and its schema and counter go into the side file after
+what is there (`made_into`): the records a file holds of a collection made
+after others, which an image's body takes as well, so nothing of the
+format or of what a record means changes, and the image's header counts
+none of them. Every document it holds was written meanwhile, so it is
+copied as the writes made meanwhile are: by the round, its ids taken under
+the read lock and its documents looked up there 4 096 at a time and copied
+with no lock held -- or under the write lock where it was made after the
+last round. A collection made, taken and dropped before the compact ends
+-- a staging collection, or `ensure` making `_idempotency` again over keys
+kept as text -- has a drop written after its records where the compact
+learns of it, and before any collection made again under its name
+(`Beside::let_go_of`): an open takes a drop by its collection's name, so
+one written after the second's records dropped the second. Its tail goes
+there, nothing writing under its id again.
+
+What the image holds is not carried so, and still refuses the compact in
+the words it always had: a collection the compact began with altered or
+dropped meanwhile -- an alter rewrites no document, and the image holds
+its records as the schema before it read them, the graph phase's graphs
+built on it; a drop would leave the whole of it dead in the new file for
+the next compact -- and one made meanwhile, altered once a look took it and
+not dropped by the finish. A round that finds one so altered passes it by
+and copies what it drained of the others; one that finds a collection the
+compact began with changed copies nothing more, what it drained lost, and
+says so (`Beside::changed`), which the finish refuses whatever it finds
+then. A round first stopped at the altered one as well, leaving the
+refusal to the finish, and a drop of it before then let the finish take a
+file without what that round had drained: a staging collection made,
+loaded, indexed once the first round took it and dropped after the last
+cost the others every write between the two rounds, acknowledged, on the
+primary and in its file, its replica holding them. A
+client's own schema change during its compact is a retry, as it was; so
+is the server's own alter of its collection, `_idempotency`'s expiry moved
+at the first keyed write after a restart with another `--idempotency-ttl`,
+once a restart.
+
+What was weighed against it. The compact running again by itself when
+what changed was a collection made: a second rewrite, 2.1 s a gigabyte, for
+one row, and a tenant making collections as it goes refused at every try.
+The server making its collections before a compact may start, or holding
+their making until it ends: `ensure` runs in the write's block under the
+write lock, so a keyed write would wait out a compact of seconds, and no
+write waits on a compact by the root's durability rules; making them at an
+open writes a record where a read-only open or a replica may not; and a
+client's `create collection` would still be refused. The finish alone
+taking every collection made: its documents copied under the write lock
+however many were written to it meanwhile -- `_idempotency` holds a row a
+keyed write -- where the rounds bound what the lock copies by their pace.
+
+The write path is as it was: `Database::note` is untouched, and a write
+during a compact hands its id to the tails of its collection, one more on
+the list for each collection made meanwhile that a look took. A round where
+none was made asks the compare; one made costs its id list under the read
+lock, a few nanoseconds an id, and its documents what a round's writes
+cost. The finish asks each part's collection by its name, one probe
+(`BesidePart::held_by`): asked by its id, a walk of the order for each
+part, the swap of a file of 3 000 collections with two rows each held the
+write lock 140-183 ms against 15-23 before, and 24-32 against 10-14 at
+1 000 -- by name 16-32 and 10-13, seven compacts each of two interleaved
+passes, a release build. What a compact runs per record -- the image's write, a round's copy
+-- is unchanged, so `make compact-bench` was not run. Held by
+`engine::maintenance`'s tests -- made where the rewrite looks, as the image
+is written, between two rounds and after them, copied under the write lock
+only then; dropped at a round's look, in the middle of the round copying
+it and at the finish, made again or not, the one made again between two
+rounds taken by the second; altered once taken, and altered between two
+rounds, the others' writes then copied, and dropped before the finish or
+not -- by `tests/mapped.rs` against a twin compacted under
+the lock, over a file mapped and one read in, the alters and drops that
+still refuse beside it, by `tests/replica.rs`'s replica compacting while
+its primary makes a collection under an id it handed out again, and by
+fennec-http's replication test of a
+primary's first keyed write landing mid-compact, its replica's own compact
+carrying what the primary made meanwhile.
 
 ### The graphs off the lock
 
