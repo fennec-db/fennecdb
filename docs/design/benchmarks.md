@@ -193,21 +193,28 @@ that appends to the tree's results -- the soak, the larger-than-memory
 run, capacity, the night (its dry run too) and the Redis comparison --
 asks for it first, before anything is built, started or asked of Docker,
 and refuses one unset, empty, holding more than letters, digits, `.`, `_`
-and `-`, or this host's name, saying what to set and why
-(`ycsb/env-check.sh`'s `env_machine`, which each `--self-test` and
-`tools/test_night_ab.py` hold); each `--preflight` says it last, its
-builds made all the same. `ycsb` and `tools/bench_record.py` fall back to
-`hostname -s` only for a file outside the tree's results -- a run by hand
-into `ycsb.tsv` in the working directory, the smoke's directory, a dry
-run's -- and refuse a line for a `crates/fennec-bench/results` directory
-without the label, `ycsb` before its first cell. Rejected: a fallback the
-build alone catches, which would leave a night's lines to be relabelled
-by hand; a rule on the label's form alone, which a Linux host's name
-passes. The one rewrite of committed lines: `soak.tsv`'s 435 and
-`ycsb_larger.tsv`'s 2 074 named the Mac by its host name, the scripts
-having set no label, until the owner had them relabelled `m1-air` on
-2026-12-05 -- nothing else of a line changed, each file with
-its third column cut out byte for byte what it was.
+and `-`, this host's name as `hostname` or `hostname -s` prints it, or,
+where its lines go to the tree's results (a `crates/fennec-bench/results`
+directory or its `base/`), one `MACHINES` does not list, saying what to
+set and why (`ycsb/env-check.sh`'s `env_machine`, which each
+`--self-test` and `tools/test_night_ab.py` hold, the list read off
+build.py's text by `tools/bench_record.py`'s `machines`); each
+`--preflight` says it last, its builds made all the same.
+`tools/bench_record.py` refuses the tree's results the same, unset or
+unlisted, and `make <bench> RECORD=<run>` with no label before its recipe
+builds anything (`RECORDED`); `ycsb` refuses a line for the tree's
+results without the label, before its first cell, and leaves an unlisted
+one to the build. The two fall back to `hostname -s` only for a run by
+hand into a file elsewhere, `ycsb.tsv` in the working directory: the
+smoke names its machine `smoke`, and a dry run asks for the label as a
+run does. Rejected: a fallback the build alone catches, which would leave
+a night's lines to be relabelled by hand; a rule on the label's form, or
+on `hostname -s` alone, which a Linux host's name, a Mac's `<host>.local`
+and a slip of `m1-air` pass. The one rewrite of committed lines:
+`soak.tsv`'s 435 and `ycsb_larger.tsv`'s 2 074 named the Mac by its host
+name, the scripts having set no label, until the owner had them
+relabelled `m1-air` on 2026-12-05 -- nothing else of a line changed, each
+file with its third column cut out byte for byte what it was.
 
 A cell can run open loop (`--rate <ops/s>`): each thread keeps a schedule
 of send times, an operation every `threads / rate` seconds, the threads'
