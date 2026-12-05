@@ -7,70 +7,208 @@ replayed up to the last flush the guest asked for.
 LOG is the log blklogwrites kept beside the guest's disk from its start
 (dm-log-writes' format: a superblock, then an entry a sector, each followed
 by the data it wrote). SOCKET is qemu-nbd's, serving an overlay on the disk
-as it was when the log began. The writes up to the last flush entry are
-written to it, in the order the log holds them -- the order their writes
-completed, each entry allocated once its write is done
-(block/blklogwrites.c) -- and those after it are dropped: what a disk that
-honours flushes and loses its volatile cache at a power cut may come back
-with, the worst of it. A write the guest saw complete before it asked for a
-flush is before that flush in the log; a flush the guest saw complete is in
-the log whole. The standard library alone.
+as it was when the log began. The whole writes before the last whole flush
+entry are written to it, in the order the log holds them, and those after
+it are dropped: what a disk that honours flushes and loses its volatile
+cache at a power cut may come back with, the worst of it. The standard
+library alone.
 
-The walk stops at the first entry that is not whole -- flags outside the
-format's, or a header of zeros: the log's tail, still being written when
-QEMU was killed. Discards are dropped: QEMU passes none down here (the
-drive's `discard` is `ignore`), and a discarded range may read back as it
-was.
+The log's order (block/blklogwrites.c, `blk_log_writes_co_log` and
+`blk_log_writes_co_do_log`, the same from QEMU 8.2 to 10.2): a request does
+its write or its flush on the disk first; then it takes its entry's place in
+the log, the next sector and the next number, under the driver's lock; then
+it writes the entry there, header and data as one write, which yields; a
+flush then writes the superblock with the count of places taken by then;
+and only then is the guest answered. So a write the guest saw complete
+before it asked for a flush is before that flush in the log, whole, and a
+flush the guest saw complete is in the log whole. Neither need be before
+the first place that is not whole: an entry still on its way to the log
+leaves zeros where its header goes, and a flush that took a later place
+meanwhile is written, counted and answered beyond it. A walk that stops at
+the first such place rebuilds a disk older than a flush the guest saw
+complete -- an acknowledged write gone, by the rig's doing
+(docs/design/durability.md, "A place taken and not yet written").
+
+So the walk goes on past a place never written, where the next entry's
+place is beyond doubt. An entry's header is the first of it to reach the
+log, so a place holds a header or nothing of its entry, and the first
+sector after it that holds a byte is the next written entry's header. Every
+sector the walk takes for a header must be one as blklogwrites writes it
+(`header`), within the disk, and the chain from it must hold to the log's
+end: an entry's end, or a last entry the kill cut short, which is dropped.
+Anything else -- a sector that is neither a header nor zeros where one is
+due, a place never written further from the end than requests can be in
+flight, more of them than a queue holds, a count far past the entries -- is
+a log this script cannot place every entry of. It says so (`REPLAY could
+not rebuild ...`) and replays nothing: the rig's failure, never the
+server's, and never a disk rebuilt on a guess.
+
+The writes left out are those whose places hold nothing: each was still on
+its way to the log when QEMU was killed, so the guest never saw it complete
+and no flush it asked for covered it. A write after the last whole flush is
+dropped as before, whole or not.
+
+What no walk can see is an entry whose header is in the log and whose data
+is not all there, with entries after it already written: its zeros read as
+data. A file blklogwrites writes itself can hold one -- `kill -9` stops the
+`pwritev` between two pages -- so the Linux rig hands it a log behind a
+server of its own, which takes an entry whole or not at all
+(.github/linux-power-cut/vm.sh, `log_server`); there a header in the log
+has its data. Such a log is as long as its export, and ends where its bytes
+do.
+
+Discards are dropped: QEMU passes none down here (the drive's `discard` is
+`ignore`), and a discarded range may read back as it was.
 """
 
+import errno
+import os
 import socket
 import struct
 import sys
 
 MAGIC = 0x6A736677736872
-# How far short of its superblock's count a log may break off at a kill:
-# an entry's place is taken once its write to the disk completes and its
-# own write to the log follows, so only those still in flight -- a disk
-# queue's depth, AHCI's 32 and virtio-blk's 256 per queue, of which the
-# Linux guest's -smp 4 may run 4 (1 024 in all) -- can be missing at the tail.
-# A log that breaks off further back lost an entry QEMU failed to log
-# (run 43010736756: its guest saw EIO, and the walk stopped at 4 531 of
-# 34 581), and replaying what is before the hole would rebuild a disk older
-# than its last flush: an acknowledged write gone, the rig's doing.
+SECTOR = 512
+# How many requests can be in flight at a kill: a disk queue's depth, AHCI's
+# 32 and virtio-blk's 256 per queue, of which the Linux guest's -smp 4 may
+# run 4 (1 024 in all). Only those can have a place in the log and no entry
+# there, so the superblock's count is at most this many past the whole
+# entries, there are at most this many places never written, and none is
+# further than this many entries from the log's end. A log past any of the
+# three lost an entry QEMU failed to log (run 43010736756: its guest saw
+# EIO, and 30 050 entries followed the place): not a write in flight, and
+# nothing this script can call a disk as of a flush.
 IN_FLIGHT = 1024
 FLUSH, FUA, DISCARD, MARK = 1, 2, 4, 8
+# The entries a run's log of the replay lists, from the log's end back: what
+# a failed check is read from (the log itself is gigabytes, and not kept).
+LISTED = 48
 
 NBD_REQUEST = 0x25609513
 NBD_REPLY = 0x67446698
 NBD_CMD_WRITE, NBD_CMD_DISC, NBD_CMD_FLUSH = 1, 2, 3
 
 
-def entries(path):
-    """The log's superblock and its whole entries, as (index, sector of the
-    entry, disk sector, sectors, flags)."""
-    with open(path, "rb") as f:
-        sb = f.read(512)
+class Unreadable(Exception):
+    """A log the walk cannot place every entry of: the rig's failure."""
+
+
+def header(b, disk=None):
+    """The entry whose header the sector `b` is, as (disk sector, sectors,
+    flags), or None. Held to what blklogwrites writes and nothing wider: a
+    write or a discard of at least a sector, or a flush of none at sector 0;
+    no other flag, no `data_len`, zeros to the sector's end; and within the
+    disk, where its size in sectors is given."""
+    if len(b) < SECTOR or b[32:SECTOR].count(0) != SECTOR - 32:
+        return None
+    sector, n, flags, data_len = struct.unpack("<QQQQ", b[:32])
+    if data_len:
+        return None
+    if flags == FLUSH:
+        return (0, 0, FLUSH) if sector == 0 and n == 0 else None
+    if flags not in (0, DISCARD) or n == 0:
+        return None
+    if disk is not None and sector + n > disk:
+        return None
+    return sector, n, flags
+
+
+def written_from(fd, at, end):
+    """The first sector from `at` on that holds a byte, or `end`: where a
+    log goes on after a place never written. What was never written is
+    skipped by the file system's own map where it keeps one (SEEK_DATA), and
+    read through where it does not."""
+    pos, stop = at * SECTOR, end * SECTOR
+    while pos < stop:
+        try:
+            pos = os.lseek(fd, pos, os.SEEK_DATA)
+        except OSError as e:
+            if e.errno == errno.ENXIO:
+                return end
+        pos -= pos % SECTOR
+        if pos >= stop:
+            return end
+        chunk = os.pread(fd, min(1 << 20, stop - pos), pos)
+        if not chunk:
+            return end
+        rest = chunk.lstrip(b"\0")
+        if rest:
+            return (pos + len(chunk) - len(rest)) // SECTOR
+        pos += len(chunk)
+    return end
+
+
+def scan(path, disk=None):
+    """What a log holds: its superblock's count (None where no superblock
+    was written -- no flush ever came), its whole entries in the log's order
+    as (sector of the entry, disk sector, sectors, flags), the places taken
+    and never written as (sector, sectors of zeros, entries before it), and
+    the last entry where the log ends inside it. `Unreadable` where an
+    entry's place is in doubt."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        sb = os.pread(fd, SECTOR, 0)
         if len(sb) < 28:
-            return None, []
+            return None, [], [], None
         magic, version, nr, size = struct.unpack("<QQQI", sb[:28])
         if magic != MAGIC:
             # No flush ever came: the superblock is written at the first.
-            return None, []
-        if version != 1 or size != 512:
-            raise SystemExit(f"a log of version {version}, sectors of {size}: not this script's")
-        out = []
+            return None, [], [], None
+        if version != 1 or size != SECTOR:
+            raise Unreadable(f"a log of version {version}, sectors of {size}: not this script's")
+        end = os.fstat(fd).st_size // SECTOR
+        entries, holes, cut = [], [], None
         at = 1
-        while True:
-            f.seek(at * size)
-            h = f.read(32)
-            if len(h) < 32:
-                break
-            sector, n, flags, _ = struct.unpack("<QQQQ", h)
-            if flags & ~(FLUSH | FUA | DISCARD | MARK) or (flags == 0 and n == 0):
-                break
-            out.append((len(out), at, sector, n, flags))
-            at += 1 + (0 if flags & DISCARD else n)
-        return nr, out
+        while at < end:
+            b = os.pread(fd, SECTOR, at * SECTOR)
+            h = header(b, disk)
+            if h:
+                sector, n, flags = h
+                span = 1 + (n if flags == 0 else 0)
+                if at + span > end:
+                    # The kill stopped this entry's write: nothing can
+                    # follow what the log ends inside.
+                    cut = (at, sector, n, flags)
+                    break
+                entries.append((at, sector, n, flags))
+                at += span
+            elif b.count(0) == len(b):
+                on = written_from(fd, at, end)
+                if on < end:
+                    holes.append((at, on - at, len(entries)))
+                at = on
+            else:
+                raise Unreadable(
+                    f"sector {at} of the log, where entry {len(entries) + len(holes) + 1} or a later one begins, "
+                    "is neither a header blklogwrites writes nor zeros"
+                )
+        return nr, entries, holes, cut
+    finally:
+        os.close(fd)
+
+
+def plan(path, disk=None, upto="flush"):
+    """`scan`, held to what a kill can leave, and what of it is replayed:
+    (count, entries, holes, cut, the index the replay ends before)."""
+    nr, es, holes, cut = scan(path, disk)
+    if nr is not None and nr > len(es) + IN_FLIGHT:
+        at = holes[0][2] if holes else len(es)
+        raise Unreadable(
+            f"the log breaks off at entry {at}, holds {len(es)} whole, and its superblock counted {nr}: "
+            "a write the log did not take"
+        )
+    if len(holes) > IN_FLIGHT:
+        raise Unreadable(f"{len(holes)} places in the log taken and never written, more than requests can be in flight")
+    if holes and len(es) - holes[0][2] > IN_FLIGHT:
+        raise Unreadable(
+            f"the place of entry {holes[0][2] + 1} was never written and {len(es) - holes[0][2]} entries follow it: "
+            "no write in flight at the kill, a write the log did not take"
+        )
+    if upto == "all":
+        end = len(es)
+    else:
+        end = max((i for i, e in enumerate(es) if e[3] & FLUSH), default=-1) + 1
+    return nr, es, holes, cut, end
 
 
 class Nbd:
@@ -113,41 +251,85 @@ class Nbd:
         self.s.close()
 
 
-def main():
-    log, sock = sys.argv[1], sys.argv[2]
-    upto = sys.argv[3] if len(sys.argv) > 3 else "flush"
-    nr, es = entries(log)
-    if nr is not None and nr > len(es) + IN_FLIGHT:
-        raise SystemExit(
-            f"REPLAY the log breaks off at entry {len(es)}, and its superblock counted {nr}: "
-            "a write the log did not take, the rig's fault and not the server's; nothing replayed"
-        )
-    flushes = [e for e in es if e[4] & FLUSH]
-    if upto == "all":
-        end = len(es)
-    else:
-        end = flushes[-1][0] + 1 if flushes else 0
-    kept = [e for e in es[:end] if not e[4] & DISCARD and e[3]]
-    dropped = [e for e in es[end:] if not e[4] & DISCARD and e[3]]
-    discards = sum(1 for e in es if e[4] & DISCARD)
-    mb = lambda xs: sum(e[3] for e in xs) * 512 / 1e6
-    print(
-        f"REPLAY {len(es)} entries whole in the log (its superblock counted {nr}), {len(flushes)} flushes; "
+def summary(nr, es, holes, cut, end):
+    """The line a run's summary keeps. A log with no place left unwritten
+    reads as it always did."""
+    writes = lambda xs: [e for e in xs if not e[3] & DISCARD and e[2]]
+    kept, dropped = writes(es[:end]), writes(es[end:])
+    flushes = sum(1 for e in es if e[3] & FLUSH)
+    discards = sum(1 for e in es if e[3] & DISCARD)
+    mb = lambda xs: sum(e[2] for e in xs) * SECTOR / 1e6
+    line = (
+        f"REPLAY {len(es)} entries whole in the log (its superblock counted {nr}), {flushes} flushes; "
         f"{len(kept)} writes ({mb(kept):.1f} MB) up to the last flush replayed, "
         f"{len(dropped)} writes ({mb(dropped):.1f} MB) after it dropped, {discards} discards"
     )
+    if holes:
+        first = holes[0][2]
+        line += (
+            f"; places taken and never written: {len(holes)}, the first entry {first + 1}'s; "
+            f"whole entries beyond it: {len(es) - first}, flushes among them: {sum(1 for e in es[first:] if e[3] & FLUSH)}"
+        )
+    return line
+
+
+def listing(es, holes, cut, end):
+    """The log's last entries and every place never written, a line each:
+    what tells a write the guest was answered for from one it was not."""
+    items = [(e[0], i, e) for i, e in enumerate(es)] + [(h[0], None, h) for h in holes]
+    items.sort(key=lambda x: x[0])
+    first = holes[0][2] if holes else len(es)
+    out = []
+    for k, (at, i, x) in enumerate(items):
+        if i is None:
+            out.append(f"TAIL log sector {at}: a place taken and never written, {x[1]} sectors of zeros")
+            continue
+        if k < len(items) - LISTED:
+            continue
+        _, sector, n, flags = x
+        # Past a place never written an entry's number is not known: each
+        # place stands for one entry or more.
+        name = f"entry {i + 1}" if i < first else "an entry"
+        if flags & FLUSH:
+            out.append(f"TAIL log sector {at}: {name}, a flush" + (": the last, the replay ends here" if i == end - 1 else ""))
+        elif flags & DISCARD:
+            out.append(f"TAIL log sector {at}: {name}, a discard of {n} sectors at disk sector {sector}, dropped")
+        else:
+            out.append(f"TAIL log sector {at}: {name}, a write of {n} sectors at disk sector {sector}, {'replayed' if i < end else 'dropped'}")
+    if cut:
+        out.append(f"TAIL log sector {cut[0]}: the log ends inside this entry, {cut[2]} sectors at disk sector {cut[1]}: dropped")
+    return out
+
+
+def main():
+    log, sock = sys.argv[1], sys.argv[2]
+    upto = sys.argv[3] if len(sys.argv) > 3 else "flush"
     nbd = Nbd(sock)
-    with open(log, "rb") as f:
-        for _, at, sector, n, _ in kept:
-            f.seek((at + 1) * 512)
-            left, offset = n * 512, sector * 512
-            while left:
-                chunk = f.read(min(left, 8 << 20))
-                if not chunk:
-                    raise SystemExit(f"the log ends inside the entry at sector {at}")
-                nbd.command(NBD_CMD_WRITE, offset, chunk)
-                offset += len(chunk)
-                left -= len(chunk)
+    try:
+        nr, es, holes, cut, end = plan(log, nbd.size // SECTOR, upto)
+    except Unreadable as e:
+        # On stdout, where the run's log of the replay is kept, and the
+        # step fails: no disk is rebuilt from a log read on a guess.
+        print(f"REPLAY could not rebuild the disk as of its last flush: {e}; the rig's failure, not the server's; nothing replayed")
+        nbd.s.close()
+        sys.exit(1)
+    print(summary(nr, es, holes, cut, end))
+    for line in listing(es, holes, cut, end):
+        print(line)
+    fd = os.open(log, os.O_RDONLY)
+    for at, sector, n, flags in es[:end]:
+        if flags & DISCARD or not n:
+            continue
+        at, left, offset = (at + 1) * SECTOR, n * SECTOR, sector * SECTOR
+        while left:
+            chunk = os.pread(fd, min(left, 8 << 20), at)
+            if not chunk:
+                raise SystemExit(f"the log ends inside the entry at byte {at}")
+            nbd.command(NBD_CMD_WRITE, offset, chunk)
+            at += len(chunk)
+            offset += len(chunk)
+            left -= len(chunk)
+    os.close(fd)
     nbd.close()
     print("REPLAY done")
 
