@@ -743,7 +743,9 @@ jwt-bench:
 
 ## RECORD=<run id> appends a bench's figures to
 ## crates/fennec-bench/results/<family>.tsv under that run id, each as
-## measured (tools/bench_record.py, FENNECBENCH_RECORD): replica-bench,
+## measured, its machine FENNEC_BENCH_MACHINE=<the hardware's label, as
+## m1-air>, refused without one (tools/bench_record.py, FENNECBENCH_RECORD,
+## site/build.py's MACHINES): replica-bench,
 ## requests-bench, roundtrip-bench, beir and scale-bench take it, in the
 ## one schema `ycsb` writes; without it they only print. A release's night
 ## measures the same benches at two commits
@@ -1532,6 +1534,9 @@ scale-bench:
 ## crates/fennec-bench/ycsb/run-redis.sh is the Redis comparison's run;
 ## run-larger-than-memory.sh and run-soak.sh beside it run `ycsb` and the
 ## server in containers under a memory limit (docs/design/benchmarks.md).
+## Lines into crates/fennec-bench/results/ (`--out`, each of those
+## scripts) name the machine FENNEC_BENCH_MACHINE=<the hardware's label,
+## as m1-air>, which each asks for before it starts.
 ycsb:
 	$(CARGO) build --release -p fennec-server -p fennec-bench --bin fennec-server --bin ycsb
 	./target/release/ycsb $(YCSB_ARGS)
@@ -1545,8 +1550,10 @@ ycsb:
 ## open tenants on a --dir node, empty and under @hash, @sorted, @text and
 ## @hnsw, what --max-memory holds a node to and what closing tenants gives
 ## back; a 1 000 000-row sync seed's peak. Three runs into
-## results/capacity.tsv: about five hours on a quiet machine, after `make
-## capacity-bench PREFLIGHT=1` where the network may be used
+## results/capacity.tsv under FENNEC_BENCH_MACHINE=<the hardware's label,
+## as m1-air>, which it asks for first: about five hours on a quiet
+## machine, after `make capacity-bench PREFLIGHT=1` where the network may
+## be used
 ## (crates/fennec-bench/ycsb/run-capacity.sh,
 ## docs/design/benchmarks.md#capacity). CONNS, TENANTS, KINDS, SEED_ROWS,
 ## PARTS and RUNS narrow it; `./target/release/capacity report

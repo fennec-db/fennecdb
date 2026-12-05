@@ -73,7 +73,9 @@ took fennec-server's C at one client from 3.14-3.17 k to 2.33-2.38 k.
 benchmarks-ycsb.html's Redis part
 sits between `ycsb redis` markers that `site/build.py` takes out until
 the results hold a Redis cell, its figures written in from the medians
-(`ycsb_redis`); `ycsb/run-redis.sh` is its run, a `--verify` pass first.
+(`ycsb_redis`); `ycsb/run-redis.sh` is its run, a `--verify` pass first,
+under the hardware's label, which it asks for before anything else
+(`FENNEC_BENCH_MACHINE`, [below](#ycsb)).
 Each cell is 30 s after a 5 s warm-up, and starts once a one-core probe
 runs within 4% of its idle time (`cool`), the probe's ratio written with
 the cell; the systems take turns with three idle minutes between them.
@@ -178,6 +180,35 @@ server in Docker leads the other three in every cell but buffered C and
 F at one client, 3.07 k against PostgreSQL's 3.14 k and 2.07 k against
 2.09 k, and Redis in every one.
 
+**A line's machine is a label for the hardware**, never a host's name:
+the site publishes it beside every figure, and a host's name is its
+owner's to choose. `site/build.py` lists the labels a line may name, each
+with what it names (`MACHINES`, beside `RESULTS_COLUMNS`: `m1-air`, an M1
+MacBook Air with 8 cores and 8 GiB; `hand-measured`, a figure a page
+carried before a run was recorded), and refuses to build on a line of the
+families' files or `base/`'s naming any other, its file and line said
+(`unlabelled_machines`, `site/test_results.py`): a new machine is a line
+added there on purpose. The label is `FENNEC_BENCH_MACHINE`. Every script
+that appends to the tree's results -- the soak, the larger-than-memory
+run, capacity, the night (its dry run too) and the Redis comparison --
+asks for it first, before anything is built, started or asked of Docker,
+and refuses one unset, empty, holding more than letters, digits, `.`, `_`
+and `-`, or this host's name, saying what to set and why
+(`ycsb/env-check.sh`'s `env_machine`, which each `--self-test` and
+`tools/test_night_ab.py` hold); each `--preflight` says it last, its
+builds made all the same. `ycsb` and `tools/bench_record.py` fall back to
+`hostname -s` only for a file outside the tree's results -- a run by hand
+into `ycsb.tsv` in the working directory, the smoke's directory, a dry
+run's -- and refuse a line for a `crates/fennec-bench/results` directory
+without the label, `ycsb` before its first cell. Rejected: a fallback the
+build alone catches, which would leave a night's lines to be relabelled
+by hand; a rule on the label's form alone, which a Linux host's name
+passes. The one rewrite of committed lines: `soak.tsv`'s 435 and
+`ycsb_larger.tsv`'s 2 074 named the Mac by its host name, the scripts
+having set no label, until the owner had them relabelled `m1-air` on
+2026-12-05 -- nothing else of a line changed, each file with
+its third column cut out byte for byte what it was.
+
 A cell can run open loop (`--rate <ops/s>`): each thread keeps a schedule
 of send times, an operation every `threads / rate` seconds, the threads'
 schedules staggered, and an operation's time runs from when it was due,
@@ -198,7 +229,9 @@ container.
 
 ## Data larger than memory
 
-`ycsb/run-larger-than-memory.sh` runs YCSB's B, C and E over live data at
+`ycsb/run-larger-than-memory.sh`, under the hardware's label, which it
+asks for first (`FENNEC_BENCH_MACHINE`, [above](#ycsb)), runs YCSB's B, C
+and E over live data at
 least twice the memory the system may use -- 4 700 000 records, 4.8 GB
 live, under `--memory 2g` by default -- durable and buffered, three runs
 a cell, every answer held to what was written (`--verify`). Two systems,
@@ -272,7 +305,9 @@ such image" for every image while its VM had idled some minutes, `image
 ls` listing them all, and a run answered truly and woke it, the inspects
 after it answering truly too; rustup's toolchain and the targets rust-toolchain.toml names,
 which a cargo in the tree would fetch; cargo's registry index, which the
-tools' build reads offline; and `fennecdb-ycsb` built from this tree. Each
+tools' build reads offline; `fennecdb-ycsb` built from this tree; and,
+last, the label the lines name the machine by, whose absence makes no
+build less. Each
 is said `ok` or `MISSING` with how to get it, and a run with one missing
 starts nothing. Every `docker run` of the scripts and of `ycsb` takes
 `--pull never`; the tools build with `--network none`, the host's `ycsb`
@@ -358,8 +393,9 @@ kernel charged, the container's anonymous memory changed by the build
 buffer the build kept.
 
 The first whole run was on 2026-12-04 from 21:15 to 23:24 UTC, on the
-M1 MacBook Air in Docker Desktop's VM (its lines name the Mac by its host
-name, where `ycsb.tsv`'s say `m1-air`: no `FENNEC_BENCH_MACHINE` was set), from
+M1 MacBook Air in Docker Desktop's VM (`m1-air`, as its lines name it: the
+script asks for the label before it starts, and the build refuses a line
+whose machine `MACHINES` does not list -- [above](#ycsb)), from
 main at 702268d5, the server's image built from that tree by
 `--preflight` (its files `d1e912ba80d0`), the defaults unchanged: 4 700 000
 records, `--memory 2g`, three runs, 30 s cells after a 5 s warm-up at 1 and
@@ -407,7 +443,8 @@ heap figures say how much it takes.
 
 ## The soak
 
-`ycsb/run-soak.sh <sync>` runs `ycsb soak` (`src/soak.rs`, a module of
+`ycsb/run-soak.sh <sync>`, under the hardware's label, which it asks for
+first (`FENNEC_BENCH_MACHINE`, [above](#ycsb)), runs `ycsb soak` (`src/soak.rs`, a module of
 `ycsb` rather than a program of its own): fennec-server in a container
 whose `--memory` (512 MB by default) is under its file's size (1 000 000
 records, 1.1 GB live), a second container following it as a replica, for
@@ -3574,9 +3611,11 @@ machine with more memory runs the 10 000 cells as they are, and its
 `KINDS`, `ROWS`, `DIM`, `SEED_ROWS`).
 
 **The full run waits for a quiet night**, every other agent and build
-stopped, as `make ycsb`'s do:
+stopped, as `make ycsb`'s do, under the hardware's label, which the
+script asks for first ([the machine's label](#ycsb)):
 
-    make capacity-bench PREFLIGHT=1   # where the network may be used
+    export FENNEC_BENCH_MACHINE=m1-air  # the hardware's, never the host's name
+    make capacity-bench PREFLIGHT=1     # where the network may be used
     nohup make capacity-bench > capacity.log 2>&1 &
 
 It needs the disk the script prints, about 5 GB of the host's and as much
@@ -3844,7 +3883,9 @@ its headline metric.
 `WORK/done`, its run id's and its two commits', and a run started again
 measures the pairs still owed and no other, under the same run ids -- a
 night cut short goes on the next; another candidate owes every pair.
-Refused before anything starts, with what is missing: an export, a
+Refused before anything starts, with what is missing: the label the rows
+name the machine by (`FENNEC_BENCH_MACHINE=m1-air`, asked first, a dry
+run's too: [above](#ycsb)), an export, a
 binary or an image the pre-flight did not make for these commits, this
 compiler and this harness, less free disk than the largest unit needs.
 While a unit runs, the disks are held to a floor and its output to a line
