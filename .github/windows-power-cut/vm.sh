@@ -29,9 +29,10 @@
 # Exit 1 is a check's: a cut the server did not come through, or a step
 # after the install that failed. Exit 3 is the rig's own: an install that
 # never got the guest as far as fennec (`NOT A CUT` in the summary), a cut
-# whose check passed and whose files did not come out of the guest, or a
-# drill whose report the monitor left a part of unanswered -- the rig's or
-# the runner's failure, said so (`RIG`) and never to be read as lost writes.
+# whose check passed and whose files did not come out of the guest, a `lost`
+# cut whose write log replay.py refused to rebuild a disk from, or a drill
+# whose report the monitor left a part of unanswered -- the rig's or the
+# runner's failure, said so (`RIG`) and never to be read as lost writes.
 set -euo pipefail
 VM=${VM:?}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -386,7 +387,18 @@ lost_disk() {
     np=$!
     for _ in $(seq 1 100); do [ -S "$VM/nbd.sock" ] && break; sleep 0.1; done
     t0=$(now)
-    python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" | tee "$VM/replay-$n.log"
+    # A log replay.py refuses rebuilds no disk -- in a file QEMU wrote
+    # itself, as this log is, one with a flush beyond a place never written
+    # (docs/design/durability.md#a-place-taken-and-not-yet-written). The
+    # cut ends here as the rig's own, in the summary's words and with exit
+    # 3, neither disk checked: never a pass and never the server's failure.
+    # As it was, the pipe's status ended the step with a check's exit 1 and
+    # no line in the summary.
+    if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" | tee "$VM/replay-$n.log"; then
+        kill "$np" 2>/dev/null || true
+        say "RIG cut $n: $(grep '^REPLAY could not' "$VM/replay-$n.log" | sed 's/^REPLAY //' | grep . || echo 'replay.py failed before it read the log'). Neither disk of this cut was checked. This failure is the rig's own, and says nothing of fennec-server."
+        exit 3
+    fi
     wait "$np"
     say "$(grep '^REPLAY [0-9]' "$VM/replay-$n.log" | sed "s/^REPLAY/REPLAY cut $n:/")"
     say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %s "$VM/log-$n.bin") >> 20 ))MiB"

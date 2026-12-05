@@ -16,7 +16,8 @@
 # its `NOT A CUT` line beneath, an annotation, and exit 3 where a failed
 # check exits 1. Exit 3 and a `RIG` line are the rig's own after the install
 # too: a cut whose check passed and whose files did not come out of the
-# guest, a drill whose report is not whole. What a failure is read from is
+# guest, a cut whose write log the replay refused to rebuild a disk from, a
+# drill whose report is not whole. What a failure is read from is
 # kept ninety days (`power-cut-logs`): a guest that did not arrive leaves
 # the monitor's and the host's state (stall-*.txt), a cut that failed the
 # files it left (evidence/).

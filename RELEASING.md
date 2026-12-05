@@ -213,9 +213,10 @@ nothing reaches a registry before the notes have had a read.
    code ran: the rig's or the runner's failure, no finding against the
    release and no pass either -- read its `stall-install.txt` where the
    install stalled, record it there, and the release still waits for a
-   green run. So does a run red for a `RIG` line after its cuts (exit 3: a
-   cut's files not taken out of the guest, the drill's report not whole):
-   the verdicts above that line stand. After the draft is published, run
+   green run. So does a run red for a `RIG` line of the rig's own (exit 3:
+   a cut's files not taken out of the guest, a write log the replay could
+   not rebuild a cut's disk from, the drill's report not whole): the
+   verdicts above that line stand. After the draft is published, run
    `irm https://fennecdb.com/install.ps1 | iex` once on a Windows machine
    and the Quickstart's Windows line, as the other installs are run once
    more.

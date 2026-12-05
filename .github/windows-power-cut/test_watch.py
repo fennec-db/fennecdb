@@ -9,8 +9,10 @@ bound; QEMU gone; a monitor that does not answer, or that leaves unanswered
 what needs the guest's vCPUs. And vm.sh's own side of what no run that passes
 walks: an install that fails (exit 3 and `NOT A CUT`, never a check's exit
 1), a drill whose report is not whole (exit 3, and nothing said of an NMI
-that was not sent), and a cut whose files do not come out of the guest (its
-check run all the same, its verdict said).
+that was not sent), a cut whose files do not come out of the guest (its
+check run all the same, its verdict said), and a cut that loses the disk's
+cache whose write log the replay refuses (exit 3 and a `RIG` line, never a
+check's exit 1 with nothing in the summary).
 
     python3 .github/windows-power-cut/test_watch.py
 
@@ -36,6 +38,12 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import watch  # noqa: E402
+
+# The replay is `../power-cut/`'s, Linux's rig's too: its test's write logs,
+# in blklogwrites' format, and its stand-in for qemu-nbd.
+SHARED = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "power-cut")
+sys.path.insert(0, SHARED)
+import test_replay  # noqa: E402
 
 PID = 4242
 THREADS = {0: 101, 1: 102}
@@ -800,7 +808,9 @@ class Cut(Rig):
     first (`take_files`): evidence, and no condition of the verdict it is
     evidence for. As it was, a guest's `tar` or a copy that failed ended the
     step with a check's exit 1, no server opened and no verdict said. QEMU
-    is a process to kill, the guest a stand-in for sshpass."""
+    is a process to kill, the guest a stand-in for sshpass. And a cut that
+    loses the disk's cache (`lost_disk`): replay.py itself over a write log
+    written here, the disk behind a stand-in for qemu-nbd."""
 
     STAND_INS = {
         # QEMU: a process, its pid in the file vm.sh reads it from.
@@ -808,6 +818,10 @@ class Cut(Rig):
                               'sleep 120 > /dev/null 2>&1 < /dev/null &\n'
                               'echo $! > "$pidfile"; echo $! >> "$VM/pids"',
         "qemu-img": "exit 0",
+        # qemu-nbd --socket=S ...: a disk on S for replay.py, gone when its
+        # one client is (`NBD`).
+        "qemu-nbd": 'for a; do case $a in --socket=*) s=${a#--socket=} ;; esac; done\n'
+                    'exec python3 -B "$VM/nbd.py" "$s"',
         # sshpass -p PW ssh|scp ...: the guest, by the command it is given.
         "sshpass": 'kind=$3; for last; do :; done\n'
                    'if [ "$kind" = scp ]; then\n'
@@ -828,6 +842,16 @@ class Cut(Rig):
         "timeout": 'shift; exec "$@"',
         "stat": 'wc -c < "$3" | tr -d " "',
     }
+
+    # Listening before the name vm.sh waits for is there: a socket bound
+    # and not yet listening refuses its client.
+    NBD = """import os, sys
+sys.path.insert(0, {shared!r})
+import test_replay
+disk = test_replay.Disk(sys.argv[1] + ".up")
+os.rename(sys.argv[1] + ".up", sys.argv[1])
+disk.join(60)
+"""
 
     def setUp(self):
         super().setUp()
@@ -866,6 +890,20 @@ class Cut(Rig):
 
     def cut(self, **env):
         done = self.vm_sh("cut", "3", "plain", "plain", SEED="1", WINDOW_LO="0", WINDOW_HI="0", **env)
+        return done, self.read("summary.txt")
+
+    def lost(self, *parts, nr):
+        """Cut 2, which loses the disk's cache too: replay.py as it is, over
+        a write log of `parts` whose superblock counts `nr` entries, the
+        file QEMU's blklogwrites left of the boot before."""
+        shutil.copy(os.path.join(SHARED, "replay.py"), os.path.join(self.vm, "rig", "power-cut"))
+        with open(os.path.join(self.vm, "nbd.py"), "w") as f:
+            f.write(self.NBD.format(shared=SHARED))
+        with open(os.path.join(self.vm, "log-2.bin"), "wb") as f:
+            f.write(test_replay.superblock(nr) + b"".join(parts))
+        with open(os.path.join(self.vm, "base-2"), "w") as f:
+            f.write(os.path.join(self.vm, "disk.qcow2") + "\n")
+        done = self.vm_sh("cut", "2", "lost", "plain", SEED="1", WINDOW_LO="0", WINDOW_HI="0")
         return done, self.read("summary.txt")
 
     def kept(self):
@@ -924,6 +962,43 @@ class Cut(Rig):
                       "evidence/files-3-plain.tar.gz.partial)", said)
         self.assertIn("VERDICT cut 3 plain PASS", said)
         self.assertEqual(self.kept(), ["files-3-plain.tar.gz.partial"])
+
+    def test_a_lost_cut_whose_log_is_whole_checks_both_disks(self):
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, r.write(300, 4, 3), nr=3)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("REPLAY cut 2: 3 entries whole in the log (its superblock counted 3), 1 flushes; 1 writes", said)
+        self.assertLess(said.index("VERDICT cut 2 plain PASS"), said.index("VERDICT cut 2 lost PASS"))
+        self.assertNotIn("RIG", said)
+
+    def test_a_lost_cut_whose_log_the_replay_refuses_is_the_rigs_own(self):
+        """A megabyte's place never written, a torn entry and a flush beyond
+        it, in a file QEMU wrote itself (test_replay.py's): no disk is
+        rebuilt, and the cut ends as the rig's. As it was, `replay.py | tee`
+        under `set -e` ended the step with a check's exit 1 and no line in
+        the summary but the cut's own."""
+        r = test_replay
+        torn = r.head(500, 2048, 0) + r.data(6, 256) + bytes(1792 * r.S)
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, r.never(1 + 2048), torn, r.write(300, 4, 3), r.FLUSH, nr=6)
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("RIG cut 2: could not rebuild the disk as of its last flush: the place of entry 3, sector 11 of "
+                      "the log, was never written and a flush is among the 3 entries beyond it", said)
+        self.assertIn("; the rig's failure, not the server's; nothing replayed. Neither disk of this cut was checked. "
+                      "This failure is the rig's own, and says nothing of fennec-server.", said)
+        self.assertNotIn("VERDICT", said)
+        self.assertNotIn("REPLAY cut 2:", said)
+        self.assertIn("REPLAY could not rebuild the disk as of its last flush", self.read("replay-2.log"))
+
+    def test_a_replay_that_ends_before_it_reads_its_log_is_the_rigs_own_too(self):
+        """A qemu-nbd that left its socket and is gone: the replay ends at
+        its first word to it, with nothing of its own to quote."""
+        with open(os.path.join(self.bin, "qemu-nbd"), "w") as f:
+            f.write('#!/bin/sh\nexec python3 -c "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" '
+                    '"${1#--socket=}"\n')
+        done, said = self.lost(test_replay.write(8, 8, 1), test_replay.FLUSH, nr=2)
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("RIG cut 2: replay.py failed before it read the log. Neither disk of this cut was checked.", said)
+        self.assertNotIn("VERDICT", said)
 
 if __name__ == "__main__":
     unittest.main()
