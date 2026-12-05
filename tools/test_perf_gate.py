@@ -2246,6 +2246,16 @@ class Memory(unittest.TestCase):
         self.assertEqual(v["new"], "new: held to nothing")
         self.assertEqual(v["x"], "ok")
 
+    def test_a_base_whose_program_lists_none_holds_none(self):
+        # A release's tag from before the figures: its growth since then was
+        # no pull request's, shown and never judged -- where the base's names
+        # are not known at all, judged.
+        res = memory_results(x=0.05)
+        v, failed = memory_verdicts(res, base_names={})
+        self.assertFalse(failed)
+        self.assertEqual(v["x"], "shown: the base's program lists no memory fixtures")
+        self.assertTrue(memory_verdicts(res)[1])
+
     def test_a_fixture_this_tree_did_not_run_fails_saying_why(self):
         res = memory_results()
         res["indexes"]["x"]["head"] = []
@@ -2319,9 +2329,10 @@ class MemoryCheck(unittest.TestCase):
         code, summary = self.run_check(memory_results(), [], [], ["--base-program", program])
         self.assertEqual(code, 1)
         self.assertIn("| gone | 1,000 | - | - | - | - | - | - | FAILED: dropped", summary)
-        code, summary = self.run_check(memory_results(), [], [],
+        code, summary = self.run_check(memory_results(x=0.05), [], [],
                                        ["--base-program", self.write("old.rs", GATE_RS)])
         self.assertEqual(code, 0, summary)
+        self.assertIn("shown: the base's program lists no memory fixtures", summary)
 
     def test_the_holdouts_options_refuse_them(self):
         res = results()

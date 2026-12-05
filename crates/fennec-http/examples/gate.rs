@@ -1187,12 +1187,12 @@ fn sync_apply(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
 /// those rows and a read that uses it, so a part an index builds on first
 /// use is built. `gate memory NAME` reads `Database::memory_bytes` and the
 /// allocator's live bytes (`LIVE`) before the build and after, and prints
-/// both moves. Natively, on one thread (`fennec_core::one_thread`): the
-/// figures are sizes, which no clock nor core count may move -- a graph a
-/// batch links in parallel is the graph it links in turn, and with a
-/// thread of its own each of the machine's cores would take a share of
-/// the scratch. Every draw is the seed's, and every map's capacity its
-/// count's, so a build's figures are the same run after run.
+/// both moves. Natively, on one processor (`one_processor`): the figures
+/// are sizes, which no clock nor core count may move -- a graph a batch
+/// links in parallel is the graph it links in turn, but each thread keeps
+/// scratch of its own, and which shares it took is the scheduler's. Every
+/// draw is the seed's, and every map's capacity its count's, so a build's
+/// figures are the same run after run.
 const MEMORY_INDEXES: &[(&str, usize, MemorySetup, MemoryBuild)] = &[
     ("index-hash", 100_000, keys, hash_index),
     ("index-sorted", 100_000, numbers, sorted_index),
@@ -1219,7 +1219,7 @@ fn memory_main() {
         eprintln!("no memory fixture {name:?}: gate --list-memory");
         std::process::exit(2);
     };
-    fennec_core::one_thread();
+    one_processor();
     let mut db = setup(rows);
     let (held, live) = (db.memory_bytes() as i64, LIVE.load(Relaxed));
     build(&mut db);
@@ -1229,6 +1229,39 @@ fn memory_main() {
         LIVE.load(Relaxed) - live
     );
 }
+
+/// This process held to the processor it runs on, so that
+/// `available_parallelism` is one and every task the engine cuts in shares
+/// runs on the thread that asked (`fennec_core::threads`), as the fuzzer's
+/// `one_thread` asks -- which the bases the holdout and a release's check
+/// build this program against do not have. Linux, where the gate runs.
+#[cfg(target_os = "linux")]
+fn one_processor() {
+    extern "C" {
+        fn sched_getcpu() -> i32;
+        fn sched_setaffinity(pid: i32, size: usize, mask: *const u64) -> i32;
+    }
+    // SAFETY: no argument, and nothing but the number it hands back.
+    let cpu = usize::try_from(unsafe { sched_getcpu() }).unwrap_or(0);
+    // A `cpu_set_t`: 1 024 bits, a processor's bit at its number.
+    let mut mask = [0u64; 16];
+    mask[cpu / 64 % 16] |= 1 << (cpu % 64);
+    // SAFETY: `mask` is a whole `cpu_set_t`, readable for the size passed;
+    // pid 0 is this thread, the process's only one yet, which every thread
+    // it makes takes the mask from; the call keeps no pointer.
+    let set = unsafe { sched_setaffinity(0, std::mem::size_of_val(&mask), mask.as_ptr()) };
+    assert_eq!(set, 0, "sched_setaffinity to processor {cpu}");
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    assert_eq!(
+        threads, 1,
+        "held to processor {cpu}, std still counts {threads}"
+    );
+}
+
+/// Elsewhere the program runs by hand alone: a graph's live bytes move with
+/// the machine's cores there (docs/design/benchmarks.md#the-gate).
+#[cfg(not(target_os = "linux"))]
+fn one_processor() {}
 
 /// `rows` rows of `put` with each row's parameters, one statement a row.
 fn rows_of(db: &mut Database, put: &str, rows: usize, mut row: impl FnMut(usize) -> Vec<Value>) {

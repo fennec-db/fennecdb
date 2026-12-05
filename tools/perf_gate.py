@@ -1220,7 +1220,10 @@ def judge_memory(memory, entries=(), base_names=None, threshold=MEMORY_THRESHOLD
     run's value, and so do sides that read other rows. As the
     instructions' (`judge`): a fixture of `base_names` -- the base's own
     program's MEMORY_INDEXES -- this tree dropped, or the base's build did
-    not run, fails, where one new to this tree is held to nothing."""
+    not run, fails, where one new to this tree is held to nothing. A base
+    whose own program lists none (`base_names` empty: a release's tag from
+    before the figures) holds none: each is shown beside it, unjudged, its
+    growth since that base never a pull request's."""
     if memory.get("metric") != "memory":
         raise ValueError(f"these results hold {memory.get('metric')!r}, not memory figures")
     # The instructions' and the I/O's entries are their own judgements'.
@@ -1280,6 +1283,9 @@ def judge_memory(memory, entries=(), base_names=None, threshold=MEMORY_THRESHOLD
                            "this tree's", b, h)
             continue
         deltas = {k: memory_delta(b[k], h[k]) for k in MEMORY_METRICS}
+        if base_names is not None and not base_names:
+            rows.append((name, f["rows"], b, h, deltas, "shown: the base's program lists no memory fixtures"))
+            continue
         failures, accepted = [], []
         for k in MEMORY_METRICS:
             if deltas[k] < threshold:
