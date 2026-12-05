@@ -1375,7 +1375,11 @@ their baseline. Here is that growth, and what came after it to this tree
 (train-h, #746, at `05e77fdb`), by crate: `make size-report
 BIN=fennec-server BASE=v0.1.12`, then `BASE=v0.2.0`, and the same two for
 `BIN=fennec`, with `FEATURES=none` (the server) and `FEATURES="import backup
-mcp"` (the shell) for the same tree without TLS.
+mcp"` (the shell) for the same tree without TLS. The report goes two path
+levels deep and names ten functions; a module a level deeper
+(`engine::maintenance`) and a sum over many functions (the sorts,
+`Debug::fmt`, drop glue) below are the same builds' functions as its
+`measure_native` reads them, grouped further by hand.
 
 The figures are aarch64-apple-darwin's, the machine the reports ran on: each
 build keeps its symbols and is then stripped by `strip -x`, within a
@@ -1403,7 +1407,7 @@ it (41.6%): this tree's server is 6 163 592 bytes without it.
 | KB | v0.1.12 | v0.2.0 | this tree | growth, bytes | what it gained |
 | --- | ---: | ---: | ---: | ---: | --- |
 | fennec_http | 832.5 | 1 292.2 | 1 396.7 | +577 724 | To 0.2.0: schedules (`schedule`, 52 KB, #484-#491), webhooks (`hooks` and `tenant_hooks`, 67 KB, #496-#514), named statements over HTTP (#430-#443), HTTPS served (`conn`, #465) and chunked bodies (#460), gzip answers (#556), the OpenAPI document (#537), ES256 tokens and their issuers (#406, #407), `--request-rate` (#554), `If-Match` (#542). Since: replication's streams and a seed in parts (`replication` +35 KB, `sse` +15 KB: #665, #667, G14 F1 in #678), G14's HTTP edge (#677) |
-| fennec_core | 1 096.3 | 1 381.8 | 1 502.6 | +416 020 | To 0.2.0: named statements (`named` 57 KB, `engine::stored` and `engine::call` 60 KB: #423-#443), schedules' due times (`engine::due`, #485), webhooks' records (`engine::hooked`, #498), write-bound statements (`engine::bound`, #472), a block undone through a panic (`engine::rewind`, #475, #512), the accent fold (#488), Windows (#518, #521). Since: a compact in turns, beside the database, keeping its places (`engine::maintenance` +28 KB, `store` +25 KB: #684, #692, #698, #699, #702, #707), a copy's times of its primary's writes (`times`, 14 KB: #667, #734), file modes and a stepped release (`fs`: #678, #709), a worn graph rebuilt (`vector`: #694, #697) |
+| fennec_core | 1 096.3 | 1 381.8 | 1 502.6 | +416 020 | To 0.2.0: named statements (`named` 57 KB, `engine::stored` and `engine::call` 60 KB: #423-#443), schedules' due times (`engine::due`, #485), webhooks' records (`engine::hooked`, #498), write-bound statements (`engine::bound`, #472), a block undone through a panic (`engine::rewind`, #475, #512), the accent fold (#488), Windows (#518, #521). Since: a compact in turns, beside the database, keeping its places (`engine::maintenance` +28 KB, `store` +25 KB: #684, #692, #698, #699, #702, #707), a copy's times of its primary's writes (`times`, 14 KB: #734), file modes and a stepped release (`fs`: #678, #709), a worn graph rebuilt (`vector`: #694, #697) |
 | rustls | -- | 371.3 | 371.9 | +380 776 | TLS (#461, #465, #467): the handshakes (`client` 102 KB, `server` 58 KB) and their messages (`msgs` 98 KB) |
 | core | 443.4 | 594.7 | 617.5 | +178 248 | The standard library's generics, for the new code's types: drop glue (`core::ptr` +105 KB; 1 599 copies, 318 KB, at this tree), formatting (`core::fmt` +40 KB), sorts (`core::slice` +23 KB) |
 | ring | -- | 159.1 | 159.1 | +162 912 | TLS's cryptography: its C and assembly 96 KB, its Rust 63 KB |
@@ -1428,9 +1432,10 @@ it (41.6%): this tree's server is 6 163 592 bytes without it.
 Left (7.4%): the rest of the code's constants (`__TEXT,__const`, +102 742
 beyond TLS's and the files), vtables and other relocated pointers
 (`__DATA_CONST,__const`, +35 696), panic messages and other strings
-(`__cstring`, +26 111), the file's own tables and page padding (+49 717),
-data and stubs (+5 264). A constant carries no name a crate can be read
-from -- the compiler emits most of them anonymous -- so these are by section.
+(`__cstring`, +26 111), the file's own tables and page padding (+49 717,
+the report's row of no section), data and stubs (+5 264). A constant
+carries no name a crate can be read from -- the compiler emits most of them
+anonymous -- so these are by section.
 
 **`fennec`** grew 1 444 080 bytes, 1 228 192 of them by v0.2.0. Its code by
 crate is 72.6%; with TLS's constants and the unwind tables 94.2% is named.
