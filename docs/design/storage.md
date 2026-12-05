@@ -286,6 +286,54 @@ fennec-http's replication test of a
 primary's first keyed write landing mid-compact, its replica's own compact
 carrying what the primary made meanwhile.
 
+The whole of it is held to the writes it acknowledged by a model
+(`engine/maintenance/compact_model_tests.rs`), which keeps every row a
+write acknowledged, the fields its collection had then, the highest id
+each collection gave and the change counter -- never reading them from the
+database. A seed draws a file -- two collections of 300 rows written over,
+deleted from and one altered, each with no index, `@unique`, `@sorted` or
+a graph, or nothing at all -- and compacts it three times: twice beside a
+writer stepping in at one seam in three where the compact holds no lock
+(`seamed`: `rewriting`, the graph phase's `read`, `round` and `finish`,
+`begin`, the image's looks as it is written, `written`, each round's
+`catch up` and `caught up`, `handed over`, and every other seed
+`swapped`), and once alone. A step puts, deletes, makes a collection --
+past two of a round's 4 096-row chunks at times -- drops one and makes it
+again under its name, alters one the compact began with or one made
+meanwhile, writes past `CATCH_UP_DONE` so that another round runs (at each
+round's end, one seed in 13), rolls a block back or lands one past 16 MB.
+On a replica the steps run on its primary and each record is applied as it
+landed, the primary at times dropping its newest collection, compacting
+and opening its file again so that the id goes out once more, and the
+replica adopts its primary's image one turn of the writer's in 300. Each
+compact swaps or is refused in the words a schema change gets, and either
+way the database, its file as the compact left it, and the file opened
+again, written on and opened once more hold every acknowledged row field
+by field, each collection's next id past those it gave, the change
+counter, and no side file beside it; a test of its own drives the case
+above -- a collection made again under its name and its id between two
+looks -- to the refusal. `cargo test` runs 40 seeds a side, 13 s of one
+core of a debug build for a primary's and 15 for a replica's, 0.07 to 1.7
+s a seed -- its graphs narrow (`m` 4, `ef_construction` 16), where the
+default's width cost a seed with a graph seconds at every open and graph
+phase (seed 7: 46 s, now 1.7). That is 3% of the CPU time of `cargo test
+-p fennec-core --lib`, some 900 s over a wall of 130 to 230 under other
+builds -- 135, 193 and 179 s with the model, 165, 233 and 133 without it,
+three runs each, the difference within their spread.
+`.github/workflows/model.yml` runs 1 000 a side in each job of its weekly
+run, 8 000 a side a week in each build. `FENNEC_COMPACT_MODEL_SEEDS`,
+`_FIRST` and `_SEED` choose them, and a failing seed prints the line that
+runs it again. Its first run, against #738's head, took 2 790 seeds a side
+and found nothing, nor did 2 000 a side at opt-level 2 here. Each of these
+mutants fails within the default seeds: no drop written for a collection
+made and dropped meanwhile (`Beside::let_go_of`, the first run's: a
+primary's seed 3, a replica's 6), a finish copying none of the last
+round's writes (seed 0), a refused compact leaving its side file on disk
+(seed 0, by that check alone) or the database marked as writing one (seed
+0, every compact after it refused), and a replica's applied writes kept
+from the compact's tails (`apply` noting the change ring alone: a
+replica's seed 0, the primary's 200 seeds passing).
+
 ### The graphs off the lock
 
 **A maintenance reads no document from the file under the lock.** Until
