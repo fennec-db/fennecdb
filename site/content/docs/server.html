@@ -730,10 +730,12 @@ look, logged once and counted in
 the keys of a file's first <code>Idempotency-Key</code>'d write -- goes into
 the new file with every row written to it meanwhile. An index made on, a
 field added to or dropped from, or a drop of a collection the compact began
-with refuses it, as a <code>400</code> saying <code>the collections changed
-while they were compacted; run `compact` again</code>: what it wrote no
-longer fits. Sent again, it runs; the server's own compact tries again at its
-next look.</p>
+with refuses it, and so does an index or a field change on one made
+meanwhile once the compact has copied it, unless that collection is dropped
+before the compact ends, as a <code>400</code> saying <code>the collections
+changed while they were compacted; run `compact` again</code>: what it wrote
+no longer fits. Sent again, it runs; the server's own compact tries again at
+its next look.</p>
 
 <div class="tbl">
 <table>

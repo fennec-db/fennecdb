@@ -189,11 +189,17 @@ where the load's first keyed write landed inside its fifth compact
 it where its primary made one.
 
 Now the rewrite looks for them where it drains its tails: at each round,
-under the read lock, and at the finish, under the write lock. Collection
-ids are handed out in order and never again once a collection landed, so
-the database's next id against the one the last look saw (`Beside::seen`)
-tells whether any was made -- a compare where none was -- and which: those
-from it on. Each is taken there as a part of the rewrite, a fresh store
+under the read lock, and at the finish, under the write lock. Every part
+it holds then is a collection the database holds -- a drop or an alter is
+noted on the part's tail, and its drain says so -- so as many collections
+as parts tells that none was made, a compare, and where one was, the
+collections none of the parts is are the ones, their ids looked up among
+the parts' sorted. It first went by the ids handed out since the last
+look, the database's next id against the one that look saw: a primary that
+compacted a dropped collection away and opened its file again hands that
+id out once more, below the next id a replica keeps -- the highest it
+applied -- and the replica's own compact missed the collection and was
+refused as before while it stood. Each is taken there as a part of the rewrite, a fresh store
 with its collection's counter and dropped places, watched from then on as
 the others are, and its schema and counter go into the side file after
 what is there (`made_into`): the records a file holds of a collection made
@@ -216,7 +222,17 @@ the words it always had: a collection the compact began with altered or
 dropped meanwhile -- an alter rewrites no document, and the image holds
 its records as the schema before it read them, the graph phase's graphs
 built on it; a drop would leave the whole of it dead in the new file for
-the next compact -- and one made meanwhile altered once a look took it. A
+the next compact -- and one made meanwhile, altered once a look took it and
+not dropped by the finish. A round that finds one so altered passes it by
+and copies what it drained of the others; one that finds a collection the
+compact began with changed copies nothing more, what it drained lost, and
+says so (`Beside::changed`), which the finish refuses whatever it finds
+then. A round first stopped at the altered one as well, leaving the
+refusal to the finish, and a drop of it before then let the finish take a
+file without what that round had drained: a staging collection made,
+loaded, indexed once the first round took it and dropped after the last
+cost the others every write between the two rounds, acknowledged, on the
+primary and in its file, its replica holding them. A
 client's own schema change during its compact is a retry, as it was; so
 is the server's own alter of its collection, `_idempotency`'s expiry moved
 at the first keyed write after a restart with another `--idempotency-ttl`,
@@ -240,14 +256,24 @@ during a compact hands its id to the tails of its collection, one more on
 the list for each collection made meanwhile that a look took. A round where
 none was made asks the compare; one made costs its id list under the read
 lock, a few nanoseconds an id, and its documents what a round's writes
-cost. What a compact runs per record -- the image's write, a round's copy
+cost. The finish asks each part's collection by its name, one probe
+(`BesidePart::held_by`): asked by its id, a walk of the order for each
+part, the swap of a file of 3 000 collections with two rows each held the
+write lock 140-183 ms against 15-23 before, and 24-32 against 10-14 at
+1 000 -- by name 16-32 and 10-13, seven compacts each of two interleaved
+passes, a release build. What a compact runs per record -- the image's write, a round's copy
 -- is unchanged, so `make compact-bench` was not run. Held by
 `engine::maintenance`'s tests -- made where the rewrite looks, as the image
 is written, between two rounds and after them, copied under the write lock
-only then; dropped at a round's look and at the finish, made again or not;
-altered once taken -- by `tests/mapped.rs` against a twin compacted under
+only then; dropped at a round's look, in the middle of the round copying
+it and at the finish, made again or not, the one made again between two
+rounds taken by the second; altered once taken, and altered between two
+rounds, the others' writes then copied, and dropped before the finish or
+not -- by `tests/mapped.rs` against a twin compacted under
 the lock, over a file mapped and one read in, the alters and drops that
-still refuse beside it, and by fennec-http's replication test of a
+still refuse beside it, by `tests/replica.rs`'s replica compacting while
+its primary makes a collection under an id it handed out again, and by
+fennec-http's replication test of a
 primary's first keyed write landing mid-compact, its replica's own compact
 carrying what the primary made meanwhile.
 

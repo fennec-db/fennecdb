@@ -712,8 +712,9 @@ struct BesidePart {
 impl BesidePart {
     /// Whether `db` holds its collection still. By its name, one probe: a
     /// collection is never renamed, and one made again under its name has
-    /// another id. Asked by id, the order's walk made a finish over 3 000
-    /// collections hold the write lock 131-155 ms against 16-34.
+    /// another id. Asked by id, a walk of the order for each part, the
+    /// swap of a file of 3 000 collections held the write lock 140-183 ms;
+    /// by name 16-32, as before a collection made meanwhile was carried.
     fn held_by(&self, db: &Database) -> bool {
         db.collections
             .get(&self.name)
