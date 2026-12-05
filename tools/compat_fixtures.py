@@ -1364,16 +1364,47 @@ def machine_cargo_home(env):
     return Path(env.get("CARGO_HOME") or os.path.expanduser("~/.cargo"))
 
 
-# A home directory on macOS, Linux and Windows, as a path a manifest records
-# starts: a set is public, and a path under one names its owner's login.
-HOME_DIRECTORY = re.compile(r"^(/Users/|/home/|/root(/|$)|/var/root(/|$)|[A-Za-z]:[\\/]Users[\\/])")
+def own_paths(tag):
+    """The cargo home and the tree `build` builds `tag`'s programs in, as a
+    manifest records them whatever machine reads it: under `/tmp`, which
+    macOS names `/private/tmp` ([`cargo_home_of`], [`tree_of`])."""
+    bases = {Path("/tmp"), Path("/private/tmp"), tree_of(tag).parent}
+    return {k: {str(base / f"fennec-compat-build-{tag}" / leaf) for base in bases}
+            for k, leaf in (("cargo_home", "cargo"), ("tree", "src"))}
+
+
+# A home directory on macOS, Linux and Windows, wherever a path starts in a
+# manifest's value: at its start, or after a space, `=`, `:` or a quote, as
+# in a command line or a `PATH` -- never inside a relative path
+# (`web/home/`). A set is public, and a path under one names its owner's
+# login.
+HOME_DIRECTORY = re.compile(r"""(?:^|(?<=[\s=:;,'"(]))(?:/Users/|/home/|(?:/private)?/var/root(?=[/\s'":;,)]|$)"""
+                            r"""|/root(?=[/\s'":;,)]|$)|[A-Za-z]:[\\/]Users[\\/])""")
 
 
 def homes_named(manifest):
-    """The members of a set's or a build's manifest that name a path under a
-    home directory: none, for a manifest `write` takes and a set the tree
-    holds (`tools/test_compat_fixtures.py`)."""
-    return [k for k, v in manifest.items() if isinstance(v, str) and HOME_DIRECTORY.match(v)]
+    """The members of a set's or a build's manifest, a nested one by its
+    dotted name (`built.fennec`), whose key or value names a path under a
+    home directory anywhere in it -- a command line's program among them:
+    none, for a manifest `write` takes and a set the tree holds
+    (`tools/test_compat_fixtures.py`)."""
+    named = []
+
+    def walk(at, v):
+        if isinstance(v, dict):
+            for k, w in v.items():
+                inner = f"{at}.{k}" if at else str(k)
+                if HOME_DIRECTORY.search(str(k)):
+                    named.append(inner)
+                walk(inner, w)
+        elif isinstance(v, list):
+            for i, w in enumerate(v):
+                walk(f"{at}.{i}", w)
+        elif isinstance(v, str) and HOME_DIRECTORY.search(v):
+            named.append(at)
+
+    walk("", manifest)
+    return named
 
 
 def index_entry(name):
@@ -1414,7 +1445,7 @@ def fill_cargo_home(home, lock, source):
 
     def copy(frm, to):
         nonlocal copied
-        if frm.is_file():
+        if frm.is_file() and not to.exists():
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(frm, to)
             copied += 1
@@ -1607,10 +1638,13 @@ def checked(bins, tag):
             problems.append(f"no `{k}`: the programs' digests are its build's alone, and the manifest names where")
     # The manifest goes into the set, public, and the programs hold the
     # cargo home's path: one under a home directory names its owner, and
-    # `build` builds under its own (`cargo_home_of`).
+    # `build` builds under its own (`cargo_home_of`), its tree beside it.
     for k in homes_named(m):
-        problems.append(f"`{k}` is under a home directory: a set names nobody's, and `build` builds under "
-                        f"{cargo_home_of(tag)}")
+        problems.append(f"`{k}` names a path under a home directory: a set names nobody's, and `build` builds "
+                        f"in {tree_of(tag)}")
+    for k, paths in own_paths(tag).items():
+        if m.get(k) and m[k] not in paths:
+            problems.append(f"`{k}` is {m[k]}, not under {tree_of(tag)}, where `build` builds {tag}")
     files = m.get("files", {})
     held = {p.relative_to(bins).as_posix() for p in bins.rglob("*") if p.is_file()} - {"MANIFEST.json"}
     for name in sorted(held - files.keys()):
