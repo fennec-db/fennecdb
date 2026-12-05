@@ -235,6 +235,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
                          ["1/a", "2/cc", "3/s/syn", "ri/ng/ring", "in/fl/inflector"])
 
 
+class TheTree(unittest.TestCase):
+    def test_no_set_names_a_home_directory(self):
+        """Every set the tree holds, held to what `write` takes of a
+        manifest: a path under a home directory is a login made public."""
+        manifests = sorted(cf.SETS.glob("v*/MANIFEST.json"))
+        self.assertTrue(manifests, f"{cf.SETS}: no set")
+        for manifest in manifests:
+            named = cf.homes_named(json.loads(manifest.read_text()))
+            self.assertEqual(named, [], f"{manifest.relative_to(cf.ROOT)}: {named} under a home directory")
+
+
 class Forms(unittest.TestCase):
     """The README's count reads the set's `RELEASES` line to its element's
     close however rustfmt lays the list out, and no further."""
