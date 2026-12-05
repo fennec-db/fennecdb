@@ -14,7 +14,10 @@ Sides run in turns after idle minutes; a hot run's figure is not one.
 measurement is the median of a `(family, cell, metric)` in
 `results/<family>.tsv` (run, commit, machine, date, family, cell, metric,
 value), appended to, never rewritten (a replaced run named in
-`results/superseded.tsv`), and `site/build.py` fails on one it does not hold;
+`results/superseded.tsv`), and `site/build.py` fails on one it does not hold,
+or on a line whose machine is no label its `MACHINES` lists -- never a
+host's name, which no writer there falls back to (`env_machine`,
+`labelled`, `bench_record.py`);
 a figure no run has measured is a `hand` run on `hand-measured`, its commit
 the one that first wrote it. The build sweeps README.md, the home page,
 benchmarks.html and the `vs-*` pages (`unheld_figures`) and fails on a
