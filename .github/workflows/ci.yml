@@ -282,6 +282,14 @@ jobs:
       - name: tools/fennecql_corpus.py harvests, judges and lets through only what it must
         run: python3 tools/test_fennecql_corpus.py
 
+      # docs/design/durability.md#a-place-taken-and-not-yet-written: the
+      # disk a power cut's write log is replayed into is never older than a
+      # flush the guest saw complete, and never rebuilt from a log read on
+      # a guess -- held over logs written in blklogwrites' format, which no
+      # run can be made to cut at the place.
+      - name: The power cut's replay reaches a flush beyond a place never written, and refuses a log it cannot place
+        run: python3 -B .github/power-cut/test_replay.py
+
       # docs/design/durability.md#a-power-cut: the power cuts run by hand,
       # weekly and on a push to main, never on a pull request; what their
       # shared check must fail -- a sync come late, a write lost past
@@ -289,14 +297,6 @@ jobs:
       # behind -- is held here on every one.
       - name: The power cut's check fails a late sync, a loss past the window, a cut between writes and a standby far behind
         run: python3 -B .github/power-cut/test_client.py
-
-      # docs/design/durability.md#a-place-taken-and-not-yet-written: the
-      # disk a cut's log is replayed into is never older than
-      # a flush the guest saw complete, and never rebuilt from a log read on
-      # a guess -- held over logs written in blklogwrites' format, which no
-      # run can be made to cut at the place.
-      - name: The power cut's replay reaches a flush beyond a place never written, and refuses a log it cannot place
-        run: python3 -B .github/power-cut/test_replay.py
 
       # docs/design/conventions.md#coverage: the weekly report's tables over
       # a hand-made export -- a crate's and a boundary's figures, a
