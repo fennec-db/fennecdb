@@ -26,16 +26,14 @@
 # commit them with the pages `CI=1 python3 site/build.py` then flags, or
 # name the earlier runs in results/superseded.tsv so every compared cell is of one
 # day. Refused before anything starts: no FENNEC_BENCH_MACHINE, the label
-# every line names the hardware by (site/build.py's MACHINES lists them:
-# `m1-air` an M1 MacBook Air), or this host's name for one.
+# every line names the hardware by, or one site/build.py's MACHINES does
+# not list (`m1-air`, an M1 MacBook Air, is one; never this host's name).
 set -eu
 cd "$(dirname "$0")/../../.."
 # The label first, before the wait for a quiet machine and any build
-# (env-check.sh's `env_labelled`).
-. crates/fennec-bench/ycsb/env-check.sh
-trap env_end EXIT
-trap 'exit 130' INT TERM
-env_labelled
+# (env-check.sh's `env_labelled`), in a shell of its own: this one keeps
+# no trap, so a TERM ends it at once, in the middle of a wait too.
+(. crates/fennec-bench/ycsb/env-check.sh && trap env_end EXIT && env_labelled) || exit 2
 
 results=crates/fennec-bench/results/ycsb.tsv
 verify=crates/fennec-bench/ycsb/verify.tsv
