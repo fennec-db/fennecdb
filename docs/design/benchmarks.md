@@ -3990,6 +3990,7 @@ reads it from the environment (`FENNECBENCH_TRANSFERS` for `recon`,
 | `size-report` | none: a build | printed | no | as published | wasm |
 | `wasm-speed` | fixed: 10 000 x 128, 20 000 rows | printed | no | as published (a minute) | wasm |
 | `wasm-exact-speed` | `ROWS` | printed | no | `ROWS=1000` | wasm |
+| `browser-speed` | `SHORT`; fixed otherwise: `wasm-speed`'s sizes, 32 and 100 MB images, three runs | `browser`, into results/ by default ([js-client.md](js-client.md#measured-in-real-browsers)) | no | `SHORT=1`: every cell once, 1 and 3 MB images, Chrome and Firefox, into `RECORD_DIR` | wasm |
 | `memory` | fixed: 100 000 x 128 | printed | no | `MEMORY_ROWS=2000`, `MEMORY_DIM=32` | in-process |
 | `open-bench` | `OPEN_ROWS`, `OPEN_FILE` | printed | no | 5 000 rows, a file of the run's | in-process |
 | `ycsb/run-soak.sh` | its variables (`MINUTES`, `RECORDS`, ...) | `soak` lines of its own | its server image, a replica, the Linux tools | not run (above) | -- |
