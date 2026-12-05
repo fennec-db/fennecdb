@@ -125,10 +125,13 @@ through and the halt shuts, and a TLS session's is its own already
 (`fennec_tls::TlsStream::socket`, as `conn.rs` keys a TLS connection's for
 the one shutdown): no `try_clone` is left in a stream, two duplications
 fewer a session -- the halt's and the `Receiver`'s -- for an `Arc` a
-session and a pointer's load a read; a halt's words are a string a halt.
-Rejected: reading the cut's error and cutting again, or waiting for the
-duplicate's state to settle -- a poll on Winsock's state for a cut the
-session's own handle makes in one call.
+session and a pointer's load a read. The cut's answer is kept as a code,
+the OS's or one of `Follower::cut`'s own, in an atomic a halt stores and a
+test words: 192 bytes of `fennec-server`'s text on macOS arm64, where
+words made at the halt were 704 bytes and the `io::Result` kept behind a
+mutex 576 bytes. Rejected: reading the cut's error and cutting again, or
+waiting for the duplicate's state to settle -- a poll on Winsock's state
+for a cut the session's own handle makes in one call.
 
 A durable
 write is answered once every stream has written it into its socket

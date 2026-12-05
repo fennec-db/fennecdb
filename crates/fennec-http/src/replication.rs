@@ -63,7 +63,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -3254,6 +3254,12 @@ pub enum Said {
 
 type Hello = Box<dyn Fn(Said) + Send + Sync>;
 
+/// [`Follower::cut`]'s codes beside the OS's own, which are positive.
+const NOT_CUT: i32 = i32::MIN;
+const CUT_OK: i32 = 0;
+const NO_SOCKET: i32 = -1;
+const NO_CODE: i32 = -2;
+
 pub struct Follower {
     upstream: Upstream,
     db: Arc<RwLock<Database>>,
@@ -3268,8 +3274,13 @@ pub struct Follower {
     /// The session's socket, which a halt shuts down: the session's own
     /// handle, never a `dup` ([`Link`]).
     conn: Mutex<Option<Arc<TcpStream>>>,
-    /// What the last halt's cut came to, in words ([`Follower::cut`]).
-    cut: Mutex<Option<String>>,
+    /// What the last halt's cut came to ([`Follower::cut`]): `CUT_OK`,
+    /// `NO_SOCKET`, the OS's code for the error its shutdown answered,
+    /// `NO_CODE` for one without, or `NOT_CUT` before a halt. A code, worded
+    /// only when asked, is 192 bytes of `fennec-server`'s text (macOS,
+    /// arm64); words made at the halt were 704, the `io::Result` kept behind
+    /// a mutex 576, for what a test reads.
+    cut: AtomicI32,
     /// Whether the thread has ended, set however it ends ([`Ends`]): what
     /// a halt waits on.
     ended: (Mutex<bool>, Condvar),
@@ -3568,7 +3579,7 @@ impl Follower {
             state: Mutex::new(State::default()),
             stop: Arc::new(AtomicBool::new(false)),
             conn: Mutex::new(None),
-            cut: Mutex::new(None),
+            cut: AtomicI32::new(NOT_CUT),
             // Nothing to wait for until `run` starts.
             ended: (Mutex::new(true), Condvar::new()),
             hello: Mutex::new(None),
@@ -4066,14 +4077,12 @@ impl Follower {
         // refused or answered and lost, and the test waiting for it names
         // this when it never comes. A refusal is no failure here: the
         // session's looks at the flag end it either way.
-        let cut = match lock(&self.conn).take() {
-            Some(s) => match s.shutdown(Shutdown::Both) {
-                Ok(()) => "the shutdown answered Ok".to_string(),
-                Err(e) => format!("the shutdown answered {e}"),
-            },
-            None => "no socket to cut".to_string(),
+        let cut = match lock(&self.conn).take().map(|s| s.shutdown(Shutdown::Both)) {
+            Some(Ok(())) => CUT_OK,
+            Some(Err(e)) => e.raw_os_error().unwrap_or(NO_CODE),
+            None => NO_SOCKET,
         };
-        *lock(&self.cut) = Some(cut);
+        self.cut.store(cut, Ordering::Relaxed);
         let mut ended = lock(&self.ended.0);
         while !*ended {
             ended = self.ended.1.wait(ended).unwrap_or_else(|e| e.into_inner());
@@ -4085,7 +4094,16 @@ impl Follower {
     /// one: for a test that waits for the cut to say what the halt did
     /// when it never comes.
     pub fn cut(&self) -> Option<String> {
-        lock(&self.cut).clone()
+        Some(match self.cut.load(Ordering::Relaxed) {
+            NOT_CUT => return None,
+            CUT_OK => "the shutdown answered Ok".into(),
+            NO_SOCKET => "no socket to cut".into(),
+            NO_CODE => "the shutdown answered an error with no OS code".into(),
+            code => format!(
+                "the shutdown answered {}",
+                io::Error::from_raw_os_error(code)
+            ),
+        })
     }
 
     /// Whether the follower's thread is running: started, and not halted.
