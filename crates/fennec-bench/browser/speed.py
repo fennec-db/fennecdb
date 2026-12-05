@@ -18,12 +18,14 @@ its module holding nothing of the step before. The steps, for each browser:
   image    a database of 32 MB, then of 100 MB (file-bench's rows, image.js),
            built and kept, once a run: `image_idb` is `persist`'s first
            image into IndexedDB, `image_opfs` `openFile`'s into a file of
-           the origin private file system, each of the database loaded
+           the origin private file system, each of the database loaded,
+           each store tried on its own and answering for itself
   restore  that image brought back from each store, each in a page loaded
            afresh: the clock starts in its worker once `Fennec.open` has
            instantiated an empty module, as `restore` or `openFile` is
            called, and stops when the first query (`get docs count`) has
-           answered, its count checked
+           answered, its count checked. A store that kept no image in a
+           run has its restore failed `NoImage` and not run
 
 A cell's row is `browser` family, `<browser>_<version>:<operation>:<size>`,
 metric `ms` (tools/bench_record.py's schema, crates/fennec-bench/results/
@@ -31,7 +33,8 @@ browser.tsv), each run its own run id -- `<RECORD>-<n>`, or `<RECORD>`
 alone for a single run -- so that site/build.py's median takes the three. A
 cell that failed is `failed` 1 and `error_<name>` 1 (its message printed),
 which no median counts: a 100 MB image a browser cannot keep or restore is
-a finding, its cell carrying the error, never a smaller image.
+a finding, its cell carrying the error, never a smaller image -- and only
+its cell: one store's refusal is never the other store's.
 
 A step that answers nothing within its bound (`--limit`: a hang's, not a
 measurement's) or whose browser exits is failed, the browser started again
@@ -80,8 +83,9 @@ def plan(size, runs, mbs):
     steps = [{"kind": "speed", "size": size, "run": r} for r in range(1, runs + 1)]
     for mb in mbs:
         for r in range(1, runs + 1):
+            image = len(steps)
             steps.append({"kind": "image", "mb": mb, "mbs": list(mbs), "run": r})
-            steps += [{"kind": "restore", "store": s, "mb": mb, "run": r} for s in STORES]
+            steps += [{"kind": "restore", "store": s, "mb": mb, "run": r, "image": image} for s in STORES]
     steps.append({"kind": "empty", "mbs": list(mbs)})
     for i, s in enumerate(steps):
         s["id"] = i
@@ -97,6 +101,14 @@ def describe(step):
     if k == "restore":
         return f"restore {step['mb']} MB from {step['store']}, run {step['run']}"
     return "the stores emptied"
+
+
+def refused(r, store):
+    """Why an image step's answer `r` kept no image in `store`: the step's
+    own error (its build, a hang), the store's, or None for an image kept."""
+    if "error" in r:
+        return r["error"]
+    return r["result"]["kept"][store].get("error")
 
 
 class Turn:
@@ -119,15 +131,31 @@ class Turn:
                 # An answer to a step given up on is dropped: the step
                 # after it has been handed out.
                 self.results[self.at] = body
-                self.at += 1
-                self.cond.notify_all()
+                self.advance()
         return None
 
     def fail(self, at, name, message):
         with self.cond:
             if self.at == at:
                 self.results[at] = {"id": at, "error": {"name": name, "message": message}}
-                self.at += 1
+                self.advance()
+
+    def advance(self):
+        """On to the next step, past each restore from a store that kept no
+        image in its run: failed `NoImage` and never handed out, so that
+        the cell says the restore was not tried while the image's cell
+        carries why. Called holding `cond`."""
+        self.at += 1
+        while self.at < len(self.steps) and self.steps[self.at]["kind"] == "restore":
+            step = self.steps[self.at]
+            why = refused(self.results[step["image"]], step["store"])
+            if why is None:
+                break
+            first = (why.get("message") or "").split("\n")[0]
+            self.results[self.at] = {"id": self.at, "error": {
+                "name": "NoImage", "message": f"no image was kept in {step['store']}: {why['name']}: {first}"}}
+            self.at += 1
+        self.cond.notify_all()
 
 
 def version(which, exe, agent):
@@ -158,6 +186,20 @@ def run_browser(server, origin, which, steps, limit):
     proc = None
     launched = False
     agent = None
+
+    def passed(after):
+        """The restores `Turn.advance` passed over after step `after` (the
+        page may be at the step after them already)."""
+        with turn.cond:
+            skipped = []
+            for i in range(after + 1, turn.at):
+                error = turn.results[i].get("error", {})
+                if error.get("name") != "NoImage":
+                    break
+                skipped.append(f"  {which}: {describe(steps[i])}: not run, {error['message']}")
+        for line in skipped:
+            print(line, flush=True)
+
     with tempfile.TemporaryDirectory(prefix="browser-speed.", ignore_cleanup_errors=True) as profile:
         try:
             while True:
@@ -186,13 +228,20 @@ def run_browser(server, origin, which, steps, limit):
                 if answered:
                     r = turn.results[at]
                     agent = (r.get("result") or {}).get("agent", agent)
-                    said = r["error"]["message"].splitlines()[0] if "error" in r else "done"
+                    if "error" in r:
+                        said = (r["error"]["message"].splitlines() or [r["error"]["name"]])[0]
+                    else:
+                        kept = r["result"].get("kept", {})
+                        said = "; ".join(f"{s} kept nothing: {k['error']['name']}"
+                                         for s, k in kept.items() if "error" in k) or "done"
                     print(f"    {said} in {time.monotonic() - began:.1f} s", flush=True)
+                    passed(at)
                     continue
                 why = (f"the browser exited ({proc.returncode})" if proc is not None and proc.poll() is not None
                        else f"no answer in {limit} s: the page stopped or died")
                 print(f"    FAILED: {why}", flush=True)
                 turn.fail(at, "NoAnswer", why)
+                passed(at)
                 serve.stop(proc)
                 launched = False
         finally:
@@ -204,35 +253,41 @@ def rows_of(label, steps, results):
     """The results lines of a browser's steps: `{run: [(cell, metric, value)]}`,
     and what each failed cell said."""
     out, errors = {}, []
+
+    def ms(step, cell, value):
+        out.setdefault(step["run"], []).append((cell, "ms", repr(value)))
+
+    def failed(step, cell, error):
+        name = re.sub(r"\W", "_", error["name"]) or "Error"
+        out.setdefault(step["run"], []).extend([(cell, "failed", "1"), (cell, f"error_{name}", "1")])
+        errors.append(f"{cell}: {error['name']}: {error['message']}")
+
     for step in steps:
         r = results.get(step["id"], {})
         if step["kind"] == "speed":
-            if "error" not in r:
-                for op, size, ms in r["result"]["cells"]:
-                    out.setdefault(step["run"], []).append((f"{label}:{op}:{size}", "ms", repr(ms)))
-                continue
-            cells = [f"{label}:speed:{step['size']}"]
+            if "error" in r:
+                failed(step, f"{label}:speed:{step['size']}", r["error"])
+            else:
+                for op, size, value in r["result"]["cells"]:
+                    ms(step, f"{label}:{op}:{size}", value)
         elif step["kind"] == "image":
-            cells = [f"{label}:image_{s}:{step['mb']}_mb" for s in STORES]
-            if "error" not in r:
-                i = r["result"]
-                out.setdefault(step["run"], []).extend(
-                    [(cells[0], "ms", repr(i["persisted"])), (cells[1], "ms", repr(i["written"]))])
-                continue
+            # Each store's cell is its own: one's refusal neither fails the
+            # other's nor drops its time.
+            for s in STORES:
+                cell = f"{label}:image_{s}:{step['mb']}_mb"
+                why = refused(r, s)
+                if why is None:
+                    ms(step, cell, r["result"]["kept"][s]["ms"])
+                else:
+                    failed(step, cell, why)
         elif step["kind"] == "restore":
             cell = f"{label}:restore_{step['store']}:{step['mb']}_mb"
-            if "error" not in r:
-                out.setdefault(step["run"], []).append((cell, "ms", repr(r["result"]["ms"])))
-                continue
-            cells = [cell]
-        else:
             if "error" in r:
-                errors.append(f"{label}: {describe(step)}: {r['error']['name']}: {r['error']['message']}")
-            continue
-        name = re.sub(r"\W", "_", r["error"]["name"]) or "Error"
-        for cell in cells:
-            out.setdefault(step["run"], []).extend([(cell, "failed", "1"), (cell, f"error_{name}", "1")])
-            errors.append(f"{cell}: {r['error']['name']}: {r['error']['message']}")
+                failed(step, cell, r["error"])
+            else:
+                ms(step, cell, r["result"]["ms"])
+        elif "error" in r:
+            errors.append(f"{label}: {describe(step)}: {r['error']['name']}: {r['error']['message']}")
     return out, errors
 
 
@@ -250,8 +305,9 @@ def report(label, steps, results):
             cells.setdefault((f"restore_{step['store']}", f"{step['mb']}_mb"), []).append(r["result"]["ms"])
         elif step["kind"] == "image":
             i = r["result"]
-            cells.setdefault(("image_idb", f"{step['mb']}_mb"), []).append(i["persisted"])
-            cells.setdefault(("image_opfs", f"{step['mb']}_mb"), []).append(i["written"])
+            for s in STORES:
+                if "ms" in i["kept"][s]:
+                    cells.setdefault((f"image_{s}", f"{step['mb']}_mb"), []).append(i["kept"][s]["ms"])
             if step["run"] == 1:
                 print(f"  {label}: an image of {i['bytes'] / 1e6:.1f} MB ({i['rows']} rows) built in "
                       f"{i['built']:.0f} ms; the origin then held {i['usage'] / 1e6:.0f} MB of a quota of "

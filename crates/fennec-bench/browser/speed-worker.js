@@ -4,7 +4,8 @@
 //
 //   speed    the work `make wasm-speed` runs in Node (workload.mjs)
 //   image    file-bench's rows (image.js) to about `mb` MB, kept in
-//            IndexedDB by `persist` and in an OPFS file by `openFile`
+//            IndexedDB by `persist` and in an OPFS file by `openFile`, each
+//            store tried on its own and answering for itself
 //   restore  that image brought back in this fresh page: the clock starts
 //            once `Fennec.open` has instantiated an empty module, as
 //            `restore` or `openFile` is called, and stops when the first
@@ -32,6 +33,34 @@ async function empty(mbs) {
   }
 }
 
+const failure = (e) => ({ name: e?.name ?? 'Error', message: String(e?.stack ?? e) });
+
+/**
+ * `bytes` loaded into a module of its own and kept by `store`, which may
+ * hand back a handle to close once the clock has stopped: `{ms}`, or
+ * `{error}` for a store that refused it. Each store is tried apart, so that
+ * one's refusal -- 100 MB past IndexedDB's quota, a file OPFS would not
+ * take -- is its own cell's and never fails, or drops the time of, the
+ * other's (speed.py records each and skips the restore of a store that
+ * kept nothing).
+ */
+async function keep(bytes, store) {
+  let db = null;
+  let handle = null;
+  try {
+    db = await Fennec.open(MODULE);
+    db.load(bytes);
+    const t = now();
+    handle = await store(db);
+    return { ms: now() - t };
+  } catch (e) {
+    return { error: failure(e) };
+  } finally {
+    handle?.close();
+    db?.close();
+  }
+}
+
 const steps = {
   async speed({ size }) {
     // The module as bytes, as Node's speed.mjs hands it over.
@@ -42,24 +71,17 @@ const steps = {
   async image({ mb, mbs }) {
     await empty(mbs);
     const rows = rowsFor(mb);
-    let t = now();
+    const t = now();
     const bytes = await image(MODULE, rows, DIM);
     const built = now() - t;
-    let db = await Fennec.open(MODULE);
-    db.load(bytes);
-    t = now();
-    await persist(db, key(mb));
-    const persisted = now() - t;
-    db.close();
-    db = await Fennec.open(MODULE);
-    db.load(bytes);
-    t = now();
-    const kept = await openFile(db, file(mb));
-    const written = now() - t;
-    kept.close();
-    db.close();
+    const kept = {
+      idb: await keep(bytes, async (db) => {
+        await persist(db, key(mb));
+      }),
+      opfs: await keep(bytes, (db) => openFile(db, file(mb))),
+    };
     const { usage, quota } = await navigator.storage.estimate();
-    return { rows, bytes: bytes.length, built, persisted, written, usage, quota };
+    return { rows, bytes: bytes.length, built, kept, usage, quota };
   },
 
   async restore({ store, mb }) {
@@ -88,6 +110,6 @@ onmessage = async ({ data: step }) => {
     const result = await steps[step.kind](step);
     postMessage({ result: { ...result, agent: navigator.userAgent } });
   } catch (e) {
-    postMessage({ error: { name: e?.name ?? 'Error', message: String(e?.stack ?? e) } });
+    postMessage({ error: failure(e) });
   }
 };
