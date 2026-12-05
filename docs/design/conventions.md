@@ -261,7 +261,9 @@ sanitizer's shadow memory leaves room for has done so to ASan before -- and
 a merge queue held by that holds every change (a red `sanitize` is read and
 fixed in a change of its own, and a release waits for a green one:
 RELEASING.md), and `miri` ([below](#miri)) beside it, the same nightly's
-interpreter, read and waited for as `sanitize` is; and a job is left out
+interpreter, read and waited for as `sanitize` is, and the gate's arm64
+leg, `perf (count, arm64)` and `perf (instructions, arm64)`, until the
+owner requires it ([benchmarks.md](benchmarks.md#the-gate)); and a job is left out
 until it has passed on main: a new job
 until the merge group that brought it has. `perf (instructions)` was left
 out until the gate's holdout had a green run on main, and is required since
