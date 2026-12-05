@@ -394,10 +394,11 @@ fn a_primary_compacts_beside_the_database_while_a_replica_follows() {
 /// file beside the database -- as twice in the power-cut rig
 /// (docs/design/durability.md) -- the compact carries it into the new
 /// file, and a client's collection made meanwhile too, where it refused
-/// both. The replica following agrees, the key is replayed, and the file
-/// opened again holds both. A collection the compact began with altered
-/// meanwhile still refuses it, a 400 in the words it always had, and the
-/// compact sent again succeeds.
+/// both. The replica following agrees, the key is replayed, a replica's
+/// own compact carries a collection its primary made while it ran, and
+/// both files opened again hold it all. A collection the compact began
+/// with altered meanwhile still refuses it, a 400 in the words it always
+/// had, and the compact sent again succeeds.
 #[test]
 fn a_first_keyed_write_while_a_primary_compacts_is_carried_into_its_file() {
     let d = dir("compact-keyed");
@@ -445,10 +446,28 @@ fn a_first_keyed_write_while_a_primary_compacts_is_carried_into_its_file() {
     assert!(head.contains("Idempotent-Replayed: true"), "{head}");
     write_some(&p, 300, 3);
     caught_up(&r, &p);
+
+    // A replica's own compact -- `--auto-compact` runs one there too --
+    // carries what its primary made while it ran, applied meanwhile.
+    let rfile = d.join("r.fennec");
+    let mut applied = false;
+    Database::maintain_with(&r.db, &compact, &mut || {
+        if rfile.with_extension("fennec.beside").exists() && !applied {
+            applied = true;
+            assert_eq!(query(&p, "create collection later (x int)").0, 200);
+            assert_eq!(query(&p, "put later {x: 2}").0, 200);
+            caught_up(&r, &p);
+        }
+    })
+    .unwrap()
+    .unwrap_or_else(|e| panic!("refused the replica's compact: {e}"));
+    assert!(applied);
+    assert_eq!(r.db.read().unwrap().compactions(), 1);
     assert_eq!(r.follower.as_ref().unwrap().images(), 0);
     let sql = [
         "get items",
         "get made",
+        "get later",
         "get _idempotency select key, status",
     ];
     for sql in sql {
@@ -475,22 +494,26 @@ fn a_first_keyed_write_while_a_primary_compacts_is_carried_into_its_file() {
     assert_eq!(query(&p, "compact").0, 200);
     assert_eq!(p.db.read().unwrap().compactions(), 2);
 
+    caught_up(&r, &p);
     let was: Vec<_> = sql.iter().map(|s| rows(&p, s)).collect();
     halt(r.follower.as_ref().unwrap());
     drop(p);
-    let back = fennec_core::fs::open(&file).unwrap();
-    for (sql, was) in sql.iter().zip(was) {
-        let g = back
-            .query(&fennec_ql::parse_one(sql).unwrap(), &[])
-            .unwrap();
-        let got: Vec<(u64, Vec<Value>)> = g
-            .rows()
-            .unwrap()
-            .rows
-            .iter()
-            .map(|r| (r.id, r.values.clone()))
-            .collect();
-        assert_eq!(got, was, "{sql}");
+    // Both files opened again hold it all.
+    for f in [&file, &rfile] {
+        let back = fennec_core::fs::open(f).unwrap();
+        for (sql, was) in sql.iter().zip(&was) {
+            let g = back
+                .query(&fennec_ql::parse_one(sql).unwrap(), &[])
+                .unwrap();
+            let got: Vec<(u64, Vec<Value>)> = g
+                .rows()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| (r.id, r.values.clone()))
+                .collect();
+            assert_eq!(&got, was, "{}: {sql}", f.display());
+        }
     }
 }
 

@@ -686,6 +686,9 @@ fn a_collection_made_while_a_compact_runs_beside_is_carried_into_its_file() {
             "get _keys order id",
             "get _keys where key = \"b\"",
             "get _keys select id, key, note order id",
+            // A field past the dropped place, read by its place.
+            "get _keys select id where note = \"after\"",
+            "get _keys select id, note order note desc",
             "get again order id",
             "get again where y = \"second\"",
         ];
