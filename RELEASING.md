@@ -85,6 +85,55 @@ nothing reaches a registry before the notes have had a read.
    its commit, before it opens the pull request: `release.yml` attaches
    them and does not attest them again (step 6 verifies them against
    `swift-binary.yml`). Merge it.
+2a. Hold the release to the tag before it in instructions, before the tag
+   is pushed: `.github/workflows/perf-release.yml`, by dispatch only, once
+   step 1's pull request is merged, so that main carries the version
+   (docs/design/benchmarks.md#the-gate, *A release against its tag*):
+
+   ```
+   gh workflow run perf-release.yml --ref main -f base=vPREVIOUS
+   ```
+
+   `base` (required) is the previous release's tag, `vX.Y.Z`, or
+   `vX.Y.Z-rc.N` for a candidate's; `head` (optional) names another branch, tag or
+   commit to measure, and is empty for the ref dispatched on, which is
+   what a release wants. Both are held to those forms in the job's first
+   step. The job builds `base` and `head` side by side with one compiler,
+   the release `rust-toolchain.toml` pins, and counts each workload of
+   `tools/perf_gate.py`'s program five runs a side under callgrind on
+   x86_64 musl, as the gate counts a pull request. It fails where a
+   workload is 1% or more above the tag's in instructions or in heap bytes
+   an op, where the tag's build did not run a workload the tag lists, or
+   where either binary names a compiler other than the pinned one. It
+   counts no I/O: a write's syncs, calls and bytes were held by the gate
+   only from #677, so against a tag from before then a green run says
+   nothing of them (`make perf-gate-io BASE=<tag>` counts them by hand; it
+   has not been run against v0.2.0). Its two runs so far, 47313698581 and
+   47334745339 (2026-12-04, both by the `perf-release` label on the pull
+   request that brought the workflow, and both red against v0.2.0), took
+   the job 3 minutes 35 seconds and 3 minutes 41 seconds, 184 and 186
+   seconds of it the counting (its timeout is 50 minutes); no run of it
+   has been green yet, so what a green run's summary looks like is not
+   yet read. A failure is the release's own change over the bar, the sum of
+   pull requests each under it: win the workload back in a pull request
+   and run it again. A `PERF_ACCEPTED` entry added since the tag is the
+   one thing that lets a workload through, and it is the owner's alone to
+   add; the tag's own copy of the
+   list lets nothing through. The table is the job's summary and, as
+   `notes.md`, the `perf-release` artifact (kept 90 days), a section the
+   release's notes carry as it is: copy it from there into the notes
+   before step 4's publish.
+
+   The plan pairs it with the release's night, which measures what
+   callgrind does not: `crates/fennec-bench/ycsb/run-ab.sh` (`--preflight`
+   once with the network, `--plan`, `--dry`, then the script itself, from
+   the repository's root on a machine doing nothing else; `BASE=<the
+   previous tag> CANDIDATE=HEAD`), judged by `tools/bench_compare.py` at
+   three runs a side and no cell's median worse than the base's by more
+   than the larger of the sides' spreads and 3%
+   (docs/design/benchmarks.md#the-night). It is measured on the commit
+   that carries the release's version, and the nights owed are told in
+   that section.
 3. Tag what was merged and push the tag:
    `git tag vX.Y.Z origin/main && git push origin vX.Y.Z` (a patch:
    `origin/release/X.Y`). A tag is `vX.Y.Z`, or `vX.Y.Z-rc.N` for a
@@ -917,10 +966,15 @@ Before a 1.x tag, check:
    an older replica stops by name on a record kind or tag it does not
    know. The notes name any feature whose first use moves the file format,
    and say that every reader upgrades before any primary.
-5. No asset of the table above is renamed or dropped.
+5. No asset of the table above is renamed or dropped, nor a target
+   archive's format changed: it is `.tar.gz` for all of 1.x
+   (docs/design/integrations.md#the-binary-archives-format).
 6. The size ceilings hold against the 1.0 baseline (the browser module
    +3.5%, native libraries and binaries +5%), and the notes state the
    measured cost where one was raised.
+7. `perf-release.yml` ran against the previous release's tag (step 2a),
+   green or each workload over the bar named in the notes with the
+   owner's `PERF_ACCEPTED` entry, and the notes carry its table.
 
 **The first 1.x release's notes.** "1.x opens every file written from
 v0.2.0 on" has four exceptions, all values or types 0.2.0 took that no
