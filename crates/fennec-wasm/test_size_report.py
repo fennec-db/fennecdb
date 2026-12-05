@@ -5,9 +5,11 @@ a binary's code split by crate, module and function from the addresses
 `fenec` to `fennec`; the diff naming new and gone crates and breaking the
 largest movers down by module; the pre-rename names a base tree builds;
 the base built by the head's pinned release, and by its own toolchain
-file, said so, where it does not build with it; a C library's static
-functions counted as its own; the files of the tree a build holds whole,
-and any held twice; and `--bin` taking a base.
+file, said so, where it does not build with it; the head's compiler
+named by the rule its build runs by; a C library's static functions
+counted as its own; the files of the tree a build holds whole, and any
+held twice; every table's rows summing to its total, a crate or a section
+only the base has among them; and `--bin` taking a base.
 
     python3 crates/fennec-wasm/test_size_report.py
 """
@@ -19,6 +21,7 @@ import subprocess
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("size_report", os.path.join(HERE, "size_report.py"))
@@ -59,6 +62,40 @@ def measured(*sized, files=None):
             "embedded": files or {}}
 
 
+def runner(refuse):
+    """A stand-in for subprocess.run: records each cargo call's toolchain,
+    subcommand and strip setting, fails a build by the toolchain `refuse`
+    names, answers `rustc -V` by the toolchain its environment names, and
+    does nothing for git."""
+    calls = []
+
+    def run(cmd, env=None, **kw):
+        if cmd[0] == "git":
+            return types.SimpleNamespace(stdout="")
+        chain = (env or {}).get("RUSTUP_TOOLCHAIN")
+        if cmd[-1] == "-V":
+            return types.SimpleNamespace(stdout=f"rustc {chain or 'own'} (test)\n")
+        calls.append((chain, cmd[1], {k: v for k, v in env.items() if k.endswith("_STRIP")}))
+        if chain is not None and chain == refuse:
+            raise subprocess.CalledProcessError(101, cmd)
+        return types.SimpleNamespace(stdout="")
+    return run, calls
+
+
+def last_column(text, header):
+    """`{row: bytes}`: the first and the last cell of each row of the
+    table whose header line starts with `header`."""
+    lines = text.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith(header))
+    rows = {}
+    for line in lines[at + 2:]:
+        if not line.startswith("|"):
+            break
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        rows[cells[0]] = int(cells[-1].replace(" ", "") or 0)
+    return rows
+
+
 class Attribute(unittest.TestCase):
     def test_each_symbol_is_the_way_to_the_next_and_the_last_to_the_end(self):
         symbols, start, n = table((OPEN, 100), (DECODE, 30), (HANDLE, 70), (WRITE, 9))
@@ -72,6 +109,15 @@ class Attribute(unittest.TestCase):
         self.assertEqual(fns["fennec_core::engine::open"], 100)
         self.assertNotIn("rustls", crates)
         self.assertEqual(sum(crates.values()), n)
+
+    def test_code_before_the_first_symbol_is_no_crate_s_and_the_rows_sum_to_the_section(self):
+        symbols, start, n = table((OPEN, 100), (WRITE, 9))
+        crates, _, fns = size.attribute([(at + 4, name) for at, name in symbols], start, n + 4)
+        self.assertEqual(crates, collections.Counter({"fennec_core": 100, "core": 9, size.NOT_RUST: 4}))
+        self.assertEqual(fns["(before the first symbol)"], 4)
+        self.assertEqual(sum(crates.values()), n + 4)
+        # Where the first symbol starts the section, there is no such row.
+        self.assertNotIn(size.NOT_RUST, size.attribute(symbols, start, n)[0])
 
     def test_unmangled_code_goes_to_its_crate_or_to_none(self):
         symbols, start, n = table(("ring_core_0_17_14__aes_hw_encrypt", 40), ("fenec_open", 8),
@@ -110,6 +156,9 @@ class Attribute(unittest.TestCase):
         self.assertEqual(set(then_modules), {"fennec_core::engine", "fennec_core::x"})
         self.assertIn("fennec_core::x::map<fennec_http::api::handle::{closure#0}>", then_fns)
         self.assertIn("fennec_core::x::map<fennec_http::api::handle::{closure#0}>", fns)
+        # A type's name too, and only the old name.
+        self.assertEqual(size.renamed("<fenec_core::FenecError as Fenec>::fennec_x"),
+                         "<fennec_core::FennecError as Fennec>::fennec_x")
 
 
 class Sections(unittest.TestCase):
@@ -191,6 +240,29 @@ class Report(unittest.TestCase):
         self.assertIn("| `.rodata` | 3.9 | 3.9 |  |", text)
         self.assertIn("| against the base, bytes | +1 319 | +1 319 |  | +1 319 |", text)
 
+    def test_every_table_sums_to_its_total_with_what_only_the_base_has(self):
+        base = measured((OPEN_THEN, 100), ("_RNvCs9_3old4gone", 1500), (WRITE, 20))
+        head = measured((OPEN, 300), (WRITE, 20))
+        # The base's file has a section the head's has not, and less besides its code.
+        base["sections"][".gone"] = 2048
+        base["stripped"] = base["code"] + 9_000
+        text = size.native_report("fennec-server", head, base)
+        stripped, code = head["stripped"] - base["stripped"], head["code"] - base["code"]
+        self.assertEqual((stripped, code), (-300, -1300))
+        # The stripped file's rest moved the other way from its code.
+        self.assertIn("| against the base, bytes | -300 | -1 300 | +1 000 | -1 300 |", text)
+        sections = last_column(text, "| section |")
+        self.assertEqual(sections["`.gone`"], -2048)
+        self.assertEqual(sections["(no section: headers, tables, padding)"], +3048)
+        self.assertEqual(sum(sections.values()), stripped)
+        crates = last_column(text, "| crate |")
+        self.assertEqual(crates, {"old": -1500, "fennec_core": 200, "core": 0})
+        self.assertEqual(sum(crates.values()), code)
+        self.assertIn("Gone: old (-1 500).", text)
+        self.assertIn("old, -1 500 bytes, by module:", text)
+        self.assertEqual(last_column(text.split("old, -1 500 bytes, by module:")[1], "| module |"),
+                         {"`old`": -1500})
+
     def test_only_the_largest_movers_are_broken_down(self):
         crates = [f"_RNvNtCs{i}_6crate{i}1m1f" for i in range(8)]
         base = measured(*[(c, 10) for c in crates])
@@ -234,25 +306,9 @@ class Base(unittest.TestCase):
             f.write('[toolchain]\nchannel = "stable"\n')
         self.assertIsNone(size.pinned(root))
 
-    def runner(self, refuse):
-        """A stand-in for subprocess.run: records each cargo call's
-        toolchain and profile, fails a build by the toolchain `refuse`
-        names, and answers `rustc -V` by the toolchain asked for."""
-        calls = []
-
-        def run(cmd, env=None, **kw):
-            chain = (env or {}).get("RUSTUP_TOOLCHAIN")
-            if cmd[-1] == "-V":
-                return types.SimpleNamespace(stdout=f"rustc {chain or 'own'} (test)\n")
-            calls.append((chain, cmd[1], {k: v for k, v in env.items() if k.endswith("_STRIP")}))
-            if chain is not None and chain == refuse:
-                raise subprocess.CalledProcessError(101, cmd)
-            return types.SimpleNamespace(stdout="")
-        return run, calls
-
     def test_the_base_is_built_by_the_head_s_release_with_its_symbols(self):
         tree = self.tree("fenec-cli", "fenec-server")
-        run, calls = self.runner(refuse=None)
+        run, calls = runner(refuse=None)
         paths, how = size.build_base(tree, "/t", ["fennec-server", "fennec"], "1.100.0", run)
         self.assertEqual(calls, [("1.100.0", "build", {"CARGO_PROFILE_RELEASE_STRIP": "false"}),
                                  ("1.100.0", "build", {"CARGO_PROFILE_CLI_STRIP": "false"})])
@@ -262,7 +318,7 @@ class Base(unittest.TestCase):
 
     def test_a_base_that_does_not_build_with_it_is_built_by_its_own_and_said_so(self):
         tree = self.tree("fenec-server")
-        run, calls = self.runner(refuse="1.100.0")
+        run, calls = runner(refuse="1.100.0")
         paths, how = size.build_base(tree, "/t", ["fennec-server"], "1.100.0", run)
         self.assertEqual([c[0] for c in calls], ["1.100.0", None])
         self.assertIn("does not build with `rustc 1.100.0 (test)`", how)
@@ -282,9 +338,27 @@ class Base(unittest.TestCase):
 
     def test_the_native_library_is_built_as_its_shared_library(self):
         tree = self.tree("fennec-ffi")
-        run, calls = self.runner(refuse=None)
+        run, calls = runner(refuse=None)
         size.build_base(tree, "/t", ["fennec-ffi"], "1.100.0", run)
         self.assertEqual(calls, [("1.100.0", "rustc", {"CARGO_PROFILE_FFI_STRIP": "false"})])
+
+
+class Natives(unittest.TestCase):
+    def test_the_head_s_compiler_is_named_by_the_rule_its_build_runs_by(self):
+        # A RUSTUP_TOOLCHAIN the caller's shell exports, or rustup sets for a
+        # `make` under its proxy: the head is built by its own toolchain
+        # file all the same, and the note names that compiler, not the
+        # variable's.
+        run, calls = runner(refuse=None)
+        with mock.patch.dict(os.environ, RUSTUP_TOOLCHAIN="stable"), \
+                mock.patch.object(size, "measure_native", lambda path, root: measured((OPEN, 100))), \
+                mock.patch.object(size, "host", lambda: "aarch64-apple-darwin"), \
+                mock.patch.object(size, "pinned", lambda root: "1.100.0"):
+            text = size.natives(["fennec-server"], "v0.2.0", "v0.2.0", run=run)
+        self.assertEqual([c[0] for c in calls], [None, "1.100.0"])
+        self.assertIn("Built for `aarch64-apple-darwin`: the head by `rustc own (test)`, "
+                      "`v0.2.0` by `rustc 1.100.0 (test)` too, the head's release named for it: "
+                      "one compiler built both sides.", text)
 
 
 class Options(unittest.TestCase):

@@ -813,16 +813,36 @@ def pinned(root):
     return m.group(1) if m and re.fullmatch(r"\d+\.\d+\.\d+", m.group(1)) else None
 
 
-def build_native(root, target, name, toolchain=None, run=subprocess.run, features=None):
-    """The path of `name` built in `root` with its symbols kept, by the
-    toolchain named (rustup's RUSTUP_TOOLCHAIN) or else the tree's own, and
-    with `features` alone where they are given."""
-    package, profile, file = artifact(root, name)
-    env = dict(os.environ, CARGO_TARGET_DIR=target, **{f"CARGO_PROFILE_{profile.upper()}_STRIP": "false"})
+def toolchain_env(toolchain, **more):
+    """The environment a build by `toolchain` runs in, and the `rustc -V`
+    that names it: rustup's RUSTUP_TOOLCHAIN set to it, or else unset, so
+    that the tree's own rust-toolchain.toml decides -- not a variable the
+    caller's shell exports, or rustup sets for a `make` run under its proxy."""
+    env = dict(os.environ, **more)
     if toolchain:
         env["RUSTUP_TOOLCHAIN"] = toolchain
     else:
         env.pop("RUSTUP_TOOLCHAIN", None)
+    return env
+
+
+def compiler(root, toolchain, run=subprocess.run):
+    """The rustc a native build in `root` by `toolchain` takes, by the rule
+    that build runs by (`toolchain_env`)."""
+    tool = os.path.join(os.path.dirname(CARGO), "rustc") if os.path.dirname(CARGO) else "rustc"
+    try:
+        return run([tool, "-V"], cwd=root, env=toolchain_env(toolchain), capture_output=True, text=True,
+                   check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "an unknown rustc"
+
+
+def build_native(root, target, name, toolchain=None, run=subprocess.run, features=None):
+    """The path of `name` built in `root` with its symbols kept, by the
+    toolchain named or else the tree's own (`toolchain_env`), and with
+    `features` alone where they are given."""
+    package, profile, file = artifact(root, name)
+    env = toolchain_env(toolchain, CARGO_TARGET_DIR=target, **{f"CARGO_PROFILE_{profile.upper()}_STRIP": "false"})
     how = (["rustc", "-q", "-p", package, "--lib", "--profile", profile, "--crate-type", "cdylib"]
            if name in LIBRARIES else ["build", "-q", "-p", package, "--profile", profile])
     if features is not None:
@@ -835,29 +855,16 @@ def build_base(tree, target, names, toolchain, run=subprocess.run, features=None
     """`({name: path}, how)`: the base's builds, by the head's release where
     they build with it, else by the base's own toolchain file -- and the
     words that say which compiler built them."""
-    def compiler(toolchain):
-        env = dict(os.environ)
-        if toolchain:
-            env["RUSTUP_TOOLCHAIN"] = toolchain
-        else:
-            env.pop("RUSTUP_TOOLCHAIN", None)
-        tool = os.path.join(os.path.dirname(CARGO), "rustc") if os.path.dirname(CARGO) else "rustc"
-        try:
-            return run([tool, "-V"], cwd=tree, env=env, capture_output=True, text=True,
-                       check=True).stdout.strip()
-        except (OSError, subprocess.CalledProcessError):
-            return "an unknown rustc"
-
     failed = None
     if toolchain:
         try:
             paths = {n: build_native(tree, target, n, toolchain, run, features) for n in names}
-            return paths, (f"by `{compiler(toolchain)}` too, the head's release named for it: "
+            return paths, (f"by `{compiler(tree, toolchain, run)}` too, the head's release named for it: "
                            "one compiler built both sides")
         except subprocess.CalledProcessError:
-            failed = compiler(toolchain)
+            failed = compiler(tree, toolchain, run)
     paths = {n: build_native(tree, target, n, None, run, features) for n in names}
-    own = compiler(None)
+    own = compiler(tree, None, run)
     if failed:
         return paths, (f"by its own toolchain file's `{own}`, since it does not build with "
                        f"`{failed}`: the difference is the compiler's as well as the code's")
@@ -920,6 +927,8 @@ def attribute(symbols, start, size):
             text = renamed(symbol)
             crate, whole = next(((c, w) for pattern, c, w in UNMANGLED if pattern.search(text)), (None, False))
             rows.append((text, crate, crate, length, whole))
+    if inside and inside[0][0] > start:  # padding, or code no name marks: no crate's, so the rows sum to the code
+        rows.insert(0, ("(before the first symbol)", None, None, inside[0][0] - start, False))
     # An unmangled name with no crate between two of one C library's, no
     # Rust between them, is that library's.
     owner, gap = None, []
@@ -1062,6 +1071,11 @@ def native_report(name, head, base=None):
         v, was = head["sections"].get(k, 0), base["sections"].get(k, 0) if base else 0
         line = f"| `{k}` | {kb(v)} |"
         lines.append(line + (f" {kb(was)} | {d(v, was)} |" if base else ""))
+    # What no section listed holds -- the headers, Mach-O's link-edit data or
+    # the sections an ELF load leaves out, padding -- so the rows sum to the file.
+    rest = lambda m: m["stripped"] - sum(m["sections"].values())
+    lines.append(f"| (no section: headers, tables, padding) | {kb(rest(head))} |"
+                 + (f" {kb(rest(base))} | {d(rest(head), rest(base))} |" if base else ""))
 
     lines += embedded_report(head["embedded"], base["embedded"] if base else None)
 
@@ -1117,30 +1131,31 @@ def host():
         return "this machine"
 
 
-def natives(names, base_ref=None, called=None, features=None):
+def natives(names, base_ref=None, called=None, features=None, run=subprocess.run):
     """Markdown: each native build named, against the base's if one is
     given. The base is built in a worktree outside the repository, by the
     head's pinned release where it builds with it, every build of one
     report in one target directory; with `features`, each built with those
-    alone."""
+    alone. The head's compiler is named by the rule its build runs by."""
     out = os.path.join(ROOT, "target", "size-report")
-    head = {n: measure_native(build_native(ROOT, os.path.join(out, "native"), n, features=features), ROOT)
+    head = {n: measure_native(build_native(ROOT, os.path.join(out, "native"), n, run=run, features=features),
+                              ROOT)
             for n in names}
     toolchain = pinned(ROOT)
-    note = f"Built for `{host()}`: the head by `{rustc(ROOT)}`"
+    note = f"Built for `{host()}`: the head by `{compiler(ROOT, None, run)}`"
     base = {}
     if base_ref:
         # Outside the repository, as the module's base is (module_report).
         tree = os.path.join(tempfile.mkdtemp(prefix="fennec-size-base-"), "tree")
-        subprocess.run(["git", "worktree", "add", "--detach", "-f", tree, base_ref], check=True,
-                       cwd=ROOT, stdout=subprocess.DEVNULL)
+        run(["git", "worktree", "add", "--detach", "-f", tree, base_ref], check=True, cwd=ROOT,
+            stdout=subprocess.DEVNULL)
         try:
-            paths, how = build_base(tree, os.path.join(out, "native-base"), names, toolchain,
+            paths, how = build_base(tree, os.path.join(out, "native-base"), names, toolchain, run,
                                     features=features)
             base = {n: measure_native(p, tree) for n, p in paths.items()}
             note += f", `{called}` {how}"
         finally:
-            subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=ROOT)
+            run(["git", "worktree", "remove", "--force", tree], cwd=ROOT)
             shutil.rmtree(os.path.dirname(tree), ignore_errors=True)
     parts = []
     for n in names:
