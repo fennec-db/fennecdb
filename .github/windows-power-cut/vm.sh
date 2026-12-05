@@ -20,14 +20,17 @@
 #                        that, then the disk as of its last flush, which the
 #                        next cuts go on from. NEXT log: the boot after this
 #                        cut logs its disk's writes, for a lost cut next.
+#   vm.sh drill          the report a stuck guest leaves, made of the healthy
+#                        one the cuts are done with, its NMI too (watch.py)
 #   vm.sh state          what a guest a failed step left was doing, for the
-#                        run's artifact (watch.py)
+#                        run's artifact
 #   vm.sh summary        what every step found, for the run's summary page
 #
 # Exit 1 is a check's: a cut the server did not come through, or a step
-# after the install that failed. Exit 3 is the install's: the guest never
-# got as far as fennec, the rig's or the runner's failure, said so in the
-# summary (`NOT A CUT`) and never to be read as lost writes.
+# after the install that failed. Exit 3 is the rig's own: an install that
+# never got the guest as far as fennec (`NOT A CUT` in the summary), or the
+# drill's report failing -- the rig's or the runner's failure, said so and
+# never to be read as lost writes.
 set -euo pipefail
 VM=${VM:?}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -447,6 +450,27 @@ power_cut() {
     boot_check "$n" "$mode" "$cur" "$log" --commit
 }
 
+# The report a guest that did not arrive is read from, made of this one once
+# its cuts are done: every run walks the path a stall needs -- the monitor's
+# commands, the host's, the NMI -- and leaves a healthy guest's state in its
+# log to read a stuck one's against. A healthy Windows answers the NMI with a
+# bug check's screen, which is what makes a stuck guest's unchanged screen
+# mean its CPUs ran nothing; a run where it does not says so. The guest does
+# not come back from it. A report that fails is the rig's own failure.
+drill() {
+    if ! python3 "$HERE/watch.py" state --vm "$VM" --tag drill --nmi \
+            --note "a healthy guest after its last cut: the report a stuck one leaves, walked on it" > "$VM/drill.out" 2>&1; then
+        cat "$VM/drill.out"
+        say "RIG the drill of the stall report failed. The cuts above stand: this failure is the rig's own, and says nothing of fennec-server."
+        exit 3
+    fi
+    cat "$VM/drill.out"
+    say "DRILL $(tail -n 1 "$VM/drill.out")"
+    if ! tail -n 1 "$VM/drill.out" | grep -q 'After an NMI the screen changed'; then
+        say "DRILL a healthy guest did not answer the NMI with a screen of its own: on this runner a stuck guest's unchanged screen after one says nothing."
+    fi
+}
+
 # What a guest some step gave up on was doing, where watch.py's own wait did
 # not already say: a step the runner's timeout ended, a load that found no
 # server. Nothing to say of a guest that is gone or already told.
@@ -479,7 +503,7 @@ summary() {
 }
 
 case ${1:-} in
-    install | fennec | state | summary) "$1" ;;
+    install | fennec | drill | state | summary) "$1" ;;
     cut) shift; power_cut "$@" ;;
-    *) echo "usage: vm.sh install | fennec | cut N plain|lost plain|log | state | summary" >&2; exit 2 ;;
+    *) echo "usage: vm.sh install | fennec | cut N plain|lost plain|log | drill | state | summary" >&2; exit 2 ;;
 esac

@@ -159,6 +159,13 @@ jobs:
       - name: Cut 5, the disk as QEMU left it
         timeout-minutes: 15
         run: .github/windows-power-cut/vm.sh cut 5 plain plain
+      # The rig's own, the cuts done: the report a guest that did not arrive
+      # is read from (watch.py), made of this healthy one at every run, its
+      # NMI too, so a stall does not find the path broken and has a healthy
+      # guest's state to be read against. Exit 3 if the report fails.
+      - name: The report a stuck guest leaves, walked on this one (the rig's own)
+        timeout-minutes: 5
+        run: .github/windows-power-cut/vm.sh drill
       # A guest the failed step's own wait did not already tell of: what
       # QEMU's monitor and the host say it is doing, before QEMU is stopped.
       - name: What the guest was doing, if a step failed
@@ -189,6 +196,7 @@ jobs:
             ${{ env.VM }}/summary.txt
             ${{ env.VM }}/pulse.log
             ${{ env.VM }}/stall-*.txt
+            ${{ env.VM }}/state-*.txt
             ${{ env.VM }}/qemu*.log
             ${{ env.VM }}/state/
             ${{ env.VM }}/load-*.log

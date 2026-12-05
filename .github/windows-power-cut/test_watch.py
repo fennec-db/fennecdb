@@ -401,15 +401,26 @@ class Parts(unittest.TestCase):
             self.assertEqual(watch.main(base + ["--stuck", "30", "--", "sh", "-c", "echo ok"]), 0)
             self.assertEqual(watch.main(["state", "--vm", vm, "--tag", "end", "--proc", guest.proc]), 0)
             self.assertEqual(guest.nmis, 0)
+            # The drill every run ends with: the same report, and the NMI.
+            self.assertEqual(watch.main(["state", "--vm", vm, "--tag", "drill", "--nmi", "--note", "a healthy guest",
+                                         "--proc", guest.proc]), 0)
+            self.assertEqual(guest.nmis, 1)
+            self.assertEqual(out.getvalue().splitlines()[-1],
+                             "STATE drill: QEMU says the guest is `running`; over 0 s its 2 CPUs ran 0.0 cpu-s "
+                             "(0 halted, 2 at the instruction they were at) and its drives completed 0 I/Os. "
+                             "After an NMI the screen changed.")
             # A probe that never answers, and no patience: stuck at the first look.
             self.assertEqual(watch.main(base + ["--stuck", "0", "--", "sh", "-c", "exit 1"]), 1)
         self.assertIn("ssh up after 0s", out.getvalue())
         self.assertIn("STALL boot: nothing moved for 0s, 0s in", out.getvalue())
-        with open(os.path.join(vm, "stall-end.txt")) as f:
+        with open(os.path.join(vm, "state-end.txt")) as f:
             kept = f.read()
         self.assertIn("STATE end: the guest as the rig's failed step left it", kept)
         self.assertIn("QEMU says the guest is `running`;", kept)
-        self.assertEqual(guest.nmis, 1)
+        self.assertNotIn("AFTER NMI", kept)
+        with open(os.path.join(vm, "state-drill.txt")) as f:
+            self.assertIn("AFTER NMI: the screen changed", f.read())
+        self.assertEqual(guest.nmis, 2)
 
 if __name__ == "__main__":
     unittest.main()

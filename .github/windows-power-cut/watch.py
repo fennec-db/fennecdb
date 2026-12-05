@@ -3,7 +3,7 @@
 `wait_ssh`), and what it keeps of a guest that never arrives.
 
     watch.py wait --vm DIR --tag T --limit S --every S --stuck S [--press S] -- PROBE...
-    watch.py state --vm DIR --tag T
+    watch.py state --vm DIR --tag T [--note TEXT] [--nmi]
 
 `wait` runs PROBE (a command over SSH) every five seconds until it prints
 `ok`, and every `--every` seconds looks at the guest through QEMU's monitor
@@ -36,9 +36,12 @@ kernel that still runs code answers with a screen of its own: the last line
 says whether it did. The report is printed too, since a run's log outlives
 its artifact.
 
-`state` writes that report for a guest some other step of the rig gave up
-on, without the NMI. The standard library alone; test_watch.py holds it, run
-by ci.yml's fmt job.
+`state` writes that report (`DIR/state-T.txt`) of a guest no wait gave up
+on: one some other step of the rig failed over, and, with `--nmi`, the
+healthy guest every run ends with (vm.sh's `drill`) -- the path a stall
+needs walked by every run, a healthy guest's state there to read a stuck
+one's against, and the NMI's answer seen where one is known to be due. The
+standard library alone; test_watch.py holds it, run by ci.yml's fmt job.
 """
 
 import argparse
@@ -598,6 +601,8 @@ def main(argv=None):
     state = sub.add_parser("state")
     state.add_argument("--vm", required=True)
     state.add_argument("--tag", required=True)
+    state.add_argument("--note", default="the guest as the rig's failed step left it")
+    state.add_argument("--nmi", action="store_true")
     for command in (wait, state):
         # The host's /proc, or a test's stand-in, which also keeps the
         # report from the host's own commands.
@@ -605,11 +610,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.command == "state":
-        lines = [f"STATE {args.tag}: the guest as the rig's failed step left it"]
-        report(args.vm, lines, args.proc)
-        with open(os.path.join(args.vm, f"stall-{args.tag}.txt"), "w") as f:
+        lines = [f"STATE {args.tag}: {args.note}"]
+        digest = report(args.vm, lines, args.proc, nmi=args.nmi)
+        with open(os.path.join(args.vm, f"state-{args.tag}.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
+        print(f"::group::state-{args.tag}.txt", flush=True)
         print("\n".join(lines), flush=True)
+        print("::endgroup::", flush=True)
+        # The last line is the one vm.sh's summary keeps.
+        print(f"STATE {args.tag}: {digest}", flush=True)
         return 0
 
     def probe():
