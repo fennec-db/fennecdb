@@ -1358,6 +1358,10 @@ and for `fennec mcp`, waiting on a model (16.3 KB of the released binary,
 measured before `mcp`). Not the importer, whose SQLite import of
 200 000 rows took 285 ms against 251 for 32.6 KB, nor the root crate, which
 built for size made the binary 129 KB larger (`make size-report BIN=fennec`).
+In `ffi` no crate is: the parser and fennec-abi, built for size, took 131
+and 98 KB off the native library and cost a put 16-21% and a replica's
+change of one row 17%
+([native-and-sync.md](native-and-sync.md#where-the-librarys-bytes-went)).
 Both binaries hold 72 KB of the standard library's backtrace symbolizer
 (`gimli`, `addr2line`, `rustc_demangle`, `object`), which only a nightly
 `build-std` leaves out.

@@ -161,8 +161,10 @@ compiler of their day -- are within 0.7% of the same code built here:
 The tables are aarch64-apple-darwin's, the machine the reports ran on; iOS's
 arm64 slice is the same code linked for another platform (2 566 432 ->
 3 042 696 bytes, v0.1.12's release to v0.2.0's). Android's and Linux's
-libraries, with the JNI functions, were not split: this Mac has no NDK, and
-Docker on it builds only arm64 Linux, which CI does not measure. The
+libraries, with the JNI functions, were not split: this Mac has no NDK,
+Docker on it is an arm64 machine, whose Linux library CI does not measure,
+and x86_64 Linux's under emulation was not tried beside the benchmarks
+below. The
 x86_64 slices grew more, macOS Intel's 1 877 680 -> 3 310 976 bytes from
 v0.1.8's release to v0.2.0's against arm64's 1 759 104 -> 3 033 680, which
 no table here splits.
@@ -208,6 +210,47 @@ In every build: SQL's spellings ([fennecql.md](fennecql.md)), the
 compaction, pinned reads, a block undone through a panic, the checksums,
 exact numbers, the zones' table and the sync -- and the unwind tables,
 which the library keeps on purpose.
+
+**No crate of the library is built for size: the two that could be cost
+what an app does.** A profile sets a crate's opt-level, not a module's
+(`#[optimize(size)]` is unstable in rustc 1.100.0). fennec-core runs every
+call, its cold parts -- the named statements' 140 KB, the compaction, the
+zones -- in the crate with the engine; fennec-ffi is the root, the opt-level
+the link-time optimisation runs at, and its entry points; the standard
+library comes built. That left the parser and fennec-abi, each tried at
+`opt-level = "z"` in `[profile.ffi]` (a `--config` file naming
+`[profile.ffi.package.<crate>]`), the library stripped by the profile:
+
+| at `z` | the library, bytes | saved | what it cost |
+| --- | ---: | ---: | --- |
+| (as it ships) | 3 183 840 | | |
+| fennec-ql | 3 052 688 | 131 152 (4.1%) | the parser's code halved (fennec_ql 254.8 -> 128.7 KB); a put 16-21% slower in four rounds of five, reads beside a writer 24% fewer: every call's text is parsed (`fennec_abi::prepare`; `fennec.h` has no prepared statement) |
+| fennec-abi | 3 085 680 | 98 160 (3.1%) | its own code 176.9 -> 107.9 KB and 26.7 KB of fennec-core's it instantiates (`declared`); a replica's change of one text row 17% slower, of 100 rows 11%, a seed 5-7% |
+| both | 2 937 904 | 245 936 (7.7%) | both |
+
+The benchmarks were built in the `ffi` profile as each build's library was
+(`cargo build --profile ffi -p fennec-ffi --example ffi_bench`, `-p
+fennec-abi --example sync_bench`: `make ffi-bench` and `make sync-bench`
+build `release`, which `[profile.ffi]`'s overrides do not reach) and run in
+six rounds, the four builds' runs of each benchmark side by side, their
+order turned each round, each run started under a one-minute load of 3
+(2.13 to 2.99 at the starts; a Docker VM of another session's took three
+cores as they began), on this Mac. In rounds 2 to 6 the library's `put
+alone` took 2.42-2.46 us at the median with the parser built for size
+against 2.00-2.42 as it ships, every round slower but one (1.16-1.21 times
+the same round's), and reads beside a writer 268-275 k/s against 347-367;
+with fennec-abi built for size the sync's change of one text row took
+3.3-3.4 us against 2.9 in every round, a row of a 100-row change 1.0
+against 0.9, a seed of 10 000 text rows 14.2-14.5 ms against 13.1-13.7 and
+of 128-dim rows 69.5-72.4 against 67.2-68.9, while the library's own
+calls stayed within their spread (`put alone` 1.96-2.38 us). Round 1 ran
+its first two builds, the shipped one's and the parser's, 2-3 times slower
+than every later round -- `put alone` 6.17 and 7.08 us, the sync
+benchmark's engine-alone row 2.9 us against 1.5-1.7 -- so no figure was
+read from it. A win is taken only inside the runs' own spread: none was.
+What would make one is the cold code in a crate of its own -- the named
+statements' definitions and records, SQL's spellings -- or a per-function
+opt-level once Rust has one.
 
 ## Sync core
 
