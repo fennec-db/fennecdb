@@ -120,7 +120,8 @@ jobs:
           retention-days: 7
 
   # The browser module: what each feature weighs (one, `geo`, both ways),
-  # where its bytes go, and its speed in Node with the index and without.
+  # where its bytes go, its speed in Node with the index and without, and
+  # in the runner image's own Chrome and Firefox, installed by no step here.
   wasm:
     name: bench smoke (browser module)
     runs-on: ubuntu-latest

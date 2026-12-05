@@ -700,14 +700,21 @@ file-bench find them (`CHROME_PATH`, `FIREFOX_PATH`, the system's,
 puppeteer's cache; Firefox on a Mac without one comes from `npm ci` in
 `web/browser` and `npx @puppeteer/browsers install firefox@stable --path
 ~/.cache/puppeteer`: 161.0.1's was a 167 MB download, 527 MB unpacked).
-The page asks the server for its step
+Each browser's files are read before
+its first launch (`serve.warm`, [as every browser step's
+are](conventions.md#browsers)), so a cold disk's start is not spent inside
+the first step's bound. The page asks the server for its step
 (`POST /next`), runs it in a dedicated worker -- where a page keeps its
 database -- posts what it measured (`POST /result`) and loads itself
 again; the server hands out the next step when the answer comes, never
 after a time. A step that answers nothing within its bound (900 s, a
 hang's and not a measurement's; 120 s short) or whose browser exits is
 failed, the browser started again over the same profile, and the run goes
-on to the next step.
+on to the next step. The browser runs in a session of its own, so that a
+stop ends its every process; a SIGTERM or SIGHUP to the harness -- the
+smoke's stop of a step, a closed terminal -- ends it through its
+`finally`s as Ctrl-C does (`serve.ends_on_signals`), which stop the
+browser, where the default handler had left it running over its profile.
 
 **The cells.** A row is family `browser`, cell
 `<browser>_<version>:<operation>:<size>` (the version the binary's
@@ -722,13 +729,19 @@ on to the next step.
 - `image_idb`, `image_opfs`: the first image of a database loaded from
   file-bench's rows (`image.js`, which `file-worker.js` imports, 61 000
   rows for 32 MB and 190 625 for 100), around `persist` into IndexedDB and
-  `openFile` into a file of the origin private file system.
+  `openFile` into a file of the origin private file system. The image is
+  built once a run and each store is tried on its own, the database loaded
+  into a module of its own for each, so that one store's refusal -- 100 MB
+  past IndexedDB's quota, say -- fails its own cell and neither fails the
+  other's nor drops its time.
 - `restore_idb`, `restore_opfs`: that image brought back in a page loaded
   afresh. The clock starts in its worker once `Fennec.open` has
   instantiated an empty module, as `restore` or `openFile` is called, and
   stops when the first query, `get docs count`, has answered -- its count
   held to the rows put, so a load that answered early would fail, not
-  measure less.
+  measure less. A store that kept no image in a run has its restore
+  failed `NoImage` and never handed to a page: the image's cell carries
+  why, and a restore of nothing would only say `not found`.
 
 **Why a restore starts from a reload.** In the page that built or stored
 the image, the module's memory holds it -- a WebAssembly memory never
