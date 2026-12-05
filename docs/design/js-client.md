@@ -680,6 +680,110 @@ What it found, fixed with it:
   names as the origin out of room. Either way the write is refused, every
   later one too, and the file opened again holds every answered write.
 
+### Measured in real browsers
+
+`make file-bench` (`crates/fennec-bench/browser/`: `file.html`,
+`file-worker.js`, `serve.py`) measures what keeping a database costs a
+page, in one browser a run. How fast the module answers in a page was
+measured in Node alone (`make wasm-speed`), and how long a page takes to
+get its database back only as file-bench's `restore` right after its
+`persist`, in the page that had built the image. `make browser-speed`
+(`speed.html`, `speed-worker.js`, `speed.py`, 1.0's P12) measures both in
+headless Chrome and Firefox and writes them to
+`crates/fennec-bench/results/browser.tsv`, which `site/build.py` reads as
+every other family.
+
+**The harness.** `speed.py` serves the repository with `serve.py`'s
+server, on port 0, its address read from the socket it bound, and launches
+each browser in turn over a profile of its own, found as `run.mjs` and
+file-bench find them (`CHROME_PATH`, `FIREFOX_PATH`, the system's,
+puppeteer's cache; Firefox on a Mac without one comes from `npm ci` in
+`web/browser` and `npx @puppeteer/browsers install firefox@stable --path
+~/.cache/puppeteer`: 161.0.1's was a 167 MB download, 527 MB unpacked).
+Each browser's files are read before
+its first launch (`serve.warm`, [as every browser step's
+are](conventions.md#browsers)), so a cold disk's start is not spent inside
+the first step's bound. The page asks the server for its step
+(`POST /next`), runs it in a dedicated worker -- where a page keeps its
+database -- posts what it measured (`POST /result`) and loads itself
+again; the server hands out the next step when the answer comes, never
+after a time. A step that answers nothing within its bound (900 s, a
+hang's and not a measurement's; 120 s short) or whose browser exits is
+failed, the browser started again over the same profile, and the run goes
+on to the next step. The browser runs in a session of its own, so that a
+stop ends its every process; a SIGTERM or SIGHUP to the harness -- the
+smoke's stop of a step, a closed terminal -- ends it through its
+`finally`s as Ctrl-C does (`serve.ends_on_signals`), which stop the
+browser, where the default handler had left it running over its profile.
+
+**The cells.** A row is family `browser`, cell
+`<browser>_<version>:<operation>:<size>` (the version the binary's
+`--version` gives), metric `ms`:
+
+- `build`, `near`, `filter`, `match`, `json`, `put`, `put_json`: the work
+  `make wasm-speed` runs, from `crates/fennec-wasm/workload.mjs`, which
+  `speed.mjs` and the worker both import -- no operation is written twice,
+  and both hand the module over as bytes. The clock is the workload's own:
+  `performance.now()` around each operation, the best of its rounds, a
+  `near` the mean of 200 queries, `build` the whole build once.
+- `image_idb`, `image_opfs`: the first image of a database loaded from
+  file-bench's rows (`image.js`, which `file-worker.js` imports, 61 000
+  rows for 32 MB and 190 625 for 100), around `persist` into IndexedDB and
+  `openFile` into a file of the origin private file system. The image is
+  built once a run and each store is tried on its own, the database loaded
+  into a module of its own for each, so that one store's refusal -- 100 MB
+  past IndexedDB's quota, say -- fails its own cell and neither fails the
+  other's nor drops its time.
+- `restore_idb`, `restore_opfs`: that image brought back in a page loaded
+  afresh. The clock starts in its worker once `Fennec.open` has
+  instantiated an empty module, as `restore` or `openFile` is called, and
+  stops when the first query, `get docs count`, has answered -- its count
+  held to the rows put, so a load that answered early would fail, not
+  measure less. A store that kept no image in a run has its restore
+  failed `NoImage` and never handed to a page: the image's cell carries
+  why, and a restore of nothing would only say `not found`.
+
+**Why a restore starts from a reload.** In the page that built or stored
+the image, the module's memory holds it -- a WebAssembly memory never
+shrinks -- and IndexedDB's connection and the file's handles are that
+page's, open and warm; a restore there measures a page that never left. A
+visitor's restore is the page coming back, so each step runs in a page of
+its own, and a restore in one that holds nothing but an empty module. The
+module's start is outside the clock: served `no-store`, as the bench
+serves it so that a run never takes the run before's module, it is
+fetched and compiled at every load, which a visitor's cached module is
+not, and it does not grow with the image. What stays warm is the
+operating system's page cache, the image written a second before; dropping
+it is root's, and a restore after the machine started cold also reads the
+disk.
+
+**Runs and failures.** Three runs a cell, each its own run id --
+`<RECORD>-<n>`, the time's by default -- which the pages' medians take; the
+full run does not start above a one-minute load of `QUIET_LOAD` (1.5). A
+cell that failed is `failed` 1 and `error_<name>` 1 (its message printed),
+which no median counts: a 100 MB image a browser cannot keep or restore --
+its quota, its memory -- is a finding, its cell carrying the error, never a
+smaller image. `SHORT=1` runs every cell once at a size of seconds (1 000
+x 128 vectors, 2 000 rows, a 1 and a 3 MB image) and records only into
+`RECORD_DIR`, never the committed file: a figure measured small is no
+figure. It is a step of `make bench-smoke`'s `wasm` group, each browser's
+every cell recorded and none failed (`tools/bench_smoke.py`,
+[the smoke run](benchmarks.md#the-smoke-run)).
+
+Safari is no column yet. `serve.py` opens it by name, as file-bench's
+`BROWSER=safari` does: in the user's own profile, in a window nothing
+here closes, and a step that hangs cannot be ended and its browser started
+again. A column of its own needs safaridriver, as `run.mjs` drives it,
+which is more than this harness costs today.
+
+The short run took 5 s for both browsers (Chrome 158.0.8127.108, Firefox
+161.0.1) on the Apple M1 at a load of 5, three times, each ending the
+same: 30 cells, none failed. By its arithmetic -- the speed step about 4 s
+a run at the full size, the images about 60 ms a megabyte to build, a
+restore well under a second -- the full run is two to three minutes for
+both browsers. No figure is published from it yet: the first full run on
+a quiet machine lands the rows, and the pages' figures with them.
+
 ## Durable Objects
 
 **A Durable Object keeps a database as a file would** (`integrations/cloudflare`,

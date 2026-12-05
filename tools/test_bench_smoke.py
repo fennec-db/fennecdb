@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -272,6 +273,227 @@ class Synthetic(unittest.TestCase):
             for name in made:
                 with open(os.path.join(d, name), "rb") as a, open(os.path.join(committed, name), "rb") as b:
                     self.assertEqual(a.read(), b.read(), name)
+
+
+BROWSER_DIR = os.path.join(REPO, "crates", "fennec-bench", "browser")
+sys.path.insert(0, BROWSER_DIR)
+import serve  # noqa: E402
+import speed  # noqa: E402
+
+
+class BrowserSpeed(unittest.TestCase):
+    """`browser-speed`'s harness (crates/fennec-bench/browser/speed.py): the
+    cells the smoke asks of it are the ones it writes, a run's rows go under
+    their own run id, a failed cell is recorded failed -- one store's
+    refusal in its own cells alone -- and a short run's rows never reach the
+    committed results; serve.py's `launch` reads a browser before starting
+    it, and a harness stopped as the smoke stops a step stops its browser."""
+
+    def test_the_cells_the_smoke_asks_for_are_the_ones_written(self):
+        work = read("crates", "fennec-wasm", "workload.mjs")
+        names = re.findall(r"^  \['\w+', '(\w+)', ", work, re.M)
+        self.assertEqual(len(names), 7)
+        written = set(names) | {f"{kind}_{s}" for kind in ("image", "restore") for s in speed.STORES}
+        self.assertEqual(set(bench_smoke.BROWSER_CELLS), written)
+
+    def test_each_restore_follows_its_own_image(self):
+        steps = speed.plan("short", 2, (1, 3))
+        self.assertEqual([s["id"] for s in steps], list(range(len(steps))))
+        self.assertEqual([s["run"] for s in steps if s["kind"] == "speed"], [1, 2])
+        tail = [(s["kind"], s.get("store"), s.get("mb"), s.get("run")) for s in steps if s["kind"] != "speed"]
+        want = [(k, st, mb, r) for mb in (1, 3) for r in (1, 2)
+                for k, st in (("image", None), ("restore", "idb"), ("restore", "opfs"))]
+        self.assertEqual(tail, want + [("empty", None, None, None)])
+        for s in steps:
+            if s["kind"] == "restore":
+                image = steps[s["image"]]
+                self.assertEqual((image["kind"], image["mb"], image["run"]), ("image", s["mb"], s["run"]))
+
+    def results(self, steps, failed=None):
+        out = {}
+        for s in steps:
+            if s["id"] == failed:
+                out[s["id"]] = {"error": {"name": "QuotaExceededError", "message": "the quota"}}
+            elif s["kind"] == "speed":
+                out[s["id"]] = {"result": {"cells": [["near", "1000x128", 0.25]]}}
+            elif s["kind"] == "image":
+                out[s["id"]] = {"result": {"kept": {"idb": {"ms": 14.0}, "opfs": {"ms": 7.5}}}}
+            elif s["kind"] == "restore":
+                out[s["id"]] = {"result": {"ms": 9.0}}
+            else:
+                out[s["id"]] = {"result": {}}
+        return out
+
+    def test_a_failed_cell_is_recorded_failed_with_its_error(self):
+        steps = speed.plan("short", 1, (1,))
+        failed = next(s["id"] for s in steps if s["kind"] == "restore" and s["store"] == "opfs")
+        rows, errors = speed.rows_of("chrome_1.2", steps, self.results(steps, failed))
+        cell = "chrome_1.2:restore_opfs:1_mb"
+        self.assertIn((cell, "failed", "1"), rows[1])
+        self.assertIn((cell, "error_QuotaExceededError", "1"), rows[1])
+        self.assertNotIn((cell, "ms"), [(c, m) for c, m, _ in rows[1]])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("the quota", errors[0])
+        self.assertIn(("chrome_1.2:restore_idb:1_mb", "ms", "9.0"), rows[1])
+        self.assertIn(("chrome_1.2:image_opfs:1_mb", "ms", "7.5"), rows[1])
+
+    def answered(self, steps, image):
+        """`steps` handed out by a Turn and answered as a page would, each
+        image step with `image`: what was handed out, and the turn."""
+        turn, handed = speed.Turn(steps), []
+        with contextlib.redirect_stdout(io.StringIO()):
+            while True:
+                step = turn.posted("/next", {})
+                if step["kind"] == "done":
+                    return handed, turn
+                handed.append((step["kind"], step.get("store")))
+                result = {"speed": {"cells": [["near", "1000x128", 0.25]]}, "image": image,
+                          "restore": {"ms": 9.0}}.get(step["kind"], {})
+                turn.posted("/result", {"id": step["id"], "result": result})
+
+    def test_one_stores_refusal_is_its_own_cells_alone(self):
+        """A store that refused its image fails its own image cell, and its
+        restore is failed `NoImage` without the page being handed it; the
+        other store's image and restore are measured."""
+        for refusing, keeping in (("idb", "opfs"), ("opfs", "idb")):
+            refusal = {"name": "QuotaExceededError", "message": "the quota\n  at persist"}
+            steps = speed.plan("short", 1, (3,))
+            handed, turn = self.answered(steps, {"kept": {refusing: {"error": refusal}, keeping: {"ms": 7.5}}})
+            self.assertEqual(handed, [("speed", None), ("image", None), ("restore", keeping), ("empty", None)])
+            rows, errors = speed.rows_of("chrome_1.2", steps, turn.results)
+            cell = "chrome_1.2:{}_{}:3_mb".format
+            self.assertEqual(sorted(rows[1]), sorted([
+                ("chrome_1.2:near:1000x128", "ms", "0.25"),
+                (cell("image", refusing), "failed", "1"),
+                (cell("image", refusing), "error_QuotaExceededError", "1"),
+                (cell("image", keeping), "ms", "7.5"),
+                (cell("restore", refusing), "failed", "1"),
+                (cell("restore", refusing), "error_NoImage", "1"),
+                (cell("restore", keeping), "ms", "9.0"),
+            ]), refusing)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(errors[0].startswith(cell("image", refusing) + ": QuotaExceededError: the quota"), errors)
+            self.assertIn(f"no image was kept in {refusing}: QuotaExceededError: the quota", errors[1])
+
+    def test_an_image_step_that_failed_whole_runs_no_restore(self):
+        """An image step that never answered fails both stores' image cells
+        with its error, and both restores `NoImage`, handed to no page."""
+        steps = speed.plan("short", 1, (3,))
+        turn = speed.Turn(steps)
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):  # the speed step answered, the image step given up on
+                step = turn.posted("/next", {})
+                if step["kind"] == "speed":
+                    turn.posted("/result", {"id": step["id"], "result": {"cells": []}})
+            self.assertEqual(step["kind"], "image")
+            turn.fail(step["id"], "NoAnswer", "no answer in 120 s")
+        self.assertEqual(turn.posted("/next", {})["kind"], "empty")
+        rows, errors = speed.rows_of("firefox_9", steps, turn.results)
+        names = {(c.split(":")[1], m) for c, m, _ in rows[1] if m.startswith("error_")}
+        self.assertEqual(names, {("image_idb", "error_NoAnswer"), ("image_opfs", "error_NoAnswer"),
+                                 ("restore_idb", "error_NoImage"), ("restore_opfs", "error_NoImage")})
+        self.assertEqual(len(errors), 4)
+
+    def test_a_browser_is_read_before_it_is_launched(self):
+        """`launch` reads every file of the browser's own directory before
+        starting it, once a binary (docs/design/conventions.md#browsers),
+        and passes over a directory that is not the browser's own."""
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d)  # as `warm` names its files: macOS's /var is /private/var
+            own = os.path.join(d, "chrome-linux64")
+            os.makedirs(os.path.join(own, "locales"))
+            files = {os.path.join(own, n) for n in ("chrome", "resources.pak", os.path.join("locales", "en-US.pak"))}
+            for f in files:
+                with open(f, "wb") as out:
+                    out.write(b"x" * 3000)
+            wrapper = os.path.join(d, "bin", "google-chrome")
+            os.makedirs(os.path.dirname(wrapper))
+            with open(wrapper, "w", encoding="utf-8") as out:
+                out.write(f"#!/bin/sh\nexec {own}/chrome \"$@\"\n")
+            for exe in (os.path.join(own, "chrome"), wrapper):
+                os.chmod(exe, 0o755)
+            order = []
+
+            def recording(path, *args, **kwargs):
+                order.append(("read", path))
+                return open(path, *args, **kwargs)
+
+            def popen(args, **_):
+                order.append(("launch", args[0]))
+                return mock.Mock()
+
+            for exe, read in ((os.path.join(own, "chrome"), files), (wrapper, set())):
+                order.clear()
+                with mock.patch.object(serve, "open", recording, create=True), \
+                        mock.patch.object(serve.subprocess, "Popen", popen), \
+                        mock.patch.object(serve, "WARMED", set()), \
+                        mock.patch.object(serve, "ends_on_signals"), \
+                        mock.patch.dict(os.environ, {"CHROME": exe}):
+                    serve.launch("http://localhost:1/", d, "chrome")
+                    serve.launch("http://localhost:1/", d, "chrome")
+                self.assertEqual({p for k, p in order if k == "read"}, read, exe)
+                self.assertEqual(order[len(read):], [("launch", exe), ("launch", exe)], exe)
+
+    def test_a_stopped_harness_stops_its_browser(self):
+        """A harness stopped as bench_smoke.py stops a step -- SIGTERM to its
+        process group -- stops the browser it launched in a session of its
+        own, file-bench's (serve.py) and browser-speed's (speed.py's
+        `run_browser`) alike: a stand-in that never answers stays up."""
+        speed_turn = ("import sys, threading; sys.path.insert(0, sys.argv[1]); import serve, speed\n"
+                      "server = serve.Bound(('127.0.0.1', 0), serve.Handler)\n"
+                      "threading.Thread(target=server.serve_forever, daemon=True).start()\n"
+                      "origin = 'http://localhost:%d' % server.server_address[1]\n"
+                      "speed.run_browser(server, origin, 'chrome', speed.plan('short', 1, (1,)), 300)\n")
+        for name, args in (("serve.py", [sys.executable, os.path.join(BROWSER_DIR, "serve.py")]),
+                           ("speed.py", [sys.executable, "-c", speed_turn, BROWSER_DIR])):
+            with tempfile.TemporaryDirectory() as d:
+                said = os.path.join(d, "pid")
+                standin = os.path.join(d, "chrome")
+                with open(standin, "w", encoding="utf-8") as f:
+                    f.write(f"#!/bin/sh\necho $$ > {said}.part && mv {said}.part {said}\nexec sleep 3017\n")
+                os.chmod(standin, 0o755)
+                runner = bench_smoke.Runner("make", d)
+                env = {"CHROME": standin, "BROWSER": "chrome"}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    t = threading.Thread(target=runner.call, args=(args,), kwargs={"env": env})
+                    t.start()
+                    until = time.monotonic() + 60
+                    while not os.path.exists(said):
+                        self.assertTrue(t.is_alive(), f"{name} ended before launching")
+                        self.assertLess(time.monotonic(), until, f"{name} never launched its browser")
+                        time.sleep(0.01)
+                    with open(said, encoding="utf-8") as f:
+                        pid = int(f.read())
+                    runner.stop()
+                    t.join(60)
+                self.assertFalse(t.is_alive(), name)
+                left = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+                if left.stdout.strip() == "sleep 3017":
+                    os.kill(pid, 9)  # ours, outliving its harness
+                    self.fail(f"{name} stopped, its browser (pid {pid}) left running")
+
+    def test_each_run_is_its_own_run_id(self):
+        steps = speed.plan("short", 3, (1,))
+        rows, _ = speed.rows_of("firefox_9", steps, self.results(steps))
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            speed.record(rows, "b", d)
+            lines = [line.split("\t") for line in read(d, "browser.tsv").splitlines()]
+        self.assertEqual(lines[0], HEAD.strip().split("\t"))
+        runs = {f[0] for f in lines[1:]}
+        self.assertEqual(runs, {"b-1", "b-2", "b-3"})
+        for run in runs:
+            cells = {f[5] for f in lines[1:] if f[0] == run}
+            self.assertEqual(len(cells), 5, run)  # near, two images, two restores
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            speed.record(speed.rows_of("firefox_9", speed.plan("short", 1, (1,)),
+                                       self.results(speed.plan("short", 1, (1,))))[0], "s", d)
+            self.assertEqual({f.split("\t")[0] for f in read(d, "browser.tsv").splitlines()[1:]}, {"s"})
+
+    def test_a_short_run_never_records_into_the_committed_results(self):
+        for argv in (["--short", "--record", "x"], ["--short", "--record", "x", "--results", speed.RESULTS]):
+            with self.assertRaises(SystemExit) as e:
+                speed.main(argv)
+            self.assertIn("committed results", str(e.exception.code), argv)
 
 
 if __name__ == "__main__":

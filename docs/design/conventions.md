@@ -321,9 +321,10 @@ restore, so a run's log says whether the cache served it.
 A step that launches a browser reads its own files first, or a cold
 runner's disk spends 5 to 20 s of the launcher's wait (`waiting for
 dynamic debugging port`): the studio's harness (`warm`),
-`examples/{shop,analytics}/scripts/warm-chrome.mjs` and
-`web/browser/run.mjs` (Chrome's and Firefox's, `warm`) do; a longer wait
-only moves the bound.
+`examples/{shop,analytics}/scripts/warm-chrome.mjs`,
+`web/browser/run.mjs` (Chrome's and Firefox's, `warm`) and
+`crates/fennec-bench/browser/serve.py`'s `launch` (file-bench's and
+browser-speed's, `warm`) do; a longer wait only moves the bound.
 
 A test of what a page keeps across a reload (`web/browser/`) has the page
 run its suite itself, its state kept between loads by the server that

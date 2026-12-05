@@ -60,6 +60,10 @@ PANIC = r"panicked at"
 # A mode of `quant`, whole: its build line, a line a beam, the filtered set's.
 QUANT_MODE = r"(?m)^%s +build .*\n(?: +ef .*\n){3} +g = one of "
 OPEN_FILE = "open-5000.fennec"
+# `browser-speed`'s cells, each of which every browser it runs must record.
+BROWSERS = ("chrome", "firefox")
+BROWSER_CELLS = ("build", "near", "filter", "match", "json", "put", "put_json",
+                 "image_idb", "image_opfs", "restore_idb", "restore_opfs")
 
 
 class Step:
@@ -147,6 +151,11 @@ def steps(out):
         Step("size-report", "wasm"),
         Step("wasm-speed", "wasm"),
         Step("wasm-exact-speed", "wasm", env={"ROWS": "1000"}),
+        # The same work in real browsers, and a small image kept and
+        # restored, every cell once in headless Chrome and Firefox: each
+        # browser's every cell recorded, none failed.
+        Step("browser-speed", "wasm", ["SHORT=1"],
+             records={"browser": [rf"^{b}_[\d.]+:{op}:" for b in BROWSERS for op in BROWSER_CELLS]}),
     ]
 
 
