@@ -185,6 +185,36 @@ class Pages(unittest.TestCase):
         self.assertAlmostEqual(sizes["sz:share:own:rest"], 100 * sizes["sz:own:rest"] / sizes["sz:code"])
         self.assertEqual(unit["sz:share:std:rest"], "%")
 
+    def test_what_ran_over_data_larger_than_memory_is_named_as_the_results_hold_it(self):
+        # A sentence saying what ran over data larger than memory names the
+        # workloads results/ycsb_larger.tsv holds, and where it stands beside
+        # the six workloads and the four other systems it says the runs were
+        # fennecdb's alone: the YCSB page's kicker once called them "the
+        # same" as the grid's.
+        workloads, systems = set(), set()
+        with open(os.path.join(build.RESULTS_DIR, "ycsb_larger.tsv")) as f:
+            for line in f.read().splitlines()[1:]:
+                cell = line.split("\t")[5].split(":")
+                systems.add(cell[0])
+                if re.fullmatch(r"[A-F]", cell[2]):
+                    workloads.add(cell[2])
+        self.assertEqual(systems, {"server-docker", "fennec"})
+        *rest, last = sorted(workloads)
+        named = f"{', '.join(rest)} and {last}" if rest else last
+
+        def text(rel):
+            with open(os.path.join(build.REPO, rel)) as f:
+                return " ".join(f.read().split())
+
+        ycsb = text("site/content/docs/benchmarks-ycsb.html")
+        kicker = re.search(r'<p class="kicker">(.*?)</p>', ycsb).group(1)
+        self.assertIn(f"for fennecdb alone, {named} over data the memory cannot hold", kicker)
+        description = re.search(r"description: (.*?) -->", ycsb).group(1)
+        self.assertIn("fennecdb as a general database on", description)
+        self.assertIn(f", and {named} over live data", description)
+        self.assertIn(f"and {named} over live data", text("site/content/docs/benchmarks.html"))
+        self.assertIn(f"for fennecdb alone, YCSB's {named} over", text("site/content/docs/vs-postgres.html"))
+
 
 class Sweep(unittest.TestCase):
     def said(self, body, markdown=False):

@@ -343,8 +343,10 @@ collection of as many rows -- a 16-letter token for `@hash`, an integer for
 `@text`, a `vector<32>` for `@hnsw(cosine)` -- each index made by `create
 index`, measured once no vector waits to be linked
 (`fennec_vectors_unlinked`), and dropped with its field before the
-next, the server started again over its file so that no freed memory of
-one kind's build is reused by the next: `server-docker:heap:<kind>`, with
+next (`heap_drop_after`), the server started again over its file so that
+no freed memory of one kind's build is reused by the next; the last kind's
+field, the collection's only one by then, is kept, since the engine keeps
+one at least: `server-docker:heap:<kind>`, with
 `bytes`, `bytes_row`, `build_s`, `rows` and `live`, failed where the
 server was killed building it. It runs with no memory limit: `@hnsw` over
 millions of vectors is heap that has to fit, and under the cells' 2 GB the
@@ -354,6 +356,47 @@ engine's own accounting (`bytes_row`, what each index's tables hold:
 kernel charged, the container's anonymous memory changed by the build
 (`cg_anon_bytes`, `cg_anon_bytes_row`): the allocator's own and every
 buffer the build kept.
+
+The first whole run was on 2026-12-04 from 21:15 to 23:24 UTC, on the
+M1 MacBook Air in Docker Desktop's VM (its lines name the Mac by its host
+name, where `ycsb.tsv`'s say `m1-air`: no `FENNEC_BENCH_MACHINE` was set), from
+main at 702268d5, the server's image built from that tree by
+`--preflight` (its files `d1e912ba80d0`), the defaults unchanged: 4 700 000
+records, `--memory 2g`, three runs, 30 s cells after a 5 s warm-up at 1 and
+16 threads, three idle minutes between the turns. The cgroup's
+`memory.max` read 2 147 483 648 bytes in every cell; the server counted
+4 824 786 339 live bytes after its load, 2.25 times it, and the process in
+a container 4.83 to 4.88 GB by the engine's stats. Its lines are
+`results/ycsb_larger.tsv`, runs `lm1` to `lm3` and the heap's `lmh`, as
+`ycsb` wrote them, and the verdicts `ycsb/verify-larger.tsv`. Each
+system's ten cells -- B and E durable and buffered, C buffered alone, at 1
+and 16 -- have three runs each, every one with `failed 0` and `oom 0`, no
+`env_failed` line and no run under twice its limit, and every verdict 0
+mismatches and 0 undecided. Over `fennec_memory_bytes` an index held 139.0 bytes a row as
+`@hash`, 20.0 as `@sorted`, 95.3 as `@text` and 323.6 as `@hnsw(cosine)`
+over `vector<32>`, the container's anonymous memory growing by 191.0,
+18.6, 124.3 and 333.1. One thing failed: after the fourth kind's line the
+step sent the drop of `v`, the collection's last field, the server
+answered 400 ("`v` is the only field of `kinds`, which keeps one at
+least"), and `ycsb heap` panicked, the script saying "the heap's
+measurement ended early". Nothing was owed after that point: every kind
+had been measured and its line written before the drop, the panic
+unwound through `Server`'s drop -- `docker stop`, its container removed,
+`remove_volume` -- and the script's cleanup removed every `p51-<pid>-*`
+container and volume as it does at every end; Docker listed none of them
+afterwards, and the step's scratch directory is never made for a server
+in Docker. The drop after the last kind is no longer sent
+(`heap_drop_after`, held by `the_heap_step_sends_nothing_the_engine_refuses`,
+which sends the step's statements to the engine in process).
+
+What the figures do not say: they are one machine's, the M1 Air's SSD
+behind Docker's VM; the server ran in that VM and was asked through
+Docker's network, a quarter of a millisecond of every request, as in the
+grid; and fennecdb in process beside it is another system's figure, its
+threads calling the engine with its verify logs in its own memory, not
+the same thing asked another way. The pages set the server's B, durable,
+beside the grid's over a million records the page cache held whole, which
+were measured on other days, and say so.
 
 Not measured: a machine with a disk slower than this Mac's SSD behind
 Docker's VM (a major fault here is the VM's block device on APFS), a
