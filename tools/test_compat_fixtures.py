@@ -142,7 +142,7 @@ class Manifest(unittest.TestCase):
             # owner, the form v0.2.0's set landed with first.
             *[(f"{k} {path}", lambda s, k=k, path=path: (s.manifest.update({k: path}), s.save()),
                f"`{k}` is under a home directory")
-              for k, path in (("cargo_home", "/home/t/.cargo"), ("cargo_home", "/Users/t/.cargo"),
+              for k, path in (("cargo_home", "/home/t/.cargo"), ("cargo_home", "/Users/me/.cargo"),
                               ("cargo_home", "/root/.cargo"), ("cargo_home", "C:\\Users\\t\\.cargo"),
                               ("tree", "/home/t/fennec-compat-build-v9.9.9/src"))],
         ]
