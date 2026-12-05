@@ -20,7 +20,19 @@
 #                        that, then the disk as of its last flush, which the
 #                        next cuts go on from. NEXT log: the boot after this
 #                        cut logs its disk's writes, for a lost cut next.
+#   vm.sh drill          the report a stuck guest leaves, made of the healthy
+#                        one the cuts are done with, its NMI too (watch.py)
+#   vm.sh state          what a guest a failed step left was doing, for the
+#                        run's artifact
 #   vm.sh summary        what every step found, for the run's summary page
+#
+# Exit 1 is a check's: a cut the server did not come through, or a step
+# after the install that failed. Exit 3 is the rig's own: an install that
+# never got the guest as far as fennec (`NOT A CUT` in the summary), a cut
+# whose check passed and whose files did not come out of the guest, a `lost`
+# cut whose write log replay.py refused to rebuild a disk from, or a drill
+# whose report the monitor left a part of unanswered -- the rig's or the
+# runner's failure, said so (`RIG`) and never to be read as lost writes.
 set -euo pipefail
 VM=${VM:?}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,6 +42,8 @@ PW='Fennec-PowerCut-2026!'
 SEED=${SEED:-0}
 WINDOW_LO=${WINDOW_LO:-2}
 WINDOW_HI=${WINDOW_HI:-30}
+# The checks whose files did not come out of the guest (`take_files`).
+UNTAKEN=
 SSHO=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10
       -o LogLevel=ERROR -o PubkeyAuthentication=no
       -o PreferredAuthentications=password,keyboard-interactive)
@@ -41,11 +55,6 @@ CLIENT=(python3 "$SHARED/client.py" --token-file "$VM/token" --state "$VM/state"
 
 # A line for the log and for the run's summary page.
 say() { echo "$*"; echo "$*" >> "$VM/summary.txt"; }
-
-shot() {
-    printf '{"execute":"qmp_capabilities"}\n{"execute":"screendump","arguments":{"filename":"%s","format":"png"}}\n' \
-        "$VM/shots/$1.png" | timeout 10 socat -t 3 - UNIX-CONNECT:"$VM/qmp.sock" >/dev/null 2>&1 || true
-}
 
 # The serial lines not shown yet; the offset is kept in a file, the log
 # appended by every boot.
@@ -86,6 +95,11 @@ start_vm() {
     local disk=$1 log=$2
     shift 2
     rm -f "$VM/qemu.pid" "$VM/qmp.sock"
+    # QEMU's own stderr, which -daemonize sends to /dev/null unless a log is
+    # asked for (-D, with any -d): what KVM says when it stops a guest, an
+    # assertion before an exit. One file a boot, the boots before it kept.
+    if [ -s "$VM/qemu.log" ]; then cat "$VM/qemu.log" >> "$VM/qemu-earlier.log"; fi
+    : > "$VM/qemu.log"
     local drive=(-blockdev "driver=file,node-name=f0,filename=$disk,cache.direct=on")
     if [ -n "$log" ]; then
         : > "$log"
@@ -103,56 +117,49 @@ start_vm() {
         -chardev file,id=com1,path="$VM/serial.log",append=on -serial chardev:com1 \
         -display none -vga std -rtc base=utc \
         -qmp unix:"$VM/qmp.sock",server=on,wait=off \
+        -D "$VM/qemu.log" -d guest_errors \
         -pidfile "$VM/qemu.pid" -daemonize
     echo "qemu pid $(cat "$VM/qemu.pid"): $(basename "$disk")${log:+, its writes logged to $(basename "$log")}"
 }
 
-# Until a command runs over SSH: a screenshot every $2 seconds, the serial
-# log as it grows. $1 bounds the wait; a screen unchanged for $4 seconds is a
-# stuck guest, not a slow one. With $5, a screen unchanged for that long gets
-# one Enter (logged MANUAL: what a person at the console would have to do).
+# Until a command runs over SSH, by watch.py: a look at the guest through
+# QEMU's monitor every $2 seconds (its screen, its drives' counters, its
+# CPUs, a `PULSE` line each), the serial log as it grows. $1 bounds the wait.
+# A guest QEMU has stopped is given up at once; one where nothing has moved
+# for $4 seconds -- screen, drives and serial log -- is stuck, not slow; a
+# still screen over drives that work is waited for to the bound. With $5, a
+# screen unchanged for that long gets one Enter (logged MANUAL: what a
+# person at the console would have to do). A wait that ends without the
+# guest leaves what it was doing in stall-$3.txt.
 wait_ssh() {
-    local limit=$1 every=$2 tag=$3 stuck=$4 press=${5:-} el last=-999999 shot_now prev= sum same_sum= same_since=0 pressed=
+    local limit=$1 every=$2 tag=$3 stuck=$4 press=${5:-}
     T0=$(now)
-    while :; do
-        el=$(( $(now) - T0 ))
-        serial_new
-        if ! qemu_alive; then echo "QEMU exited after ${el}s"; return 1; fi
-        if (( el - last >= every )); then
-            # The previous shot is hashed: QEMU may still be writing this one.
-            if [ -n "$prev" ]; then
-                sum=$(md5sum < "$prev" 2>/dev/null | cut -c1-32 || true)
-                if [ -n "$sum" ] && [ "$sum" = "$same_sum" ]; then
-                    if [ -n "$press" ] && [ -z "$pressed" ] && (( last - same_since >= press )); then
-                        say "MANUAL Enter pressed at ${el}s of $tag: screen unchanged since ${same_since}s ($(basename "$prev"))"
-                        printf '{"execute":"qmp_capabilities"}\n{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"ret"}]}}\n' |
-                            timeout 10 socat -t 3 - UNIX-CONNECT:"$VM/qmp.sock" >/dev/null 2>&1 || true
-                        pressed=1
-                    elif (( last - same_since >= stuck )); then
-                        echo "screen unchanged since ${same_since}s, at ${el}s ($(basename "$prev"))"
-                        return 1
-                    fi
-                else
-                    same_sum=$sum
-                    same_since=$last
-                fi
-            fi
-            shot_now="$VM/shots/$tag-$(printf %05d "$el").png"
-            shot "$(basename "$shot_now" .png)"
-            prev=$shot_now
-            last=$el
-        fi
-        if timeout 30 sshpass -p "$PW" ssh "${SSHO[@]}" -p 2222 Administrator@127.0.0.1 "echo ok" 2>/dev/null | grep -q ok; then
-            echo "ssh up after ${el}s"
-            return 0
-        fi
-        if (( el > limit )); then echo "no ssh after ${el}s"; shot "$tag-timeout"; return 1; fi
-        sleep 5
-    done
+    python3 "$HERE/watch.py" wait --vm "$VM" --tag "$tag" --limit "$limit" --every "$every" --stuck "$stuck" \
+        ${press:+--press "$press"} -- \
+        sshpass -p "$PW" ssh "${SSHO[@]}" -p 2222 Administrator@127.0.0.1 "echo ok"
+}
+
+# Why the install failed, for the log and for `not_a_cut`.
+why() { echo "$*"; echo "$*" > "$VM/install.why"; }
+
+# The install's exit, whatever ended it: a guest that was never ready ran no
+# fennec code, so its failure is the rig's or the runner's and is told apart
+# from a cut's -- a line the summary keeps, an annotation on the run's page,
+# and exit 3 where a failed check exits 1.
+not_a_cut() {
+    local code=$?
+    [ "$code" -eq 0 ] && return
+    say "NOT A CUT: the guest was not installed ($(cat "$VM/install.why" 2>/dev/null || echo "vm.sh install exited $code")). No fennec code ran and no cut was made: this failure is the rig's or the runner's, and says nothing of fennec-server."
+    echo "::error title=The rig failed before any cut (no fennec code ran)::$(tail -n 1 "$VM/summary.txt")"
+    exit 3
 }
 
 install() {
+    trap not_a_cut EXIT
     mkdir -p "$VM/shots" "$VM/cfg" "$VM/state"
+    # For `summary`: a run that stopped before this step made no install to
+    # speak of.
+    : > "$VM/install.begun"
     cp "$HERE/autounattend.xml" "$HERE/firstlogon.ps1" "$VM/cfg/"
     genisoimage -quiet -J -joliet-long -r -V CONFIG -o "$VM/config.iso" "$VM/cfg"
     qemu-img create -q -f qcow2 "$VM/disk.qcow2" 40G
@@ -164,7 +171,13 @@ install() {
         -device ide-cd,drive=cd0,bus=ide.1,bootindex=1 \
         -drive if=none,id=cd1,file="$VM/config.iso",media=cdrom,readonly=on \
         -device ide-cd,drive=cd1,bus=ide.2
-    wait_ssh 3600 60 install 900
+    # Bounded at 1800 s, five times the slowest install seen (359 s, run
+    # 47455370767; 325 s among the 27 runs to 2026-12-03) and inside the
+    # step's forty minutes: a guest alive and never arriving is given up
+    # here, with its state, not by the step's timeout with nothing said (the
+    # 3600 s before could not be reached). Stuck after 900 s in which
+    # nothing moved.
+    wait_ssh 1800 60 install 900 || { why "the guest never ran a command: STALL install or QEMU exited, above"; return 1; }
     say "TIMING install_to_first_command=$(( $(now) - t0 ))s"
     gssh 'powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption + \" \" + (Get-CimInstance Win32_OperatingSystem).Version"' | tr -d '\r' | sed 's/^/GUEST /'
     # The first logon sets the boot up; wait for it, bounded.
@@ -174,7 +187,7 @@ install() {
         sleep 5
     done
     serial_new
-    grep -q 'firstlogon done' "$VM/serial.log" || { echo "the first logon did not finish"; return 1; }
+    grep -q 'firstlogon done' "$VM/serial.log" || { why "the first logon did not finish"; return 1; }
     # A clean restart before any cut: the spike found the boot policy the
     # first logon set gone after a cut 29 s after bcdedit; after a clean
     # restart it is on disk. Held to a new boot time: run 4's restart
@@ -188,14 +201,15 @@ install() {
         [ -n "$again" ] && [ "$again" != "$booted" ] && break
         sleep 5
     done
-    wait_ssh 600 10 restart 240
+    wait_ssh 600 10 restart 240 || { why "the guest did not come back from its clean restart: STALL restart or QEMU exited, above"; return 1; }
     again=$(boot_time)
     if [ "$again" = "$booted" ]; then
-        echo "the guest did not restart: it booted at $booted still"
+        why "the guest did not restart: it booted at $booted still"
         return 1
     fi
     say "TIMING clean_restart_to_first_command=$(( $(now) - tr ))s"
     gssh 'bcdedit /enum {default}' | tr -d '\r' | grep -E 'bootstatuspolicy|recoveryenabled' | sed 's/^/BCD /' || true
+    : > "$VM/installed"
 }
 
 # What the file held when a server could not open it, into a log the run
@@ -217,6 +231,68 @@ file_dump() {
         done
     } > "$out" 2>&1 || true
     echo "FILE what the server found: $out"
+}
+
+# The files a cut left beside the database, as they were before the server
+# opened them -- before its open cuts a torn tail or removes a stopped
+# compact's image -- out of the guest at every check, so the path a failure
+# needs is one every run has walked: `keep` leaves them in the run's
+# artifact if the check fails, and a check that passes removes them. Run
+# 45255618401 lost acknowledged writes at its fourth cut and kept no file;
+# which file the name named after the cut was the thing to read.
+#
+# The evidence is no condition of the verdict it is evidence for: files that
+# do not come out -- the guest's `tar`, the copy, an archive without the
+# database -- are a `RIG` line and the check goes on (`untaken` then fails
+# the step as the rig's own, once the verdict is said). Each step is asked
+# for its own failure: called with `||`, bash runs this without `set -e`.
+take_files() {
+    local tag=$1 out=$VM/evidence/files-$1.tar.gz list=$VM/evidence/files-$1.list t0 why=
+    t0=$(now)
+    mkdir -p "$VM/evidence"
+    rm -f "$out"
+    if ! gssh 'tar -C C:\d -czf files.tgz .'; then
+        why="the guest's tar failed"
+    elif ! gscp Administrator@127.0.0.1:files.tgz "$out"; then
+        why="the copy out of the guest failed"
+    # Listed into a file: a `grep -q` on the pipe would end tar by SIGPIPE.
+    elif ! tar -tzf "$out" > "$list"; then
+        why="the archive that came does not list"
+    elif ! grep -q 't\.fennec$' "$list"; then
+        why="the archive that came holds no t.fennec: $(tr '\n' ' ' < "$list")"
+    fi
+    gssh 'del files.tgz' || echo "files.tgz was not deleted in the guest"
+    rm -f "$list"
+    if [ -n "$why" ]; then
+        # What came, if anything, stays for a reader, under a name that is
+        # not the whole archive's: `keep` and a passing check go by that one.
+        if [ -s "$out" ]; then
+            mv "$out" "$out.partial"
+            why="$why; what came is evidence/files-$tag.tar.gz.partial"
+        fi
+        rm -f "$out"
+        UNTAKEN="$UNTAKEN $tag"
+        say "RIG the files cut $tag left were not taken out of the guest ($why): its check goes on without them, and if it fails there is no file of this cut to read."
+        return 1
+    fi
+    say "TIMING cut${tag/-/_}_files_out=$(( $(now) - t0 ))s $(( $(stat -c %s "$out") >> 10 ))KiB"
+}
+
+keep() {
+    if [ -s "$VM/evidence/files-$1.tar.gz" ]; then
+        say "KEPT the files cut $1 left, before the server opened them: evidence/files-$1.tar.gz, $(stat -c %s "$VM/evidence/files-$1.tar.gz") bytes"
+    else
+        say "KEPT nothing of the files cut $1 left: they did not come out of the guest (RIG, above)"
+    fi
+}
+
+# A cut whose check passed and whose files did not come out: the verdict is
+# said and stands, and the step fails as the rig's own -- the path a failed
+# cut's evidence takes is broken, and a green run would not show it.
+untaken() {
+    [ -n "$UNTAKEN" ] || return 0
+    say "RIG cut $1 passed its check, above, and the files it left were not taken out of the guest (${UNTAKEN# }): the verdict stands. This failure is the rig's own, and says nothing of fennec-server."
+    exit 3
 }
 
 # The server over a session of its own, its output the host's file: the
@@ -311,7 +387,18 @@ lost_disk() {
     np=$!
     for _ in $(seq 1 100); do [ -S "$VM/nbd.sock" ] && break; sleep 0.1; done
     t0=$(now)
-    python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" | tee "$VM/replay-$n.log"
+    # A log replay.py refuses rebuilds no disk -- in a file QEMU wrote
+    # itself, as this log is, one with a flush beyond a place never written
+    # (docs/design/durability.md#a-place-taken-and-not-yet-written). The
+    # cut ends here as the rig's own, in the summary's words and with exit
+    # 3, neither disk checked: never a pass and never the server's failure.
+    # As it was, the pipe's status ended the step with a check's exit 1 and
+    # no line in the summary.
+    if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" | tee "$VM/replay-$n.log"; then
+        kill "$np" 2>/dev/null || true
+        say "RIG cut $n: $(grep '^REPLAY could not' "$VM/replay-$n.log" | sed 's/^REPLAY //' | grep . || echo 'replay.py failed before it read the log'). Neither disk of this cut was checked. This failure is the rig's own, and says nothing of fennec-server."
+        exit 3
+    fi
     wait "$np"
     say "$(grep '^REPLAY [0-9]' "$VM/replay-$n.log" | sed "s/^REPLAY/REPLAY cut $n:/")"
     say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %s "$VM/log-$n.bin") >> 20 ))MiB"
@@ -333,20 +420,37 @@ boot_check() {
     # 3), so nothing else.
     gssh 'dir /b C:\d' | tr -d '\r' | grep -v '^$' > "$VM/files-$n-$label.txt"
     say "FILES cut $n $label: $(tr '\n' ' ' < "$VM/files-$n-$label.txt")"
+    take_files "$n-$label" || true
     if grep -v -x -E 't\.fennec|t\.fennec\.lock|t\.fennec\.beside' "$VM/files-$n-$label.txt"; then
         echo "a file the server does not keep is beside the database"
+        keep "$n-$label"
         return 1
     fi
     if ! gssh 'powershell -NoProfile -Command "if ((Get-Item C:\ci\token).Length -gt 0 -and (Test-Path C:\ci\fennec-server.exe)) { exit 0 } else { exit 1 }"'; then
         echo "the rig's own files did not survive the cut: the token or fennec-server.exe in C:\\ci"
         return 1
     fi
-    serve "$n-$label"
-    lock_held "$n-$label"
+    if ! serve "$n-$label"; then
+        keep "$n-$label"
+        return 1
+    fi
+    if ! lock_held "$n-$label"; then
+        keep "$n-$label"
+        return 1
+    fi
     t0=$(now)
-    "${CLIENT[@]}" check --cut "$n" --label "$label" --cut-time "$(tr '\n' ' ' < "$VM/cut-$n.time")" $commit |
-        tee "$VM/check-$n-$label.log"
+    # A failed check's verdict and findings reach the summary too: under
+    # `set -e` a `check | tee` ended the step before they were copied.
+    if ! "${CLIENT[@]}" check --cut "$n" --label "$label" --cut-time "$(tr '\n' ' ' < "$VM/cut-$n.time")" $commit \
+            > "$VM/check-$n-$label.log" 2>&1; then
+        cat "$VM/check-$n-$label.log"
+        grep -E '^(VERDICT|BAD|RIG)' "$VM/check-$n-$label.log" >> "$VM/summary.txt" || true
+        keep "$n-$label"
+        return 1
+    fi
+    cat "$VM/check-$n-$label.log"
     grep -E '^(VERDICT|DOCS|CHURN|SPILL|IDEM|LOAD|BATCH|INFLIGHT|PROBE)' "$VM/check-$n-$label.log" >> "$VM/summary.txt"
+    rm -f "$VM/evidence/files-$n-$label.tar.gz"
     say "TIMING cut${n}_${label}_check=$(( $(now) - t0 ))s"
 }
 
@@ -397,17 +501,77 @@ power_cut() {
     fi
     echo "$cur" > "$VM/cur"
     boot_check "$n" "$mode" "$cur" "$log" --commit
+    untaken "$n"
 }
 
+# The report a guest that did not arrive is read from, made of this one once
+# its cuts are done: every run walks the path a stall needs -- the monitor's
+# commands, the host's, the NMI -- and leaves a healthy guest's state in its
+# log to read a stuck one's against. A healthy Windows answers the NMI with a
+# bug check's screen, which is what makes a stuck guest's unchanged screen
+# mean its CPUs ran nothing; a run where one was sent and the screen stood
+# says so, and is no failure. The guest does not come back from it. A report
+# the monitor left a part of unanswered, or whose NMI was not sent or not
+# looked at after (`--whole`: watch.py's exit 1 and its `MISSING` line), is
+# the rig's own failure -- the path is broken, and the run says that and
+# nothing of an NMI that was never sent.
+drill() {
+    local code=0 what
+    python3 "$HERE/watch.py" state --vm "$VM" --tag drill --nmi --whole \
+        --note "a healthy guest after its last cut: the report a stuck one leaves, walked on it" > "$VM/drill.out" 2>&1 || code=$?
+    cat "$VM/drill.out"
+    if [ "$code" -ne 0 ]; then
+        what=$(sed -n 's/^MISSING drill: //p' "$VM/drill.out" | tail -n 1)
+        say "RIG the drill of the stall report failed: ${what:-watch.py exited $code, above}. A stall on this runner would be left without that part. The cuts above stand: this failure is the rig's own, and says nothing of fennec-server."
+        exit 3
+    fi
+    say "DRILL $(tail -n 1 "$VM/drill.out")"
+    if tail -n 1 "$VM/drill.out" | grep -q 'After an NMI the screen did not change'; then
+        say "DRILL a healthy guest did not answer the NMI with a screen of its own: on this runner a stuck guest's unchanged screen after one says nothing."
+    fi
+}
+
+# What a guest some step gave up on was doing, where watch.py's own wait did
+# not already say: a step the runner's timeout ended, a load that found no
+# server. Nothing to say of a guest that is gone or already told.
+state() {
+    qemu_alive || { echo "no QEMU to ask"; return 0; }
+    if ls "$VM"/stall-*.txt >/dev/null 2>&1; then echo "told already: $(ls "$VM"/stall-*.txt | tr '\n' ' ')"; return 0; fi
+    python3 "$HERE/watch.py" state --vm "$VM" --tag end
+}
+
+# The page says first whether this run says anything of fennec-server: a
+# guest that was not installed made no cut. An install that failed says so
+# itself (`not_a_cut`); a step the runner stopped leaves no line of its own,
+# and a run that failed before the install began -- QEMU and the tools, the
+# ISO's download, its hash -- stalled nowhere, and is not sent to look for a
+# stall. The page is headed by it, the `STALL`, `QEMU exited` and `NOT A
+# CUT` lines beneath in the order they were said.
 summary() {
+    touch "$VM/summary.txt"
+    if [ ! -f "$VM/installed" ] && ! grep -q '^NOT A CUT' "$VM/summary.txt"; then
+        if [ -f "$VM/install.begun" ]; then
+            say "NOT A CUT: the guest's install did not finish (its step was stopped or timed out). No fennec code ran and no cut was made: this failure is the rig's or the runner's, and says nothing of fennec-server."
+        else
+            say "NOT A CUT: the run failed before the guest's install began (a step before it: QEMU and the tools, the ISO's download or its hash). No guest was started, no fennec code ran and no cut was made: this failure is the rig's or the runner's, and says nothing of fennec-server."
+        fi
+    fi
     cat "$VM/summary.txt"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-        { echo '```'; cat "$VM/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        {
+            if [ ! -f "$VM/installed" ]; then
+                echo "### The rig failed before any cut: this run says nothing of fennec-server"
+                echo
+                grep -E '^(NOT A CUT|STALL|QEMU exited)' "$VM/summary.txt" || true
+                echo
+            fi
+            echo '```'; cat "$VM/summary.txt"; echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
     fi
 }
 
 case ${1:-} in
-    install | fennec | summary) "$1" ;;
+    install | fennec | drill | state | summary) "$1" ;;
     cut) shift; power_cut "$@" ;;
-    *) echo "usage: vm.sh install | fennec | cut N plain|lost plain|log | summary" >&2; exit 2 ;;
+    *) echo "usage: vm.sh install | fennec | cut N plain|lost plain|log | drill | state | summary" >&2; exit 2 ;;
 esac

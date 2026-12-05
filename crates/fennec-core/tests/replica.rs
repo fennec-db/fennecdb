@@ -520,6 +520,70 @@ fn writes_of(file: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A replica's own compact carries a collection its primary made while it
+/// ran, under an id the primary handed out again: a primary that compacted
+/// a dropped collection away and opened its file again gives that id once
+/// more, below the next id the replica keeps -- the highest it applied.
+/// Looked for by the ids handed out since, the collection was missed, and
+/// the compact refused at every try while it stood.
+#[cfg(feature = "std-fs")]
+#[test]
+fn a_replicas_compact_carries_a_collection_made_under_an_id_handed_out_again() {
+    let tap = Tap::default();
+    let mut primary = tap.database();
+    exec(&mut primary, "create collection a (x int)", &[]);
+    exec(&mut primary, "create collection b (y int)", &[]);
+    exec(&mut primary, "put b {y: 1}", &[]);
+    exec(&mut primary, "drop collection b", &[]);
+    for i in 0..80 {
+        exec(&mut primary, &format!("put a {{x: {i}}}"), &[]);
+    }
+    exec(&mut primary, "del a where x < 30", &[]);
+    let dir = std::env::temp_dir().join(format!("fennec-replica-ids-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let r_path = dir.join("replica.fennec");
+    let mut replica = fennec_core::fs::open(&r_path).unwrap();
+    replica.follow(vec![(7, 0)]).unwrap();
+    for (_, rec) in tap.since(0) {
+        replica.apply(&rec).unwrap();
+    }
+    // `b` compacted away and the file opened again: its id is free.
+    exec(&mut primary, "compact", &[]);
+    let mut primary = tap.database();
+    let seq = primary.change_seq();
+    assert_eq!(seq, replica.change_seq());
+    let side = r_path.with_extension("fennec.beside");
+    let replica = std::sync::RwLock::new(replica);
+    let compact = fennec_ql::parse_one("compact").unwrap();
+    let mut made = false;
+    Database::maintain_with(&replica, &compact, &mut || {
+        // Once the side file is being written, and the replica free.
+        if side.exists() && !made {
+            made = true;
+            exec(&mut primary, "create collection c (z int)", &[]);
+            exec(&mut primary, "put c {z: 5}", &[]);
+            let mut w = replica.write().unwrap();
+            for (_, rec) in tap.since(seq) {
+                w.apply(&rec).unwrap();
+            }
+        }
+    })
+    .unwrap()
+    .expect("the replica's compact carries `c`");
+    assert!(made);
+    let replica = replica.into_inner().unwrap();
+    assert_eq!(replica.compactions(), 1);
+    assert_eq!(rows(&replica, "get c", &[]), rows(&primary, "get c", &[]));
+    drop(replica);
+    let back = fennec_core::fs::open(&r_path).unwrap();
+    assert_eq!(back.collection_names(), ["a", "c"]);
+    assert_eq!(rows(&back, "get c", &[]), rows(&primary, "get c", &[]));
+    assert_eq!(rows(&back, "get a", &[]), rows(&primary, "get a", &[]));
+    drop(back);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A record's claim is how far its own file was durable: a replica rewrites
 /// the one its primary's record came with, which was the primary's. Its
 /// primary synced every write; it synced none, so a page of its file lost

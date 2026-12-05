@@ -4,6 +4,7 @@
 # disks with room, before every step that measures and while it runs. A
 # step the environment cannot take is the environment's failure, marked so
 # in the results (`env_failed`), never a pass and never the server's.
+# run-capacity.sh sources them too.
 #
 # The script sets, before it calls these:
 #   QUIET_LOAD   the one-minute load average a step may start under
@@ -534,7 +535,7 @@ env_preflight() {
 # The toy docker's `df` never ends while DIR/hang-df is there, its pid in
 # DIR/hung.pid; its `fennecdb-ycsb` is DIR/image, the id and labels as
 # `env_image` reads them, which its `build` writes from the labels it is
-# given.
+# given. The toy ycsb is run-capacity.sh's `capacity` too (CAPACITY).
 env_toys() {
     mkdir -p "$1/bin" "$1/cargo/registry/index"
     cat >"$1/bin/docker" <<'TOY'
@@ -644,7 +645,7 @@ env_toy_run() {
     tr_dir=$1
     shift
     TOY_DIR=$tr_dir TMPDIR=$tr_dir PATH="$tr_dir/bin:$PATH" CARGO_HOME="$tr_dir/cargo" \
-        YCSB="$tr_dir/bin/ycsb" CARGO=true LINUX_TOOLS=true \
+        YCSB="$tr_dir/bin/ycsb" CAPACITY="$tr_dir/bin/ycsb" CARGO=true LINUX_TOOLS=true \
         QUIET_LOAD=100000 RECORDS=4000 MEMORY=1m RUNS=1 GAP=0 FRACTIONS="50 80" \
         OUT="$tr_dir/out.tsv" VERIFY="$tr_dir/verify.tsv" RUN=toy \
         "${ENV_SHELL:-sh}" "$@" >>"$tr_dir/run.log" 2>&1 &

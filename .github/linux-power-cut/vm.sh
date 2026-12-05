@@ -54,6 +54,13 @@
 #                        writes, for a lost cut next.
 #   vm.sh summary        what every step found, for the run's summary page
 #   vm.sh stop           QEMU and the standby stopped
+#
+# A step that fails exits 1, the check's failure or the rig's own; the
+# summary tells them apart. `BAD` and `VERDICT ... FAIL` are the server's.
+# `RIG` is the rig's or the runner's: a cut that tested nothing, a disk
+# that could not be rebuilt, a guest that did not boot as far as SSH
+# (`wait_ssh`) -- no file of the server's was read then, and the line is
+# never to be read as lost writes.
 set -euo pipefail
 VM=${VM:?}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -165,14 +172,57 @@ boot_id() {
     timeout 20 ssh "${SSHO[@]}" -p 2222 fennec@127.0.0.1 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null
 }
 
+# The write log $1 behind a server of its own, a qemu-nbd QEMU writes it
+# through, which the kill of QEMU leaves running. blklogwrites writes an
+# entry, its header and its data, as one write to its log. Handed a file,
+# that is a `pwritev` on a thread of QEMU's, and `kill -9` stops it between
+# two pages (the kernel's `generic_perform_write` ends at a fatal signal):
+# a header in the log and zeros where the rest of its megabyte was to go,
+# with entries placed after it already written beyond. 46 of 400 kills of
+# a qemu-storage-daemon under megabyte writes and small flushed ones left
+# such an entry (docs/design/durability.md, "A place taken and not yet
+# written"), and no replay can tell it from a whole one. Handed this
+# server, the entry is one NBD write: the server takes it once it holds all
+# of it and writes it itself, and drops the one QEMU was sending when it
+# was killed, so a header in the log has its data -- none of 226 kills left
+# one without. `--cache=unsafe` is the file node's `cache.no-flush=on`: the
+# log needs no flush of its own, the host's page cache outliving both. An
+# export does not grow, so the file is made as long as no log gets
+# ($LOG_ROOM, sparse; the longest a run has kept is 5.5 GiB), and its end
+# is where its bytes end (replay.py).
+LOG_ROOM=64G
+log_server() {
+    rm -f "$VM/log.sock" "$VM/logd.pid"
+    : > "$1"
+    truncate -s "$LOG_ROOM" "$1"
+    qemu-nbd --fork --socket="$VM/log.sock" --pid-file="$VM/logd.pid" --format=raw --cache=unsafe "$1"
+}
+
+# The log's server gone, after QEMU was killed: it wrote the entries it
+# held whole and exits with its one client. Only then is the log read.
+log_settled() {
+    local p
+    [ -f "$VM/logd.pid" ] || return 0
+    p=$(cat "$VM/logd.pid")
+    for _ in $(seq 1 150); do
+        if ! kill -0 "$p" 2>/dev/null; then
+            rm -f "$VM/logd.pid"
+            return 0
+        fi
+        sleep 0.2
+    done
+    say "RIG the write log's server (qemu-nbd, pid $p) is still there 30 s after QEMU was killed"
+    return 1
+}
+
 # $1 the data disk (qcow2); $2 a file to log its writes to, or empty. Both
 # disks are virtio disks with a write cache the guest must flush
 # (write-cache=on: the guest's /sys/block/vd?/queue/write_cache says "write
 # back"), each image opened O_DIRECT on the host, so a guest's flush is the
 # host's fdatasync. Only the data disk is ever logged: blklogwrites is a
 # filter between it and its image, appending each write and each flush to
-# $2 as it completes (block/blklogwrites.c). Its log needs no flush of its
-# own -- kill -9 leaves the host's page cache whole. The root disk keeps
+# $2 once the disk has done it (block/blklogwrites.c), through a server of
+# the log's own (`log_server`). The root disk keeps
 # what the guest wrote to it, a cut after a cut; cloud-init's seed rides
 # along at every boot, so no boot is taken for a new instance. $3 nonempty:
 # a blank spare disk before the data disk, which the guest then names vdc,
@@ -190,9 +240,9 @@ start_vm() {
                  -device "virtio-blk-pci,drive=r0,bootindex=0,write-cache=on"
                  -blockdev "driver=file,node-name=f0,filename=$disk,cache.direct=on")
     if [ -n "$log" ]; then
-        : > "$log"
+        log_server "$log"
         drive+=(-blockdev "driver=qcow2,node-name=q0,file=f0"
-                -blockdev "driver=file,node-name=l0,filename=$log,cache.no-flush=on"
+                -blockdev "driver=nbd,node-name=l0,server.type=unix,server.path=$VM/log.sock"
                 -blockdev "driver=blklogwrites,node-name=d0,file=q0,log=l0,log-sector-size=512")
     else
         drive+=(-blockdev "driver=qcow2,node-name=d0,file=f0")
@@ -230,20 +280,50 @@ disk_errors() {
         grep -E 'I/O error, dev vd|Buffer I/O error|EXT4-fs error|XFS \(vd.\).*(error|I/O)' || true
 }
 
-# Until a command runs over SSH, bounded by $1 seconds.
+# What this boot's serial log says failed, systemd's lines and the
+# kernel's: by the time a wait for SSH is over they are a hundred lines
+# above the log's end, behind what started after them.
+boot_failures() {
+    local from
+    from=$(cat "$VM/serial.mark" 2>/dev/null || echo 0)
+    tail -n +"$((from + 1))" "$VM/serial.log" 2>/dev/null | tr -d '\r' | sed $'s/\x1b\\[[0-9;]*m//g' |
+        grep -E "\[(FAILED|DEPEND)\]|Can't lookup blockdev|emergency mode|Kernel panic|Out of memory" |
+        head -n 20 || true
+}
+
+# Until a command runs over SSH, bounded by $1 seconds. A guest that never
+# gets there is the rig's failure and is said so (`RIG`), with what its
+# serial log says failed and the log's last lines: no file of the server's
+# was read in that boot, so a cut whose boot it was has no verdict, and
+# none on its writes. Run 47504294859's `data=writeback` guest, the boot
+# after its second cut: the kernel could not look up
+# /dev/disk/by-label/BOOT in the instant after that partition's fsck, the
+# mount of /boot failed, `local-fs.target` with it, and the guest sat in
+# emergency mode with no sshd for the 300 s -- which read `no ssh after
+# 302s` and nothing else. The mount is one the boot no longer needs
+# (user-data's `nofail`, held in `boot`).
 wait_ssh() {
-    local limit=$1 tag=$2 t0 el
+    local limit=$1 tag=$2 t0 el why failed first
     t0=$(now)
     while :; do
         el=$(( $(now) - t0 ))
-        if ! qemu_alive; then echo "QEMU exited after ${el}s ($tag)"; serial_tail; return 1; fi
+        if ! qemu_alive; then why="QEMU exited after ${el}s"; break; fi
         if timeout 20 ssh "${SSHO[@]}" -p 2222 fennec@127.0.0.1 true 2>/dev/null; then
             echo "ssh up after ${el}s ($tag)"
             return 0
         fi
-        if (( el > limit )); then echo "no ssh after ${el}s ($tag)"; serial_tail; return 1; fi
+        if (( el > limit )); then why="no ssh after ${el}s"; break; fi
         sleep 2
     done
+    serial_tail
+    failed=$(boot_failures)
+    # The log ends inside a line where a guest waits at a prompt.
+    echo
+    echo "== what the serial log says failed in this boot"
+    echo "${failed:-nothing it names}"
+    first=$(grep -m 1 -F '[FAILED]' <<< "$failed" || head -n 1 <<< "$failed")
+    say "RIG the guest did not boot as far as SSH ($tag): $why, its serial log naming ${first:-no failure} -- the rig's guest, not the server: no file of the server's was read in this boot, and this says nothing of the writes"
+    return 1
 }
 
 boot() {
@@ -256,7 +336,7 @@ boot() {
     qemu-img create -q -f qcow2 -b "$VM/cloud.img" -F qcow2 "$VM/root.qcow2" 12G
     qemu-img create -q -f qcow2 "$VM/data.qcow2" 8G
     echo "$VM/data.qcow2" > "$VM/cur"
-    local t0 tr booted again=
+    local t0 tr booted again= fstab needs more
     t0=$(now)
     start_vm "$VM/data.qcow2" ""
     wait_ssh 600 first-boot
@@ -290,6 +370,18 @@ boot() {
         return 1
     fi
     say "TIMING clean_restart_to_first_command=$(( $(now) - tr ))s"
+    # The boot a cut's boot will be needs no mount but its root's: every
+    # other entry of fstab is `nofail` (user-data), so a mount that fails
+    # -- /boot's, once (`wait_ssh`) -- leaves a guest with sshd. Held to
+    # what systemd made of the fstab this boot read, not to the file's text.
+    fstab=$(gssh 'cat /etc/fstab')
+    needs=$(gssh 'systemctl show -p Requires --value local-fs.target')
+    say "FSTAB $(awk '!/^[[:space:]]*(#|$)/ { printf "%s%s %s", s, $2, $4; s = "; " }' <<< "$fstab"); local-fs.target requires: ${needs:-nothing}"
+    more=$(tr ' ' '\n' <<< "$needs" | grep -E '\.mount$' | grep -v -x -e '-\.mount' | tr '\n' ' ' || true)
+    if [ -n "$more" ]; then
+        say "RIG the guest's boot needs a mount beside its root's (${more% }): one that failed after a cut would leave no sshd, as /boot's did"
+        return 1
+    fi
 }
 
 # The data disk at /d, as no boot mounts it itself: the file system's own
@@ -504,19 +596,36 @@ lock_held() {
 # The names a cut may leave on the data disk, as `boot_check` lists it:
 # the file, its lock, the sync log, and the image a compact it stopped was
 # writing (`.beside` for a compact beside the database, `.compacting` for
-# one under the lock), which the server's open after removes; ext4's own
+# one under the lock) with the scratch file it sorts a collection's
+# records through (`.sorting`: made from 4 MiB of live records on, where
+# the file is past the page cache or the process waits for the disk, as
+# one reading a cold file after a boot can -- `store::InTurn::at` -- and
+# here there only from its open to its unlink), each of which the server's
+# open after removes (`fs::LEFT_BESIDE`, whose other two names are a
+# replica's and the shell's, made by no server here); ext4's own
 # lost+found (XFS keeps none). A node's directory holds each tenant's, its
 # identity (`<t>.instance`) and `schedules.hint`, written again by rename
-# from `schedules.hint.writing`.
+# from `schedules.hint.writing`. And the times (`<file>.times`,
+# crates/fennec-core/src/fs/CLAUDE.md) only where the server feeds: beside
+# the file `--cdc` keeps a feed of (`sync250`), and beside each of a node's
+# tenants, which keep one for their replicas -- never beside the `always`
+# guests' file, whose server feeds no one and removes them at its open:
+# there they are a file the server does not keep, as any name not listed
+# here is. Run 47445368404, the first after the times came, failed the
+# three guests that feed at their first cut on a list that did not know
+# them. (A 32-bit build and Windows' keep none anywhere; this guest's is
+# neither.)
 kept_names() {
-    local t
+    local t beside='lock|sync|beside|compacting|sorting'
     if [ -n "$IS_NODE" ]; then
         # Every tenant's, by name: run 43702806628's first cut of four
         # tenants failed as the rig's on `c`'s and `d`'s files.
         t=$(IFS='|'; echo "${TENANTS[*]}")
-        echo "lost\\+found|n|n/schedules\\.hint(\\.writing)?|n/($t)\\.instance|n/($t)\\.fennec|n/($t)\\.fennec\\.(lock|sync|beside|compacting)"
+        echo "lost\\+found|n|n/schedules\\.hint(\\.writing)?|n/($t)\\.instance|n/($t)\\.fennec|n/($t)\\.fennec\\.($beside|times)"
+    elif [ "$MODE" = sync250 ]; then
+        echo "lost\\+found|t\\.fennec|t\\.fennec\\.($beside|times)"
     else
-        echo 'lost\+found|t\.fennec|t\.fennec\.(lock|sync|beside|compacting)'
+        echo "lost\\+found|t\\.fennec|t\\.fennec\\.($beside)"
     fi
 }
 
@@ -533,10 +642,26 @@ lost_disk() {
     np=$!
     for _ in $(seq 1 100); do [ -S "$VM/nbd.sock" ] && break; sleep 0.1; done
     t0=$(now)
-    python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" | tee "$VM/replay-$n.log"
+    # A log replay.py cannot place every entry of rebuilds no disk: the
+    # cut ends here as the rig's, in the summary's words, never a pass and
+    # never the server's failure. Its log of the replay lists the log's
+    # last entries (`TAIL`), what a failed check after it is read from.
+    # `--served`: this log came through `log_server`, an entry whole or not
+    # at all, which is what lets the replay walk past a place never
+    # written; of a file QEMU wrote itself it refuses one with a flush
+    # beyond it.
+    if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" --served > "$VM/replay-$n.log"; then
+        cat "$VM/replay-$n.log"
+        say "RIG cut $n: $(grep '^REPLAY could not' "$VM/replay-$n.log" | sed 's/^REPLAY //' | grep . || echo 'replay.py failed before it read the log')"
+        kill "$np" 2>/dev/null || true
+        return 1
+    fi
+    cat "$VM/replay-$n.log"
     wait "$np"
     say "$(grep '^REPLAY [0-9]' "$VM/replay-$n.log" | sed "s/^REPLAY/REPLAY cut $n:/")"
-    say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %s "$VM/log-$n.bin") >> 20 ))MiB"
+    # The log's bytes on the host, not its length: the file is as long as
+    # its export (`log_server`).
+    say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %b "$VM/log-$n.bin") * 512 >> 20 ))MiB"
     rm -f "$VM/log-$n.bin"
 }
 
@@ -652,6 +777,7 @@ power_cut() {
     kill -9 "$(cat "$VM/qemu.pid")"
     date +%s.%N >> "$VM/cut-$n.time"
     qemu_kill
+    log_settled
     # The load's threads each stop at their first error, which the cut is.
     for lp in "${lps[@]}"; do
         for _ in $(seq 1 120); do kill -0 "$lp" 2>/dev/null || break; sleep 0.5; done
@@ -741,12 +867,13 @@ summary() {
     return $rc
 }
 
-# QEMU killed, and the standby stopped as a server stops (SIGTERM, the one
-# shutdown), killed if it has not in 10 s: whatever the run left, nothing
-# of it outlives the job.
+# QEMU killed, the write log's server with it if one is left, and the
+# standby stopped as a server stops (SIGTERM, the one shutdown), killed if
+# it has not in 10 s: whatever the run left, nothing of it outlives the job.
 stop() {
     local p
     if [ -f "$VM/qemu.pid" ]; then kill -9 "$(cat "$VM/qemu.pid")" 2>/dev/null || true; fi
+    if [ -f "$VM/logd.pid" ]; then kill "$(cat "$VM/logd.pid")" 2>/dev/null || true; fi
     [ -f "$VM/standby.pid" ] || return 0
     p=$(cat "$VM/standby.pid")
     kill "$p" 2>/dev/null || true

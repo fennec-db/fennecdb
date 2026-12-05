@@ -4251,15 +4251,50 @@ fn metrics_page(addr: &str) -> Option<String> {
     (status == 200).then(|| String::from_utf8_lossy(body).into_owned())
 }
 
+/// The index kinds `ycsb heap` measures, in turn: the kind its line names,
+/// the field of `kinds` it indexes and the index made on it.
+const HEAP_KINDS: [(&str, &str, &str); 4] = [
+    ("hash", "k", "@hash"),
+    ("sorted", "at", "@sorted"),
+    ("text", "body", "@text"),
+    ("hnsw", "v", "@hnsw(cosine)"),
+];
+
+/// The collection `ycsb heap` loads, a field for each of `HEAP_KINDS`.
+fn heap_collection(dim: usize) -> String {
+    format!("create collection kinds (k text, at int, body text, v vector<{dim}>)")
+}
+
+/// The index of `HEAP_KINDS[i]`, made over the loaded rows.
+fn heap_index(i: usize) -> String {
+    let (_, field, index) = HEAP_KINDS[i];
+    format!("create index on kinds ({field}) {index}")
+}
+
+/// What follows the measurement of `HEAP_KINDS[i]`: its field dropped, its
+/// index with it (`drop index` is an index over several fields'), so that
+/// the next kind's open holds none of it -- where a next kind follows.
+/// After the last there is none to clear the way for, and its field is
+/// then the collection's only one, which the engine keeps: the run of
+/// 2026-12-04 sent the drop anyway, was answered 400 ("`v` is the only
+/// field of `kinds`, which keeps one at least") and ended the step in a
+/// panic after its four kinds' lines.
+fn heap_drop_after(i: usize) -> Option<String> {
+    HEAP_KINDS
+        .get(i + 1)
+        .map(|_| format!("alter collection kinds drop field {}", HEAP_KINDS[i].1))
+}
+
 /// The heap a row of each index kind holds, from the server's own
 /// `memory_bytes` (`fennec_memory_bytes`): `server-docker` under
 /// `--memory` over `--records` rows of a collection made for it -- a token
 /// of 16 letters for `@hash`, an integer for `@sorted`, eight words of a
 /// 10 000-word vocabulary drawn zipfian for `@text`, a `vector<dim>` for
 /// `@hnsw(cosine)` -- each index made, measured once the server says no
-/// vector waits to be linked, and dropped before the next: `ycsb heap`.
-/// A line a kind, `server-docker:heap:<kind>`, failed where the server
-/// was killed, and started again for the next.
+/// vector waits to be linked, and dropped before the next
+/// (`heap_drop_after`): `ycsb heap`. A line a kind,
+/// `server-docker:heap:<kind>`, failed where the server was killed, and
+/// started again for the next.
 ///
 /// Beside the engine's own accounting (`bytes_row`, which counts what each
 /// index's tables hold: `@sorted` came out at exactly 20.0 bytes a row),
@@ -4291,10 +4326,7 @@ fn heap(cfg: &Config, dim: usize, vectors: u64) {
     srv.start("250");
     let addr = srv.addr();
     let mut c = http::Http::connect(&addr);
-    c.query(
-        &format!("create collection kinds (k text, at int, body text, v vector<{dim}>)"),
-        "",
-    );
+    c.query(&heap_collection(dim), "");
     let mut rng = Rng::new(SEED ^ 0x4845_4150);
     let mut words = Zipfian::new(10_000);
     let rows = cfg.records.max(vectors);
@@ -4337,12 +4369,10 @@ fn heap(cfg: &Config, dim: usize, vectors: u64) {
         "heap: {rows} rows, {vectors} with a vector<{dim}>, loaded in {:.0} s",
         t.elapsed().as_secs_f64()
     );
-    for (kind, field, index, count) in [
-        ("hash", "k", "@hash", rows),
-        ("sorted", "at", "@sorted", rows),
-        ("text", "body", "@text", rows),
-        ("hnsw", "v", "@hnsw(cosine)", vectors),
-    ] {
+    for (i, &(kind, field, _)) in HEAP_KINDS.iter().enumerate() {
+        // Every row holds each field but the vector, which `--vectors` may
+        // leave to the first rows alone.
+        let count = if field == "v" { vectors } else { rows };
         srv.start("250");
         let look = container_cgroup(&srv.container());
         let page = metrics_page(&addr).unwrap_or_default();
@@ -4351,7 +4381,7 @@ fn heap(cfg: &Config, dim: usize, vectors: u64) {
         let t = Instant::now();
         let mut failed = attempt(|| {
             let mut c = http::Http::connect(&addr);
-            c.query(&format!("create index on kinds ({field}) {index}"), "");
+            c.query(&heap_index(i), "");
         });
         let mut after = before;
         while failed.is_none() {
@@ -4420,13 +4450,11 @@ fn heap(cfg: &Config, dim: usize, vectors: u64) {
             &format!("server-docker:heap:{kind}"),
             &values,
         );
-        if failed.is_none() {
-            let mut c = http::Http::connect(&addr);
-            // A field's own index goes with the field (`drop index` is an
-            // index over several fields'): its values stay in the
-            // documents. The next kind starts the server again over the
-            // file -- as the kill left it, where this one failed.
-            c.query(&format!("alter collection kinds drop field {field}"), "");
+        // The field's values stay in the documents. The next kind starts the
+        // server again over the file -- as the kill left it, where this one
+        // failed.
+        if let (None, Some(drop)) = (&failed, heap_drop_after(i)) {
+            http::Http::connect(&addr).query(&drop, "");
         }
     }
     drop(srv);
@@ -5099,5 +5127,39 @@ mod tests {
         // No gate, no question.
         cfg.gate = None;
         assert_eq!(ask_gate(&cfg, "server-docker", "cell"), Ok(()));
+    }
+
+    /// `ycsb heap`'s statements in the order it sends them, against the
+    /// engine the server answers them with: the collection, each kind's
+    /// index over rows holding every field, and the drop after it. The
+    /// engine takes every one; each kind but the last is dropped before the
+    /// next is built, and the last kind's field, by then the collection's
+    /// only one, is kept -- the run of 2026-12-04 sent that drop and ended
+    /// the step in a panic on its refusal.
+    #[test]
+    fn the_heap_step_sends_nothing_the_engine_refuses() {
+        let run = |db: &mut Database, src: &str| {
+            db.execute(&stmt(src))
+                .unwrap_or_else(|e| panic!("{src}: {e}"));
+        };
+        let mut db = Database::new();
+        run(&mut db, &heap_collection(4));
+        for k in 1..20 {
+            run(
+                &mut db,
+                &format!(
+                    r#"put kinds {{k: "t{k}", at: {k}, body: "w{k} w1", v: [0.{k}, 0.5, 0.25, 1.0]}}"#
+                ),
+            );
+        }
+        let mut dropped = Vec::new();
+        for (i, &(_, field, _)) in HEAP_KINDS.iter().enumerate() {
+            run(&mut db, &heap_index(i));
+            if let Some(drop) = heap_drop_after(i) {
+                run(&mut db, &drop);
+                dropped.push(field);
+            }
+        }
+        assert_eq!(dropped, ["k", "at", "body"]);
     }
 }

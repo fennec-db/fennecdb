@@ -748,7 +748,8 @@ jwt-bench:
 ## one schema `ycsb` writes; without it they only print. A release's night
 ## measures the same benches at two commits
 ## (crates/fennec-bench/ycsb/run-ab.sh, docs/design/benchmarks.md#the-night).
-RECORDED = $(if $(RECORD),python3 tools/bench_record.py --run $(RECORD) -- ,)
+## RECORD_DIR=<dir> appends to that directory instead (`make bench-smoke`'s).
+RECORDED = $(if $(RECORD),python3 tools/bench_record.py --run $(RECORD) $(if $(RECORD_DIR),--results '$(RECORD_DIR)' )-- ,)
 
 ## Replication: a replica's lag under each sync policy, how fast it
 ## catches up and starts from an image, and what a failover loses.
@@ -849,7 +850,8 @@ seed-bench:
 ## A ledger's reconciliation beside its transfers: four clients sending
 ## transfer batches for 10 s, alone and beside a /batch of reads a second
 ## over a million journal entries -- their rate, p99 and longest wait
-## (crates/fennec-bench/src/bin/recon.rs; FENNEC_SERVER=<bin> another build).
+## (crates/fennec-bench/src/bin/recon.rs; FENNEC_SERVER=<bin> another build,
+## FENNECBENCH_TRANSFERS=5000 a journal of 10 000).
 recon-bench:
 	$(CARGO) build --release -p fennec-server
 	$(CARGO) run --release -p fennec-bench --bin recon
@@ -901,7 +903,7 @@ roundtrip-bench:
 ## process, and over HTTP as a REST array, a /batch and a /query put of
 ## 1 000, with the vector index kept and without, then read back a page at
 ## a time; PostgreSQL's COPY and INSERT beside them (`make pgvector-up`
-## first, skipped without it).
+## first, skipped without it). FENNECBENCH_ROWS=2000 loads fewer.
 load-bench:
 	$(CARGO) build --release -p fennec-server
 	$(CARGO) run --release -p fennec-bench --bin load
@@ -914,14 +916,19 @@ small:
 	@f="$${CARGO_TARGET_DIR:-target}/$(if $(TARGET),$(TARGET)/)cli/fennec"; echo "$$f  $$(wc -c < "$$f") bytes"
 
 ## Scale measurement (clustered embedding distribution). --uniform gives
-## the pathological case.
+## the pathological case. BENCH_ROWS and BENCH_DIM shrink it.
+BENCH_ROWS ?= 100000
+BENCH_DIM ?= 128
 bench:
-	$(CARGO) run --release -p fennec-core --example bench -- 100000 128
+	$(CARGO) run --release -p fennec-core --example bench -- $(BENCH_ROWS) $(BENCH_DIM)
 
 ## Comparison against SQLite and PostgreSQL.
-## For the PostgreSQL arm, first: make pgvector-up
+## For the PostgreSQL arm, first: make pgvector-up. COMPARE_ROWS and
+## COMPARE_DIM shrink it.
+COMPARE_ROWS ?= 100000
+COMPARE_DIM ?= 128
 compare:
-	$(CARGO) run --release -p fennec-bench -- 100000 128
+	$(CARGO) run --release -p fennec-bench -- $(COMPARE_ROWS) $(COMPARE_DIM)
 
 ## Retrieval quality on BEIR, nDCG@10 for every way of ranking ten documents:
 ##   make beir BEIR=path/to/scifact
@@ -1083,9 +1090,12 @@ collate-bench:
 ## tests/follow.rs and of fennec-server's tests/follow.rs. CI's `postgres`
 ## job runs its two cargo lines against a service container started as
 ## `pgvector-up` starts this server, and fails unless each test ran and
-## passed. A failure prints the end of the server's log before it goes.
+## passed. The tests are handed the server's URL (PG_URL) whatever the
+## caller's FENNEC_TEST_PG_URL names, so PG_PORT moves them with it. A
+## failure prints the end of the server's log before it goes.
 import-test: pgvector-up
-	@$(MAKE) pgvector-tls && $(CARGO) test -p fennec-import --test all -- --ignored pg:: follow:: && \
+	@$(MAKE) pgvector-tls && export FENNEC_TEST_PG_URL="$(PG_URL)" && \
+	  $(CARGO) test -p fennec-import --test all -- --ignored pg:: follow:: && \
 	  $(CARGO) test -p fennec-server --test all -- --ignored follow::; \
 	  status=$$?; [ $$status -eq 0 ] || docker logs --tail 100 fennecbench-pg; \
 	  $(MAKE) pgvector-down; exit $$status
@@ -1110,6 +1120,22 @@ mirror-bench:
 ## PG_IMAGE=pgvector/pgvector:pg18` tries another.
 PG_IMAGE ?= pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
 
+## The host port `pgvector-up` publishes its server on: 55432, which the
+## tests, the examples and the benchmarks dial unless told another
+## (FENNEC_TEST_PG_URL; FENNECBENCH_PG, which scale-bench does not read), or
+## 0 for one Docker picks. A fixed one is a developer's machine's alone:
+## 55432 lies in the range Linux gives outgoing connections (32768 to
+## 60999), and a CI runner found it taken (ci.yml's `postgres` job, whose
+## service takes a port Docker picks; bench-smoke.yml's `server` job still
+## starts this target on 55432, the move its benches owe:
+## docs/design/conventions.md, Ports). PG_URL is the server's address as
+## Docker published it, read back in a recipe's shell. PG_PORT is make's
+## command line's alone (`make import-test PG_PORT=0`), not `?=`: it is a
+## name other projects' environments export, and a server one of them moved
+## is a benchmark's PostgreSQL arm skipped.
+PG_PORT = 55432
+PG_URL = postgres://postgres:fennec@127.0.0.1:$$(docker port fennecbench-pg 5432/tcp | sed -n '1s/.*://p')/fennecbench
+
 ## Starts PostgreSQL with pgvector for the comparison. `wal_level=logical`
 ## is for `fennec import --follow` and its tests; it changes what is logged
 ## for updates and deletes, not how the compared reads run.
@@ -1123,14 +1149,14 @@ PG_IMAGE ?= pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c7
 pgvector-up:
 	docker run -d --name fennecbench-pg --rm \
 	  -e POSTGRES_PASSWORD=fennec -e POSTGRES_DB=fennecbench \
-	  -p 55432:5432 --shm-size=2g $(PG_IMAGE) \
+	  -p $(PG_PORT):5432 --shm-size=2g $(PG_IMAGE) \
 	  -c shared_buffers=1GB -c maintenance_work_mem=1GB \
 	  -c max_parallel_workers_per_gather=0 -c wal_level=logical
 	@echo "waiting for it to become ready..."
 	@n=0; until docker exec fennecbench-pg pg_isready -h 127.0.0.1 -U postgres -d fennecbench >/dev/null 2>&1; do \
 	  n=$$((n + 1)); if [ $$n -ge 120 ]; then docker logs fennecbench-pg; echo "not ready after $$n tries"; exit 1; fi; \
 	  sleep 1; done
-	@echo "postgres://postgres:fennec@127.0.0.1:55432/fennecbench"
+	@echo "$(PG_URL)"
 
 ## Removes the server with its data: the image keeps PostgreSQL's data
 ## directory in an anonymous volume, which `--rm` removes with a container
@@ -1320,15 +1346,18 @@ churn-bench:
 ## marks against `match` alone, a facet by the buckets and by the scan, and
 ## the text index's build and `match` -- which must not move -- against a
 ## build from before them (the program runs there too, the rest `n/a`).
+## SEARCH_ROWS shrinks it.
+SEARCH_ROWS ?= 100000
 search-bench:
-	$(CARGO) run --release -p fennec-core --example search -- 100000
+	$(CARGO) run --release -p fennec-core --example search -- $(SEARCH_ROWS)
 
 ## `match ... fuzzy` and `match ... prefix` over 100 000 documents of
 ## made-up words: the sorted words' build and size, the walk alone at one
 ## edit and two, and a query plain, with a typo and half typed. BEIR=<dir>
-## times the walk over that dataset's words as well.
+## times the walk over that dataset's words as well; FUZZY_ROWS shrinks it.
+FUZZY_ROWS ?= 100000
 fuzzy-bench:
-	$(CARGO) run --release -p fennec-core --example fuzzy -- 100000 $(BEIR)
+	$(CARGO) run --release -p fennec-core --example fuzzy -- $(FUZZY_ROWS) $(BEIR)
 
 ## What a text index holds, counted by the allocator: a tenant's 200 notes
 ## of 30 words over a Zipf vocabulary and of made-up words, the bytes asked
@@ -1409,13 +1438,19 @@ ttl-bench:
 ## dimensions and 300 000 of 768, then the first put after an open and
 ## `near` (GROWTH=unique, text or vector for one; the vectors take about ten
 ## minutes, and 600 000 of 768 outgrew an 8 GB machine's memory).
+## GROWTH_UNIQUE, GROWTH_TEXT, GROWTH_VECTORS and GROWTH_VECTORS_768 shrink
+## each.
 GROWTH ?= unique text vector
+GROWTH_UNIQUE ?= 4000000
+GROWTH_TEXT ?= 1000000
+GROWTH_VECTORS ?= 1100000
+GROWTH_VECTORS_768 ?= 300000
 growth-bench:
 	$(CARGO) build --release -p fennec-core --example growth
-	$(if $(filter unique,$(GROWTH)),./target/release/examples/growth unique 4000000)
-	$(if $(filter text,$(GROWTH)),./target/release/examples/growth text 1000000 4)
-	$(if $(filter vector,$(GROWTH)),./target/release/examples/growth vector 128 1100000)
-	$(if $(filter vector,$(GROWTH)),./target/release/examples/growth vector 768 300000)
+	$(if $(filter unique,$(GROWTH)),./target/release/examples/growth unique $(GROWTH_UNIQUE))
+	$(if $(filter text,$(GROWTH)),./target/release/examples/growth text $(GROWTH_TEXT) 4)
+	$(if $(filter vector,$(GROWTH)),./target/release/examples/growth vector 128 $(GROWTH_VECTORS))
+	$(if $(filter vector,$(GROWTH)),./target/release/examples/growth vector 768 $(GROWTH_VECTORS_768))
 
 ## What opening a file costs, read into memory or mapped: a 1 GB file of
 ## 2.3 million rows, written once, then opened each way in a process of its
@@ -1463,10 +1498,12 @@ reopen-bench:
 ## recall@10, latency and the documents' vectors read at beams of 100, 200
 ## and 400, and over a filtered set of 3 000 rows. QUANT_ROWS=1000000 is the
 ## million the docs quote; each mode runs in a process of its own.
+## QUANT_DIM another dimension than 768.
 QUANT_ROWS ?= 100000
+QUANT_DIM ?= 768
 quant-bench:
 	$(CARGO) build --release -p fennec-core --example quant
-	for m in none int8 bit; do ./target/release/examples/quant $(QUANT_ROWS) 768 $$m --rank 32 --filter 3000; done
+	for m in none int8 bit; do ./target/release/examples/quant $(QUANT_ROWS) $(QUANT_DIM) $$m --rank 32 --filter 3000; done
 
 ## fennec-server over HTTP against PostgreSQL + pgvector over its own wire, at
 ## scale (make pgvector-up first): the load and the index, memory, disk,
@@ -1499,13 +1536,49 @@ ycsb:
 	$(CARGO) build --release -p fennec-server -p fennec-bench --bin fennec-server --bin ycsb
 	./target/release/ycsb $(YCSB_ARGS)
 
-## Memory footprint (for calibrating --max-memory)
-memory:
-	$(CARGO) run --release -p fennec-core --example memory -- 100000 128
+## What a connection and an open tenant cost fennec-server, everything in
+## Docker, its clients in a container of their own on a network of their
+## own: the server's memory (its resident set, anonymous and file-backed
+## apart, and its cgroup's charge, kernel and sockets apart), threads,
+## descriptors and a request's p99 at 100, 1 000 and 10 000 connections,
+## idle and at a request a second each; RSS with 1 000, 5 000 and 10 000
+## open tenants on a --dir node, empty and under @hash, @sorted, @text and
+## @hnsw, what --max-memory holds a node to and what closing tenants gives
+## back; a 1 000 000-row sync seed's peak. Three runs into
+## results/capacity.tsv: about five hours on a quiet machine, after `make
+## capacity-bench PREFLIGHT=1` where the network may be used
+## (crates/fennec-bench/ycsb/run-capacity.sh,
+## docs/design/benchmarks.md#capacity). CONNS, TENANTS, KINDS, SEED_ROWS,
+## PARTS and RUNS narrow it; `./target/release/capacity report
+## crates/fennec-bench/results/capacity.tsv` the medians and the slopes
+.PHONY: capacity-bench
+capacity-bench:
+	sh crates/fennec-bench/ycsb/run-capacity.sh $(if $(PREFLIGHT),--preflight)
 
-## ef / recall trade-off
+## Memory footprint (for calibrating --max-memory); MEMORY_ROWS and
+## MEMORY_DIM shrink it.
+MEMORY_ROWS ?= 100000
+MEMORY_DIM ?= 128
+memory:
+	$(CARGO) run --release -p fennec-core --example memory -- $(MEMORY_ROWS) $(MEMORY_DIM)
+
+## ef / recall trade-off; SWEEP_ROWS and SWEEP_DIM shrink it.
+SWEEP_ROWS ?= 50000
+SWEEP_DIM ?= 128
 sweep:
-	$(CARGO) run --release -p fennec-core --example sweep -- 50000 128
+	$(CARGO) run --release -p fennec-core --example sweep -- $(SWEEP_ROWS) $(SWEEP_DIM)
+
+## Every target behind a figure the site publishes (benchmarks.html#reproduce
+## and open-bench) run at a size of seconds, as .github/workflows/bench-smoke.yml
+## runs it: each exits 0, writes its results lines in the schema into
+## SMOKE_DIR (never the committed results), and ycsb's --verify finds no
+## mismatch; no time is held (tools/bench_smoke.py). SMOKE=in-process, server,
+## ycsb or wasm for one group, or targets by name; server and ycsb need Docker.
+## MAKE_COMMAND, not MAKE: a recipe naming $(MAKE) runs under `make -n` too.
+SMOKE_DIR ?= target/bench-smoke
+.PHONY: bench-smoke
+bench-smoke:
+	python3 tools/bench_smoke.py --make '$(MAKE_COMMAND)' --out '$(SMOKE_DIR)' $(SMOKE)
 
 ## The website and the documentation. Plain static files, stdlib-only
 ## generator; the live console on the home page needs `make wasm` first.
