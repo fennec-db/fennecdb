@@ -402,8 +402,8 @@ its address: `make pgvector-up`'s 55432 (`PG_PORT`; 0 is one Docker
 picks, and the URL the target prints is read back from Docker either
 way), `make docker-run`'s 8080 and the compose files' defaults.
 
-fennec-bench's own programs do not hold to this yet, and owe it before a
-job starts one of their containers. `ycsb` publishes its PostgreSQL,
+fennec-bench's own programs do not hold to this yet, and a workflow
+starts their containers. `ycsb` publishes its PostgreSQL,
 MongoDB and Redis on 55433, 27018 and 56380 (`ycsb/calibration/run.sh`
 the first two as well), `roundtrip` and `geo` their PostgreSQL on 55434
 and `geo` its Redis on 56379, each a constant its client dials and all
@@ -411,9 +411,16 @@ but 27018 in the range above; `ycsb`, `roundtrip` and the soak
 (`soak.rs`) publish fennec-server's container on a port found free and
 handed over (`http::free_port`), what this section's first paragraph
 rules out for a server. On a Linux host any of them can lose a run as the
-job did. No workflow starts one: CI's `cargo test -p fennec-bench --bin
-ycsb` and the scripts' `--self-test` start no container, so each is a run
-a person or a night's script starts on one machine.
+job did, and `bench-smoke.yml` binds them on one: its `bench smoke (server
+and pgvector)` job runs `make pgvector-up` on 55432 and `roundtrip`'s
+containers, its `bench smoke (ycsb, every answer verified)` job `ycsb`'s
+three ([the smoke run](benchmarks.md#the-smoke-run)); ci.yml's `cargo test
+-p fennec-bench --bin ycsb` and the scripts' `--self-test` start none.
+Moving them to ports Docker picks is owed, and is a change of the benches
+the smoke's pull request did not make: `scale.rs`'s constant for 55432,
+`FENNECBENCH_PG` for the programs that read it (`make pgvector-up
+PG_PORT=0` publishes on one already), and the programs' own `-p`, each
+with the constant its client dials.
 
 An address a test means nothing to listen on is `127.0.0.1:1`, which no
 system hands out, never a port picked and let go of: Linux hands a free

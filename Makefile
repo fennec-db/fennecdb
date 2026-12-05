@@ -1126,7 +1126,9 @@ PG_IMAGE ?= pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c7
 ## 0 for one Docker picks. A fixed one is a developer's machine's alone:
 ## 55432 lies in the range Linux gives outgoing connections (32768 to
 ## 60999), and a CI runner found it taken (ci.yml's `postgres` job, whose
-## service takes a port Docker picks). PG_URL is the server's address as
+## service takes a port Docker picks; bench-smoke.yml's `server` job still
+## starts this target on 55432, the move its benches owe:
+## docs/design/conventions.md, Ports). PG_URL is the server's address as
 ## Docker published it, read back in a recipe's shell. PG_PORT is make's
 ## command line's alone (`make import-test PG_PORT=0`), not `?=`: it is a
 ## name other projects' environments export, and a server one of them moved
