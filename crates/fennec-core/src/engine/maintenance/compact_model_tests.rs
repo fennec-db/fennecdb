@@ -792,13 +792,12 @@ fn acted(w: &mut Database, s: &mut State, bulk: bool, graph: bool) {
             puts(at, s, "a", &ids);
         }
         if graph {
-            let graphs: Vec<String> = s
-                .m
-                .order
-                .iter()
-                .filter(|n| s.m.colls[*n].fields.iter().any(|f| f == "v"))
-                .cloned()
-                .collect();
+            let graphs: Vec<String> =
+                s.m.order
+                    .iter()
+                    .filter(|n| s.m.colls[*n].fields.iter().any(|f| f == "v"))
+                    .cloned()
+                    .collect();
             if !graphs.is_empty() {
                 let name = graphs[s.rng.below(graphs.len() as u64) as usize].clone();
                 let at_id = 1 + s.rng.below(60);
