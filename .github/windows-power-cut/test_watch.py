@@ -5,9 +5,12 @@ work, which the watch as it was gave up on after fifteen minutes and this
 one waits for; one where nothing moves, as runs 47427477592 and 47445368342
 left theirs, given up on with its state kept; one QEMU has stopped, given up
 on at the look that sees it; one alive and never arriving, at the wait's
-bound; QEMU gone; a monitor that does not answer. And vm.sh's own side of an
-install that fails, which no run that passes walks: exit 3 and `NOT A CUT`,
-never a check's exit 1.
+bound; QEMU gone; a monitor that does not answer, or that leaves unanswered
+what needs the guest's vCPUs. And vm.sh's own side of what no run that passes
+walks: an install that fails (exit 3 and `NOT A CUT`, never a check's exit
+1), a drill whose report is not whole (exit 3, and nothing said of an NMI
+that was not sent), and a cut whose files do not come out of the guest (its
+check run all the same, its verdict said).
 
     python3 .github/windows-power-cut/test_watch.py
 
@@ -25,6 +28,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -62,6 +66,9 @@ class Guest:
         self.keys = []
         self.nmis = 0
         self.answers_nmi = True
+        # QEMU's own refusals, by command; and a monitor gone with the NMI.
+        self.refuses = set()
+        self.dies_at_nmi = False
         self.silent = False
         self.asked = []
         with open(os.path.join(self.vm, "qemu.pid"), "w") as f:
@@ -113,7 +120,9 @@ class Guest:
 
     def answer(self, message):
         execute, args = message["execute"], message.get("arguments", {})
-        self.asked.append(execute)
+        self.asked.append(args.get("command-line", execute))
+        if execute in self.refuses:
+            return {"error": {"class": "GenericError", "desc": f"{execute} is not for this machine"}}
         if execute == "qmp_capabilities":
             return {"return": {}}
         if execute == "query-status":
@@ -146,6 +155,8 @@ class Guest:
             self.nmis += 1
             if self.answers_nmi:
                 self.screen = b"a bug check's screen"
+            if self.dies_at_nmi:
+                self.silent = True
             return {"return": {}}
         return {"error": {"class": "CommandNotFound", "desc": f"The command {execute} has not been found"}}
 
@@ -181,6 +192,29 @@ class World:
 
     def said(self):
         return "\n".join(self.out)
+
+
+class Deaf(watch.Monitor):
+    """A monitor whose QEMU does not answer what needs every vCPU's state,
+    as one whose vCPU never hands it over would not: the wait for the answer
+    is the test's, and takes no time."""
+
+    NEEDS_VCPUS = ("info registers", "info lapic", "x/")
+    unanswered = False
+    # What every conversation asked, in order (the stand-in's own list
+    # misses a command whose asker hung up before it was read).
+    asked = []
+
+    def ask(self, execute, **arguments):
+        self.unanswered = arguments.get("command-line", "").startswith(self.NEEDS_VCPUS)
+        if not self.lost:
+            self.asked.append(arguments.get("command-line", execute))
+        return super().ask(execute, **arguments)
+
+    def _read(self):
+        if self.unanswered:
+            raise TimeoutError("timed out")
+        return super()._read()
 
 
 def installing(guest, el):
@@ -275,6 +309,72 @@ class Waits(unittest.TestCase):
                       world.summary())
         self.assertIn("After an NMI the screen did not change.", world.summary())
         self.assertIn("the guest's CPUs ran nothing that could answer", self.stall())
+
+    def test_what_needs_the_vcpus_is_asked_last_and_costs_the_report_nothing_else(self):
+        """A guest whose vCPU does not come back from KVM: QEMU answers for
+        its drives and its threads and never for its registers, and the
+        command unanswered ends the conversation. Asked second, the
+        registers took the drives' counters and the thread ids with them."""
+        def hung(guest, el):
+            guest.burn(200)
+
+        world = World(self.guest, hung)
+        Deaf.asked.clear()
+        with mock.patch.object(watch, "Monitor", Deaf):
+            lines = ["STALL install: a test's"]
+            digest, unread = watch.report(self.guest.vm, lines, self.guest.proc, world.sleep, nmi=True)
+        kept = "\n".join(lines)
+        self.assertEqual(digest, "QEMU says the guest is `running`; over 10 s its 2 CPUs ran 40.0 cpu-s "
+                         "(0 halted, 0 at the instruction they were at) and its drives completed 0 I/Os. "
+                         "After an NMI the screen changed.")
+        self.assertIn("d0 first: rd 7 (28672 B) wr 0", kept)
+        self.assertIn("cd0 then : rd 11", kept)
+        self.assertIn("cpu 1 thread 102: 20.00s (+20.00s)", kept)
+        self.assertEqual(kept.count("not read: registers: TimeoutError: timed out"), 2)
+        self.assertNotIn("not asked", kept.split("== info registers -a, first")[0])
+        # Once: the devices before the local APICs, and nothing asked of a
+        # conversation the APICs ended.
+        self.assertIn("said to `info chardev`", kept)
+        self.assertIn("== info lapic -a\n(not read: TimeoutError: timed out)", kept)
+        self.assertIn("== x/12i $pc (cpu 0)\n(not read: MonitorError: human-monitor-command: not asked", kept)
+        # The NMI is sent and its answer read from the screen; the registers
+        # after it are the last thing asked, and only they are lost.
+        self.assertEqual(self.guest.nmis, 1)
+        self.assertIn("AFTER NMI: the screen changed", kept)
+        self.assertIn("(the registers after the NMI were not read: TimeoutError: timed out)", kept)
+        self.assertEqual([u.split(":")[0] for u in unread],
+                         ["registers", "registers", "info lapic -a", "x/12i $pc", "x/12i $pc",
+                          "the registers after the NMI"])
+        # In each conversation, what does not need the vCPUs came first.
+        asked = [a for a in Deaf.asked if a != "qmp_capabilities"]
+        self.assertEqual(asked[:4], ["query-status", "query-blockstats", "query-cpus-fast", "info registers -a"])
+        self.assertEqual(asked[asked.index("info lapic -a") - 1], "info chardev")
+        self.assertEqual(asked[-4:], ["inject-nmi", "screendump", "query-status", "info registers -a"])
+
+    def test_an_nmi_sent_and_not_looked_at_after_is_not_one_not_sent(self):
+        """The guest the NMI reached is not the guest the report was made
+        of: a look after it that fails must not read as no NMI."""
+        self.guest.dies_at_nmi = True
+        world = World(self.guest)
+        lines = []
+        digest, unread = watch.report(self.guest.vm, lines, self.guest.proc, world.sleep, nmi=True)
+        self.assertEqual(self.guest.nmis, 1)
+        self.assertTrue(digest.endswith(" An NMI was sent, and the guest after it could not be looked at."), digest)
+        self.assertIn("(an NMI was sent, and the guest after it was not looked at: MonitorError: "
+                      "the monitor closed the connection)", lines)
+        self.assertNotIn("not sent", "\n".join(lines))
+        self.assertEqual(unread, ["the guest after the NMI: MonitorError: the monitor closed the connection"])
+
+    def test_an_nmi_qemu_refuses_was_not_sent(self):
+        self.guest.refuses = {"inject-nmi"}
+        world = World(self.guest)
+        lines = []
+        digest, unread = watch.report(self.guest.vm, lines, self.guest.proc, world.sleep, nmi=True)
+        self.assertEqual(self.guest.nmis, 0)
+        self.assertTrue(digest.endswith(" The NMI could not be sent."), digest)
+        self.assertIn("(the NMI was not sent: MonitorError: inject-nmi: inject-nmi is not for this machine)", lines)
+        self.assertNotIn("AFTER NMI", "\n".join(lines))
+        self.assertEqual(unread, ["the NMI: not sent, MonitorError: inject-nmi: inject-nmi is not for this machine"])
 
     def test_a_guest_qemu_stopped_ends_the_wait_at_the_look_that_sees_it(self):
         def stopped(guest, el):
@@ -467,13 +567,110 @@ class Parts(unittest.TestCase):
             self.assertIn("AFTER NMI: the screen changed", f.read())
         self.assertEqual(guest.nmis, 2)
 
+    def state(self, *more):
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(watch, "APART", 0), \
+                mock.patch.object(watch, "NMI_WAIT", 0):
+            code = watch.main(["state", "--vm", self.guest.vm, "--tag", "drill", "--proc", self.guest.proc, *more])
+        return code, out.getvalue().splitlines()
 
-class Install(unittest.TestCase):
+    def test_a_report_held_whole_fails_for_what_the_monitor_did_not_give(self):
+        """The drill's exit: a report printed for a reader is exit 0 whatever
+        it holds, and one held whole is exit 1 with what is missing named."""
+        code, said = self.state("--nmi", "--whole")
+        self.assertEqual(code, 0, said)
+        self.assertFalse([line for line in said if line.startswith("MISSING")])
+        # QEMU refuses one command of the report, as a release that dropped it would.
+        self.guest.refuses = {"query-blockstats"}
+        code, said = self.state("--nmi", "--whole")
+        self.assertEqual(code, 1)
+        self.assertEqual(said[-2], "MISSING drill: drives: MonitorError: query-blockstats: query-blockstats is not "
+                         "for this machine")
+        self.assertTrue(said[-1].startswith("STATE drill: QEMU says the guest is `running`;"), said[-1])
+        # Not held whole, the same report is a reader's.
+        self.assertEqual(self.state("--nmi")[0], 0)
+        # A monitor that does not answer: nothing read, no NMI sent, and no word of one.
+        self.guest.refuses = set()
+        self.guest.silent = True
+        nmis = self.guest.nmis
+        code, said = self.state("--nmi", "--whole")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.guest.nmis, nmis)
+        self.assertIn("MISSING drill: the monitor did not answer (MonitorError: the monitor closed the connection); "
+                      "the NMI: not sent, QEMU did not say whether it runs the guest", said)
+        self.assertEqual(said[-1], "STATE drill: QEMU's monitor did not answer.")
+        self.assertEqual(self.state("--nmi")[0], 0)
+
+
+class Rig(unittest.TestCase):
+    """vm.sh run as the workflow runs it, the tools it calls stand-ins on
+    PATH. `rigged` lays it out beside stand-ins for its own neighbours too:
+    watch.py with the report's two waits taken out and a test's /proc, and
+    the load and check (`../power-cut/client.py`)."""
+
+    STAND_INS = {}
+    # The watch as vm.sh calls it, the real one behind it.
+    WATCH = """import sys
+sys.path.insert(0, {here!r})
+import watch
+watch.APART = watch.NMI_WAIT = 0
+sys.exit(watch.main(sys.argv[1:2] + ["--proc", {proc!r}] + sys.argv[2:]))
+"""
+    # The load acknowledges one write; the check says what $CHECK has it say.
+    CLIENT = """import os, sys
+args = sys.argv[1:]
+cut = args[args.index("--cut") + 1]
+if "load" in args:
+    with open(os.path.join(args[args.index("--state") + 1], f"events-{cut}.jsonl"), "a") as f:
+        f.write('{"ev": "ack"}\\n')
+elif os.environ.get("CHECK") == "fail":
+    print("BAD single put 40001229 acknowledged and gone")
+    print(f"VERDICT cut {cut} {args[args.index('--label') + 1]} FAIL")
+    sys.exit(1)
+else:
+    print(f"VERDICT cut {cut} {args[args.index('--label') + 1]} PASS")
+"""
+    HERE = os.path.dirname(os.path.abspath(__file__))
+
+    def setUp(self):
+        self.vm = tempfile.mkdtemp(prefix="w")
+        self.addCleanup(shutil.rmtree, self.vm, ignore_errors=True)
+        self.script = os.path.join(self.HERE, "vm.sh")
+        self.bin = os.path.join(self.vm, "bin")
+        os.mkdir(self.bin)
+        for name, body in self.STAND_INS.items():
+            path = os.path.join(self.bin, name)
+            with open(path, "w") as f:
+                f.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(path, 0o755)
+
+    def rigged(self, proc):
+        rig = os.path.join(self.vm, "rig")
+        os.makedirs(os.path.join(rig, "windows-power-cut"))
+        os.mkdir(os.path.join(rig, "power-cut"))
+        self.script = os.path.join(rig, "windows-power-cut", "vm.sh")
+        shutil.copy(os.path.join(self.HERE, "vm.sh"), self.script)
+        with open(os.path.join(rig, "windows-power-cut", "watch.py"), "w") as f:
+            f.write(self.WATCH.format(here=self.HERE, proc=proc))
+        with open(os.path.join(rig, "power-cut", "client.py"), "w") as f:
+            f.write(self.CLIENT)
+
+    def vm_sh(self, *args, vm=None, **env):
+        env = dict(os.environ, VM=vm or self.vm, PATH=self.bin + os.pathsep + os.environ["PATH"],
+                   GITHUB_STEP_SUMMARY=os.path.join(self.vm, "page.md"), PYTHONDONTWRITEBYTECODE="1", **env)
+        return subprocess.run(["bash", self.script, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=120, text=True)
+
+    def read(self, name, vm=None):
+        with open(os.path.join(vm or self.vm, name)) as f:
+            return f.read()
+
+
+class Install(Rig):
     """vm.sh's side of an install that fails. The runs that pass never walk
     it, and it is what keeps a red run from being read as lost writes: the
-    step exits 3 where a check exits 1, and the summary begins `NOT A CUT`.
-    The tools the install calls are stand-ins on PATH; QEMU is one that is
-    gone the moment it is started, the wait's one ending that takes no time."""
+    step exits 3 where a check exits 1, and the summary's page is headed by
+    it, `NOT A CUT` beneath. QEMU is a stand-in that is gone the moment it
+    is started, the wait's one ending that takes no time."""
 
     # Past the kernel's largest pid (2^22 on Linux, 99 999 on macOS): no
     # process has it, and none will while the test runs.
@@ -485,30 +682,8 @@ class Install(unittest.TestCase):
         "qemu-system-x86_64": 'while [ $# -gt 1 ]; do if [ "$1" = -pidfile ]; then echo "$GONE" > "$2"; fi; shift; done',
     }
 
-    def setUp(self):
-        self.vm = tempfile.mkdtemp(prefix="w")
-        self.addCleanup(shutil.rmtree, self.vm, ignore_errors=True)
-        self.bin = os.path.join(self.vm, "bin")
-        os.mkdir(self.bin)
-        for name, body in self.STAND_INS.items():
-            path = os.path.join(self.bin, name)
-            with open(path, "w") as f:
-                f.write(f"#!/bin/sh\n{body}\n")
-            os.chmod(path, 0o755)
-
-    def vm_sh(self, *args):
-        env = dict(os.environ, VM=self.vm, GONE=str(self.GONE), PATH=self.bin + os.pathsep + os.environ["PATH"],
-                   GITHUB_STEP_SUMMARY=os.path.join(self.vm, "page.md"))
-        return subprocess.run(["bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "vm.sh"), *args],
-                              env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=120, text=True)
-
-    def read(self, name):
-        with open(os.path.join(self.vm, name)) as f:
-            return f.read()
-
     def test_an_install_that_fails_exits_3_and_says_not_a_cut(self):
-        done = self.vm_sh("install")
+        done = self.vm_sh("install", GONE=str(self.GONE))
         self.assertEqual(done.returncode, 3, done.stdout)
         said = [line for line in self.read("summary.txt").splitlines() if line.startswith("NOT A CUT")]
         self.assertEqual(len(said), 1, done.stdout)
@@ -517,23 +692,38 @@ class Install(unittest.TestCase):
         self.assertIn(f"::error title=The rig failed before any cut (no fennec code ran)::{said[0]}", done.stdout)
         self.assertIn("QEMU exited after 0s of install", done.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.vm, "installed")))
-        # The summary's page says it first, and says it once.
+        # The summary's page is headed by it, what ended the wait and `NOT A
+        # CUT` beneath in the order they were said, and it is said once.
         done = self.vm_sh("summary")
         self.assertEqual(done.returncode, 0, done.stdout)
-        page = self.read("page.md")
-        self.assertTrue(page.startswith("### The rig failed before any cut: this run says nothing of fennec-server"),
-                        page)
-        self.assertIn("QEMU exited after 0s of install", page.split("```")[0])
+        head = self.read("page.md").split("```")[0].splitlines()
+        self.assertEqual(head[0], "### The rig failed before any cut: this run says nothing of fennec-server")
+        self.assertTrue(head[2].startswith("QEMU exited after 0s of install"), head)
+        self.assertEqual(head[3], said[0])
         self.assertEqual(self.read("summary.txt").count("NOT A CUT"), 1)
 
     def test_an_install_the_runner_stopped_is_said_by_the_summary(self):
         """A step the runner's timeout ends leaves no line of its own."""
         with open(os.path.join(self.vm, "summary.txt"), "w") as f:
             f.write("TIMING iso_download=128s\n")
+        open(os.path.join(self.vm, "install.begun"), "w").close()
         done = self.vm_sh("summary")
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn("NOT A CUT: the guest's install did not finish (its step was stopped or timed out)",
                       self.read("summary.txt"))
+        self.assertTrue(self.read("page.md").startswith("### The rig failed before any cut"))
+
+    def test_a_run_that_failed_before_the_install_is_not_sent_to_look_for_a_stall(self):
+        """The ISO's link failing or its hash changed: no install began, and
+        the page must not say one was stopped."""
+        with open(os.path.join(self.vm, "summary.txt"), "w") as f:
+            f.write("TIMING iso_download=128s\n")
+        done = self.vm_sh("summary")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        said = self.read("summary.txt")
+        self.assertIn("NOT A CUT: the run failed before the guest's install began", said)
+        self.assertIn("says nothing of fennec-server", said)
+        self.assertNotIn("stopped or timed out", said)
         self.assertTrue(self.read("page.md").startswith("### The rig failed before any cut"))
 
     def test_a_run_whose_guest_installed_is_not_called_the_rigs(self):
@@ -545,6 +735,195 @@ class Install(unittest.TestCase):
         self.assertNotIn("NOT A CUT", self.read("summary.txt"))
         self.assertTrue(self.read("page.md").startswith("```\nTIMING install_to_first_command=298s"))
 
+
+class Drill(Rig):
+    """`vm.sh drill` over the stand-in for QEMU's monitor: green only for a
+    report the monitor gave whole and an NMI sent and looked at after. The
+    drill as it was passed with nothing read, and said of an NMI never sent
+    that a healthy guest had not answered it."""
+
+    def setUp(self):
+        super().setUp()
+        self.guest = Guest()
+        self.addCleanup(self.guest.close)
+        self.rigged(self.guest.proc)
+
+    def drill(self):
+        done = self.vm_sh("drill", vm=self.guest.vm)
+        return done, self.read("summary.txt", self.guest.vm).splitlines()
+
+    def test_a_healthy_guests_report_is_whole_and_its_nmi_answered(self):
+        done, said = self.drill()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(said, ["DRILL STATE drill: QEMU says the guest is `running`; over 0 s its 2 CPUs ran 0.0 "
+                                "cpu-s (0 halted, 2 at the instruction they were at) and its drives completed 0 "
+                                "I/Os. After an NMI the screen changed."])
+        self.assertEqual(self.guest.nmis, 1)
+        self.assertIn("::group::state-drill.txt", done.stdout)
+
+    def test_a_healthy_guest_that_does_not_answer_the_nmi_is_said_and_no_failure(self):
+        self.guest.answers_nmi = False
+        done, said = self.drill()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.guest.nmis, 1)
+        self.assertEqual(len(said), 2, said)
+        self.assertTrue(said[0].endswith("After an NMI the screen did not change."), said[0])
+        self.assertTrue(said[1].startswith("DRILL a healthy guest did not answer the NMI with a screen of its own"))
+
+    def test_a_monitor_that_does_not_answer_fails_the_drill_as_the_rigs_own(self):
+        self.guest.silent = True
+        done, said = self.drill()
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertEqual(self.guest.nmis, 0)
+        self.assertEqual(len(said), 1, said)
+        self.assertTrue(said[0].startswith("RIG the drill of the stall report failed: the monitor did not answer"),
+                        said[0])
+        self.assertIn("the NMI: not sent", said[0])
+        self.assertIn("The cuts above stand: this failure is the rig's own, and says nothing of fennec-server.",
+                      said[0])
+
+    def test_a_command_qemu_no_longer_takes_fails_the_drill(self):
+        for refused, missing in (("inject-nmi", "the NMI: not sent, MonitorError: inject-nmi:"),
+                                 ("query-cpus-fast", "threads: MonitorError: query-cpus-fast:")):
+            with self.subTest(refused):
+                self.guest.refuses = {refused}
+                with open(os.path.join(self.guest.vm, "summary.txt"), "w"):
+                    pass
+                done, said = self.drill()
+                self.assertEqual(done.returncode, 3, done.stdout)
+                self.assertEqual(len(said), 1, said)
+                self.assertIn(f"RIG the drill of the stall report failed: {missing}", said[0])
+
+
+class Cut(Rig):
+    """A cut's check with the files the cut left taken out of the guest
+    first (`take_files`): evidence, and no condition of the verdict it is
+    evidence for. As it was, a guest's `tar` or a copy that failed ended the
+    step with a check's exit 1, no server opened and no verdict said. QEMU
+    is a process to kill, the guest a stand-in for sshpass."""
+
+    STAND_INS = {
+        # QEMU: a process, its pid in the file vm.sh reads it from.
+        "qemu-system-x86_64": 'while [ $# -gt 1 ]; do if [ "$1" = -pidfile ]; then pidfile=$2; fi; shift; done\n'
+                              'sleep 120 > /dev/null 2>&1 < /dev/null &\n'
+                              'echo $! > "$pidfile"; echo $! >> "$VM/pids"',
+        "qemu-img": "exit 0",
+        # sshpass -p PW ssh|scp ...: the guest, by the command it is given.
+        "sshpass": 'kind=$3; for last; do :; done\n'
+                   'if [ "$kind" = scp ]; then\n'
+                   '    [ "${SCP:-ok}" = ok ] || { echo "scp: Connection closed" >&2; exit 1; }\n'
+                   '    cp "$VM/guest-files.tgz" "$last"; exit\n'
+                   'fi\n'
+                   'case $last in\n'
+                   '    "echo ok") echo ok ;;\n'
+                   '    "dir /b"*) printf "t.fennec\\r\\nt.fennec.lock\\r\\n" ;;\n'
+                   '    tar*) [ "${TAR:-ok}" = ok ] || { echo "tar: files.tgz: Cannot write" >&2; exit 1; } ;;\n'
+                   '    *"--sync always") echo $$ >> "$VM/pids"; echo "opened: t.fennec, 5 collections"; exec sleep 120 ;;\n'
+                   '    *"--http 127.0.0.1:0") echo "error: t.fennec: it is open already" ;;\n'
+                   'esac',
+        # /_health answers once the server has said `opened:`.
+        "curl": 'if grep -q "^opened: " "$VM"/server-*.log 2>/dev/null; then printf 200; else printf 000; fi',
+        # Linux's own, as far as vm.sh uses them: the tests run on macOS too.
+        "setsid": 'exec "$@"',
+        "timeout": 'shift; exec "$@"',
+        "stat": 'wc -c < "$3" | tr -d " "',
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.rigged(os.path.join(self.vm, "proc"))
+        os.mkdir(os.path.join(self.vm, "state"))
+        for name, text in (("token", "t"), ("cur", os.path.join(self.vm, "disk.qcow2") + "\n")):
+            with open(os.path.join(self.vm, name), "w") as f:
+                f.write(text)
+        # What the guest's tar makes of C:\d.
+        files = os.path.join(self.vm, "d")
+        os.mkdir(files)
+        for name in ("t.fennec", "t.fennec.lock"):
+            with open(os.path.join(files, name), "wb") as f:
+                f.write(b"\0" * 4096)
+        with tarfile.open(os.path.join(self.vm, "guest-files.tgz"), "w:gz") as tar:
+            tar.add(files, arcname=".")
+        # The QEMU the cut kills: this test's child, reaped as it dies, so
+        # that vm.sh sees it gone whatever reaps orphans here.
+        self.qemu = subprocess.Popen(["sleep", "120"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        threading.Thread(target=self.qemu.wait, daemon=True).start()
+        with open(os.path.join(self.vm, "qemu.pid"), "w") as f:
+            f.write(f"{self.qemu.pid}\n")
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        """The stand-ins the cut left running: the QEMU it booted, the server."""
+        if self.qemu.poll() is None:
+            self.qemu.kill()
+        try:
+            pids = [int(pid) for pid in self.read("pids").split()]
+        except OSError:
+            pids = []
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, 9)
+
+    def cut(self, **env):
+        done = self.vm_sh("cut", "3", "plain", "plain", SEED="1", WINDOW_LO="0", WINDOW_HI="0", **env)
+        return done, self.read("summary.txt")
+
+    def kept(self):
+        return sorted(os.listdir(os.path.join(self.vm, "evidence")))
+
+    def test_a_cut_that_passes_keeps_no_file(self):
+        done, said = self.cut()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("FILES cut 3 plain: t.fennec t.fennec.lock", said)
+        self.assertIn("TIMING cut3_plain_files_out=", said)
+        self.assertIn("VERDICT cut 3 plain PASS", said)
+        self.assertNotIn("RIG", said)
+        self.assertNotIn("KEPT", said)
+        self.assertEqual(self.kept(), [])
+
+    def test_a_cut_that_fails_keeps_the_files_it_left(self):
+        done, said = self.cut(CHECK="fail")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("BAD single put 40001229 acknowledged and gone", said)
+        self.assertIn("VERDICT cut 3 plain FAIL", said)
+        self.assertIn("KEPT the files cut 3-plain left, before the server opened them: "
+                      "evidence/files-3-plain.tar.gz, ", said)
+        self.assertNotIn("RIG", said)
+        self.assertEqual(self.kept(), ["files-3-plain.tar.gz"])
+
+    def test_files_that_do_not_come_out_do_not_keep_the_check_from_running(self):
+        """The verdict is said, and the step then fails as the rig's own."""
+        done, said = self.cut(TAR="fail")
+        self.assertEqual(done.returncode, 3, done.stdout)
+        first = said.index("RIG the files cut 3-plain left were not taken out of the guest (the guest's tar failed)")
+        verdict = said.index("VERDICT cut 3 plain PASS")
+        last = said.index("RIG cut 3 passed its check, above, and the files it left were not taken out of the "
+                          "guest (3-plain): the verdict stands. This failure is the rig's own, and says nothing "
+                          "of fennec-server.")
+        self.assertLess(first, verdict)
+        self.assertLess(verdict, last)
+        self.assertNotIn("KEPT", said)
+        self.assertEqual(self.kept(), [])
+
+    def test_a_cut_that_fails_without_its_files_is_still_the_checks_failure(self):
+        done, said = self.cut(SCP="fail", CHECK="fail")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("RIG the files cut 3-plain left were not taken out of the guest (the copy out of the guest "
+                      "failed)", said)
+        self.assertIn("BAD single put 40001229 acknowledged and gone", said)
+        self.assertIn("VERDICT cut 3 plain FAIL", said)
+        self.assertIn("KEPT nothing of the files cut 3-plain left: they did not come out of the guest", said)
+        self.assertNotIn("passed its check", said)
+
+    def test_an_archive_without_the_database_is_kept_as_what_came(self):
+        with tarfile.open(os.path.join(self.vm, "guest-files.tgz"), "w:gz") as tar:
+            tar.add(os.path.join(self.vm, "d", "t.fennec.lock"), arcname="./t.fennec.lock")
+        done, said = self.cut()
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("(the archive that came holds no t.fennec: ./t.fennec.lock ; what came is "
+                      "evidence/files-3-plain.tar.gz.partial)", said)
+        self.assertIn("VERDICT cut 3 plain PASS", said)
+        self.assertEqual(self.kept(), ["files-3-plain.tar.gz.partial"])
 
 if __name__ == "__main__":
     unittest.main()

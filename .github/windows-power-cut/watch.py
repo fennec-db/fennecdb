@@ -3,7 +3,7 @@
 `wait_ssh`), and what it keeps of a guest that never arrives.
 
     watch.py wait --vm DIR --tag T --limit S --every S --stuck S [--press S] -- PROBE...
-    watch.py state --vm DIR --tag T [--note TEXT] [--nmi]
+    watch.py state --vm DIR --tag T [--note TEXT] [--nmi] [--whole]
 
 `wait` runs PROBE (a command over SSH) every five seconds until it prints
 `ok`, and every `--every` seconds looks at the guest through QEMU's monitor
@@ -31,17 +31,26 @@ next reader needs and the run's artifact did not have: the monitor's state
 (status, every CPU's registers twice, ten seconds apart, the interrupt
 controllers, the drives' counters), the host's (kernel, QEMU's packages, its
 threads' CPU time and kernel stacks, KVM's counters, memory, `dmesg`) and
-QEMU's own stderr (`DIR/qemu.log`). A stuck guest then gets an NMI, which a
+QEMU's own stderr (`DIR/qemu.log`). What needs every vCPU's state -- the
+registers, the local APICs, the code at each CPU -- is asked for after what
+does not: a command QEMU leaves unanswered ends that conversation, and a
+guest whose vCPU never hands its state over must not cost the report its
+drives' counters and its threads. A stuck guest then gets an NMI, which a
 kernel that still runs code answers with a screen of its own: the last line
-says whether it did. The report is printed too, since a run's log outlives
-its artifact.
+says whether it did, or that one was sent and the guest could not be looked
+at after. The report is printed too, since a run's log outlives its
+artifact.
 
 `state` writes that report (`DIR/state-T.txt`) of a guest no wait gave up
 on: one some other step of the rig failed over, and, with `--nmi`, the
 healthy guest every run ends with (vm.sh's `drill`) -- the path a stall
 needs walked by every run, a healthy guest's state there to read a stuck
-one's against, and the NMI's answer seen where one is known to be due. The
-standard library alone; test_watch.py holds it, run by ci.yml's fmt job.
+one's against, and the NMI's answer seen where one is known to be due. With
+`--whole` a report the monitor left a part of unanswered, or whose NMI was
+not sent or not looked at after, is a `MISSING` line and exit 1: the drill
+is a check of the path, and a path that is broken must not pass for one a
+reader was only shown. The standard library alone; test_watch.py holds it,
+run by ci.yml's fmt job.
 """
 
 import argparse
@@ -371,7 +380,7 @@ class Watch:
         keeps, and the state written where the artifact takes it."""
         path = os.path.join(self.vm, f"stall-{self.tag}.txt")
         lines = [f"STALL {self.tag}: {why}", f"last moved: {still.told()}"]
-        digest = report(self.vm, lines, self.proc, self.sleep, nmi)
+        digest, _ = report(self.vm, lines, self.proc, self.sleep, nmi)
         with open(path, "w") as f:
             f.write("\n".join(lines) + "\n")
         self.say(f"STALL {self.tag}: {why}. Last moved: {still.told()}. {digest} "
@@ -402,8 +411,15 @@ def run(command, timeout=20):
 
 
 def sample(vm, proc):
-    """The monitor's state at one moment: each CPU's registers, the drives,
-    the vCPU threads' CPU time, and KVM's counters for this guest."""
+    """The monitor's state at one moment: the drives, the vCPU threads' CPU
+    time, each CPU's registers, and KVM's counters for this guest. The
+    registers are asked for last: QEMU answers them once every vCPU's thread
+    has handed its state over (`cpu_synchronize_state`), so a guest whose
+    vCPU does not come back from KVM may leave them unanswered, which ends
+    the conversation -- and asked second, as they were, they took the
+    drives' counters and the thread ids with them, and with the ids the
+    threads' CPU time and kernel stacks: the part that tells that guest
+    from one that spins or sleeps."""
     got = {"status": None, "registers": None, "drives": {}, "threads": {}, "kvm": {}, "errors": []}
     pid = qemu_pid(vm)
     try:
@@ -415,9 +431,9 @@ def sample(vm, proc):
         try:
             for what, ask in (
                 ("status", lambda: monitor.ask("query-status")["status"]),
-                ("registers", lambda: monitor.human("info registers -a")),
                 ("drives", lambda: drives(monitor.ask("query-blockstats"))),
                 ("threads", lambda: {c["cpu-index"]: c["thread-id"] for c in monitor.ask("query-cpus-fast")}),
+                ("registers", lambda: monitor.human("info registers -a")),
             ):
                 try:
                     got[what] = ask()
@@ -461,8 +477,11 @@ def pcs(registers):
 
 def report(vm, lines, proc="/proc", sleep=time.sleep, nmi=False):
     """What a guest that did not arrive was doing, into `lines`; returns the
-    sentence of it the summary keeps."""
+    sentence of it the summary keeps, and what of it the monitor did not
+    give -- a command unanswered, an NMI not sent or not looked at after --
+    which `state --whole` fails for."""
     pid = qemu_pid(vm)
+    unread = []
     first = sample(vm, proc)
     sleep(APART)
     second = sample(vm, proc)
@@ -489,6 +508,7 @@ def report(vm, lines, proc="/proc", sleep=time.sleep, nmi=False):
     lines.append(digest)
     for error in first["errors"] + second["errors"]:
         lines.append(f"not read: {error}")
+        unread.append(error)
     lines.append("")
     lines.append(f"== the drives, {APART} s apart (reads, writes, flushes completed; failed; ms since the last)")
     for name in sorted(set(first["drives"]) | set(second["drives"])):
@@ -513,13 +533,15 @@ def report(vm, lines, proc="/proc", sleep=time.sleep, nmi=False):
         lines.append(f"== info registers -a, {label}")
         lines.extend((got["registers"] or "(not read)").splitlines())
 
-    # Once: the interrupt controllers, the code at each CPU, the devices.
+    # Once: the devices and the interrupt controller QEMU holds itself, then
+    # what needs a vCPU's state, as `sample` asks last -- each CPU's local
+    # APIC and the code it stands at.
     try:
         monitor = Monitor(os.path.join(vm, "qmp.sock"))
         try:
-            asks = [("info status", None), ("info kvm", None), ("info cpus", None), ("info lapic -a", None),
-                    ("info pic", None), ("info irq", None), ("info block", None), ("info blockstats", None),
-                    ("info usernet", None), ("info chardev", None)]
+            asks = [("info status", None), ("info kvm", None), ("info cpus", None), ("info pic", None),
+                    ("info irq", None), ("info block", None), ("info blockstats", None), ("info usernet", None),
+                    ("info chardev", None), ("info lapic -a", None)]
             asks += [("x/12i $pc", index) for index in sorted(second["threads"])]
             for line, cpu in asks:
                 lines.append("")
@@ -528,11 +550,13 @@ def report(vm, lines, proc="/proc", sleep=time.sleep, nmi=False):
                     lines.extend(monitor.human(line, cpu).splitlines())
                 except FAILS as e:
                     lines.append(f"(not read: {type(e).__name__}: {e})")
+                    unread.append(f"{line}: {type(e).__name__}: {e}")
         finally:
             monitor.close()
     except FAILS as e:
         lines.append("")
         lines.append(f"== the monitor did not answer ({type(e).__name__}: {e})")
+        unread.append(f"the monitor did not answer ({type(e).__name__}: {e})")
 
     if proc == "/proc":
         host = [
@@ -564,39 +588,75 @@ def report(vm, lines, proc="/proc", sleep=time.sleep, nmi=False):
     lines.append("== QEMU's stderr (qemu.log), its end")
     lines.extend(tail(os.path.join(vm, "qemu.log"), 60))
 
+    if nmi and status != "running":
+        why = f"QEMU says the guest is `{status}`" if status else "QEMU did not say whether it runs the guest"
+        lines.append("")
+        lines.append(f"== no NMI was sent: {why}")
+        unread.append(f"the NMI: not sent, {why}")
     if nmi and status == "running":
         # A kernel that still runs code answers an NMI with a screen of its
         # own (Windows' bug check); one whose CPUs run nothing does not.
+        # Each step says its own failure: an NMI QEMU was asked for is told
+        # apart from one that was never sent, since a guest it reached is
+        # not the guest the report above was made of.
         lines.append("")
         lines.append(f"== an NMI, and the screen {NMI_WAIT} s after it")
         shot = os.path.join(vm, "shots", "stall-before-nmi.png")
         after = os.path.join(vm, "shots", "stall-after-nmi.png")
+        os.makedirs(os.path.join(vm, "shots"), exist_ok=True)
+        before = sent = None
         try:
             monitor = Monitor(os.path.join(vm, "qmp.sock"))
             try:
                 monitor.ask("screendump", filename=shot, format="png")
-                monitor.ask("inject-nmi")
+                before = md5(shot)
+                try:
+                    monitor.ask("inject-nmi")
+                    sent = "sent"
+                except (OSError, ValueError) as e:
+                    # Asked and not answered: it may have reached the guest.
+                    sent = "asked for"
+                    lines.append(f"(QEMU did not answer `inject-nmi`: {type(e).__name__}: {e}; "
+                                 "the guest is looked at all the same)")
+                    unread.append(f"inject-nmi: {type(e).__name__}: {e}")
             finally:
                 monitor.close()
-            sleep(NMI_WAIT)
-            monitor = Monitor(os.path.join(vm, "qmp.sock"))
-            try:
-                monitor.ask("screendump", filename=after, format="png")
-                now = monitor.ask("query-status")["status"]
-                registers = monitor.human("info registers -a")
-            finally:
-                monitor.close()
-            answered = md5(shot) != md5(after)
-            verdict = ("the screen changed: the guest's CPUs still ran code, and what it waited on was inside it"
-                       if answered else
-                       "the screen did not change: the guest's CPUs ran nothing that could answer")
-            lines.append(f"AFTER NMI: {verdict} (status `{now}`; {os.path.basename(after)})")
-            lines.extend(registers.splitlines())
-            digest += f" After an NMI {verdict.split(':')[0]}."
         except FAILS as e:
-            lines.append(f"(the NMI was not tried: {type(e).__name__}: {e})")
-    return digest
-
+            # No screen to hold the next against, or QEMU's own refusal.
+            lines.append(f"(the NMI was not sent: {type(e).__name__}: {e})")
+            unread.append(f"the NMI: not sent, {type(e).__name__}: {e}")
+            digest += " The NMI could not be sent."
+        if sent:
+            sleep(NMI_WAIT)
+            try:
+                monitor = Monitor(os.path.join(vm, "qmp.sock"))
+                try:
+                    # The screen first, the verdict from it; the registers,
+                    # which a guest may leave unanswered, after it is said.
+                    monitor.ask("screendump", filename=after, format="png")
+                    answered = before != md5(after)
+                    verdict = ("the screen changed: the guest's CPUs still ran code, and what it waited on was inside it"
+                               if answered else
+                               "the screen did not change: the guest's CPUs ran nothing that could answer")
+                    try:
+                        now = monitor.ask("query-status")["status"]
+                    except FAILS as e:
+                        now = "?"
+                        unread.append(f"the status after the NMI: {type(e).__name__}: {e}")
+                    lines.append(f"AFTER NMI: {verdict} (status `{now}`; {os.path.basename(after)})")
+                    digest += f" After an NMI {verdict.split(':')[0]}."
+                    try:
+                        lines.extend(monitor.human("info registers -a").splitlines())
+                    except FAILS as e:
+                        lines.append(f"(the registers after the NMI were not read: {type(e).__name__}: {e})")
+                        unread.append(f"the registers after the NMI: {type(e).__name__}: {e}")
+                finally:
+                    monitor.close()
+            except FAILS as e:
+                lines.append(f"(an NMI was {sent}, and the guest after it was not looked at: {type(e).__name__}: {e})")
+                unread.append(f"the guest after the NMI: {type(e).__name__}: {e}")
+                digest += f" An NMI was {sent}, and the guest after it could not be looked at."
+    return digest, unread
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -614,6 +674,7 @@ def main(argv=None):
     state.add_argument("--tag", required=True)
     state.add_argument("--note", default="the guest as the rig's failed step left it")
     state.add_argument("--nmi", action="store_true")
+    state.add_argument("--whole", action="store_true")
     for command in (wait, state):
         # The host's /proc, or a test's stand-in, which also keeps the
         # report from the host's own commands.
@@ -622,15 +683,19 @@ def main(argv=None):
 
     if args.command == "state":
         lines = [f"STATE {args.tag}: {args.note}"]
-        digest = report(args.vm, lines, args.proc, nmi=args.nmi)
+        digest, unread = report(args.vm, lines, args.proc, nmi=args.nmi)
         with open(os.path.join(args.vm, f"state-{args.tag}.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
         print(f"::group::state-{args.tag}.txt", flush=True)
         print("\n".join(lines), flush=True)
         print("::endgroup::", flush=True)
+        missing = args.whole and bool(unread)
+        if missing:
+            # What vm.sh's `drill` fails for, each part once.
+            print(f"MISSING {args.tag}: {'; '.join(dict.fromkeys(unread))}", flush=True)
         # The last line is the one vm.sh's summary keeps.
         print(f"STATE {args.tag}: {digest}", flush=True)
-        return 0
+        return 1 if missing else 0
 
     def probe():
         try:

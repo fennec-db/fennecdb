@@ -12,11 +12,14 @@
 #
 # A run that fails before its first cut -- the guest's install, which runs
 # no fennec code -- is the rig's or the runner's failure and says so: the
-# step's name, `NOT A CUT` at the head of the summary, an annotation, and
-# exit 3 where a failed check exits 1. What a failure is read from is kept
-# ninety days (`power-cut-logs`): a guest that did not arrive leaves the
-# monitor's and the host's state (stall-*.txt), a cut that failed the files
-# it left (evidence/).
+# step's name, the summary's heading (`The rig failed before any cut`) with
+# its `NOT A CUT` line beneath, an annotation, and exit 3 where a failed
+# check exits 1. Exit 3 and a `RIG` line are the rig's own after the install
+# too: a cut whose check passed and whose files did not come out of the
+# guest, a drill whose report is not whole. What a failure is read from is
+# kept ninety days (`power-cut-logs`): a guest that did not arrive leaves
+# the monitor's and the host's state (stall-*.txt), a cut that failed the
+# files it left (evidence/).
 #
 # About half an hour, so never on a pull request and not a required check:
 # by hand, weekly, and on a push to main that touches the durability code --
@@ -162,7 +165,9 @@ jobs:
       # The rig's own, the cuts done: the report a guest that did not arrive
       # is read from (watch.py), made of this healthy one at every run, its
       # NMI too, so a stall does not find the path broken and has a healthy
-      # guest's state to be read against. Exit 3 if the report fails.
+      # guest's state to be read against. Exit 3 if the monitor leaves a
+      # command of the report unanswered, or the NMI is not sent or the
+      # guest not looked at after it (test_watch.py's `Drill`).
       - name: The report a stuck guest leaves, walked on this one (the rig's own)
         timeout-minutes: 5
         run: .github/windows-power-cut/vm.sh drill

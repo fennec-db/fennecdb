@@ -28,9 +28,10 @@
 #
 # Exit 1 is a check's: a cut the server did not come through, or a step
 # after the install that failed. Exit 3 is the rig's own: an install that
-# never got the guest as far as fennec (`NOT A CUT` in the summary), or the
-# drill's report failing -- the rig's or the runner's failure, said so and
-# never to be read as lost writes.
+# never got the guest as far as fennec (`NOT A CUT` in the summary), a cut
+# whose check passed and whose files did not come out of the guest, or a
+# drill whose report the monitor left a part of unanswered -- the rig's or
+# the runner's failure, said so (`RIG`) and never to be read as lost writes.
 set -euo pipefail
 VM=${VM:?}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -40,6 +41,8 @@ PW='Fennec-PowerCut-2026!'
 SEED=${SEED:-0}
 WINDOW_LO=${WINDOW_LO:-2}
 WINDOW_HI=${WINDOW_HI:-30}
+# The checks whose files did not come out of the guest (`take_files`).
+UNTAKEN=
 SSHO=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10
       -o LogLevel=ERROR -o PubkeyAuthentication=no
       -o PreferredAuthentications=password,keyboard-interactive)
@@ -153,6 +156,9 @@ not_a_cut() {
 install() {
     trap not_a_cut EXIT
     mkdir -p "$VM/shots" "$VM/cfg" "$VM/state"
+    # For `summary`: a run that stopped before this step made no install to
+    # speak of.
+    : > "$VM/install.begun"
     cp "$HERE/autounattend.xml" "$HERE/firstlogon.ps1" "$VM/cfg/"
     genisoimage -quiet -J -joliet-long -r -V CONFIG -o "$VM/config.iso" "$VM/cfg"
     qemu-img create -q -f qcow2 "$VM/disk.qcow2" 40G
@@ -233,25 +239,59 @@ file_dump() {
 # artifact if the check fails, and a check that passes removes them. Run
 # 45255618401 lost acknowledged writes at its fourth cut and kept no file;
 # which file the name named after the cut was the thing to read.
+#
+# The evidence is no condition of the verdict it is evidence for: files that
+# do not come out -- the guest's `tar`, the copy, an archive without the
+# database -- are a `RIG` line and the check goes on (`untaken` then fails
+# the step as the rig's own, once the verdict is said). Each step is asked
+# for its own failure: called with `||`, bash runs this without `set -e`.
 take_files() {
-    local tag=$1 out=$VM/evidence/files-$1.tar.gz t0
+    local tag=$1 out=$VM/evidence/files-$1.tar.gz list=$VM/evidence/files-$1.list t0 why=
     t0=$(now)
     mkdir -p "$VM/evidence"
-    gssh 'tar -C C:\d -czf files.tgz .'
-    gscp Administrator@127.0.0.1:files.tgz "$out"
-    gssh 'del files.tgz'
+    rm -f "$out"
+    if ! gssh 'tar -C C:\d -czf files.tgz .'; then
+        why="the guest's tar failed"
+    elif ! gscp Administrator@127.0.0.1:files.tgz "$out"; then
+        why="the copy out of the guest failed"
     # Listed into a file: a `grep -q` on the pipe would end tar by SIGPIPE.
-    tar -tzf "$out" > "$VM/evidence/files-$tag.list"
-    if ! grep -q 't\.fennec$' "$VM/evidence/files-$tag.list"; then
-        say "RIG the files cut $tag left did not come out of the guest whole: $(tr '\n' ' ' < "$VM/evidence/files-$tag.list")"
+    elif ! tar -tzf "$out" > "$list"; then
+        why="the archive that came does not list"
+    elif ! grep -q 't\.fennec$' "$list"; then
+        why="the archive that came holds no t.fennec: $(tr '\n' ' ' < "$list")"
+    fi
+    gssh 'del files.tgz' || echo "files.tgz was not deleted in the guest"
+    rm -f "$list"
+    if [ -n "$why" ]; then
+        # What came, if anything, stays for a reader, under a name that is
+        # not the whole archive's: `keep` and a passing check go by that one.
+        if [ -s "$out" ]; then
+            mv "$out" "$out.partial"
+            why="$why; what came is evidence/files-$tag.tar.gz.partial"
+        fi
+        rm -f "$out"
+        UNTAKEN="$UNTAKEN $tag"
+        say "RIG the files cut $tag left were not taken out of the guest ($why): its check goes on without them, and if it fails there is no file of this cut to read."
         return 1
     fi
-    rm -f "$VM/evidence/files-$tag.list"
     say "TIMING cut${tag/-/_}_files_out=$(( $(now) - t0 ))s $(( $(stat -c %s "$out") >> 10 ))KiB"
 }
 
 keep() {
-    say "KEPT the files cut $1 left, before the server opened them: evidence/files-$1.tar.gz, $(stat -c %s "$VM/evidence/files-$1.tar.gz") bytes"
+    if [ -s "$VM/evidence/files-$1.tar.gz" ]; then
+        say "KEPT the files cut $1 left, before the server opened them: evidence/files-$1.tar.gz, $(stat -c %s "$VM/evidence/files-$1.tar.gz") bytes"
+    else
+        say "KEPT nothing of the files cut $1 left: they did not come out of the guest (RIG, above)"
+    fi
+}
+
+# A cut whose check passed and whose files did not come out: the verdict is
+# said and stands, and the step fails as the rig's own -- the path a failed
+# cut's evidence takes is broken, and a green run would not show it.
+untaken() {
+    [ -n "$UNTAKEN" ] || return 0
+    say "RIG cut $1 passed its check, above, and the files it left were not taken out of the guest (${UNTAKEN# }): the verdict stands. This failure is the rig's own, and says nothing of fennec-server."
+    exit 3
 }
 
 # The server over a session of its own, its output the host's file: the
@@ -368,7 +408,7 @@ boot_check() {
     # 3), so nothing else.
     gssh 'dir /b C:\d' | tr -d '\r' | grep -v '^$' > "$VM/files-$n-$label.txt"
     say "FILES cut $n $label: $(tr '\n' ' ' < "$VM/files-$n-$label.txt")"
-    take_files "$n-$label"
+    take_files "$n-$label" || true
     if grep -v -x -E 't\.fennec|t\.fennec\.lock|t\.fennec\.beside' "$VM/files-$n-$label.txt"; then
         echo "a file the server does not keep is beside the database"
         keep "$n-$label"
@@ -449,6 +489,7 @@ power_cut() {
     fi
     echo "$cur" > "$VM/cur"
     boot_check "$n" "$mode" "$cur" "$log" --commit
+    untaken "$n"
 }
 
 # The report a guest that did not arrive is read from, made of this one once
@@ -456,18 +497,24 @@ power_cut() {
 # commands, the host's, the NMI -- and leaves a healthy guest's state in its
 # log to read a stuck one's against. A healthy Windows answers the NMI with a
 # bug check's screen, which is what makes a stuck guest's unchanged screen
-# mean its CPUs ran nothing; a run where it does not says so. The guest does
-# not come back from it. A report that fails is the rig's own failure.
+# mean its CPUs ran nothing; a run where one was sent and the screen stood
+# says so, and is no failure. The guest does not come back from it. A report
+# the monitor left a part of unanswered, or whose NMI was not sent or not
+# looked at after (`--whole`: watch.py's exit 1 and its `MISSING` line), is
+# the rig's own failure -- the path is broken, and the run says that and
+# nothing of an NMI that was never sent.
 drill() {
-    if ! python3 "$HERE/watch.py" state --vm "$VM" --tag drill --nmi \
-            --note "a healthy guest after its last cut: the report a stuck one leaves, walked on it" > "$VM/drill.out" 2>&1; then
-        cat "$VM/drill.out"
-        say "RIG the drill of the stall report failed. The cuts above stand: this failure is the rig's own, and says nothing of fennec-server."
+    local code=0 what
+    python3 "$HERE/watch.py" state --vm "$VM" --tag drill --nmi --whole \
+        --note "a healthy guest after its last cut: the report a stuck one leaves, walked on it" > "$VM/drill.out" 2>&1 || code=$?
+    cat "$VM/drill.out"
+    if [ "$code" -ne 0 ]; then
+        what=$(sed -n 's/^MISSING drill: //p' "$VM/drill.out" | tail -n 1)
+        say "RIG the drill of the stall report failed: ${what:-watch.py exited $code, above}. A stall on this runner would be left without that part. The cuts above stand: this failure is the rig's own, and says nothing of fennec-server."
         exit 3
     fi
-    cat "$VM/drill.out"
     say "DRILL $(tail -n 1 "$VM/drill.out")"
-    if ! tail -n 1 "$VM/drill.out" | grep -q 'After an NMI the screen changed'; then
+    if tail -n 1 "$VM/drill.out" | grep -q 'After an NMI the screen did not change'; then
         say "DRILL a healthy guest did not answer the NMI with a screen of its own: on this runner a stuck guest's unchanged screen after one says nothing."
     fi
 }
@@ -481,13 +528,21 @@ state() {
     python3 "$HERE/watch.py" state --vm "$VM" --tag end
 }
 
-# The page says first whether this run says anything of fennec-server: an
-# install that did not finish -- its own exit, or a step the runner stopped,
-# which leaves no line of its own -- made no cut.
+# The page says first whether this run says anything of fennec-server: a
+# guest that was not installed made no cut. An install that failed says so
+# itself (`not_a_cut`); a step the runner stopped leaves no line of its own,
+# and a run that failed before the install began -- QEMU and the tools, the
+# ISO's download, its hash -- stalled nowhere, and is not sent to look for a
+# stall. The page is headed by it, the `STALL`, `QEMU exited` and `NOT A
+# CUT` lines beneath in the order they were said.
 summary() {
     touch "$VM/summary.txt"
     if [ ! -f "$VM/installed" ] && ! grep -q '^NOT A CUT' "$VM/summary.txt"; then
-        say "NOT A CUT: the guest's install did not finish (its step was stopped or timed out). No fennec code ran and no cut was made: this failure is the rig's or the runner's, and says nothing of fennec-server."
+        if [ -f "$VM/install.begun" ]; then
+            say "NOT A CUT: the guest's install did not finish (its step was stopped or timed out). No fennec code ran and no cut was made: this failure is the rig's or the runner's, and says nothing of fennec-server."
+        else
+            say "NOT A CUT: the run failed before the guest's install began (a step before it: QEMU and the tools, the ISO's download or its hash). No guest was started, no fennec code ran and no cut was made: this failure is the rig's or the runner's, and says nothing of fennec-server."
+        fi
     fi
     cat "$VM/summary.txt"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
