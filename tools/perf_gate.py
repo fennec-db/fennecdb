@@ -198,10 +198,12 @@ UNREAD = ("site/", "docs/", "integrations/", "web/", "studio/", "deploy/")
 # the blank lines that hold nothing aside (`yaml_lines`) -- and so is an
 # edit of what reaches them: the workflow outside its `jobs:`, a job they
 # need, a local action they use, and any workflow's job named as one of
-# them (`workflow_edits`).
+# them (`workflow_edits`). The arm64 leg's two -- the same count and
+# judgement on aarch64 musl -- are the gate's as much: an edit of them is
+# named, though no merge requires them yet.
 WORKFLOW = ".github/workflows/ci.yml"
 WORKFLOWS = ".github/workflows/"
-JOBS = ("perf-count", "perf")
+JOBS = ("perf-count", "perf", "perf-count-arm64", "perf-arm64")
 # What an entry lets through: the figure (instructions an op, the
 # allocator priced), or the heap bytes an op; or one of an I/O workload's
 # counts (IO_METRICS, below).
@@ -1443,6 +1445,146 @@ def check(args):
     except (ValueError, OSError) as e:
         # Said where the pull request's author reads the gate's table.
         text, failed = f"### The perf gate refused its input\n\n{e}\n", True
+    print(text)
+    if args.summary:
+        with open(args.summary, "a", encoding="utf-8") as f:
+            f.write(text)
+    return 1 if failed else 0
+
+
+# ------------------------------------------------------------------ the controls
+#
+# The base held to itself, round after round (perf-holdout.yml's `arm64`
+# and `memory` parts): what a leg or a figure must show before it may fail
+# a pull request. A round is a results file of `run` or `measure` -- one
+# program built twice from one commit, each side counted -- and the
+# verdict reads every round there is.
+
+# A workload's judged figure moving this much or more, either way, in any
+# round of the base against itself: a leg whose own count moves so far is
+# no gate at +1%. A fraction; the x86_64 control's widest was 0.04%.
+CONTROL_BAR = 0.002
+
+
+def control_rounds(where):
+    """Every results file under `where`, read: (rounds, memories, cpus) --
+    the instruction rounds {path: results}, the memory results {path:
+    results}, those `run` counted beside its instructions among them, and
+    each job's processor as it said it {path: text}."""
+    rounds, memories, cpus = {}, {}, {}
+    for top, _, files in sorted(os.walk(where)):
+        for f in sorted(files):
+            path = os.path.join(top, f)
+            if f.startswith("cpu-") and f.endswith(".txt"):
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    cpus[path] = fh.read()
+            elif f.endswith(".json"):
+                with open(path, encoding="utf-8") as fh:
+                    res = json.load(fh)
+                if res.get("metric") == "instructions":
+                    rounds[path] = res
+                    if res.get("memory"):
+                        memories[path] = res["memory"]
+                elif res.get("metric") == "memory":
+                    memories[path] = res
+    return rounds, memories, cpus
+
+
+def control_judged(rounds, memories, want_rounds, held_out=None, bar=CONTROL_BAR):
+    """The controls' verdict: (lines, failed). Each workload's widest judged
+    move over `rounds`, either way, failing at `bar` or more unless
+    `held_out` names it ({name: why}); its widest as counted, the widest
+    spread of a side's runs and how far its base's figure moved between
+    rounds -- a count that moves with the machine moves there. Each
+    index's every run of every side and round the same to the byte. Fewer
+    rounds than `want_rounds`, or a round judged unwell -- a workload not
+    run, too few runs -- fails."""
+    held_out = held_out or {}
+    lines, failed = [], False
+    if len(rounds) != want_rounds:
+        lines.append(f"**{len(rounds)} rounds found, {want_rounds} asked for**: a job did not finish.")
+        failed = True
+    moves = {}
+    for path, res in sorted(rounds.items()):
+        rows, _ = judge(res)
+        for name, ops, b, h, delta, verdict, counted, heap in rows:
+            w = res["workloads"].get(name, {})
+            m = moves.setdefault(name, {"ops": ops, "judged": [], "counted": [], "spread": [], "base": [], "bad": []})
+            if delta is None:
+                m["bad"].append(f"{os.path.basename(path)}: {verdict}")
+                continue
+            m["judged"].append(delta)
+            m["counted"].append(counted)
+            m["spread"].extend(spread(w[side]) for side in ("base", "head") if w.get(side))
+            m["base"].append(b)
+    lines += [
+        "| workload | rounds | widest judged move | widest as counted | widest spread of a side's runs "
+        "| base's figure between rounds | verdict |",
+        "|---|---:|---:|---:|---:|---:|---|",
+    ]
+    pct = lambda x: f"{x * 100:+.3f}%"
+    for name, m in sorted(moves.items()):
+        if m["bad"]:
+            verdict = "FAILED: " + "; ".join(m["bad"])
+        elif max(abs(d) for d in m["judged"]) >= bar:
+            verdict = f"held out: {held_out[name]}" if name in held_out else f"FAILED: moved {bar * 100:g}% or more"
+        else:
+            verdict = "ok"
+        failed |= verdict.startswith("FAILED")
+        widest = lambda xs: max(xs, key=abs) if xs else None
+        between = (max(m["base"]) - min(m["base"])) / min(m["base"]) if m["base"] and min(m["base"]) else 0.0
+        lines.append(
+            f"| {name} | {len(m['judged'])} | {pct(widest(m['judged'])) if m['judged'] else '-'} "
+            f"| {pct(widest(m['counted'])) if m['counted'] else '-'} "
+            f"| {max(m['spread']) * 100:.3f}% | {between * 100:.3f}% | {verdict} |"
+            if m["judged"] else f"| {name} | 0 | - | - | - | - | {verdict} |"
+        )
+    for name in sorted(set(held_out) - set(moves)):
+        lines.append(f"**{name}** is held out and no round counted it.")
+        failed = True
+    if memories:
+        lines += ["", "| index | runs | memory_bytes | live | verdict |", "|---|---:|---:|---:|---|"]
+        seen = {}
+        for path, mem in sorted(memories.items()):
+            for name, f in mem["indexes"].items():
+                runs = (f.get("base") or []) + (f.get("head") or [])
+                s_ = seen.setdefault(name, {"runs": 0, "values": set(), "bad": []})
+                s_["runs"] += len(runs)
+                s_["values"] |= {(r["rows"], r["memory_bytes"], r["live"]) for r in runs}
+                for side in ("base", "head"):
+                    if f.get(f"{side}_error") or len(f.get(side) or []) < mem.get("runs", 0):
+                        s_["bad"].append(f"{os.path.basename(path)}: the {side} ran it "
+                                         f"{len(f.get(side) or [])} times of {mem.get('runs')}")
+        for name, s_ in sorted(seen.items()):
+            if s_["bad"]:
+                verdict = "FAILED: " + "; ".join(s_["bad"])
+            elif len(s_["values"]) != 1:
+                verdict = "FAILED: the runs differ: " + ", ".join(
+                    f"{mb:,} / {lv:,}" for _, mb, lv in sorted(s_["values"]))
+            else:
+                verdict = "the same to the byte"
+            failed |= verdict.startswith("FAILED")
+            _, mb, lv = sorted(s_["values"])[0] if s_["values"] else (0, 0, 0)
+            lines.append(f"| {name} | {s_['runs']} | {mb:,} | {lv:,} | {verdict} |")
+    return lines, failed
+
+
+def control(args):
+    rounds, memories, cpus = control_rounds(args.where)
+    held = {}
+    for text in args.hold_out or []:
+        name, _, why = text.partition("=")
+        if not name or len(why.strip()) < REASON_AT_LEAST:
+            raise ValueError(f"a workload held out of the control is `<workload>=<why>`, the why "
+                             f"{REASON_AT_LEAST} characters at the least: {text!r}")
+        held[name] = why.strip()
+    lines, failed = control_judged(rounds, memories, args.rounds, held)
+    models = sorted({line.split(":", 1)[1].strip() for text in cpus.values() for line in text.splitlines()
+                     if line.lower().startswith(("model name", "cpu part"))})
+    text = "\n".join(
+        ["### The base held to itself", "",
+         f"{len(rounds)} rounds, {len(memories)} memory readings, {len(cpus)} jobs; their processors: "
+         + (", ".join(f"`{m}`" for m in models) or "unsaid") + ".", ""] + lines) + "\n"
     print(text)
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as f:
@@ -3426,6 +3568,12 @@ def main(argv=None):
 
     check_options(sub.add_parser("check", help="judge a results file"))
 
+    k = sub.add_parser("control", help="the base held to itself: every round's results under a directory")
+    k.add_argument("where")
+    k.add_argument("--rounds", type=int, required=True, help="the rounds of instructions the control ran")
+    k.add_argument("--hold-out", action="append", help="`workload=why`: a workload the leg cannot hold, and why")
+    k.add_argument("--summary", help="append the verdict to this file (a step summary)")
+
     h = sub.add_parser("reaches", help="whether a change reaches what the gate builds: built=true|false")
     h.add_argument("--base", required=True)
     h.add_argument("--head", default="HEAD")
@@ -3441,7 +3589,7 @@ def main(argv=None):
     try:
         commands = {
             "run": run, "measure": measure, "memory": memory_measure, "io": io, "io-measure": io_measure,
-            "check": check,
+            "check": check, "control": control,
             "reaches": reach, "edits": edits,
         }
         return commands[args.command](args)

@@ -1654,6 +1654,11 @@ class EntriesRead(unittest.TestCase):
         self.assertFalse(gate.io_lets("+1%", 4_400, 4_408))
 
 
+# The jobs that count and judge the I/O, x86_64's: the arm64 leg counts
+# the instructions alone.
+IO_JOBS = ("perf-count", "perf")
+
+
 def ci_jobs():
     """The perf jobs of the workflow, each its lines but comments and blank
     ones (`jobs_of`)."""
@@ -1717,6 +1722,8 @@ class Checker(unittest.TestCase):
             env = dict(os.environ, RUNNER_TEMP=d)
             program = os.path.join(d, "base_gate.rs")
             for job, text in ci_jobs().items():
+                if job not in IO_JOBS:
+                    continue
                 with self.subTest(job):
                     found = self.CHOICE.findall(text)
                     self.assertEqual(len(found), 1, text)
@@ -1744,6 +1751,40 @@ class Checker(unittest.TestCase):
                     self.assertEqual(ran.stdout.strip(), "tools/perf_gate_base.py")
                     os.rmdir(program)
         self.assertEqual(len(set(chosen.values())), 1, chosen)
+        self.assertEqual(set(chosen), set(IO_JOBS))
+
+    def test_the_arm64_leg_counts_and_judges_as_x86_64_does(self):
+        # The same steps but the target, the runner and the I/O: an edit of
+        # one leg's checker or judgement that the other lacks fails here.
+        jobs = ci_jobs()
+        x86, arm = steps_of(jobs["perf-count"]), steps_of(jobs["perf-count-arm64"])
+        judge, arm_judge = steps_of(jobs["perf"]), steps_of(jobs["perf-arm64"])
+        for step in ("The base's checker", "Whether the change reaches what the gate builds"):
+            self.assertEqual(x86[step], arm[step])
+        for step in ("The base's checker and program", "Whether the change reaches what the gate builds",
+                     "Hold them to the base's, by the base's checker"):
+            self.assertEqual(judge[step].replace("perf (count)", "perf (count, arm64)"), arm_judge[step])
+        count = "Count each workload's instructions and heap in the base's build and this one's"
+        self.assertEqual(run_script(arm[count]),
+                         run_script(x86[count]).replace("x86_64", "aarch64").replace(" --keep", ""))
+        self.assertIn("runs-on: ubuntu-24.04-arm", jobs["perf-count-arm64"])
+        self.assertIn("name: perf (instructions, arm64)", jobs["perf-arm64"])
+        self.assertIn("needs: perf-count-arm64", jobs["perf-arm64"])
+        self.assertIn("name: perf-results-arm64", arm_judge["The count's results"])
+
+    def test_the_arm64_leg_counts_no_io_and_runs_no_checker_of_this_trees(self):
+        # It counts and judges the instructions alone, by the base's
+        # checker: no grep chooses this tree's, and no I/O artifact is
+        # made or read.
+        for job, text in ci_jobs().items():
+            if job in IO_JOBS:
+                continue
+            with self.subTest(job):
+                self.assertEqual(self.CHOICE.findall(text), [])
+                self.assertIsNone(re.search(r"python3[^\n]* tools/perf_gate\.py", text), text)
+                self.assertNotIn("perf-io-results", text)
+                self.assertNotIn("x86_64", text)
+                self.assertIn("tools/perf_gate_base.py", text)
 
 
 class KeptApart(unittest.TestCase):
@@ -1827,6 +1868,8 @@ class TheBasesChecker(unittest.TestCase):
         "perf-count": ("The base's checker", "Whether the change reaches what the gate builds"),
         "perf": ("The base's checker and program", "The gate's own files this change edits, for the owner",
                  "Whether the change reaches what the gate builds"),
+        "perf-count-arm64": ("The base's checker", "Whether the change reaches what the gate builds"),
+        "perf-arm64": ("The base's checker and program", "Whether the change reaches what the gate builds"),
     }
 
     def setUp(self):
@@ -2349,6 +2392,68 @@ class MemoryRuns(unittest.TestCase):
         self.assertEqual(res["indexes"]["x"]["base"], [])
         self.assertIn("50000 rows in the base's program", res["indexes"]["x"]["base_error"])
         self.assertEqual(len(res["indexes"]["y"]["base"]), 3)
+
+
+class Controls(unittest.TestCase):
+    """The base held to itself, round after round: a workload moving 0.2%
+    or more in any round fails the verdict unless held out by name with
+    its reason, a round missing fails it, and an index's memory must read
+    the same in every run of every round."""
+
+    def rounds(self, *deltas):
+        return {f"round-{i}.json": results(a=d) for i, d in enumerate(deltas, 1)}
+
+    def test_every_round_within_the_bar_passes(self):
+        lines, failed = gate.control_judged(self.rounds(0.0, 0.001, -0.0019), {}, 3)
+        self.assertFalse(failed, lines)
+        self.assertIn("| a | 3 | -0.190% |", "\n".join(lines))
+
+    def test_a_round_past_the_bar_either_way_fails_unless_held_out(self):
+        # Fails where the bar reads the widest move up alone, or the median.
+        for d in (0.0025, -0.0025):
+            with self.subTest(d):
+                lines, failed = gate.control_judged(self.rounds(0.0, d, 0.0), {}, 3)
+                self.assertTrue(failed)
+                self.assertIn("FAILED: moved 0.2% or more", "\n".join(lines))
+        why = "its facet walks a table its keys lay out, which the seed draws"
+        lines, failed = gate.control_judged(self.rounds(0.0, 0.0025, 0.0), {}, 3, {"a": why})
+        self.assertFalse(failed)
+        self.assertIn(f"held out: {why}", "\n".join(lines))
+
+    def test_a_round_missing_fails(self):
+        _, failed = gate.control_judged(self.rounds(0.0, 0.0), {}, 3)
+        self.assertTrue(failed)
+
+    def test_every_index_the_same_to_the_byte(self):
+        same = {"m-1.json": memory_results(), "m-2.json": memory_results()}
+        lines, failed = gate.control_judged(self.rounds(0.0), same, 1)
+        self.assertFalse(failed, lines)
+        self.assertIn("| x | 12 | 1,000,000 | 1,000,000 | the same to the byte |", "\n".join(lines))
+        moved = memory_results()
+        moved["indexes"]["x"]["head"][2]["live"] += 8
+        lines, failed = gate.control_judged(self.rounds(0.0), {"m-1.json": memory_results(), "m-2.json": moved}, 1)
+        self.assertTrue(failed)
+        self.assertIn("FAILED: the runs differ: 1,000,000 / 1,000,000, 1,000,000 / 1,000,008", "\n".join(lines))
+        short = memory_results()
+        short["indexes"]["y"]["base"].pop()
+        self.assertTrue(gate.control_judged(self.rounds(0.0), {"m.json": short}, 1)[1])
+
+    def test_the_command_reads_a_directory_of_rounds(self):
+        with tempfile.TemporaryDirectory() as d:
+            for i, res in enumerate([results(), results(a=0.001)], 1):
+                os.makedirs(os.path.join(d, f"job-{i}"))
+                res = dict(res, memory=memory_results())
+                with open(os.path.join(d, f"job-{i}", f"round-{i}.json"), "w", encoding="utf-8") as f:
+                    json.dump(res, f)
+                with open(os.path.join(d, f"job-{i}", f"cpu-{i}.txt"), "w", encoding="utf-8") as f:
+                    f.write("Model name:  Neoverse-N2\nCPU part\t: 0xd49\n")
+            summary = os.path.join(d, "summary.md")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.main(["control", d, "--rounds", "2", "--summary", summary]), 0)
+                self.assertEqual(gate.main(["control", d, "--rounds", "3"]), 1)
+            with open(summary, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("2 rounds, 2 memory readings, 2 jobs; their processors: `0xd49`, `Neoverse-N2`.", text)
 
 
 WAKE = "policy line 4: `wake` is none of read, read(<fields>), insert"
