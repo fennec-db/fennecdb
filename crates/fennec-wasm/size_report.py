@@ -16,7 +16,8 @@ panics.
 The test build without the indexes (`make wasm-lite`) is built too, and
 the module with no feature at all, and their sizes listed after, against
 the base's. `--features a,b` measures the module built with those alone
-(`make size-report FEATURES="text geo"`, FEATURES=none for none).
+(`make size-report FEATURES="text geo"`, FEATURES=none for none), and a
+native build too (`BIN=fennec-server FEATURES=none`: the server without TLS).
 
 gzip and brotli move by up to 0.3 KB with nothing but the layout of the bytes
 changed -- two lines of comment at the top of engine.rs moved brotli 46 bytes,
@@ -26,7 +27,8 @@ quote, with the same allowance.
 
 `--bin` reports a native build instead -- `fennec`, `fennec-server`,
 `fennec-shard` or the native library `fennec-ffi`, several at once -- with
-its symbols kept: its sections, its code by crate, and the largest
+its symbols kept: its sections, the files of the tree it holds whole
+(studio's pages, the collation tables), its code by crate, and the largest
 functions. With a base, the base is built in a worktree outside the
 repository by the same profile, and by the head's pinned release, so that
 one compiler builds both sides (a base from before the pin says `stable`);
@@ -770,11 +772,14 @@ BINARIES = {"fennec": ("fennec-cli", "cli"), "fennec-server": ("fennec-server", 
 LIBRARIES = {"fennec-ffi"}
 
 # Code that no Rust name mangles, by the crate it comes from: ring's C and
-# assembly, every name under its version's prefix, and the C ABI fennec-ffi
-# exports. The rest of it -- the C library on Linux, the linker's own -- is
-# no crate's.
-UNMANGLED = [(re.compile(r"^ring_core_"), "ring"), (re.compile(r"^fennec_"), "fennec_ffi")]
-NOT_RUST = "(not Rust's: C, assembly)"
+# assembly, every name it exports under its version's prefix, and the C ABI
+# fennec-ffi exports. A C object's static functions carry no prefix and lie
+# among its exported ones: an unmangled name between two of ring's, with no
+# Rust between them, is ring's (`fe_loose_invert`, `ChaCha20_512_neon`). The
+# rest -- `main`, the panic personality, what LLVM's outliner made, the C
+# library on Linux -- is no crate's.
+UNMANGLED = [(re.compile(r"^ring_core_"), "ring", True), (re.compile(r"^fennec_"), "fennec_ffi", False)]
+NOT_RUST = "(unmangled)"
 
 # The crates a report breaks down by module: those that moved most.
 MOVERS = 5
@@ -806,9 +811,10 @@ def pinned(root):
     return m.group(1) if m and re.fullmatch(r"\d+\.\d+\.\d+", m.group(1)) else None
 
 
-def build_native(root, target, name, toolchain=None, run=subprocess.run):
+def build_native(root, target, name, toolchain=None, run=subprocess.run, features=None):
     """The path of `name` built in `root` with its symbols kept, by the
-    toolchain named (rustup's RUSTUP_TOOLCHAIN) or else the tree's own."""
+    toolchain named (rustup's RUSTUP_TOOLCHAIN) or else the tree's own, and
+    with `features` alone where they are given."""
     package, profile, file = artifact(root, name)
     env = dict(os.environ, CARGO_TARGET_DIR=target, **{f"CARGO_PROFILE_{profile.upper()}_STRIP": "false"})
     if toolchain:
@@ -817,11 +823,13 @@ def build_native(root, target, name, toolchain=None, run=subprocess.run):
         env.pop("RUSTUP_TOOLCHAIN", None)
     how = (["rustc", "-q", "-p", package, "--lib", "--profile", profile, "--crate-type", "cdylib"]
            if name in LIBRARIES else ["build", "-q", "-p", package, "--profile", profile])
+    if features is not None:
+        how += ["--no-default-features"] + (["--features", ",".join(features)] if features else [])
     run([CARGO] + how, check=True, cwd=root, env=env)
     return os.path.join(target, profile, file)
 
 
-def build_base(tree, target, names, toolchain, run=subprocess.run):
+def build_base(tree, target, names, toolchain, run=subprocess.run, features=None):
     """`({name: path}, how)`: the base's builds, by the head's release where
     they build with it, else by the base's own toolchain file -- and the
     words that say which compiler built them."""
@@ -841,12 +849,12 @@ def build_base(tree, target, names, toolchain, run=subprocess.run):
     failed = None
     if toolchain:
         try:
-            paths = {n: build_native(tree, target, n, toolchain, run) for n in names}
+            paths = {n: build_native(tree, target, n, toolchain, run, features) for n in names}
             return paths, (f"by `{compiler(toolchain)}` too, the head's release named for it: "
                            "one compiler built both sides")
         except subprocess.CalledProcessError:
             failed = compiler(toolchain)
-    paths = {n: build_native(tree, target, n, None, run) for n in names}
+    paths = {n: build_native(tree, target, n, None, run, features) for n in names}
     own = compiler(None)
     if failed:
         return paths, (f"by its own toolchain file's `{own}`, since it does not build with "
@@ -899,26 +907,77 @@ def attribute(symbols, start, size):
     each is the way to the next one's address, the last the way to the end
     of the section."""
     inside = [s for s in symbols if start <= s[0] < start + size]
-    crates, modules, fns = collections.Counter(), collections.Counter(), collections.Counter()
+    rows = []
     for i, (at, symbol) in enumerate(inside):
         length = (inside[i + 1][0] if i + 1 < len(inside) else start + size) - at
         if symbol.startswith("_R"):
             text, _, home = demangle(symbol)
             text, home = renamed(text), [renamed(h) for h in home]
-            crate, module = home[0], module_of(home)
+            rows.append((text, home[0], module_of(home), length, False))
         else:
             text = renamed(symbol)
-            crate = next((c for pattern, c in UNMANGLED if pattern.search(text)), NOT_RUST)
-            module = crate
-        crates[crate] += length
-        modules[module] += length
+            crate, whole = next(((c, w) for pattern, c, w in UNMANGLED if pattern.search(text)), (None, False))
+            rows.append((text, crate, crate, length, whole))
+    # An unmangled name with no crate between two of one C library's, no
+    # Rust between them, is that library's.
+    owner, gap = None, []
+    for i, (text, crate, module, length, whole) in enumerate(rows):
+        if whole:
+            if crate == owner:
+                for j in gap:
+                    rows[j] = (rows[j][0], crate, crate) + rows[j][3:]
+            owner, gap = crate, []
+        elif crate is None and owner is not None:
+            gap.append(i)
+        else:
+            owner, gap = None, []
+    crates, modules, fns = collections.Counter(), collections.Counter(), collections.Counter()
+    for text, crate, module, length, _ in rows:
+        crates[crate or NOT_RUST] += length
+        modules[module or NOT_RUST] += length
         fns[text] += length
     return crates, modules, fns
 
 
-def measure_native(path):
+# A file shorter than this is not looked for: a few bytes are found by chance.
+EMBEDDED_MIN = 64
+
+
+def embedded(root, data):
+    """`{path: (bytes, copies)}`: the files of the tree in `root` that a
+    crate's source names -- in `include_bytes!` or `include_str!`, or as a
+    path from the repository's root, which studio.rs's macro takes -- and
+    that the build's bytes `data` hold whole, by how many times. A file
+    named but not found is a test's, or not built in."""
+    names = set()
+    for at, dirs, files in os.walk(os.path.join(root, "crates")):
+        dirs[:] = [d for d in dirs if d != "target"]
+        for f in files:
+            if not f.endswith(".rs"):
+                continue
+            with open(os.path.join(at, f), encoding="utf-8", errors="replace") as source:
+                text = source.read()
+            names.update(os.path.join(at, m) for m in re.findall(r'include_(?:bytes|str)!\(\s*"([^"]+)"', text))
+            names.update(os.path.join(root, m) for m in re.findall(r'"([\w./-]+\.\w+)"', text))
+    out, seen = {}, set()
+    for path in sorted(os.path.normpath(n) for n in names):
+        if not path.startswith(os.path.join(root, "")) or not os.path.isfile(path):
+            continue
+        with open(path, "rb") as f:
+            body = f.read()
+        if len(body) < EMBEDDED_MIN or body in seen:
+            continue
+        seen.add(body)
+        copies = data.count(body)
+        if copies:
+            out[renamed(os.path.relpath(path, root))] = (len(body), copies)
+    return out
+
+
+def measure_native(path, root):
     """A native build's figures: its file with the symbols kept and
-    stripped, its sections, and its code by crate, module and function."""
+    stripped, its sections, its code by crate, module and function, and
+    the files of the tree it was built from that it holds whole."""
     darwin = sys.platform == "darwin"
     listing = subprocess.run(["nm", "-n", "--defined-only", path], capture_output=True, text=True,
                              check=True).stdout
@@ -936,9 +995,40 @@ def measure_native(path):
         subprocess.run(["strip", "-x" if darwin else "--strip-all", copy], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         stripped = os.path.getsize(copy)
+    with open(path, "rb") as f:
+        files = embedded(root, f.read())
     return {"file": os.path.getsize(path), "stripped": stripped, "code": size,
             "sections": {name: n for name, _, n in sections}, "crates": crates, "modules": modules,
-            "fns": fns}
+            "fns": fns, "embedded": files}
+
+
+def embedded_report(head, base=None):
+    """Markdown lines: the files of the tree a build holds whole, those
+    that moved against the base's, and any held more than once."""
+    weight = lambda files: sum(n * copies for n, copies in files.values())
+    lines = ["", f"Files of the tree it holds whole (`include_bytes!` and the like): {len(head)}, "
+                 f"{kb(weight(head))} KB" + (f"; the base's {len(base)}, {kb(weight(base))} KB, "
+                                            f"{signed(weight(head) - weight(base))} bytes" if base is not None else "")
+             + ".", ""]
+    if base is None:
+        rows = sorted(head, key=lambda f: -head[f][0] * head[f][1])
+        lines += ["| file | KB | copies |", "| --- | ---: | ---: |"]
+        lines += [f"| `{f}` | {kb(head[f][0] * head[f][1])} | {head[f][1]} |" for f in rows[:TOP]]
+        rest = rows[TOP:]
+        if rest:
+            lines.append(f"| {len(rest)} more files | {kb(sum(head[f][0] * head[f][1] for f in rest))} | |")
+    else:
+        moved = lambda f, m: m[f][0] * m[f][1] if f in m else 0
+        rows = [(f, moved(f, head) - moved(f, base)) for f in set(head) | set(base)]
+        rows = sorted(((f, v) for f, v in rows if v), key=lambda kv: (-abs(kv[1]), kv[0]))
+        lines += ["| file | KB | the base, KB | against the base, bytes |", "| --- | ---: | ---: | ---: |"]
+        lines += [f"| `{f}` | {kb(moved(f, head))} | {kb(moved(f, base))} | {signed(v)} |" for f, v in rows[:TOP]]
+        if len(rows) > TOP:
+            lines.append(f"| {len(rows) - TOP} more files | | | {signed(sum(v for _, v in rows[TOP:]))} |")
+    twice = [f"`{f}` ({head[f][1]} copies)" for f in sorted(head) if head[f][1] > 1]
+    if twice:
+        lines += ["", "Held more than once: " + ", ".join(twice) + "."]
+    return lines
 
 
 def native_report(name, head, base=None):
@@ -967,6 +1057,8 @@ def native_report(name, head, base=None):
         v, was = head["sections"].get(k, 0), base["sections"].get(k, 0) if base else 0
         line = f"| `{k}` | {kb(v)} |"
         lines.append(line + (f" {kb(was)} | {d(v, was)} |" if base else ""))
+
+    lines += embedded_report(head["embedded"], base["embedded"] if base else None)
 
     lines += ["", "Code by crate:", "",
               "| crate | KB | share |" + (" the base, KB | against the base, bytes |" if base else ""),
@@ -1020,24 +1112,27 @@ def host():
         return "this machine"
 
 
-def natives(names, base_ref=None, called=None):
+def natives(names, base_ref=None, called=None, features=None):
     """Markdown: each native build named, against the base's if one is
     given. The base is built in a worktree outside the repository, by the
-    head's pinned release where it builds with it, both binaries of one
-    report in one target directory."""
+    head's pinned release where it builds with it, every build of one
+    report in one target directory; with `features`, each built with those
+    alone."""
     out = os.path.join(ROOT, "target", "size-report")
-    head = {n: measure_native(build_native(ROOT, os.path.join(out, "native"), n)) for n in names}
+    head = {n: measure_native(build_native(ROOT, os.path.join(out, "native"), n, features=features), ROOT)
+            for n in names}
     toolchain = pinned(ROOT)
     note = f"Built for `{host()}`: the head by `{rustc(ROOT)}`"
     base = {}
     if base_ref:
-        # Outside the repository, as the module's base is (see main).
+        # Outside the repository, as the module's base is (module_report).
         tree = os.path.join(tempfile.mkdtemp(prefix="fennec-size-base-"), "tree")
         subprocess.run(["git", "worktree", "add", "--detach", "-f", tree, base_ref], check=True,
                        cwd=ROOT, stdout=subprocess.DEVNULL)
         try:
-            paths, how = build_base(tree, os.path.join(out, "native-base"), names, toolchain)
-            base = {n: measure_native(p) for n, p in paths.items()}
+            paths, how = build_base(tree, os.path.join(out, "native-base"), names, toolchain,
+                                    features=features)
+            base = {n: measure_native(p, tree) for n, p in paths.items()}
             note += f", `{called}` {how}"
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=ROOT)
@@ -1045,7 +1140,9 @@ def natives(names, base_ref=None, called=None):
     parts = []
     for n in names:
         _, profile = BINARIES[n]
-        title = f"## `{n}`, `--profile {profile}`" + (f", against `{called}`" if base_ref else "")
+        title = f"## `{n}`, `--profile {profile}`"
+        title += "" if features is None else f" with {', '.join(f'`{f}`' for f in features) or 'no feature'}"
+        title += f", against `{called}`" if base_ref else ""
         parts.append(title + "\n\n" + note + ".\n\n" + native_report(n, head[n], base.get(n)) + "\n")
     return "\n".join(parts)
 
@@ -1082,7 +1179,7 @@ def main():
     base_ref, called, pattern, features, bins = options(sys.argv[1:])
     out = os.path.join(ROOT, "target", "size-report")
     if bins:
-        text = natives(bins, base_ref, called)
+        text = natives(bins, base_ref, called, features)
     elif pattern:
         print(why(ROOT, os.path.join(out, "why"), pattern))
         return

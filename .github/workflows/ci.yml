@@ -323,7 +323,8 @@ jobs:
       # docs/design/crates.md#where-the-binaries-bytes-went: `make
       # size-report BIN=... BASE=...`'s native diff over small symbol
       # tables, no build -- a crate's, a module's and a function's bytes, a
-      # base's `fenec` names read as `fennec`, new and gone crates, the
+      # C library's statics its own, a base's `fenec` names read as
+      # `fennec`, new and gone crates, the files a build holds whole, the
       # base built by the head's pinned release or said otherwise.
       - name: size_report.py splits a native build by crate and diffs it against a base's
         run: python3 crates/fennec-wasm/test_size_report.py

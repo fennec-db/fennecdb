@@ -5,7 +5,9 @@ a binary's code split by crate, module and function from the addresses
 `fenec` to `fennec`; the diff naming new and gone crates and breaking the
 largest movers down by module; the pre-rename names a base tree builds;
 the base built by the head's pinned release, and by its own toolchain
-file, said so, where it does not build with it; and `--bin` taking a base.
+file, said so, where it does not build with it; a C library's static
+functions counted as its own; the files of the tree a build holds whole,
+and any held twice; and `--bin` taking a base.
 
     python3 crates/fennec-wasm/test_size_report.py
 """
@@ -49,11 +51,12 @@ def table(*sized, start=0x1000):
     return out, start, at - start
 
 
-def measured(*sized):
+def measured(*sized, files=None):
     symbols, start, n = table(*sized)
     crates, modules, fns = size.attribute(symbols, start, n)
     return {"file": n + 50_000, "stripped": n + 10_000, "code": n,
-            "sections": {".text": n, ".rodata": 4_000}, "crates": crates, "modules": modules, "fns": fns}
+            "sections": {".text": n, ".rodata": 4_000}, "crates": crates, "modules": modules, "fns": fns,
+            "embedded": files or {}}
 
 
 class Attribute(unittest.TestCase):
@@ -75,6 +78,18 @@ class Attribute(unittest.TestCase):
                                   ("memcpy", 16))
         crates, _, _ = size.attribute(symbols, start, n)
         self.assertEqual(crates, collections.Counter({"ring": 40, "fennec_ffi": 8, size.NOT_RUST: 16}))
+
+    def test_a_c_library_s_statics_are_its_own_between_its_names(self):
+        symbols, start, n = table(
+            ("OUTLINED_FUNCTION_0", 4), ("ring_core_0_17_14__x25519_sc_muladd", 40), ("fe_loose_invert", 30),
+            ("ChaCha20_512_neon", 20), ("ring_core_0_17_14__chacha20_poly1305_open", 50), ("__udivti3", 6),
+            (WRITE, 10), ("main", 7), ("ring_core_0_17_14__sha256_block_data_order_nohw", 9))
+        crates, modules, fns = size.attribute(symbols, start, n)
+        # The two statics between ring's names are ring's; what comes before
+        # its first, after its last or past Rust is no crate's.
+        self.assertEqual(crates, collections.Counter({"ring": 149, size.NOT_RUST: 17, "core": 10}))
+        self.assertEqual(modules["ring"], 149)
+        self.assertEqual(fns["fe_loose_invert"], 30)
 
     def test_a_mach_o_name_loses_its_leading_underscore(self):
         listing = ("0000000100000000 T __mh_execute_header\n"
@@ -117,6 +132,40 @@ class Sections(unittest.TestCase):
             "  [ 4] .comment          PROGBITS        0000000000000000 6c3000 000040 01  MS  0   0  1\n"
             "  [ 5] .symtab           SYMTAB          0000000000000000 6c3040 0a0000 18     7 900  8\n")
         self.assertEqual(size.elf_sections(listing), [(".rodata", 0x200000, 0x1a000), (".text", 0x300000, 0x6a2c31)])
+
+
+class Embedded(unittest.TestCase):
+    def test_a_named_file_is_counted_where_the_build_holds_it_whole(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root))
+        for path, body in (("crates/fenec-core/src/latin.bin", b"L" * 100), ("crates/fenec-core/src/test.txt", b"T" * 100),
+                           ("crates/fenec-core/src/small.bin", b"S" * 10), ("studio/app.js", b"A" * 200),
+                           ("studio/copy.js", b"A" * 200), ("studio/unnamed.js", b"U" * 300)):
+            os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+            with open(os.path.join(root, path), "wb") as f:
+                f.write(body)
+        with open(os.path.join(root, "crates/fenec-core/src/lib.rs"), "w") as f:
+            f.write('static A: &[u8] = include_bytes!("latin.bin");\n'
+                    'static B: &[u8] = include_bytes!("small.bin");\n'
+                    'file!("app.js", "studio/app.js", "text/javascript");\n'
+                    'file!("copy.js", "studio/copy.js", "text/javascript");\n'
+                    '#[cfg(test)] const T: &str = include_str!("test.txt");\n')
+        data = b"\0" + b"L" * 100 + b"\1" + b"A" * 200 + b"\2" + b"A" * 200 + b"S" * 10 + b"U" * 300
+        # Read as the head names it; a file the same as another counted once;
+        # one the build does not hold, one too short and one no source names
+        # left out.
+        self.assertEqual(size.embedded(root, data), {"crates/fennec-core/src/latin.bin": (100, 1),
+                                                     "studio/app.js": (200, 2)})
+
+    def test_the_report_names_what_moved_and_what_is_held_twice(self):
+        head = {"studio/app.js": (2048, 1), "crates/fennec-core/src/tz/zones.bin": (1024, 2)}
+        base = {"studio/app.js": (1024, 1), "studio/gone.js": (100, 1)}
+        text = "\n".join(size.embedded_report(head, base))
+        self.assertIn("2, 4.0 KB; the base's 2, 1.1 KB, +2 972 bytes.", text)
+        self.assertIn("| `crates/fennec-core/src/tz/zones.bin` | 2.0 | 0.0 | +2 048 |", text)
+        self.assertIn("| `studio/app.js` | 2.0 | 1.0 | +1 024 |", text)
+        self.assertIn("| `studio/gone.js` | 0.0 | 0.1 | -100 |", text)
+        self.assertIn("Held more than once: `crates/fennec-core/src/tz/zones.bin` (2 copies).", text)
 
 
 class Report(unittest.TestCase):
@@ -214,6 +263,18 @@ class Base(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ["1.100.0", None])
         self.assertIn("does not build with `rustc 1.100.0 (test)`", how)
         self.assertIn("by its own toolchain file's `rustc own (test)`", how)
+
+    def test_features_build_without_the_defaults(self):
+        tree = self.tree("fennec-server")
+        seen = []
+        run = lambda cmd, env=None, **kw: seen.append(cmd) or types.SimpleNamespace(stdout="rustc x\n")
+        size.build_base(tree, "/t", ["fennec-server"], "1.100.0", run, features=[])
+        size.build_base(tree, "/t", ["fennec-server"], "1.100.0", run, features=["timing", "tls"])
+        size.build_base(tree, "/t", ["fennec-server"], "1.100.0", run)
+        builds = [c[1:] for c in seen if c[-1] != "-V"]
+        self.assertEqual(builds[0][-1], "--no-default-features")
+        self.assertEqual(builds[1][-3:], ["--no-default-features", "--features", "timing,tls"])
+        self.assertNotIn("--no-default-features", builds[2])
 
     def test_the_native_library_is_built_as_its_shared_library(self):
         tree = self.tree("fennec-ffi")
