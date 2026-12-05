@@ -250,6 +250,14 @@ jobs:
           python3 tools/workflow_check.py
           python3 tools/test_workflow_check.py
 
+      # docs/design/benchmarks.md#the-smoke-run: every target the benchmarks
+      # page names is a step of bench-smoke.yml, each size it is shrunk by is
+      # read, and a step passes only on its exit, its results lines and its
+      # verdicts; the synthetic BEIR dataset is its generator's. Here on
+      # every change, where the smoke itself runs only on a bench's.
+      - name: bench_smoke.py runs every target behind a figure and checks what it wrote
+        run: python3 tools/test_bench_smoke.py
+
       # The move of the image's `latest` both release workflows run, against
       # stand-ins for gh and docker: never to a draft, a pre-release or back,
       # failing where the list it copies is not there yet.

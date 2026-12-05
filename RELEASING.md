@@ -222,6 +222,13 @@ nothing reaches a registry before the notes have had a read.
    on the run of the commit being released (`gh run view <run> --json
    jobs`), and if neither ran there, `gh workflow run ci.yml --ref main`
    -- a dispatched run tests whatever it finds -- and wait for it.
+
+   **The benches behind the figures.** A candidate's night measures only
+   on a commit whose `bench-smoke.yml` run is green: every make target the
+   benchmarks page names, run small, its results lines in the schema and
+   ycsb's answers verified (docs/design/benchmarks.md#the-smoke-run). Not a
+   required check either: `gh workflow run bench-smoke.yml --ref <the
+   candidate's tag or branch>`, and wait for its four jobs.
 4. Read the draft, then publish it, once step 3's run has passed
    `image (manifest)`, the job that makes the image's `X.Y.Z`:
    `gh release edit vX.Y.Z --draft=false` (with `--latest=false` where

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
+The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too, the figures' rule `tools/bench_smoke.py` and `bench-smoke.yml`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
 
 ## Invariants
 
@@ -21,7 +21,16 @@ benchmarks.html and the `vs-*` pages (`unheld_figures`) and fails on a
 figure under no claim: one that is no measurement is a
 `figures.NOT_MEASURED` entry saying why, never a pattern loosened to pass.
 A bench's figure reaches a results file through `tools/bench_record.py`,
-as measured (`FENNECBENCH_RECORD`), never as printed. [A release's night](../../docs/design/benchmarks.md#the-night)
+as measured (`FENNECBENCH_RECORD`), never as printed. Every make target
+behind a figure -- benchmarks.html#reproduce's and `open-bench` -- is a
+step of [`make bench-smoke`](../../docs/design/benchmarks.md#the-smoke-run)
+(`tools/bench_smoke.py`, held to the page by `tools/test_bench_smoke.py`),
+run at a size of seconds by a Makefile variable or a `FENNECBENCH_*` its
+`main` reads, the published default unchanged: `bench-smoke.yml` runs it
+weekly, by dispatch on a candidate's commit and on a pull request touching
+a bench or an example, holding each to its exit, its results lines in the
+schema in a directory of its own, `ycsb --verify` and no panic, never a
+time; a new target behind a figure is a step in its pull request. [A release's night](../../docs/design/benchmarks.md#the-night)
 (`ycsb/run-ab.sh`) measures the candidate and the release before in turns,
 pair by pair, both built by this tree's compiler pin, never one side on
 another night; the base's rows go to `results/base/`, which no page's
