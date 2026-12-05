@@ -453,15 +453,25 @@ impl Held {
 
     /// Holds the port again once what listened on it is gone -- or
     /// another the system picks, where something took it meanwhile: the
-    /// next start's either way.
+    /// next start's either way. The same one where it comes free within a
+    /// second: Docker lets go of a container's port as it removes it, and
+    /// a process this one spawns holds a copy of every descriptor until it
+    /// execs (posix_spawn on macOS: a listener closed beside a spawn could
+    /// not be bound again for its while, every time in the tests).
     pub fn hold(&mut self) {
-        if self.listener.is_none() {
-            let listener = TcpListener::bind(("127.0.0.1", self.port))
-                .or_else(|_| TcpListener::bind("127.0.0.1:0"))
-                .unwrap();
-            self.port = listener.local_addr().unwrap().port();
-            self.listener = Some(listener);
+        if self.listener.is_some() {
+            return;
         }
+        let until = Instant::now() + Duration::from_secs(1);
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", self.port)) {
+                Ok(l) => break l,
+                Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => break TcpListener::bind("127.0.0.1:0").unwrap(),
+            }
+        };
+        self.port = listener.local_addr().unwrap().port();
+        self.listener = Some(listener);
     }
 }
 
@@ -637,4 +647,114 @@ pub fn start_at(bin: &Path, file: &Path, hint: &str, extra: &[&str]) -> Server {
             .args(extra),
         hint,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Taken by the tests here that spawn a process and by the one that
+    /// binds a port it let go of: a spawn copies every descriptor this
+    /// process holds until it execs, a listener's among them.
+    static SPAWNS: Mutex<()> = Mutex::new(());
+
+    fn spawns() -> std::sync::MutexGuard<'static, ()> {
+        SPAWNS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `port` bound by nothing, within a second: what a container started
+    /// on it binds next.
+    fn comes_free(port: u16) -> bool {
+        let until = Instant::now() + Duration::from_secs(1);
+        while TcpListener::bind(("127.0.0.1", port)).is_err() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    /// A stand-in for fennec-server: `sh -c script`.
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[test]
+    fn a_server_is_found_by_its_line() {
+        let _spawns = spawns();
+        let s = Server::listening(
+            &mut sh("echo 'opened: x.fennec' >&2; \
+                 echo 'fennec-http 0.2.0 listening on: http://127.0.0.1:54321  [no auth]' >&2; \
+                 exec sleep 30"),
+            "sh",
+        );
+        assert_eq!((s.addr(), s.port()), ("127.0.0.1:54321", 54321));
+    }
+
+    /// Its stderr is read off after the line: a server writing more than a
+    /// pipe holds goes on, where one nobody reads would stop at the write.
+    #[test]
+    fn a_server_writing_after_its_line_is_not_held_up() {
+        let dir = std::env::temp_dir().join(format!("fennec-bench-http-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let done = dir.join("done");
+        let _ = std::fs::remove_file(&done);
+        let _spawns = spawns();
+        let _s = Server::listening(
+            &mut sh(&format!(
+                "echo 'listening on: http://127.0.0.1:1  [no auth]' >&2; \
+                 head -c 1048576 /dev/zero >&2; touch '{}'; exec sleep 30",
+                done.display()
+            )),
+            "sh",
+        );
+        let until = Instant::now() + Duration::from_secs(30);
+        while !done.exists() {
+            assert!(
+                Instant::now() < until,
+                "the server was held up by its stderr"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_ending_before_its_line_is_a_panic_with_what_it_wrote() {
+        let _spawns = spawns();
+        let e = std::panic::catch_unwind(|| {
+            Server::listening(&mut sh("echo 'x.fennec: no such file' >&2; exit 3"), "sh")
+        })
+        .err()
+        .unwrap();
+        let said = e.downcast_ref::<String>().unwrap();
+        assert!(said.contains("ended before it listened"), "{said}");
+        assert!(said.contains("x.fennec: no such file"), "{said}");
+    }
+
+    #[test]
+    fn a_held_port_is_nobody_else_s_until_taken() {
+        let _spawns = spawns();
+        let mut held = Held::pick();
+        let port = held.port();
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
+        assert_eq!(held.take(), port);
+        assert!(comes_free(port), "let go of once taken");
+        held.hold();
+        assert_eq!(held.port(), port, "held again where nothing took it");
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
+        // Taken meanwhile: another the system picks, held.
+        let mut held = Held::pick();
+        let port = held.take();
+        assert!(comes_free(port));
+        let other = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        held.hold();
+        assert_ne!(held.port(), port);
+        assert!(TcpListener::bind(("127.0.0.1", held.port())).is_err());
+        drop(other);
+    }
 }
