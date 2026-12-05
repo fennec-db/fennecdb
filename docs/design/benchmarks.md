@@ -3937,10 +3937,12 @@ then `ycsb soak report` judging the run by P6's exit criterion, rates and
 memory meant over hours, whose verdict is the script's exit status -- a
 smoke of it needs the script to tell its run's failure from its report's
 verdict, left for later), `make
-capacity-bench` (P7, not on main when this landed: its pull request adds
-its step) and `make pgvector-up` itself, which the `server` group runs
-before its first step needing PostgreSQL (and removes after, unless it
-was running already).
+capacity-bench` ([above](#capacity): three runs about five hours on a
+machine doing nothing else, everything in Docker, and no page's figure
+behind it until that run; what CI holds of it is `capacity`'s unit tests
+and `ycsb/run-capacity.sh --self-test`, in ci.yml's clippy job) and `make
+pgvector-up` itself, which the `server` group runs before its first step
+needing PostgreSQL (and removes after, unless it was running already).
 
 **The sizes.** Each target gets a size it can be run at small, its
 default the published figure's, so that the page's recipe runs byte for
@@ -3977,7 +3979,7 @@ reads it from the environment (`FENNECBENCH_TRANSFERS` for `recon`,
 | `memory` | fixed: 100 000 x 128 | printed | no | `MEMORY_ROWS=2000`, `MEMORY_DIM=32` | in-process |
 | `open-bench` | `OPEN_ROWS`, `OPEN_FILE` | printed | no | 5 000 rows, a file of the run's | in-process |
 | `ycsb/run-soak.sh` | its variables (`MINUTES`, `RECORDS`, ...) | `soak` lines of its own | its server image, a replica, the Linux tools | not run (above) | -- |
-| `capacity-bench` | not on main | -- | -- | not run (above) | -- |
+| `capacity-bench` | its variables (`CONNS`, `TENANTS`, `KINDS`, `SEED_ROWS`, `RUNS`, ...) | `capacity` lines of its own | the server, its clients and the Linux tools, each in a container | not run (above) | -- |
 
 **BEIR.** BEIR's corpora are other people's text, downloaded where they
 are measured, and the repository holds none of them, nor a slice of one.
