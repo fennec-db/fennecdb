@@ -235,9 +235,12 @@ make load-bench
     force.</li>
 </ul>
 
-<p><b>Not measured yet:</b> a Linux machine, PostgreSQL outside Docker,
-data larger than memory and pgvectorscale. Several clients writing at once
-are <a href="benchmarks-ycsb.html#ycsb">YCSB's</a>.</p>
+<p><b>Not measured yet:</b> a Linux machine, PostgreSQL outside Docker and
+pgvectorscale. Data larger than memory is measured for fennecdb alone,
+YCSB's B, C and E over live records more than twice its container's
+memory (<a href="benchmarks-ycsb.html#larger-than-memory">Live data larger
+than memory</a>), with no PostgreSQL run beside it. Several clients
+writing at once are <a href="benchmarks-ycsb.html#ycsb">YCSB's</a>.</p>
 </details>
 
 <h2 id="moving">Moving from PostgreSQL</h2>

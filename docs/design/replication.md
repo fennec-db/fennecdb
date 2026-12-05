@@ -3687,9 +3687,11 @@ Docker, so no CI run held this section's invariant until ci.yml's
 cargo lines on every pull request, merge-queue run and push to main. Its
 server is a service container given what `make pgvector-up` gives its
 own: the Makefile's `PG_IMAGE`, PostgreSQL 17.12 with pgvector 0.8.7 by the
-digest of the tag's index (amd64 and arm64), its options and its port,
+digest of the tag's index (amd64 and arm64), and its options,
 `-c wal_level=logical` through the service's `command` (the runner's since
-2.333.0); `make pgvector-tls` turns TLS on in it once the checkout holds
+2.333.0), but not its port: the host's is one Docker picks, handed to the
+tests in `FENNEC_TEST_PG_URL` (`conventions.md`, Ports); `make
+pgvector-tls` turns TLS on in it once the checkout holds
 the certificates. The job fails unless cargo's two summaries count every
 test the three files mark `#[ignore]` passed and none ignored: a filter
 that matches nothing once a module is renamed, or a test a feature

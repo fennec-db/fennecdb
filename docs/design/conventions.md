@@ -383,6 +383,47 @@ default port of its own -- takes a port the system picks, held by a
 stand-in listener until the moment it starts (`examples/shop`,
 `examples/dispatch`'s `ci.sh`, `web/browser/run.mjs`).
 
+A container a job or a harness starts is published on a host port Docker
+picks, read back from Docker and handed to whatever dials it. CI run
+47445368223 (a push to main, 2026-12-04) lost its `postgres (import and
+--follow)` job in "Initialize containers", before a step of ours ran:
+`failed to bind host port 0.0.0.0:55432/tcp: address already in use`. The
+service asked for `55432:5432`, `make pgvector-up`'s port, and 55432 lies
+in the range Linux gives outgoing connections by default (32768 to 60999),
+so any socket on the runner that had dialled out could hold it; which one
+did the log does not say, the image's pull having ended four seconds
+before. The service now names the container's port alone (`ports: -
+5432`) and the job hands its tests the one Docker published
+(`job.services.postgres.ports['5432']`) in `FENNEC_TEST_PG_URL`, which
+every one of them reads and none skips without: a test that cannot
+connect panics. Nothing is tried again. `make grafana-check`
+(`FENNEC_PORT=0`, read back with `docker compose port`) and
+`tools/compat_fixtures.py` (`-p 127.0.0.1::5432`, `docker port`) already
+did so. A fixed port stays where a person starts the container and types
+its address: `make pgvector-up`'s 55432 (`PG_PORT`; 0 is one Docker
+picks, and the URL the target prints is read back from Docker either
+way), `make docker-run`'s 8080 and the compose files' defaults.
+
+fennec-bench's own programs do not hold to this yet, and a workflow
+starts their containers. `ycsb` publishes its PostgreSQL,
+MongoDB and Redis on 55433, 27018 and 56380 (`ycsb/calibration/run.sh`
+the first two as well), `roundtrip` and `geo` their PostgreSQL on 55434
+and `geo` its Redis on 56379, each a constant its client dials and all
+but 27018 in the range above; `ycsb`, `roundtrip` and the soak
+(`soak.rs`) publish fennec-server's container on a port found free and
+handed over (`http::free_port`), what this section's first paragraph
+rules out for a server. On a Linux host any of them can lose a run as the
+job did, and `bench-smoke.yml` binds them on one: its `bench smoke (server
+and pgvector)` job runs `make pgvector-up` on 55432 and `roundtrip`'s
+containers, its `bench smoke (ycsb, every answer verified)` job `ycsb`'s
+three ([the smoke run](benchmarks.md#the-smoke-run)); ci.yml's `cargo test
+-p fennec-bench --bin ycsb` and the scripts' `--self-test` start none.
+Moving them to ports Docker picks is owed, and is a change of the benches
+the smoke's pull request did not make: `scale.rs`'s constant for 55432,
+`FENNECBENCH_PG` for the programs that read it (`make pgvector-up
+PG_PORT=0` publishes on one already), and the programs' own `-p`, each
+with the constant its client dials.
+
 An address a test means nothing to listen on is `127.0.0.1:1`, which no
 system hands out, never a port picked and let go of: Linux hands a free
 port out at random, and a listener of a test running beside it took it. A

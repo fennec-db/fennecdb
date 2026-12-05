@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs and their arm64 leg's, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
+The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs and their arm64 leg's, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too, the figures' rule `tools/bench_smoke.py` and `bench-smoke.yml`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
 
 ## Invariants
 
@@ -21,7 +21,16 @@ benchmarks.html and the `vs-*` pages (`unheld_figures`) and fails on a
 figure under no claim: one that is no measurement is a
 `figures.NOT_MEASURED` entry saying why, never a pattern loosened to pass.
 A bench's figure reaches a results file through `tools/bench_record.py`,
-as measured (`FENNECBENCH_RECORD`), never as printed. [A release's night](../../docs/design/benchmarks.md#the-night)
+as measured (`FENNECBENCH_RECORD`), never as printed. Every make target
+behind a figure -- benchmarks.html#reproduce's and `open-bench` -- is a
+step of [`make bench-smoke`](../../docs/design/benchmarks.md#the-smoke-run)
+(`tools/bench_smoke.py`, held to the page by `tools/test_bench_smoke.py`),
+run at a size of seconds by a Makefile variable or a `FENNECBENCH_*` its
+`main` reads, the published default unchanged: `bench-smoke.yml` runs it
+weekly, by dispatch on a candidate's commit and on a pull request touching
+a bench or an example, holding each to its exit, its results lines in the
+schema in a directory of its own, `ycsb --verify` and no panic, never a
+time; a new target behind a figure is a step in its pull request. [A release's night](../../docs/design/benchmarks.md#the-night)
 (`ycsb/run-ab.sh`) measures the candidate and the release before in turns,
 pair by pair, both built by this tree's compiler pin, never one side on
 another night; the base's rows go to `results/base/`, which no page's
@@ -29,7 +38,15 @@ median reads, and `tools/bench_compare.py` reads a base run only beside
 its pair's run at the candidate's commit and fails a cell whose median is
 worse than the base's by more than the larger of the two sides' run
 spreads and 3%, a cell short of three runs a side never passing, nor a
-night with a unit of its nine that has no cell.
+night with a unit of its nine that has no cell. [What a connection or an
+open tenant costs](../../docs/design/benchmarks.md#capacity) (`make
+capacity-bench`) is read from the server's `/proc` and cgroup, never
+`docker stats`, its clients in a container on a network of their own,
+never this machine's loopback; a page quotes the median of the runs'
+slopes between two sizes measured next to each other, of the cgroup's
+charge less its page cache (`kb_cg_held`), never one size divided nor a
+cell short of its bar -- every connection or tenant it asked for, no
+error (`judged`).
 
 **[A pull request is held to its base in instructions and heap bytes an op, and in I/O to the call.](../../docs/design/benchmarks.md#the-gate)**
 CI's `perf (count)` counts each workload of

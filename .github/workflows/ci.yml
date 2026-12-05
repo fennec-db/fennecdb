@@ -250,6 +250,14 @@ jobs:
           python3 tools/workflow_check.py
           python3 tools/test_workflow_check.py
 
+      # docs/design/benchmarks.md#the-smoke-run: every target the benchmarks
+      # page names is a step of bench-smoke.yml, each size it is shrunk by is
+      # read, and a step passes only on its exit, its results lines and its
+      # verdicts; the synthetic BEIR dataset is its generator's. Here on
+      # every change, where the smoke itself runs only on a bench's.
+      - name: bench_smoke.py runs every target behind a figure and checks what it wrote
+        run: python3 tools/test_bench_smoke.py
+
       # The move of the image's `latest` both release workflows run, against
       # stand-ins for gh and docker: never to a draft, a pre-release or back,
       # failing where the list it copies is not there yet.
@@ -282,6 +290,14 @@ jobs:
       - name: tools/fennecql_corpus.py harvests, judges and lets through only what it must
         run: python3 tools/test_fennecql_corpus.py
 
+      # docs/design/durability.md#a-place-taken-and-not-yet-written: the
+      # disk a power cut's write log is replayed into is never older than a
+      # flush the guest saw complete, and never rebuilt from a log read on
+      # a guess -- held over logs written in blklogwrites' format, which no
+      # run can be made to cut at the place.
+      - name: The power cut's replay reaches a flush beyond a place never written, and refuses a log it cannot place
+        run: python3 -B .github/power-cut/test_replay.py
+
       # docs/design/durability.md#a-power-cut: the power cuts run by hand,
       # weekly and on a push to main, never on a pull request; what their
       # shared check must fail -- a sync come late, a write lost past
@@ -289,6 +305,13 @@ jobs:
       # behind -- is held here on every one.
       - name: The power cut's check fails a late sync, a loss past the window, a cut between writes and a standby far behind
         run: python3 -B .github/power-cut/test_client.py
+
+      # docs/design/windows.md#the-power-cut: the Windows rig's watch over
+      # its guest, against a stand-in for QEMU's monitor -- a still screen
+      # over drives that work waited for, a guest where nothing moves given
+      # up with its state kept, one QEMU stopped given up at once.
+      - name: The Windows power cut's watch tells a slow guest from a stuck one and keeps a stuck one's state
+        run: python3 -B .github/windows-power-cut/test_watch.py
 
       # docs/design/conventions.md#coverage: the weekly report's tables over
       # a hand-made export -- a crate's and a boundary's figures, a
@@ -404,6 +427,16 @@ jobs:
       - name: ycsb's checker, the soak's report and the cells' lines
         run: cargo test -p fennec-bench --bin ycsb
 
+      # `capacity`'s own tests: a reading of the server taken column by
+      # column, huge pages and the charge less its page cache among them,
+      # a slope for each two sizes next to each other, a cell short of its
+      # bar failed, nearest-rank percentiles, a seed's end at its last
+      # part, the report's medians as the site's, the default grid writing
+      # every figure a page quotes. On the dependencies the steps above
+      # built.
+      - name: capacity's readings, slopes and seed stream
+        run: cargo test -p fennec-bench --bin capacity
+
       # The long runs' scripts held to their own promises with toys and
       # no Docker (ycsb/env-check.sh's `env_self_test`): interrupted, each
       # stops the measurement `caffeinate` runs, not only `caffeinate`,
@@ -412,10 +445,11 @@ jobs:
       # soak leaves the volumes it said to keep, and its guard stops a
       # soak that printed nothing. Under dash, as `sh` is here; each
       # bounds its own waits.
-      - name: The soak's and the larger-than-memory run's scripts, interrupted
+      - name: The soak's, the larger-than-memory run's and the capacity run's scripts, interrupted
         run: |
           sh crates/fennec-bench/ycsb/run-soak.sh --self-test
           sh crates/fennec-bench/ycsb/run-larger-than-memory.sh --self-test
+          sh crates/fennec-bench/ycsb/run-capacity.sh --self-test
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -725,15 +759,19 @@ jobs:
   # and TLS against the real server -- are tests marked `#[ignore]`, which
   # need PostgreSQL 17 with pgvector and wal_level=logical: the server
   # `make pgvector-up` starts on a developer's machine, here a service
-  # container given the same image, options and port (a service's `command`
-  # is the runner's since 2.333.0). It is ready once `pg_isready` answers
-  # over TCP, polled a second apart and failed after 120 tries: the image
-  # first runs a server of its own on the socket alone, for its setup. TLS
-  # is turned on once the checkout holds fennec-wire's test certificates,
-  # by `make pgvector-tls`. No cache: a checkout's new file times make
-  # cargo build the workspace's crates again whatever target/ holds, what it
-  # would keep is fennec-tls's few crates from outside, and the
-  # repository's caches are at GitHub's 10 GB already.
+  # container given the same image and options (a service's `command` is
+  # the runner's since 2.333.0) on a host port Docker picks, which the tests
+  # are handed in FENNEC_TEST_PG_URL: `pgvector-up`'s 55432 lies in the
+  # range Linux gives outgoing connections (32768 to 60999), and a runner
+  # found it taken before the container could start (run 47445368223,
+  # docs/design/conventions.md#ports). It is ready once `pg_isready`
+  # answers over TCP, polled a second apart and failed after 120 tries: the
+  # image first runs a server of its own on the socket alone, for its
+  # setup. TLS is turned on once the checkout holds fennec-wire's test
+  # certificates, by `make pgvector-tls`. No cache: a checkout's new file
+  # times make cargo build the workspace's crates again whatever target/
+  # holds, what it would keep is fennec-tls's few crates from outside, and
+  # the repository's caches are at GitHub's 10 GB already.
   postgres:
     name: postgres (import and --follow)
     runs-on: ubuntu-latest
@@ -747,8 +785,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: fennec
           POSTGRES_DB: fennecbench
+        # The container's port alone: the host's is Docker's to pick.
         ports:
-          - 55432:5432
+          - 5432
         command: >-
           postgres -c shared_buffers=1GB -c maintenance_work_mem=1GB
           -c max_parallel_workers_per_gather=0 -c wal_level=logical
@@ -775,6 +814,8 @@ jobs:
 
       # `make import-test`'s two runs, less its server's start and stop.
       - name: The import's and --follow's tests against PostgreSQL 17
+        env:
+          FENNEC_TEST_PG_URL: postgres://postgres:fennec@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/fennecbench
         run: |
           set -o pipefail
           { cargo test -p fennec-import --test all -- --ignored pg:: follow:: &&

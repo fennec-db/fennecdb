@@ -5,7 +5,7 @@
     "build": "webpack -c ./.config/webpack/webpack.config.ts --env production",
     "dev": "webpack -w -c ./.config/webpack/webpack.config.ts --env development",
     "test": "jest --watch --onlyChanged",
-    "test:ci": "jest --passWithNoTests --maxWorkers 4",
+    "test:ci": "jest --coverage --passWithNoTests --maxWorkers 4",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --cache .",
     "lint:fix": "npm run lint -- --fix && prettier --write --list-different .",
@@ -78,7 +78,12 @@
   "description": "fennecdb's data source for Grafana: FennecQL with Grafana's time range and variables as parameters",
   "private": true,
   "overrides": {
+    "glob": "$glob",
     "@typescript-eslint/typescript-estree": {
+      "minimatch": "11.0.10"
+    },
+    "test-exclude": {
+      ".": "^7.0.2",
       "minimatch": "11.0.10"
     }
   }

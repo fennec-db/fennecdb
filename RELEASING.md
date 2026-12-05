@@ -207,10 +207,19 @@ nothing reaches a registry before the notes have had a read.
    lost, every acknowledged write read back (docs/design/windows.md, the
    owner's ninth decision): `gh run list --workflow windows-power-cut.yml
    --limit 1`, and if it ran before the commit being released, `gh workflow
-   run windows-power-cut.yml --ref main` and wait for it. After the draft is
-   published, run `irm https://fennecdb.com/install.ps1 | iex` once on a
-   Windows machine and the Quickstart's Windows line, as the other
-   installs are run once more.
+   run windows-power-cut.yml --ref main` and wait for it. A red run whose
+   summary is headed `The rig failed before any cut`, its `NOT A CUT` line
+   beneath, stopped at the guest's install or before it, before any fennec
+   code ran: the rig's or the runner's failure, no finding against the
+   release and no pass either -- read its `stall-install.txt` where the
+   install stalled, record it there, and the release still waits for a
+   green run. So does a run red for a `RIG` line of the rig's own (exit 3:
+   a cut's files not taken out of the guest, a write log the replay could
+   not rebuild a cut's disk from, the drill's report not whole): the
+   verdicts above that line stand. After the draft is published, run
+   `irm https://fennecdb.com/install.ps1 | iex` once on a Windows machine
+   and the Quickstart's Windows line, as the other installs are run once
+   more.
 
    **AddressSanitizer and Miri.** Every release needs `ci.yml`'s
    `sanitize` and `miri` jobs green at the release's commit, their tests
@@ -222,6 +231,13 @@ nothing reaches a registry before the notes have had a read.
    on the run of the commit being released (`gh run view <run> --json
    jobs`), and if neither ran there, `gh workflow run ci.yml --ref main`
    -- a dispatched run tests whatever it finds -- and wait for it.
+
+   **The benches behind the figures.** A candidate's night measures only
+   on a commit whose `bench-smoke.yml` run is green: every make target the
+   benchmarks page names, run small, its results lines in the schema and
+   ycsb's answers verified (docs/design/benchmarks.md#the-smoke-run). Not a
+   required check either: `gh workflow run bench-smoke.yml --ref <the
+   candidate's tag or branch>`, and wait for its four jobs.
 4. Read the draft, then publish it, once step 3's run has passed
    `image (manifest)`, the job that makes the image's `X.Y.Z`:
    `gh release edit vX.Y.Z --draft=false` (with `--latest=false` where

@@ -42,7 +42,8 @@ make shard  # the router in front of the nodes (./shard.fennec)
 # serve, small, a release's (packages, packaging-test, version V=X.Y.Z:
 # RELEASING.md), the suites (*-test, grafana-check, deploy-check, drill;
 # `make wasm` first for react, langchain, ai-sdk and cloudflare) and the
-# measurements (every *-bench, ycsb, beir, ...), none in CI.
+# measurements (every *-bench, ycsb, beir, ...), none in CI but
+# `bench-smoke`'s small runs.
 ```
 
 Single tests:
