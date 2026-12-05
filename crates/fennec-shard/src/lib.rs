@@ -1009,8 +1009,10 @@ impl Router {
                 continue;
             };
             let router = Arc::clone(self);
-            // As a node's: the pair the files hold now, looked at on this
-            // thread once a second at most and handed to the connection's.
+            // As a node's: the pair the files hold now, handed to the
+            // connection's thread, a look at them begun here on a thread of
+            // its own once a second at most and waited for `LOOK_WITHIN` at
+            // most.
             let tls = self.cfg.tls.as_deref().map(fennec_http::conn::Tls::served);
             let builder = std::thread::Builder::new().name("fennec-shard".into());
             let spawned =

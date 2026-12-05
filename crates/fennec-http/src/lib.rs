@@ -546,9 +546,10 @@ impl Server {
 
             let backend = self.backend.clone();
             let cfg = Arc::clone(&self.cfg);
-            // The pair the files hold now, looked at here -- on this
-            // thread, once a second at most -- and handed to the
-            // connection's, so no handshake waits on a look
+            // The pair the files hold now, handed to the connection's
+            // thread, so no handshake waits on a look: a look at them,
+            // once a second at most, is begun here on a thread of its own
+            // and waited for `LOOK_WITHIN` at most
             // (docs/design/http.md#renewal). Nothing where it is plain.
             let tls = self.cfg.tls.as_deref().map(conn::Tls::served);
             let builder = std::thread::Builder::new()

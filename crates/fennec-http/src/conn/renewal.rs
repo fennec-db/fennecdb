@@ -19,9 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-/// The time between two looks at the files at most: a stat of each a
-/// second on the accept loop's thread, while connections come, and none
-/// while none does.
+/// The time between two looks at the files at most: while connections
+/// come, an accept begins one a second -- a stat of each -- on a thread of
+/// its own and waits for it [`LOOK_WITHIN`] at most, and none while none
+/// does.
 pub const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// What one file is, its links followed. Two stamps differ wherever its
@@ -178,6 +179,9 @@ struct Serving {
     /// How far ahead of the wall clock a look reads it: zero unless a test
     /// sets the clock a look judges the files' times by.
     ahead: Duration,
+    /// A test's thread limit: the next look's thread is refused.
+    #[cfg(test)]
+    refuse_look: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -197,6 +201,8 @@ impl Renewal {
                 every: LOOK_EVERY,
                 within: LOOK_WITHIN,
                 ahead: Duration::ZERO,
+                #[cfg(test)]
+                refuse_look: false,
             }),
             looked: Condvar::new(),
             files: Mutex::new(files),
@@ -232,9 +238,15 @@ impl Renewal {
         serving.next = now.checked_add(serving.every).unwrap_or(now);
         let (every, ahead) = (serving.every, serving.ahead);
         let renewal = Arc::clone(self);
-        let looker = std::thread::Builder::new()
-            .name("fennec-tls-look".into())
-            .spawn(move || renewal.look_now(every, ahead));
+        let builder = std::thread::Builder::new().name("fennec-tls-look".into());
+        // A stack no address space holds, refused as a thread past the
+        // limit is (`accept::FailSpawns`).
+        #[cfg(test)]
+        let builder = match std::mem::take(&mut serving.refuse_look) {
+            true => builder.stack_size(1 << (usize::BITS - 3)),
+            false => builder,
+        };
+        let looker = builder.spawn(move || renewal.look_now(every, ahead));
         if looker.is_err() {
             return serving;
         }
@@ -252,7 +264,8 @@ impl Renewal {
     /// A look, on its own thread: the files' stamps, and where they changed
     /// and stand still the pair they hold, read and parsed; what it comes
     /// to taken under the accept loops' lock with the look's end, a panic's
-    /// too, so a look that panicked is over and the next one runs.
+    /// too, so a look that panicked is over and the next one runs, reading
+    /// the files again.
     fn look_now(&self, every: Duration, ahead: Duration) {
         let wall = SystemTime::now().checked_add(ahead);
         let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -267,7 +280,13 @@ impl Renewal {
             Ok(Looked::Failed) => {
                 self.reloads[Reload::Failed as usize].fetch_add(1, Ordering::Relaxed);
             }
-            Ok(Looked::Kept) | Err(_) => {}
+            Ok(Looked::Kept) => {}
+            // It may have marked a change judged before it read it: the
+            // files are read at the next look, as files that could not be
+            // read are, or that change is lost until they change again.
+            // Nothing else holds them: one look is under way at a time,
+            // and this one let them go as it unwound.
+            Err(_) => lock(&self.files).unread = true,
         }
         serving.looking = false;
         drop(serving);
@@ -318,6 +337,10 @@ struct Watch {
     judged: Seen,
     last: Seen,
     unread: bool,
+    /// A test's: the next look to judge a change panics once it marked it
+    /// judged, before it read the files.
+    #[cfg(test)]
+    panic_judging: bool,
 }
 
 impl Watch {
@@ -336,6 +359,8 @@ impl Watch {
             judged: seen,
             last: seen,
             unread: false,
+            #[cfg(test)]
+            panic_judging: false,
         };
         Ok((watch, server))
     }
@@ -359,6 +384,10 @@ impl Watch {
     fn judge(&mut self, seen: Seen) -> Looked {
         let mut fresh = seen != self.judged;
         self.judged = seen;
+        #[cfg(test)]
+        if std::mem::take(&mut self.panic_judging) {
+            panic!("a test's look, panicking once it marked a change judged");
+        }
         let refused = match read(&self.cert, &self.key) {
             // An error reading says nothing of what the files hold -- a
             // process out of descriptors, a file renamed away as it was
@@ -442,8 +471,11 @@ fn digest(cert: &[u8], key: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{decide, Look, Seen, Stamp};
-    use std::time::{Duration, SystemTime};
+    use super::{decide, lock, Look, Reload, Renewal, Seen, Stamp, LOOK_EVERY};
+    use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant, SystemTime};
 
     fn at(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
@@ -538,5 +570,148 @@ mod tests {
             decide(&judged, &judged, &judged, false, at(9000), EVERY),
             Look::Unchanged
         );
+    }
+
+    /// A pair's files in a directory of their own, removed with it.
+    struct Pair(PathBuf);
+
+    impl Pair {
+        /// `tests/certs/server.pem` and its key, as `cert.pem` and `key.pem`.
+        fn new(name: &str) -> Pair {
+            let dir =
+                std::env::temp_dir().join(format!("fennec-renewal-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let pair = Pair(dir);
+            pair.renew("server");
+            pair
+        }
+
+        fn cert(&self) -> PathBuf {
+            self.0.join("cert.pem")
+        }
+
+        fn key(&self) -> PathBuf {
+            self.0.join("key.pem")
+        }
+
+        /// `tests/certs/<name>.pem` and `<name>.key` renamed into place, as
+        /// an atomic writer puts them: two new inodes.
+        fn renew(&self, name: &str) {
+            let certs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/certs");
+            for (to, from) in [(self.cert(), "pem"), (self.key(), "key")] {
+                let next = to.with_extension("next");
+                std::fs::copy(certs.join(format!("{name}.{from}")), &next).unwrap();
+                std::fs::rename(&next, &to).unwrap();
+            }
+        }
+    }
+
+    impl Drop for Pair {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The changes read again so far: loaded, failed.
+    fn reloads(r: &Renewal) -> (u64, u64) {
+        let count = |why: Reload| r.reloads[why as usize].load(Ordering::SeqCst);
+        (count(Reload::Loaded), count(Reload::Failed))
+    }
+
+    /// The pair in `pair`'s files, each accept waiting for its look as long
+    /// as a loaded machine takes one: what an accept is served is what the
+    /// look it began came to.
+    fn watching(pair: &Pair) -> Arc<Renewal> {
+        let r = Renewal::open(&pair.cert(), &pair.key()).unwrap();
+        r.within(Duration::from_secs(60));
+        r
+    }
+
+    /// A process at its thread limit begins no look: the accept that would
+    /// have is served the pair it has, and the next look is due a second
+    /// on, as after a look that ran -- neither at the next accept, which at
+    /// the limit would ask for a thread at each, nor never, which a look
+    /// left marked under way would make it. The thread is refused by a
+    /// fault only a test build has (`refuse_look`).
+    #[test]
+    fn a_look_no_thread_can_be_made_for_is_begun_a_second_later() {
+        let pair = Pair::new("no-thread");
+        let r = watching(&pair);
+        pair.renew("renewed");
+        // The next accept looks, the files' times judged by a clock an
+        // hour on: the look that sees the renewal reads it.
+        r.look_at_next_accept(Duration::from_secs(3600));
+        lock(&r.serving).refuse_look = true;
+        let at = Instant::now();
+        let _ = r.served(at);
+        assert!(!lock(&r.serving).refuse_look, "no look was begun");
+        assert!(
+            !lock(&r.serving).looking,
+            "a look no thread was made for is marked under way"
+        );
+        assert_eq!(reloads(&r), (0, 0));
+        let _ = r.served(at + LOOK_EVERY - Duration::from_millis(1));
+        assert_eq!(
+            reloads(&r),
+            (0, 0),
+            "a look begun before the second was out"
+        );
+        let _ = r.served(at + LOOK_EVERY);
+        assert_eq!(
+            reloads(&r),
+            (1, 0),
+            "no look after one no thread was made for"
+        );
+    }
+
+    /// The pair in `pair`'s files, every accept looking, after a look that
+    /// panicked once it marked the pair renewed in them judged -- before it
+    /// read them -- by a fault only a test build has (`panic_judging`).
+    fn panicked_judging(pair: &Pair) -> Arc<Renewal> {
+        let r = watching(pair);
+        r.every(Duration::ZERO);
+        pair.renew("renewed");
+        lock(&r.files).panic_judging = true;
+        let _ = r.served(Instant::now());
+        assert!(!lock(&r.files).panic_judging, "the look judged nothing");
+        assert!(r.files.is_poisoned(), "the look did not panic");
+        assert_eq!(reloads(&r), (0, 0));
+        r
+    }
+
+    /// A look that panics is over: its end is taken as any look's
+    /// (`Renewal::look_now`), the accept that began it is served the pair
+    /// it had, and the next look runs, through the lock the panic
+    /// poisoned -- a renewal after it read and served.
+    #[test]
+    fn a_look_that_panics_is_over_and_the_next_one_runs() {
+        let pair = Pair::new("panics");
+        let r = panicked_judging(&pair);
+        assert!(
+            !lock(&r.serving).looking,
+            "a look that panicked is marked under way still"
+        );
+        pair.renew("renewed");
+        let _ = r.served(Instant::now());
+        assert_eq!(reloads(&r), (1, 0), "no look after one that panicked");
+    }
+
+    /// The change a look panicked judging is read again at the next look,
+    /// though nothing of the files moved since: marked judged and never
+    /// read, it would be served only once they changed again. Read once,
+    /// it is judged.
+    #[test]
+    fn a_change_a_look_panicked_judging_is_read_again() {
+        let pair = Pair::new("judging");
+        let r = panicked_judging(&pair);
+        let _ = r.served(Instant::now());
+        assert_eq!(
+            reloads(&r),
+            (1, 0),
+            "a change a look panicked judging was never read"
+        );
+        let _ = r.served(Instant::now());
+        assert_eq!(reloads(&r), (1, 0), "read again once read");
     }
 }

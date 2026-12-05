@@ -2671,9 +2671,17 @@ A pair that could not be read and then reads, and does not serve, is said
 and counted again, for what it holds. The parse is rustls's, on the
 look's thread: one that panicked is a pair that does not serve
 (`catch_unwind`), said and counted, and any other panic ends that look
-alone, the next one running (`Renewal::look_now`). A count moves under
-the accept loops' lock with the look's end, so a count seen is a pair the
-accepts after take.
+alone (`Renewal::look_now`): its end is taken as any look's, the next one
+runs, and it reads the files again as it reads files that could not be
+read, whether or not they moved -- a look that panicked once it had marked
+a change judged, before reading it, left that change unread until the
+files changed again -- a pair already said not to serve said and counted
+again. Held by renewal.rs's unit tests
+`a_look_that_panics_is_over_and_the_next_one_runs` and
+`a_change_a_look_panicked_judging_is_read_again`, the look made to panic
+there by a fault only a test build has (`panic_judging`, `cfg(test)`). A
+count moves under the accept loops' lock with the look's end, so a count
+seen is a pair the accepts after take.
 `outcome="loaded"` counts the pairs taken, each said in the log. An
 operator alerts on `increase(fennec_tls_reloads_total{outcome="failed"}[1h]) > 0`:
 a renewal that will not be served before the certificate in use lapses.
@@ -2692,7 +2700,10 @@ its own thread it holds up the accept that began it for `LOOK_WITHIN`,
 served the pair before, and no other: no look begins while one is under
 way, the listeners serve the pair they have, and the look ends, its
 outcome taken as any look's, once the files answer. A process at its
-thread limit begins no look, and looks a second later.
+thread limit begins no look, and looks a second later
+(`a_look_no_thread_can_be_made_for_is_begun_a_second_later`, the thread
+refused by a stack no address space holds, as `accept::FailSpawns`
+refuses one, by a fault only a test build has: `refuse_look`).
 
 *Open connections keep their session*: rustls's session holds the config
 it began with, and nothing ends a connection on a change. A stream or a
@@ -2766,7 +2777,12 @@ a PEM; no hash of the pair served counted the `touch` as a load; the
 once-a-change guard dropped counted the missing key at each look; the
 wait for a change to stand still dropped, or an unread pair not read
 again, failed `decide`'s tests; a scrape handed no `Tls`, the node's or
-the router's, failed the counts.
+the router's, failed the counts; a look marked under way before its
+refused thread's return failed
+`a_look_no_thread_can_be_made_for_is_begun_a_second_later`, its mark
+cleared only by a look that returned failed both panic tests, and a
+panicked look's files not marked unread failed
+`a_change_a_look_panicked_judging_is_read_again`.
 
 ## Slow clients
 
