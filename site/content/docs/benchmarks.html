@@ -185,9 +185,11 @@ arguments and what each needs.</p>
 </table>
 </div>
 
-<p><code>make pgvector-up</code> publishes PostgreSQL on 127.0.0.1:55432, or
-on a port Docker picks with <code>PG_PORT=0</code>; the targets that compare
+<p><code>make pgvector-up</code> publishes PostgreSQL on port 55432, or on a
+port Docker picks with <code>PG_PORT=0</code>; the targets that compare
 against it read its port back from Docker, and <code>FENNECBENCH_PG</code>
 names another server. Every other server and container a target starts
-listens on a port the system picks, so runs on a shared machine do not
-collide.</p>
+listens on a port the system picks, so a port another program holds does
+not fail a run. The containers keep fixed names, and a run removes a
+container of its name before it starts one: two runs of one such target at
+once remove each other's, so run them one at a time.</p>

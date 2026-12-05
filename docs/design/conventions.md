@@ -412,7 +412,12 @@ on a Linux runner. A fennec-server a bench starts natively listens on port
 0 and is found by its line (fennec-bench's `http::start_fennec` and
 `start_at`), read within 120 s, the bound of the connect loop it replaced:
 one that ends first or says nothing in time is a panic with every line it
-wrote, and its stderr is read off after the line on a thread of its own,
+wrote. The line is one whose address parses (`http::listening_on`): the
+usage names the line too, and a server refusing a flag -- another commit's
+build named by `FENNECBENCH_SERVER` that lacks one a bench passes -- writes
+its usage and ends, which taken for the line made `<address>` the server's
+and failed the bench on an unwrap, its refusal never shown. Its stderr is
+read off after the line on a thread of its own,
 since a server writing into a pipe nobody reads stops once the pipe is
 full. Two timed paths take a native server's start in -- `ycsb`'s load of
 its `server` and `scale`'s reopen -- and there the start now ends at the
@@ -445,9 +450,17 @@ with `PG_PORT=0`, and the targets of the benches that dial it
 (`requests-bench`, `load-bench`, `compare`, `scale-bench`,
 `collate-bench`) hand them the address Docker published as
 `FENNECBENCH_PG` (the Makefile's `BENCH_PG`), which each of them reads,
-`scale` since this move. `tools/test_bench_smoke.py` holds that no bench
-names a host port or finds one free and hands it over, and that each of
-those targets hands the address on.
+`scale` since this move; `follow-bench` and `mirror-bench` hand it to
+their examples as `FENNEC_TEST_PG_URL`, where the caller named none.
+`tools/test_bench_smoke.py` holds that no bench names a host port in any of
+Docker's spellings (`-p 55432:5432`, `"55432:5432"`,
+`"127.0.0.1:55432:{port}"`; host port 0 or none is one Docker picks), that
+none reads a port off a listener of its own outside its tests but
+`http::Held`, which keeps it -- a port found free under any name -- and
+that every target whose comment says it needs `pgvector-up` hands the
+address on. The ports are the system's, not the containers' names: each
+bench's are fixed and removed before a start, so two runs of one bench at
+once remove each other's.
 
 An address a test means nothing to listen on is `127.0.0.1:1`, which no
 system hands out, never a port picked and let go of: Linux hands a free
