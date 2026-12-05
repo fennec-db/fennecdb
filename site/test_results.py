@@ -5,11 +5,15 @@ and the sweep finds a measured figure no claim names."""
 import inspect
 import os
 import re
+import sys
 import tempfile
 import unittest
 
 import build
 import figures
+
+sys.path.insert(0, os.path.join(build.REPO, "tools"))
+import bench_record  # noqa: E402 -- tools/, beside site/
 
 HEAD = "\t".join(build.RESULTS_COLUMNS)
 
@@ -97,6 +101,9 @@ class Results(unittest.TestCase):
                                os.path.join("base", "f.tsv") + ":2: the machine 'm' is no label MACHINES lists"])
         # Each label says what hardware it names.
         self.assertTrue(all(len(what) > 10 for what in build.MACHINES.values()))
+        # The scripts and bench_record.py, which refuse an unlisted label
+        # before a run, read the same list off this file's text.
+        self.assertEqual(bench_record.machines(), set(build.MACHINES))
 
     def test_a_failed_runs_cell_counts_in_no_median(self):
         # Run b's cell failed (an old line's `ops_s 0` beside it), run c's

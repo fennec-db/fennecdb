@@ -91,6 +91,22 @@ class Record(unittest.TestCase):
             self.assertEqual(got.returncode, 0, got.stderr)
         self.assertEqual({line.split("\t")[2] for line in self.read("requests.tsv")[1:]},
                          {socket.gethostname().split(".")[0]})
+        # A label site/build.py's MACHINES does not list -- the host's name
+        # as `hostname` prints it, a slip of a listed one -- refused there
+        # too, before anything is read; a listed one passes the label to
+        # `superseded`'s refusal.
+        for machine in (socket.gethostname(), "m1air", "M1-Air"):
+            env["FENNEC_BENCH_MACHINE"] = machine
+            got = subprocess.run([sys.executable, TOOL, "superseded", "--run", "n1", "--cell", "x", "v=1",
+                                  "--commit", "abc12345"], env=env, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 1, got.stderr)
+            self.assertIn(f"the machine {machine!r} is no label site/build.py's MACHINES lists (", got.stderr)
+        env["FENNEC_BENCH_MACHINE"] = "m1-air"
+        got = subprocess.run([sys.executable, TOOL, "superseded", "--run", "n1", "--cell", "x", "v=1",
+                              "--commit", "abc12345"], env=env, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertNotIn("MACHINES", got.stderr)
+        self.assertIn("superseded", got.stderr)
 
     def test_the_base_sides_rows_go_under_base(self):
         self.record("vector", "--base", "--run", "ab-base-1", "--cell", "c", "load_s=50")
