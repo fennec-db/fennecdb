@@ -164,12 +164,13 @@ install() {
         -device ide-cd,drive=cd0,bus=ide.1,bootindex=1 \
         -drive if=none,id=cd1,file="$VM/config.iso",media=cdrom,readonly=on \
         -device ide-cd,drive=cd1,bus=ide.2
-    # Bounded at 1800 s, five and a half times the slowest install of the
-    # 27 runs to 2026-12-03 (325 s) and inside the step's forty minutes: a
-    # guest alive and never arriving is given up here, with its state, not
-    # by the step's timeout with nothing said (the 3600 s before could not
-    # be reached). Stuck after 900 s in which nothing moved.
-    wait_ssh 1800 60 install 900 || { why "the guest never ran a command: STALL install, above"; return 1; }
+    # Bounded at 1800 s, five times the slowest install seen (359 s, run
+    # 47455370767; 325 s among the 27 runs to 2026-12-03) and inside the
+    # step's forty minutes: a guest alive and never arriving is given up
+    # here, with its state, not by the step's timeout with nothing said (the
+    # 3600 s before could not be reached). Stuck after 900 s in which
+    # nothing moved.
+    wait_ssh 1800 60 install 900 || { why "the guest never ran a command: STALL install or QEMU exited, above"; return 1; }
     say "TIMING install_to_first_command=$(( $(now) - t0 ))s"
     gssh 'powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption + \" \" + (Get-CimInstance Win32_OperatingSystem).Version"' | tr -d '\r' | sed 's/^/GUEST /'
     # The first logon sets the boot up; wait for it, bounded.
@@ -193,7 +194,7 @@ install() {
         [ -n "$again" ] && [ "$again" != "$booted" ] && break
         sleep 5
     done
-    wait_ssh 600 10 restart 240 || { why "the guest did not come back from its clean restart: STALL restart, above"; return 1; }
+    wait_ssh 600 10 restart 240 || { why "the guest did not come back from its clean restart: STALL restart or QEMU exited, above"; return 1; }
     again=$(boot_time)
     if [ "$again" = "$booted" ]; then
         why "the guest did not restart: it booted at $booted still"

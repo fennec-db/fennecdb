@@ -74,6 +74,7 @@ class Monitor:
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(timeout)
         self.buf = b""
+        self.lost = None
         try:
             self.sock.connect(path)
             self._read()  # QEMU's greeting
@@ -92,18 +93,28 @@ class Monitor:
         return json.loads(line)
 
     def ask(self, execute, **arguments):
+        if self.lost:
+            raise MonitorError(f"{execute}: not asked, `{self.lost}` went unanswered before it")
         message = {"execute": execute}
         if arguments:
             message["arguments"] = arguments
-        self.sock.sendall(json.dumps(message).encode() + b"\n")
-        while True:
-            answer = self._read()
-            if "return" in answer:
-                return answer["return"]
-            if "error" in answer:
-                error = answer["error"]
-                raise MonitorError(f"{execute}: {error.get('desc', error) if isinstance(error, dict) else error}")
-            # Anything else is an event (a RESET, a STOP), not the answer.
+        try:
+            self.sock.sendall(json.dumps(message).encode() + b"\n")
+            while True:
+                answer = self._read()
+                if "return" in answer:
+                    return answer["return"]
+                if "error" in answer:
+                    error = answer["error"]
+                    raise MonitorError(f"{execute}: {error.get('desc', error) if isinstance(error, dict) else error}")
+                # Anything else is an event (a RESET, a STOP), not the answer.
+        except (OSError, ValueError):
+            # An answer that did not come in time may come yet, and would be
+            # read as the next command's -- a screen's empty answer taken for
+            # the drives' counters is a count of nothing, which reads as a
+            # movement. The conversation ends here; the next look opens one.
+            self.lost = execute
+            raise
 
     def human(self, line, cpu=None):
         arguments = {"command-line": line}

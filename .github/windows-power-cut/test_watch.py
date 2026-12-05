@@ -5,7 +5,9 @@ work, which the watch as it was gave up on after fifteen minutes and this
 one waits for; one where nothing moves, as runs 47427477592 and 47445368342
 left theirs, given up on with its state kept; one QEMU has stopped, given up
 on at the look that sees it; one alive and never arriving, at the wait's
-bound; QEMU gone; a monitor that does not answer.
+bound; QEMU gone; a monitor that does not answer. And vm.sh's own side of an
+install that fails, which no run that passes walks: exit 3 and `NOT A CUT`,
+never a check's exit 1.
 
     python3 .github/windows-power-cut/test_watch.py
 
@@ -21,6 +23,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -375,6 +378,48 @@ class Parts(unittest.TestCase):
         self.assertIsNone(seen["cpu"])
         self.assertIn("query-cpus-fast: FileNotFoundError", seen["error"])
 
+    def test_a_command_unanswered_ends_the_conversation(self):
+        """A screen's answer that comes after the wait for it would be read
+        as the drives' -- no drive, no I/O, a count of nothing where there
+        was one, which is a movement. Nothing is asked after it, and the
+        parts not asked stay unread, which moves no sign."""
+        class Line:
+            def __init__(self):
+                self.sent = []
+                self.answers = [b'{"return": {"status": "running", "running": true}}\n', TimeoutError("timed out"),
+                                b'{"return": {}}\n', b'{"return": []}\n']
+
+            def sendall(self, data):
+                self.sent.append(json.loads(data)["execute"])
+
+            def recv(self, _):
+                answer = self.answers.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            def close(self):
+                pass
+
+        monitor = watch.Monitor.__new__(watch.Monitor)
+        monitor.sock, monitor.buf, monitor.lost = Line(), b"", None
+        with mock.patch.object(watch, "Monitor", lambda path: monitor):
+            seen = watch.look("/nowhere", "/nowhere/shot.png")
+        self.assertEqual(seen["status"], "running")
+        self.assertEqual((seen["screen"], seen["disk"], seen["cpu"]), (None, None, None))
+        self.assertEqual(seen["error"], "screendump: TimeoutError: timed out")
+        self.assertEqual(monitor.sock.sent, ["query-status", "screendump"])
+        with self.assertRaisesRegex(watch.MonitorError, "query-status: not asked, `screendump` went unanswered"):
+            monitor.ask("query-status")
+        # An error QEMU answers with is an answer: the conversation goes on.
+        guest = Guest()
+        self.addCleanup(guest.close)
+        monitor = watch.Monitor(os.path.join(guest.vm, "qmp.sock"))
+        self.addCleanup(monitor.close)
+        with self.assertRaises(watch.MonitorError):
+            monitor.ask("no-such-command")
+        self.assertEqual(monitor.ask("query-status")["status"], "running")
+
     def test_still(self):
         still = watch.Still()
         self.assertEqual(still.see(0, {"screen": "a", "disk": 1, "serial": 0}), ["screen", "disk", "serial"])
@@ -421,6 +466,85 @@ class Parts(unittest.TestCase):
         with open(os.path.join(vm, "state-drill.txt")) as f:
             self.assertIn("AFTER NMI: the screen changed", f.read())
         self.assertEqual(guest.nmis, 2)
+
+
+class Install(unittest.TestCase):
+    """vm.sh's side of an install that fails. The runs that pass never walk
+    it, and it is what keeps a red run from being read as lost writes: the
+    step exits 3 where a check exits 1, and the summary begins `NOT A CUT`.
+    The tools the install calls are stand-ins on PATH; QEMU is one that is
+    gone the moment it is started, the wait's one ending that takes no time."""
+
+    # Past the kernel's largest pid (2^22 on Linux, 99 999 on macOS): no
+    # process has it, and none will while the test runs.
+    GONE = (1 << 22) + 1
+    STAND_INS = {
+        "genisoimage": "exit 0",
+        "qemu-img": "exit 0",
+        "sshpass": "exit 1",
+        "qemu-system-x86_64": 'while [ $# -gt 1 ]; do if [ "$1" = -pidfile ]; then echo "$GONE" > "$2"; fi; shift; done',
+    }
+
+    def setUp(self):
+        self.vm = tempfile.mkdtemp(prefix="w")
+        self.addCleanup(shutil.rmtree, self.vm, ignore_errors=True)
+        self.bin = os.path.join(self.vm, "bin")
+        os.mkdir(self.bin)
+        for name, body in self.STAND_INS.items():
+            path = os.path.join(self.bin, name)
+            with open(path, "w") as f:
+                f.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(path, 0o755)
+
+    def vm_sh(self, *args):
+        env = dict(os.environ, VM=self.vm, GONE=str(self.GONE), PATH=self.bin + os.pathsep + os.environ["PATH"],
+                   GITHUB_STEP_SUMMARY=os.path.join(self.vm, "page.md"))
+        return subprocess.run(["bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "vm.sh"), *args],
+                              env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              timeout=120, text=True)
+
+    def read(self, name):
+        with open(os.path.join(self.vm, name)) as f:
+            return f.read()
+
+    def test_an_install_that_fails_exits_3_and_says_not_a_cut(self):
+        done = self.vm_sh("install")
+        self.assertEqual(done.returncode, 3, done.stdout)
+        said = [line for line in self.read("summary.txt").splitlines() if line.startswith("NOT A CUT")]
+        self.assertEqual(len(said), 1, done.stdout)
+        self.assertIn("the guest was not installed (the guest never ran a command", said[0])
+        self.assertIn("says nothing of fennec-server", said[0])
+        self.assertIn(f"::error title=The rig failed before any cut (no fennec code ran)::{said[0]}", done.stdout)
+        self.assertIn("QEMU exited after 0s of install", done.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.vm, "installed")))
+        # The summary's page says it first, and says it once.
+        done = self.vm_sh("summary")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        page = self.read("page.md")
+        self.assertTrue(page.startswith("### The rig failed before any cut: this run says nothing of fennec-server"),
+                        page)
+        self.assertIn("QEMU exited after 0s of install", page.split("```")[0])
+        self.assertEqual(self.read("summary.txt").count("NOT A CUT"), 1)
+
+    def test_an_install_the_runner_stopped_is_said_by_the_summary(self):
+        """A step the runner's timeout ends leaves no line of its own."""
+        with open(os.path.join(self.vm, "summary.txt"), "w") as f:
+            f.write("TIMING iso_download=128s\n")
+        done = self.vm_sh("summary")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("NOT A CUT: the guest's install did not finish (its step was stopped or timed out)",
+                      self.read("summary.txt"))
+        self.assertTrue(self.read("page.md").startswith("### The rig failed before any cut"))
+
+    def test_a_run_whose_guest_installed_is_not_called_the_rigs(self):
+        with open(os.path.join(self.vm, "summary.txt"), "w") as f:
+            f.write("TIMING install_to_first_command=298s\nVERDICT cut 1 plain FAIL\n")
+        open(os.path.join(self.vm, "installed"), "w").close()
+        done = self.vm_sh("summary")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn("NOT A CUT", self.read("summary.txt"))
+        self.assertTrue(self.read("page.md").startswith("```\nTIMING install_to_first_command=298s"))
+
 
 if __name__ == "__main__":
     unittest.main()
