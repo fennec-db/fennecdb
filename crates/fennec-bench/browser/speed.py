@@ -40,11 +40,14 @@ A step that answers nothing within its bound (`--limit`: a hang's, not a
 measurement's) or whose browser exits is failed, the browser started again
 over the same profile, and the run goes on. The full run refuses to start
 while the machine's one-minute load is over --quiet-load (QUIET_LOAD, 1.5):
-a figure measured beside someone else's work is theirs. Browsers are found
-as serve.py finds them (CHROME_PATH, FIREFOX_PATH, the system's, puppeteer's
-cache). Safari is no column yet: serve.py opens it by name, in the user's
-own profile and a window nothing here closes, and a step that hangs
-cannot be ended and started again; a column of its own needs
+a figure measured beside someone else's work is theirs. Before that it asks
+for the machine's label where its rows go to the tree's results
+(FENNEC_BENCH_MACHINE, one site/build.py's MACHINES lists): bench_record.py
+refuses them without it, and is handed them after the last cell. Browsers
+are found as serve.py finds them (CHROME_PATH, FIREFOX_PATH, the system's,
+puppeteer's cache). Safari is no column yet: serve.py opens it by name, in
+the user's own profile and a window nothing here closes, and a step that
+hangs cannot be ended and started again; a column of its own needs
 safaridriver, as web/browser/run.mjs drives it.
 """
 import argparse
@@ -359,6 +362,16 @@ def main(argv=None):
     else:
         run_id = run_id or "browser-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M")
         results_dir = results_dir or RESULTS
+        # The tree's results take a line only under a label site/build.py's
+        # MACHINES lists, and bench_record.py, which refuses the rows, is
+        # handed them after every cell is measured: asked for here, before
+        # the load is read or a browser launched, a run without the label
+        # measures nothing where it would have kept nothing.
+        machine = os.environ.get("FENNEC_BENCH_MACHINE")
+        if os.path.realpath(results_dir) == os.path.realpath(RESULTS) and machine not in bench_record.machines():
+            sys.exit("the full run appends to crates/fennec-bench/results: set FENNEC_BENCH_MACHINE to a label of the "
+                     f"hardware that site/build.py's MACHINES lists ({', '.join(sorted(bench_record.machines()))}), "
+                     "never this host's name, or name another directory (--results, RECORD_DIR). No browser was started")
         if load() > args.quiet_load:
             sys.exit(f"the one-minute load is {load():.2f}, over {args.quiet_load}: a figure measured beside "
                      "someone else's work is theirs (QUIET_LOAD= to change the bound)")

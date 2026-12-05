@@ -653,15 +653,14 @@ file-bench: wasm
 ## (crates/fennec-bench/browser/speed.py), appended to
 ## crates/fennec-bench/results/browser.tsv, each run its own id (RECORD=<id>,
 ## the time's by default) and its machine FENNEC_BENCH_MACHINE=<the
-## hardware's label, as m1-air>, asked for once the module is built and
-## before a browser is launched: tools/bench_record.py refuses the tree's
-## results a line without one site/build.py's MACHINES lists, and the
-## harness hands it the rows only after every cell is measured. Not started
-## over a load of QUIET_LOAD (1.5).
+## hardware's label, as m1-air>, which the harness asks for first, once the
+## module is built and before it reads the load or launches a browser:
+## tools/bench_record.py refuses the tree's results a line without one
+## site/build.py's MACHINES lists, and is handed the rows only after every
+## cell is measured. Not started over a load of QUIET_LOAD (1.5).
 ## SHORT=1 runs every cell once at a size of seconds, recording only into
 ## RECORD_DIR; BROWSERS=chrome or firefox runs one (Safari is no column yet).
 browser-speed: wasm
-	@$(if $(SHORT)$(RECORD_DIR),,python3 -c 'import os, sys; sys.path[:0] = ["tools"]; import bench_record; os.environ.get("FENNEC_BENCH_MACHINE") in bench_record.machines() or sys.exit("browser-speed appends to crates/fennec-bench/results: set FENNEC_BENCH_MACHINE to a label of the hardware that MACHINES in site/build.py lists (" + ", ".join(sorted(bench_record.machines())) + "), never the name of this host. No browser was started")')
 	@python3 crates/fennec-bench/browser/speed.py --browsers '$(or $(BROWSERS),chrome firefox)' \
 	  $(if $(SHORT),--short) $(if $(RECORD),--record '$(RECORD)') $(if $(RECORD_DIR),--results '$(RECORD_DIR)')
 

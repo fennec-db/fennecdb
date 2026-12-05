@@ -202,10 +202,10 @@ build.py's text by `tools/bench_record.py`'s `machines`); each
 `--preflight` says it last, its builds made all the same.
 `tools/bench_record.py` refuses the tree's results the same, unset or
 unlisted, and `make <bench> RECORD=<run>` with no label before its recipe
-builds anything (`RECORDED`); `make browser-speed`, which appends there
-with no `RECORD`, asks once its module is built and before a browser is
-launched, where `bench_record.py` is handed its rows only after every
-cell is measured
+builds anything (`RECORDED`); `make browser-speed`'s harness, which
+appends there with no `RECORD`, asks the same before it reads the load or
+launches a browser -- under the target once its module is built -- where
+`bench_record.py` is handed its rows only after every cell is measured
 ([js-client.md](js-client.md#measured-in-real-browsers)); `ycsb` refuses a
 line for the tree's results without the label, before its first cell, and
 leaves an unlisted one to the build. `bench_record.py` and `ycsb` fall

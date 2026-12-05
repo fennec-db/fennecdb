@@ -495,6 +495,36 @@ class BrowserSpeed(unittest.TestCase):
                 speed.main(argv)
             self.assertIn("committed results", str(e.exception.code), argv)
 
+    def test_the_full_run_asks_for_its_label_first(self):
+        """The tree's results take a line only under a label site/build.py's
+        MACHINES lists, and bench_record.py is handed the rows after every
+        cell is measured: without one the full run is refused before its
+        load check -- which `--quiet-load=-1` fails for every run that
+        reaches it -- by default and where --results names the tree's; a
+        listed label, or rows going elsewhere, reach the load check."""
+        def refusal(machine, *argv):
+            env = {k: v for k, v in os.environ.items() if k != "FENNEC_BENCH_MACHINE"}
+            if machine is not None:
+                env["FENNEC_BENCH_MACHINE"] = machine
+            with mock.patch.dict(os.environ, env, clear=True), self.assertRaises(SystemExit) as e:
+                speed.main(["--quiet-load=-1", *argv])
+            return str(e.exception.code)
+
+        listed = sorted(speed.bench_record.machines())
+        self.assertIn("m1-air", listed)
+        with tempfile.TemporaryDirectory() as d:
+            link = os.path.join(d, "results")
+            os.symlink(speed.RESULTS, link)
+            for machine in (None, "", "some-laptop"):
+                for argv in ([], ["--results", speed.RESULTS], ["--results", link]):
+                    said = refusal(machine, *argv)
+                    self.assertIn("set FENNEC_BENCH_MACHINE to a label", said, (machine, argv))
+                    self.assertIn(f"MACHINES lists ({', '.join(listed)})", said)
+                    self.assertIn("No browser was started", said)
+                self.assertIn("the one-minute load is", refusal(machine, "--results", d), machine)
+            self.assertIn("the one-minute load is", refusal("m1-air"))
+            self.assertEqual(os.listdir(d), ["results"])
+
 
 if __name__ == "__main__":
     unittest.main()
