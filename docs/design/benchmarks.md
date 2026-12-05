@@ -4807,7 +4807,13 @@ more) and the copy 328.2 (the allocator's 306.2, `load_data`'s own 22.0)
 -- its heap calls 200,110 to 119 and its bytes -2.63%. Every workload
 passes: 20 under the tag's count and five above it, the most `core-order`
 +0.36% (`core-near-filtered` +0.26%, `core-json-page` +0.24%, `core-near`
-+0.10%, `core-facet` +0.09%).
++0.10%, `core-facet` +0.09%). A guard in `Walk::next`'s error arm, so
+that a walk that stops would refuse the counter's head cut short at the
+front as a reader's survey (`surveyed`) refuses it, cost 18.0
+instructions a record on x86_64, all of them in `Walk::next` (47559609398
+on `7664406f`: `file-open` 106,880,139), and was taken out: the walk's
+survey stops at that head where `surveyed` refuses it, and an open
+refuses the file either way.
 
 *Why fennec-http's examples.* The program reaches every crate a request
 does and no more. In `fennec-bench`, its bundled SQLite, the MongoDB

@@ -3445,19 +3445,17 @@ A head is written in one place (`head`, the counter's `image_head` aside)
 and read in two: a record handed whole -- a feed's, a block's -- by
 `record_at`, and a file's by a `Walk` -- a load, a repoint and the search
 for the last graphs each wrote their own once -- which reads the
-counter's fixed-width head as `record_at` does, refusing it cut short
-even in a walk that stops at a head it would refuse, reads every other
-head once where it judges it (`whole_record`, through `framed_at`), and
-stops at a record cut short for its caller to judge, making the record
-of the one read (`Rec::framed`, a copy of `record_at`'s making, held to
-it by a unit test over every width of claim and a checked record too
-short for its claim and sum: `record_at` made through it was no longer
-inlined where a replica notes a block's records, `sync-apply` 0.02%
-dearer). The walk read each head twice, to judge it
-and again by `record_at` to make the record, the collection's id held
-to a create's in each, until the release's count found the open 1.64%
-dearer than v0.2.0's ([benchmarks.md](benchmarks.md#the-gate), *Won
-back*).
+counter's fixed-width head as `record_at` does, reads every other head
+once where it judges it (`whole_record`, through `framed_at`), and stops
+at a record cut short for its caller to judge, making the record of the
+one read (`Rec::framed`, a copy of `record_at`'s making, held to it by a
+unit test over every width of claim and a checked record too short for
+its claim and sum: `record_at` made through it was no longer inlined
+where a replica notes a block's records, `sync-apply` 0.02% dearer).
+The walk read each head twice, to judge it and again by `record_at` to
+make the record, the collection's id held to a create's in each, until
+the release's count found the open 1.64% dearer than v0.2.0's
+([benchmarks.md](benchmarks.md#the-gate), *Won back*).
 
 ## Bytes a row
 

@@ -1892,12 +1892,7 @@ impl<'a> Walk<'a> {
                 self.torn = true;
                 Ok(None)
             }
-            // The counter's head at the front, cut short, refuses even a
-            // walk that stops: a rewrite writes it whole, and a reader's
-            // survey (`surveyed`) refuses it too.
-            Err(e)
-                if self.stops && !(self.pos == MAGIC.len() && self.bytes[self.pos] == REC_SEQ) =>
-            {
+            Err(e) if self.stops => {
                 self.refused = Some(e);
                 Ok(None)
             }

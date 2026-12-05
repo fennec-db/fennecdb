@@ -1779,9 +1779,9 @@ fn a_record_cut_short_inside_the_image_refuses_the_open_and_cuts_nothing() {
 /// all, so its bytes running out are no crash's torn tail. The walk reads
 /// it as `record_at` reads a record handed whole, where it reads every
 /// other head once, judging it and making its record of the one read
-/// (`whole_record`), and refuses it even where it stops at other heads
-/// that refuse it (a load's, the survey's): the survey a reader makes of
-/// the file (`surveyed`) refuses it too.
+/// (`whole_record`); a load's walk stops at what refuses it, and the load
+/// refuses the open with what the walk would have said, nothing before it
+/// carrying a sum.
 #[cfg(feature = "std-fs")]
 #[test]
 fn a_counter_head_cut_short_refuses_the_open_by_name() {
@@ -1797,11 +1797,6 @@ fn a_counter_head_cut_short_refuses_the_open_by_name() {
             Err(e) => assert!(e.to_string().contains(says), "load: {e}"),
             Ok(_) => panic!("load: read, where it is {says}"),
         }
-        let (read, walked) = fennec_core::engine::reader_survey(&bad);
-        assert!(
-            read.is_err() && walked.is_err(),
-            "{read:?} against {walked:?}"
-        );
         refused_every_way(&path, &bad, says);
     }
     cleanup(dir, path);
