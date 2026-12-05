@@ -417,9 +417,8 @@ usage names the line too, and a server refusing a flag -- another commit's
 build named by `FENNECBENCH_SERVER` that lacks one a bench passes -- writes
 its usage and ends, which taken for the line made `<address>` the server's
 and failed the bench on an unwrap, its refusal never shown. Its stderr is
-read off after the line on a thread of its own,
-since a server writing into a pipe nobody reads stops once the pipe is
-full. Two timed paths take a native server's start in -- `ycsb`'s load of
+read off after the line on a thread of its own, since a server writing
+into a pipe nobody reads stops once the pipe is full. Two timed paths take a native server's start in -- `ycsb`'s load of
 its `server` and `scale`'s reopen -- and there the start now ends at the
 line, 3.3 ms after the spawn at the median of 40 starts on an empty file,
 where the loop's connect tried every 20 ms took 27.7: about 24 ms of a
