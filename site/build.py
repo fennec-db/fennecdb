@@ -1622,7 +1622,7 @@ def browser_budgets(figures):
         text = size_budgets.table(rows, "figure")
         print("\n  what a page downloads, against tools/size-budgets.json:\n" + text)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary:
+        if summary and __name__ == "__main__":
             with open(summary, "a", encoding="utf-8") as f:
                 f.write("What a page downloads, against tools/size-budgets.json\n\n" + text + "\n")
     return problems
@@ -3036,7 +3036,7 @@ def build():
     print(f"  {swept}")
     problems = check_claims() + check_router_flags() + unheld
     if problems:
-        print("\n  the docs disagree with what was just built:")
+        print("\n  the docs or tools/size-budgets.json disagree with what was just built:")
         for p in problems:
             print(f"    {p}")
         if os.environ.get("CI"):

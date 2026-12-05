@@ -344,11 +344,11 @@ of brotli is 89. Two unrelated recent commits that touched the client, as
 persistence) moved the `app` bundle +25 bytes raw, +3 gzip and +0 brotli,
 and #551 (a seed's `put` parameter) +0, +0 and +7; studio's first load
 moved +162 and +195 bytes of gzip in #665 and #621. Each is inside the KB.
-The client modules, which a page loads whole, grew past it in each sync
-change since November: +581 bytes of brotli in #551, +3 110 in #621,
-+2 769 in #664, +2 679 in #665, +2 373 in #678 and +4 372 in #679 -- each
-of the last five would now have written its measurement and said what the
-bytes bought.
+The client modules, which a page loads whole, grew +581 bytes of brotli
+in #551, inside the KB, and past it in each sync change since: +3 110 in
+#621, +2 769 in #664, +2 679 in #665, +2 373 in #678 and +4 372 in #679 --
+each of these five would now have written its measurement and said what
+the bytes bought.
 
 Why one file, and this one. The module's two ends had a two-sided budget
 already, `sizes.json`'s, and the rest had none: `fennec-lite.wasm`, the
@@ -400,9 +400,23 @@ which the planted module does not hold (10^16's two limbs it does, and so
 does main's, being a `u64` any code may hold); Grisu's mantissas without
 their exponents, which any table of powers of ten in 64 bits or more may
 hold -- the standard library's parser has one, the 12 KB the crate keeps
-out by `num::parse_f64`, which the check would then name as flt2dec. A toolchain that words the messages
-otherwise, or moves flt2dec's source, would pass a module that holds
-them: a toolchain bump plants the two again, as above.
+out by `num::parse_f64`, which the check would then name as flt2dec.
+
+A toolchain that worded the messages otherwise, moved flt2dec's source or
+laid the table out otherwise would pass a module that holds them. So the
+check first finds every probe, whole, in the wasm32 `libcore` of the
+compiler `rust-toolchain.toml` pins -- its sysroot found as `make wasm`
+finds its compiler, `--libcore` naming another -- where the pieces' code
+and bytes come from, and fails naming each probe it lacks: in the bump's
+own pull request, which plants the two again, as above, and moves the
+probe. 1.100.0's `libcore` holds every probe (each message and the path
+once, Grisu's entries 81 of 81), as 1.99.1's does; a copy of 1.100.0's
+with "is not a char boundary" reworded to as many bytes failed naming that
+message, and one with the path renamed and each entry's two exponents
+swapped failed naming the path and the table, 81 of 81 missing. A probe
+`libcore` holds is one a module calling the piece can carry, not proof it
+does: the planted runs above are that, at this toolchain.
+`tools/test_module_bytes.py` holds the refusals over small fixtures.
 
 `clippy::string_slice` is denied in the clippy job's wasm32 run and its
 loop of feature sets, where `fennec-core`, `fennec-ql`, `fennec-abi` and

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py`, CI's build job and the test job's `site/build.py` step too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 

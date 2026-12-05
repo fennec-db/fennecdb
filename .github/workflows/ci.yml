@@ -201,7 +201,7 @@ jobs:
       # a binary past its budget, more than 1% under it or from the figure
       # the docs quote, an entry no run measures -- and the file's own
       # entries, each inside its budget, are held here.
-      - name: tools/size_budgets.py refuses a binary past its budget or 1% off it, and the file's entries pass
+      - name: tools/size_budgets.py refuses a binary or a page's download past its budget or off it, and the file's entries pass
         run: python3 tools/test_size_budgets.py
 
       # docs/design/benchmarks.md#the-night: every way a bench's figures
@@ -490,10 +490,12 @@ jobs:
 
       # crates/fennec-core/CLAUDE.md, *The browser module*: the modules hold
       # neither the str slice panic (`core::str::slice_error_fail`) nor the
-      # standard library's float formatting (`core::num::flt2dec`), 7.4 and
-      # 23.8 KB of the module when one use of each was planted. A module has
-      # no names, so the check reads the bytes each puts in it, its test
-      # over small fixtures first (docs/design/browser-module.md#the-modules-bytes-held).
+      # standard library's float formatting (`core::num::flt2dec`), 7.2 and
+      # 23.2 KB of the module when one use of each was planted. A module has
+      # no names, so the check reads the bytes each puts in it, each of which
+      # the pinned toolchain's wasm32 libcore must hold (a bump that rewords
+      # or moves one fails here), its test over small fixtures first
+      # (docs/design/browser-module.md#the-modules-bytes-held).
       - name: The modules carry no str slice panic and no float formatting of the standard library
         run: |
           python3 tools/test_module_bytes.py
