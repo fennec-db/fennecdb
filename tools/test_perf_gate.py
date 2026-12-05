@@ -23,8 +23,12 @@ this tree has is reported, runs that differ fail -- and their reading off
 captured and typed `strace -f` traces (tools/perf_gate_traces/), an answer
 where it began and the rest where they returned, what the trace cannot see
 refused; the workflow's choice of checker held to
-`io_checker`, and its two sets of results kept apart; then the committed
-list and the holdout's matrix and verdicts.
+`io_checker`, and its two sets of results kept apart; what each index
+holds in memory -- an index grown 5% fails naming it and the figure, 2%
+under passes, an entry naming it lets it through and one naming another
+does not, runs that differ fail -- and the program's lines read; then the
+committed list, the arm64 leg's jobs and the holdout's matrix, its
+controls and verdicts.
 
     python3 tools/test_perf_gate.py
 """
@@ -2055,6 +2059,298 @@ class Names(unittest.TestCase):
         self.assertTrue(failed)
 
 
+# A program's memory fixtures, as the base's gate.rs lists them.
+MEMORY_RS = GATE_RS + """
+const MEMORY_INDEXES: &[(&str, usize, MemorySetup, MemoryBuild)] = &[
+    ("x", 100_000, rows_x, index_x),
+    ("y", 100_000, rows_y, index_y),
+    ("gone", 1_000, rows_gone, index_gone),
+];
+"""
+
+MEMORY_BASE = 1_000_000
+
+
+def memory_results(**moves):
+    """Memory results of fixtures `x` and `y` and those named, MEMORY_RUNS
+    runs a side, each figure MEMORY_BASE bytes in the base's; a fixture
+    named moved in this tree's by its delta, a fraction -- both figures, or
+    the one a (metric, delta) pair names."""
+    out = {"metric": "memory", "runs": gate.MEMORY_RUNS, "indexes": {}}
+    for name in sorted({"x", "y", *moves}):
+        move = moves.get(name, 0.0)
+        metric, d = move if isinstance(move, tuple) else (None, move)
+        base = {"rows": 100_000, "memory_bytes": MEMORY_BASE, "live": MEMORY_BASE}
+        head = {k: round(v * (1 + d)) if k != "rows" and metric in (None, k) else v for k, v in base.items()}
+        out["indexes"][name] = {
+            "rows": 100_000,
+            "base": [dict(base) for _ in range(gate.MEMORY_RUNS)],
+            "head": [dict(head) for _ in range(gate.MEMORY_RUNS)],
+        }
+    return out
+
+
+def memory_entry(workload="x", metric="memory_bytes", most="+5.5%", reason=REASON):
+    return {"workload": workload, "metric": metric, "most": most, "reason": reason}
+
+
+def memory_verdicts(res, entries=(), base_names=None):
+    rows, failed = gate.judge_memory(res, list(entries), base_names=base_names)
+    return {r[0]: r[5] for r in rows}, failed
+
+
+class Memory(unittest.TestCase):
+    """What each index holds in memory, held to the base's at +2%: an index
+    grown 5% fails naming it and the figure, one within 2% passes, an entry
+    the pull request adds naming the index and the figure lets it through
+    and one naming another does not; every run of a side the same to the
+    byte, or no figure."""
+
+    def test_an_index_grown_five_percent_fails_naming_it_and_the_figure(self):
+        # Fails under `deltas[k] < threshold` read as `> threshold * 2.5`,
+        # or the figure left out of MEMORY_METRICS.
+        for metric in gate.MEMORY_METRICS:
+            with self.subTest(metric):
+                v, failed = memory_verdicts(memory_results(x=(metric, 0.05)))
+                self.assertTrue(failed)
+                self.assertEqual(v["x"], f"FAILED: {metric} +2% or more")
+                self.assertEqual(v["y"], "ok")
+        v, _ = memory_verdicts(memory_results(x=0.05))
+        self.assertEqual(v["x"], "FAILED: memory_bytes +2% or more; live +2% or more")
+
+    def test_within_two_percent_passes(self):
+        # Fails under a bar of 1%, the instructions'.
+        v, failed = memory_verdicts(memory_results(x=0.019))
+        self.assertFalse(failed)
+        self.assertEqual(v["x"], "ok")
+        # The bar itself fails, as the instructions' does.
+        self.assertTrue(memory_verdicts(memory_results(x=0.02))[1])
+
+    def test_a_shrink_passes(self):
+        v, failed = memory_verdicts(memory_results(x=-0.30))
+        self.assertFalse(failed)
+        self.assertEqual(v["x"], "ok")
+
+    def test_an_entry_naming_it_excuses_it(self):
+        v, failed = memory_verdicts(memory_results(x=("memory_bytes", 0.05)), [memory_entry()])
+        self.assertFalse(failed, v)
+        self.assertEqual(v["x"], "accepted (PERF_ACCEPTED): memory_bytes up to +5.5%")
+
+    def test_an_entry_naming_another_does_not(self):
+        # Fails where an entry is matched by its workload alone, or by its
+        # metric alone.
+        grown = memory_results(x=("memory_bytes", 0.05))
+        for other in (memory_entry(workload="y"), memory_entry(metric="live")):
+            with self.subTest(other):
+                v, failed = memory_verdicts(grown, [other])
+                self.assertTrue(failed)
+                self.assertEqual(v["x"], "FAILED: memory_bytes +2% or more")
+        # Nor does an entry of the instructions' or the bytes an op.
+        for metric in gate.INSTRUCTION_METRICS:
+            with self.subTest(metric):
+                e = dict(memory_entry(), metric=metric)
+                self.assertTrue(memory_verdicts(grown, [e])[1])
+
+    def test_an_entry_lets_no_more_than_its_most(self):
+        v, failed = memory_verdicts(memory_results(x=("live", 0.06)), [memory_entry(metric="live")])
+        self.assertTrue(failed)
+        self.assertEqual(v["x"], "FAILED: live past its PERF_ACCEPTED entry's +5.5%")
+
+    def test_an_entry_naming_no_fixture_is_refused(self):
+        with self.assertRaises(ValueError):
+            memory_verdicts(memory_results(), [memory_entry(workload="z")])
+
+    def test_runs_that_differ_fail_naming_every_runs_value(self):
+        # A size no run repeats is no figure: one run moved by a byte fails
+        # the side, whichever it is, where a median would take the others.
+        for side in ("head", "base"):
+            with self.subTest(side):
+                res = memory_results()
+                res["indexes"]["x"][side][1]["live"] += 1
+                v, failed = memory_verdicts(res)
+                self.assertTrue(failed)
+                who = "this tree's" if side == "head" else "the base's"
+                self.assertEqual(v["x"], f"FAILED: {who} runs differ, a size no run repeats: "
+                                         f"live 1,000,000, 1,000,001, 1,000,000")
+
+    def test_fewer_runs_fail(self):
+        res = memory_results()
+        res["indexes"]["x"]["base"].pop()
+        v, failed = memory_verdicts(res)
+        self.assertTrue(failed)
+        self.assertEqual(v["x"], f"FAILED: fewer than {gate.MEMORY_RUNS} runs a side")
+
+    def test_sides_that_read_other_rows_fail(self):
+        res = memory_results()
+        for r in res["indexes"]["x"]["base"]:
+            r["rows"] = 50_000
+        v, failed = memory_verdicts(res)
+        self.assertTrue(failed)
+        self.assertIn("the two sides read other data", v["x"])
+
+    def test_the_bases_fixtures_dropped_or_unrun_fail_and_a_new_one_is_held_to_nothing(self):
+        names = gate.memory_names(MEMORY_RS)
+        self.assertEqual(names, {"x": 100_000, "y": 100_000, "gone": 1_000})
+        res = memory_results(new=0.5)
+        res["indexes"]["new"]["base"] = []
+        res["indexes"]["new"]["base_error"] = "new: query error: no index kind `@frob`"
+        res["indexes"]["y"]["base"] = []
+        res["indexes"]["y"]["base_error"] = "y: exit 101"
+        v, failed = memory_verdicts(res, base_names=names)
+        self.assertTrue(failed)
+        self.assertTrue(v["gone"].startswith("FAILED: dropped"), v)
+        self.assertEqual(v["y"], "FAILED: the base's build did not run it")
+        self.assertEqual(v["new"], "new: held to nothing")
+        self.assertEqual(v["x"], "ok")
+
+    def test_a_fixture_this_tree_did_not_run_fails_saying_why(self):
+        res = memory_results()
+        res["indexes"]["x"]["head"] = []
+        res["indexes"]["x"]["head_error"] = "x: exit 101\nthread 'main' panicked: no index kind"
+        v, failed = memory_verdicts(res)
+        self.assertTrue(failed)
+        self.assertEqual(v["x"], "FAILED: this tree's build did not run it: thread 'main' panicked: no index kind")
+
+    def test_a_base_from_before_the_figures_lists_none(self):
+        self.assertEqual(gate.memory_names(GATE_RS), {})
+        self.assertEqual(gate.memory_names(""), {})
+        for bad in (MEMORY_RS.replace('("y", 100_000, rows_y, index_y),', '("y", ROWS, rows_y, index_y),'),
+                    MEMORY_RS.replace('("y", 100_000, rows_y, index_y),', '("y", 100_000),')):
+            with self.subTest(bad=bad[-120:]), self.assertRaises(ValueError):
+                gate.memory_names(bad)
+
+    def test_the_form_of_a_memory_entry(self):
+        gate.checked([memory_entry(), memory_entry(metric="live", most="+2%")])
+        for bad in (memory_entry(most="+1.9%"), dict(memory_entry(), file="x"), dict(memory_entry(), call="fsync"),
+                    memory_entry(most="+1")):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                gate.checked([bad])
+
+    def test_the_table_shows_both_figures_a_row_and_the_moves(self):
+        res = memory_results(x=("live", 0.05))
+        rows, _ = gate.judge_memory(res)
+        text = gate.memory_table(res, rows)
+        self.assertIn("| x | 100,000 | 1,000,000 → 1,000,000 | +0.00% | 10.0 | 1,000,000 → 1,050,000 | +5.00% | 10.5 "
+                      "| FAILED: live +2% or more |", text)
+
+    def test_results_of_another_metric_are_refused(self):
+        with self.assertRaises(ValueError):
+            gate.judge_memory(results())
+        with self.assertRaises(ValueError):
+            gate.judge(memory_results())
+
+
+class MemoryCheck(unittest.TestCase):
+    """The check judges the memory figures `run` counts beside the
+    instructions, and a file of them alone; the holdout's options refuse
+    them; an entry the base holds lets nothing through."""
+
+    setUp = Reading.setUp
+    write = Reading.write
+    run_check = Reading.run_check
+
+    def test_beside_the_instructions_either_fails_the_check(self):
+        res = results()
+        res["memory"] = memory_results(x=0.05)
+        code, summary = self.run_check(res, [], [])
+        self.assertEqual(code, 1)
+        self.assertIn("### Instructions and heap bytes an op", summary)
+        self.assertIn("### What each index holds in memory", summary)
+        self.assertIn("| x | 100,000 |", summary)
+        res["memory"] = memory_results(x=0.019)
+        self.assertEqual(self.run_check(res, [], [])[0], 0)
+        res = results(a=0.02)
+        res["memory"] = memory_results()
+        self.assertEqual(self.run_check(res, [], [])[0], 1)
+
+    def test_an_entry_the_pull_request_adds_lets_it_through_one_the_base_holds_does_not(self):
+        res = results()
+        res["memory"] = memory_results(x=("memory_bytes", 0.05))
+        code, summary = self.run_check(res, [memory_entry()], [])
+        self.assertEqual(code, 0, summary)
+        self.assertIn("accepted (PERF_ACCEPTED): memory_bytes up to +5.5%", summary)
+        self.assertEqual(self.run_check(res, [memory_entry()], [memory_entry()])[0], 1)
+
+    def test_a_file_of_them_alone_is_judged_by_its_metric(self):
+        program = self.write("gate.rs", MEMORY_RS)
+        code, summary = self.run_check(memory_results(), [], [], ["--base-program", program])
+        self.assertEqual(code, 1)
+        self.assertIn("| gone | 1,000 | - | - | - | - | - | - | FAILED: dropped", summary)
+        code, summary = self.run_check(memory_results(), [], [],
+                                       ["--base-program", self.write("old.rs", GATE_RS)])
+        self.assertEqual(code, 0, summary)
+
+    def test_the_holdouts_options_refuse_them(self):
+        res = results()
+        res["memory"] = memory_results()
+        for more in (["--expect", "pass"], ["--cannot-run", "a=the base's own error words"]):
+            for judged in (res, memory_results()):
+                with self.subTest(more=more, metric=judged["metric"]):
+                    code, summary = self.run_check(judged, [], [], more)
+                    self.assertEqual(code, 1)
+                    self.assertIn("refused its input", summary)
+                    self.assertIn("--no-memory", summary)
+
+
+# A program each side of a memory test runs: `--list-memory` and `memory
+# NAME` as gate.rs answers them, or, without them, as a program from
+# before the figures does (exit 2).
+FAKE_PROGRAM = """#!/bin/sh
+case "$1" in
+  --list-memory) {listing} ;;
+  memory) echo "memory: $2 rows={rows} memory_bytes={held} live=$(( {live} + ${{EXTRA:-0}} ))" ;;
+  *) echo "usage: gate --list | gate WORKLOAD" >&2; exit 2 ;;
+esac
+"""
+
+
+class MemoryRuns(unittest.TestCase):
+    """A fixture's run read off the program's line, natively: what a
+    program before the figures says, and a run of other rows refused."""
+
+    setUp = Reading.setUp
+
+    def program(self, name, listing='echo "x 100000"; echo "y 100000"', rows=100_000, held=500, live=600):
+        path = os.path.join(self.dir.name, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(FAKE_PROGRAM.format(listing=listing, rows=rows, held=held, live=live))
+        os.chmod(path, 0o755)
+        return path
+
+    def test_each_run_is_its_line(self):
+        b, h = self.program("base"), self.program("head", live=700)
+        res = gate.measure_memory(b, h, 3, 2, log=lambda m: None)
+        self.assertEqual(res["indexes"]["x"]["base"], [{"rows": 100_000, "memory_bytes": 500, "live": 600}] * 3)
+        self.assertEqual(res["indexes"]["x"]["head"], [{"rows": 100_000, "memory_bytes": 500, "live": 700}] * 3)
+        v, failed = memory_verdicts(res)
+        self.assertTrue(failed)
+        self.assertEqual(v["x"], "FAILED: live +2% or more")
+
+    def test_a_base_from_before_the_figures_is_held_to_nothing(self):
+        old = self.program("old", listing="exit 2")
+        res = gate.measure_memory(old, self.program("head"), 3, 2, log=lambda m: None)
+        self.assertEqual(res["indexes"]["x"]["base"], [])
+        self.assertIn("lists no memory fixtures", res["indexes"]["x"]["base_error"])
+        v, failed = memory_verdicts(res, base_names=gate.memory_names(GATE_RS))
+        self.assertFalse(failed)
+        self.assertEqual(v["x"], "new: held to nothing")
+        with self.assertRaises(RuntimeError):
+            gate.measure_memory(None, old, 3, 2, log=lambda m: None)
+
+    def test_a_run_of_other_rows_is_refused(self):
+        res = gate.measure_memory(None, self.program("head", rows=5), 3, 2, log=lambda m: None)
+        self.assertEqual(res["indexes"]["x"]["head"], [])
+        self.assertIn("did not read its 100000 rows", res["indexes"]["x"]["head_error"])
+        self.assertTrue(memory_verdicts(res)[1])
+
+    def test_a_base_listing_other_rows_is_not_held_to_them(self):
+        b = self.program("base", listing='echo "x 50000"; echo "y 100000"')
+        res = gate.measure_memory(b, self.program("head"), 3, 2, log=lambda m: None)
+        self.assertEqual(res["indexes"]["x"]["base"], [])
+        self.assertIn("50000 rows in the base's program", res["indexes"]["x"]["base_error"])
+        self.assertEqual(len(res["indexes"]["y"]["base"]), 3)
+
+
 WAKE = "policy line 4: `wake` is none of read, read(<fields>), insert"
 
 
@@ -2914,6 +3210,31 @@ class Committed(unittest.TestCase):
         self.assertEqual(gate.THRESHOLD, 0.01)
         self.assertGreaterEqual(gate.RUNS, 5)
         self.assertGreaterEqual(gate.IO_RUNS, 3)
+        self.assertEqual(gate.MEMORY_THRESHOLD, 0.02)
+        self.assertGreaterEqual(gate.MEMORY_RUNS, 3)
+
+    def test_the_program_lists_each_index_kinds_memory(self):
+        # Held to these names once it lands, as the workloads are: a table
+        # this checker cannot read would fail every later change.
+        with open(os.path.join(os.path.dirname(HERE), gate.PROGRAM), encoding="utf-8") as f:
+            source = f.read()
+        names = gate.memory_names(source)
+        for kind in ("hash", "sorted", "composite", "text", "fuzzy", "hnsw", "hnsw-bit", "inverted", "geo"):
+            self.assertIn(f"index-{kind}", names)
+        self.assertTrue(all(rows >= 100_000 for rows in names.values()), names)
+        # An entry's workload names one thing: no fixture is a workload's
+        # name, nor an I/O workload's.
+        self.assertFalse(set(names) & (set(gate.workload_names(source)) | set(gate.io_workload_names(source))))
+
+    def test_the_holdout_replays_no_memory(self):
+        # Its pairs are judged with `--expect`, which refuses results
+        # holding memory figures: the pair's `run` counts none.
+        with open(os.path.join(os.path.dirname(HERE), ".github/workflows/perf-holdout.yml"), encoding="utf-8") as f:
+            pair = gate.jobs_of(f.read(), ids=("pair",))["pair"]
+        command = re.search(r"tools/perf_gate\.py run (?:[^\n]*\\\n)*[^\n]*", pair)
+        self.assertTrue(command, pair)
+        self.assertIn("--no-memory", command.group(0))
+        self.assertIn("--expect", pair)
 
 
 if __name__ == "__main__":

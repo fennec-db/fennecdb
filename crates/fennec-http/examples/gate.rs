@@ -28,6 +28,14 @@
 //! allocator (`Counting`): the calls, and the bytes they ask for, printed
 //! as a `heap:` line the gate's driver reads.
 //!
+//! It also lists what each kind of index holds in memory for a fixed,
+//! seeded dataset (`MEMORY_INDEXES`, `--list-memory`): the engine's own
+//! `memory_bytes` and the allocator's live bytes, before and after the
+//! index is built, run natively -- no instruction is counted there.
+//!
+//!     gate --list-memory
+//!     gate memory index-hash
+//!
 //! It is also the client of the gate's I/O workloads (`IO_WORKLOADS`,
 //! `--list-io`): requests to a real `fennec-server` that the driver runs
 //! under `strace -f`, counting the server's fsyncs, renames and bytes
@@ -45,7 +53,7 @@ use std::hint::black_box;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -103,6 +111,18 @@ fn main() {
         io_main(&arg);
         return;
     }
+    // Apart from `--list` too, for the same reason: a checker before the
+    // memory figures reads that list whole.
+    if arg == "--list-memory" {
+        for (name, rows, _, _) in MEMORY_INDEXES {
+            println!("{name} {rows}");
+        }
+        return;
+    }
+    if arg == "memory" {
+        memory_main();
+        return;
+    }
     let Some(&(name, ops, setup)) = WORKLOADS.iter().find(|w| w.0 == arg) else {
         eprintln!("usage: gate --list | gate WORKLOAD");
         std::process::exit(2);
@@ -154,6 +174,10 @@ static CALLS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static ZEROED: AtomicU64 = AtomicU64::new(0);
 static GROWN: AtomicU64 = AtomicU64::new(0);
+/// The bytes held: every allocation's size, less every free's, a
+/// `realloc` by its move either way. What `memory` reads around an index's
+/// build; the loops' figures never read it.
+static LIVE: AtomicI64 = AtomicI64::new(0);
 
 // SAFETY: each call is `System`'s own, under the caller's contract; the
 // counters beside it touch no memory the allocator hands out.
@@ -161,6 +185,7 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         CALLS.fetch_add(1, Relaxed);
         BYTES.fetch_add(layout.size() as u64, Relaxed);
+        LIVE.fetch_add(layout.size() as i64, Relaxed);
         // SAFETY: the caller's layout, as `GlobalAlloc::alloc` takes it.
         unsafe { System.alloc(layout) }
     }
@@ -169,12 +194,14 @@ unsafe impl GlobalAlloc for Counting {
         CALLS.fetch_add(1, Relaxed);
         BYTES.fetch_add(layout.size() as u64, Relaxed);
         ZEROED.fetch_add(layout.size() as u64, Relaxed);
+        LIVE.fetch_add(layout.size() as i64, Relaxed);
         // SAFETY: as `alloc`.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         CALLS.fetch_add(1, Relaxed);
+        LIVE.fetch_sub(layout.size() as i64, Relaxed);
         // SAFETY: `ptr` came from this allocator with `layout`.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -184,6 +211,7 @@ unsafe impl GlobalAlloc for Counting {
         let grown = new_size.saturating_sub(layout.size()) as u64;
         BYTES.fetch_add(grown, Relaxed);
         GROWN.fetch_add(grown, Relaxed);
+        LIVE.fetch_add(new_size as i64 - layout.size() as i64, Relaxed);
         // SAFETY: `ptr` came from this allocator with `layout`.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -1146,6 +1174,242 @@ fn sync_apply(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
         sync.bytes(&mut db, 1, &events[i]);
         black_box(sync.actions());
     })
+}
+
+// ------------------------------------------------------------------ memory
+
+/// What each kind of index holds in memory for a fixed, seeded dataset
+/// (docs/design/benchmarks.md#the-gate): `--max-memory` refuses a write by
+/// the engine's own `memory_bytes`, and a node's tenants are counted by
+/// it, so an index that grows its share of a row grows every tenant's.
+/// Each entry its name, the rows its data holds, its setup -- the data
+/// with no such index yet, uncounted -- and its build: the index made over
+/// those rows and a read that uses it, so a part an index builds on first
+/// use is built. `gate memory NAME` reads `Database::memory_bytes` and the
+/// allocator's live bytes (`LIVE`) before the build and after, and prints
+/// both moves. Natively, on one thread (`fennec_core::one_thread`): the
+/// figures are sizes, which no clock nor core count may move -- a graph a
+/// batch links in parallel is the graph it links in turn, and with a
+/// thread of its own each of the machine's cores would take a share of
+/// the scratch. Every draw is the seed's, and every map's capacity its
+/// count's, so a build's figures are the same run after run.
+const MEMORY_INDEXES: &[(&str, usize, MemorySetup, MemoryBuild)] = &[
+    ("index-hash", 100_000, keys, hash_index),
+    ("index-sorted", 100_000, numbers, sorted_index),
+    ("index-composite", 100_000, pairs, composite_index),
+    ("index-text", 100_000, texts, text_index),
+    ("index-fuzzy", 100_000, texts_indexed, fuzzy_words),
+    ("index-hnsw", 100_000, embeddings, hnsw_index),
+    ("index-hnsw-bit", 100_000, embeddings, hnsw_bit_index),
+    ("index-inverted", 100_000, sparse_rows, inverted_index),
+    ("index-geo", 100_000, points, geo_index),
+];
+
+/// A memory fixture's data, `rows` rows of it, with no such index yet.
+type MemorySetup = fn(usize) -> Database;
+/// A memory fixture's index, made over the data and asked once.
+type MemoryBuild = fn(&mut Database);
+
+/// `gate memory NAME`: the fixture's data set up, then its index built
+/// between two readings of what the database and the allocator hold, a
+/// line of the two moves the driver reads.
+fn memory_main() {
+    let name = std::env::args().nth(2).unwrap_or_default();
+    let Some(&(_, rows, setup, build)) = MEMORY_INDEXES.iter().find(|m| m.0 == name) else {
+        eprintln!("no memory fixture {name:?}: gate --list-memory");
+        std::process::exit(2);
+    };
+    fennec_core::one_thread();
+    let mut db = setup(rows);
+    let (held, live) = (db.memory_bytes() as i64, LIVE.load(Relaxed));
+    build(&mut db);
+    println!(
+        "memory: {name} rows={rows} memory_bytes={} live={}",
+        db.memory_bytes() as i64 - held,
+        LIVE.load(Relaxed) - live
+    );
+}
+
+/// `rows` rows of `put` with each row's parameters, one statement a row.
+fn rows_of(db: &mut Database, put: &str, rows: usize, mut row: impl FnMut(usize) -> Vec<Value>) {
+    let put = stmt(put);
+    for i in 0..rows {
+        db.execute_with(&put, &row(i)).unwrap();
+    }
+}
+
+/// `h (k text)`: ten rows a key.
+fn keys(rows: usize) -> Database {
+    let mut db = Database::new();
+    run(&mut db, "create collection h (k text)", &[]);
+    rows_of(&mut db, "put h {k: $1}", rows, |i| {
+        vec![Value::Text(format!("key {}", i % (rows / 10).max(1)))]
+    });
+    db
+}
+
+fn hash_index(db: &mut Database) {
+    run(db, "create index on h (k) @hash", &[]);
+    run(db, "get h where k = 'key 7' limit 1", &[]);
+}
+
+/// `s (n int)`: a number drawn in a million.
+fn numbers(rows: usize) -> Database {
+    let mut db = Database::new();
+    run(&mut db, "create collection s (n int)", &[]);
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    rows_of(&mut db, "put s {n: $1}", rows, |_| {
+        vec![Value::Int(rng.below(1_000_000) as i64)]
+    });
+    db
+}
+
+fn sorted_index(db: &mut Database) {
+    run(db, "create index on s (n) @sorted", &[]);
+    run(db, "get s where n >= 500000 order n limit 1", &[]);
+}
+
+/// `c (a text, b int)`: one of 100 texts and a number drawn in a million.
+fn pairs(rows: usize) -> Database {
+    let mut db = Database::new();
+    run(&mut db, "create collection c (a text, b int)", &[]);
+    let mut rng = Rng(0x5851_f42d_4c95_7f2d);
+    rows_of(&mut db, "put c {a: $1, b: $2}", rows, |i| {
+        vec![
+            Value::Text(format!("a{}", i % 100)),
+            Value::Int(rng.below(1_000_000) as i64),
+        ]
+    });
+    db
+}
+
+fn composite_index(db: &mut Database) {
+    run(db, "create index on c (a, b) @sorted", &[]);
+    run(db, "get c where a = 'a7' and b >= 500000 limit 1", &[]);
+}
+
+/// `d (body text)`: twenty words over WORDS, the commoner more common.
+fn texts(rows: usize) -> Database {
+    let mut db = Database::new();
+    run(&mut db, "create collection d (body text)", &[]);
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    rows_of(&mut db, "put d {body: $1}", rows, |_| {
+        let body = (0..20)
+            .map(|_| word(rng.rank(WORDS)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        vec![Value::Text(body)]
+    });
+    db
+}
+
+fn text_index(db: &mut Database) {
+    run(db, "create index on d (body) @text", &[]);
+    run(db, "get d match body 'kalomi rerisa' limit 10", &[]);
+}
+
+/// The same rows under their `@text` index, built: what a `fuzzy` match
+/// adds is the sorted copy of the words it walks.
+fn texts_indexed(rows: usize) -> Database {
+    let mut db = texts(rows);
+    text_index(&mut db);
+    db
+}
+
+fn fuzzy_words(db: &mut Database) {
+    run(db, "get d match body 'kalomu' fuzzy limit 10", &[]);
+}
+
+/// `v (e vector<DIM>)`: around 40 centres, as `vectors` draws them.
+fn embeddings(rows: usize) -> Database {
+    let mut db = Database::new();
+    run(
+        &mut db,
+        &format!("create collection v (e vector<{DIM}>)"),
+        &[],
+    );
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let centres: Vec<Vec<f32>> = (0..40)
+        .map(|_| (0..DIM).map(|_| rng.gauss()).collect())
+        .collect();
+    rows_of(&mut db, "put v {e: $1}", rows, |_| {
+        let c = &centres[rng.below(40) as usize];
+        vec![Value::Vector(
+            c.iter().map(|x| x + 0.3 * rng.gauss()).collect(),
+        )]
+    });
+    db
+}
+
+/// A vector of DIM, the same each call: the query a build is asked once.
+fn probe() -> Value {
+    Value::Vector((0..DIM).map(|i| (i % 7) as f32 - 3.0).collect())
+}
+
+fn hnsw_index(db: &mut Database) {
+    run(
+        db,
+        "create index on v (e) @hnsw(cosine, m=16, ef_construction=64)",
+        &[],
+    );
+    run(db, "get v near e $1 limit 10", &[probe()]);
+}
+
+fn hnsw_bit_index(db: &mut Database) {
+    run(
+        db,
+        "create index on v (e) @hnsw(cosine, m=16, ef_construction=64, quant=bit)",
+        &[],
+    );
+    run(db, "get v near e $1 limit 10", &[probe()]);
+}
+
+/// The vocabulary a sparse vector's terms are drawn from.
+const TERMS: u32 = 30_000;
+
+/// `p (s sparse<TERMS>)`: twenty terms a row, the commoner more common, as
+/// a learned sparse encoder's are.
+fn sparse_rows(rows: usize) -> Database {
+    let mut db = Database::new();
+    run(
+        &mut db,
+        &format!("create collection p (s sparse<{TERMS}>)"),
+        &[],
+    );
+    let mut rng = Rng(0x5851_f42d_4c95_7f2d);
+    rows_of(&mut db, "put p {s: $1}", rows, |_| {
+        let mut terms: Vec<u32> = (0..20).map(|_| rng.rank(TERMS as u64) as u32).collect();
+        terms.sort_unstable();
+        terms.dedup();
+        let entries = terms.into_iter().map(|t| (t, 0.1 + rng.unit())).collect();
+        vec![Value::Sparse(TERMS, entries)]
+    });
+    db
+}
+
+fn inverted_index(db: &mut Database) {
+    run(db, "create index on p (s) @inverted", &[]);
+    let q = Value::Sparse(TERMS, vec![(3, 1.0), (40, 0.5), (700, 0.25)]);
+    run(db, "get p near s $1 limit 10", &[q]);
+}
+
+/// `g (loc geo)`: points drawn over the sphere's inhabited band.
+fn points(rows: usize) -> Database {
+    let mut db = Database::new();
+    run(&mut db, "create collection g (loc geo)", &[]);
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    rows_of(&mut db, "put g {loc: $1}", rows, |_| {
+        let lon = rng.unit() as f64 * 360.0 - 180.0;
+        let lat = rng.unit() as f64 * 120.0 - 60.0;
+        vec![Value::List(vec![Value::Float(lon), Value::Float(lat)])]
+    });
+    db
+}
+
+fn geo_index(db: &mut Database) {
+    run(db, "create index on g (loc) @geo", &[]);
+    let at = Value::List(vec![Value::Float(15.0), Value::Float(37.0)]);
+    run(db, "get g near loc $1 limit 10", &[at]);
 }
 
 // ------------------------------------------------------------------ io

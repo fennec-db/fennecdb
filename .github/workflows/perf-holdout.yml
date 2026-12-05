@@ -190,7 +190,7 @@ jobs:
           W="$RUNNER_TEMP/perf"
           start=$(date +%s)
           python3 tools/perf_gate.py run --base "${{ matrix.base }}" --head "${{ matrix.head }}" \
-            --target x86_64-unknown-linux-musl --work "$W" --out "$W/results.json" --no-check
+            --target x86_64-unknown-linux-musl --work "$W" --out "$W/results.json" --no-check --no-memory
           echo "replayed in $(( $(date +%s) - start )) s"
           verdict="as expected"
           python3 tools/perf_gate.py check "$W/results.json" --base-program crates/fennec-http/examples/gate.rs \
