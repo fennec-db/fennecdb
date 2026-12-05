@@ -2747,7 +2747,8 @@ impl Upstream {
     /// Opens the stream for a database `since` changes in on `history`;
     /// `image` asks for one whatever the positions say.
     pub fn open(&self, since: u64, history: u64, image: bool) -> io::Result<Receiver> {
-        self.request(connect(&self.addr)?, since, history, image, false, None)
+        let s = Link::new(connect(&self.addr)?);
+        self.request(s, since, history, image, false, None)
     }
 
     /// [`Upstream::open`] over `s`, a connection to the primary made
@@ -2755,15 +2756,15 @@ impl Upstream {
     /// every read of the socket looks at it first ([`Watched`]).
     fn request(
         &self,
-        mut s: crate::dial::Stream,
+        mut s: Link,
         since: u64,
         history: u64,
         image: bool,
         reading: bool,
         stop: Option<Arc<AtomicBool>>,
     ) -> io::Result<Receiver> {
-        s.set_read_timeout(Some(SILENCE))?;
-        s.set_write_timeout(Some(SILENCE))?;
+        s.tcp().set_read_timeout(Some(SILENCE))?;
+        s.tcp().set_write_timeout(Some(SILENCE))?;
         // An archiver's stream and a read replica's say what they are: no
         // promotion takes a write from either, so no hook's answer waits
         // for them ([`Feed::standby_sent`]).
@@ -2779,7 +2780,7 @@ impl Upstream {
         );
         s.write_all(request.as_bytes())?;
         s.flush()?;
-        let conn = s.socket().try_clone()?;
+        let conn = s.socket();
         let mut r = BufReader::with_capacity(MESSAGE + 64, Watched { s, stop });
         let (status, length) = read_head(&mut r)?;
         answered(&mut r, status, length, "primary")?;
@@ -2854,7 +2855,7 @@ pub fn peer_words_within(bytes: &[u8], most: usize) -> String {
 /// liked. Looked at before each read of the socket: an atomic's load
 /// beside a system call.
 struct Watched {
-    s: crate::dial::Stream,
+    s: Link,
     stop: Option<Arc<AtomicBool>>,
 }
 
@@ -2867,18 +2868,101 @@ impl Read for Watched {
     }
 }
 
+/// The primary's connection as a stream holds it: its socket one handle,
+/// shared with whoever cuts the stream ([`Link::socket`]), never a `dup`.
+/// On Windows a `try_clone` is `WSADuplicateSocketW`, a `SOCKET` of its own
+/// whose Winsock state is its own -- a timeout set through one bounds none
+/// of the session's reads (`fennec_tls::TlsStream`) -- and a halt's cut
+/// through the duplicate a session took as it dialed once reached nothing
+/// the primary's side saw: the halt had set its flag and shut the
+/// duplicate, and 20 s later the relay before the primary had seen no end
+/// (`windows (http)` run 47526926985,
+/// `a_halt_ends_a_follower_held_between_two_reads`). Cut through the
+/// session's own handle, the shutdown is the one its reads and writes go
+/// through, as a `dup`'s is on Unix, where it shares the socket whole.
+enum Link {
+    /// A plain connection, its socket in an `Arc` read through `&TcpStream`.
+    Plain(Arc<TcpStream>),
+    /// A TLS session, whose socket is shared already
+    /// ([`fennec_tls::TlsStream::socket`]).
+    #[cfg(feature = "tls")]
+    Tls(Box<fennec_tls::TlsStream>),
+}
+
+impl Link {
+    fn new(s: crate::dial::Stream) -> Link {
+        match s {
+            crate::dial::Stream::Plain(s) => Link::Plain(Arc::new(s)),
+            #[cfg(feature = "tls")]
+            crate::dial::Stream::Tls(t) => Link::Tls(t),
+            #[cfg(not(feature = "tls"))]
+            crate::dial::Stream::Tls(t) => match t {},
+        }
+    }
+
+    /// The socket, for its options: the one the stream reads and writes.
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Link::Plain(s) => s,
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.get_ref(),
+        }
+    }
+
+    /// The socket as a handle to keep beside the stream, for a cut from
+    /// another thread: the stream's own, closed once the stream and every
+    /// such handle are gone.
+    fn socket(&self) -> Arc<TcpStream> {
+        match self {
+            Link::Plain(s) => Arc::clone(s),
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.socket(),
+        }
+    }
+}
+
+impl Read for Link {
+    #[inline]
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Link::Plain(s) => (&**s).read(out),
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.read(out),
+        }
+    }
+}
+
+impl Write for Link {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Link::Plain(s) => (&**s).write(buf),
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Link::Plain(_) => Ok(()),
+            #[cfg(feature = "tls")]
+            Link::Tls(t) => t.flush(),
+        }
+    }
+}
+
 /// An open stream, and its socket, which a halt shuts down.
 pub struct Receiver {
     r: BufReader<Watched>,
-    conn: TcpStream,
+    conn: Arc<TcpStream>,
 }
 
 impl Receiver {
     /// A handle to cut the stream from another thread: a read waiting on
     /// it returns -- through a TLS session too, which reads the socket's
-    /// end as the stream's.
-    pub fn handle(&self) -> io::Result<TcpStream> {
-        self.conn.try_clone()
+    /// end as the stream's. The stream's own socket, never a `dup`
+    /// ([`Link`]).
+    pub fn handle(&self) -> Arc<TcpStream> {
+        Arc::clone(&self.conn)
     }
 
     pub fn receive(&mut self) -> io::Result<Message> {
@@ -3181,7 +3265,9 @@ pub struct Follower {
     state: Mutex<State>,
     /// Set by a halt; the session's reads look at it ([`Watched`]).
     stop: Arc<AtomicBool>,
-    conn: Mutex<Option<TcpStream>>,
+    /// The session's socket, which a halt shuts down: the session's own
+    /// handle, never a `dup` ([`Link`]).
+    conn: Mutex<Option<Arc<TcpStream>>>,
     /// Whether the thread has ended, set however it ends ([`Ends`]): what
     /// a halt waits on.
     ended: (Mutex<bool>, Condvar),
@@ -3663,12 +3749,19 @@ impl Follower {
         // follower before it forks, and one in the middle of reconnecting
         // to a dead primary waited out that connect -- its 5 s, and a
         // name's lookup besides -- and the failover with it.
-        let s = crate::dial::connect_unless(&self.upstream.addr, CONNECT, &self.stop)?;
+        let s = Link::new(crate::dial::connect_unless(
+            &self.upstream.addr,
+            CONNECT,
+            &self.stop,
+        )?);
         // Handed to `halt` before the request goes out, so a primary that
         // takes the connection and never answers is cut as a stream is, not
         // waited for to the head's SILENCE. The socket beneath a TLS
         // session: shut down, a read through the session meets its end.
-        *lock(&self.conn) = Some(s.socket().try_clone()?);
+        // The session's own handle, never a `dup` ([`Link`]): on Windows a
+        // duplicate is a `SOCKET` with state of its own, and a cut through
+        // one taken here once reached nothing the primary's side saw.
+        *lock(&self.conn) = Some(s.socket());
         if self.stop.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -6461,6 +6554,40 @@ mod tests {
             "the follower read on past its halt, the primary sending a byte every 20 ms"
         );
         f.halt();
+    }
+
+    /// A halt cuts the socket the session reads through, never a `dup` of
+    /// it ([`Link`]): on Windows a duplicate is a `SOCKET` with Winsock
+    /// state of its own, and a cut through the one a session took as it
+    /// dialed once reached no connection -- the primary's side saw no end
+    /// in 20 s (`a_halt_ends_a_follower_held_between_two_reads`, which
+    /// fails so on Windows alone). On Linux and macOS a `dup` shares the
+    /// socket whole and cuts as well, so the handle itself is held here,
+    /// on every platform: the one the halt is given is shared with the
+    /// session's stream, not a handle of its own.
+    #[test]
+    fn a_halts_cut_is_the_sessions_own_socket() {
+        let done = Arc::new(AtomicBool::new(false));
+        let _done = Done(Arc::clone(&done));
+        let url = primary(answer(false, 0, &[]), held(Arc::clone(&done)));
+        let (_db, f) = copy_of(&url);
+        let (said, hello) = std::sync::mpsc::channel();
+        f.on_hello(Box::new(move |_| {
+            let _ = said.send(());
+        }));
+        f.start("fennec-test-halt-own-socket".into()).unwrap();
+        hello
+            .recv_timeout(SILENCE)
+            .expect("the stand-in primary never said hello");
+        // Held as the stream is read: by the halt's slot, the session's
+        // stream and its `Receiver`.
+        let holders = lock(&f.conn).as_ref().map(Arc::strong_count);
+        assert!(
+            holders.is_some_and(|n| n > 1),
+            "the halt was handed a socket of its own, not the session's: {holders:?} holder(s)"
+        );
+        f.halt();
+        assert!(!f.running());
     }
 
     /// A file's sink in memory, as the fuzzer's `stream` target makes one:
