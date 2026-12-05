@@ -240,6 +240,26 @@ past its expiry, or missing a field, fails the run, so an ignore is a dated
 decision to revisit. It starts empty. `tools/test_osv_check.py` holds the
 parsing and the list's rules.
 
+**A dev lock file's override says what it holds up.** Dependabot reads every
+lock file, dev scope too (`integrations/grafana`, `examples/analytics` and
+`shop`, `site/lighthouse`), so a transitive copy no range admits a patched
+version of is an open alert until an `overrides` entry moves it. glob
+GHSA-c6wh-w8c3-cv3g (`<= 14.0.5`, patched 14.0.6) is one: the copies at 7.2.3
+come from `rimraf` 3.0.2 under `chrome-launcher` 0.13.4 under `@lhci/cli`
+0.16.0 (0.16.1, the newest, asks the same), and from Jest 29.7's reporters,
+config, runtime and `test-exclude`, and glob 7 has no patched release. The
+lighthouse directories take `"rimraf": {"glob": "14.0.7"}` and Grafana's
+plugin `"glob": "$glob"`, its own devDependency's `^14.0.6`. glob 14 has no
+callback API, which `rimraf` 3 calls only for a path with glob magic in it:
+`chrome-launcher` hands it a `mkdtemp` directory, and a path with a `*`, `[`
+or `{` in its temp directory's name would fail with `glob is not a function`
+where it used to be globbed, in a test tool and nowhere a user's data goes.
+`rimraf` 6, which asks `glob ^14`, was not taken: its `rimraf(path, cb)` is
+no callback call, and `chrome-launcher`'s `kill()` waits for that callback.
+`site/lighthouse`'s lock file is edited by hand, as in 702268d5: `npm
+install --package-lock-only` there also drops 14 entries it flags
+`extraneous`, which `npm ci` does not install.
+
 ## Grafana
 
 **Grafana's data source binds a dashboard's values; it never splices them**
