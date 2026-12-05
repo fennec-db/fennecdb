@@ -3371,8 +3371,10 @@ The HNSW parameters are the corpus's cost, not the defaults: at `m=16,
 ef_construction=200` the debug build linked the 10 000 vectors in 45-54 s
 wall (CPU in the debug build's distance kernels, `vector::neon::strips` and
 `four` at the top of a `sample`), at `m=8, ef_construction=16` in 9 s, under
-a load of 6 to 15 on this 8-core Mac; the test takes 11 s in all there, its
-builds without the graph 0.4 s. The default's graph is in the table below,
+a load of 6 to 15 on this 8-core Mac (31 s of CPU); the test takes 11 s in
+all there at a load of 7 to 10, 15 s built for x86_64 under Rosetta, and
+its builds without the graph 0.4 to 0.8 s. No idle machine was to be had
+for these: a stress test held it. The default's graph is in the table below,
 measured on the same corpus.
 
 **Bytes a row, `items`** (10 000 rows; the values themselves are 614.8 a
@@ -3415,8 +3417,8 @@ rows at 335.1 bytes each, 40.2 of them the graph's, 4.1 the frame index's.
 **What is the format's and what is a platform's.** The digests are pinned
 because nothing a platform does reaches these bytes, each found so and held
 by CI's runners -- Linux x86_64 and arm64, macOS arm64, Windows x86_64 and
-arm64 (`windows (core)`), and macOS x86_64 under Rosetta once the merge
-queue runs it:
+arm64 (`windows (core)`), and macOS x86_64 under Rosetta (run by hand for
+this table, and by CI's Rosetta job outside pull requests):
 
 - A graph's levels are drawn from `Rng`, seeded per index, through `f32::ln`
   -- the platform's `logf`, which glibc, Apple's libm and the UCRT round
