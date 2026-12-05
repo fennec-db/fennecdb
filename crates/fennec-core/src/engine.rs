@@ -1739,8 +1739,11 @@ fn unmade_collection(cid: u64) -> Error {
 /// fixed-width head -- and `*pos` moved past it: how a record handed whole
 /// is read, a feed's or a block's. A walk over a file reads each head once,
 /// where it judges it ([`whole_record`]), and makes its record of what it
-/// read there, as this does, by [`Rec::framed`]. The claim's width is in the
-/// kind byte, so neither is read here.
+/// read there ([`Rec::framed`]) as this makes it, in a copy of its own:
+/// this one made through that, it was no longer inlined where a replica
+/// notes a block's records (`note_record`), 403 instructions an op more of
+/// the gate's `sync-apply` on aarch64. The claim's width is in the kind
+/// byte, so neither is read here.
 fn record_at<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Rec<'a>> {
     let at = *pos;
     let kind = bytes[at];
@@ -1769,16 +1772,40 @@ fn record_at<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Rec<'a>> {
         .get(p..p.saturating_add(len))
         .ok_or_else(|| Error::Corrupt("a record cut short".into()))?;
     *pos = p + len;
-    Ok(Rec::framed(kind, cid, at, p, all))
+    if kind & CHECKED == 0 {
+        return Ok(Rec {
+            kind,
+            cid,
+            at,
+            body_at: p,
+            body: all,
+            claim_at: None,
+            sum_at: 0,
+        });
+    }
+    let trailer = (((kind & WIDTH) >> 5) + 1) as usize + SUM;
+    let (body, claim_at, sum_at) = match len.checked_sub(trailer) {
+        Some(n) => (&all[..n], p + n, p + len - SUM),
+        None => (&all[..0], usize::MAX, usize::MAX),
+    };
+    Ok(Rec {
+        kind: kind & KIND,
+        cid,
+        at,
+        body_at: p,
+        body,
+        claim_at: Some(claim_at),
+        sum_at,
+    })
 }
 
 impl<'a> Rec<'a> {
     /// The record of `kind` whose head at `at` names `cid`, `all` its
     /// bytes from its body's start at `body_at` to its end: a checked one's
-    /// claim and sum taken off their end. What [`record_at`] and a walk
-    /// ([`whole_record`]) each make of a head they have read. Natively in
-    /// each; the browser module holds it once, a call.
-    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    /// claim and sum taken off their end. What a walk makes of a head it
+    /// has read and judged ([`whole_record`]), as [`record_at`] makes it of
+    /// one it reads.
+    #[inline(always)]
     fn framed(kind: u8, cid: u32, at: usize, body_at: usize, all: &'a [u8]) -> Rec<'a> {
         if kind & CHECKED == 0 {
             return Rec {
