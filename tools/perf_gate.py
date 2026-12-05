@@ -240,9 +240,15 @@ IO_METRICS = IO_COUNTS + ("file_before",)
 # `--max-memory` and a node's tenant count rest on, and the bytes the
 # allocator holds for it, which an estimate the engine makes (an ordered
 # index's chunks, counted as a quarter again their entries) does not see
-# move. Each the move across the index's build, run natively: sizes, the
+# move. Each the move across the index's making, run natively: sizes, the
 # same to the byte in every run of a build.
 MEMORY_METRICS = ("memory_bytes", "live")
+# Set as the program is compiled, the build that reads each index's memory:
+# gate.rs's `MEMORY_BUILD`, which alone keeps the allocator's live count.
+# The counted build is compiled without it, its allocator the one before
+# the memory figures -- kept in it, the count cost 13 of 25 workloads 0.5%
+# or more an op, which every regression would read smaller against +1%.
+MEMORY_ENV = "FENNEC_GATE_MEMORY"
 METRICS = INSTRUCTION_METRICS + IO_METRICS + MEMORY_METRICS
 # An index whose memory_bytes or live bytes are this much or more above the
 # base's fails, a fraction. The figures are exact, so the bar stands above
@@ -1438,6 +1444,19 @@ def check(args):
                 mrows, mfailed = judge_memory(memory, added(head, base), base_names=memory_held)
                 text += "\n" + memory_table(memory, mrows)
                 failed = failed or mfailed
+            elif memory_held and args.expect is None and not args.cannot_run:
+                # `run` reads them beside the instructions unless told not to,
+                # which only the holdout's replays are, judged with
+                # `--expect`. Results without them where the base's program
+                # lists fixtures are a count that read no index's memory:
+                # every index would pass unjudged.
+                text += (
+                    "\n### What each index holds in memory\n\n"
+                    f"FAILED: the base's program lists {len(memory_held)} memory fixtures "
+                    f"({', '.join(sorted(memory_held))}) and these results hold none of their figures: the count "
+                    "read no index's memory (`run` reads them unless given `--no-memory`), so none is judged.\n"
+                )
+                failed = True
             if args.expect is not None:
                 # A holdout pair: as expected when exactly the workloads named
                 # fail, each by the metrics named -- one more or one fewer is
@@ -2469,7 +2488,8 @@ MEMORY_LINE = re.compile(r"^memory: (\S+) rows=(\d+) memory_bytes=(-?\d+) live=(
 def listed_memory(binary):
     """The memory fixtures `binary` lists, {name: rows}; None where it lists
     none -- a program from before them takes `--list-memory` for a
-    workload's name it does not know, and exits 2."""
+    workload's name it does not know, and a counted build, compiled without
+    MEMORY_ENV, refuses it: each exits 2."""
     p = subprocess.run([binary, "--list-memory"], capture_output=True, text=True)
     if p.returncode != 0:
         return None
@@ -2490,23 +2510,28 @@ def one_memory(binary, name, rows):
     return {"rows": rows, "memory_bytes": int(m.group(3)), "live": int(m.group(4))}
 
 
-def measure_memory(base_bin, head_bin, runs, jobs, log=print, only=None):
+def measure_memory(base_bin, head_bin, runs, jobs, log=print, only=None, base_built=True):
     """Every memory fixture of this tree's build read `runs` times a build,
-    natively, spread over `jobs` processes: {"metric": "memory", "runs",
-    "indexes": {name: {"rows", "base": [...], "head": [...]}}}, a run's
-    figures {rows, memory_bytes, live}. A side that did not run a fixture
-    keeps none of its runs and says why (`base_error`, `head_error`): the
-    judgement holds the base's to nothing only where its own program had no
-    such fixture, and fails this tree's."""
+    natively, spread over `jobs` processes -- each side's memory build
+    (MEMORY_ENV): {"metric": "memory", "runs", "indexes": {name: {"rows",
+    "base": [...], "head": [...]}}}, a run's figures {rows, memory_bytes,
+    live}. A side that did not run a fixture keeps none of its runs and says
+    why (`base_error`, `head_error`): the judgement holds the base's to
+    nothing only where its own program had no such fixture, and fails this
+    tree's. No `base_bin` reads this tree's alone, or, where the base's
+    memory build failed (`base_built` false), says so of each."""
     head = listed_memory(head_bin)
     if head is None:
-        raise RuntimeError(f"{head_bin} lists no memory fixtures (`--list-memory`): it is no program of this tree's")
+        raise RuntimeError(f"{head_bin} lists no memory fixtures (`--list-memory`): it is no memory build of "
+                           f"this tree's program (built with {MEMORY_ENV} set)")
     base = listed_memory(base_bin) if base_bin else None
     names = sorted(n for n in head if not only or n in only)
     out = {"metric": "memory", "runs": runs, "indexes": {n: {"rows": head[n], "base": [], "head": []} for n in names}}
     failed = {}
     for name in names:
         if not base_bin:
+            if not base_built:
+                failed[("base", name)] = f"{name}: the base's memory build did not build"
             continue
         if base is None:
             failed[("base", name)] = f"{name}: the base's program lists no memory fixtures"
@@ -3306,9 +3331,12 @@ def io_measure(args):
 # ------------------------------------------------------------------ building
 
 
-def build(tree, target, target_dir, cargo, log):
+def build(tree, target, target_dir, cargo, log, memory=False):
     """Builds the gate program in `tree`: the binary's path, or None where
-    it does not build there."""
+    it does not build there. `memory`: the build that reads each index's
+    memory (MEMORY_ENV), copied to `gate-memory` beside it, since the
+    counted build cargo makes next -- whose path it shares -- writes over
+    it."""
     cmd = [cargo, "build", "--locked", "--release", "-p", "fennec-http", "--example", "gate", "--features", FEATURES]
     if target:
         cmd += ["--target", target]
@@ -3316,11 +3344,30 @@ def build(tree, target, target_dir, cargo, log):
     # strips: a stripped binary's code is the same, and a profile of one
     # names no function a regression is in.
     env = dict(os.environ, CARGO_TARGET_DIR=target_dir, CARGO_PROFILE_RELEASE_STRIP="false")
+    # Never the memory build in the counted one's place, whatever the
+    # environment says.
+    env.pop(MEMORY_ENV, None)
+    if memory:
+        env[MEMORY_ENV] = "1"
     p = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True)
     if p.returncode != 0:
-        log(f"the gate program did not build in {tree}:\n{p.stderr[-4000:]}")
+        log(f"the gate program{' (memory)' if memory else ''} did not build in {tree}:\n{p.stderr[-4000:]}")
         return None
-    return os.path.join(target_dir, *([target] if target else []), "release", "examples", "gate")
+    path = os.path.join(target_dir, *([target] if target else []), "release", "examples", "gate")
+    if not memory:
+        return path
+    kept = path + "-memory"
+    shutil.copy2(path, kept)
+    return kept
+
+
+def build_side(tree, target, target_dir, cargo, log, memory):
+    """The gate program built in `tree`, (counted, memory): the memory
+    build first where `memory` asks for one -- None where it does not build
+    -- then the counted one, which leaves the target directory's `gate`
+    the counted program that `io` finds built."""
+    read = build(tree, target, target_dir, cargo, log, memory=True) if memory else None
+    return build(tree, target, target_dir, cargo, log), read
 
 
 def worktree(ref, where):
@@ -3356,17 +3403,21 @@ def run(args):
         for tree in {base_tree, head_tree} - {ROOT}:
             shutil.copyfile(os.path.join(ROOT, PROGRAM), os.path.join(tree, PROGRAM))
         log(f"building the gate program in {head_tree} and at {args.base} ({sha[:10]}), side by side")
+        memory = not args.no_memory
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            head_f = pool.submit(build, head_tree, args.target, os.path.join(work, "head-target"), args.cargo, log)
-            base_f = pool.submit(build, base_tree, args.target, os.path.join(work, "base-target"), args.cargo, log)
-            head_bin, base_bin = head_f.result(), base_f.result()
-        if head_bin is None:
+            head_f = pool.submit(build_side, head_tree, args.target, os.path.join(work, "head-target"), args.cargo,
+                                 log, memory)
+            base_f = pool.submit(build_side, base_tree, args.target, os.path.join(work, "base-target"), args.cargo,
+                                 log, memory)
+            (head_bin, head_read), (base_bin, base_read) = head_f.result(), base_f.result()
+        if head_bin is None or (memory and head_read is None):
             log(f"replay {args.base} -> {args.head or 'this tree'}: the gate program does not build at the head")
             return 1
         programs = "this tree's"
         if base_bin is None and had:
             git("checkout", "--", PROGRAM, cwd=base_tree)
-            base_bin = build(base_tree, args.target, os.path.join(work, "base-target"), args.cargo, log)
+            base_bin, base_read = build_side(base_tree, args.target, os.path.join(work, "base-target"), args.cargo,
+                                             log, memory)
             programs = "each tree's own"
         if base_bin is None:
             log(f"replay {args.base} -> {args.head or 'this tree'}: the base builds no gate program, "
@@ -3380,12 +3431,15 @@ def run(args):
             )
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        if not args.no_memory:
-            # Natively, the same two programs: sizes, which no instrumenting
-            # moves, and which run in seconds where callgrind would take
-            # minutes over a graph's build.
+        if memory:
+            # Natively, each side's memory build of the same program: sizes,
+            # which no instrumenting moves, and which run in seconds where
+            # callgrind would take minutes over a graph's build. A base whose
+            # memory build failed holds the head to nothing it can read, and
+            # its fixtures fail as unrun.
             log(f"reading {args.memory_runs} runs a build of each index's memory, natively")
-            results["memory"] = measure_memory(base_bin, head_bin, args.memory_runs, args.jobs, log)
+            results["memory"] = measure_memory(base_read, head_read, args.memory_runs, args.jobs, log,
+                                               base_built=base_read is not None)
         results["base"] = sha
         results["programs"] = programs
         out = args.out or os.path.join(work, "results.json")
@@ -3541,9 +3595,10 @@ def main(argv=None):
     m.add_argument("--only", help="these workloads alone, a comma between: a look at one")
     m.add_argument("--head-leak", type=int, help="the heap-shift control: the head's runs leak this many bytes first")
 
-    mm = sub.add_parser("memory", help="read what each index holds in memory, two built programs, natively")
-    mm.add_argument("--base-bin", help="the base's gate program (none: this tree's alone)")
-    mm.add_argument("--head-bin", required=True)
+    mm = sub.add_parser("memory", help="read what each index holds in memory, two memory builds, natively")
+    mm.add_argument("--base-bin", help=f"the base's gate program built with {MEMORY_ENV} set, `run`'s "
+                    "gate-memory (none: this tree's alone)")
+    mm.add_argument("--head-bin", required=True, help=f"this tree's, built with {MEMORY_ENV} set")
     mm.add_argument("--runs", type=int, default=MEMORY_RUNS)
     mm.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     mm.add_argument("--out", required=True)

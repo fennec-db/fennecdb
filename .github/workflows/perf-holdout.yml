@@ -329,9 +329,10 @@ jobs:
           test "$PAIRS" = success && test "$CONTROL" = success
 
   # The arm64 leg's base held to itself: rounds `first` to `last`, the first
-  # through `run` -- the two builds, at two paths, and every index's memory
-  # beside the count -- and each after it through `measure` and `memory` on
-  # the same two programs. Each round's results are kept, and the processor
+  # through `run` -- the two builds, at two paths, each with its memory
+  # build beside it (`gate-memory`), and every index's memory beside the
+  # count -- and each after it through `measure` and `memory` on the same
+  # programs. Each round's results are kept, and the processor
   # the runner gave the job: a count that moves with the processor's model
   # would move between jobs, never between a job's two sides.
   arm64-control:
@@ -380,8 +381,8 @@ jobs:
             start=$(date +%s)
             python3 tools/perf_gate.py measure --base-bin "$W/base-target/$T/release/examples/gate" \
               --head-bin "$W/head-target/$T/release/examples/gate" --out "$R/round-$r.json"
-            python3 tools/perf_gate.py memory --base-bin "$W/base-target/$T/release/examples/gate" \
-              --head-bin "$W/head-target/$T/release/examples/gate" --out "$R/memory-$r.json"
+            python3 tools/perf_gate.py memory --base-bin "$W/base-target/$T/release/examples/gate-memory" \
+              --head-bin "$W/head-target/$T/release/examples/gate-memory" --out "$R/memory-$r.json"
             echo "round $r in $(( $(date +%s) - start )) s"
           done
 
