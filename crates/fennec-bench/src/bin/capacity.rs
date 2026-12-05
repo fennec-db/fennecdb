@@ -203,6 +203,9 @@ fn slope(points: &[(u64, f64)]) -> Option<(f64, f64)> {
     Some((s, ya - s * a as f64))
 }
 
+/// A reading's column by its name in a slope's metric.
+type Column = (&'static str, fn(&Look) -> u64);
+
 /// A run's slopes of a kind, a cell `<prefix>:<a>-<b>` of the two largest
 /// sizes: KB one more holds by each reading, and each line's intercept;
 /// threads and descriptors one more takes. `engine` is the engine's own
@@ -212,7 +215,7 @@ fn slopes(prefix: &str, points: &[(u64, Look)], engine: &[(u64, f64)]) {
     sizes.sort_unstable();
     let [.., a, b] = sizes[..] else { return };
     let mut v = Vec::new();
-    let by: [(&str, fn(&Look) -> u64); 6] = [
+    let by: [Column; 6] = [
         ("rss", |l| l.rss),
         ("anon", |l| l.anon),
         ("cg", |l| l.cg),
@@ -227,8 +230,7 @@ fn slopes(prefix: &str, points: &[(u64, Look)], engine: &[(u64, f64)]) {
             v.push((format!("intercept_{name}_kb"), i));
         }
     }
-    let each: [(&str, fn(&Look) -> u64); 2] =
-        [("threads_each", |l| l.threads), ("fds_each", |l| l.fds)];
+    let each: [Column; 2] = [("threads_each", |l| l.threads), ("fds_each", |l| l.fds)];
     for (name, f) in each {
         let line: Vec<(u64, f64)> = points.iter().map(|(n, l)| (*n, f(l) as f64)).collect();
         if let Some((s, _)) = slope(&line) {
@@ -1099,7 +1101,7 @@ fn tenant_cell(
     // opened sixteen at once, ten tenants' opens each found the others
     // holding nothing yet -- an index is built by the read after the open
     // -- or in flight, and none was closed (2026-12-05).
-    let ceiling = (memory / 10 >> 20).max(1);
+    let ceiling = ((memory / 10) >> 20).max(1);
     let c_s = ceiling.to_string();
     let mut capped_node = node.to_vec();
     capped_node.extend(["--max-memory", &c_s]);
@@ -1602,10 +1604,9 @@ fn clients(a: &Args) {
     let ok = conns.iter().filter(|c| c.is_some()).count();
     println!("ready {ok} {} {}", n - ok, t.elapsed().as_millis());
     let mut held: Vec<Conn> = Vec::new();
-    if rate == 0 {
-        held.extend(conns.into_iter().flatten());
-    } else {
-        let period = Duration::from_nanos(1_000_000_000 / rate);
+    // Held idle at no rate: no period.
+    if let Some(nanos) = 1_000_000_000u64.checked_div(rate) {
+        let period = Duration::from_nanos(nanos);
         let start = Instant::now() + Duration::from_millis(500);
         let from = start + Duration::from_secs(warmup);
         let end = from + Duration::from_secs(seconds);
@@ -1633,6 +1634,8 @@ fn clients(a: &Args) {
         lat.sort_unstable();
         let [p50, p99, p999, max] = percentiles(&lat);
         println!("latency {} {errors} {p50} {p99} {p999} {max}", lat.len());
+    } else {
+        held.extend(conns.into_iter().flatten());
     }
     let _ = std::io::stdout().flush();
     // Held until the host has read the server: its stdin's end.
