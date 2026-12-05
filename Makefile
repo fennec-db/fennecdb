@@ -1083,8 +1083,9 @@ collate-bench:
 ## tests/follow.rs and of fennec-server's tests/follow.rs. CI's `postgres`
 ## job runs its two cargo lines against a service container started as
 ## `pgvector-up` starts this server, and fails unless each test ran and
-## passed. The tests are handed the server's URL (PG_URL), so PG_PORT moves
-## them with it. A failure prints the end of the server's log before it goes.
+## passed. The tests are handed the server's URL (PG_URL) whatever the
+## caller's FENNEC_TEST_PG_URL names, so PG_PORT moves them with it. A
+## failure prints the end of the server's log before it goes.
 import-test: pgvector-up
 	@$(MAKE) pgvector-tls && export FENNEC_TEST_PG_URL="$(PG_URL)" && \
 	  $(CARGO) test -p fennec-import --test all -- --ignored pg:: follow:: && \
@@ -1119,8 +1120,11 @@ PG_IMAGE ?= pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c7
 ## 55432 lies in the range Linux gives outgoing connections (32768 to
 ## 60999), and a CI runner found it taken (ci.yml's `postgres` job, whose
 ## service takes a port Docker picks). PG_URL is the server's address as
-## Docker published it, read back in a recipe's shell.
-PG_PORT ?= 55432
+## Docker published it, read back in a recipe's shell. PG_PORT is make's
+## command line's alone (`make import-test PG_PORT=0`), not `?=`: it is a
+## name other projects' environments export, and a server one of them moved
+## is a benchmark's PostgreSQL arm skipped.
+PG_PORT = 55432
 PG_URL = postgres://postgres:fennec@127.0.0.1:$$(docker port fennecbench-pg 5432/tcp | sed -n '1s/.*://p')/fennecbench
 
 ## Starts PostgreSQL with pgvector for the comparison. `wal_level=logical`
