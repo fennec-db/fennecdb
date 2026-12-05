@@ -1131,16 +1131,18 @@ import-test: pgvector-up
 
 ## `fennec import --follow` against a live server: commit-to-visible latency,
 ## how fast a burst drains, how long a cut stream takes to come back.
-## Needs `make pgvector-up` first.
+## Needs `make pgvector-up` first, whose address, read back from Docker, it
+## is handed as FENNEC_TEST_PG_URL where the caller set none.
 follow-bench:
-	$(CARGO) run --release -p fennec-import --example follow -- 10000 384
+	FENNEC_TEST_PG_URL="$${FENNEC_TEST_PG_URL:-$(PG_URL)}" $(CARGO) run --release -p fennec-import --example follow -- 10000 384
 
 ## `fennec-server --follow` serving what it follows: commit to a subscriber of
 ## the collection, and a server killed while the table is written to,
-## started again. Needs `make pgvector-up` first.
+## started again. Needs `make pgvector-up` first, handed on as for
+## follow-bench.
 mirror-bench:
 	$(CARGO) build --release -p fennec-server
-	$(CARGO) run --release -p fennec-server --example mirror -- 10000
+	FENNEC_TEST_PG_URL="$${FENNEC_TEST_PG_URL:-$(PG_URL)}" $(CARGO) run --release -p fennec-server --example mirror -- 10000
 
 ## PostgreSQL 17 with pgvector 0.8.7, by the digest of the tag's index
 ## (linux/amd64 and linux/arm64): ci.yml's `postgres` service names it too,

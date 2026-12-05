@@ -23,6 +23,16 @@ import bench_smoke  # noqa: E402
 
 HEAD = "run\tcommit\tmachine\tdate\tfamily\tcell\tmetric\tvalue\n"
 
+# A container published on a host port its source names, in any of Docker's
+# spellings -- `-p 55432:5432`, `--publish=0.0.0.0:55432:5432`, an argument
+# `"55432:5432"` or `"127.0.0.1:55432:{port}"` -- where host port 0, or none
+# (`127.0.0.1::5432`), is one Docker picks.
+FIXED_PUBLISH = re.compile(
+    r"(?:(?:-p|--publish)[ \t=]+[\"']?|\")"
+    r"(?:(?:(?:\d{1,3}\.){3}\d{1,3}|localhost|\[[0-9A-Fa-f:.]*\]):)?"
+    r"0*[1-9][0-9]{0,4}:(?:[0-9]{1,5}|\{[^}\"]*\})(?:/(?:tcp|udp))?(?=[\"'\s\\]|$)",
+    re.M)
+
 
 def read(*path):
     with open(os.path.join(REPO, *path), encoding="utf-8") as f:
@@ -89,24 +99,43 @@ class Steps(unittest.TestCase):
     def test_every_port_is_one_the_system_picks(self):
         """A fixed port, or one found free and handed over, can be another
         socket's on a shared runner (docs/design/conventions.md#ports): no
-        bench publishes a container on a host port it names, none finds a
-        port free to hand over, and PostgreSQL's address reaches each bench
-        that dials it from `pgvector-up`'s server as Docker published it."""
+        bench publishes a container on a host port it names, in any of
+        Docker's spellings, none reads a port off a listener of its own but
+        `http::Held`, which keeps it, and PostgreSQL's address reaches each
+        bench that dials it from `pgvector-up`'s server as Docker published
+        it."""
         sources = {}
         for root, _, files in os.walk(os.path.join(REPO, "crates", "fennec-bench")):
             for f in files:
                 if f.endswith((".rs", ".sh")):
                     sources[os.path.relpath(os.path.join(root, f), REPO)] = read(root, f)
         for path, text in sources.items():
-            fixed = re.search(r"127\.0\.0\.1:[1-9][0-9]*:[0-9]+", text)
-            self.assertIsNone(fixed, f"{path}: a fixed host port, {fixed and fixed.group(0)}")
+            for fixed in (FIXED_PUBLISH.search(text),
+                          re.search(r"127\.0\.0\.1:[1-9][0-9]*:[0-9]+", text)):
+                self.assertIsNone(fixed, f"{path}: a fixed host port, {fixed and fixed.group(0)}")
             self.assertNotIn("free_port", text, path)
+            # A port read off a listener and handed over is one found free
+            # under another name; the tests' stand-in servers keep theirs.
+            code = text.split("\n#[cfg(test)]\nmod tests {")[0]
+            if path == os.path.join("crates", "fennec-bench", "src", "http.rs"):
+                held = re.search(r"(?ms)^impl Held \{.*?^\}", code)
+                code = code[:held.start()] + code[held.end():]
+            self.assertFalse("local_addr" in code, f"{path}: a listener's port, outside http::Held")
             if "dbname=fennecbench" in text:
                 self.assertIn('env::var("FENNECBENCH_PG")', text, path)
         for s in self.steps:
             if s.pg:
                 recipe = re.search(r"(?ms)^%s:.*?(?=^\S|\Z)" % re.escape(s.target), self.makefile)
                 self.assertIn("$(BENCH_PG) ", recipe.group(0), s.target)
+        # Every target that says it needs `pgvector-up`'s server, the smoke's
+        # or not, hands it on: FENNECBENCH_PG to a bench, FENNEC_TEST_PG_URL
+        # to an example or a test.
+        needing = re.findall(r"(?m)((?:^##.*\n)+)^([\w-]+):.*\n((?:^\t.*\n)*)", self.makefile)
+        needing = [(t, r) for c, t, r in needing
+                   if "pgvector-up" in c and not t.startswith("pgvector-")]
+        self.assertIn("mirror-bench", [t for t, _ in needing])
+        for target, recipe in needing:
+            self.assertRegex(recipe, r"\$\(BENCH_PG\) |FENNEC_TEST_PG_URL=", target)
 
     def test_postgresql_comes_up_on_a_port_docker_picks(self):
         runner = bench_smoke.Runner("make", "/out")

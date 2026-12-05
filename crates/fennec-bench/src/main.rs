@@ -15,13 +15,12 @@
 //!   What it shares with fennecdb is the HNSW build (`m`, `ef_construction`,
 //!   one process per core), the search beam (`ef_search`) and the data.
 //!
-//! The PostgreSQL arm needs a running pgvector:
-//! ```text
-//! docker run -d --name fennecbench-pg -e POSTGRES_PASSWORD=fennec -e POSTGRES_DB=fennecbench \
-//!   -p 55432:5432 --shm-size=2g pgvector/pgvector:pg17 \
-//!   -c shared_buffers=1GB -c maintenance_work_mem=1GB -c max_parallel_workers_per_gather=0
-//! ```
-//! If it is unreachable, that arm is skipped. Because PostgreSQL is
+//! The PostgreSQL arm needs a running pgvector, `make pgvector-up`'s
+//! (`shared_buffers` and `maintenance_work_mem` 1 GB, no parallel workers
+//! per gather), whose address `make compare` reads back from Docker and
+//! hands on as `FENNECBENCH_PG`; that variable names another server, and
+//! 55432, the target's default port, is dialled without it. If it is
+//! unreachable, that arm is skipped. Because PostgreSQL is
 //! client-server, every query pays a TCP round trip; the empty round trip is
 //! therefore measured and reported separately.
 //!
