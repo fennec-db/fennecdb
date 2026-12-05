@@ -4175,6 +4175,13 @@ no run, this job's among them. A green run against v0.2.0 says nothing of
 it. `make perf-gate-io BASE=v0.2.0` is the count there would be, by hand;
 it has not been run against that tag, and whether v0.2.0's server answers
 what `IO_WORKLOADS` sends is untried.
+*An index's memory* is read beside the instructions (`run`, *Each
+index's memory*, below) and held to a tag whose own `gate.rs` lists the
+fixtures, as a pull request's is held to its base's; against a tag from
+before them, v0.2.0 among them, each figure is shown and none judged
+("shown: the base's program lists no memory fixtures"): what the landings
+since did to an index's share of a row was held by no gate, as the I/O
+was not, and a bar over that history would judge it, not the release.
 
 The table goes to the job's summary and, as `notes.md`, into the
 `perf-release` artifact (90 days): a heading, the two commits, the
@@ -4790,6 +4797,166 @@ version's, paid twice the fsyncs and never filled the log, and 20 000 rows
 of 1 000 bytes, a block of about the spill's size, ten times the
 statements to parse and answer.
 
+*Each index's memory.* What an index holds is what `--max-memory`
+refuses a write by and what a node's tenants are counted by
+(`Database::memory_bytes`), and no job held it: an index whose share of a
+row grew 20% passed every one, its growth found by hand (`make memory`,
+`make text-memory`, `ycsb heap`) or not at all. `gate.rs` lists a fixture
+a kind (`MEMORY_INDEXES`, `gate --list-memory`, apart from `--list`,
+which a checker before them reads whole): `index-hash`, `@hash` over a
+text, ten rows a key; `index-sorted`, `@sorted` over a number drawn in a
+million; `index-composite`, `@sorted` over a text of 100 and such a
+number; `index-text`, `@text` over twenty words a row from the
+workloads' vocabulary of 5 000, the commoner more common;
+`index-fuzzy`, the sorted copy of those words a `fuzzy` match builds,
+over the text index built before its first reading; `index-hnsw`,
+`@hnsw(cosine, m=16, ef_construction=64)` over 64 dimensions around 40
+centres, as `core-near`'s; `index-hnsw-bit`, the same under `quant=bit`;
+`index-inverted`, `@inverted` over a `sparse<30000>` of twenty terms a
+row, the commoner more common; and `index-geo`, `@geo` over points drawn
+on the inhabited band -- 100 000 rows each, as the plan asked, every draw
+the seed's. `gate memory NAME` sets the rows up with no such index,
+reads `memory_bytes` and the allocator's live bytes -- `Counting` keeps
+them, each allocation's size less each free's, a `realloc` by its move
+-- creates the index and asks one read of it, so what a first use builds
+is built, and reads both again: each figure is the move. `run` reads
+every fixture `MEMORY_RUNS` (3) times a side with the two programs it
+counted, natively: they are sizes, which no instrumenting moves, and the
+graphs, built in seconds natively, would take minutes under valgrind. The
+check (`judge_memory`) fails a figure 2% or more above the base's unless
+the pull request adds a PERF_ACCEPTED entry naming the fixture as its
+workload and the figure as its metric (`"metric": "live"`), as the bytes
+an op are let through; a side whose runs differ by a byte fails, naming
+each run's value, as do sides that read other rows, and a fixture the
+base's program lists that this tree dropped or the base did not build,
+where one new to this tree is held to nothing. The bar stands above no
+noise -- the figures are exact -- but at the growth a change must say it
+buys: a tenth of the 20% that passed before.
+
+*Why both figures.* `memory_bytes` is the figure a node lives by, but
+part of it is an estimate: an ordered index counts its entries at a
+quarter again their size, its chunks running between half full and full
+-- 20.0 bytes a row for `@sorted` and `@geo`, 40.0 for the composite,
+where the allocator holds 16.3 and 32.4 for them -- so a change to how its
+chunks split moves the live bytes and not the figure. The live bytes are
+what the program asked the allocator to keep, never what musl's size
+classes round it to, which the heap's layout would move: the code's
+alone, as the bytes an op are.
+
+*On one processor.* A graph a batch links in parallel is the graph it
+links in turn (`vector::spread`), but each thread keeps scratch of its
+own, and which shares it took is the scheduler's. On the M1's eight cores
+`index-hnsw` held 45 400 897 live bytes, on one thread 45 527 249, and
+`index-hnsw-bit` 22 065 569 against 22 189 873, `memory_bytes` the same,
+three runs each: the runner's cores would have been a figure's, and its
+scheduler's could have been. So a fixture holds its process to the
+processor it starts on (`sched_setaffinity`, Linux, where the gate runs),
+and std's `available_parallelism`, which the engine's shares read
+(`fennec_core::threads`), counts one. The fuzzer's `one_thread` asks the
+same of the engine, but this program is built against the bases the
+holdout replays and the tag a release is held to, from before it: a
+function they lack would have made the program the base's own, every
+workload with it. Elsewhere -- `gate memory` by hand on macOS -- the
+graphs' live bytes move with the cores. Natively on the M1, on one
+thread, five runs of each fixture read the same to the byte; one run took
+0.04 to 0.41 s for the seven that build no graph, 6.1 s for `index-hnsw`
+and 8.7 s for `index-hnsw-bit`.
+
+*The figures, and their control.* Each fixture's two moves, and a row's
+share of them, on x86_64 musl:
+
+| fixture | `memory_bytes` | a row | live | a row |
+|---|---:|---:|---:|---:|
+| `index-hash` | 2 256 352 | 22.6 | 2 373 585 | 23.7 |
+| `index-sorted` | 2 000 000 | 20.0 | 1 632 057 | 16.3 |
+| `index-composite` | 4 000 000 | 40.0 | 3 244 668 | 32.4 |
+| `index-text` | 24 109 168 | 241.1 | 23 991 060 | 239.9 |
+| `index-fuzzy` | 63 072 | 0.6 | 63 072 | 0.6 |
+| `index-hnsw` | 44 405 344 | 444.1 | 45 526 537 | 455.3 |
+| `index-hnsw-bit` | 20 538 624 | 205.4 | 22 189 161 | 221.9 |
+| `index-inverted` | 26 395 436 | 264.0 | 26 524 573 | 265.2 |
+| `index-geo` | 2 000 000 | 20.0 | 1 631 667 | 16.3 |
+
+aarch64 musl and the M1 natively read every `memory_bytes` the same and
+the live bytes within 712 of x86_64's: `index-hnsw` and `index-hnsw-bit` 712
+more, `index-hash` and `index-inverted` 8 fewer -- the two sides of a pull
+request are read on one runner. The control (`perf-holdout.yml`'s `memory`
+part): two builds of one commit at two paths, twenty runs a side on a
+hosted x86_64 runner (an AMD EPYC 7763, four processors), every fixture's
+forty runs the same to the byte, in run 47510848227 (6ccce3ad, the
+fixtures on the fuzzer's `one_thread`) and in run 47512392024 (7bde86b0,
+held to one processor as they land) alike, the figures of the one the
+figures of the other. The arm64 control read every fixture three times a
+side in each of its twenty rounds, on four runners of two processor
+models: 120 runs each, the same to the byte, in both of its runs, the
+same figures again. Its time: on x86_64 the 360 runs of twenty a side,
+four at a time, took 445 s and 568 s, so the count's three a side add
+some 67 to 85 s to `perf (count)`; on the arm runner three a side took
+38 s.
+
+*Bound from the pull request after the one that brought them.* That pull
+request was counted and judged by its base's checker, whose `run` read no
+memory: no figure of its own could fail it. The next one's base's `run`
+reads them and its base's `check` judges them, with no step of the
+workflow changed for them -- where the I/O, a step and an artifact of its
+own, chose its checker by a grep for one pull request (*By the base's
+checker but once*, above). A program the base's crates do not build
+falls back to the base's own copy, whose fixtures are then held to these
+by name. The holdout's pairs read none (`run --no-memory`): their
+`--expect` judges instructions and bytes, and refuses results holding
+memory figures.
+
+*The arm64 leg.* x86_64's count never runs aarch64's code: the NEON strips
+of the distance kernels ([crates/fennec-core/CLAUDE.md](../../crates/fennec-core/CLAUDE.md),
+"aarch64's strips are NEON, to the same bits"), the CRC instruction a
+record's sum takes, the atomics, musl's allocator as aarch64 builds it --
+what the M-series, Graviton and phones run. `perf (count, arm64)` is `perf
+(count)`'s steps on `ubuntu-24.04-arm`, building the
+`aarch64-unknown-linux-musl` target the release ships (`release.yml`), the
+I/O aside, x86_64's alone; `perf (instructions, arm64)` judges its results
+as `perf (instructions)` judges x86_64's, a job apart, by the base's
+checker, the gate's edits named by x86_64's judge alone.
+`tools/test_perf_gate.py` holds the two legs' steps to each other but for
+the target, the runner and the I/O, and runs the arm64 jobs' first steps
+under bash as it runs x86_64's. Both are the gate's own jobs (`JOBS`), an
+edit of them named for the owner. On the pull request that brought them
+main's checker counted and judged them; it takes `--target`.
+
+*Its control.* Before it could fail a pull request the base was held to
+itself on that runner over twenty rounds (`perf-holdout.yml`'s `arm64`
+part): four jobs of five rounds, each job two builds of one commit at two
+paths, each round five callgrind runs a side of every one of the 25
+workloads, judged as the job judges, and `perf_gate.py control` reading
+every round. Run 47510837588 (6ccce3ad) and run 47511707998 (7bde86b0,
+the program as it lands): every workload's widest judged move over the
+twenty rounds under 0.05% -- `core-group` +0.036% and +0.043%,
+`core-insert` -0.009% and -0.014%, `core-near` +0.012% in both,
+`core-near-filtered` -0.006% and -0.012%, every other 0.009% or less: a
+fifth of the 0.2% the plan set, x86_64's own control again. As counted,
+before the allocator is priced, `core-near` moved -0.150% and -0.142% and
+`core-near-filtered` +0.149% and +0.205%, a side's runs spreading 0.795%
+at the most (`core-near-filtered`): the allocator's cost a call with the
+heap's layout, which the judged figure prices at the base's. So no
+workload is held out (`control --hold-out`, which names one and why,
+was not needed). The runners were of two processors, a Neoverse N2 and a
+Neoverse V3 (`CPU part` 0xd49 and 0xd84; three jobs and one in the first
+run, two and two in the second), valgrind 3.22.0: a workload's median
+figure on the V3 stood within 0.026% and 0.039% of the N2's (`core-near`
+both times), inside its runs' own spread: the model moved no count. A
+change that takes a path by what the processor says at run time is
+counted as valgrind reports the processor, on both sides alike. A job's
+first round, with both sides' builds, took 115 to 168 s, each round after
+it 60 to 93 s, its memory runs among them.
+
+*What it holds and what it cannot.* The same workloads, the same +1%, the
+same `PERF_ACCEPTED` -- an entry lets its workload through on both legs --
+on aarch64 musl's code. A merge requires it once the owner adds `perf
+(count, arm64)` and `perf (instructions, arm64)` to main's required
+checks, a setting of the repository's; until then a red arm64 leg says
+what a change costs there and blocks no merge. Not its I/O, which is x86_64's; not macOS's or
+Windows' arm builds, Apple's allocator, nor what a load costs on one
+processor against another, the instructions being the same.
+
 *What it does not catch.* Instructions, not cycles: a cache miss, a
 branch mispredicted, memory's bandwidth and a system call's time cost
 nothing here, and a change that trades instructions for any of them
@@ -4817,10 +4984,12 @@ the write behind the lock outside `--sync always` among them
 ([durability.md](durability.md#writes-behind-the-lock)). Every workload runs on one thread -- an I/O workload
 one connection, a request in flight -- so what threads cost -- a lock's
 contention, connections side by side and the fsync their writes share, a
-batch's vectors linked in parallel -- is not counted. One target: x86_64
-musl's code on Linux -- the I/O counts were shown exact on aarch64 musl in
-Docker, and x86_64's first runs are the pull request's that brought them,
-in CI -- not aarch64's NEON kernels, macOS's or Windows' builds -- nor
+batch's vectors linked in parallel -- is not counted. Two targets:
+x86_64 musl's code on Linux, which every merge passes, and aarch64 musl's
+in the arm64 leg, which no merge requires yet -- the I/O counts were shown
+exact on aarch64 musl in Docker, and x86_64's first runs are the pull
+request's that brought them, in CI; the arm64 leg counts no I/O -- not
+macOS's or Windows' builds -- nor
 their I/O: macOS keeps no sync log and flushes the drive by
 `F_FULLFSYNC`, Windows flushes the renamed file and its directory
 ([windows.md](windows.md#3-durability-on-ntfs)) -- nor the browser
@@ -4889,7 +5058,15 @@ the log's next generation -- and those are counts. The file after the setup held
 as the requests sent are: a change to what the setup writes failed every
 workload, and no entry could let it through. One entry for it across the
 four workloads: each setup grows by its own share, and a workload whose
-setup grew for another reason would pass with the rest.
+setup grew for another reason would pass with the rest. For the memory
+figures: the database's whole `memory_bytes` after the rows and the index
+together, which reads an index's growth diluted by its rows' bytes, the
+same in both builds; a server's
+figures (`make memory`), behind a clock and a socket; the fixtures under
+callgrind, minutes of a graph's build for sizes it does not move; the
+engine's figure alone, part of it an estimate; a parallel build, the
+runner's cores in its live bytes; and a median of runs, where a size
+either repeats or is no figure.
 
 ## Binary sizes
 
