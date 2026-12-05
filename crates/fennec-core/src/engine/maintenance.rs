@@ -712,9 +712,17 @@ struct BesidePart {
 impl BesidePart {
     /// Whether `db` holds its collection still. By its name, one probe: a
     /// collection is never renamed, and one made again under its name has
-    /// another id. Asked by id, a walk of the order for each part, the
-    /// swap of a file of 3 000 collections held the write lock 140-183 ms;
-    /// by name 16-32, as before a collection made meanwhile was carried.
+    /// another id where this database handed it out. A replica takes its
+    /// primary's, and a primary that compacted the dropped collection away
+    /// and opened its file again hands that id out once more: dropped and
+    /// made again between two looks, the collection is back under the same
+    /// name and the same id, and this says held. The part's tail, which
+    /// the drop marked for good, then reads as an alter does and the
+    /// compact is refused: no write lost, and the next one begins with the
+    /// collection as it stands. Asked by id, a walk of the order for each
+    /// part, the swap of a file of 3 000 collections held the write lock
+    /// 140-183 ms; by name 16-32, as before a collection made meanwhile
+    /// was carried.
     fn held_by(&self, db: &Database) -> bool {
         db.collections
             .get(&self.name)

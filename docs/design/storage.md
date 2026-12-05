@@ -215,7 +215,16 @@ kept as text -- has a drop written after its records where the compact
 learns of it, and before any collection made again under its name
 (`Beside::let_go_of`): an open takes a drop by its collection's name, so
 one written after the second's records dropped the second. Its tail goes
-there, nothing writing under its id again.
+there, nothing writing under its id again. That is the collection made
+again under another id, as every one this database hands out is. A replica
+takes its primary's ids, and a primary that compacted the dropped
+collection away and opened its file again hands that id out once more:
+dropped and made again between two looks, the collection is back under the
+same name and the same id, the part finds it held (`BesidePart::held_by`
+asks by both), and its tail, which the drop marked for good, reads as an
+alter does. The compact is then refused as for one altered, not carried:
+no write is lost, and the next compact begins with the collection as it
+stands.
 
 What the image holds is not carried so, and still refuses the compact in
 the words it always had: a collection the compact began with altered or

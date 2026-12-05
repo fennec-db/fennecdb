@@ -45,7 +45,9 @@ its parts is (`Database::made_beside`; never by the ids handed out since,
 which a primary gives again below a replica's next), its schema and counter
 written after the image and its documents copied as the writes made
 meanwhile are, and a drop after them where it went again, before a
-collection made again under its name (`Beside::let_go_of`); an alter or a
+collection made again under its name (`Beside::let_go_of`), which has
+another id unless a replica's primary gave the same one again between two
+looks, where the part reads as altered (`BesidePart::held_by`); an alter or a
 drop of one it began with, or an alter of one made meanwhile once taken and
 not dropped by the finish, refuses it in the words it always had, and a
 round drops what it drained only where that refusal is certain
