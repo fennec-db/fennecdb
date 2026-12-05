@@ -405,9 +405,12 @@ jobs:
         run: cargo test -p fennec-bench --bin ycsb
 
       # `capacity`'s own tests: a reading of the server taken column by
-      # column, a slope between the two largest sizes and its intercept,
-      # nearest-rank percentiles, a seed's end at its last part, the
-      # report's medians. On the dependencies the steps above built.
+      # column, huge pages and the charge less its page cache among them,
+      # a slope for each two sizes next to each other, a cell short of its
+      # bar failed, nearest-rank percentiles, a seed's end at its last
+      # part, the report's medians as the site's, the default grid writing
+      # every figure a page quotes. On the dependencies the steps above
+      # built.
       - name: capacity's readings, slopes and seed stream
         run: cargo test -p fennec-bench --bin capacity
 
