@@ -87,7 +87,8 @@ class Attribute(unittest.TestCase):
         crates, modules, fns = size.attribute(symbols, start, n)
         # The two statics between ring's names are ring's; what comes before
         # its first, after its last or past Rust is no crate's.
-        self.assertEqual(crates, collections.Counter({"ring": 149, size.NOT_RUST: 17, "core": 10}))
+        self.assertEqual(crates, collections.Counter({"ring": 149, size.NOT_RUST: 13, "core": 10,
+                                                      "(outlined by LLVM)": 4}))
         self.assertEqual(modules["ring"], 149)
         self.assertEqual(fns["fe_loose_invert"], 30)
 
@@ -166,6 +167,9 @@ class Embedded(unittest.TestCase):
         self.assertIn("| `studio/app.js` | 2.0 | 1.0 | +1 024 |", text)
         self.assertIn("| `studio/gone.js` | 0.0 | 0.1 | -100 |", text)
         self.assertIn("Held more than once: `crates/fennec-core/src/tz/zones.bin` (2 copies).", text)
+        same = "\n".join(size.embedded_report(base, dict(base)))
+        self.assertIn("the base's 2, 1.1 KB, the same bytes.", same)
+        self.assertNotIn("| file |", same)
 
 
 class Report(unittest.TestCase):

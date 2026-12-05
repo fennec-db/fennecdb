@@ -775,10 +775,12 @@ LIBRARIES = {"fennec-ffi"}
 # assembly, every name it exports under its version's prefix, and the C ABI
 # fennec-ffi exports. A C object's static functions carry no prefix and lie
 # among its exported ones: an unmangled name between two of ring's, with no
-# Rust between them, is ring's (`fe_loose_invert`, `ChaCha20_512_neon`). The
-# rest -- `main`, the panic personality, what LLVM's outliner made, the C
-# library on Linux -- is no crate's.
-UNMANGLED = [(re.compile(r"^ring_core_"), "ring", True), (re.compile(r"^fennec_"), "fennec_ffi", False)]
+# Rust between them, is ring's (`fe_loose_invert`, `ChaCha20_512_neon`).
+# What LLVM's outliner made of the code built for size -- the shell's
+# fennec-http and TLS crates -- is a row of its own, no crate's either; the
+# rest -- `main`, the panic personality, the C library on Linux -- is none's.
+UNMANGLED = [(re.compile(r"^ring_core_"), "ring", True), (re.compile(r"^fennec_"), "fennec_ffi", False),
+             (re.compile(r"^OUTLINED_FUNCTION_\d+$"), "(outlined by LLVM)", False)]
 NOT_RUST = "(unmangled)"
 
 # The crates a report breaks down by module: those that moved most.
@@ -1008,9 +1010,12 @@ def embedded_report(head, base=None):
     weight = lambda files: sum(n * copies for n, copies in files.values())
     lines = ["", f"Files of the tree it holds whole (`include_bytes!` and the like): {len(head)}, "
                  f"{kb(weight(head))} KB" + (f"; the base's {len(base)}, {kb(weight(base))} KB, "
-                                            f"{signed(weight(head) - weight(base))} bytes" if base is not None else "")
+                                            f"{signed(weight(head) - weight(base)) or 'the same'} bytes"
+                                            if base is not None else "")
              + ".", ""]
-    if base is None:
+    if base == head:
+        lines.pop()
+    elif base is None:
         rows = sorted(head, key=lambda f: -head[f][0] * head[f][1])
         lines += ["| file | KB | copies |", "| --- | ---: | ---: |"]
         lines += [f"| `{f}` | {kb(head[f][0] * head[f][1])} | {head[f][1]} |" for f in rows[:TOP]]
