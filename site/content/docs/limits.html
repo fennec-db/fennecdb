@@ -576,7 +576,7 @@ HTTPS itself once it is given a certificate.</p>
     no client certificates, its certificate held to Mozilla's roots or to
     <code>--tls-ca</code>'s CAs in their place
     (<a href="/docs/server#dialing-https">Dialing HTTPS</a>). A renewed
-    certificate takes a restart (<a href="/docs/server#tls">HTTPS</a>). Listening on a non-loopback
+    certificate is read without a restart (<a href="/docs/server#tls">HTTPS</a>). Listening on a non-loopback
     address with no token is refused without <code>--insecure</code>.</li>
   <li><b>No transaction held open across requests.</b> There is one writer,
     and a transaction a client held open between its requests would hold
