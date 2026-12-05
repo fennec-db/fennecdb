@@ -994,6 +994,40 @@ CLAIMS = [
 # pages' figures would be neither's (site/test_results.py holds it).
 RESULTS_DIR = os.path.join(REPO, "crates", "fennec-bench", "results")
 RESULTS_COLUMNS = ("run", "commit", "machine", "date", "family", "cell", "metric", "value")
+# A line's machine is a label for the hardware it was measured on, one this
+# lists with what it names -- never a host's name: the label is published
+# with every figure, and a host's name is its owner's to choose (soak.tsv's
+# and ycsb_larger.tsv's lines carried the Mac's, its owner's first name in
+# it, until the owner had them relabelled on 2026-12-05). A run script asks
+# for the label (FENNEC_BENCH_MACHINE) before it starts; the build refuses
+# a line, base/'s too, naming one not listed here (`unlabelled_machines`),
+# so a new machine is a line added here on purpose.
+MACHINES = {
+    "m1-air": "an Apple M1 MacBook Air (MacBookAir10,1), 8 cores, 8 GiB, macOS",
+    "hand-measured": "no machine: a figure a page carried before a run was recorded (a `hand` run)",
+}
+
+
+def unlabelled_machines():
+    """Every results line whose machine MACHINES does not list, the
+    families' files and base/'s: `<file>:<line>: ...`, a line each."""
+    bad = []
+    for sub in ("", "base"):
+        directory = os.path.join(RESULTS_DIR, sub)
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".tsv") or name == "superseded.tsv":
+                continue
+            path = os.path.join(directory, name)
+            shown = os.path.relpath(path, REPO) if path.startswith(REPO + os.sep) else path
+            lines = open(path, encoding="utf-8").read().splitlines()
+            for n, line in enumerate(lines[1:], 2):
+                fields = line.split("\t")
+                machine = fields[2] if len(fields) > 2 else ""
+                if machine not in MACHINES:
+                    bad.append(f"{shown}:{n}: the machine {machine!r} is no label MACHINES lists")
+    return bad
 
 
 def result_rows():
@@ -2731,6 +2765,15 @@ def install_ps1():
 
 
 def build():
+    # The results first: every page's figures are read from their lines.
+    unlabelled = unlabelled_machines()
+    if unlabelled:
+        print("\n  a results line names its machine by a label MACHINES lists, never a host's name:")
+        for p in unlabelled[:20]:
+            print(f"    {p}")
+        if len(unlabelled) > 20:
+            print(f"    and {len(unlabelled) - 20} lines more")
+        raise SystemExit("\n  refusing to build: label the machines above, or list a new one in MACHINES")
     if os.path.isdir(OUT):
         shutil.rmtree(OUT)
     os.makedirs(os.path.join(OUT, "docs"), exist_ok=True)

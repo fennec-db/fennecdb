@@ -7,6 +7,7 @@
 # loads, three idle minutes between systems), so it runs in the background
 # and appends as it goes:
 #
+#   export FENNEC_BENCH_MACHINE=m1-air
 #   nohup crates/fennec-bench/ycsb/run-redis.sh > ycsb-redis.log 2>&1 &
 #
 # from the repository's root, on a machine doing nothing else: the probe
@@ -24,9 +25,15 @@
 # PostgreSQL and MongoDB join the medians of those cells' earlier runs:
 # commit them with the pages `CI=1 python3 site/build.py` then flags, or
 # name the earlier runs in results/superseded.tsv so every compared cell is of one
-# day.
+# day. Refused before anything starts: no FENNEC_BENCH_MACHINE, the label
+# every line names the hardware by, or one site/build.py's MACHINES does
+# not list (`m1-air`, an M1 MacBook Air, is one; never this host's name).
 set -eu
 cd "$(dirname "$0")/../../.."
+# The label first, before the wait for a quiet machine and any build
+# (env-check.sh's `env_labelled`), in a shell of its own: this one keeps
+# no trap, so a TERM ends it at once, in the middle of a wait too.
+(. crates/fennec-bench/ycsb/env-check.sh && trap env_end EXIT && env_labelled) || exit 2
 
 results=crates/fennec-bench/results/ycsb.tsv
 verify=crates/fennec-bench/ycsb/verify.tsv

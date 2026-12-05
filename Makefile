@@ -743,13 +743,16 @@ jwt-bench:
 
 ## RECORD=<run id> appends a bench's figures to
 ## crates/fennec-bench/results/<family>.tsv under that run id, each as
-## measured (tools/bench_record.py, FENNECBENCH_RECORD): replica-bench,
+## measured, its machine FENNEC_BENCH_MACHINE=<the hardware's label, as
+## m1-air>, refused without one before the recipe builds anything, and
+## with one site/build.py's MACHINES does not list before the bench runs
+## (tools/bench_record.py, FENNECBENCH_RECORD): replica-bench,
 ## requests-bench, roundtrip-bench, beir and scale-bench take it, in the
 ## one schema `ycsb` writes; without it they only print. A release's night
 ## measures the same benches at two commits
 ## (crates/fennec-bench/ycsb/run-ab.sh, docs/design/benchmarks.md#the-night).
 ## RECORD_DIR=<dir> appends to that directory instead (`make bench-smoke`'s).
-RECORDED = $(if $(RECORD),python3 tools/bench_record.py --run $(RECORD) $(if $(RECORD_DIR),--results '$(RECORD_DIR)' )-- ,)
+RECORDED = $(if $(RECORD),$(if $(strip $(RECORD_DIR)$(FENNEC_BENCH_MACHINE)),,$(error RECORD=$(RECORD) appends to crates/fennec-bench/results: set FENNEC_BENCH_MACHINE to the hardware's label (m1-air; site/build.py's MACHINES lists them) and never this host's name. Nothing was built))python3 tools/bench_record.py --run $(RECORD) $(if $(RECORD_DIR),--results '$(RECORD_DIR)' )-- ,)
 
 ## Replication: a replica's lag under each sync policy, how fast it
 ## catches up and starts from an image, and what a failover loses.
@@ -1532,6 +1535,9 @@ scale-bench:
 ## crates/fennec-bench/ycsb/run-redis.sh is the Redis comparison's run;
 ## run-larger-than-memory.sh and run-soak.sh beside it run `ycsb` and the
 ## server in containers under a memory limit (docs/design/benchmarks.md).
+## Lines into crates/fennec-bench/results/ (`--out`, each of those
+## scripts) name the machine FENNEC_BENCH_MACHINE=<the hardware's label,
+## as m1-air>, which each asks for before it starts.
 ycsb:
 	$(CARGO) build --release -p fennec-server -p fennec-bench --bin fennec-server --bin ycsb
 	./target/release/ycsb $(YCSB_ARGS)
@@ -1545,8 +1551,10 @@ ycsb:
 ## open tenants on a --dir node, empty and under @hash, @sorted, @text and
 ## @hnsw, what --max-memory holds a node to and what closing tenants gives
 ## back; a 1 000 000-row sync seed's peak. Three runs into
-## results/capacity.tsv: about five hours on a quiet machine, after `make
-## capacity-bench PREFLIGHT=1` where the network may be used
+## results/capacity.tsv under FENNEC_BENCH_MACHINE=<the hardware's label,
+## as m1-air>, which it asks for first: about five hours on a quiet
+## machine, after `make capacity-bench PREFLIGHT=1` where the network may
+## be used
 ## (crates/fennec-bench/ycsb/run-capacity.sh,
 ## docs/design/benchmarks.md#capacity). CONNS, TENANTS, KINDS, SEED_ROWS,
 ## PARTS and RUNS narrow it; `./target/release/capacity report

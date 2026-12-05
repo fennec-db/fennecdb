@@ -3126,7 +3126,8 @@ const RESULT_COLUMNS: &str = "run\tcommit\tmachine\tdate\tfamily\tcell\tmetric\t
 /// What a line names beside its values: the commit the bench was built from
 /// (`-dirty` with uncommitted changes; `FENNEC_BENCH_COMMIT` for a build run
 /// where there is no checkout, a container's), the machine
-/// (`FENNEC_BENCH_MACHINE`, else the host's name) and the day. Asked once a
+/// (`FENNEC_BENCH_MACHINE`, else the host's name, which only a file outside
+/// the repository's results takes: `labelled`) and the day. Asked once a
 /// process.
 fn provenance() -> &'static (String, String, String) {
     static P: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
@@ -3163,6 +3164,42 @@ fn provenance() -> &'static (String, String, String) {
         );
         (commit, machine, utc_date())
     })
+}
+
+/// Whether lines written to `path` are the repository's: a file of a
+/// `crates/fennec-bench/results` directory or of its `base/`, which the
+/// site publishes, machine and all. A directory that does not resolve is
+/// not (nothing can be written into it either).
+fn committed(path: &Path) -> bool {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::canonicalize(dir).is_ok_and(|d| {
+        let results = match d.parent() {
+            Some(up) if d.ends_with("base") => up,
+            _ => d.as_path(),
+        };
+        results.ends_with("crates/fennec-bench/results")
+    })
+}
+
+/// A line for the repository's results names its machine by
+/// `FENNEC_BENCH_MACHINE` alone: a label for the hardware (site/build.py's
+/// `MACHINES` lists them), published beside every figure. The host's name,
+/// `provenance`'s fallback for a run by hand, is its owner's to choose, and
+/// soak.tsv's and ycsb_larger.tsv's lines carried one until 2026-12-05.
+/// Asked before a run starts and again at each write; the scripts that
+/// append there ask first (ycsb/env-check.sh's `env_machine`).
+fn labelled(path: &Path) {
+    let set = std::env::var("FENNEC_BENCH_MACHINE").is_ok_and(|m| !m.trim().is_empty());
+    assert!(
+        set || !committed(path),
+        "{} is the repository's results: set FENNEC_BENCH_MACHINE to a name for the \
+         hardware, as results/ycsb.tsv's m1-air, never this host's name -- it is published \
+         with every figure, and site/build.py refuses one its MACHINES does not list",
+        path.display()
+    );
 }
 
 /// Today's UTC date as `YYYY-MM-DD`, from the system clock (days since the
@@ -3206,6 +3243,7 @@ fn append(path: &Path, family: &str, line: &str) {
 /// into a file that is new: the one write a line takes, so a run cut short
 /// keeps every line it finished.
 fn append_values(path: &Path, family: &str, run: &str, cell: &str, values: &[(&str, String)]) {
+    labelled(path);
     let new = !path.exists();
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -4594,6 +4632,8 @@ fn main() {
         }
         i += 2;
     }
+    // Refused before a load or a cell, not at the first line's write.
+    labelled(&cfg.out);
     match sub.as_deref() {
         Some("fill") => return fill(&cfg, oom, env),
         Some("heap") => return heap(&cfg, dim, vectors.unwrap_or(cfg.records)),
@@ -4951,6 +4991,29 @@ mod tests {
         cfg.modes = vec![Mode::Durable, Mode::Buffered];
         cfg.threads = vec![16];
         cfg
+    }
+
+    /// A file of a `crates/fennec-bench/results` directory or of its
+    /// `base/` is the repository's, which takes no host's name
+    /// (`labelled`); one beside it, a scratch one or a run by hand's in the
+    /// working directory is not. Mutated to look past no `base/`, or to
+    /// take every path for the repository's, it fails.
+    #[test]
+    fn the_repositorys_results_are_told_from_a_run_by_hands_file() {
+        let s = Scratch::new("committed");
+        let results = s.0.join("crates/fennec-bench/results");
+        std::fs::create_dir_all(results.join("base")).unwrap();
+        std::fs::create_dir_all(s.0.join("crates/fennec-bench/elsewhere")).unwrap();
+        assert!(committed(&results.join("soak.tsv")));
+        assert!(committed(&results.join("base/ycsb.tsv")));
+        assert!(!committed(
+            &s.0.join("crates/fennec-bench/elsewhere/soak.tsv")
+        ));
+        assert!(!committed(&s.0.join("r.tsv")));
+        // This tree's, by a path from the crate's directory, where a test
+        // runs, and a file of that directory, `--out`'s default.
+        assert!(committed(Path::new("results/ycsb.tsv")));
+        assert!(!committed(Path::new("ycsb.tsv")));
     }
 
     #[test]
