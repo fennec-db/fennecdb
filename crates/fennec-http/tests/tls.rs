@@ -1041,9 +1041,11 @@ fn a_renewal_is_read_at_a_look_once_it_stands_still() {
     renamed_in(&key, &cert_file("renewed.key"));
     assert_eq!(shown(port), old);
     assert_eq!(shown(port), old, "looked at before the interval was out");
-    // A look sees it changed a moment ago: left for the next.
+    // A look sees it changed a moment ago: left for the next, due an
+    // interval on, so the accepts before it look at nothing.
     tls.look_at_next_accept(Duration::ZERO);
     assert_eq!(shown(port), old, "a change was read the moment it was seen");
+    assert_eq!(shown(port), old, "a look left the next one due at once");
     // The next sees it as the one before did: read, and served.
     tls.look_at_next_accept(Duration::ZERO);
     assert_eq!(shown(port), new, "a change two looks saw is not served");

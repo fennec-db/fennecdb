@@ -364,9 +364,13 @@ itself. No proxy goes in front.</p>
     volume swapping its <code>..data</code>, a file renamed into place and
     one copied over in place are all seen. A change is read once it has
     stood still for a second, and the connections accepted after are served
-    the new certificate; open connections keep theirs. certbot needs no
-    <code>--deploy-hook</code>, and the server's user must be able to read
-    the new files as it read the first.</li>
+    the new certificate, within two seconds of the last write; open
+    connections keep theirs. The look runs beside the listener, so files on
+    storage that stops answering, such as a hard-mounted NFS share, hold up
+    no connection: the old certificate is served until they answer. certbot
+    needs no <code>--deploy-hook</code>, and the server's user must be able
+    to read the new files as it read the first, a key open to other users
+    warned about as at the start.</li>
   <li><b>A broken renewal keeps the old certificate.</b> A certificate
     replaced before its key, a file half written, a PEM that does not parse
     or a key that is not the certificate's leaves the pair served before

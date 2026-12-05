@@ -2718,8 +2718,16 @@ handshake would contend for it.
 
 *What it costs.* A TLS accept takes an `Instant::now()`, an uncontended
 lock and a clone of the config's `Arc` (one more reference count each way
-than the handshake took alone), and a look -- two `stat`s -- once a second
-while connections come; a read and a parse once a change. A plain accept
+than the handshake took alone), and a look once a second while
+connections come -- a thread begun and waited for, two `stat`s on it:
+25 to 32 us on the accepting thread where two `stat`s on it took 3.4 us,
+an accept that does not look 52 ns where it took 56 (a test's loop of
+`Tls::served`, debug, macOS arm64, under a load of 2, this tree and the
+look on the accepting thread in turns, two rounds of seven each) -- and
+a read and a parse once a change. The thread's 22 us more once a second
+is 0.002 % of the accepting thread's time, far under the spread of `make
+tls-bench`'s rounds below (14 578 to 15 627 handshakes a second), which
+was not run again for it. A plain accept
 takes nothing more: `cfg.tls` is `None`, the `Option` the connection's
 thread tested before is tested on the accepting one, and the connection's
 closure carries an `Option<Served>` -- 24 bytes in the allocation it had,
