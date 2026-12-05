@@ -1,6 +1,6 @@
 # Benchmarks
 
-The long form of the invariants [crates/fennec-bench/CLAUDE.md](../../crates/fennec-bench/CLAUDE.md) lists under *Benchmarks*: what `make scale-bench` and `make ycsb` measure and how, the two regimes `ycsb` runs in a container under a memory limit -- [data larger than memory](#data-larger-than-memory) and [the soak](#the-soak) --, [the night](#the-night) a release candidate is measured beside the release before it, [the gate](#the-gate) every pull request's instruction counts are held to, and [the budgets](#binary-sizes) the binaries a release ships are held to. The first two sections are paragraphs moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists. [Instruction counts](#instruction-counts) holds no invariant of the code: it is how two builds' counts are read on macOS, which `tools/instr/` runs. [Binary sizes](#binary-sizes) is how the binaries a release ships are measured and held to their budgets, which CI's build job does.
+The long form of the invariants [crates/fennec-bench/CLAUDE.md](../../crates/fennec-bench/CLAUDE.md) lists under *Benchmarks*: what `make scale-bench` and `make ycsb` measure and how, the two regimes `ycsb` runs in a container under a memory limit -- [data larger than memory](#data-larger-than-memory) and [the soak](#the-soak) --, [the night](#the-night) a release candidate is measured beside the release before it, [the smoke run](#the-smoke-run) that keeps every target behind a figure running, [the gate](#the-gate) every pull request's instruction counts are held to, and [the budgets](#binary-sizes) the binaries a release ships are held to. The first two sections are paragraphs moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists. [Instruction counts](#instruction-counts) holds no invariant of the code: it is how two builds' counts are read on macOS, which `tools/instr/` runs. [Binary sizes](#binary-sizes) is how the binaries a release ships are measured and held to their budgets, which CI's build job does.
 
 ## scale-bench
 
@@ -3540,6 +3540,140 @@ that hangs, a dry run and each refusal, under dash as CI's `sh` is.
 Not done by the script: the rivals; a build on another machine or by
 another compiler than this tree's; the `superseded.tsv` lines and the
 pages, which are a change of their own once a night's rows are in.
+
+## The smoke run
+
+**Every make target behind a figure keeps running.** The site tells a
+reader how to reproduce each figure (`benchmarks.html#reproduce`, some 21
+make targets), and before 1.0's P9 no workflow ran any of them: of the
+bench crate CI ran `joins_sqlite`, `ycsb`'s unit tests and the long
+scripts' `--self-test`, so a target that stopped building or running was
+found the night a release was measured. `make bench-smoke`
+(`tools/bench_smoke.py`) runs each of them, and `open-bench`, at a size
+of seconds, a group at a time (`SMOKE=in-process`, `server`, `ycsb`,
+`wasm`, or targets by name), and `.github/workflows/bench-smoke.yml` runs
+the four groups as four jobs, each one line: `make bench-smoke
+SMOKE=<group>`.
+
+**What it holds.** That each script runs, not what it measures. A step is
+the target itself -- `make <target>` with the variables that shrink it --
+and passes only where:
+
+- it exits 0 and printed no panic, a caught one among them (a `ycsb`
+  cell's is caught and marked failed, the run going on);
+- the results lines it records, where it records some (`RECORD=` for
+  `requests-bench`, `roundtrip-bench`, `scale-bench` and `beir`, `ycsb
+  --out`), are in the one schema `tools/bench_record.py` reads -- the
+  header, eight fields, a finite number -- of the step's own run id, with
+  a cell of each side it compares (`pg_simple:` beside `http:`,
+  `scale_2k_32:pgvector` beside `:fennec-server`, each of ycsb's six
+  systems) and none marked `failed`; they go to `RECORD_DIR`, a directory
+  of the run's own (`target/bench-smoke/results`), never the committed
+  results;
+- `ycsb --verify` wrote a verdict for its cells and no mismatch in any,
+  every operation of every system checked against the model;
+- a target whose other side is skipped without a word when nothing
+  answers -- `compare`'s and `load-bench`'s PostgreSQL arm -- printed a
+  line only that side prints (`PostgreSQL on disk`, `PostgreSQL, COPY`).
+
+`tools/test_bench_smoke.py`, in ci.yml's fmt job on every change, holds
+the steps to the page (a target its table names that no step runs fails),
+each variable a step sets to a recipe or a `main` that reads it (one no
+one reads would run the step at its published size, or not as asked, and
+pass), each check to the input it must refuse, `main` to a stand-in for
+make (a status, a panic, a step that should record and wrote nothing),
+and the synthetic dataset to its generator, byte for byte.
+
+**What it does not.** No time is held, nor a figure read: the runner is
+shared, and a figure measured at two thousand rows is no figure. A small
+size leaves out what only a large one reaches -- a table outgrowing itself
+at millions of keys (`growth-bench`'s point), a file past the page cache,
+a graph past memory, a compaction at half the file dead -- and a cell of
+one second is a run of the code, not a measurement of it. The night
+(`ycsb/run-ab.sh`, [above](#the-night)) is what measures; its `--dry` runs
+its own nine units small, the smoke every target. Not run: the soak
+(`ycsb/run-soak.sh`: its server image built from the tree, the
+Linux tools built in a container, a peak and a fraction of minutes each,
+then `ycsb soak report` judging the run by P6's exit criterion, rates and
+memory meant over hours, whose verdict is the script's exit status -- a
+smoke of it needs the script to tell its run's failure from its report's
+verdict, left for later), `make
+capacity-bench` (P7, not on main when this landed: its pull request adds
+its step) and `make pgvector-up` itself, which the `server` group runs
+before its first step needing PostgreSQL (and removes after, unless it
+was running already).
+
+**The sizes.** Each target gets a size it can be run at small, its
+default the published figure's, so that the page's recipe runs byte for
+byte as it did -- `make -n <target>` prints the same commands before and
+after for every target -- and no measured path changes: where an example
+took its size as an argument and the Makefile wrote it in the recipe, the
+Makefile names it in a variable (`BENCH_ROWS`, `SEARCH_ROWS`,
+`GROWTH_UNIQUE`, ...); where a bench held it in a constant, its `main`
+reads it from the environment (`FENNECBENCH_TRANSFERS` for `recon`,
+`FENNECBENCH_ROWS` for `load`). What each target takes, and the smoke's:
+
+| target | its size before | results | Docker | the smoke's size | group |
+|---|---|---|---|---|---|
+| `ycsb` | `YCSB_ARGS` (`--records`, `--seconds`, ...) | `--out`'s rows, `--verify`'s verdicts | PostgreSQL, MongoDB, Redis | 2 000 records, 1 s cells, 1 and 4 threads, six systems, no cooling | ycsb |
+| `concurrency-bench` | fixed: 10 000 rows, 2 s and 10 s cells | printed | no | as published (its cells are seconds already) | in-process |
+| `recon-bench` | fixed: 500 000 transfers | printed | no | `FENNECBENCH_TRANSFERS=5000` | server |
+| `growth-bench` | fixed: 4 000 000 keys, 1 000 000 texts, 1 100 000 and 300 000 vectors | printed | no | `GROWTH_UNIQUE=20000`, `GROWTH_TEXT=5000`, `GROWTH_VECTORS=2000`, `GROWTH_VECTORS_768=1000` | in-process |
+| `roundtrip-bench` | `RT_ARGS` | `RECORD`, `requests` | its server image built from the tree, PostgreSQL 17, strace's | `--records 2000 --ops 200` | server |
+| `requests-bench` | fixed: 10 000 rows, 2 s cells | `RECORD`, `requests` | PostgreSQL (`pgvector-up`) | as published | server |
+| `load-bench` | fixed: 100 000 rows | printed | PostgreSQL (`pgvector-up`) | `FENNECBENCH_ROWS=2000` | server |
+| `search-bench` | fixed: 100 000 | printed | no | `SEARCH_ROWS=2000` | in-process |
+| `fuzzy-bench` | fixed: 100 000; `BEIR` | printed | no | `FUZZY_ROWS=2000`, the synthetic dataset's words | in-process |
+| `beir` | a downloaded dataset | `RECORD`, `beir` | no | the synthetic dataset | in-process |
+| `compare` | fixed: 100 000 x 128 | printed | PostgreSQL (`pgvector-up`) | `COMPARE_ROWS=2000`, `COMPARE_DIM=32` | server |
+| `scale-bench` | `SCALE_ROWS`, `SCALE_DIM`, `SCALE_ARGS` | `RECORD`, `vector` | PostgreSQL (`pgvector-up`) | 2 000 x 32, 50 queries | server |
+| `bench` | fixed: 100 000 x 128 | printed | no | `BENCH_ROWS=2000`, `BENCH_DIM=32` | in-process |
+| `sweep` | fixed: 50 000 x 128 | printed | no | `SWEEP_ROWS=2000`, `SWEEP_DIM=32` | in-process |
+| `quant-bench` | `QUANT_ROWS`; fixed: 768 dimensions | printed | no | `QUANT_ROWS=4000`, `QUANT_DIM=64` | in-process |
+| `small` | none: a build | printed | no | as published | in-process |
+| `wasm-sizes` | `ONLY` | printed (`JSON=1`: sizes.json, not here) | no | `ONLY=geo` | wasm |
+| `size-report` | none: a build | printed | no | as published | wasm |
+| `wasm-speed` | fixed: 10 000 x 128, 20 000 rows | printed | no | as published (a minute) | wasm |
+| `wasm-exact-speed` | `ROWS` | printed | no | `ROWS=1000` | wasm |
+| `memory` | fixed: 100 000 x 128 | printed | no | `MEMORY_ROWS=2000`, `MEMORY_DIM=32` | in-process |
+| `open-bench` | `OPEN_ROWS`, `OPEN_FILE` | printed | no | 5 000 rows, a file of the run's | in-process |
+| `ycsb/run-soak.sh` | its variables (`MINUTES`, `RECORDS`, ...) | `soak` lines of its own | its server image, a replica, the Linux tools | not run (above) | -- |
+| `capacity-bench` | not on main | -- | -- | not run (above) | -- |
+
+**BEIR.** BEIR's corpora are other people's text, downloaded where they
+are measured, and the repository holds none of them, nor a slice of one.
+`crates/fennec-bench/beir/synthetic/` is the project's own: a hundred
+documents of made-up words in ten topics, twenty queries of three words
+and their judgments, with the files `embed.mjs` and `splade.mjs` write
+beside a real dataset -- dense vectors that are each word's pseudo-random
+direction summed and normalized, 32 dimensions, and sparse ones that are
+each word's count at a dimension its CRC-32 picks -- written byte for
+byte by `beir/synthetic.py`. So every way `beir` ranks runs: BM25, fuzzy
+and prefix, `near` over the graph and exactly, `rerank`, `fuse` and
+SPLADE's `near` over `@inverted`. What it cannot exercise: the models
+(`embed.mjs` and `splade.mjs` download theirs and run them in Node, which
+the smoke does not), and any nDCG worth reading.
+
+**When it runs.** The owner's decision (2026-12-05, the plan's own
+correction of P9's exit, which had read "green on four consecutive weekly
+runs", a month of calendar on the path to 1.0): green by
+`workflow_dispatch` on a release candidate's commit (RELEASING.md, before
+its night), on every pull request touching `crates/fennec-bench/**`,
+`crates/*/examples/**`, the browser module's bench scripts or the smoke's
+own files (a path filter, as `site-lighthouse.yml`'s), and weekly
+besides. It is not a required check and has no `merge_group` trigger, as
+`miri` runs for none: a red here is a script's, read by the pull request
+that touched it. Its job names are literal, none an expression could show
+as `perf (count)` ([the gate](#the-gate)'s judge names any such job).
+
+**Rejected.** Asserting a time or a ratio: on a shared runner it is
+noise, and the night holds the figures. The full sizes: hours a run.
+Committing a slice of a downloaded BEIR corpus: someone else's text under
+someone else's terms. Running the load itself in containers: the benches
+measure fennec-server natively by design and start the other systems in
+containers by their digests; the smoke runs them as a reader would, each
+step in a process group of its own that a stop of the script, a
+cancelled job among them, stops whole.
 
 ## Instruction counts
 
