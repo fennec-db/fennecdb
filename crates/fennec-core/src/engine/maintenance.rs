@@ -6370,9 +6370,11 @@ mod tests {
                     if (p, met) == (point, 0) {
                         let mut w = writer(l);
                         dropped(&mut w, "m");
+                        // Enough that the write lock's copy of them would
+                        // look past `ask_every`'s bytes.
                         if again {
                             made(&mut w, "m", false);
-                            for id in [7, 8] {
+                            for id in 1..=600 {
                                 put_to(&mut w, "m", id, vec_of(id, 5));
                             }
                         }
@@ -6396,7 +6398,7 @@ mod tests {
                 (vectors_of(&db, "g"), db.collection_names(), m)
             };
             assert_eq!(names.len(), 1 + again as usize, "{how}");
-            assert_eq!(m.as_ref().map(Vec::len), again.then_some(2), "{how}");
+            assert_eq!(m.as_ref().map(Vec::len), again.then_some(600), "{how}");
             drop(lock);
             let back = crate::fs::open(&path).expect("the compacted file");
             assert_eq!(back.collection_names(), names, "{how}");
