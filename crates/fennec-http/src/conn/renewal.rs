@@ -32,7 +32,9 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stamp {
     /// Its device and inode on Unix; on Windows, which std names no file
-    /// index for, its creation time.
+    /// index for, its creation time -- which NTFS gives a file renamed over
+    /// another from that other (its tunnelling), so a renewal renamed into
+    /// place is told there by its length and write time.
     file: (u64, u64),
     len: u64,
     modified: Option<SystemTime>,
@@ -472,7 +474,7 @@ fn digest(cert: &[u8], key: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{decide, lock, Look, Reload, Renewal, Seen, Stamp, LOOK_EVERY};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime};
@@ -596,14 +598,44 @@ mod tests {
         }
 
         /// `tests/certs/<name>.pem` and `<name>.key` renamed into place, as
-        /// an atomic writer puts them: two new inodes.
+        /// an atomic writer puts them: two new inodes on Unix. On Windows a
+        /// file renamed into place keeps the creation time of the one it
+        /// replaces (NTFS's tunnelling), and these are of the lengths they
+        /// replace: a renewal is told there by its write time alone. So each
+        /// is written, never copied -- a copy keeps its source's write time,
+        /// which fixtures checked out in one tick share -- at a write time
+        /// of its own (`written_apart`), as a renewal written weeks after
+        /// the pair it replaces is.
         fn renew(&self, name: &str) {
             let certs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/certs");
             for (to, from) in [(self.cert(), "pem"), (self.key(), "key")] {
+                let bytes = std::fs::read(certs.join(format!("{name}.{from}"))).unwrap();
                 let next = to.with_extension("next");
-                std::fs::copy(certs.join(format!("{name}.{from}")), &next).unwrap();
+                written_apart(&next, &bytes, &to);
                 std::fs::rename(&next, &to).unwrap();
             }
+        }
+    }
+
+    /// `bytes` written to `next` at a write time other than `replaced`'s:
+    /// written again until the file system's clock gives it one. That
+    /// clock moves in ticks -- 15.6 ms on Windows by default -- and a file
+    /// written in the tick of the one it is renamed over would be that
+    /// file's stamp there.
+    fn written_apart(next: &Path, bytes: &[u8], replaced: &Path) {
+        let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let was = modified(replaced);
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            std::fs::write(next, bytes).unwrap();
+            if modified(next) != was {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "the file system's clock stood still"
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

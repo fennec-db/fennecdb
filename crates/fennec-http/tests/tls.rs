@@ -795,10 +795,31 @@ fn shown(port: u16) -> Vec<u8> {
     dial(port).unwrap().server_end_point().unwrap()
 }
 
-/// `bytes` renamed over `path`, as an atomic writer puts a file in place.
+/// `bytes` renamed over `path`, as an atomic writer puts a file in place,
+/// at a write time other than `path`'s. On Windows, which std names no
+/// file index for, a file renamed into place keeps the creation time of
+/// the one it replaces (NTFS's tunnelling), so a renewal of the same
+/// length is told there by its write time alone, and that time moves in
+/// ticks (15.6 ms by default): one written in the tick of the file it
+/// replaces -- as a test's can be, and none written weeks later is -- was
+/// that file's stamp, and no look judged it. So it is written again until
+/// the file system's clock gives it a time of its own.
 fn renamed_in(path: &Path, bytes: &[u8]) {
     let next = path.with_extension("next");
-    std::fs::write(&next, bytes).unwrap();
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let was = modified(path);
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        std::fs::write(&next, bytes).unwrap();
+        if modified(&next) != was {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the file system's clock stood still"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     std::fs::rename(&next, path).unwrap();
 }
 

@@ -2636,7 +2636,9 @@ certificate is renewed moves one of them:
   ..data/tls.crt`) untouched: followed, another inode -- the stamp of the
   link itself (`symlink_metadata`) would never have moved;
 - an atomic writer, or an operator's `mv`, renames a new file into place:
-  another inode;
+  another inode; on Windows, where NTFS gives a file renamed over another
+  that other's creation time (its tunnelling), a write time of its own,
+  the renewal being written weeks after the file it replaces;
 - an operator's `cp` over the file writes it in place: the same inode, a
   new length as it is written and a new ctime.
 
@@ -2767,7 +2769,16 @@ channel binding (`server_end_point`, the hash of its bytes), and their
 twins for the router in fennec-shard's `tests/tls.rs`; `renewal::decide`
 by its unit tests on a clock they set (a copy in progress, a renewal hours
 old, a file missing, a clock set back). The tests look at every accept
-(`Tls::looking_every(ZERO)`), so none waits out a second. Each part
+(`Tls::looking_every(ZERO)`), so none waits out a second. Each renewal a
+test makes is written, never copied, at a write time other than the
+file's it replaces (`renamed_in`, `Pair::renew`, written again until the
+file system's clock gives it one): on Windows, where a rename into place
+keeps the creation time and the fixtures are of one length, a copy kept
+its fixture's write time -- one tick's for fixtures checked out together
+-- and a file written within a tick (15.6 ms) of the one it replaced had
+that one's, so no look judged the renewal and four tests failed there;
+the stamp's Windows branch built on macOS failed them alike over HFS+,
+which keeps whole seconds. Each part
 was held by a mutation of it: the accept loops never looking failed both
 tests and both twins; the stamp's links left unfollowed
 (`symlink_metadata`) failed at the `..data` swap -- certbot's own

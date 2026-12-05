@@ -323,10 +323,27 @@ fn shown(port: u16) -> Vec<u8> {
     dial(port).get_ref().server_end_point().unwrap()
 }
 
-/// `bytes` renamed over `path`, as an atomic writer puts a file in place.
+/// `bytes` renamed over `path`, as an atomic writer puts a file in place,
+/// at a write time other than `path`'s: on Windows, where a file renamed
+/// into place keeps the creation time of the one it replaces, one of the
+/// same length written in its tick was its stamp (fennec-http's
+/// `tests/tls.rs`).
 fn renamed_in(path: &Path, bytes: &[u8]) {
     let next = path.with_extension("next");
-    std::fs::write(&next, bytes).unwrap();
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let was = modified(path);
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        std::fs::write(&next, bytes).unwrap();
+        if modified(&next) != was {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the file system's clock stood still"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     std::fs::rename(&next, path).unwrap();
 }
 
