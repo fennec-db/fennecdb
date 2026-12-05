@@ -1499,6 +1499,24 @@ ycsb:
 	$(CARGO) build --release -p fennec-server -p fennec-bench --bin fennec-server --bin ycsb
 	./target/release/ycsb $(YCSB_ARGS)
 
+## What a connection and an open tenant cost fennec-server, everything in
+## Docker, its clients in a container of their own on a network of their
+## own: the server's memory (its resident set, anonymous and file-backed
+## apart, and its cgroup's charge, kernel and sockets apart), threads,
+## descriptors and a request's p99 at 100, 1 000 and 10 000 connections,
+## idle and at a request a second each; RSS with 1 000 and 10 000 open
+## tenants on a --dir node, empty and under @hash, @sorted, @text and
+## @hnsw, and what --max-memory's closes give back; a 1 000 000-row sync
+## seed's peak. Three runs into results/capacity.tsv: two to three hours
+## on a quiet machine, after `make capacity-bench PREFLIGHT=1` where the
+## network may be used (crates/fennec-bench/ycsb/run-capacity.sh,
+## docs/design/benchmarks.md#capacity). CONNS, TENANTS, KINDS, SEED_ROWS,
+## PARTS and RUNS narrow it; `./target/release/capacity report
+## crates/fennec-bench/results/capacity.tsv` the medians and the slopes
+.PHONY: capacity-bench
+capacity-bench:
+	sh crates/fennec-bench/ycsb/run-capacity.sh $(if $(PREFLIGHT),--preflight)
+
 ## Memory footprint (for calibrating --max-memory)
 memory:
 	$(CARGO) run --release -p fennec-core --example memory -- 100000 128

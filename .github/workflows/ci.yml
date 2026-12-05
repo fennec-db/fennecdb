@@ -404,6 +404,13 @@ jobs:
       - name: ycsb's checker, the soak's report and the cells' lines
         run: cargo test -p fennec-bench --bin ycsb
 
+      # `capacity`'s own tests: a reading of the server taken column by
+      # column, a slope between the two largest sizes and its intercept,
+      # nearest-rank percentiles, a seed's end at its last part, the
+      # report's medians. On the dependencies the steps above built.
+      - name: capacity's readings, slopes and seed stream
+        run: cargo test -p fennec-bench --bin capacity
+
       # The long runs' scripts held to their own promises with toys and
       # no Docker (ycsb/env-check.sh's `env_self_test`): interrupted, each
       # stops the measurement `caffeinate` runs, not only `caffeinate`,
@@ -412,10 +419,11 @@ jobs:
       # soak leaves the volumes it said to keep, and its guard stops a
       # soak that printed nothing. Under dash, as `sh` is here; each
       # bounds its own waits.
-      - name: The soak's and the larger-than-memory run's scripts, interrupted
+      - name: The soak's, the larger-than-memory run's and the capacity run's scripts, interrupted
         run: |
           sh crates/fennec-bench/ycsb/run-soak.sh --self-test
           sh crates/fennec-bench/ycsb/run-larger-than-memory.sh --self-test
+          sh crates/fennec-bench/ycsb/run-capacity.sh --self-test
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
