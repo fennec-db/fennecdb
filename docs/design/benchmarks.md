@@ -4864,10 +4864,13 @@ KB of layout noise, where the same 130 bytes read +118 and -41 under
 brotli in the module without the indexes and the one without any feature:
 brotli's figure here is where the bytes fall more than what they are.
 Taken as read, it is 0.2% of the 292.5 KB served, which the site's 292 KB
-still names, for 31% of an open's instructions. **The job is green
-against v0.2.0** (47551112118, dispatched with `base=v0.2.0` on
-`72fb7481`, the branch that won it back, both binaries naming rustc
-1.100.0; 2 minutes 26 seconds, 120 of them the counting): `file-open`
+still names, for 31% of an open's instructions. **The job's count is
+green against v0.2.0, on that branch's tree** (47551112118, dispatched
+with `base=v0.2.0` on `72fb7481`, the branch that won it back, cut before
+an index's memory was read beside the count (#745): the run read none,
+and neither the memory's read nor `main`'s tree has had a run of the job;
+both binaries naming rustc 1.100.0; 2 minutes 26 seconds, 120 of them the
+counting): `file-open`
 152,624,816 at the tag and 105,080,121 here, -31.15%, 1,050.8
 instructions a record where the tag's are 1,526.2 -- 500.5 fewer than the
 first run's head (500.2 in the two runs' profiles), the walk 172.0 of
