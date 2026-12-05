@@ -320,6 +320,15 @@ jobs:
       - name: tools/coverage_report.py's tables, and its boundary list's paths
         run: python3 tools/test_coverage_report.py
 
+      # docs/design/crates.md#where-the-binaries-bytes-went: `make
+      # size-report BIN=... BASE=...`'s native diff over small symbol
+      # tables, no build -- a crate's, a module's and a function's bytes, a
+      # C library's statics its own, a base's `fenec` names read as
+      # `fennec`, new and gone crates, the files a build holds whole, the
+      # base built by the head's pinned release or said otherwise.
+      - name: size_report.py splits a native build by crate and diffs it against a base's
+        run: python3 crates/fennec-wasm/test_size_report.py
+
       # docs/design/compatibility.md#the-compatibility-matrix: the harness
       # compat.yml runs weekly and on a release's tag, held here on every
       # change with no binary -- a case dying after its first part, one
@@ -1737,6 +1746,240 @@ jobs:
           if [ "$COUNT" != success ]; then
             echo "::error title=perf gate::perf (count) ended $COUNT: what it left is judged above, and its log says why it ended so"
             echo "perf (count) ended $COUNT." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  # docs/design/benchmarks.md#the-gate: the instruction gate again on
+  # aarch64 musl, the release's other Linux target (release.yml) -- the
+  # NEON strips the M-series, Graviton and phones run, which x86_64's count
+  # never executes. perf (count)'s steps on the arm runner, but the I/O,
+  # which x86_64 counts: the base's checker chosen as there, the same
+  # workloads five runs a side, each side its own toolchain; judged apart,
+  # by perf-arm64. Its base against itself was held within 0.2% on every
+  # workload over twenty rounds on this runner before it could fail a pull
+  # request (perf-holdout.yml's arm64 control, the design file's figures);
+  # a merge requires it only once the owner adds it to the ruleset.
+  perf-count-arm64:
+    name: perf (count, arm64)
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # Under tools/, so it reads this checkout as its tree -- a checker
+      # finds it as the directory above its own -- and chosen by the base
+      # alone: the base's file as git reads it, this tree's only where git
+      # lists the base's tree and the file is not in it (`git ls-tree`:
+      # `git cat-file -e`'s exit 128, "no such path", is also its answer
+      # to a tree it cannot read). Whatever the pull request tracks at the
+      # path is refused, never written into or run, and a git error is no
+      # base without a checker. The base's gate.rs is read here too, before
+      # anything of the change runs.
+      - name: The base's checker
+        run: |
+          at_base() {
+            local s=0 listed
+            listed=$(git ls-tree HEAD^1 -- "$1") || s=$?
+            if [ "$s" != 0 ]; then
+              echo "::error title=perf gate::git cannot read the base's tree down to $1 (git ls-tree exited $s): a git error chooses no checker"
+              exit 1
+            fi
+            [ -n "$listed" ]
+          }
+          if [ -L tools ] || [ ! -d tools ]; then
+            echo "::error title=perf gate::this change's tools/ is not a directory, and the base's checker is written into it"
+            exit 1
+          fi
+          tracked=$(git ls-tree --name-only HEAD -- tools/perf_gate_base.py)
+          if [ -n "$tracked" ]; then
+            echo "::error title=perf gate::this change tracks tools/perf_gate_base.py, where the job writes the base's checker: remove it"
+            exit 1
+          fi
+          rm -rf tools/perf_gate_base.py
+          git cat-file -e 'HEAD^1^{tree}' || { echo "::error title=perf gate::git cannot read the base, HEAD^1"; exit 1; }
+          if at_base tools/perf_gate.py; then
+            git show HEAD^1:tools/perf_gate.py > tools/perf_gate_base.py || {
+              echo "::error title=perf gate::git cannot read the base's tools/perf_gate.py, which its tree lists"
+              exit 1
+            }
+            echo "counted by the base's checker"
+          else
+            cp tools/perf_gate.py tools/perf_gate_base.py
+            echo "the base has no tools/perf_gate.py yet: this tree's counts"
+          fi
+          if at_base crates/fennec-http/examples/gate.rs; then
+            git show HEAD^1:crates/fennec-http/examples/gate.rs > "$RUNNER_TEMP/base_gate.rs" || {
+              echo "::error title=perf gate::git cannot read the base's crates/fennec-http/examples/gate.rs, which its tree lists"
+              exit 1
+            }
+          else
+            : > "$RUNNER_TEMP/base_gate.rs"
+          fi
+
+      # Counted unless every path is the site's, the docs', an
+      # integration's, the browser client's, the studio's, deploy/'s or
+      # Markdown: the root manifest's profiles, .cargo/ or a tool reach
+      # the build as a crate does.
+      - name: Whether the change reaches what the gate builds
+        id: reach
+        run: python3 -I tools/perf_gate_base.py reaches --base HEAD^1 --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      # The base's channel beside this tree's: a pull request moving
+      # rust-toolchain.toml builds its base with the base's compiler.
+      - name: Install both sides' toolchains, the musl target, valgrind and musl-gcc
+        if: steps.reach.outputs.built == 'true'
+        run: |
+          rustup show
+          rustup target add aarch64-unknown-linux-musl
+          base=$(git show HEAD^1:rust-toolchain.toml 2>/dev/null | sed -n 's/^channel *= *"\([^"]*\)".*/\1/p')
+          if [ -n "$base" ]; then
+            rustup toolchain install "$base" --profile minimal --target aarch64-unknown-linux-musl
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind musl-tools
+
+      - name: Count each workload's instructions and heap in the base's build and this one's
+        if: steps.reach.outputs.built == 'true'
+        run: |
+          python3 -I tools/perf_gate_base.py run --base HEAD^1 --target aarch64-unknown-linux-musl \
+            --work "$RUNNER_TEMP/perf" --out "$RUNNER_TEMP/perf/results.json" --no-check
+
+      - name: Keep the results for the judgement
+        if: steps.reach.outputs.built == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-results-arm64
+          path: ${{ runner.temp }}/perf/results.json
+          if-no-files-found: error
+          retention-days: 14
+
+      # Each side's median run of each workload, by function: what
+      # `callgrind_annotate` diffs to name where a count grew.
+      - name: Keep the median runs' profiles
+        if: steps.reach.outputs.built == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-profiles-arm64
+          path: ${{ runner.temp }}/perf/profiles/
+          retention-days: 14
+
+  # perf (instructions)'s judgement of perf (count, arm64)'s results: the
+  # base's checker, the pull request's PERF_ACCEPTED read as data, the
+  # workloads held to the base's own program's, +1% or more failing, and a
+  # count that did not end well failing it after. The gate's own files a
+  # change edits are named once, by perf (instructions).
+  perf-arm64:
+    name: perf (instructions, arm64)
+    needs: perf-count-arm64
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # As the count chose it: the base's file as git reads it, this
+      # tree's only where git lists the base's tree without it, whatever
+      # the pull request tracks at the path refused, a git error no base
+      # without a checker. The base's gate.rs beside none of the artifacts,
+      # which are downloaded each into a directory of its own.
+      - name: The base's checker and program
+        id: base
+        run: |
+          at_base() {
+            local s=0 listed
+            listed=$(git ls-tree HEAD^1 -- "$1") || s=$?
+            if [ "$s" != 0 ]; then
+              echo "::error title=perf gate::git cannot read the base's tree down to $1 (git ls-tree exited $s): a git error chooses no checker"
+              exit 1
+            fi
+            [ -n "$listed" ]
+          }
+          if [ -L tools ] || [ ! -d tools ]; then
+            echo "::error title=perf gate::this change's tools/ is not a directory, and the base's checker is written into it"
+            exit 1
+          fi
+          tracked=$(git ls-tree --name-only HEAD -- tools/perf_gate_base.py)
+          if [ -n "$tracked" ]; then
+            echo "::error title=perf gate::this change tracks tools/perf_gate_base.py, where the job writes the base's checker: remove it"
+            exit 1
+          fi
+          rm -rf tools/perf_gate_base.py
+          git cat-file -e 'HEAD^1^{tree}' || { echo "::error title=perf gate::git cannot read the base, HEAD^1"; exit 1; }
+          if at_base tools/perf_gate.py; then
+            git show HEAD^1:tools/perf_gate.py > tools/perf_gate_base.py || {
+              echo "::error title=perf gate::git cannot read the base's tools/perf_gate.py, which its tree lists"
+              exit 1
+            }
+            echo "had=true" >> "$GITHUB_OUTPUT"
+            echo "judged by the base's checker"
+          else
+            cp tools/perf_gate.py tools/perf_gate_base.py
+            echo "the base has no tools/perf_gate.py yet: this tree's judges"
+          fi
+          if at_base crates/fennec-http/examples/gate.rs; then
+            git show HEAD^1:crates/fennec-http/examples/gate.rs > "$RUNNER_TEMP/base_gate.rs" || {
+              echo "::error title=perf gate::git cannot read the base's crates/fennec-http/examples/gate.rs, which its tree lists"
+              exit 1
+            }
+          else
+            : > "$RUNNER_TEMP/base_gate.rs"
+          fi
+
+      - name: Whether the change reaches what the gate builds
+        id: reach
+        run: python3 -I tools/perf_gate_base.py reaches --base HEAD^1 --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      # Whatever the count left, each artifact apart and into a directory
+      # of its own, which holds nothing the judge reads but its results: a
+      # file it lacks is said by the step that judges it.
+      - name: The count's results
+        if: ${{ !cancelled() && steps.reach.outputs.built == 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: perf-results-arm64
+          path: ${{ runner.temp }}/judge/count
+
+      - name: Hold them to the base's, by the base's checker
+        if: ${{ !cancelled() && steps.reach.outputs.built == 'true' }}
+        env:
+          BASE_HAD: ${{ steps.base.outputs.had }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/judge/count/results.json" ]; then
+            echo "::error title=perf gate::perf (count, arm64) left no instruction results (results.json): its count failed or never ran, and its log says why"
+            echo "perf (count, arm64) left no instruction results (results.json): the instructions are not judged." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # The entries the base holds already let nothing through.
+          held=()
+          if [ "$BASE_HAD" = true ]; then
+            held=(--accepted-base tools/perf_gate_base.py)
+          fi
+          python3 -I tools/perf_gate_base.py check "$RUNNER_TEMP/judge/count/results.json" \
+            --accepted-from tools/perf_gate.py "${held[@]}" \
+            --base-program "$RUNNER_TEMP/base_gate.rs" --summary "$GITHUB_STEP_SUMMARY"
+
+      # A count that failed, or never ran, is no pass: said after what it
+      # left was judged.
+      - name: The count ran
+        if: ${{ !cancelled() && steps.reach.outputs.built == 'true' }}
+        env:
+          COUNT: ${{ needs.perf-count-arm64.result }}
+        run: |
+          if [ "$COUNT" != success ]; then
+            echo "::error title=perf gate::perf (count, arm64) ended $COUNT: what it left is judged above, and its log says why it ended so"
+            echo "perf (count, arm64) ended $COUNT." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 

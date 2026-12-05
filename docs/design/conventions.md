@@ -261,7 +261,9 @@ sanitizer's shadow memory leaves room for has done so to ASan before -- and
 a merge queue held by that holds every change (a red `sanitize` is read and
 fixed in a change of its own, and a release waits for a green one:
 RELEASING.md), and `miri` ([below](#miri)) beside it, the same nightly's
-interpreter, read and waited for as `sanitize` is; and a job is left out
+interpreter, read and waited for as `sanitize` is, and the gate's arm64
+leg, `perf (count, arm64)` and `perf (instructions, arm64)`, until the
+owner requires it ([benchmarks.md](benchmarks.md#the-gate)); and a job is left out
 until it has passed on main: a new job
 until the merge group that brought it has. `perf (instructions)` was left
 out until the gate's holdout had a green run on main, and is required since
@@ -319,9 +321,10 @@ restore, so a run's log says whether the cache served it.
 A step that launches a browser reads its own files first, or a cold
 runner's disk spends 5 to 20 s of the launcher's wait (`waiting for
 dynamic debugging port`): the studio's harness (`warm`),
-`examples/{shop,analytics}/scripts/warm-chrome.mjs` and
-`web/browser/run.mjs` (Chrome's and Firefox's, `warm`) do; a longer wait
-only moves the bound.
+`examples/{shop,analytics}/scripts/warm-chrome.mjs`,
+`web/browser/run.mjs` (Chrome's and Firefox's, `warm`) and
+`crates/fennec-bench/browser/serve.py`'s `launch` (file-bench's and
+browser-speed's, `warm`) do; a longer wait only moves the bound.
 
 A test of what a page keeps across a reload (`web/browser/`) has the page
 run its suite itself, its state kept between loads by the server that
@@ -1019,7 +1022,7 @@ no clock, no variable of the machine's -- but fennec-ffi's, which see the
 clock (`-Zmiri-disable-isolation`): the native library asks the time a
 schema is compared at.
 
-*What it reaches*, of the 457 `unsafe` blocks and impls `tools/lints_check.py`
+*What it reaches*, of the 459 `unsafe` blocks and impls `tools/lints_check.py`
 counts, 284 outside tests, examples, benchmarks and the fuzzer, found as
 the sanitized tests' sites were, by a probe never committed (each site
 said its number the first time a process reached it):

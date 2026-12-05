@@ -30,6 +30,14 @@ use crate::schema::VectorIndexSpec;
 use std::sync::RwLock;
 use std::time::Duration;
 
+#[cfg(all(
+    test,
+    feature = "std-fs",
+    any(unix, windows),
+    target_pointer_width = "64"
+))]
+mod compact_model_tests;
+
 /// How long a maintenance beside the database held the database's lock,
 /// each kind of hold at its longest: what a writer waited out at most, and
 /// -- `RwLock` making a reader wait behind a waiting writer -- every reader
@@ -251,6 +259,51 @@ fn seam(at: &str) {
         f(at);
         SEAM.with(|s| *s.borrow_mut() = Some(f));
     }
+}
+
+/// `run`, `at` called at each point a maintenance holds no lock ([`SEAM`])
+/// with the point, how many times it was met before, and the database;
+/// the seam taken off however `run` ends. Out of `tests`, which needs the
+/// graphs: the compact's model (`compact_model_tests`) runs in every
+/// build with a file.
+#[cfg(all(
+    test,
+    any(
+        feature = "vector",
+        all(feature = "std-fs", any(unix, windows), target_pointer_width = "64")
+    )
+))]
+fn seamed<R>(
+    lock: &Arc<RwLock<Database>>,
+    mut at: impl FnMut(&str, usize, &RwLock<Database>) + 'static,
+    run: impl FnOnce() -> R,
+) -> R {
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            SEAM.with(|s| s.borrow_mut().take());
+        }
+    }
+    let l = Arc::clone(lock);
+    let mut met: Vec<(String, usize)> = Vec::new();
+    let seen = SEAM.with(|s| {
+        s.borrow_mut().replace(Box::new(move |point: &str| {
+            let before = match met.iter_mut().find(|(p, _)| p == point) {
+                Some((_, n)) => {
+                    *n += 1;
+                    *n - 1
+                }
+                None => {
+                    met.push((point.to_string(), 1));
+                    0
+                }
+            };
+            at(point, before, &l);
+        }))
+    });
+    assert!(seen.is_none());
+    let _off = Off;
+    run()
 }
 
 /// The writes a maintenance has to catch up with.
@@ -3803,42 +3856,6 @@ mod tests {
         seamed(lock, at, || {
             Database::rebuild_worn(lock).expect("a rebuild due")
         })
-    }
-
-    /// `run`, `at` called at each point a maintenance holds no lock, as
-    /// [`beside`] says, with how many times that point was met before; the
-    /// seam taken off however `run` ends.
-    fn seamed<R>(
-        lock: &Arc<RwLock<Database>>,
-        mut at: impl FnMut(&str, usize, &RwLock<Database>) + 'static,
-        run: impl FnOnce() -> R,
-    ) -> R {
-        struct Off;
-        impl Drop for Off {
-            fn drop(&mut self) {
-                SEAM.with(|s| s.borrow_mut().take());
-            }
-        }
-        let l = Arc::clone(lock);
-        let mut met: Vec<(String, usize)> = Vec::new();
-        let seen = SEAM.with(|s| {
-            s.borrow_mut().replace(Box::new(move |point: &str| {
-                let before = match met.iter_mut().find(|(p, _)| p == point) {
-                    Some((_, n)) => {
-                        *n += 1;
-                        *n - 1
-                    }
-                    None => {
-                        met.push((point.to_string(), 1));
-                        0
-                    }
-                };
-                at(point, before, &l);
-            }))
-        });
-        assert!(seen.is_none());
-        let _off = Off;
-        run()
     }
 
     /// The write lock, taken where a maintenance holds none: `try_write`

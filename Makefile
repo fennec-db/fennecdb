@@ -24,7 +24,7 @@ SCHEMA ?= 1
 STUDIO_SERVER ?=
 WASM_FEATURES = $(if $(FEATURES)$(filter 0,$(SCHEMA)),--no-default-features --features "$(if $(filter none,$(FEATURES)),,$(if $(FEATURES),$(FEATURES),full)) $(if $(filter 0,$(SCHEMA)),,schema)",)
 
-.PHONY: all test test-js upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test
+.PHONY: all test test-js upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test
 	python-test go-test dotnet-test languages-test examples-test recipes-test react-test langchain-test ai-sdk-test mcp-test cloudflare-test cloudflare-bench entry-bench \
 	compare beir import-test follow-bench \
 	pgvector-up pgvector-down pgvector-tls docker docker-run docker-compact docker-down grafana-check slow-client-check deploy-check drill chaos memory clean \
@@ -389,8 +389,12 @@ endif
 ## request to. Each workload of crates/fennec-http/examples/gate.rs, the one
 ## program built on both sides, RUNS (5) times a build, JOBS at a time;
 ## a median 1% or more above the base's, in instructions or bytes, fails
-## unless the pull request adds a PERF_ACCEPTED entry (tools/perf_gate.py). HEAD=<ref> replays two
-## commits; TARGET=x86_64-unknown-linux-musl builds as CI does. Linux with
+## unless the pull request adds a PERF_ACCEPTED entry (tools/perf_gate.py);
+## beside them, natively, each index's memory over the program's fixed rows,
+## read off a build of its own (FENNEC_GATE_MEMORY), three runs a side,
+## failing at +2%. HEAD=<ref> replays two
+## commits; TARGET=x86_64-unknown-linux-musl builds as CI does
+## (aarch64-unknown-linux-musl as its arm64 leg does). Linux with
 ## valgrind: on macOS, in Docker. Scratch in target/perf-gate, BASE's
 ## worktree kept with KEEP=1 (docs/design/benchmarks.md#the-gate)
 perf-gate:
@@ -471,10 +475,13 @@ wasm-exact-speed: wasm wasm-lite
 ## a worktree beside it and shows what changed: make size-report BASE=main.
 ## WHY=<pattern> names the first of fennec's functions on each way to the
 ## functions matching it: make size-report WHY=flt2dec. BIN=fennec|fennec-server|
-## fennec-shard reports that native binary's code by crate instead.
-## FEATURES="text geo" measures the module built with those alone (none: none).
+## fennec-shard|fennec-ffi (several: BIN="fennec-server fennec") reports those
+## native builds' sections and code by crate instead, and with BASE= what moved
+## by crate, module and function, the base built by the head's pinned compiler.
+## FEATURES="text geo" measures the module built with those alone (none: none),
+## or a native build: BIN=fennec-server FEATURES=none is the server without TLS.
 size-report:
-	@python3 crates/fennec-wasm/size_report.py $(BASE) $(if $(WHY),--why '$(WHY)') $(if $(BIN),--bin $(BIN)) $(if $(FEATURES),--features '$(if $(filter none,$(FEATURES)),,$(FEATURES))')
+	@python3 crates/fennec-wasm/size_report.py $(BASE) $(if $(WHY),--why '$(WHY)') $(if $(BIN),--bin '$(BIN)') $(if $(FEATURES),--features '$(if $(filter none,$(FEATURES)),,$(FEATURES))')
 
 ## Every FennecQL text the repository holds -- the docs' blocks and inline
 ## code, the golden files, the sources' strings, the hand-written list --
@@ -638,6 +645,25 @@ browser-test: wasm
 file-bench: wasm
 	@python3 crates/fennec-bench/browser/serve.py
 
+## How fast the browser module answers in real browsers: `make wasm-speed`'s
+## work (crates/fennec-wasm/workload.mjs) in a worker, and a 32 and a 100 MB
+## image kept (persist, openFile) and restored from IndexedDB and from an
+## OPFS file, each restore in a page loaded afresh, to its first query's
+## answer -- three runs a cell, in headless Chrome and Firefox
+## (crates/fennec-bench/browser/speed.py), appended to
+## crates/fennec-bench/results/browser.tsv, each run its own id (RECORD=<id>,
+## the time's by default) and its machine FENNEC_BENCH_MACHINE=<the
+## hardware's label, as m1-air>, which the harness asks for first, once the
+## module is built and before it reads the load or launches a browser:
+## tools/bench_record.py refuses the tree's results a line without one
+## site/build.py's MACHINES lists, and is handed the rows only after every
+## cell is measured. Not started over a load of QUIET_LOAD (1.5).
+## SHORT=1 runs every cell once at a size of seconds, recording only into
+## RECORD_DIR; BROWSERS=chrome or firefox runs one (Safari is no column yet).
+browser-speed: wasm
+	@python3 crates/fennec-bench/browser/speed.py --browsers '$(or $(BROWSERS),chrome firefox)' \
+	  $(if $(SHORT),--short) $(if $(RECORD),--record '$(RECORD)') $(if $(RECORD_DIR),--results '$(RECORD_DIR)')
+
 ## Serves the browser demo locally
 serve: wasm
 	@echo ""
@@ -700,7 +726,7 @@ fence-bench:
 	$(CARGO) run --release -p fennec-http --example fence -- $(or $(ARGS),201)
 
 ## What HTTPS served by fennec-server costs, a row by id kept alive and a
-## connection a request, and plain HTTP held to BASE=<another
+## connection a request, and plain HTTP and HTTPS held to BASE=<another
 ## fennec-server> in turns, each round once the load is under 2.5
 ## (crates/fennec-http/examples/tls.rs)
 tls-bench:
@@ -743,13 +769,16 @@ jwt-bench:
 
 ## RECORD=<run id> appends a bench's figures to
 ## crates/fennec-bench/results/<family>.tsv under that run id, each as
-## measured (tools/bench_record.py, FENNECBENCH_RECORD): replica-bench,
+## measured, its machine FENNEC_BENCH_MACHINE=<the hardware's label, as
+## m1-air>, refused without one before the recipe builds anything, and
+## with one site/build.py's MACHINES does not list before the bench runs
+## (tools/bench_record.py, FENNECBENCH_RECORD): replica-bench,
 ## requests-bench, roundtrip-bench, beir and scale-bench take it, in the
 ## one schema `ycsb` writes; without it they only print. A release's night
 ## measures the same benches at two commits
 ## (crates/fennec-bench/ycsb/run-ab.sh, docs/design/benchmarks.md#the-night).
 ## RECORD_DIR=<dir> appends to that directory instead (`make bench-smoke`'s).
-RECORDED = $(if $(RECORD),python3 tools/bench_record.py --run $(RECORD) $(if $(RECORD_DIR),--results '$(RECORD_DIR)' )-- ,)
+RECORDED = $(if $(RECORD),$(if $(strip $(RECORD_DIR)$(FENNEC_BENCH_MACHINE)),,$(error RECORD=$(RECORD) appends to crates/fennec-bench/results: set FENNEC_BENCH_MACHINE to the hardware's label (m1-air; site/build.py's MACHINES lists them) and never this host's name. Nothing was built))python3 tools/bench_record.py --run $(RECORD) $(if $(RECORD_DIR),--results '$(RECORD_DIR)' )-- ,)
 
 ## Replication: a replica's lag under each sync policy, how fast it
 ## catches up and starts from an image, and what a failover loses.
@@ -1532,6 +1561,9 @@ scale-bench:
 ## crates/fennec-bench/ycsb/run-redis.sh is the Redis comparison's run;
 ## run-larger-than-memory.sh and run-soak.sh beside it run `ycsb` and the
 ## server in containers under a memory limit (docs/design/benchmarks.md).
+## Lines into crates/fennec-bench/results/ (`--out`, each of those
+## scripts) name the machine FENNEC_BENCH_MACHINE=<the hardware's label,
+## as m1-air>, which each asks for before it starts.
 ycsb:
 	$(CARGO) build --release -p fennec-server -p fennec-bench --bin fennec-server --bin ycsb
 	./target/release/ycsb $(YCSB_ARGS)
@@ -1545,8 +1577,10 @@ ycsb:
 ## open tenants on a --dir node, empty and under @hash, @sorted, @text and
 ## @hnsw, what --max-memory holds a node to and what closing tenants gives
 ## back; a 1 000 000-row sync seed's peak. Three runs into
-## results/capacity.tsv: about five hours on a quiet machine, after `make
-## capacity-bench PREFLIGHT=1` where the network may be used
+## results/capacity.tsv under FENNEC_BENCH_MACHINE=<the hardware's label,
+## as m1-air>, which it asks for first: about five hours on a quiet
+## machine, after `make capacity-bench PREFLIGHT=1` where the network may
+## be used
 ## (crates/fennec-bench/ycsb/run-capacity.sh,
 ## docs/design/benchmarks.md#capacity). CONNS, TENANTS, KINDS, SEED_ROWS,
 ## PARTS and RUNS narrow it; `./target/release/capacity report

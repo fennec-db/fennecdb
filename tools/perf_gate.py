@@ -198,10 +198,12 @@ UNREAD = ("site/", "docs/", "integrations/", "web/", "studio/", "deploy/")
 # the blank lines that hold nothing aside (`yaml_lines`) -- and so is an
 # edit of what reaches them: the workflow outside its `jobs:`, a job they
 # need, a local action they use, and any workflow's job named as one of
-# them (`workflow_edits`).
+# them (`workflow_edits`). The arm64 leg's two -- the same count and
+# judgement on aarch64 musl -- are the gate's as much: an edit of them is
+# named, though no merge requires them yet.
 WORKFLOW = ".github/workflows/ci.yml"
 WORKFLOWS = ".github/workflows/"
-JOBS = ("perf-count", "perf")
+JOBS = ("perf-count", "perf", "perf-count-arm64", "perf-arm64")
 # What an entry lets through: the figure (instructions an op, the
 # allocator priced), or the heap bytes an op; or one of an I/O workload's
 # counts (IO_METRICS, below).
@@ -233,7 +235,32 @@ IO_BY_CALL = ("fsyncs", "writebacks", "failed")
 # server's encoding of the setup decides -- a record's, the schema's, the
 # header's -- and which an entry lets move as it does a count.
 IO_METRICS = IO_COUNTS + ("file_before",)
-METRICS = INSTRUCTION_METRICS + IO_METRICS
+# What an index of each kind holds in memory for gate.rs's fixed dataset
+# (MEMORY_INDEXES there): the engine's own `memory_bytes`, which
+# `--max-memory` and a node's tenant count rest on, and the bytes the
+# allocator holds for it, which an estimate the engine makes (an ordered
+# index's chunks, counted as a quarter again their entries) does not see
+# move. Each the move across the index's making, run natively: sizes, the
+# same to the byte in every run of a build.
+MEMORY_METRICS = ("memory_bytes", "live")
+# Set as the program is compiled, the build that reads each index's memory:
+# gate.rs's `MEMORY_BUILD`, which alone keeps the allocator's live count.
+# The counted build is compiled without it, its allocator the one before
+# the memory figures -- kept in it, the count cost 13 of 25 workloads 0.5%
+# or more an op, which every regression would read smaller against +1%.
+MEMORY_ENV = "FENNEC_GATE_MEMORY"
+METRICS = INSTRUCTION_METRICS + IO_METRICS + MEMORY_METRICS
+# An index whose memory_bytes or live bytes are this much or more above the
+# base's fails, a fraction. The figures are exact, so the bar stands above
+# no noise: it is the growth a pull request says it buys, in an entry, or
+# goes without -- a tenth of the 20% that passed every job before
+# (docs/design/benchmarks.md#the-gate).
+MEMORY_THRESHOLD = 0.02
+# Runs of each memory fixture a side. Its figures are exact -- 20 runs of
+# one build the same to the byte in the design document -- so three are no
+# median: every run of a side must count the same (`memory_side`), as the
+# I/O counts must.
+MEMORY_RUNS = 3
 # What a run of each I/O workload counts at the least: under it, the trace
 # missed what the server did -- a call strace was not asked for, a file
 # `-y` did not name -- and both sides, missing it alike, would agree on a
@@ -432,7 +459,7 @@ def checked(entries):
             # Counted to the call: any move is one, and its direction is
             # named -- fewer fsyncs a durable write is durability lost.
             io_most(e["most"])
-        elif percent(e["most"]) < THRESHOLD:
+        elif percent(e["most"]) < (MEMORY_THRESHOLD if metric_of(e) in MEMORY_METRICS else THRESHOLD):
             raise ValueError(f"{e['workload']}: `most` {e['most']} is under the threshold, which needs no entry")
         if not isinstance(e["reason"], str) or len(e["reason"].strip()) < REASON_AT_LEAST:
             raise ValueError(f"{e['workload']}: the reason is a written justification, {REASON_AT_LEAST} characters at the least")
@@ -1153,6 +1180,178 @@ def io_table(results, rows):
     return "\n".join(out) + "\n"
 
 
+# ------------------------------------------------------------------ memory
+
+
+def memory_names(source):
+    """The memory fixtures a gate.rs `source` lists, {name: rows}: none
+    where it has no MEMORY_INDEXES table -- a base before the memory
+    figures. A table this cannot read whole is refused, never read as
+    fewer."""
+    m = re.search(r"const MEMORY_INDEXES\s*:[^=]*=\s*&\[(.*?)\n\];", source, re.S)
+    if not m:
+        return {}
+    body = m.group(1)
+    ident = r"[A-Za-z_][A-Za-z0-9_]*"
+    found = re.findall(rf'\(\s*"([^"]+)"\s*,\s*([0-9_]+)\s*,\s*{ident}\s*,\s*{ident}\s*,?\s*\)', body)
+    if not found or len(found) != len(re.findall(r'\(\s*"', body)):
+        raise ValueError("the base's gate.rs lists memory fixtures this checker cannot read whole")
+    return {name: int(n.replace("_", "")) for name, n in found}
+
+
+def memory_side(runs):
+    """A side's runs of a memory fixture: (what every run read, {}), or
+    (None, {figure: each run's}) for the figures its runs do not agree on --
+    a size no run repeats, which the gate does not judge."""
+    keys = ("rows",) + MEMORY_METRICS
+    differ = {k: [r.get(k) for r in runs] for k in keys if len({r.get(k) for r in runs}) > 1}
+    return (None if differ else {k: runs[0].get(k) for k in keys}), differ
+
+
+def memory_delta(base, head):
+    """A memory figure's move from `base` to `head`, a fraction: from none,
+    none or a growth past any bar."""
+    if base > 0:
+        return head / base - 1
+    return 0.0 if head <= base else math.inf
+
+
+def judge_memory(memory, entries=(), base_names=None, threshold=MEMORY_THRESHOLD):
+    """Each memory fixture of `memory` judged: (rows, failed), a row (name,
+    rows, base, head, deltas, verdict) -- base and head what each side's
+    runs agree on, or None, and deltas {metric: its move, a fraction}. A
+    figure MEMORY_THRESHOLD or more above the base's fails unless one of
+    `entries`, the pull request's own, names the fixture and the figure
+    and lets it so far. A side whose runs do not agree fails, naming every
+    run's value, and so do sides that read other rows. As the
+    instructions' (`judge`): a fixture of `base_names` -- the base's own
+    program's MEMORY_INDEXES -- this tree dropped, or the base's build did
+    not run, fails, where one new to this tree is held to nothing. A base
+    whose own program lists none (`base_names` empty: a release's tag from
+    before the figures) holds none: each is shown beside it, unjudged, its
+    growth since that base never a pull request's."""
+    if memory.get("metric") != "memory":
+        raise ValueError(f"these results hold {memory.get('metric')!r}, not memory figures")
+    # The instructions' and the I/O's entries are their own judgements'.
+    entries = [e for e in entries if metric_of(e) in MEMORY_METRICS]
+    names = set(memory["indexes"])
+    known = names | set(base_names or ())
+    for e in entries:
+        if e["workload"] not in known:
+            raise ValueError(f"PERF_ACCEPTED names {e['workload']!r}, which no memory fixture is")
+    allowed = {}
+    for e in entries:
+        key = (e["workload"], metric_of(e))
+        allowed[key] = max(allowed.get(key, 0.0), percent(e["most"]))
+
+    rows, failed = [], False
+    for name, n in sorted((base_names or {}).items()):
+        if name not in names:
+            rows.append((name, n, None, None, {}, "FAILED: dropped -- the base's program lists it, this tree's does not"))
+            failed = True
+    for name in sorted(names):
+        f = memory["indexes"][name]
+        base, head = f.get("base") or [], f.get("head") or []
+
+        def fail(why, b=None, h=None):
+            rows.append((name, f["rows"], b, h, {}, "FAILED: " + why))
+            return True
+
+        def runs_said(differ):
+            return "; ".join(f"{k} {', '.join(f'{v:,}' if isinstance(v, int) else str(v) for v in vs)}"
+                             for k, vs in differ.items())
+
+        if not head:
+            why = f.get("head_error")
+            failed |= fail("this tree's build did not run it" + (f": {why.strip().splitlines()[-1]}" if why else ""))
+            continue
+        h, differ = memory_side(head)
+        if differ:
+            failed |= fail(f"this tree's runs differ, a size no run repeats: {runs_said(differ)}")
+            continue
+        if not base:
+            had = name in base_names if base_names is not None else bool(f.get("base_error"))
+            if had:
+                # The base had it: a run that crashed is no size to pass on.
+                failed |= fail("the base's build did not run it", h=h)
+            else:
+                rows.append((name, f["rows"], None, h, {}, "new: held to nothing"))
+            continue
+        if min(len(base), len(head)) < MEMORY_RUNS:
+            failed |= fail(f"fewer than {MEMORY_RUNS} runs a side", h=h)
+            continue
+        b, differ = memory_side(base)
+        if differ:
+            failed |= fail(f"the base's runs differ, a size no run repeats: {runs_said(differ)}", h=h)
+            continue
+        if b["rows"] != h["rows"]:
+            failed |= fail(f"the two sides read other data: {b['rows']:,} rows in the base's, {h['rows']:,} in "
+                           "this tree's", b, h)
+            continue
+        deltas = {k: memory_delta(b[k], h[k]) for k in MEMORY_METRICS}
+        if base_names is not None and not base_names:
+            rows.append((name, f["rows"], b, h, deltas, "shown: the base's program lists no memory fixtures"))
+            continue
+        failures, accepted = [], []
+        for k in MEMORY_METRICS:
+            if deltas[k] < threshold:
+                continue
+            most = allowed.get((name, k))
+            if most is None:
+                failures.append(f"{k} +{threshold * 100:g}% or more")
+            elif deltas[k] <= most:
+                accepted.append(f"{k} up to +{most * 100:.1f}%")
+            else:
+                failures.append(f"{k} past its PERF_ACCEPTED entry's +{most * 100:.1f}%")
+        if failures:
+            verdict = "FAILED: " + "; ".join(failures)
+            failed = True
+        elif accepted:
+            verdict = "accepted (PERF_ACCEPTED): " + "; ".join(accepted)
+        else:
+            verdict = "ok"
+        rows.append((name, f["rows"], b, h, deltas, verdict))
+    rows.sort(key=lambda r: r[0])
+    return rows, failed
+
+
+def memory_table(memory, rows):
+    """The memory judgement as Markdown, a step summary's."""
+    out = [
+        f"### What each index holds in memory, base against this tree ({memory.get('runs', '?')} runs a side, "
+        "natively)",
+        "",
+        "| index | rows | memory_bytes | delta | a row | live | delta | a row | verdict |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for name, n, b, h, deltas, verdict in rows:
+        def pair(k):
+            if b is None and h is None:
+                return "-"
+            said = lambda side: f"{side[k]:,}" if side else "-"
+            return f"{said(b)} → {said(h)}" if b else said(h)
+
+        pct = lambda k: f"{deltas[k] * 100:+.2f}%" if k in deltas else "-"
+        per = lambda k: f"{h[k] / n:,.1f}" if h and n else "-"
+        out.append(f"| {name} | {n:,} | {pair('memory_bytes')} | {pct('memory_bytes')} | {per('memory_bytes')} "
+                   f"| {pair('live')} | {pct('live')} | {per('live')} | {verdict} |")
+    out.append("")
+    out.append(
+        f"An index fails at +{MEMORY_THRESHOLD * 100:g}% or more in the engine's `memory_bytes` or in the bytes "
+        "the allocator holds for it (`live`), each the move across its build over gate.rs's fixed dataset, "
+        "unless the pull request adds a PERF_ACCEPTED entry naming it and the figure, which the owner approves: "
+        "docs/design/benchmarks.md#the-gate. Every run of a side must read the same, to the byte."
+    )
+    errors = [(n, f["base_error"]) for n, f in sorted(memory["indexes"].items()) if f.get("base_error")]
+    if errors:
+        out += ["", "<details><summary>What the base's build said of the indexes it did not build</summary>", ""]
+        for n, e in errors:
+            tail = " / ".join(line.strip() for line in e.strip().splitlines()[-3:] if line.strip())
+            out.append(f"- `{n}`: {tail.replace('`', chr(39))}")
+        out += ["", "</details>"]
+    return "\n".join(out) + "\n"
+
+
 def check_options(c):
     """The check's options, on its parser `c`: the command line's, and
     `check_args`'s, which `run` and `io` judge through."""
@@ -1200,11 +1399,28 @@ def check(args):
         head = checked(accepted_in(args.accepted_from or os.path.abspath(__file__)))
         base = checked(accepted_in(args.accepted_base)) if args.accepted_base else []
         of_io = results.get("metric") == "io"
-        names = None
+        of_memory = results.get("metric") == "memory"
+        source = None
         if args.base_program:
             with open(args.base_program, encoding="utf-8") as f:
-                names = (io_workload_names if of_io else workload_names)(f.read())
-        if of_io:
+                source = f.read()
+        names = None
+        if source is not None and not of_memory:
+            names = (io_workload_names if of_io else workload_names)(source)
+        # The base's own program's memory fixtures, where it lists any.
+        memory_held = memory_names(source) if source is not None else None
+        memory = results if of_memory else results.get("memory")
+        if memory is not None and (args.expect is not None or args.cannot_run):
+            # The holdout replays instructions and bytes: an index's memory
+            # is held to the base's at its own bar, with nothing to expect.
+            raise ValueError(
+                "`--expect` and `--cannot-run` judge instruction results, the holdout's; these results hold "
+                "memory figures, which the holdout does not replay (`run --no-memory`)"
+            )
+        if of_memory:
+            rows, failed = judge_memory(results, added(head, base), base_names=memory_held)
+            text = memory_table(results, rows)
+        elif of_io:
             if args.expect is not None or args.cannot_run:
                 # The holdout's options: a pair's expectation is of
                 # instructions and bytes, and a base that cannot run a
@@ -1222,6 +1438,25 @@ def check(args):
                 cannot.update(cannot_run_of(text))
             rows, failed = judge(results, added(head, base), base_names=names, cannot_run=cannot)
             text = table(results, rows)
+            if memory is not None:
+                # Counted beside the instructions by `run`: judged with them,
+                # either failing the check.
+                mrows, mfailed = judge_memory(memory, added(head, base), base_names=memory_held)
+                text += "\n" + memory_table(memory, mrows)
+                failed = failed or mfailed
+            elif memory_held and args.expect is None and not args.cannot_run:
+                # `run` reads them beside the instructions unless told not to,
+                # which only the holdout's replays are, judged with
+                # `--expect`. Results without them where the base's program
+                # lists fixtures are a count that read no index's memory:
+                # every index would pass unjudged.
+                text += (
+                    "\n### What each index holds in memory\n\n"
+                    f"FAILED: the base's program lists {len(memory_held)} memory fixtures "
+                    f"({', '.join(sorted(memory_held))}) and these results hold none of their figures: the count "
+                    "read no index's memory (`run` reads them unless given `--no-memory`), so none is judged.\n"
+                )
+                failed = True
             if args.expect is not None:
                 # A holdout pair: as expected when exactly the workloads named
                 # fail, each by the metrics named -- one more or one fewer is
@@ -1235,6 +1470,146 @@ def check(args):
     except (ValueError, OSError) as e:
         # Said where the pull request's author reads the gate's table.
         text, failed = f"### The perf gate refused its input\n\n{e}\n", True
+    print(text)
+    if args.summary:
+        with open(args.summary, "a", encoding="utf-8") as f:
+            f.write(text)
+    return 1 if failed else 0
+
+
+# ------------------------------------------------------------------ the controls
+#
+# The base held to itself, round after round (perf-holdout.yml's `arm64`
+# and `memory` parts): what a leg or a figure must show before it may fail
+# a pull request. A round is a results file of `run` or `measure` -- one
+# program built twice from one commit, each side counted -- and the
+# verdict reads every round there is.
+
+# A workload's judged figure moving this much or more, either way, in any
+# round of the base against itself: a leg whose own count moves so far is
+# no gate at +1%. A fraction; the x86_64 control's widest was 0.04%.
+CONTROL_BAR = 0.002
+
+
+def control_rounds(where):
+    """Every results file under `where`, read: (rounds, memories, cpus) --
+    the instruction rounds {path: results}, the memory results {path:
+    results}, those `run` counted beside its instructions among them, and
+    each job's processor as it said it {path: text}."""
+    rounds, memories, cpus = {}, {}, {}
+    for top, _, files in sorted(os.walk(where)):
+        for f in sorted(files):
+            path = os.path.join(top, f)
+            if f.startswith("cpu-") and f.endswith(".txt"):
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    cpus[path] = fh.read()
+            elif f.endswith(".json"):
+                with open(path, encoding="utf-8") as fh:
+                    res = json.load(fh)
+                if res.get("metric") == "instructions":
+                    rounds[path] = res
+                    if res.get("memory"):
+                        memories[path] = res["memory"]
+                elif res.get("metric") == "memory":
+                    memories[path] = res
+    return rounds, memories, cpus
+
+
+def control_judged(rounds, memories, want_rounds, held_out=None, bar=CONTROL_BAR):
+    """The controls' verdict: (lines, failed). Each workload's widest judged
+    move over `rounds`, either way, failing at `bar` or more unless
+    `held_out` names it ({name: why}); its widest as counted, the widest
+    spread of a side's runs and how far its base's figure moved between
+    rounds -- a count that moves with the machine moves there. Each
+    index's every run of every side and round the same to the byte. Fewer
+    rounds than `want_rounds`, or a round judged unwell -- a workload not
+    run, too few runs -- fails."""
+    held_out = held_out or {}
+    lines, failed = [], False
+    if len(rounds) != want_rounds:
+        lines.append(f"**{len(rounds)} rounds found, {want_rounds} asked for**: a job did not finish.")
+        failed = True
+    moves = {}
+    for path, res in sorted(rounds.items()):
+        rows, _ = judge(res)
+        for name, ops, b, h, delta, verdict, counted, heap in rows:
+            w = res["workloads"].get(name, {})
+            m = moves.setdefault(name, {"ops": ops, "judged": [], "counted": [], "spread": [], "base": [], "bad": []})
+            if delta is None:
+                m["bad"].append(f"{os.path.basename(path)}: {verdict}")
+                continue
+            m["judged"].append(delta)
+            m["counted"].append(counted)
+            m["spread"].extend(spread(w[side]) for side in ("base", "head") if w.get(side))
+            m["base"].append(b)
+    lines += [
+        "| workload | rounds | widest judged move | widest as counted | widest spread of a side's runs "
+        "| base's figure between rounds | verdict |",
+        "|---|---:|---:|---:|---:|---:|---|",
+    ]
+    pct = lambda x: f"{x * 100:+.3f}%"
+    for name, m in sorted(moves.items()):
+        if m["bad"]:
+            verdict = "FAILED: " + "; ".join(m["bad"])
+        elif max(abs(d) for d in m["judged"]) >= bar:
+            verdict = f"held out: {held_out[name]}" if name in held_out else f"FAILED: moved {bar * 100:g}% or more"
+        else:
+            verdict = "ok"
+        failed |= verdict.startswith("FAILED")
+        widest = lambda xs: max(xs, key=abs) if xs else None
+        between = (max(m["base"]) - min(m["base"])) / min(m["base"]) if m["base"] and min(m["base"]) else 0.0
+        lines.append(
+            f"| {name} | {len(m['judged'])} | {pct(widest(m['judged'])) if m['judged'] else '-'} "
+            f"| {pct(widest(m['counted'])) if m['counted'] else '-'} "
+            f"| {max(m['spread']) * 100:.3f}% | {between * 100:.3f}% | {verdict} |"
+            if m["judged"] else f"| {name} | 0 | - | - | - | - | {verdict} |"
+        )
+    for name in sorted(set(held_out) - set(moves)):
+        lines.append(f"**{name}** is held out and no round counted it.")
+        failed = True
+    if memories:
+        lines += ["", "| index | runs | memory_bytes | live | verdict |", "|---|---:|---:|---:|---|"]
+        seen = {}
+        for path, mem in sorted(memories.items()):
+            for name, f in mem["indexes"].items():
+                runs = (f.get("base") or []) + (f.get("head") or [])
+                s_ = seen.setdefault(name, {"runs": 0, "values": set(), "bad": []})
+                s_["runs"] += len(runs)
+                s_["values"] |= {(r["rows"], r["memory_bytes"], r["live"]) for r in runs}
+                for side in ("base", "head"):
+                    if f.get(f"{side}_error") or len(f.get(side) or []) < mem.get("runs", 0):
+                        s_["bad"].append(f"{os.path.basename(path)}: the {side} ran it "
+                                         f"{len(f.get(side) or [])} times of {mem.get('runs')}")
+        for name, s_ in sorted(seen.items()):
+            if s_["bad"]:
+                verdict = "FAILED: " + "; ".join(s_["bad"])
+            elif len(s_["values"]) != 1:
+                verdict = "FAILED: the runs differ: " + ", ".join(
+                    f"{mb:,} / {lv:,}" for _, mb, lv in sorted(s_["values"]))
+            else:
+                verdict = "the same to the byte"
+            failed |= verdict.startswith("FAILED")
+            _, mb, lv = sorted(s_["values"])[0] if s_["values"] else (0, 0, 0)
+            lines.append(f"| {name} | {s_['runs']} | {mb:,} | {lv:,} | {verdict} |")
+    return lines, failed
+
+
+def control(args):
+    rounds, memories, cpus = control_rounds(args.where)
+    held = {}
+    for text in args.hold_out or []:
+        name, _, why = text.partition("=")
+        if not name or len(why.strip()) < REASON_AT_LEAST:
+            raise ValueError(f"a workload held out of the control is `<workload>=<why>`, the why "
+                             f"{REASON_AT_LEAST} characters at the least: {text!r}")
+        held[name] = why.strip()
+    lines, failed = control_judged(rounds, memories, args.rounds, held)
+    models = sorted({line.split(":", 1)[1].strip() for text in cpus.values() for line in text.splitlines()
+                     if line.lower().startswith(("model name", "cpu part"))})
+    text = "\n".join(
+        ["### The base held to itself", "",
+         f"{len(rounds)} rounds, {len(memories)} memory readings, {len(cpus)} jobs; their processors: "
+         + (", ".join(f"`{m}`" for m in models) or "unsaid") + ".", ""] + lines) + "\n"
     print(text)
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as f:
@@ -2106,6 +2481,104 @@ def measure(args):
     return 0
 
 
+# What a memory fixture's run prints: gate.rs's `memory_main`.
+MEMORY_LINE = re.compile(r"^memory: (\S+) rows=(\d+) memory_bytes=(-?\d+) live=(-?\d+)$", re.M)
+
+
+def listed_memory(binary):
+    """The memory fixtures `binary` lists, {name: rows}; None where it lists
+    none -- a program from before them takes `--list-memory` for a
+    workload's name it does not know, and a counted build, compiled without
+    MEMORY_ENV, refuses it: each exits 2."""
+    p = subprocess.run([binary, "--list-memory"], capture_output=True, text=True)
+    if p.returncode != 0:
+        return None
+    return {name: int(rows) for name, rows in (line.split() for line in p.stdout.splitlines() if line.strip())}
+
+
+def one_memory(binary, name, rows):
+    """Memory fixture `name` read once, natively: {rows, memory_bytes, live},
+    each the move across its index's build. A run that printed no line of
+    its own, or of other rows, is refused."""
+    env = {k: v for k, v in os.environ.items() if k != "FENNEC_GATE_LEAK"}
+    p = subprocess.run([binary, "memory", name], capture_output=True, text=True, env=env)
+    if p.returncode != 0:
+        raise RuntimeError(f"{name}: exit {p.returncode}\n{p.stdout}\n{p.stderr[-3000:]}")
+    m = MEMORY_LINE.search(p.stdout)
+    if not m or m.group(1) != name or int(m.group(2)) != rows:
+        raise RuntimeError(f"{name}: the program did not read its {rows} rows' index:\n{p.stdout}")
+    return {"rows": rows, "memory_bytes": int(m.group(3)), "live": int(m.group(4))}
+
+
+def measure_memory(base_bin, head_bin, runs, jobs, log=print, only=None, base_built=True):
+    """Every memory fixture of this tree's build read `runs` times a build,
+    natively, spread over `jobs` processes -- each side's memory build
+    (MEMORY_ENV): {"metric": "memory", "runs", "indexes": {name: {"rows",
+    "base": [...], "head": [...]}}}, a run's figures {rows, memory_bytes,
+    live}. A side that did not run a fixture keeps none of its runs and says
+    why (`base_error`, `head_error`): the judgement holds the base's to
+    nothing only where its own program had no such fixture, and fails this
+    tree's. No `base_bin` reads this tree's alone, or, where the base's
+    memory build failed (`base_built` false), says so of each."""
+    head = listed_memory(head_bin)
+    if head is None:
+        raise RuntimeError(f"{head_bin} lists no memory fixtures (`--list-memory`): it is no memory build of "
+                           f"this tree's program (built with {MEMORY_ENV} set)")
+    base = listed_memory(base_bin) if base_bin else None
+    names = sorted(n for n in head if not only or n in only)
+    out = {"metric": "memory", "runs": runs, "indexes": {n: {"rows": head[n], "base": [], "head": []} for n in names}}
+    failed = {}
+    for name in names:
+        if not base_bin:
+            if not base_built:
+                failed[("base", name)] = f"{name}: the base's memory build did not build"
+            continue
+        if base is None:
+            failed[("base", name)] = f"{name}: the base's program lists no memory fixtures"
+        elif name not in base:
+            failed[("base", name)] = f"{name}: the base's program has no such fixture"
+        elif base[name] != head[name]:
+            # The base's own program, where this tree's did not build there:
+            # other data, never held to another's size.
+            failed[("base", name)] = f"{name}: {base[name]} rows in the base's program, {head[name]} here"
+    bins = {"base": base_bin, "head": head_bin}
+    tasks = [
+        (side, name)
+        for _ in range(runs)
+        for name in names
+        for side in ("base", "head")
+        if bins[side] and (side, name) not in failed
+    ]
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {pool.submit(one_memory, bins[side], name, head[name]): (side, name) for side, name in tasks}
+        for fut in concurrent.futures.as_completed(futures):
+            side, name = futures[fut]
+            try:
+                out["indexes"][name][side].append(fut.result())
+            except RuntimeError as e:
+                failed.setdefault((side, name), str(e))
+            done += 1
+            if done % 10 == 0 or done == len(tasks):
+                log(f"  {done}/{len(tasks)} memory runs")
+    for (side, name), msg in failed.items():
+        f = out["indexes"][name]
+        f[side] = []
+        f[f"{side}_error"] = msg[-600:]
+    return out
+
+
+def memory_measure(args):
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    results = measure_memory(args.base_bin, args.head_bin, args.runs, args.jobs,
+                             only=args.only.split(",") if args.only else None)
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=1)
+        f.write("\n")
+    print(f"results: {args.out}")
+    return 0
+
+
 # ------------------------------------------------------------------ I/O
 
 # Runs of each I/O workload a side. Its counts are exact -- the same to the
@@ -2858,9 +3331,12 @@ def io_measure(args):
 # ------------------------------------------------------------------ building
 
 
-def build(tree, target, target_dir, cargo, log):
+def build(tree, target, target_dir, cargo, log, memory=False):
     """Builds the gate program in `tree`: the binary's path, or None where
-    it does not build there."""
+    it does not build there. `memory`: the build that reads each index's
+    memory (MEMORY_ENV), copied to `gate-memory` beside it, since the
+    counted build cargo makes next -- whose path it shares -- writes over
+    it."""
     cmd = [cargo, "build", "--locked", "--release", "-p", "fennec-http", "--example", "gate", "--features", FEATURES]
     if target:
         cmd += ["--target", target]
@@ -2868,11 +3344,30 @@ def build(tree, target, target_dir, cargo, log):
     # strips: a stripped binary's code is the same, and a profile of one
     # names no function a regression is in.
     env = dict(os.environ, CARGO_TARGET_DIR=target_dir, CARGO_PROFILE_RELEASE_STRIP="false")
+    # Never the memory build in the counted one's place, whatever the
+    # environment says.
+    env.pop(MEMORY_ENV, None)
+    if memory:
+        env[MEMORY_ENV] = "1"
     p = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True)
     if p.returncode != 0:
-        log(f"the gate program did not build in {tree}:\n{p.stderr[-4000:]}")
+        log(f"the gate program{' (memory)' if memory else ''} did not build in {tree}:\n{p.stderr[-4000:]}")
         return None
-    return os.path.join(target_dir, *([target] if target else []), "release", "examples", "gate")
+    path = os.path.join(target_dir, *([target] if target else []), "release", "examples", "gate")
+    if not memory:
+        return path
+    kept = path + "-memory"
+    shutil.copy2(path, kept)
+    return kept
+
+
+def build_side(tree, target, target_dir, cargo, log, memory):
+    """The gate program built in `tree`, (counted, memory): the memory
+    build first where `memory` asks for one -- None where it does not build
+    -- then the counted one, which leaves the target directory's `gate`
+    the counted program that `io` finds built."""
+    read = build(tree, target, target_dir, cargo, log, memory=True) if memory else None
+    return build(tree, target, target_dir, cargo, log), read
 
 
 def worktree(ref, where):
@@ -2908,17 +3403,21 @@ def run(args):
         for tree in {base_tree, head_tree} - {ROOT}:
             shutil.copyfile(os.path.join(ROOT, PROGRAM), os.path.join(tree, PROGRAM))
         log(f"building the gate program in {head_tree} and at {args.base} ({sha[:10]}), side by side")
+        memory = not args.no_memory
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            head_f = pool.submit(build, head_tree, args.target, os.path.join(work, "head-target"), args.cargo, log)
-            base_f = pool.submit(build, base_tree, args.target, os.path.join(work, "base-target"), args.cargo, log)
-            head_bin, base_bin = head_f.result(), base_f.result()
-        if head_bin is None:
+            head_f = pool.submit(build_side, head_tree, args.target, os.path.join(work, "head-target"), args.cargo,
+                                 log, memory)
+            base_f = pool.submit(build_side, base_tree, args.target, os.path.join(work, "base-target"), args.cargo,
+                                 log, memory)
+            (head_bin, head_read), (base_bin, base_read) = head_f.result(), base_f.result()
+        if head_bin is None or (memory and head_read is None):
             log(f"replay {args.base} -> {args.head or 'this tree'}: the gate program does not build at the head")
             return 1
         programs = "this tree's"
         if base_bin is None and had:
             git("checkout", "--", PROGRAM, cwd=base_tree)
-            base_bin = build(base_tree, args.target, os.path.join(work, "base-target"), args.cargo, log)
+            base_bin, base_read = build_side(base_tree, args.target, os.path.join(work, "base-target"), args.cargo,
+                                             log, memory)
             programs = "each tree's own"
         if base_bin is None:
             log(f"replay {args.base} -> {args.head or 'this tree'}: the base builds no gate program, "
@@ -2932,6 +3431,15 @@ def run(args):
             )
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+        if memory:
+            # Natively, each side's memory build of the same program: sizes,
+            # which no instrumenting moves, and which run in seconds where
+            # callgrind would take minutes over a graph's build. A base whose
+            # memory build failed holds the head to nothing it can read, and
+            # its fixtures fail as unrun.
+            log(f"reading {args.memory_runs} runs a build of each index's memory, natively")
+            results["memory"] = measure_memory(base_read, head_read, args.memory_runs, args.jobs, log,
+                                               base_built=base_read is not None)
         results["base"] = sha
         results["programs"] = programs
         out = args.out or os.path.join(work, "results.json")
@@ -3074,6 +3582,8 @@ def main(argv=None):
     r.add_argument("--keep", action="store_true", help="keep the base's worktree")
     r.add_argument("--no-check", action="store_true", help="count only: CI judges with the base's checker")
     r.add_argument("--summary", help="append the judgement's table to this file (a step summary)")
+    r.add_argument("--no-memory", action="store_true", help="count no index's memory: the holdout's replays")
+    r.add_argument("--memory-runs", type=int, default=MEMORY_RUNS)
 
     m = sub.add_parser("measure", help="count two built programs")
     m.add_argument("--base-bin", help="the base's gate program (none: this tree's alone)")
@@ -3084,6 +3594,15 @@ def main(argv=None):
     m.add_argument("--profiles", help="keep each side's median run's callgrind profile here")
     m.add_argument("--only", help="these workloads alone, a comma between: a look at one")
     m.add_argument("--head-leak", type=int, help="the heap-shift control: the head's runs leak this many bytes first")
+
+    mm = sub.add_parser("memory", help="read what each index holds in memory, two memory builds, natively")
+    mm.add_argument("--base-bin", help=f"the base's gate program built with {MEMORY_ENV} set, `run`'s "
+                    "gate-memory (none: this tree's alone)")
+    mm.add_argument("--head-bin", required=True, help=f"this tree's, built with {MEMORY_ENV} set")
+    mm.add_argument("--runs", type=int, default=MEMORY_RUNS)
+    mm.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    mm.add_argument("--out", required=True)
+    mm.add_argument("--only", help="these fixtures alone, a comma between")
 
     i = sub.add_parser("io", help="build this tree's fennec-server and BASE's, run the I/O workloads under strace, judge")
     i.add_argument("--base", default="origin/main", help="the git ref held to (origin/main)")
@@ -3110,6 +3629,12 @@ def main(argv=None):
 
     check_options(sub.add_parser("check", help="judge a results file"))
 
+    k = sub.add_parser("control", help="the base held to itself: every round's results under a directory")
+    k.add_argument("where")
+    k.add_argument("--rounds", type=int, required=True, help="the rounds of instructions the control ran")
+    k.add_argument("--hold-out", action="append", help="`workload=why`: a workload the leg cannot hold, and why")
+    k.add_argument("--summary", help="append the verdict to this file (a step summary)")
+
     h = sub.add_parser("reaches", help="whether a change reaches what the gate builds: built=true|false")
     h.add_argument("--base", required=True)
     h.add_argument("--head", default="HEAD")
@@ -3124,7 +3649,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         commands = {
-            "run": run, "measure": measure, "io": io, "io-measure": io_measure, "check": check,
+            "run": run, "measure": measure, "memory": memory_measure, "io": io, "io-measure": io_measure,
+            "check": check, "control": control,
             "reaches": reach, "edits": edits,
         }
         return commands[args.command](args)

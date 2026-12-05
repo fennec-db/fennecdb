@@ -37,9 +37,10 @@ Windows at a view laid past the last, a mapping of many views let go of
 on a thread, not under the write lock (`map::Teardown`).
 
 **[A lone `create index` or `compact` runs beside the database](../../../../docs/design/storage.md#maintenance-beside-the-database)**
-(`Database::maintain`): every write must pass `Database::note`; a schema
-change meanwhile fails it -- but for a collection made meanwhile, which a
-compact's rewrite [carries](../../../../docs/design/storage.md#a-collection-made-meanwhile):
+(`Database::maintain`): every write must pass `Database::note`, a compact
+held to the writes acknowledged at each of its seams by a model
+(`compact_model_tests`); a schema change meanwhile fails it -- but for a
+collection made meanwhile, which a compact's rewrite [carries](../../../../docs/design/storage.md#a-collection-made-meanwhile):
 taken at its next look, a round's or the finish's, as a collection none of
 its parts is (`Database::made_beside`; never by the ids handed out since,
 which a primary gives again below a replica's next), its schema and counter

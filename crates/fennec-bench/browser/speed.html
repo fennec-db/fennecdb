@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>fennecdb browser speed</title>
+<!-- make browser-speed: the server that opened this page (speed.py, over
+     serve.py) hands it one step (POST /next), the step runs in
+     speed-worker.js, its result goes back (POST /result), and the page loads
+     itself again for the next one: every step, a restore above all, starts
+     in a fresh page whose module holds nothing of the step before. -->
+<pre id="out">running</pre>
+<script type="module">
+  const out = document.getElementById('out');
+  const post = async (path, body) => {
+    const r = await fetch(path, { method: 'POST', body: JSON.stringify(body) });
+    return r.status === 200 ? r.json() : null;
+  };
+  const step = await post('/next', {});
+  out.textContent = JSON.stringify(step);
+  if (step.kind !== 'done') {
+    const worker = new Worker('./speed-worker.js', { type: 'module' });
+    let settled = false;
+    const finish = async (answer) => {
+      if (settled) return;
+      settled = true;
+      worker.terminate();
+      await post('/result', { id: step.id, ...answer });
+      location.reload();
+    };
+    worker.onmessage = ({ data }) => {
+      if (data.msg) post('/progress', { msg: data.msg });
+      if (data.result) finish({ result: data.result });
+      if (data.error) finish({ error: data.error });
+    };
+    worker.onerror = (e) => finish({ error: { name: 'WorkerError', message: e.message || 'the worker failed to start' } });
+    worker.postMessage(step);
+  }
+</script>

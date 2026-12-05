@@ -50,6 +50,7 @@ instances:
       - connections
       - connections_refused
       - tls_handshakes_failed
+      - tls_reloads
       - memory_bytes
       - vectors_unlinked
       # A file's server

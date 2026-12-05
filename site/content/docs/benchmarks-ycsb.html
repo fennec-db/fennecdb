@@ -768,7 +768,8 @@ from the disk.</p>
     memory, which is heap and has to fit: the heap's table says how much
     it takes.</li>
 </ul>
-<pre data-lang="bash">crates/fennec-bench/ycsb/run-larger-than-memory.sh --preflight
+<pre data-lang="bash">export FENNEC_BENCH_MACHINE=m1-air  # the hardware's label, never the host's name: the script asks for it
+crates/fennec-bench/ycsb/run-larger-than-memory.sh --preflight
 nohup crates/fennec-bench/ycsb/run-larger-than-memory.sh &gt; larger.log 2&gt;&amp;1 &amp;
 ./target/release/ycsb report crates/fennec-bench/results/ycsb_larger.tsv
 </pre>

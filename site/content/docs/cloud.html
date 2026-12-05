@@ -266,9 +266,9 @@ curl -s localhost:8080/_health</pre>
     3 GiB; keep it at a third of what the instance has.</li>
   <li><b>The network.</b> Open 8080 to your app's security group, firewall or
     network security group only, not to the world. For HTTPS, give the server
-    <code>--tls-cert</code> and <code>--tls-key</code> (a renewed certificate
-    takes a restart; <a href="/docs/server#tls">HTTPS</a>) or put Caddy in
-    front.</li>
+    <code>--tls-cert</code> and <code>--tls-key</code> (read again as they
+    are renewed, no restart; <a href="/docs/server#tls">HTTPS</a>) or put
+    Caddy in front.</li>
   <li><b>Upgrades.</b> Replace the binary and <code>systemctl restart
     fennec-server</code>: the stop waits, the start opens the file again.</li>
 </ul>

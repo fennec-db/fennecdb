@@ -694,7 +694,10 @@ pub fn main(args: &[String]) {
         println!("{HELP}");
         return;
     }
-    run(&Opts::parse(args));
+    let o = Opts::parse(args);
+    // Refused before a server starts, not at the first minute's line.
+    super::labelled(&o.out);
+    run(&o);
 }
 
 // ---------------------------------------------------------------- schedule

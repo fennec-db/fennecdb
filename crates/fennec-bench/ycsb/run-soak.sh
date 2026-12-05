@@ -6,6 +6,7 @@
 # every 30 minutes -- its file verified at each restart and at the end
 # (`ycsb soak`, crates/fennec-bench/src/soak.rs, says what each does).
 #
+#   export FENNEC_BENCH_MACHINE=m1-air
 #   crates/fennec-bench/ycsb/run-soak.sh --preflight
 #   nohup crates/fennec-bench/ycsb/run-soak.sh 250 > soak-250.log 2>&1 &
 #   nohup crates/fennec-bench/ycsb/run-soak.sh always > soak-always.log 2>&1 &
@@ -41,6 +42,9 @@
 # that label, and starts its servers from that image's id, failing in words
 # where one is missing or the image was built from another tree: nothing is
 # pulled, fetched or built while one runs. Refused before anything starts:
+# no FENNEC_BENCH_MACHINE, the label every line names the hardware by, or
+# one site/build.py's MACHINES does not list (`m1-air`, an M1 MacBook Air,
+# is one; never this host's name) -- `--preflight` says so too --,
 # --memory not under the file's size, a Docker VM without room for the
 # server and its replica, less free disk than the run needs (printed), a
 # load average over QUIET_LOAD (printed). Before the peak and each fraction
@@ -74,6 +78,10 @@ ENV_PREFIX=p6
 # in, stopped, however the script ends (the pre-flight's build among them).
 trap env_end EXIT
 trap 'exit 130' INT TERM
+# Where the lines go, before the pre-flight asks for their machine's label
+# (`env_machine`: the tree's results take one MACHINES lists).
+OUT=${OUT:-crates/fennec-bench/results/soak.tsv}
+ENV_RESULTS=$(dirname "$OUT")
 
 case ${1:-} in
 --self-test)
@@ -93,6 +101,9 @@ case $sync in
     exit 2
     ;;
 esac
+# The label every line of the run names the machine by, asked first:
+# refused without one before anything is built or started (env-check.sh).
+env_labelled
 MINUTES=${MINUTES:-480}
 FRACTIONS=${FRACTIONS:-50 80}
 # Four minutes of a freshly loaded file measured its best: the second dry
@@ -123,7 +134,6 @@ RESTART_MAX=${RESTART_MAX:-120}
 RUN=${RUN:-p6}
 QUIET_LOAD=${QUIET_LOAD:-4}
 KEEP_GOING=${KEEP_GOING:-0}
-OUT=${OUT:-crates/fennec-bench/results/soak.tsv}
 # What the run is made of, each replaced by a toy in `--self-test`.
 YCSB=${YCSB:-./target/release/ycsb}
 LINUX_TOOLS=${LINUX_TOOLS:-crates/fennec-bench/ycsb/linux-tools.sh}

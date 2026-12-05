@@ -5,11 +5,15 @@ and the sweep finds a measured figure no claim names."""
 import inspect
 import os
 import re
+import sys
 import tempfile
 import unittest
 
 import build
 import figures
+
+sys.path.insert(0, os.path.join(build.REPO, "tools"))
+import bench_record  # noqa: E402 -- tools/, beside site/
 
 HEAD = "\t".join(build.RESULTS_COLUMNS)
 
@@ -71,6 +75,35 @@ class Results(unittest.TestCase):
                 self.assertEqual({r["value"] for r in build.result_rows()}, {"110", "120", "130"})
             finally:
                 build.RESULTS_DIR = old
+
+    def test_a_lines_machine_is_a_label_the_build_lists_never_a_hosts_name(self):
+        # The tree's results: every line's machine is listed.
+        self.assertEqual(build.unlabelled_machines(), [])
+        # A host's name as macOS makes one, in a family's file, and a label
+        # nobody listed in base/'s: each refused by its file and line, the
+        # listed ones passing and superseded.tsv, no results file, unread.
+        def on(machine):
+            return "\t".join(["r1", "abc12345", machine, "2026-01-01", "f", "x:1", "ops_s", "1"])
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "base"))
+            for path, lines in (("f.tsv", [on("m1-air"), on("someone-MacBook-Air"), on("hand-measured")]),
+                                (os.path.join("base", "f.tsv"), [on("m")]),
+                                ("superseded.tsv", ["f\tr1\tx\tmeasured again"])):
+                with open(os.path.join(d, path), "w") as f:
+                    f.write("\n".join([HEAD] + lines) + "\n")
+            old = build.RESULTS_DIR
+            build.RESULTS_DIR = d
+            try:
+                got = [p.replace(d + os.sep, "") for p in build.unlabelled_machines()]
+            finally:
+                build.RESULTS_DIR = old
+        self.assertEqual(got, ["f.tsv:3: the machine 'someone-MacBook-Air' is no label MACHINES lists",
+                               os.path.join("base", "f.tsv") + ":2: the machine 'm' is no label MACHINES lists"])
+        # Each label says what hardware it names.
+        self.assertTrue(all(len(what) > 10 for what in build.MACHINES.values()))
+        # The scripts and bench_record.py, which refuse an unlisted label
+        # before a run, read the same list off this file's text.
+        self.assertEqual(bench_record.machines(), set(build.MACHINES))
 
     def test_a_failed_runs_cell_counts_in_no_median(self):
         # Run b's cell failed (an old line's `ops_s 0` beside it), run c's

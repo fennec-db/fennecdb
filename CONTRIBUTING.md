@@ -132,7 +132,12 @@ change's. The job's table shows the plain count, the calls and the bytes an
 op beside the figure, and the count uploads each side's profile by function
 (`perf-profiles`) for `callgrind_annotate`. `make perf-gate` runs it on Linux
 with valgrind; on macOS, in Docker. It counts instructions, on one thread, of
-x86_64 musl's code. Beside them, four I/O workloads — 500 durable puts, a
+x86_64 musl's code; `perf (instructions, arm64)` counts aarch64 musl's on an
+arm runner, the NEON kernels among them, a check no merge requires yet.
+Beside the count, each kind of index is made over 100 000 fixed rows (built
+over half and written the rest where a write grows it otherwise), and
+the memory it holds — the engine's `memory_bytes`, and the bytes the
+allocator keeps for it — fails at 2% more than main's. Beside them, four I/O workloads — 500 durable puts, a
 `/batch` of 1 000, a block that spills past 16 MB and a `compact` — run
 against main's `fennec-server` and the pull request's under `strace`, and
 any change in the server's fsyncs, writebacks, renames, bytes written,
@@ -149,7 +154,8 @@ primary's records — is measured by hand.
 A change that costs instructions or bytes on purpose — a feature on a hot
 path — adds an entry to `PERF_ACCEPTED` in `tools/perf_gate.py`: the
 workload, `"metric": "bytes"` where it lets bytes through, the most it lets
-through and why, with what `make instr-compare` measured; an I/O workload's
+through and why (an index's memory: its fixture, `"index-hnsw"`, and
+`"metric": "memory_bytes"` or `"live"`), with what `make instr-compare` measured; an I/O workload's
 entry names its count (`"metric": "fsyncs"`, say), the file for a sync and
 bytes written (`"file": "io.fennec"`), the call for a sync (`"call":
 "fdatasync"`), and the move it lets through, up or down, exactly — the

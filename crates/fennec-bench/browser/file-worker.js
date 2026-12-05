@@ -6,6 +6,7 @@
 // Both stores are emptied before and after.
 
 import { Fennec, persist, restore, openFile } from '/web/fennec.js';
+import { image, rng } from './image.js';
 
 const ROWS = 61000;
 const DIM = 128;
@@ -15,14 +16,6 @@ const FILE = 'file-bench.fennec';
 
 const say = (msg) => postMessage({ msg });
 const now = () => performance.now();
-
-function rng(seed) {
-  let s = seed >>> 0;
-  return () => {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    return s / 2 ** 32;
-  };
-}
 
 // The mean is of the thirty together, which a coarse clock does not round.
 function summary(ms) {
@@ -54,24 +47,6 @@ async function empty() {
   }
 }
 
-/** The database the stores are handed: its image. */
-async function image() {
-  const db = await Fennec.open(MODULE);
-  db.run(`create collection docs (title text, v vector<${DIM}>)`);
-  const r = rng(1);
-  for (let at = 0; at < ROWS; at += 500) {
-    const rows = [];
-    for (let i = at; i < Math.min(ROWS, at + 500); i++) {
-      const v = Array.from({ length: DIM }, () => (r() * 2 - 1).toFixed(4));
-      rows.push(`{title: "row ${i}", v: [${v.join(',')}]}`);
-    }
-    db.run(`put docs [${rows.join(',')}]`);
-  }
-  const bytes = db.snapshot();
-  db.close();
-  return bytes;
-}
-
 async function loaded(bytes) {
   const db = await Fennec.open(MODULE);
   db.load(bytes);
@@ -84,7 +59,7 @@ const put = (db, r, i) =>
 async function measure() {
   await empty();
   say('building the database');
-  const bytes = await image();
+  const bytes = await image(MODULE, ROWS, DIM);
   const out = {
     agent: navigator.userAgent,
     isolated: globalThis.crossOriginIsolated ?? false,

@@ -73,7 +73,9 @@ took fennec-server's C at one client from 3.14-3.17 k to 2.33-2.38 k.
 benchmarks-ycsb.html's Redis part
 sits between `ycsb redis` markers that `site/build.py` takes out until
 the results hold a Redis cell, its figures written in from the medians
-(`ycsb_redis`); `ycsb/run-redis.sh` is its run, a `--verify` pass first.
+(`ycsb_redis`); `ycsb/run-redis.sh` is its run, a `--verify` pass first,
+under the hardware's label, which it asks for before anything else
+(`FENNEC_BENCH_MACHINE`, [below](#ycsb)).
 Each cell is 30 s after a 5 s warm-up, and starts once a one-core probe
 runs within 4% of its idle time (`cool`), the probe's ratio written with
 the cell; the systems take turns with three idle minutes between them.
@@ -178,6 +180,47 @@ server in Docker leads the other three in every cell but buffered C and
 F at one client, 3.07 k against PostgreSQL's 3.14 k and 2.07 k against
 2.09 k, and Redis in every one.
 
+**A line's machine is a label for the hardware**, never a host's name:
+the site publishes it beside every figure, and a host's name is its
+owner's to choose. `site/build.py` lists the labels a line may name, each
+with what it names (`MACHINES`, beside `RESULTS_COLUMNS`: `m1-air`, an M1
+MacBook Air with 8 cores and 8 GiB; `hand-measured`, a figure a page
+carried before a run was recorded), and refuses to build on a line of the
+families' files or `base/`'s naming any other, its file and line said
+(`unlabelled_machines`, `site/test_results.py`): a new machine is a line
+added there on purpose. The label is `FENNEC_BENCH_MACHINE`. Every script
+that appends to the tree's results -- the soak, the larger-than-memory
+run, capacity, the night (its dry run too) and the Redis comparison --
+asks for it first, before anything is built, started or asked of Docker,
+and refuses one unset, empty, holding more than letters, digits, `.`, `_`
+and `-`, this host's name as `hostname` or `hostname -s` prints it, or,
+where its lines go to the tree's results (a `crates/fennec-bench/results`
+directory or its `base/`), one `MACHINES` does not list, saying what to
+set and why (`ycsb/env-check.sh`'s `env_machine`, which each
+`--self-test` and `tools/test_night_ab.py` hold, the list read off
+build.py's text by `tools/bench_record.py`'s `machines`); each
+`--preflight` says it last, its builds made all the same.
+`tools/bench_record.py` refuses the tree's results the same, unset or
+unlisted, and `make <bench> RECORD=<run>` with no label before its recipe
+builds anything (`RECORDED`); `make browser-speed`'s harness, which
+appends there with no `RECORD`, asks the same before it reads the load or
+launches a browser -- under the target once its module is built -- where
+`bench_record.py` is handed its rows only after every cell is measured
+([js-client.md](js-client.md#measured-in-real-browsers)); `ycsb` refuses a
+line for the tree's results without the label, before its first cell, and
+leaves an unlisted one to the build. `bench_record.py` and `ycsb` fall
+back to `hostname -s` only for a run by
+hand into a file elsewhere, `ycsb.tsv` in the working directory: the
+smoke names its machine `smoke`, and a dry run asks for the label as a
+run does. Rejected: a fallback the build alone catches, which would leave
+a night's lines to be relabelled by hand; a rule on the label's form, or
+on `hostname -s` alone, which a Linux host's name, a Mac's `<host>.local`
+and a slip of `m1-air` pass. The one rewrite of committed lines:
+`soak.tsv`'s 435 and `ycsb_larger.tsv`'s 2 074 named the Mac by its host
+name, the scripts having set no label, until the owner had them
+relabelled `m1-air` on 2026-12-05 -- nothing else of a line changed, each
+file with its third column cut out byte for byte what it was.
+
 A cell can run open loop (`--rate <ops/s>`): each thread keeps a schedule
 of send times, an operation every `threads / rate` seconds, the threads'
 schedules staggered, and an operation's time runs from when it was due,
@@ -198,7 +241,9 @@ container.
 
 ## Data larger than memory
 
-`ycsb/run-larger-than-memory.sh` runs YCSB's B, C and E over live data at
+`ycsb/run-larger-than-memory.sh`, under the hardware's label, which it
+asks for first (`FENNEC_BENCH_MACHINE`, [above](#ycsb)), runs YCSB's B, C
+and E over live data at
 least twice the memory the system may use -- 4 700 000 records, 4.8 GB
 live, under `--memory 2g` by default -- durable and buffered, three runs
 a cell, every answer held to what was written (`--verify`). Two systems,
@@ -272,7 +317,9 @@ such image" for every image while its VM had idled some minutes, `image
 ls` listing them all, and a run answered truly and woke it, the inspects
 after it answering truly too; rustup's toolchain and the targets rust-toolchain.toml names,
 which a cargo in the tree would fetch; cargo's registry index, which the
-tools' build reads offline; and `fennecdb-ycsb` built from this tree. Each
+tools' build reads offline; `fennecdb-ycsb` built from this tree; and,
+last, the label the lines name the machine by, whose absence makes no
+build less. Each
 is said `ok` or `MISSING` with how to get it, and a run with one missing
 starts nothing. Every `docker run` of the scripts and of `ycsb` takes
 `--pull never`; the tools build with `--network none`, the host's `ycsb`
@@ -358,8 +405,9 @@ kernel charged, the container's anonymous memory changed by the build
 buffer the build kept.
 
 The first whole run was on 2026-12-04 from 21:15 to 23:24 UTC, on the
-M1 MacBook Air in Docker Desktop's VM (its lines name the Mac by its host
-name, where `ycsb.tsv`'s say `m1-air`: no `FENNEC_BENCH_MACHINE` was set), from
+M1 MacBook Air in Docker Desktop's VM (`m1-air`, as its lines name it: the
+script asks for the label before it starts, and the build refuses a line
+whose machine `MACHINES` does not list -- [above](#ycsb)), from
 main at 702268d5, the server's image built from that tree by
 `--preflight` (its files `d1e912ba80d0`), the defaults unchanged: 4 700 000
 records, `--memory 2g`, three runs, 30 s cells after a 5 s warm-up at 1 and
@@ -407,7 +455,8 @@ heap figures say how much it takes.
 
 ## The soak
 
-`ycsb/run-soak.sh <sync>` runs `ycsb soak` (`src/soak.rs`, a module of
+`ycsb/run-soak.sh <sync>`, under the hardware's label, which it asks for
+first (`FENNEC_BENCH_MACHINE`, [above](#ycsb)), runs `ycsb soak` (`src/soak.rs`, a module of
 `ycsb` rather than a program of its own): fennec-server in a container
 whose `--memory` (512 MB by default) is under its file's size (1 000 000
 records, 1.1 GB live), a second container following it as a replica, for
@@ -3574,9 +3623,11 @@ machine with more memory runs the 10 000 cells as they are, and its
 `KINDS`, `ROWS`, `DIM`, `SEED_ROWS`).
 
 **The full run waits for a quiet night**, every other agent and build
-stopped, as `make ycsb`'s do:
+stopped, as `make ycsb`'s do, under the hardware's label, which the
+script asks for first ([the machine's label](#ycsb)):
 
-    make capacity-bench PREFLIGHT=1   # where the network may be used
+    export FENNEC_BENCH_MACHINE=m1-air  # the hardware's, never the host's name
+    make capacity-bench PREFLIGHT=1     # where the network may be used
     nohup make capacity-bench > capacity.log 2>&1 &
 
 It needs the disk the script prints, about 5 GB of the host's and as much
@@ -3844,7 +3895,9 @@ its headline metric.
 `WORK/done`, its run id's and its two commits', and a run started again
 measures the pairs still owed and no other, under the same run ids -- a
 night cut short goes on the next; another candidate owes every pair.
-Refused before anything starts, with what is missing: an export, a
+Refused before anything starts, with what is missing: the label the rows
+name the machine by (`FENNEC_BENCH_MACHINE=m1-air`, asked first, a dry
+run's too: [above](#ycsb)), an export, a
 binary or an image the pre-flight did not make for these commits, this
 compiler and this harness, less free disk than the largest unit needs.
 While a unit runs, the disks are held to a floor and its output to a line
@@ -3990,6 +4043,7 @@ reads it from the environment (`FENNECBENCH_TRANSFERS` for `recon`,
 | `size-report` | none: a build | printed | no | as published | wasm |
 | `wasm-speed` | fixed: 10 000 x 128, 20 000 rows | printed | no | as published (a minute) | wasm |
 | `wasm-exact-speed` | `ROWS` | printed | no | `ROWS=1000` | wasm |
+| `browser-speed` | `SHORT`; fixed otherwise: `wasm-speed`'s sizes, 32 and 100 MB images, three runs | `browser`, into results/ by default, its machine `FENNEC_BENCH_MACHINE`'s label ([js-client.md](js-client.md#measured-in-real-browsers)) | no | `SHORT=1`: every cell once, 1 and 3 MB images, Chrome and Firefox, into `RECORD_DIR` | wasm |
 | `memory` | fixed: 100 000 x 128 | printed | no | `MEMORY_ROWS=2000`, `MEMORY_DIM=32` | in-process |
 | `open-bench` | `OPEN_ROWS`, `OPEN_FILE` | printed | no | 5 000 rows, a file of the run's | in-process |
 | `ycsb/run-soak.sh` | its variables (`MINUTES`, `RECORDS`, ...) | `soak` lines of its own | its server image, a replica, the Linux tools | not run (above) | -- |
@@ -4676,6 +4730,21 @@ no run, this job's among them. A green run against v0.2.0 says nothing of
 it. `make perf-gate-io BASE=v0.2.0` is the count there would be, by hand;
 it has not been run against that tag, and whether v0.2.0's server answers
 what `IO_WORKLOADS` sends is untried.
+*An index's memory* is read beside the instructions (`run`, *Each
+index's memory*, below) and held to the tag's at +2% as a workload is:
+by the fixtures the tag's own `gate.rs` lists, and by this tree's where
+the tag has no `gate.rs` -- no tag has one yet, v0.1.0 to v0.2.0 -- since
+the job hands the check this tree's program as the tag's list there. So a
+release against v0.2.0 judges what the landings since did to an index's
+share of a row, which no pull request's gate held: this tree's program
+built against v0.2.0's crates, the same program on both sides, as its
+workloads are. With the fixtures as they first landed, built only, the
+review read every figure of v0.2.0 the same as the tree's then but the
+graphs' live bytes, 672 more, and `index-text`'s, 320 more, each far
+under 2%. Only a tag whose `gate.rs` lists no fixtures -- one from
+between the program and the figures, of which there is none -- has each
+shown and none judged ("shown: the base's program lists no memory
+fixtures").
 
 The table goes to the job's summary and, as `notes.md`, into the
 `perf-release` artifact (90 days): a heading, the two commits, the
@@ -5291,6 +5360,223 @@ version's, paid twice the fsyncs and never filled the log, and 20 000 rows
 of 1 000 bytes, a block of about the spill's size, ten times the
 statements to parse and answer.
 
+*Each index's memory.* What an index holds is what `--max-memory`
+refuses a write by and what a node's tenants are counted by
+(`Database::memory_bytes`), and no job held it: an index whose share of a
+row grew 20% passed every one, its growth found by hand (`make memory`,
+`make text-memory`, `ycsb heap`) or not at all. `gate.rs` lists a fixture
+a kind (`MEMORY_INDEXES`, `gate --list-memory`, apart from `--list`,
+which a checker before them reads whole): `index-hash`, `@hash` over a
+text, ten rows a key; `index-sorted`, `@sorted` over a number drawn in a
+million; `index-composite`, `@sorted` over a text of 100 and such a
+number; `index-text`, `@text` over twenty words a row from the
+workloads' vocabulary of 5 000, the commoner more common;
+`index-fuzzy`, the sorted copy of those words a `fuzzy` match builds,
+over the text index built before its first reading; `index-hnsw`,
+`@hnsw(cosine, m=16, ef_construction=64)` over 64 dimensions around 40
+centres, as `core-near`'s; `index-hnsw-bit`, the same under `quant=bit`;
+`index-inverted`, `@inverted` over a `sparse<30000>` of twenty terms a
+row, the commoner more common; and `index-geo`, `@geo` over points drawn
+on the inhabited band -- 100 000 rows each, as the plan asked, every draw
+the seed's. `gate memory NAME` sets the rows up with no such index,
+reads `memory_bytes` and the allocator's live bytes -- `Counting` keeps
+them, each allocation's size less each free's, a `realloc` by its move
+-- makes the index and asks one read of it, so what a first use builds
+is built, and reads both again: each figure is the move. An index a
+write grows otherwise than its build does is made as a database holds
+it: `create index` over existing rows builds `@sorted`, the composite
+and `@geo` as exact chunks of 128 (`Chunked::from_sorted`) and shrinks
+`@text`'s and `@inverted`'s lists to fit, where a write splits a chunk or
+grows a list, so a fixture of those -- and of `@hash`, whose table a
+write grows a 256th at a time -- puts the same rows again into a database
+of their own, makes the index once half of them are in and puts the rest
+into it (`written_into`), and that database takes the plain one's place,
+the plain one dropped as it does: its documents leave as the other's
+come, and what moves is the index, built over half and written half. The
+graphs and `fuzzy`'s words are made over the rows as they stand. `run`
+reads every fixture `MEMORY_RUNS` (3) times a side with each side's
+memory build (*A build of its own*, below), natively: they are sizes,
+which no instrumenting moves, and the graphs, built in seconds natively,
+would take minutes under valgrind. The
+check (`judge_memory`) fails a figure 2% or more above the base's unless
+the pull request adds a PERF_ACCEPTED entry naming the fixture as its
+workload and the figure as its metric (`"metric": "live"`), as the bytes
+an op are let through; a side whose runs differ by a byte fails, naming
+each run's value, as do sides that read other rows, and a fixture the
+base's program lists that this tree dropped or the base did not build,
+where one new to this tree is held to nothing. The bar stands above no
+noise -- the figures are exact -- but at the growth a change must say it
+buys: a tenth of the 20% that passed before.
+
+*Why both figures.* `memory_bytes` is the figure a node lives by, but
+part of it is an estimate: an ordered index counts its entries at a
+quarter again their size, its chunks running between half full and full
+-- 20.0 bytes a row for `@sorted` and `@geo`, 40.0 for the composite,
+whether the allocator holds 16.3 and 32.4 for them, built, or 23.8 and
+47.1, built over half and written half -- so a change to how its chunks
+split moves the live bytes and not the figure. With the fixtures built
+only, the review gave every chunk `Chunked::insert` starts or splits off
+room for 8 x 128 entries and all nine read the same to the byte, the
+gate passing it; written half, on the M1, `index-sorted`'s live bytes
+went 2 378 121 -> 8 110 473, the composite's 4 711 148 -> 15 987 436 and
+`index-geo`'s 2 342 915 -> 7 866 371, each some +240%, `memory_bytes`
+the same. The live bytes are
+what the program asked the allocator to keep, never what musl's size
+classes round it to, which the heap's layout would move: the code's
+alone, as the bytes an op are.
+
+*A build of its own.* The live count is an atomic add in every allocator
+call -- `alloc`'s, `realloc`'s, `dealloc`'s -- and the counted workloads
+call the allocator three to thirty times an op. Kept in the one program
+both counts ran, it cost 13 of the 25 workloads 0.5% or more an op on
+main's own commit (38528a138c; the review's reading of `perf (count)`
+with main's program and with that one: `http-batch` +1.222%, `http-put`
++1.219%, `core-get-id` +0.908%, the median +0.51%), two to seven
+instructions a call as the link inlined it. Both sides pay it, so every
+regression reads that much smaller against +1%: 150 instructions an op
+more on `http-put`, +1.004% under main's program, read +0.992% and
+passed. So only a build compiled with `FENNEC_GATE_MEMORY` set keeps it:
+`MEMORY_BUILD`, `option_env!`'s constant, guards every touch of `LIVE`,
+and `--list-memory` and `memory` with it, which a counted build refuses
+(exit 2) -- a constant, so the counted build compiles none of it, its
+allocator the one before the memory figures and none of the fixtures in
+it (49 664 bytes fewer natively on the M1). A branch on a static in its
+place would cost a load and a jump a call, the same order as the count
+it spares. rustc writes the variable into the build's dependency file and
+cargo builds the program again where it changed (the M1: 32 s each way,
+LTO off). `run` builds each side's memory build first, kept as
+`gate-memory` beside the binary, then the counted one, which leaves the
+target directory's `gate` the program `perf-gate-io` finds built: one
+more build of the program a side, the two sides in parallel.
+
+*On one processor.* A graph a batch links in parallel is the graph it
+links in turn (`vector::spread`), but each thread keeps scratch of its
+own, and which shares it took is the scheduler's. On the M1's eight cores
+`index-hnsw` held 45 400 897 live bytes, on one thread 45 527 249, and
+`index-hnsw-bit` 22 065 569 against 22 189 873, `memory_bytes` the same,
+three runs each: the runner's cores would have been a figure's, and its
+scheduler's could have been. So a fixture holds its process to the
+processor it starts on (`sched_setaffinity`, Linux, where the gate runs),
+and std's `available_parallelism`, which the engine's shares read
+(`fennec_core::threads`), counts one. The fuzzer's `one_thread` asks the
+same of the engine, but this program is built against the bases the
+holdout replays and the tag a release is held to, from before it: a
+function they lack would have made the program the base's own, every
+workload with it. Elsewhere -- `gate memory` by hand on macOS -- the
+graphs' live bytes move with the cores. Natively on the M1, on one
+thread, five runs of each fixture read the same to the byte; one run took
+0.04 to 0.41 s for the seven that build no graph, 6.1 s for `index-hnsw`
+and 8.7 s for `index-hnsw-bit`.
+
+*The figures, and their control.* Each fixture's two moves, and a row's
+share of them: on x86_64 musl as the fixtures first landed, every one
+built only, and, for the six now written half, on the M1 natively (the
+pull request that wrote them was read so before its push; its body holds
+x86_64's):
+
+| fixture | `memory_bytes` | a row | live | a row | written half, on the M1: `memory_bytes`, live |
+|---|---:|---:|---:|---:|---|
+| `index-hash` | 2 256 352 | 22.6 | 2 373 585 | 23.7 | 2 256 352, 2 373 577 |
+| `index-sorted` | 2 000 000 | 20.0 | 1 632 057 | 16.3 | 2 000 000, 2 378 121 |
+| `index-composite` | 4 000 000 | 40.0 | 3 244 668 | 32.4 | 4 000 000, 4 711 148 |
+| `index-text` | 24 109 168 | 241.1 | 23 991 060 | 239.9 | 34 871 296, 34 753 188 |
+| `index-fuzzy` | 63 072 | 0.6 | 63 072 | 0.6 | built only |
+| `index-hnsw` | 44 405 344 | 444.1 | 45 526 537 | 455.3 | built only |
+| `index-hnsw-bit` | 20 538 624 | 205.4 | 22 189 161 | 221.9 | built only |
+| `index-inverted` | 26 395 436 | 264.0 | 26 524 573 | 265.2 | 36 574 736, 36 703 865 |
+| `index-geo` | 2 000 000 | 20.0 | 1 631 667 | 16.3 | 2 000 000, 2 342 915 |
+
+Written half, the text and sparse indexes hold some 45% more than built
+-- the lists a write grows past what they hold -- and the ordered ones
+their split chunks' room; the hash table, sized as it grows, the same.
+aarch64 musl and the M1 natively read every `memory_bytes` the same and
+the live bytes within 712 of x86_64's: `index-hnsw` and `index-hnsw-bit` 712
+more, `index-hash` and `index-inverted` 8 fewer -- the two sides of a pull
+request are read on one runner. Each written fixture took 0.07 to 0.38 s
+a run on the M1, twice the rows put. The control (`perf-holdout.yml`'s `memory`
+part): two builds of one commit at two paths, twenty runs a side on a
+hosted x86_64 runner (an AMD EPYC 9V74, then a 7763, four processors each), every fixture's
+forty runs the same to the byte, in run 47510848227 (6ccce3ad, the
+fixtures on the fuzzer's `one_thread`) and in run 47512392024 (7bde86b0,
+held to one processor, every fixture built only) alike, the figures of
+the one the figures of the other; the written fixtures' control, the same
+part run on the commit that wrote them, is in that pull request's body. The arm64 control read every fixture three times a
+side in each of its twenty rounds, on four runners of two processor
+models: 120 runs each, the same to the byte, in both of its runs, the
+same figures again. Its time: on x86_64 the 360 runs of twenty a side,
+four at a time, took 445 s and 568 s, so the count's three a side add
+some 67 to 85 s to `perf (count)`; on the arm runner three a side took
+38 s.
+
+*Bound from the pull request after the one that brought them.* That pull
+request was counted and judged by its base's checker, whose `run` read no
+memory: no figure of its own could fail it. The next one's base's `run`
+reads them and its base's `check` judges them, with no step of the
+workflow changed for them -- where the I/O, a step and an artifact of its
+own, chose its checker by a grep for one pull request (*By the base's
+checker but once*, above). A program the base's crates do not build
+falls back to the base's own copy, whose fixtures are then held to these
+by name. The holdout's pairs read none (`run --no-memory`): their
+`--expect` judges instructions and bytes, and refuses results holding
+memory figures. Elsewhere results that hold none where the base's
+program lists fixtures fail the check, naming them: a count that lost
+them -- `run`'s reading turned off in a refactor, `--no-memory` passed
+where it should not be -- would pass every index unjudged, and nothing
+else would say so (`MemoryCheck`, `MemoryBuilds`).
+
+*The arm64 leg.* x86_64's count never runs aarch64's code: the NEON strips
+of the distance kernels ([crates/fennec-core/CLAUDE.md](../../crates/fennec-core/CLAUDE.md),
+"aarch64's strips are NEON, to the same bits"), the CRC instruction a
+record's sum takes, the atomics, musl's allocator as aarch64 builds it --
+what the M-series, Graviton and phones run. `perf (count, arm64)` is `perf
+(count)`'s steps on `ubuntu-24.04-arm`, building the
+`aarch64-unknown-linux-musl` target the release ships (`release.yml`), the
+I/O aside, x86_64's alone; `perf (instructions, arm64)` judges its results
+as `perf (instructions)` judges x86_64's, a job apart, by the base's
+checker, the gate's edits named by x86_64's judge alone.
+`tools/test_perf_gate.py` holds the two legs' steps to each other but for
+the target, the runner and the I/O, and runs the arm64 jobs' first steps
+under bash as it runs x86_64's. Both are the gate's own jobs (`JOBS`), an
+edit of them named for the owner. On the pull request that brought them
+main's checker counted and judged them; it takes `--target`.
+
+*Its control.* Before it could fail a pull request the base was held to
+itself on that runner over twenty rounds (`perf-holdout.yml`'s `arm64`
+part): four jobs of five rounds, each job two builds of one commit at two
+paths, each round five callgrind runs a side of every one of the 25
+workloads, judged as the job judges, and `perf_gate.py control` reading
+every round. Run 47510837588 (6ccce3ad) and run 47511707998 (7bde86b0,
+the program whose counted build still kept the live count, which moved
+every workload's count on both sides alike and no round's spread): every
+workload's widest judged move over the
+twenty rounds under 0.05% -- `core-group` +0.036% and +0.043%,
+`core-insert` -0.009% and -0.014%, `core-near` +0.012% in both,
+`core-near-filtered` -0.006% and -0.012%, every other 0.009% or less: a
+fifth of the 0.2% the plan set, x86_64's own control again. As counted,
+before the allocator is priced, `core-near` moved -0.150% and -0.142% and
+`core-near-filtered` +0.149% and +0.205%, a side's runs spreading 0.795%
+at the most (`core-near-filtered`): the allocator's cost a call with the
+heap's layout, which the judged figure prices at the base's. So no
+workload is held out (`control --hold-out`, which names one and why,
+was not needed). The runners were of two processors, a Neoverse N2 and a
+Neoverse V3 (`CPU part` 0xd49 and 0xd84; three jobs and one in the first
+run, two and two in the second), valgrind 3.22.0: a workload's median
+figure on the V3 stood within 0.026% and 0.039% of the N2's (`core-near`
+both times), inside its runs' own spread: the model moved no count. A
+change that takes a path by what the processor says at run time is
+counted as valgrind reports the processor, on both sides alike. A job's
+first round, with both sides' builds, took 115 to 168 s, each round after
+it 60 to 93 s, its memory runs among them.
+
+*What it holds and what it cannot.* The same workloads, the same +1%, the
+same `PERF_ACCEPTED` -- an entry lets its workload through on both legs --
+on aarch64 musl's code. A merge requires it once the owner adds `perf
+(count, arm64)` and `perf (instructions, arm64)` to main's required
+checks, a setting of the repository's; until then a red arm64 leg says
+what a change costs there and blocks no merge. Not its I/O, which is x86_64's; not macOS's or
+Windows' arm builds, Apple's allocator, nor what a load costs on one
+processor against another, the instructions being the same.
+
 *What it does not catch.* Instructions, not cycles: a cache miss, a
 branch mispredicted, memory's bandwidth and a system call's time cost
 nothing here, and a change that trades instructions for any of them
@@ -5318,10 +5604,12 @@ the write behind the lock outside `--sync always` among them
 ([durability.md](durability.md#writes-behind-the-lock)). Every workload runs on one thread -- an I/O workload
 one connection, a request in flight -- so what threads cost -- a lock's
 contention, connections side by side and the fsync their writes share, a
-batch's vectors linked in parallel -- is not counted. One target: x86_64
-musl's code on Linux -- the I/O counts were shown exact on aarch64 musl in
-Docker, and x86_64's first runs are the pull request's that brought them,
-in CI -- not aarch64's NEON kernels, macOS's or Windows' builds -- nor
+batch's vectors linked in parallel -- is not counted. Two targets:
+x86_64 musl's code on Linux, which every merge passes, and aarch64 musl's
+in the arm64 leg, which no merge requires yet -- the I/O counts were shown
+exact on aarch64 musl in Docker, and x86_64's first runs are the pull
+request's that brought them, in CI; the arm64 leg counts no I/O -- not
+macOS's or Windows' builds -- nor
 their I/O: macOS keeps no sync log and flushes the drive by
 `F_FULLFSYNC`, Windows flushes the renamed file and its directory
 ([windows.md](windows.md#3-durability-on-ntfs)) -- nor the browser
@@ -5390,7 +5678,15 @@ the log's next generation -- and those are counts. The file after the setup held
 as the requests sent are: a change to what the setup writes failed every
 workload, and no entry could let it through. One entry for it across the
 four workloads: each setup grows by its own share, and a workload whose
-setup grew for another reason would pass with the rest.
+setup grew for another reason would pass with the rest. For the memory
+figures: the database's whole `memory_bytes` after the rows and the index
+together, which reads an index's growth diluted by its rows' bytes, the
+same in both builds; a server's
+figures (`make memory`), behind a clock and a socket; the fixtures under
+callgrind, minutes of a graph's build for sizes it does not move; the
+engine's figure alone, part of it an estimate; a parallel build, the
+runner's cores in its live bytes; and a median of runs, where a size
+either repeats or is no figure.
 
 ## Binary sizes
 
@@ -5411,7 +5707,10 @@ the figures the docs quote stay what ships. The docs quote `measured`, a KB
 1024 bytes, and `site/build.py` holds every figure they write within 1% of
 it (`binary_facts`): the size table, README's range, the image wherever a
 page names it. `tools/test_size_budgets.py`, in the fmt job, holds the
-check's refusals and the file's own entries.
+check's refusals and the file's own entries. Where the binaries' bytes went
+from v0.1.12 on, crate by crate, is in
+[crates.md](crates.md#where-the-binaries-bytes-went), measured by `make
+size-report BIN=... BASE=...`.
 
 The image's figure is `fennec-server`'s, in MB of 10^6 bytes: the root
 `Dockerfile` builds the same binary with the same toolchain, on Alpine,
