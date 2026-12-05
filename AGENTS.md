@@ -569,7 +569,7 @@ Covers the install channels' and release scripts in `tools/` and `site/` and eve
 
 ### `crates/fennec-bench/CLAUDE.md`
 
-Covers `crates/fennec-bench/`; its rules bind `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-*.yml`, `tools/size_budgets.py` and CI's build job too.
+Covers `crates/fennec-bench/`; its rules bind `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-*.yml`, `tools/size_budgets.py`, CI's build job and the test job's `site/build.py` too.
 
 *Benchmarks*
 - `make scale-bench` holds fennec-server to pgvector, each over its own protocol.

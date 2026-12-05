@@ -201,7 +201,7 @@ jobs:
       # a binary past its budget, more than 1% under it or from the figure
       # the docs quote, an entry no run measures -- and the file's own
       # entries, each inside its budget, are held here.
-      - name: tools/size_budgets.py refuses a binary past its budget or 1% off it, and the file's entries pass
+      - name: tools/size_budgets.py refuses a binary or a page's download past its budget or off it, and the file's entries pass
         run: python3 tools/test_size_budgets.py
 
       # docs/design/benchmarks.md#the-night: every way a bench's figures
@@ -368,8 +368,11 @@ jobs:
 
       # The browser build compiles code the native one does not: the SIMD
       # kernels, the graph builder without threads, fennec-core without
-      # std-fs.
-      - run: cargo clippy -p fennec-wasm -p fennec-abi -p fennec-core -p fennec-ql --target wasm32-unknown-unknown -- -D warnings
+      # std-fs. `&s[a..b]` on a `str` is refused in it: its panic brought
+      # a `char`'s formatting and Unicode's tables into the module, and a
+      # slice takes `get` (docs/design/browser-module.md#the-modules-bytes-held;
+      # the test job finds the panic's text in the built module).
+      - run: cargo clippy -p fennec-wasm -p fennec-abi -p fennec-core -p fennec-ql --target wasm32-unknown-unknown -- -D warnings -D clippy::string_slice
 
       # A module made without some of its features (`make wasm FEATURES=...`)
       # compiles what the full one does not: the stand-ins in off.rs, the
@@ -380,7 +383,7 @@ jobs:
       # the indexes, and without anything.
       - run: |
           for f in "" vector text sparse sorted composite geo nocase facets highlight analytics collate indexes language; do
-            cargo clippy -p fennec-wasm -p fennec-core --target wasm32-unknown-unknown --no-default-features ${f:+--features=$f} -- -D warnings
+            cargo clippy -p fennec-wasm -p fennec-core --target wasm32-unknown-unknown --no-default-features ${f:+--features=$f} -- -D warnings -D clippy::string_slice
           done
       - run: cargo clippy -p fennec-core --no-default-features --features std-fs,language --all-targets -- -D warnings
       - run: cargo clippy -p fennec-core --no-default-features --features std-fs --all-targets -- -D warnings
@@ -519,12 +522,29 @@ jobs:
       - name: Build WASM
         run: make wasm wasm-lite wasm-min
 
+      # crates/fennec-core/CLAUDE.md, *The browser module*: the modules hold
+      # neither the str slice panic (`core::str::slice_error_fail`) nor the
+      # standard library's float formatting (`core::num::flt2dec`), 7.2 and
+      # 23.2 KB of the module when one use of each was planted. A module has
+      # no names, so the check reads the bytes each puts in it, each of which
+      # the pinned toolchain's wasm32 libcore must hold (a bump that rewords
+      # or moves one fails here), its test over small fixtures first
+      # (docs/design/browser-module.md#the-modules-bytes-held).
+      - name: The modules carry no str slice panic and no float formatting of the standard library
+        run: |
+          python3 tools/test_module_bytes.py
+          python3 tools/module_bytes.py web/fennec.wasm web/fennec-lite.wasm web/fennec-min.wasm
+
       # site/build.py holds every size the docs quote against the module just
       # built, and under CI refuses one that drifted. The site is built only
       # on main, so phase 8 grew the module 490 -> 497 KB through two pull
       # requests that passed and a deploy that failed after the merge. One
       # runner is enough: the module is the one the site workflow builds, to
-      # the byte, and brotli comes from apt.
+      # the byte, and brotli comes from apt. What a page downloads -- the
+      # three modules, the client, the client entry's app bundle and
+      # studio's first load -- it holds to tools/size-budgets.json's
+      # `browser` budgets with the same figures, the table in the summary
+      # (tools/size_budgets.py judges).
       # esbuild bundles the app the docs weigh the client entry by, pinned as
       # the site's deploy pins it. The same build writes the site's search
       # index through the module and fails when a known query does not find

@@ -1,14 +1,4 @@
 {
- "full": {
-  "raw": 872209,
-  "gzip": 361562,
-  "brotli": 299001
- },
- "none": {
-  "raw": 575076,
-  "gzip": 237259,
-  "brotli": 198893
- },
  "features": {
   "vector": {
    "added": {
