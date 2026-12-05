@@ -298,6 +298,13 @@ jobs:
       - name: The power cut's check fails a late sync, a loss past the window, a cut between writes and a standby far behind
         run: python3 -B .github/power-cut/test_client.py
 
+      # docs/design/windows.md#the-power-cut: the Windows rig's watch over
+      # its guest, against a stand-in for QEMU's monitor -- a still screen
+      # over drives that work waited for, a guest where nothing moves given
+      # up with its state kept, one QEMU stopped given up at once.
+      - name: The Windows power cut's watch tells a slow guest from a stuck one and keeps a stuck one's state
+        run: python3 -B .github/windows-power-cut/test_watch.py
+
       # docs/design/conventions.md#coverage: the weekly report's tables over
       # a hand-made export -- a crate's and a boundary's figures, a
       # registry's file left out, a listed path that is gone failing the

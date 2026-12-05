@@ -10,6 +10,17 @@
 # same way. .github/windows-power-cut/ holds the rig, .github/power-cut/
 # the host's files linux-power-cut.yml runs too.
 #
+# A run that fails before its first cut -- the guest's install, which runs
+# no fennec code -- is the rig's or the runner's failure and says so: the
+# step's name, the summary's heading (`The rig failed before any cut`) with
+# its `NOT A CUT` line beneath, an annotation, and exit 3 where a failed
+# check exits 1. Exit 3 and a `RIG` line are the rig's own after the install
+# too: a cut whose check passed and whose files did not come out of the
+# guest, a drill whose report is not whole. What a failure is read from is
+# kept ninety days (`power-cut-logs`): a guest that did not arrive leaves
+# the monitor's and the host's state (stall-*.txt), a cut that failed the
+# files it left (evidence/).
+#
 # About half an hour, so never on a pull request and not a required check:
 # by hand, weekly, and on a push to main that touches the durability code --
 # the file and its flushes (fs, fs/windows), the sync log, the engine's
@@ -95,6 +106,9 @@ jobs:
         run: |
           echo "cpus $(nproc)"; free -g | head -2; df -h / /mnt 2>/dev/null || df -h /
           lscpu | grep -iE 'model name|virtualization|hypervisor'
+          # What runs under the guest, in every run's log: on 2026-12-04 the
+          # kernel had to be read from the image's release notes.
+          echo "kernel $(uname -r), vm.max_map_count $(cat /proc/sys/vm/max_map_count)"
           if [ -d /mnt ] && [ "$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)" -gt 30 ]; then
             VM=/mnt/vm; sudo mkdir -p "$VM"; sudo chown "$(id -u):$(id -g)" "$VM"
           else
@@ -113,8 +127,9 @@ jobs:
       - name: QEMU and the tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage sshpass socat >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage sshpass >/dev/null
           qemu-system-x86_64 --version | head -1
+          dpkg-query -W -f 'PACKAGE ${Package} ${Version}\n' 'qemu-system*' qemu-utils seabios || true
       - name: The evaluation ISO
         run: |
           t0=$(date +%s)
@@ -122,7 +137,9 @@ jobs:
           echo "TIMING iso_download=$(( $(date +%s) - t0 ))s" | tee -a "$VM/summary.txt"
           sum=$(sha256sum "$VM/win.iso" | cut -d' ' -f1)
           if [ "$sum" != "$ISO_SHA256" ]; then echo "ISO sha256 $sum, pinned $ISO_SHA256"; exit 1; fi
-      - name: Install, unattended, to the first command
+      # The rig's own: no fennec code runs here, so a failure is the rig's or
+      # the runner's (exit 3, `NOT A CUT` in the summary), never a cut's.
+      - name: The guest installed, unattended, to its first command (the rig's own, no fennec code yet)
         timeout-minutes: 40
         run: .github/windows-power-cut/vm.sh install
       - name: The release's fennec-server.exe in the guest, serving
@@ -145,6 +162,21 @@ jobs:
       - name: Cut 5, the disk as QEMU left it
         timeout-minutes: 15
         run: .github/windows-power-cut/vm.sh cut 5 plain plain
+      # The rig's own, the cuts done: the report a guest that did not arrive
+      # is read from (watch.py), made of this healthy one at every run, its
+      # NMI too, so a stall does not find the path broken and has a healthy
+      # guest's state to be read against. Exit 3 if the monitor leaves a
+      # command of the report unanswered, or the NMI is not sent or the
+      # guest not looked at after it (test_watch.py's `Drill`).
+      - name: The report a stuck guest leaves, walked on this one (the rig's own)
+        timeout-minutes: 5
+        run: .github/windows-power-cut/vm.sh drill
+      # A guest the failed step's own wait did not already tell of: what
+      # QEMU's monitor and the host say it is doing, before QEMU is stopped.
+      - name: What the guest was doing, if a step failed
+        if: failure()
+        timeout-minutes: 5
+        run: .github/windows-power-cut/vm.sh state || true
       - name: What each cut found
         if: always()
         run: .github/windows-power-cut/vm.sh summary || true
@@ -152,9 +184,13 @@ jobs:
         if: always()
         run: |
           if [ -f "$VM/qemu.pid" ]; then kill -9 "$(cat "$VM/qemu.pid")" 2>/dev/null || true; fi
-      # The guest's screens and serial log, the client's record of every
-      # write and each check, the server's output: never the token, the
-      # disks or the write logs.
+      # The guest's screens and serial log, each look the watch took at it
+      # and the state of one that did not arrive, QEMU's stderr, the
+      # client's record of every write and each check, the server's output,
+      # and the files a failed cut left as they were before the server
+      # opened them: never the token, the disks or the write logs. Ninety
+      # days, the longest a public repository keeps: run 45255618401's seven
+      # were over before its failure was read.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -163,10 +199,16 @@ jobs:
             ${{ env.VM }}/shots/
             ${{ env.VM }}/serial.log
             ${{ env.VM }}/summary.txt
+            ${{ env.VM }}/pulse.log
+            ${{ env.VM }}/stall-*.txt
+            ${{ env.VM }}/state-*.txt
+            ${{ env.VM }}/qemu*.log
             ${{ env.VM }}/state/
             ${{ env.VM }}/load-*.log
             ${{ env.VM }}/check-*.log
             ${{ env.VM }}/server-*.log
             ${{ env.VM }}/replay-*.log
-          retention-days: 7
+            ${{ env.VM }}/files-*.txt
+            ${{ env.VM }}/evidence/
+          retention-days: 90
           if-no-files-found: ignore
