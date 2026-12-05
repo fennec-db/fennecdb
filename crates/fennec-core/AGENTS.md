@@ -284,7 +284,10 @@ is core, a domain's extra a feature.
 **[The module holds one copy of a
 generic.](../../docs/design/browser-module.md#one-copy-of-a-generic)** Sort
 through `sort_unstable`, `text::best_first` or `order_rows`; slice a `str`
-with `get`, never `s[a..b]`.
+with `get`, never `s[a..b]` (`clippy::string_slice`, denied in the wasm32
+clippy run), and write a float with `num::f64_into`, never `{}`: the test
+job fails a module holding the slice panic or `flt2dec`
+(`tools/module_bytes.py`, [its probes](../../docs/design/browser-module.md#the-modules-bytes-held)).
 
 **[The core lost what it held twice or for one
 use.](../../docs/design/browser-module.md#size-cuts)** What std brings in for one

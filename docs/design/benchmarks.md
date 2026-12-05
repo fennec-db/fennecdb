@@ -5009,6 +5009,7 @@ the install's 23.
 Not built here: `fennec-shard`, which no release ships yet -- its row left
 the size table, and it joins this job and the file when `release.yml`
 builds it -- nor the release profile's `fennec` with and without its
-default features, which ship nowhere and whose rows the table had. The
-browser module's figures are `site/build.py`'s own, against the module the
-test job builds.
+default features, which ship nowhere and whose rows the table had. What a
+page downloads -- the browser module, its two test builds, the client and
+studio's first load -- is held in the same file by the test job, which
+measures it (`browser`, [browser-module.md](browser-module.md#the-modules-bytes-held)).

@@ -47,7 +47,7 @@ without `sorted`.
 `make wasm-lite` makes, both ways, and CI runs clippy over none and each
 alone.
 
-**`crates/fennec-wasm/sizes.json` is held to the built modules.** It is committed from a release's `make wasm-sizes JSON=1`, and the docs' figures are held to it (`site/build.py`'s `size_claims`); `check_claims` also holds its full and none figures, raw and brotli, to `web/fennec.wasm` and `web/fennec-min.wasm` (CI's test job builds both, `make wasm wasm-lite wasm-min`) within 0.75%, in both directions, whenever the modules are there. `make wasm-min` is `--no-default-features` with no feature, the very build `sizes.py` weighs as none, so no build of its own is added. The tolerance is for panic paths, which embed the build directory: `sizes.py` builds in `target/wasm-sizes`, so its raw bytes differ slightly from `make`'s. A drift larger than that fails the check, and the fix is `make wasm-sizes JSON=1` with the docs' figures it names.
+**`crates/fennec-wasm/sizes.json` holds what each feature adds and saves, and the module's code by crate.** It is committed from a release's `make wasm-sizes JSON=1`, and the docs' figures of a feature or of the code are held to it to the digit they write (`site/build.py`'s `size_claims`). The module's two ends, every feature and none, are not in it: they are `fennec.wasm`'s and `fennec-min.wasm`'s entries in `tools/size-budgets.json`, which the test job holds to the modules it builds (`make wasm wasm-lite wasm-min`; `make wasm-min` is `--no-default-features` with no feature, the very build `sizes.py` weighs as none), and the pages quote their `measured` to the digit ([below](#the-modules-bytes-held)). Until then `sizes.json` held them too, and `check_claims` held its raw and brotli figures to the built modules within 0.75% either way: two files for one module, which a pull request growing it had to write by `make wasm-sizes JSON=1`, every feature built alone and left out.
 
 ## Language features
 
@@ -154,6 +154,9 @@ the module with the standard library's `to_lowercase`, `to_uppercase` and
 `contains`, which slice that way. So the browser path slices with `get` and
 `split_at_checked`, case is `case`'s, and `~` searches the folded bytes;
 `make size-report WHY=slice_error_fail` finds a slice that brings it back.
+`clippy::string_slice` refuses one in the wasm32 clippy run, and the test
+job fails a module holding the panic's text
+([below](#the-modules-bytes-held)).
 
 ## Size cuts
 
@@ -277,3 +280,142 @@ written 1 000 a request held 100 MB and holds 58, written as text 130 and
 7.0 ms, and builds and searches as fast (`make wasm-speed`), for 768
 bytes brotli. `web/fennec.test.js` holds an index over three chunks to the
 exact search, before and after an image.
+
+## The module's bytes held
+
+**What a page downloads is held to a budget, and the module's byte rules
+are checked in it.** `tools/size-budgets.json` holds, beside the binaries a
+release ships, what a page downloads (`browser`): `fennec.wasm`, the two
+test builds `fennec-lite.wasm` and `fennec-min.wasm`, the client modules a
+page loads with no build step (`web/fennec.js`, `builder.js`, `http.js`),
+an app that connects to a server through `@fennecdb/web/client` bundled by
+esbuild (`app-client`), the same app through `@fennecdb/web` (`app`) and
+fennec studio's first load (`studio`) -- each in every compression the
+docs quote of it: raw bytes, `gzip -9` and `brotli -q 11`. CI's required
+test job (`test (ubuntu-latest)`) measures each in the step that holds the
+docs' figures to the modules it built (`site/build.py`'s `check_claims`),
+once, and hands the figures to `tools/size_budgets.py` (`run_browser`).
+A figure past its budget fails, and so does one further under its
+`measured` than its room, or an entry whose budget its `measured` does not
+give; the failure names the artifact, the compression and the figure and
+prints the `measured` and `budget` to write, and a pull request that grows
+one past its budget writes them and says what the bytes buy. The table of
+every figure goes to the job's log and summary. An entry no run measured
+(no `brotli`, no esbuild, a module not built) fails under CI too.
+`tools/test_size_budgets.py` (the fmt job) holds the refusals and the
+file's entries. The pages quote `fennec.wasm`'s and `fennec-min.wasm`'s
+`measured` to the digit as the module's two ends, and the rest of their
+figures within 1% of the built files, as before (`size_drifted`).
+
+At this pull request (main `38528a13`, 2026-12-05), in bytes; the module
+is the one CI builds, to the byte -- the site workflow's build of that
+commit, served as `fennecdb.com/fennec.wasm`, has the same SHA-256 as the
+one measured here, and Ubuntu 26.04's `brotli` 1.2.0 and Python's zlib
+1.3.1 compress every file to the same bytes as this Mac's 1.2.1 and
+1.2.12:
+
+| artifact | raw | budget | gzip | budget | brotli | budget |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fennec.wasm` | 872 281 | 878 824 | 361 721 | 364 434 | 299 057 | 301 300 |
+| `fennec-lite.wasm` | 636 357 | 641 130 | 266 215 | 268 212 | 222 569 | 224 239 |
+| `fennec-min.wasm` | 575 072 | 579 386 | 237 297 | 239 077 | 199 101 | 200 595 |
+| the client modules | 290 940 | 293 123 | 90 263 | 91 287 | 76 178 | 77 202 |
+| `app-client` | 36 211 | 37 235 | 13 096 | 14 120 | 11 862 | 12 886 |
+| `app` | | | | | 15 734 | 16 758 |
+| studio's first load | | | 76 895 | 77 919 | | |
+
+The 1.0 plan had asked for fixed ceilings instead: the module 865 KB raw,
+357 gzip and 295.0 brotli (it is 851.8, 353.2 and 292.0), the lite build
+219 brotli (217.4), the one with no feature 195 (194.4), the client
+modules 62 (74.4: twelve KB past it, the sync layer and the page's
+persistence of the releases since) and the client entry's bundle 14
+(11.6). A fixed ceiling holds nothing until a figure reaches it, and the
+client was past its own before it was written down; each budget here is
+what this commit measures, so the next growth is said where it is made.
+
+The room: 0.75% of `measured` either way, the tolerance `sizes.json` held
+the module's two ends to the build with, and never under 1 024 bytes. A
+module's compressed sizes move by up to 0.3 KB with the layout of its
+bytes alone (two lines of comment at the top of `engine.rs` moved brotli
+46 bytes, through the line numbers its panics carry), the docs quote the
+small artifacts in whole KB, and 0.75% of the client entry's 11 862 bytes
+of brotli is 89. Two unrelated recent commits that touched the client, as
+`site/build.py` measures each against its parent: #679 (a page's
+persistence) moved the `app` bundle +25 bytes raw, +3 gzip and +0 brotli,
+and #551 (a seed's `put` parameter) +0, +0 and +7; studio's first load
+moved +162 and +195 bytes of gzip in #665 and #621. Each is inside the KB.
+The client modules, which a page loads whole, grew past it in each sync
+change since November: +581 bytes of brotli in #551, +3 110 in #621,
++2 769 in #664, +2 679 in #665, +2 373 in #678 and +4 372 in #679 -- each
+of the last five would now have written its measurement and said what the
+bytes bought.
+
+Why one file, and this one. The module's two ends had a two-sided budget
+already, `sizes.json`'s, and the rest had none: `fennec-lite.wasm`, the
+client, the bundles, studio and every gzip figure were held only by the
+whole-KB figures the docs quote, which a pull request could move with
+them. Grown to hold the rest, `sizes.json` would have kept its writer,
+`make wasm-sizes JSON=1`, which builds the module 28 times on the
+contributor's machine, and taught it to measure what `site/build.py`
+measures a second way (esbuild's bundle, studio's page); a pull request
+that grew the module 1% would have run it to write two figures. Beside
+the binaries, a contributor reads one failure in the test job, naming the
+figure and the two numbers to write, and edits the file the binaries'
+budgets are in, judged by the same script. So `sizes.json` lost its two
+ends, which would otherwise have held the module twice, and keeps what
+each feature adds and saves and the code by crate, written at a release
+(RELEASING.md); `wasm_sizes_drift` went with them. The pages' figures of
+the two ends are the budgets' `measured` now, and the module with none
+moved 194.2 -> 194.4 KB brotli on three pages with that (`sizes.json` had
+it at 198 893 bytes, written 2026-11-29).
+
+**The byte rules, checked.** Two pieces of the standard library came into
+the module once for one call each and were taken out by hand: a `str`
+slice's panic (`core::str::slice_error_fail`, with the formatting of a
+`char` and Unicode's tables it brings) and `{}` on a float
+(`core::num::flt2dec`, Grisu with Dragon and its bignum behind it). After
+`make wasm wasm-lite wasm-min` the test job runs `tools/module_bytes.py`
+over the three modules, on each runner of its matrix, its test over small
+fixtures first (`tools/test_module_bytes.py`), so CI builds no second
+module. A module that ships has no names -- `strip = true`, and the link's
+`--compress-relocations` refuses debug information -- so the check reads
+bytes each piece puts in it: the slice panic's two messages as 1.100.0
+words them ("... is not a char boundary; it is inside ... (bytes ... of
+string)", "... is out of bounds for string of length ..."), and
+flt2dec's source path (`flt2dec/strategy/`, which its assertions' panics
+carry) and any one entry of Grisu's 81 cached powers of ten, each its
+64-bit mantissa and two exponents as the module lays them out, 12 bytes.
+Each probe was shown against a module with one use planted in
+`fennec-core`, built by `make wasm`, checked, and the file put back and
+touched:
+
+| `fennec.wasm` | raw | gzip | brotli | `tools/module_bytes.py` |
+| --- | ---: | ---: | ---: | --- |
+| main (`38528a13`) | 872 281 | 361 721 | 299 057 | passes; so do `fennec-lite.wasm` and `fennec-min.wasm` |
+| `Calc::bound` slicing `&name[NEW.len()..]` where it takes `strip_prefix` | 879 667 (+7 386) | 365 112 (+3 391) | 301 992 (+2 935) | fails: both messages, at bytes 807 698 and 791 078; no probe of flt2dec |
+| `num::f64_into` writing `format!("{}", x)` for `x > 1e300` | 896 075 (+23 794) | 371 314 (+9 593) | 306 952 (+7 895) | fails: the source path at byte 813 254, Grisu's table 81 of 81 from 893 015; no probe of the slice |
+
+Probes rejected: Dragon's own tables, 10^32 to 10^256 in 32-bit limbs,
+which the planted module does not hold (10^16's two limbs it does, and so
+does main's, being a `u64` any code may hold); Grisu's mantissas without
+their exponents, which any table of powers of ten in 64 bits or more may
+hold -- the standard library's parser has one, the 12 KB the crate keeps
+out by `num::parse_f64`, which the check would then name as flt2dec. A toolchain that words the messages
+otherwise, or moves flt2dec's source, would pass a module that holds
+them: a toolchain bump plants the two again, as above.
+
+`clippy::string_slice` is denied in the clippy job's wasm32 run and its
+loop of feature sets, where `fennec-core`, `fennec-ql`, `fennec-abi` and
+`fennec-wasm` compile for the browser. It found six slices, none in the
+module that ships (whose bytes, SHA-256 and all, are main's after the
+change), each now in the form its crate takes: two `&sel.collection[..]`
+in `engine.rs`, `as_str()`, the same code; a webhook condition's
+`event.<path>` sliced after `starts_with`, `strip_prefix` now, in
+`named::hook_condition_refused`, a `#[cold]` check of a declaration; and
+three in `fennec-abi`'s sync, a JSON object's members (`members`, which a
+seed and every change event read) and a statement's text by the lexer's
+spans (`Sync::write`), now `get` with the refusal the code around each
+gives. Indexing a `str` by a range is `get` with a panic on `None` in the
+standard library, so the path a run takes is the same checks and the same
+branch; the gate's `sync-apply` workload reads change events through
+`members`, and the pull request's `perf (instructions)` job counts it.

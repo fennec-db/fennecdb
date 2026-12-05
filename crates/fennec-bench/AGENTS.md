@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py`, CI's build job and the test job's `site/build.py` step too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -109,4 +109,9 @@ macOS the allocator draws its path from a binary's identity.
 `release.yml` builds it (x86_64 musl): one past its budget, or 1% under
 it or off its `measured`, fails, and the pull request writes the figures
 the job prints and says what the bytes buy; the docs quote `measured`,
-held within 1% by `site/build.py`.
+held within 1% by `site/build.py`. So is what a page downloads, in the
+same file (`browser`): the three modules, the client, an app's bundles
+of it and studio's first load, in each compression the docs quote, by
+the test job's `site/build.py` with the figures it holds the docs to,
+never measured twice -- its room 0.75% either way of `measured`, never
+under a KB ([long form](../../docs/design/browser-module.md#the-modules-bytes-held)).
