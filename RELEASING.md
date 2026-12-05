@@ -86,7 +86,7 @@ nothing reaches a registry before the notes have had a read.
    them and does not attest them again (step 6 verifies them against
    `swift-binary.yml`). Merge it.
 2a. Hold the release to the tag before it in instructions, before the tag
-   is pushed: `.github/workflows/perf-release.yml`, by dispatch only, once
+   is pushed: `.github/workflows/perf-release.yml`, by dispatch (its `perf-release` label on a pull request only checks the workflow's own edits, and is no step of a release), once
    step 1's pull request is merged, so that main carries the version
    (docs/design/benchmarks.md#the-gate, *A release against its tag*):
 
@@ -96,8 +96,16 @@ nothing reaches a registry before the notes have had a read.
 
    `base` (required) is the previous release's tag, `vX.Y.Z`, or
    `vX.Y.Z-rc.N` for a candidate's; `head` (optional) names another branch, tag or
-   commit to measure, and is empty for the ref dispatched on, which is
-   what a release wants. Both are held to those forms in the job's first
+   commit to measure, and is empty for the ref dispatched on: `main`,
+   which is what a minor release (X.Y.0) tags. A patch is tagged from
+   `release/X.Y` (step 3), so it names that branch, still dispatched on
+   `main` for the workflow and its program:
+
+   ```
+   gh workflow run perf-release.yml --ref main -f base=vPREVIOUS -f head=release/X.Y
+   ```
+
+   Both are held to those forms in the job's first
    step. The job builds `base` and `head` side by side with one compiler,
    the release `rust-toolchain.toml` pins, and counts each workload of
    `tools/perf_gate.py`'s program five runs a side under callgrind on
