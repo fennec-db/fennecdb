@@ -4829,6 +4829,61 @@ an aarch64 read on a Mac says which workloads to look at and does not
 stand in for the job's: "green against v0.2.0" is this job's table on
 x86_64, and nothing else.
 
+*Won back* (2026-12-05, `31191956` and `72fb7481`). An open walks a file
+twice -- the survey, for the durable point and each index's last graph,
+then the load -- and each walk read every record's head twice:
+`whole_record` decoded it through `framed_at` to judge it, the
+collection's id held to a create's, and `record_at` decoded it again to
+make the record, the id held again. In the job's x86_64 profile of
+`file-open` (47334745339), 1,551.3 instructions a record: `get_uvarint`
+180.2 of them, four of its ten calls a record those second reads,
+`record_at` 226.0 with its calls, `Walk::next` 150.0 of its own. The walk
+now makes the record of the head it judged (`Rec::framed`), each check
+made once there; `record_at` keeps its own for a record handed whole -- a
+replica's apply, a feed's, a block's inner ones -- and its own making of
+the record, which made through `Rec::framed` was no longer inlined where
+a replica notes a block's records: `sync-apply` 403 instructions an op
+dearer on aarch64, none with the copy, which a unit test holds to
+`record_at`'s record of every head, a checked one too short for its claim
+and sum among them
+(`a_walk_makes_each_record_as_record_at_does_and_a_short_one_holds_nothing`).
+The same profile has the load copying each data record's collection name
+to look the collection up (`load_data`): an allocation and a free a
+record, 306.2 instructions with the copy, the table's 2.0 heap calls a
+record. The load's `ById` holds the names apart from the collections, and
+lends the name now. On aarch64 (`perf_gate.py measure`, five runs a side,
+`rust:1.100.0-alpine` in Docker on an M1, valgrind 3.25.1): `file-open`
+144,304,474 at main (c135fae2) and 93,229,253 after, -35.39% -- the walk
+180 instructions a record fewer, the copy 331 -- its heap calls 200,119
+to 119 and its bytes 3,779,191 to 3,679,191 (-2.65%); against v0.2.0
+-34.76%; the other 24 workloads within 0.04% of main's. The browser
+module, by CI's size job on `84cd4b80` against main (145775978153, brotli
+1.2.0): 130 bytes larger (114 of code, `Walk::next` +217 and `load_data`
+-110; 16 of data), 90 gzipped, 620 under brotli -- past the report's 0.3
+KB of layout noise, where the same 130 bytes read +118 and -41 under
+brotli in the module without the indexes and the one without any feature:
+brotli's figure here is where the bytes fall more than what they are.
+Taken as read, it is 0.2% of the 292.5 KB served, which the site's 292 KB
+still names, for 31% of an open's instructions. **The job is green
+against v0.2.0** (47551112118, dispatched with `base=v0.2.0` on
+`72fb7481`, the branch that won it back, both binaries naming rustc
+1.100.0; 2 minutes 26 seconds, 120 of them the counting): `file-open`
+152,624,816 at the tag and 105,080,121 here, -31.15%, 1,050.8
+instructions a record where the tag's are 1,526.2 -- 500.5 fewer than the
+first run's head (500.2 in the two runs' profiles), the walk 172.0 of
+them (`record_at` 162.0 and `get_uvarint` 64.0 fewer, `Walk::next` 54.0
+more) and the copy 328.2 (the allocator's 306.2, `load_data`'s own 22.0)
+-- its heap calls 200,110 to 119 and its bytes -2.63%. Every workload
+passes: 20 under the tag's count and five above it, the most `core-order`
++0.36% (`core-near-filtered` +0.26%, `core-json-page` +0.24%, `core-near`
++0.10%, `core-facet` +0.09%). A guard in `Walk::next`'s error arm, so
+that a walk that stops would refuse the counter's head cut short at the
+front as a reader's survey (`surveyed`) refuses it, cost 18.0
+instructions a record on x86_64, all of them in `Walk::next` (47559609398
+on `7664406f`: `file-open` 106,880,139), and was taken out: the walk's
+survey stops at that head where `surveyed` refuses it, and an open
+refuses the file either way.
+
 *Why fennec-http's examples.* The program reaches every crate a request
 does and no more. In `fennec-bench`, its bundled SQLite, the MongoDB
 driver, tokio, PostgreSQL's and Redis's clients would be built twice a
