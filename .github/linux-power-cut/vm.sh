@@ -171,13 +171,13 @@ boot_id() {
 # that is a `pwritev` on a thread of QEMU's, and `kill -9` stops it between
 # two pages (the kernel's `generic_perform_write` ends at a fatal signal):
 # a header in the log and zeros where the rest of its megabyte was to go,
-# with entries placed after it already written beyond. 29 of 260 kills of
+# with entries placed after it already written beyond. 46 of 400 kills of
 # a qemu-storage-daemon under megabyte writes and small flushed ones left
 # such an entry (docs/design/durability.md, "A place taken and not yet
 # written"), and no replay can tell it from a whole one. Handed this
 # server, the entry is one NBD write: the server takes it once it holds all
 # of it and writes it itself, and drops the one QEMU was sending when it
-# was killed, so a header in the log has its data -- none of 180 kills left
+# was killed, so a header in the log has its data -- none of 226 kills left
 # one without. `--cache=unsafe` is the file node's `cache.no-flush=on`: the
 # log needs no flush of its own, the host's page cache outliving both. An
 # export does not grow, so the file is made as long as no log gets
