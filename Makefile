@@ -471,10 +471,13 @@ wasm-exact-speed: wasm wasm-lite
 ## a worktree beside it and shows what changed: make size-report BASE=main.
 ## WHY=<pattern> names the first of fennec's functions on each way to the
 ## functions matching it: make size-report WHY=flt2dec. BIN=fennec|fennec-server|
-## fennec-shard reports that native binary's code by crate instead.
-## FEATURES="text geo" measures the module built with those alone (none: none).
+## fennec-shard|fennec-ffi (several: BIN="fennec-server fennec") reports those
+## native builds' sections and code by crate instead, and with BASE= what moved
+## by crate, module and function, the base built by the head's pinned compiler.
+## FEATURES="text geo" measures the module built with those alone (none: none),
+## or a native build: BIN=fennec-server FEATURES=none is the server without TLS.
 size-report:
-	@python3 crates/fennec-wasm/size_report.py $(BASE) $(if $(WHY),--why '$(WHY)') $(if $(BIN),--bin $(BIN)) $(if $(FEATURES),--features '$(if $(filter none,$(FEATURES)),,$(FEATURES))')
+	@python3 crates/fennec-wasm/size_report.py $(BASE) $(if $(WHY),--why '$(WHY)') $(if $(BIN),--bin '$(BIN)') $(if $(FEATURES),--features '$(if $(filter none,$(FEATURES)),,$(FEATURES))')
 
 ## Every FennecQL text the repository holds -- the docs' blocks and inline
 ## code, the golden files, the sources' strings, the hand-written list --

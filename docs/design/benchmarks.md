@@ -5411,7 +5411,10 @@ the figures the docs quote stay what ships. The docs quote `measured`, a KB
 1024 bytes, and `site/build.py` holds every figure they write within 1% of
 it (`binary_facts`): the size table, README's range, the image wherever a
 page names it. `tools/test_size_budgets.py`, in the fmt job, holds the
-check's refusals and the file's own entries.
+check's refusals and the file's own entries. Where the binaries' bytes went
+from v0.1.12 on, crate by crate, is in
+[crates.md](crates.md#where-the-binaries-bytes-went), measured by `make
+size-report BIN=... BASE=...`.
 
 The image's figure is `fennec-server`'s, in MB of 10^6 bytes: the root
 `Dockerfile` builds the same binary with the same toolchain, on Alpine,
