@@ -186,7 +186,14 @@ fn kind(r: &mut Rng, n: usize) -> Value {
         ("meta".into(), meta),
         ("org".into(), Value::Int(r.below(20) as i64)),
         ("retired".into(), Value::Int(r.below(1000) as i64)),
-        ("score".into(), if n % 7 == 0 { Value::Null } else { score }),
+        (
+            "score".into(),
+            if n.is_multiple_of(7) {
+                Value::Null
+            } else {
+                score
+            },
+        ),
         // An hour to a day ahead of the clock: no row expires under it.
         (
             "seen".into(),
