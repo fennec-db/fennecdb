@@ -378,11 +378,13 @@ its own (`CREATE_NEW_PROCESS_GROUP`), on the console it shares with them
 -- and kills one with `SIGKILL`, on Windows `TerminateProcess`
 (fennec-server's `support::Server::signal`). Only a site
 whose address is needed before it binds -- a Next.js build renders it, the
-database's CORS names it -- or a program that takes its port on its
-command line and names none it chose -- safaridriver, whose `-p 0` is a
-default port of its own -- takes a port the system picks, held by a
+database's CORS names it, a bench times its start or starts it again under
+clients that keep its address (below) -- or a program that takes its port
+on its command line and names none it chose -- safaridriver, whose `-p 0`
+is a default port of its own -- takes a port the system picks, held by a
 stand-in listener until the moment it starts (`examples/shop`,
-`examples/dispatch`'s `ci.sh`, `web/browser/run.mjs`).
+`examples/dispatch`'s `ci.sh`, `web/browser/run.mjs`, fennec-bench's
+`http::Held`).
 
 A container a job or a harness starts is published on a host port Docker
 picks, read back from Docker and handed to whatever dials it. CI run
@@ -405,25 +407,41 @@ its address: `make pgvector-up`'s 55432 (`PG_PORT`; 0 is one Docker
 picks, and the URL the target prints is read back from Docker either
 way), `make docker-run`'s 8080 and the compose files' defaults.
 
-fennec-bench's own programs do not hold to this yet, and a workflow
-starts their containers. `ycsb` publishes its PostgreSQL,
-MongoDB and Redis on 55433, 27018 and 56380 (`ycsb/calibration/run.sh`
-the first two as well), `roundtrip` and `geo` their PostgreSQL on 55434
-and `geo` its Redis on 56379, each a constant its client dials and all
-but 27018 in the range above; `ycsb`, `roundtrip` and the soak
-(`soak.rs`) publish fennec-server's container on a port found free and
-handed over (`http::free_port`), what this section's first paragraph
-rules out for a server. On a Linux host any of them can lose a run as the
-job did, and `bench-smoke.yml` binds them on one: its `bench smoke (server
-and pgvector)` job runs `make pgvector-up` on 55432 and `roundtrip`'s
-containers, its `bench smoke (ycsb, every answer verified)` job `ycsb`'s
-three ([the smoke run](benchmarks.md#the-smoke-run)); ci.yml's `cargo test
--p fennec-bench --bin ycsb` and the scripts' `--self-test` start none.
-Moving them to ports Docker picks is owed, and is a change of the benches
-the smoke's pull request did not make: `scale.rs`'s constant for 55432,
-`FENNECBENCH_PG` for the programs that read it (`make pgvector-up
-PG_PORT=0` publishes on one already), and the programs' own `-p`, each
-with the constant its client dials.
+The benchmarks hold to both, and `bench-smoke.yml` runs their short forms
+on a Linux runner. A fennec-server a bench starts natively listens on port
+0 and is found by its line (fennec-bench's `http::start_fennec` and
+`start_at`), read within 120 s, the bound of the connect loop it replaced:
+one that ends first or says nothing in time is a panic with every line it
+wrote, and its stderr is read off after the line on a thread of its own,
+since a server writing into a pipe nobody reads stops once the pipe is
+full. A container a bench starts outside what it times is published on a
+port Docker picks and read back (`http::published`, bounded the same):
+`ycsb`'s PostgreSQL and MongoDB, `roundtrip`'s PostgreSQL and server,
+`geo`'s PostgreSQL and Redis, the soak's server of a restored backup and
+`ycsb/calibration/run.sh`'s two. Two kinds keep a port the system picked,
+held by a stand-in listener until they start (`http::Held`). One is a
+container started inside what its bench times: `ycsb` times a load from
+before its server's start in Docker and its Redis's, where a `docker port`
+-- 17 ms at the median, 134 ms at the most of 20, on Docker Desktop 29 on
+the Mac this was written on -- would be timed with it, and with it the
+readiness poll's first try moved. The other is a container started again
+under clients that keep its address: the soak kills its primary and starts
+it with `docker start`, inside the restart it times (its replica too,
+where it finds it stopped), and Docker picks
+another port at every start of a container that asked it for one (three
+starts of one container, three ports). `ycsb`'s server is held again
+between a stop and its next start, and takes another the system picks
+where something took it meanwhile; the soak's is held by nothing from a
+kill to its restart, where its clients must meet a refused connect and not
+a stand-in that never answers -- the window a fixed port had too. `make
+pgvector-up` keeps 55432 for a person, who types it; the smoke starts it
+with `PG_PORT=0`, and the targets of the benches that dial it
+(`requests-bench`, `load-bench`, `compare`, `scale-bench`,
+`collate-bench`) hand them the address Docker published as
+`FENNECBENCH_PG` (the Makefile's `BENCH_PG`), which each of them reads,
+`scale` since this move. `tools/test_bench_smoke.py` holds that no bench
+names a host port or finds one free and hands it over, and that each of
+those targets hands the address on.
 
 An address a test means nothing to listen on is `127.0.0.1:1`, which no
 system hands out, never a port picked and let go of: Linux hands a free

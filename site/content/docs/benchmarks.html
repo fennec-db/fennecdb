@@ -184,3 +184,10 @@ arguments and what each needs.</p>
 </tbody>
 </table>
 </div>
+
+<p><code>make pgvector-up</code> publishes PostgreSQL on 127.0.0.1:55432, or
+on a port Docker picks with <code>PG_PORT=0</code>; the targets that compare
+against it read its port back from Docker, and <code>FENNECBENCH_PG</code>
+names another server. Every other server and container a target starts
+listens on a port the system picks, so runs on a shared machine do not
+collide.</p>
