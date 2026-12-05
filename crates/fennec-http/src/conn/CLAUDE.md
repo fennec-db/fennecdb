@@ -77,19 +77,24 @@ connection's thread (`Tls::handshake`, `conn::Conn::open`), a plain request
 a 400; without the flags the `&Conn` is the `TcpStream` it was, nothing
 added. [The pair is read again as its files
 change](../../../../docs/design/http.md#renewal) (`conn/renewal.rs`): the accept loops
-look at each file's stamp -- device and inode, length, times, links
-followed -- once in `LOOK_EVERY` (a second) at most, never a handshake, a
-stat a look and none while nothing connects, and hand each connection's
-thread the pair it was accepted under (`Tls::served`, `Served`), the lock
-the accept loops' alone. A change is read once it has stood still for a
-look (`renewal::decide`); one that cannot be served -- half renewed, half
-written, a key not the certificate's -- leaves the pair before served,
-said in the log and counted (`fennec_tls_reloads_total{outcome}`, the
-router's under its name) once a change, an unread one read again each
-look; a connection open keeps its session. No signal reloads: `SIGHUP` is
-the one shutdown's. Held by `a_renewed_certificate_is_served_without_a_restart`
-and `a_broken_renewal_keeps_the_old_certificate`, fennec-http's and
-fennec-shard's. A failed handshake is counted by reason, logged a minute apart at
+begin a look at each file's stamp -- device and inode, length, times,
+links followed -- once in `LOOK_EVERY` (a second) at most, never a
+handshake, none while nothing connects, on a thread of its own, one at a
+time, waited for `LOOK_WITHIN` (100 ms) at most, so storage that stops
+answering holds up no accept (`Renewal::look`); each connection's thread
+is handed the pair it was accepted under (`Tls::served`, `Served`), the
+lock the accept loops' alone, no file's I/O under it. A change is read
+once it has stood still for a look (`renewal::decide`); one that cannot
+be served -- half renewed, half written, a key not the certificate's --
+leaves the pair before served, said in the log and counted
+(`fennec_tls_reloads_total{outcome}`, the router's under its name) once a
+change, an unread one read again each look; a connection open keeps its
+session. No signal reloads: `SIGHUP` is the one shutdown's. Held by
+`a_renewed_certificate_is_served_without_a_restart` and
+`a_broken_renewal_keeps_the_old_certificate`, fennec-http's and
+fennec-shard's, the interval and the age by
+`a_renewal_is_read_at_a_look_once_it_stands_still`, storage held up by
+`a_look_at_files_that_do_not_answer_holds_up_no_accept`. A failed handshake is counted by reason, logged a minute apart at
 most; an end on purpose sends `close_notify` (`conn::end_all`), never after
 a failed write or `Conn::cut`. The one shutdown waits for a handshake under
 way as for a connection listed, up to its grace (`END_GRACE`, half a second,

@@ -2612,14 +2612,18 @@ restart -- which ends every stream, held write and replica's connection
 
 *What notices a change.* The accept loops, as a connection comes: each
 TLS accept asks `Tls::served` for the pair to hand the connection's
-thread, and that looks at the files once in `LOOK_EVERY` (a second) at
-most -- a `stat` of each, its links followed -- and at nothing in
-between: an `Instant::now()` and an uncontended lock an accept. A
+thread, and that begins a look at the files once in `LOOK_EVERY` (a
+second) at most -- a `stat` of each, its links followed -- and nothing in
+between: an `Instant::now()` and an uncontended lock an accept. The look
+runs on a thread begun for it, one at a time (`Renewal::look`), and the
+accept that began it waits for it `LOOK_WITHIN` (100 ms) at most -- a
+look the storage answers is a thread's start and two `stat`s, well under
+a millisecond -- so its connection is served what the look read. A
 listener that accepts nothing does nothing, and the first connection after
-hours of none looks at once. Never a handshake: the look runs on the
-accepting thread, and the connection's thread is handed the pair it was
-accepted under (`Served`, an `Arc` of rustls's config, which the handshake
-took from the `Tls` before). What is compared is each file's stamp --
+hours of none looks at once. Never a handshake: the connection's thread is
+handed the pair it was accepted under (`Served`, an `Arc` of rustls's
+config, which the handshake took from the `Tls` before), and no file's
+I/O is done under the accept loops' lock. What is compared is each file's stamp --
 device and inode, length, modified time and, on Unix, ctime, which
 neither `touch -d` nor `cp -p` can set back; on Windows, which std names
 no file index for, its creation and write times -- because every way a
@@ -2645,10 +2649,12 @@ pair renewed hours before the first connection after it is judged at that
 connection, by its times. A file missing has no time, and is judged once
 two looks saw it missing; a clock set back puts the files' times ahead of
 it, and they are judged at the next look rather than waited on until the
-clock catches up. So a connection accepted a second or more after the
-last change is served what the files hold; one in the second before is
+clock catches up. So while connections come, one accepted two seconds
+after the last change is served what the files hold -- a second for the
+change to stand, and up to a second more for the look that judges it
+(measured 1.25 to 1.54 s, an accept every 50 ms) -- and one before is
 served the pair before, valid still (certificates are renewed weeks
-before they lapse).
+before they lapse); after a quiet spell, the first connection is.
 
 *A pair that cannot be served* -- the certificate replaced and the key not
 yet, a file half written, a PEM that does not parse, a key that is not the
@@ -2661,15 +2667,32 @@ of descriptors, a file renamed away as it was opened -- is read again at
 every look until it reads, said and counted once. A change whose bytes
 are the pair served -- a `touch`, a `chmod`, the same files copied again
 -- loads nothing and counts nothing (a hash of the bytes served is kept).
-The parse is rustls's, on the accepting thread, which every connection
-waits on: one that panicked is a pair that does not serve
-(`catch_unwind`), never the listener's end.
+A pair that could not be read and then reads, and does not serve, is said
+and counted again, for what it holds. The parse is rustls's, on the
+look's thread: one that panicked is a pair that does not serve
+(`catch_unwind`), said and counted, and any other panic ends that look
+alone, the next one running (`Renewal::look_now`). A count moves under
+the accept loops' lock with the look's end, so a count seen is a pair the
+accepts after take.
 `outcome="loaded"` counts the pairs taken, each said in the log. An
 operator alerts on `increase(fennec_tls_reloads_total{outcome="failed"}[1h]) > 0`:
 a renewal that will not be served before the certificate in use lapses.
 The counts are the listener's (`Tls::reloads`), the HTTP listener's and
 `--metrics`' one pair shared by both, so the files are looked at and a
 change said once.
+
+*Storage that stops answering holds up no accept.* A `stat` or a read of
+a file on storage that does not answer -- a hard-mounted network file
+system gone quiet, or a FIFO at the path, which the test uses -- on the
+accepting thread, as this change first had it, stopped the listener
+accepting until it answered, and `--metrics` with it, the two sharing one
+`Tls`: the review saw two dials time out at their 3 s while a FIFO's read
+waited, where before reloads the accept path made no file system call. On
+its own thread it holds up the accept that began it for `LOOK_WITHIN`,
+served the pair before, and no other: no look begins while one is under
+way, the listeners serve the pair they have, and the look ends, its
+outcome taken as any look's, once the files answer. A process at its
+thread limit begins no look, and looks a second later.
 
 *Open connections keep their session*: rustls's session holds the config
 it began with, and nothing ends a connection on a change. A stream or a
@@ -2681,9 +2704,10 @@ shutdown's signals ([durability.md](durability.md#the-one-shutdown),
 server.html), and reading it as a reload would change what a documented
 signal does; a renewal hook would also have to name the process, where
 the files' own change is the event. A thread of its own looking each
-second: an idle server woken once a second for nothing, and the accept
-path would still read the pair it swapped; on the accept path the look
-costs nothing while nothing connects. A `stat` a handshake: two system
+second: an idle server woken once a second for nothing, where a thread
+begun by an accept for its look wakes nothing while nothing connects. The
+look on the accepting thread: storage that stops answering stopped both
+listeners (above). A `stat` a handshake: two system
 calls a connection for an event of once in weeks. inotify and kqueue: a
 system interface each, unsafe calls in a crate with no dependency to make
 them, and a watch on a link's target misses the link retargeted. The

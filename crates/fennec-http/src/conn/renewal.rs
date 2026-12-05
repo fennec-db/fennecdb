@@ -16,6 +16,7 @@
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The time between two looks at the files at most: a stat of each a
@@ -136,67 +137,218 @@ pub enum Reload {
 /// [`Reload`] as `outcome` labels it, in its order.
 pub const RELOADS: [(Reload, &str); 2] = [(Reload::Loaded, "loaded"), (Reload::Failed, "failed")];
 
-/// The pair a listener serves, the files it is read from, and what was
-/// last seen of them: behind [`super::Tls`]'s lock, which the accept loops
-/// alone take.
-pub(crate) struct Watch {
+/// How long an accept waits for the look it began. A look the storage
+/// answers takes a thread's start and two `stat`s, well under a
+/// millisecond, and a read and a parse once a change; one it does not -- a
+/// hard-mounted network file system gone quiet, a FIFO at the path -- is
+/// left to end on its own thread, the listeners accepting meanwhile under
+/// the pair they have.
+pub const LOOK_WITHIN: Duration = Duration::from_millis(100);
+
+/// The pair a listener serves, the files it is read from and the looks at
+/// them: shared by the listeners that serve it -- the HTTP one and
+/// `--metrics` -- and by a look under way.
+pub(crate) struct Renewal {
+    /// What the accept loops take: never held through a file's I/O.
+    serving: Mutex<Serving>,
+    /// Told when a look ends.
+    looked: Condvar,
+    /// The files and what was last seen of them: a look's alone, held
+    /// through its `stat`s, reads and parse, which no accept waits on.
+    files: Mutex<Watch>,
+    /// The files' changes read again, by [`Reload`]: moved under
+    /// `serving` with the look's end, so a count seen is a pair the
+    /// accepts after take.
+    pub(crate) reloads: [AtomicU64; 2],
+}
+
+/// The accept loops' side of a [`Renewal`].
+struct Serving {
+    /// What a connection accepted now is served.
+    server: fennec_tls::Server,
+    /// When the next look is due.
+    next: Instant,
+    /// Whether one is under way: one at a time, so a look the storage
+    /// holds up is never joined by another.
+    looking: bool,
+    /// [`LOOK_EVERY`] unless a test asks for less.
+    every: Duration,
+    /// [`LOOK_WITHIN`] unless a test asks for more.
+    within: Duration,
+    /// How far ahead of the wall clock a look reads it: zero unless a test
+    /// sets the clock a look judges the files' times by.
+    ahead: Duration,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Renewal {
+    /// The pair in `cert` and `key`, refused -- naming the file -- where
+    /// either cannot be read or parsed or the key is not the certificate's.
+    pub(crate) fn open(cert: &Path, key: &Path) -> Result<Arc<Renewal>, String> {
+        let (files, server) = Watch::open(cert, key)?;
+        Ok(Arc::new(Renewal {
+            serving: Mutex::new(Serving {
+                server,
+                next: Instant::now() + LOOK_EVERY,
+                looking: false,
+                every: LOOK_EVERY,
+                within: LOOK_WITHIN,
+                ahead: Duration::ZERO,
+            }),
+            looked: Condvar::new(),
+            files: Mutex::new(files),
+            reloads: Default::default(),
+        }))
+    }
+
+    /// The pair a connection accepted at `now` is served: a look begun
+    /// where one is due and none is under way, and waited for
+    /// [`LOOK_WITHIN`] at most.
+    #[inline]
+    pub(crate) fn served(self: &Arc<Self>, now: Instant) -> fennec_tls::Server {
+        let mut serving = lock(&self.serving);
+        if now >= serving.next && !serving.looking {
+            serving = self.look(serving, now);
+        }
+        serving.server.clone()
+    }
+
+    /// A look begun at `now` on a thread of its own, the next one due
+    /// [`LOOK_EVERY`] after, and waited for [`LOOK_WITHIN`] at most: a
+    /// `stat` or a read the storage does not answer holds up no accept,
+    /// and the first connection after hours of none is served what the
+    /// files hold where it does. No thread to be had -- a process at its
+    /// limit -- is no look: the pair served stays until the next is due.
+    #[cold]
+    #[inline(never)]
+    fn look<'a>(
+        self: &'a Arc<Self>,
+        mut serving: MutexGuard<'a, Serving>,
+        now: Instant,
+    ) -> MutexGuard<'a, Serving> {
+        serving.next = now.checked_add(serving.every).unwrap_or(now);
+        let (every, ahead) = (serving.every, serving.ahead);
+        let renewal = Arc::clone(self);
+        let looker = std::thread::Builder::new()
+            .name("fennec-tls-look".into())
+            .spawn(move || renewal.look_now(every, ahead));
+        if looker.is_err() {
+            return serving;
+        }
+        serving.looking = true;
+        let within = serving.within;
+        match self
+            .looked
+            .wait_timeout_while(serving, within, |s| s.looking)
+        {
+            Ok((serving, _)) => serving,
+            Err(e) => e.into_inner().0,
+        }
+    }
+
+    /// A look, on its own thread: the files' stamps, and where they changed
+    /// and stand still the pair they hold, read and parsed; what it comes
+    /// to taken under the accept loops' lock with the look's end, a panic's
+    /// too, so a look that panicked is over and the next one runs.
+    fn look_now(&self, every: Duration, ahead: Duration) {
+        let wall = SystemTime::now().checked_add(ahead);
+        let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lock(&self.files).look(wall.unwrap_or_else(SystemTime::now), every)
+        }));
+        let mut serving = lock(&self.serving);
+        match looked {
+            Ok(Looked::Loaded(server)) => {
+                serving.server = server;
+                self.reloads[Reload::Loaded as usize].fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(Looked::Failed) => {
+                self.reloads[Reload::Failed as usize].fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(Looked::Kept) | Err(_) => {}
+        }
+        serving.looking = false;
+        drop(serving);
+        self.looked.notify_all();
+    }
+
+    /// The time between two looks, for a test to make zero: every accept
+    /// looks, and a change is judged at once (`decide`).
+    pub(crate) fn every(&self, every: Duration) {
+        let mut serving = lock(&self.serving);
+        serving.every = every;
+        serving.next = Instant::now() + every;
+    }
+
+    /// The bound on an accept's wait for its look, for a test to lengthen.
+    pub(crate) fn within(&self, within: Duration) {
+        lock(&self.serving).within = within;
+    }
+
+    /// The next accept looks, however lately the last look was, and the
+    /// looks from it on read the wall clock `ahead` of where it is.
+    pub(crate) fn look_at_next_accept(&self, ahead: Duration) {
+        let mut serving = lock(&self.serving);
+        serving.next = Instant::now();
+        serving.ahead = ahead;
+    }
+}
+
+/// What a look came to, taken by the accept loops' side.
+enum Looked {
+    /// Nothing to serve or count: unchanged, settling, the bytes served
+    /// read again, or a failure already counted.
+    Kept,
+    /// A pair that serves, read from files that changed.
+    Loaded(fennec_tls::Server),
+    /// Files that changed to what cannot be served: counted once a change.
+    Failed,
+}
+
+/// The files a listener's pair is read from and what was last seen of
+/// them: behind [`Renewal`]'s lock that the looks alone take.
+struct Watch {
     cert: PathBuf,
     key: PathBuf,
-    /// What a connection accepted now is served.
-    pub(crate) server: fennec_tls::Server,
     /// The served pair's bytes, hashed: a change that leaves them as they
     /// were loads nothing and counts nothing.
     digest: u64,
     judged: Seen,
     last: Seen,
     unread: bool,
-    /// [`LOOK_EVERY`] unless a test asks for less.
-    pub(crate) every: Duration,
-    /// When the next look is due.
-    pub(crate) next: Instant,
 }
 
 impl Watch {
-    /// The pair in `cert` and `key`, refused -- naming the file -- where
-    /// either cannot be read or parsed or the key is not the certificate's.
-    pub(crate) fn open(cert: &Path, key: &Path) -> Result<Watch, String> {
+    /// The files and the pair they hold now.
+    fn open(cert: &Path, key: &Path) -> Result<(Watch, fennec_tls::Server), String> {
         // Stamped before they are read: a write landing between is a
         // change the first look sees.
         let seen = [stamp(cert), stamp(key)];
         let (c, k) = read(cert, key)?;
         let server = serving(&c, &k)
             .map_err(|e| format!("{} and {}: {e}", cert.display(), key.display()))?;
-        Ok(Watch {
+        let watch = Watch {
             cert: cert.to_path_buf(),
             key: key.to_path_buf(),
-            server,
             digest: digest(&c, &k),
             judged: seen,
             last: seen,
             unread: false,
-            every: LOOK_EVERY,
-            next: Instant::now() + LOOK_EVERY,
-        })
+        };
+        Ok((watch, server))
     }
 
-    /// A look at the files at `now`, the next one due [`Watch::every`]
-    /// after; the pair read and judged where they changed and stand still.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn look(&mut self, now: Instant, counts: &[AtomicU64; 2]) {
-        self.next = now.checked_add(self.every).unwrap_or(now);
+    /// A look at the files, `wall` the clock their times are judged by:
+    /// the pair read and judged where they changed and stand still.
+    fn look(&mut self, wall: SystemTime, every: Duration) -> Looked {
         let seen = [stamp(&self.cert), stamp(&self.key)];
-        let look = decide(
-            &seen,
-            &self.judged,
-            &self.last,
-            self.unread,
-            SystemTime::now(),
-            self.every,
-        );
+        let look = decide(&seen, &self.judged, &self.last, self.unread, wall, every);
         self.last = seen;
-        if look == Look::Judge {
-            self.judge(seen, counts);
+        match look {
+            Look::Judge => self.judge(seen),
+            Look::Unchanged | Look::Settling => Looked::Kept,
         }
     }
 
@@ -204,8 +356,8 @@ impl Watch {
     /// other than the one served, the one served kept where they are not --
     /// said in the log and counted once a change, never once a look: a
     /// look judges the same stamps again only where they could not be read.
-    fn judge(&mut self, seen: Seen, counts: &[AtomicU64; 2]) {
-        let fresh = seen != self.judged;
+    fn judge(&mut self, seen: Seen) -> Looked {
+        let mut fresh = seen != self.judged;
         self.judged = seen;
         let refused = match read(&self.cert, &self.key) {
             // An error reading says nothing of what the files hold -- a
@@ -217,23 +369,23 @@ impl Watch {
                 (e, "read again at each look until they read")
             }
             Ok((cert, key)) => {
-                self.unread = false;
+                // Read at last: what they hold is said, though their
+                // stamps are those the failure to read them was said for.
+                fresh |= std::mem::take(&mut self.unread);
                 let digest = digest(&cert, &key);
                 if digest == self.digest {
-                    return;
+                    return Looked::Kept;
                 }
-                // Parsed by rustls on the accepting thread, which a panic
-                // would end, and every connection with it: one is a pair
-                // that does not serve, its message in the log by the hook.
+                // Parsed by rustls, which a panic would leave unsaid: one
+                // is a pair that does not serve, its message in the log by
+                // the hook.
                 let parsed =
                     std::panic::catch_unwind(|| serving(&cert, &key)).unwrap_or_else(|_| {
                         Err(fennec_tls::Error::Config("reading them panicked".into()))
                     });
                 match parsed {
                     Ok(server) => {
-                        self.server = server;
                         self.digest = digest;
-                        counts[Reload::Loaded as usize].fetch_add(1, Ordering::Relaxed);
                         crate::log!(
                             "--tls-cert {} and --tls-key {} changed: the pair they hold is \
                              served to the connections accepted from now on, those open \
@@ -241,23 +393,26 @@ impl Watch {
                             self.cert.display(),
                             self.key.display()
                         );
-                        return;
+                        #[cfg(any(unix, windows))]
+                        super::warn_if_open(&self.key.to_string_lossy());
+                        return Looked::Loaded(server);
                     }
                     Err(e) => (e.to_string(), "read again when they next change"),
                 }
             }
         };
-        if fresh {
-            let (e, again) = refused;
-            counts[Reload::Failed as usize].fetch_add(1, Ordering::Relaxed);
-            crate::log!(
-                "--tls-cert {} and --tls-key {} changed, and cannot be served: {e}. The pair \
-                 read before is served still; they are {again} (counted in /_metrics as a \
-                 failed reload)",
-                self.cert.display(),
-                self.key.display()
-            );
+        if !fresh {
+            return Looked::Kept;
         }
+        let (e, again) = refused;
+        crate::log!(
+            "--tls-cert {} and --tls-key {} changed, and cannot be served: {e}. The pair \
+             read before is served still; they are {again} (counted in /_metrics as a \
+             failed reload)",
+            self.cert.display(),
+            self.key.display()
+        );
+        Looked::Failed
     }
 }
 

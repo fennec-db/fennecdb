@@ -330,6 +330,25 @@ fn renamed_in(path: &Path, bytes: &[u8]) {
     std::fs::rename(&next, path).unwrap();
 }
 
+/// `path`'s modified time set an hour back, as `install -p` keeps a
+/// source's: a copy over it in place then moves that time whatever the
+/// file system's tick, where a rename and a copy a handshake apart can
+/// share every other part of a stamp (fennec-http's `tests/tls.rs`).
+fn an_hour_old(path: &Path) {
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    let back = std::time::SystemTime::now() - Duration::from_secs(3600);
+    f.set_modified(back).unwrap();
+}
+
+/// The pair in `cert` and `key`, every accept looking at its files and
+/// waiting for its look as long as a loaded machine takes one.
+fn watching(cert: &Path, key: &Path) -> Arc<Tls> {
+    let tls = Tls::from_pem_files(cert, key).unwrap();
+    let tls = tls.looking_every(Duration::ZERO);
+    tls.waiting_for_looks(Duration::from_secs(60));
+    Arc::new(tls)
+}
+
 /// A router serving HTTPS with `tls`, every accept looking at its files,
 /// and no node: what is asked of it here it answers itself.
 fn router_with(tls: &Arc<Tls>) -> u16 {
@@ -379,14 +398,15 @@ fn a_renewed_certificate_is_served_without_a_restart() {
     let (cert, key) = (dir.0.join("cert.pem"), dir.0.join("key.pem"));
     std::fs::write(&cert, cert_file("server.pem")).unwrap();
     std::fs::write(&key, cert_file("server.key")).unwrap();
-    let tls = Tls::from_pem_files(&cert, &key).unwrap();
-    let tls = Arc::new(tls.looking_every(Duration::ZERO));
+    let tls = watching(&cert, &key);
     let port = router_with(&tls);
     let mut before = dial(port);
     assert_eq!(before.get_ref().server_end_point().unwrap(), old);
 
     renamed_in(&cert, &cert_file("renewed.pem"));
     renamed_in(&key, &cert_file("renewed.key"));
+    an_hour_old(&cert);
+    an_hour_old(&key);
     assert_eq!(shown(port), new, "the renewal is not served");
     std::fs::write(&cert, cert_file("server.pem")).unwrap();
     std::fs::write(&key, cert_file("server.key")).unwrap();
@@ -414,8 +434,7 @@ fn a_broken_renewal_keeps_the_old_certificate() {
     let (cert, key) = (dir.0.join("cert.pem"), dir.0.join("key.pem"));
     std::fs::write(&cert, cert_file("server.pem")).unwrap();
     std::fs::write(&key, cert_file("server.key")).unwrap();
-    let tls = Tls::from_pem_files(&cert, &key).unwrap();
-    let tls = Arc::new(tls.looking_every(Duration::ZERO));
+    let tls = watching(&cert, &key);
     let port = router_with(&tls);
     let mut before = dial(port);
 

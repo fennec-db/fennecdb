@@ -41,12 +41,11 @@ pub const PLAIN_TO_TLS: &str =
 /// counted, once for both.
 #[cfg(feature = "tls")]
 pub struct Tls {
-    /// The pair served and what was last seen of its files: taken by the
-    /// accept loops alone, never by a handshake, which is handed the pair
-    /// its connection was accepted under ([`Served`]).
-    watch: std::sync::Mutex<renewal::Watch>,
-    /// The files' changes read again, by [`Reload`].
-    reloads: [AtomicU64; 2],
+    /// The pair served, its files and the looks at them: the pair taken by
+    /// the accept loops alone, never by a handshake, which is handed the
+    /// pair its connection was accepted under ([`Served`]), and the files
+    /// by a look on a thread of its own.
+    renewal: Arc<renewal::Renewal>,
     /// [`HANDSHAKE`] unless a test asks for less.
     pub handshake: Duration,
 }
@@ -72,7 +71,7 @@ pub enum Served {}
 #[cfg(feature = "tls")]
 mod renewal;
 #[cfg(feature = "tls")]
-pub use renewal::{Reload, LOOK_EVERY, RELOADS};
+pub use renewal::{Reload, LOOK_EVERY, LOOK_WITHIN, RELOADS};
 
 /// Why a listener's files were read again, as `outcome` labels it in
 /// `/_metrics`: none in a build without the `tls` feature.
@@ -95,8 +94,7 @@ impl Tls {
     #[cfg(feature = "tls")]
     pub fn from_pem_files(cert: &Path, key: &Path) -> Result<Tls, String> {
         Ok(Tls {
-            watch: std::sync::Mutex::new(renewal::Watch::open(cert, key)?),
-            reloads: [ZERO; 2],
+            renewal: renewal::Renewal::open(cert, key)?,
             handshake: HANDSHAKE,
         })
     }
@@ -110,19 +108,15 @@ impl Tls {
     /// hand its thread: the pair the files hold, looked at once in
     /// [`LOOK_EVERY`] at most and read again where they changed and stand
     /// still (docs/design/http.md#renewal); the pair served before where
-    /// what they hold now cannot be served. Never called by a handshake: a
-    /// look -- a stat of each file, a second -- runs on the accepting
-    /// thread, the lock taken by the accept loops alone.
+    /// what they hold now cannot be served, or where the look -- a stat of
+    /// each file, on a thread of its own -- is not done within
+    /// [`LOOK_WITHIN`]. Never called by a handshake: the lock is the
+    /// accept loops' alone, and no file's I/O is done under it.
     #[cfg(feature = "tls")]
     #[inline]
     pub fn served(&self) -> Served {
-        let mut watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
-        let now = std::time::Instant::now();
-        if now >= watch.next {
-            watch.look(now, &self.reloads);
-        }
         Served {
-            server: watch.server.clone(),
+            server: self.renewal.served(std::time::Instant::now()),
             handshake: self.handshake,
         }
     }
@@ -137,7 +131,7 @@ impl Tls {
     pub fn reloads(&self, why: Reload) -> u64 {
         #[cfg(feature = "tls")]
         {
-            self.reloads[why as usize].load(Ordering::Relaxed)
+            self.renewal.reloads[why as usize].load(Ordering::Relaxed)
         }
         #[cfg(not(feature = "tls"))]
         {
@@ -170,17 +164,42 @@ impl Tls {
     pub fn looking_every(self, every: Duration) -> Tls {
         #[cfg(feature = "tls")]
         {
-            {
-                let mut watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
-                watch.every = every;
-                watch.next = std::time::Instant::now() + every;
-            }
+            self.renewal.every(every);
             self
         }
         #[cfg(not(feature = "tls"))]
         {
             let _ = every;
             match self {}
+        }
+    }
+
+    /// The bound on an accept's wait for the look it began, for a test to
+    /// lengthen: on a loaded machine a look is never outwaited, so a
+    /// connection is served what that look read.
+    #[doc(hidden)]
+    pub fn waiting_for_looks(&self, within: Duration) {
+        #[cfg(feature = "tls")]
+        self.renewal.within(within);
+        #[cfg(not(feature = "tls"))]
+        {
+            let _ = within;
+            match *self {}
+        }
+    }
+
+    /// The next connection accepted looks at the files, however lately the
+    /// last look was, and the looks from it on judge the files' times by a
+    /// wall clock `ahead` of where it is: for a test to hold the interval
+    /// between two looks and a change's age as it needs them.
+    #[doc(hidden)]
+    pub fn look_at_next_accept(&self, ahead: Duration) {
+        #[cfg(feature = "tls")]
+        self.renewal.look_at_next_accept(ahead);
+        #[cfg(not(feature = "tls"))]
+        {
+            let _ = ahead;
+            match *self {}
         }
     }
 }
