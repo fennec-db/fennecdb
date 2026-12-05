@@ -4760,6 +4760,44 @@ an aarch64 read on a Mac says which workloads to look at and does not
 stand in for the job's: "green against v0.2.0" is this job's table on
 x86_64, and nothing else.
 
+*Won back* (2026-12-05, `31191956` and `72fb7481`). An open walks a file
+twice -- the survey, for the durable point and each index's last graph,
+then the load -- and each walk read every record's head twice:
+`whole_record` decoded it through `framed_at` to judge it, the
+collection's id held to a create's, and `record_at` decoded it again to
+make the record, the id held again. In the job's x86_64 profile of
+`file-open` (47334745339), 1,551.3 instructions a record: `get_uvarint`
+180.2 of them, four of its ten calls a record those second reads,
+`record_at` 226.0 with its calls, `Walk::next` 150.0 of its own. The walk
+now makes the record of the head it judged (`Rec::framed`), each check
+made once there; `record_at` keeps its own for a record handed whole -- a
+replica's apply, a feed's, a block's inner ones -- and its own making of
+the record, which made through `Rec::framed` was no longer inlined where
+a replica notes a block's records: `sync-apply` 403 instructions an op
+dearer on aarch64, none with the copy. The same profile has the load
+copying each data record's collection name to look the collection up
+(`load_data`): an allocation and a free a record, 306.2 instructions
+with the copy, the table's 2.0 heap calls a record. The load's `ById`
+holds the names apart from the collections, and lends the name now. On
+aarch64 (`perf_gate.py measure`, five runs a side, `rust:1.100.0-alpine`
+in Docker on an M1, valgrind 3.25.1): `file-open` 144,304,474 at main
+(c135fae2) and 93,229,253 after, -35.39% -- the walk 180 instructions a
+record fewer, the copy 331 -- its heap calls 200,119 to 119 and its
+bytes 3,779,191 to 3,679,191 (-2.65%); against v0.2.0 -34.76%; the other
+24 workloads within 0.04% of main's; the browser module 130 bytes larger,
+96 gzipped, 130 smaller under brotli. **The job is green against
+v0.2.0** (47551112118, dispatched with `base=v0.2.0` on `72fb7481`, the
+branch that won it back, both binaries naming rustc 1.100.0; 2 minutes
+26 seconds, 120 of them the counting): `file-open` 152,624,816 at the
+tag and 105,080,121 here, -31.15%, 1,050.8 instructions a record where
+the tag's are 1,526.2 -- 500.2 fewer than the first run's head, the walk
+172.0 of them (`record_at` 162.0 and `get_uvarint` 64.0 fewer,
+`Walk::next` 54.0 more) and the copy 328.2 (the allocator's 306.2,
+`load_data`'s own 22.0) -- its heap calls 200,110 to 119 and its bytes
+-2.63%. Every workload passes: 20 under the tag's count and five above
+it, the most `core-order` +0.36% (`core-near-filtered` +0.26%,
+`core-json-page` +0.24%, `core-near` +0.10%, `core-facet` +0.09%).
+
 *Why fennec-http's examples.* The program reaches every crate a request
 does and no more. In `fennec-bench`, its bundled SQLite, the MongoDB
 driver, tokio, PostgreSQL's and Redis's clients would be built twice a

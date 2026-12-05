@@ -2290,7 +2290,8 @@ impl Block {
 /// reads that head again: judged here and read again by [`record_at`] to
 /// make the record, each head was decoded and its collection held to a
 /// create's twice, in each of an open's two walks (the survey's and the
-/// load's): 4 calls of `get_uvarint` a record more.
+/// load's): 4 calls of `get_uvarint` a record more, 172 instructions of
+/// `file-open`'s 1 551 a record on x86_64 musl.
 fn whole_record<'a>(bytes: &'a [u8], pos: &mut usize, edge: usize) -> Result<Option<Rec<'a>>> {
     let at = *pos;
     let kind = bytes[at];
@@ -8627,7 +8628,7 @@ impl Database {
     ) -> Result<u64> {
         // The name borrowed from `by_id`, which the load holds apart from
         // the collections: copied, it was an allocation and a free a record,
-        // 300 instructions of `file-open`'s 1 551 a record on x86_64 musl.
+        // 306 instructions of `file-open`'s 1 551 a record on x86_64 musl.
         let name = by_id
             .get(&cid)
             .ok_or_else(|| Error::Corrupt(format!("unknown collection {cid}")))?;
