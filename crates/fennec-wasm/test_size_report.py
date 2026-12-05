@@ -348,9 +348,11 @@ class Natives(unittest.TestCase):
         # A RUSTUP_TOOLCHAIN the caller's shell exports, or rustup sets for a
         # `make` under its proxy: the head is built by its own toolchain
         # file all the same, and the note names that compiler, not the
-        # variable's.
+        # variable's. The fuzzer's dated nightly stands for it:
+        # tools/toolchain_check.py reads every toolchain a script names to
+        # rustup, this file's too, and takes no `stable`.
         run, calls = runner(refuse=None)
-        with mock.patch.dict(os.environ, RUSTUP_TOOLCHAIN="stable"), \
+        with mock.patch.dict(os.environ, RUSTUP_TOOLCHAIN="nightly-2026-11-01"), \
                 mock.patch.object(size, "measure_native", lambda path, root: measured((OPEN, 100))), \
                 mock.patch.object(size, "host", lambda: "aarch64-apple-darwin"), \
                 mock.patch.object(size, "pinned", lambda root: "1.100.0"):
