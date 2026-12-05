@@ -52,13 +52,12 @@ and the first sector after it that holds a byte is the next written entry's
 header. Every sector the walk takes for a header must be one as
 blklogwrites writes it (`header`), within the disk, and the chain from it
 must hold to the log's end: an entry's end, or a last entry the kill cut
-short, which is dropped.
-Anything else -- a sector that is neither a header nor zeros where one is
-due, a place never written further from the end than requests can be in
-flight, more of them than a queue holds, a count far past the entries -- is
-a log this script cannot place every entry of. It says so (`REPLAY could
-not rebuild ...`) and replays nothing: the rig's failure, never the
-server's, and never a disk rebuilt on a guess.
+short, which is dropped. Anything else -- a sector that is neither a header
+nor zeros where one is due, a place never written further from the end than
+requests can be in flight, more of them than a queue holds, a count far
+past the entries -- is a log this script cannot place every entry of. It
+says so (`REPLAY could not rebuild ...`) and replays nothing: the rig's
+failure, never the server's, and never a disk rebuilt on a guess.
 
 The writes left out are those whose places hold nothing: each was still on
 its way to the log when QEMU was killed, so the guest never saw it complete
