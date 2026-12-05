@@ -23,17 +23,25 @@
 //!                another's. The server read before the clients connected
 //!                (`base_*`) and with them: idle, `--settle` seconds after
 //!                the last answered; at a request a second, in the middle
-//!                of the measured window.
+//!                of the measured window. After the reading each connection
+//!                the clients hold asks once more (`held`, `held_errors`):
+//!                one the server dropped while it sat idle counts.
 //!   tenants      a `--dir` node of N tenants, each a copy of one made with
 //!                `--rows` rows under one index kind (`empty`: no
 //!                collection), installed as a router installs a tenant's
 //!                image; the node started again over them and read, then
 //!                each tenant opened by a read through its index, and read
-//!                again. Then started once more under `--max-memory` a
-//!                tenth of what the open tenants held (`/_admin/stats`),
-//!                every tenant opened again in turn: an open over the
-//!                ceiling closes idle tenants first, and the reading after
-//!                says what those closes gave back (`capped_*`).
+//!                again. Then started under `--max-memory` a tenth of what
+//!                the open tenants held (`/_admin/stats`), every tenant
+//!                opened again in turn: an open over the ceiling closes
+//!                idle tenants first, and the reading after says what the
+//!                ceiling holds the node to (`capped_*`). Then started
+//!                under an `--idle-close` longer than its opens take: every
+//!                tenant opened and the node read (`held_*`), every tenant
+//!                closed by the idle sweep -- the same close as
+//!                `--max-memory`'s (`Tenants::close`) -- and read again
+//!                (`closed_*`): what the closes gave back is one process's
+//!                fall (`given_back_kb`), never two processes' difference.
 //!   seed         fennec-server over a file of `--rows` rows, started again
 //!                over it and read; a replica's stream (`GET
 //!                /items/changes`, as `fennec_abi::sync` asks it) read to
@@ -46,30 +54,44 @@
 //! and its anonymous pages (`RssAnon`: the heap and the threads' stacks)
 //! and file pages (`RssFile`: the binary and the mapped database's pages
 //! read, none of them heap), the high-water mark (`VmHWM`) and threads;
-//! the descriptors in /proc/1/fd; and what the kernel charges the
-//! container's cgroup, memory.current and memory.stat's `anon`, `file`
-//! (the page cache of its files, mapped or read), `kernel` (kernel stacks,
-//! page tables, slab -- a socket's structures among them) and `sock` (its
-//! sockets' buffers). Never `docker stats`, which rounds and mixes them.
-//! The container is started with no health check, whose process would join
-//! the cgroup's charge every ten seconds.
+//! from /proc/1/smaps_rollup the anonymous pages that are 2 MiB huge pages
+//! (`AnonHugePages`), with the kernel's transparent huge page mode: under
+//! `always` a thread's 8 MiB stack can take one whole, and the anonymous
+//! set moves by them from run to run; the descriptors in /proc/1/fd; and
+//! what the kernel charges the container's cgroup, memory.current and
+//! memory.stat's `anon` (`anon_thp` the huge pages of it), `file` (the page
+//! cache charged here -- a page is charged to the cgroup that first read
+//! or wrote it, so a tenant's file another container installed is mapped
+//! here and charged there), `kernel` (kernel stacks, page tables, slab --
+//! a socket's structures among them) and `sock` (its sockets' buffers).
+//! `cg_held` is the charge less its page cache: the same whichever
+//! container touched a file first, the column a page quotes. Never `docker
+//! stats`, which rounds and mixes them. The container is started with no
+//! health check, whose process would join the cgroup's charge every ten
+//! seconds.
 //!
 //! What a page quotes is a slope: KB a connection is (the reading at the
 //! larger size - the reading at the smaller) / the sizes' difference,
-//! between the two largest sizes a run measured, and the line's intercept
-//! its value at none -- the server's own, beside the reading taken before
-//! any client connected. One size divided would count the server's own
-//! memory into every connection. The same for a tenant, by index kind.
-//! Each run's slope is a cell of its own (`<part>:<kind>:slope:<a>-<b>`),
-//! so the figure is the median of the runs' slopes.
+//! between two sizes a run measured next to each other, a cell each pair
+//! (`<part>:<kind>:slope:<a>-<b>`), so that a kind the VM cannot hold at
+//! the largest size still has the pair below it. The line's intercept is
+//! its value at none, which is not the server's own memory: the charge is
+//! not linear in connections, and between 1 000 and 10 000 the idle line's
+//! comes out below zero (2026-12-05). One size divided would count the
+//! server's own memory into every connection. The same for a tenant, by
+//! index kind. The figure is the median of the runs' slopes.
 //!
 //! A cell the machine cannot hold is skipped and says why: at a request a
 //! second a connection is a thread on each side, past the VM's
 //! `threads-max`; a tenants cell whose estimate from the size before it
-//! passes four fifths of the VM's memory. Each cell's lines go to
-//! `FENNECBENCH_RECORD` as measured (`record.rs`), family `capacity`, which
-//! the script appends to results/capacity.tsv through
-//! tools/bench_record.py; `capacity report <file>` prints the medians.
+//! passes four fifths of the VM's memory. A cell short of its bar -- every
+//! connection or tenant it asked for, no error (`judged`) -- is written
+//! whole with `failed` 1, which no median takes, and counts in no slope.
+//! Each cell's lines go to `FENNECBENCH_RECORD` as measured (`record.rs`),
+//! family `capacity`, which the script appends to results/capacity.tsv
+//! through tools/bench_record.py; `capacity report <file>` prints the
+//! medians as site/build.py takes them, and each figure a page quotes
+//! (`QUOTED`).
 
 #[path = "../record.rs"]
 mod record;
@@ -93,6 +115,28 @@ const ALPINE: &str =
 /// The rows of the collection a connection's requests read.
 const KV_ROWS: u64 = 1_000;
 
+/// The sizes a part measures unless told others: the script's defaults
+/// too (`CONNS`, `TENANTS`), which a test holds to these. 5 000 tenants is
+/// the size every kind fits in Docker Desktop's 4 GiB VM: 10 000 under
+/// `@text` or `@hnsw` does not, and without the size below it neither
+/// kind would have a slope at all.
+const CONN_SIZES: &str = "100,1000,10000";
+const TENANT_SIZES: &str = "1000,5000,10000";
+
+/// The figures the pages are to quote, each the median of its runs
+/// (docs/design/benchmarks.md#capacity, whose patterns name the same):
+/// KB an idle connection and KB an open tenant by kind, of the cgroup's
+/// charge less its page cache, between two sizes the default grid
+/// measures for every kind on this machine.
+const QUOTED: [(&str, &str); 6] = [
+    ("connections:idle:slope:1000-10000", "kb_cg_held"),
+    ("tenants:empty:slope:1000-5000", "kb_cg_held"),
+    ("tenants:hash:slope:1000-5000", "kb_cg_held"),
+    ("tenants:sorted:slope:1000-5000", "kb_cg_held"),
+    ("tenants:text:slope:1000-5000", "kb_cg_held"),
+    ("tenants:hnsw:slope:1000-5000", "kb_cg_held"),
+];
+
 /// The connections a tenants or seed agent opens at once.
 const PARALLEL: usize = 16;
 
@@ -102,27 +146,49 @@ const PARALLEL: usize = 16;
 const CLIENT_STACK: usize = 64 << 10;
 
 /// A reading of the server: its process's resident set in KB (all of it,
-/// anonymous, file-backed, the high-water mark), threads and descriptors
-/// from /proc, and what its cgroup is charged, in KB.
+/// anonymous, the huge pages of that, file-backed, the high-water mark),
+/// threads and descriptors from /proc, what its cgroup is charged, in KB,
+/// and the kernel's transparent huge page mode (`thp`: 0 never or none, 1
+/// madvise, 2 always).
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Look {
     rss: u64,
     anon: u64,
+    anon_huge: u64,
     file: u64,
     hwm: u64,
     threads: u64,
     fds: u64,
     cg: u64,
     cg_anon: u64,
+    cg_anon_thp: u64,
     cg_file: u64,
     cg_kernel: u64,
     cg_sock: u64,
+    thp: u64,
 }
 
 /// The shell a reading runs beside the server, `Look::parse`'s lines.
-const LOOK: &str = "cat /proc/1/status && echo fds: $(ls /proc/1/fd | wc -l) && \
+const LOOK: &str = "cat /proc/1/status && grep '^AnonHugePages:' /proc/1/smaps_rollup && \
+    echo thp: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null) && \
+    echo fds: $(ls /proc/1/fd | wc -l) && \
     cd /proc/1/root/sys/fs/cgroup && echo cg_current $(cat memory.current) && \
     sed 's/^/cg_/' memory.stat";
+
+/// The mode `/sys/kernel/mm/transparent_hugepage/enabled` brackets
+/// (`always [madvise] never`): 2 always, 1 madvise, 0 never or a kernel
+/// with none.
+fn thp_mode(text: &str) -> u64 {
+    let line = text
+        .lines()
+        .find_map(|l| l.strip_prefix("thp:"))
+        .unwrap_or("");
+    match line.split_whitespace().find(|w| w.starts_with('[')) {
+        Some("[always]") => 2,
+        Some("[madvise]") => 1,
+        _ => 0,
+    }
+}
 
 /// `<key>:<spaces><number>`, /proc/<pid>/status's shape.
 fn status_field(text: &str, key: &str) -> Option<u64> {
@@ -155,36 +221,53 @@ impl Look {
         Some(Look {
             rss: status_field(text, "VmRSS")?,
             anon: status_field(text, "RssAnon")?,
+            anon_huge: status_field(text, "AnonHugePages")?,
             file: status_field(text, "RssFile")?,
             hwm: status_field(text, "VmHWM")?,
             threads: status_field(text, "Threads")?,
             fds: status_field(text, "fds")?,
             cg: stat_field(text, "cg_current")? / 1024,
             cg_anon: stat_field(text, "cg_anon")? / 1024,
+            cg_anon_thp: stat_field(text, "cg_anon_thp").unwrap_or(0) / 1024,
             cg_file: stat_field(text, "cg_file")? / 1024,
             cg_kernel: kernel / 1024,
             cg_sock: stat_field(text, "cg_sock").unwrap_or(0) / 1024,
+            thp: thp_mode(text),
         })
     }
 
-    /// Its metrics, each name after `prefix`.
+    /// The cgroup's charge less its page cache: what the cgroup holds
+    /// that the kernel cannot drop, whoever first touched a file's pages.
+    fn cg_held(&self) -> u64 {
+        self.cg.saturating_sub(self.cg_file)
+    }
+
+    /// Its metrics, each name after `prefix`; the huge page mode, the
+    /// kernel's and not the reading's, once, unprefixed.
     fn values(&self, prefix: &str) -> Vec<(String, f64)> {
-        [
+        let mut v: Vec<(String, f64)> = [
             ("rss_kb", self.rss),
             ("anon_kb", self.anon),
+            ("anon_huge_kb", self.anon_huge),
             ("file_kb", self.file),
             ("hwm_kb", self.hwm),
             ("threads", self.threads),
             ("fds", self.fds),
             ("cg_kb", self.cg),
+            ("cg_held_kb", self.cg_held()),
             ("cg_anon_kb", self.cg_anon),
+            ("cg_anon_thp_kb", self.cg_anon_thp),
             ("cg_file_kb", self.cg_file),
             ("cg_kernel_kb", self.cg_kernel),
             ("cg_sock_kb", self.cg_sock),
         ]
         .iter()
         .map(|(k, v)| (format!("{prefix}{k}"), *v as f64))
-        .collect()
+        .collect();
+        if prefix.is_empty() {
+            v.push(("thp_mode".into(), self.thp as f64));
+        }
+        v
     }
 }
 
@@ -206,42 +289,109 @@ fn slope(points: &[(u64, f64)]) -> Option<(f64, f64)> {
 /// A reading's column by its name in a slope's metric.
 type Column = (&'static str, fn(&Look) -> u64);
 
-/// A run's slopes of a kind, a cell `<prefix>:<a>-<b>` of the two largest
-/// sizes: KB one more holds by each reading, and each line's intercept;
-/// threads and descriptors one more takes. `engine` is the engine's own
-/// count where there is one (`/_admin/stats`' memory, KB).
-fn slopes(prefix: &str, points: &[(u64, Look)], engine: &[(u64, f64)]) {
+/// Each two sizes measured next to each other, ascending.
+fn pairs(points: &[(u64, Look)]) -> Vec<(u64, u64)> {
     let mut sizes: Vec<u64> = points.iter().map(|p| p.0).collect();
     sizes.sort_unstable();
-    let [.., a, b] = sizes[..] else { return };
-    let mut v = Vec::new();
-    let by: [Column; 6] = [
+    sizes.dedup();
+    sizes.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+/// A run's slopes of a kind, a cell `<prefix>:<a>-<b>` for each two sizes
+/// measured next to each other (`pairs`): KB one more holds by each
+/// reading, and each line's intercept; threads and descriptors one more
+/// takes. `engine` is the engine's own count where there is one
+/// (`/_admin/stats`' memory, KB). What `slopes` writes.
+fn slope_cells(
+    prefix: &str,
+    points: &[(u64, Look)],
+    engine: &[(u64, f64)],
+) -> Vec<(String, Vec<(String, f64)>)> {
+    let by: [Column; 11] = [
         ("rss", |l| l.rss),
         ("anon", |l| l.anon),
+        ("anon_huge", |l| l.anon_huge),
+        ("file", |l| l.file),
         ("cg", |l| l.cg),
+        ("cg_held", Look::cg_held),
         ("cg_anon", |l| l.cg_anon),
+        ("cg_anon_thp", |l| l.cg_anon_thp),
+        ("cg_file", |l| l.cg_file),
         ("cg_kernel", |l| l.cg_kernel),
         ("cg_sock", |l| l.cg_sock),
     ];
-    for (name, f) in by {
-        let line: Vec<(u64, f64)> = points.iter().map(|(n, l)| (*n, f(l) as f64)).collect();
-        if let Some((s, i)) = slope(&line) {
-            v.push((format!("kb_{name}"), s));
-            v.push((format!("intercept_{name}_kb"), i));
-        }
-    }
     let each: [Column; 2] = [("threads_each", |l| l.threads), ("fds_each", |l| l.fds)];
-    for (name, f) in each {
-        let line: Vec<(u64, f64)> = points.iter().map(|(n, l)| (*n, f(l) as f64)).collect();
-        if let Some((s, _)) = slope(&line) {
-            v.push((name.to_string(), s));
+    let mut out = Vec::new();
+    for (a, b) in pairs(points) {
+        let two: Vec<&(u64, Look)> = points.iter().filter(|p| p.0 == a || p.0 == b).collect();
+        let line = |f: fn(&Look) -> u64| -> Vec<(u64, f64)> {
+            two.iter().map(|(n, l)| (*n, f(l) as f64)).collect()
+        };
+        let mut v = Vec::new();
+        for (name, f) in by {
+            if let Some((s, i)) = slope(&line(f)) {
+                v.push((format!("kb_{name}"), s));
+                v.push((format!("intercept_{name}_kb"), i));
+            }
+        }
+        for (name, f) in each {
+            if let Some((s, _)) = slope(&line(f)) {
+                v.push((name.to_string(), s));
+            }
+        }
+        let engine: Vec<(u64, f64)> = engine
+            .iter()
+            .copied()
+            .filter(|p| p.0 == a || p.0 == b)
+            .collect();
+        if let Some((s, i)) = slope(&engine) {
+            v.push(("kb_engine".into(), s));
+            v.push(("intercept_engine_kb".into(), i));
+        }
+        out.push((format!("{prefix}:{a}-{b}"), v));
+    }
+    out
+}
+
+/// A run's slopes of a kind, written; a kind left with one size or none
+/// said so, as no figure of it will be.
+fn slopes(prefix: &str, points: &[(u64, Look)], engine: &[(u64, f64)]) {
+    let cells = slope_cells(prefix, points, engine);
+    if cells.is_empty() {
+        eprintln!(
+            "{prefix}: no slope: {} size(s) measured, a slope takes two",
+            points.len()
+        );
+    }
+    for (cell, v) in cells {
+        put(&cell, &v);
+    }
+}
+
+/// A cell's lines as measured, and whether it counts in a slope: each of
+/// `want` (a metric and the value it must have) as it says. One short of
+/// it is written whole with `failed` 1 -- which no median takes, the
+/// report's or site/build.py's -- and counts in no slope.
+fn judged(
+    cell: &str,
+    mut v: Vec<(String, f64)>,
+    want: &[(&str, f64)],
+) -> (Vec<(String, f64)>, bool) {
+    let short = want.iter().find_map(
+        |&(k, w)| match v.iter().find(|(m, _)| m == k).map(|p| p.1) {
+            Some(got) if got == w => None,
+            Some(got) => Some(format!("{k} {got}, not {w}")),
+            None => Some(format!("no {k}")),
+        },
+    );
+    match short {
+        None => (v, true),
+        Some(why) => {
+            eprintln!("{cell}: failed: short of its bar: {why}");
+            v.push(("failed".into(), 1.0));
+            (v, false)
         }
     }
-    if let Some((s, i)) = slope(engine) {
-        v.push(("kb_engine".into(), s));
-        v.push(("intercept_engine_kb".into(), i));
-    }
-    put(&format!("{prefix}:{a}-{b}"), &v);
 }
 
 /// What `n` would hold, in KB of the cgroup's charge, from the largest
@@ -255,6 +405,13 @@ fn estimate(points: &[(u64, Look, Look)], n: u64) -> Option<u64> {
     }
     let each = look.cg.saturating_sub(base.cg) as f64 / *m as f64;
     Some(base.cg + (each * n as f64) as u64)
+}
+
+/// Whether an estimate of `kb` is past what a cell may take of a VM of
+/// `vm` KB: four fifths of it, the rest the kernel's, the clients' and
+/// the readings'.
+fn too_big(kb: u64, vm: u64) -> bool {
+    vm > 0 && kb > vm / 5 * 4
 }
 
 /// The cell's lines, as measured, and the same on stdout for the log.
@@ -726,10 +883,11 @@ impl Clients {
         }
     }
 
-    /// Their stdin ended: they close every connection and say `done`.
-    fn finish(mut self) -> Result<(), String> {
+    /// Their stdin ended: each connection they hold asks once more, and
+    /// they close every one and say `done <held> <failed>`.
+    fn finish(mut self) -> Result<Vec<u64>, String> {
         self.stdin.take();
-        self.expect("done", Duration::from_secs(300)).map(|_| ())
+        self.expect("done", Duration::from_secs(300))
     }
 }
 
@@ -841,7 +999,7 @@ impl Drop for Watch {
 // ------------------------------------------------------------ the parts
 
 fn connections(a: &Args) -> bool {
-    let sizes = a.sizes("sizes", "100,1000,10000");
+    let sizes = a.sizes("sizes", CONN_SIZES);
     let modes = a.list("modes", "idle,rate");
     let (warmup, seconds, settle) = (a.num("warmup", 5), a.num("seconds", 30), a.num("settle", 3));
     let most = sizes.last().copied().unwrap_or(0);
@@ -869,8 +1027,17 @@ fn connections(a: &Args) -> bool {
             }
             match connection_cell(&kit, mode, n, most, warmup, seconds, settle) {
                 Ok((values, look)) => {
+                    // Every connection asked for, open and still answered
+                    // after the reading, and no error: the bar at 10 000.
+                    let all_n = n as f64;
+                    let want = [("connected", all_n), ("held", all_n), ("errors", 0.0)];
+                    let (values, counts) = judged(&cell, values, &want);
                     put(&cell, &values);
-                    points.push((n, look));
+                    if counts {
+                        points.push((n, look));
+                    } else {
+                        all = false;
+                    }
                 }
                 Err(e) => {
                     failed(&cell, &e);
@@ -944,23 +1111,23 @@ fn connection_cell(
         ("connect_ms".into(), open_ms as f64),
     ];
     let look;
+    let mut req_errors = 0;
     if rate == "0" {
         sleep(settle);
         look = kit.look()?;
-        v.push(("errors".into(), errors as f64));
     } else {
         // In the middle of the measured window.
         sleep(warmup + seconds / 2);
         look = kit.look()?;
         let l = c.expect("latency", Duration::from_secs(warmup + seconds + 600))?;
-        let [count, req_errors, p50, p99, p999, max] = l[..] else {
+        let [count, e, p50, p99, p999, max] = l[..] else {
             return Err(format!("`latency` said {l:?}"));
         };
+        req_errors = e;
         v.extend(
             [
                 ("requests", count),
-                ("request_errors", req_errors),
-                ("errors", errors + req_errors),
+                ("request_errors", e),
                 ("p50_us", p50),
                 ("p99_us", p99),
                 ("p999_us", p999),
@@ -969,14 +1136,27 @@ fn connection_cell(
             .map(|(k, x)| (k.to_string(), x as f64)),
         );
     }
-    c.finish()?;
+    // Each connection the clients still hold asks once more: an idle one
+    // the server dropped is an error too, which its first answer hid.
+    let done = c.finish()?;
+    let [held, held_errors] = done[..] else {
+        return Err(format!("`done` said {done:?}"));
+    };
+    v.extend(
+        [
+            ("held", held),
+            ("held_errors", held_errors),
+            ("errors", errors + req_errors + held_errors),
+        ]
+        .map(|(k, x)| (k.to_string(), x as f64)),
+    );
     v.extend(look.values(""));
     v.extend(base.values("base_"));
     Ok((v, look))
 }
 
 fn tenants(a: &Args) -> bool {
-    let sizes = a.sizes("sizes", "1000,10000");
+    let sizes = a.sizes("sizes", TENANT_SIZES);
     let kinds = a.list("kinds", "empty,hash,sorted,text,hnsw");
     let (rows, dim, settle) = (a.num("rows", 1000), a.num("dim", 32), a.num("settle", 3));
     for k in &kinds {
@@ -992,7 +1172,7 @@ fn tenants(a: &Args) -> bool {
             let cell = format!("tenants:{kind}:{n}");
             println!("{} {cell}", now());
             if let Some(kb) = estimate(&points, n) {
-                if vm > 0 && kb > vm / 5 * 4 {
+                if too_big(kb, vm) {
                     skipped(
                         &cell,
                         &format!(
@@ -1010,9 +1190,24 @@ fn tenants(a: &Args) -> bool {
             }
             match tenant_cell(&kit, kind, n, rows, dim, settle) {
                 Ok((values, look, base, mem)) => {
+                    // Every tenant opened and open at once, every one
+                    // closed by the idle sweep, and no error.
+                    let all_n = n as f64;
+                    let want = [
+                        ("opened", all_n),
+                        ("open", all_n),
+                        ("held_open", all_n),
+                        ("closed_open", 0.0),
+                        ("errors", 0.0),
+                    ];
+                    let (values, counts) = judged(&cell, values, &want);
                     put(&cell, &values);
-                    points.push((n, look, base));
-                    engine.push((n, mem));
+                    if counts {
+                        points.push((n, look, base));
+                        engine.push((n, mem));
+                    } else {
+                        all = false;
+                    }
                 }
                 Err(e) => {
                     failed(&cell, &e);
@@ -1040,17 +1235,17 @@ fn tenant_cell(
     let node = [
         "--dir",
         "/data/node",
-        "--idle-close",
-        "0",
         "--sync",
         "250",
         "--max-connections",
         "512",
     ];
+    // No tenant closed for its idleness but in the pass that measures it.
+    let open_node = [&node[..], &["--idle-close", "0"]].concat();
     let addr = kit.addr();
     let (n_s, rows_s, dim_s) = (n.to_string(), rows.to_string(), dim.to_string());
     let long = Duration::from_secs(3600);
-    kit.start(&node, true)?;
+    kit.start(&open_node, true)?;
     let t = Instant::now();
     kit.agent(
         &[
@@ -1068,12 +1263,12 @@ fn tenant_cell(
     )?;
     // Its shutdown checkpoints the graph into the file the copies are of.
     kit.stop();
-    kit.start(&node, true)?;
+    kit.start(&open_node, true)?;
     let made = kit.agent(&["tenant-copies", "--addr", &addr, "--count", &n_s], long)?;
     let file_bytes = said(&made, "copied")?.get(1).copied().unwrap_or(0);
     let setup_s = t.elapsed().as_secs();
     kit.stop();
-    kit.start(&node, true)?;
+    kit.start(&open_node, true)?;
     sleep(settle);
     let base = kit.look()?;
     let open_args = [
@@ -1090,7 +1285,7 @@ fn tenant_cell(
     let opened = kit.agent(&open_args, long)?;
     let o = said(&opened, "opened")?;
     let s = said(&opened, "stats")?;
-    let (&[ok, errors, open_ms], &[_, disk, memory, open]) = (&o[..], &s[..]) else {
+    let (&[ok, errors, open_ms], &[_, disk, memory, open, _]) = (&o[..], &s[..]) else {
         return Err(format!("`opened` said {o:?}, `stats` {s:?}"));
     };
     sleep(settle);
@@ -1103,25 +1298,59 @@ fn tenant_cell(
     // -- or in flight, and none was closed (2026-12-05).
     let ceiling = ((memory / 10) >> 20).max(1);
     let c_s = ceiling.to_string();
-    let mut capped_node = node.to_vec();
-    capped_node.extend(["--max-memory", &c_s]);
+    let capped_node = [&open_node[..], &["--max-memory", c_s.as_str()]].concat();
     kit.start(&capped_node, true)?;
     let mut in_turn = open_args.to_vec();
     in_turn.extend(["--parallel", "1"]);
     let again = kit.agent(&in_turn, long)?;
     let o2 = said(&again, "opened")?;
     let s2 = said(&again, "stats")?;
-    let (&[_, errors2, _], &[_, _, memory2, open2]) = (&o2[..], &s2[..]) else {
+    let (&[_, errors2, _], &[_, _, memory2, open2, _]) = (&o2[..], &s2[..]) else {
         return Err(format!("`opened` said {o2:?}, `stats` {s2:?}"));
     };
     sleep(settle);
     let capped = kit.look()?;
     kit.stop();
-    let held = look.rss.saturating_sub(base.rss) as f64;
+    // What closing gives back, in one process: a node every tenant opens
+    // in, read with all of them open, then read again once the idle sweep
+    // closed every one -- the close `--max-memory`'s ceiling makes too
+    // (`Tenants::close`). The capped node above never held them all, so
+    // its set beside the first node's says what the ceiling saves, not
+    // what a close gives back. The idleness outlasts the opens twice and
+    // the reading after them, which the node's stats confirm: every tenant
+    // still open after the reading (`held_open`).
+    let idle = 2 * open_ms.div_ceil(1000) + settle + 15;
+    let idle_s = idle.to_string();
+    let closing_node = [&node[..], &["--idle-close", idle_s.as_str()]].concat();
+    kit.start(&closing_node, true)?;
+    sleep(settle);
+    let before = kit.look()?;
+    let opened3 = kit.agent(&open_args, long)?;
+    let o3 = said(&opened3, "opened")?;
+    let [_, errors3, _] = o3[..] else {
+        return Err(format!("`opened` said {o3:?}"));
+    };
+    sleep(settle);
+    let held = kit.look()?;
+    let stats = |extra: &[&str], within: u64| -> Result<Vec<u64>, String> {
+        let mut a = vec!["tenant-stats", "--addr", addr.as_str()];
+        a.extend_from_slice(extra);
+        let out = kit.agent(&a, Duration::from_secs(within + 120))?;
+        said(&out, "stats")
+    };
+    let s3 = stats(&[], 0)?;
+    let within = (idle + 120).to_string();
+    let s4 = stats(&["--open", "0", "--within", &within], idle + 120)?;
+    let (&[_, _, _, held_open, _], &[_, _, _, closed_open, close_ms]) = (&s3[..], &s4[..]) else {
+        return Err(format!("`stats` said {s3:?}, then {s4:?}"));
+    };
+    sleep(settle);
+    let closed = kit.look()?;
+    kit.stop();
     let mut v: Vec<(String, f64)> = [
         ("opened", ok),
         ("open", open),
-        ("errors", errors + errors2),
+        ("errors", errors + errors2 + errors3),
         ("open_ms", open_ms),
         ("setup_s", setup_s),
         ("file_bytes", file_bytes),
@@ -1130,19 +1359,43 @@ fn tenant_cell(
         ("max_memory_mib", ceiling),
         ("capped_open", open2),
         ("capped_engine_kb", memory2 >> 10),
+        ("idle_close_s", idle),
+        ("held_open", held_open),
+        ("closed_open", closed_open),
+        ("close_ms", close_ms),
     ]
     .map(|(k, x)| (k.to_string(), x as f64))
     .to_vec();
-    v.push(("given_back_kb".into(), look.rss as f64 - capped.rss as f64));
-    // What the closes would give back if every byte a tenant held went
-    // back to the system with it.
-    v.push((
-        "would_give_kb".into(),
-        held * (1.0 - open2 as f64 / n.max(1) as f64),
-    ));
+    // The fall, one process's: its set and its anonymous pages with every
+    // tenant open less the same once every one closed; and what it would
+    // be if every byte a tenant held went back to the system with it.
+    let fall = |f: fn(&Look) -> u64, from: &Look, to: &Look| f(from) as f64 - f(to) as f64;
+    v.extend([
+        ("given_back_kb".to_string(), fall(|l| l.rss, &held, &closed)),
+        (
+            "given_back_anon_kb".to_string(),
+            fall(|l| l.anon, &held, &closed),
+        ),
+        (
+            "given_back_cg_held_kb".to_string(),
+            fall(Look::cg_held, &held, &closed),
+        ),
+        ("would_give_kb".to_string(), fall(|l| l.rss, &held, &before)),
+        (
+            "would_give_anon_kb".to_string(),
+            fall(|l| l.anon, &held, &before),
+        ),
+        (
+            "would_give_cg_held_kb".to_string(),
+            fall(Look::cg_held, &held, &before),
+        ),
+    ]);
     v.extend(look.values(""));
     v.extend(base.values("base_"));
     v.extend(capped.values("capped_"));
+    v.extend(before.values("close_base_"));
+    v.extend(held.values("held_"));
+    v.extend(closed.values("closed_"));
     Ok((v, look, base, (memory >> 10) as f64))
 }
 
@@ -1214,51 +1467,82 @@ fn seed_cell(kit: &Kit, rows: u64, settle: u64) -> Result<Vec<(String, f64)>, St
 
 // ------------------------------------------------------------ the report
 
-fn median(v: &mut [f64]) -> f64 {
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    }
+/// The entries of `superseded.tsv` that are this family's: a run and the
+/// leading fields of the cells it no longer counts for.
+fn superseded(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            (f.next()? == FAMILY).then_some(())?;
+            Some((f.next()?.to_string(), f.next()?.to_string()))
+        })
+        .collect()
 }
 
 /// The medians of each cell's metrics over the runs in a results file
-/// (`run commit machine date family cell metric value`).
-fn medians(text: &str) -> BTreeMap<(String, String), (f64, usize)> {
-    let mut all: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
+/// (`run commit machine date family cell metric value`), as site/build.py
+/// takes the figure a page quotes (`results_medians`): a run's metric
+/// measured again counts once, as its last line; a run's cell whose last
+/// `failed` or `env_failed` is 1 counts in none, nor one `superseded.tsv`
+/// names by its leading fields; of an even number of runs the upper of the
+/// two middle ones. With how many runs each rests on.
+fn medians(text: &str, gone: &[(String, String)]) -> BTreeMap<(String, String), (f64, usize)> {
+    let named = |run: &str, cell: &str| {
+        gone.iter().any(|(r, c)| {
+            r == run
+                && cell
+                    .strip_prefix(c.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        })
+    };
+    // (cell, metric, run) -> its last value, as written.
+    let mut latest: BTreeMap<(String, String, String), String> = BTreeMap::new();
     for l in text.lines().skip(1) {
         let f: Vec<&str> = l.split('\t').collect();
-        if f.len() != 8 || f[4] != FAMILY {
+        if f.len() != 8 || f[4] != FAMILY || named(f[0], f[5]) {
             continue;
         }
-        if let Ok(x) = f[7].parse::<f64>() {
-            all.entry((f[5].to_string(), f[6].to_string()))
-                .or_default()
-                .push(x);
+        latest.insert((f[5].into(), f[6].into(), f[0].into()), f[7].into());
+    }
+    let failed: Vec<(String, String)> = latest
+        .iter()
+        .filter(|((_, m, _), v)| {
+            (m == "failed" || m == "env_failed") && matches!(v.trim(), "1" | "1.0")
+        })
+        .map(|((c, _, r), _)| (c.clone(), r.clone()))
+        .collect();
+    let mut runs: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
+    for ((cell, metric, run), v) in latest {
+        if failed.iter().any(|(c, r)| *c == cell && *r == run) {
+            continue;
+        }
+        if let Ok(x) = v.trim().parse::<f64>() {
+            runs.entry((cell, metric)).or_default().push(x);
         }
     }
-    all.into_iter()
+    runs.into_iter()
         .map(|(k, mut v)| {
-            let n = v.len();
-            (k, (median(&mut v), n))
+            v.sort_by(f64::total_cmp);
+            (k, (v[v.len() / 2], v.len()))
         })
         .collect()
 }
 
 fn report(path: &str) {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
-    let m = medians(&text);
+    let gone = std::path::Path::new(path).with_file_name("superseded.tsv");
+    let gone = superseded(&std::fs::read_to_string(gone).unwrap_or_default());
+    let m = medians(&text, &gone);
     println!("cell\tmetric\tmedian\truns");
     for ((cell, metric), (x, n)) in &m {
         println!("{cell}\t{metric}\t{x:.1}\t{n}");
     }
     println!("\nwhat a page would quote (medians of the runs' slopes):");
-    for ((cell, metric), (x, n)) in &m {
-        let quoted = ["kb_cg", "kb_anon", "kb_rss", "kb_engine"].contains(&metric.as_str());
-        if cell.contains(":slope:") && quoted {
-            println!("  {cell}  {metric} = {x:.1} KB each ({n} runs)");
+    for (cell, metric) in QUOTED {
+        match m.get(&(cell.to_string(), metric.to_string())) {
+            Some((x, n)) => println!("  {cell}  {metric} = {x:.1} KB each ({n} runs)"),
+            None => println!("  {cell}  {metric}: no run measured it"),
         }
     }
 }
@@ -1640,8 +1924,27 @@ fn clients(a: &Args) {
     let _ = std::io::stdout().flush();
     // Held until the host has read the server: its stdin's end.
     let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    // Then each asks once more, 64 at a time: a connection the server
+    // closed while it sat idle fails here, where nothing else would count
+    // it.
+    let count = held.len();
+    let lost: usize = std::thread::scope(|s| {
+        let auth = &auth;
+        let hands: Vec<_> = held
+            .chunks_mut(count.div_ceil(64).max(1))
+            .map(|part| {
+                s.spawn(move || {
+                    part.iter_mut()
+                        .enumerate()
+                        .map(|(i, c)| usize::from(!get_by_id(c, auth, i as u64 % KV_ROWS + 1)))
+                        .sum::<usize>()
+                })
+            })
+            .collect();
+        hands.into_iter().map(|h| h.join().unwrap()).sum()
+    });
     drop(held);
-    println!("done");
+    println!("done {count} {lost}");
 }
 
 /// A connection's requests, one a period from `first`: the time of each
@@ -1779,6 +2082,7 @@ fn agent(args: &[String]) {
         "tenant-template" => tenant_template(&a, &auth, &admin),
         "tenant-copies" => tenant_copies(&a, &admin),
         "tenant-open" => tenant_open(&a, &auth, &admin),
+        "tenant-stats" => tenant_stats(&a, &admin),
         "seed-load" => {
             let mut c = Conn::open(resolve(&a.need("addr")), Duration::from_secs(600))
                 .unwrap_or_else(|e| fail(&e.to_string()));
@@ -1975,19 +2279,38 @@ fn tenant_open(a: &Args, auth: &str, admin: &str) {
             .fold((0, 0), |x, y| (x.0 + y.0, x.1 + y.1))
     });
     println!("opened {ok} {errors} {}", t.elapsed().as_millis());
+    tenant_stats(a, admin);
+}
+
+/// The node's `/_admin/stats`, `stats <tenants> <disk> <memory> <open>
+/// <ms>`: at once, or once `open` is `--open`, asked every 100 ms for
+/// `--within` seconds at most -- the stats as they were then, whichever
+/// came first, for the host to judge.
+fn tenant_stats(a: &Args, admin: &str) {
+    let to = resolve(&a.need("addr"));
+    let until = a.0.get("open").map(|_| a.num("open", 0));
+    let within = Duration::from_secs(a.num("within", 0));
     let mut c = Conn::open(to, Duration::from_secs(60)).unwrap_or_else(|e| fail(&e.to_string()));
-    let stats = wanted(
-        c.call("GET", "/_admin/stats", admin, "application/json", b""),
-        &[200],
-        "/_admin/stats",
-    );
-    println!(
-        "stats {} {} {} {}",
-        json_num(&stats, "tenants"),
-        json_num(&stats, "disk"),
-        json_num(&stats, "memory"),
-        json_num(&stats, "open")
-    );
+    let t = Instant::now();
+    loop {
+        let stats = wanted(
+            c.call("GET", "/_admin/stats", admin, "application/json", b""),
+            &[200],
+            "/_admin/stats",
+        );
+        let open = json_num(&stats, "open");
+        if until.is_none_or(|k| k == open) || t.elapsed() >= within {
+            println!(
+                "stats {} {} {} {open} {}",
+                json_num(&stats, "tenants"),
+                json_num(&stats, "disk"),
+                json_num(&stats, "memory"),
+                t.elapsed().as_millis()
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn seed_read(a: &Args, auth: &str) {
@@ -2068,12 +2391,14 @@ mod tests {
 
     const STATUS: &str = "Name:\tfennec-server\nVmHWM:\t   52000 kB\nVmRSS:\t   41000 kB\n\
         RssAnon:\t   30000 kB\nRssFile:\t   11000 kB\nRssShmem:\t       0 kB\nThreads:\t105\n\
+        AnonHugePages:\t   12288 kB\nthp: [always] madvise never\n\
         fds: 212\ncg_current 104857600\ncg_anon 52428800\ncg_file 31457280\n\
-        cg_file_mapped 1048576\ncg_kernel 20971520\ncg_kernel_stack 1638400\ncg_sock 524288\n";
+        cg_kernel 20971520\ncg_kernel_stack 1638400\ncg_sock 524288\n\
+        cg_anon_thp 12582912\ncg_file_mapped 1048576\n";
 
     /// A reading's columns, each from its own line: mutated to read
-    /// `RssFile` as the anonymous set, or `cg_file_mapped` as the page
-    /// cache, it fails.
+    /// `RssFile` as the anonymous set, `cg_file_mapped` as the page cache,
+    /// or no huge pages at all, it fails.
     #[test]
     fn a_reading_takes_each_column_from_its_own_line() {
         let l = Look::parse(STATUS).unwrap();
@@ -2082,17 +2407,21 @@ mod tests {
             Look {
                 rss: 41_000,
                 anon: 30_000,
+                anon_huge: 12_288,
                 file: 11_000,
                 hwm: 52_000,
                 threads: 105,
                 fds: 212,
                 cg: 102_400,
                 cg_anon: 51_200,
+                cg_anon_thp: 12_288,
                 cg_file: 30_720,
                 cg_kernel: 20_480,
                 cg_sock: 512,
+                thp: 2,
             }
         );
+        assert_eq!(l.cg_held(), 102_400 - 30_720);
         // A kernel whose memory.stat has no total: its parts summed.
         let older = STATUS.replace("cg_kernel 20971520\n", "cg_pagetables 1048576\n");
         assert_eq!(
@@ -2100,6 +2429,22 @@ mod tests {
             (1_638_400 + 1_048_576) / 1024
         );
         assert!(Look::parse("cg_current 1\n").is_none());
+        // A reading with no huge page line read nothing: the column is not
+        // a zero it never measured.
+        assert!(Look::parse(&STATUS.replace("AnonHugePages", "Anon")).is_none());
+        // The mode the kernel brackets, and none where it has no file.
+        assert_eq!(thp_mode("thp: always [madvise] never\n"), 1);
+        assert_eq!(thp_mode("thp: always madvise [never]\n"), 0);
+        assert_eq!(thp_mode("thp:\n"), 0);
+        let v = l.values("held_");
+        assert!(v
+            .iter()
+            .any(|(k, x)| k == "held_anon_huge_kb" && *x == 12_288.0));
+        assert!(v
+            .iter()
+            .any(|(k, x)| k == "held_cg_held_kb" && *x == 71_680.0));
+        assert!(!v.iter().any(|(k, _)| k.contains("thp_mode")));
+        assert!(l.values("").contains(&("thp_mode".into(), 2.0)));
     }
 
     /// A slope is between the two largest sizes, its intercept the line at
@@ -2188,22 +2533,166 @@ mod tests {
         assert!(read_answer(&mut &cut[..], &mut buf).is_err());
     }
 
-    /// The report's medians are each cell's over its runs, of its family
-    /// alone.
+    /// The report's medians are site/build.py's (`results_medians`): of
+    /// two runs the upper middle, a run's metric measured again as its last
+    /// line, a run's cell marked failed or superseded in none, another
+    /// family's in none. Mutated to average the two middle runs, to keep
+    /// every line of a run, or to keep a failed cell, it fails.
     #[test]
-    fn the_report_takes_each_cells_median_over_its_runs() {
-        let text = "run\tcommit\tmachine\tdate\tfamily\tcell\tmetric\tvalue\n\
-            c1\tx\tm\td\tcapacity\tconnections:idle:slope:1000-10000\tkb_cg\t40\n\
-            c2\tx\tm\td\tcapacity\tconnections:idle:slope:1000-10000\tkb_cg\t36\n\
-            c3\tx\tm\td\tcapacity\tconnections:idle:slope:1000-10000\tkb_cg\t50\n\
-            c1\tx\tm\td\tycsb\tconnections:idle:slope:1000-10000\tkb_cg\t1\n";
-        let m = medians(text);
-        let key = (
-            "connections:idle:slope:1000-10000".to_string(),
-            "kb_cg".to_string(),
+    fn the_report_takes_each_cells_median_as_the_site_does() {
+        let head = "run\tcommit\tmachine\tdate\tfamily\tcell\tmetric\tvalue\n";
+        let line = |run: &str, cell: &str, metric: &str, v: &str| {
+            format!("{run}\tx\tm\td\tcapacity\t{cell}\t{metric}\t{v}\n")
+        };
+        let c = "connections:idle:slope:1000-10000";
+        let key = (c.to_string(), "kb_cg".to_string());
+        // Two runs, 40 and 50: the upper of the middle, as the site's.
+        let two = format!(
+            "{head}{}{}",
+            line("c1", c, "kb_cg", "40"),
+            line("c2", c, "kb_cg", "50")
         );
-        assert_eq!(m[&key], (40.0, 3));
-        assert_eq!(m.len(), 1);
+        assert_eq!(medians(&two, &[])[&key], (50.0, 2));
+        // c2 measured again, 50 then 90: once, as its last.
+        let again = format!("{two}{}", line("c2", c, "kb_cg", "90"));
+        assert_eq!(medians(&again, &[])[&key], (90.0, 2));
+        let three = format!("{again}{}", line("c3", c, "kb_cg", "36"));
+        assert_eq!(medians(&three, &[])[&key], (40.0, 3));
+        // c2's cell failed (its last `failed` 1): none of its metrics count.
+        let failed = format!("{three}{}", line("c2", c, "failed", "1"));
+        assert_eq!(medians(&failed, &[])[&key], (40.0, 2));
+        assert!(!medians(&failed, &[]).contains_key(&(c.to_string(), "failed".to_string())));
+        // An environment's failure of the cell; a run superseded by the
+        // cell's leading fields, whole ones; another family's line.
+        let env = format!("{three}{}", line("c3", c, "env_failed", "1.0"));
+        assert_eq!(medians(&env, &[])[&key], (90.0, 2));
+        let gone = superseded(
+            "family\trun\tcell\twhy\ncapacity\tc1\tconnections:idle\tx\nycsb\tc2\tconnections\tx\n",
+        );
+        assert_eq!(gone, [("c1".to_string(), "connections:idle".to_string())]);
+        assert_eq!(medians(&three, &gone)[&key], (90.0, 2));
+        let near = [("c2".to_string(), "connections:id".to_string())];
+        assert_eq!(medians(&three, &near)[&key], (40.0, 3));
+        let other = format!("{two}c9\tx\tm\td\tycsb\t{c}\tkb_cg\t1\n");
+        assert_eq!(medians(&other, &[]).len(), 1);
+    }
+
+    /// The default grid gives every kind a slope a page quotes on Docker
+    /// Desktop's VM here (3 918 MB): a tenant's charge at 1 000 tenants, KB
+    /// (2026-12-05: `@text` 456 and `@hnsw` 392 between 10 and 100, the
+    /// larger of the two runs; `@hash` 263, `@sorted` 74, empty 62), grown
+    /// size by size as the run estimates and skips. Mutated to the grid of
+    /// 1 000 and 10 000 alone, `@text` and `@hnsw` skip their second size
+    /// and have no slope at all.
+    #[test]
+    fn the_default_grid_writes_every_quoted_figure_on_this_vm() {
+        let script = include_str!("../../ycsb/run-capacity.sh");
+        assert!(script.contains(&format!("\nTENANTS=${{TENANTS:-{TENANT_SIZES}}}\n")));
+        assert!(script.contains(&format!("\nCONNS=${{CONNS:-{CONN_SIZES}}}\n")));
+        let vm = 3_918 << 10;
+        let base = Look {
+            cg: 688,
+            ..Look::default()
+        };
+        let mut written: Vec<String> = Vec::new();
+        for (kind, each) in [
+            ("empty", 62),
+            ("hash", 263),
+            ("sorted", 74),
+            ("text", 456),
+            ("hnsw", 392),
+        ] {
+            let mut points: Vec<(u64, Look, Look)> = Vec::new();
+            for n in TENANT_SIZES.split(',').map(|s| s.parse::<u64>().unwrap()) {
+                if estimate(&points, n).is_some_and(|kb| too_big(kb, vm)) {
+                    continue;
+                }
+                let at = Look {
+                    cg: base.cg + each * n,
+                    ..base
+                };
+                points.push((n, at, base));
+            }
+            let looks: Vec<(u64, Look)> = points.iter().map(|p| (p.0, p.1)).collect();
+            let prefix = format!("tenants:{kind}:slope");
+            written.extend(slope_cells(&prefix, &looks, &[]).into_iter().map(|c| c.0));
+        }
+        let conns: Vec<u64> = CONN_SIZES.split(',').map(|s| s.parse().unwrap()).collect();
+        let looks: Vec<(u64, Look)> = conns.iter().map(|&n| (n, Look::default())).collect();
+        written.extend(
+            slope_cells("connections:idle:slope", &looks, &[])
+                .into_iter()
+                .map(|c| c.0),
+        );
+        for (cell, _) in QUOTED {
+            assert!(
+                written.iter().any(|w| w == cell),
+                "{cell}: none of {written:?}"
+            );
+        }
+    }
+
+    /// A slope a cell for each two sizes next to each other, and the
+    /// charge less its page cache the same whichever container first
+    /// touched a file: at 5 000 this container read the files' pages
+    /// first (`cg_file` 900 000), at 1 000 another had. Mutated to the
+    /// two largest sizes alone, 1 000-5 000 is never written; to `cg` for
+    /// `cg_held`, the page cache's circumstance is counted as tenants.
+    #[test]
+    fn a_slope_for_each_two_sizes_and_the_charge_less_its_page_cache() {
+        let at = |n: u64, file: u64| Look {
+            cg: 1_000 + 300 * n + file,
+            cg_file: file,
+            rss: 2_000 + 500 * n,
+            ..Look::default()
+        };
+        let points = [
+            (10_000, at(10_000, 1_800_000)),
+            (1_000, at(1_000, 0)),
+            (5_000, at(5_000, 900_000)),
+        ];
+        let cells = slope_cells("tenants:x:slope", &points, &[(1_000, 10.0), (5_000, 50.0)]);
+        let names: Vec<&str> = cells.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(
+            names,
+            ["tenants:x:slope:1000-5000", "tenants:x:slope:5000-10000"]
+        );
+        let get = |cell: usize, k: &str| cells[cell].1.iter().find(|(m, _)| m == k).map(|p| p.1);
+        assert_eq!(get(0, "kb_cg_held"), Some(300.0));
+        assert_eq!(get(0, "intercept_cg_held_kb"), Some(1_000.0));
+        assert_eq!(get(0, "kb_cg"), Some(525.0));
+        assert_eq!(get(1, "kb_cg_held"), Some(300.0));
+        assert_eq!(get(0, "kb_rss"), Some(500.0));
+        // The engine's count, of the pair it has both sizes of alone.
+        assert_eq!(get(0, "kb_engine"), Some(0.01));
+        assert_eq!(get(1, "kb_engine"), None);
+        assert!(slope_cells("p", &points[..1], &[]).is_empty());
+    }
+
+    /// A cell short of its bar is written whole, `failed` 1, and counts in
+    /// no slope; one that meets it is as measured. Mutated to pass every
+    /// cell, a connection the server dropped would enter the figure.
+    #[test]
+    fn a_cell_short_of_its_bar_is_failed_and_in_no_slope() {
+        let v = |held: f64, errors: f64| -> Vec<(String, f64)> {
+            vec![
+                ("connected".into(), 100.0),
+                ("held".into(), held),
+                ("errors".into(), errors),
+            ]
+        };
+        let want = [("connected", 100.0), ("held", 100.0), ("errors", 0.0)];
+        let (good, counts) = judged("c", v(100.0, 0.0), &want);
+        assert!(counts);
+        assert_eq!(good, v(100.0, 0.0));
+        for bad in [v(99.0, 0.0), v(100.0, 1.0)] {
+            let (out, counts) = judged("c", bad.clone(), &want);
+            assert!(!counts);
+            assert_eq!(out.len(), bad.len() + 1);
+            assert_eq!(out.last(), Some(&("failed".to_string(), 1.0)));
+        }
+        let (_, counts) = judged("c", vec![("connected".into(), 100.0)], &want);
+        assert!(!counts, "a metric the bar names and the cell lacks");
     }
 
     /// Every kind has its field, document and read; the documents are JSON

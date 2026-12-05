@@ -4,9 +4,9 @@
 # file-backed apart, and its cgroup's charge, kernel and sockets apart --
 # threads and descriptors, and a request's p99, with CONNS connections held
 # idle and sending a request a second each; on a `--dir` node, TENANTS open
-# tenants empty and under each index kind of KINDS, ROWS rows each, and
-# what `--max-memory`'s closes give back; and the peak of a SEED_ROWS-row
-# sync seed, a replica's stream read in parts. Everything runs in Docker's
+# tenants empty and under each index kind of KINDS, ROWS rows each, what
+# `--max-memory` holds the node to and what closing them gives back; and
+# the peak of a SEED_ROWS-row sync seed, a replica's stream read in parts. Everything runs in Docker's
 # VM: the server in a container, its clients in another on a network of
 # their own -- never this machine's loopback, whose ports many clients ran
 # out on 2026-10-25, cutting every program here off the network.
@@ -18,12 +18,15 @@
 #   crates/fennec-bench/ycsb/run-capacity.sh --self-test
 #
 # from the repository's root, on a machine doing nothing else. Defaults:
-# 100, 1 000 and 10 000 connections, idle and at a request a second; 1 000
-# and 10 000 tenants of 1 000 rows; a 1 000 000-row seed; three runs. Each
-# setting is an environment variable:
+# 100, 1 000 and 10 000 connections, idle and at a request a second; 1 000,
+# 5 000 and 10 000 tenants of 1 000 rows -- 5 000 the size `@text` and
+# `@hnsw` fit in Docker Desktop's 4 GiB VM, whose slope from 1 000 is the
+# one the pages quote for every kind; a 1 000 000-row seed; three runs.
+# Each setting is an environment variable (src/bin/capacity.rs's
+# CONN_SIZES and TENANT_SIZES are these, a test holding the two alike):
 #
 #   CONNS=100,1000,10000 MODES=idle,rate CELL_SECONDS=30 WARMUP=5 SETTLE=3
-#   TENANTS=1000,10000 KINDS=empty,hash,sorted,text,hnsw ROWS=1000 DIM=32
+#   TENANTS=1000,5000,10000 KINDS=empty,hash,sorted,text,hnsw ROWS=1000 DIM=32
 #   SEED_ROWS=1000000 PARTS=connections,tenants,seed RUNS=3 GAP=60 RUN=cap
 #   QUIET_LOAD=4 RESULTS=crates/fennec-bench/results
 #   ENV_LOAD_WAIT=900 ENV_EVERY=30 (ycsb/env-check.sh)
@@ -32,8 +35,10 @@
 # (`skipped`): at a request a second a connection is a thread on each
 # side, refused past the VM's threads-max; a tenants cell is estimated from
 # the size before it and refused past four fifths of the VM's memory. A
-# cell that failed says so (`failed`), the others of its part measured
-# still. The lines go to RESULTS/capacity.tsv, family `capacity`, through
+# kind left with one size measured has no slope, and the run says so. A
+# cell that failed says so (`failed`) -- one short of its bar too, every
+# connection or tenant asked for and no error -- the others of its part
+# measured still. The lines go to RESULTS/capacity.tsv, family `capacity`, through
 # tools/bench_record.py as each part ends -- as measured, the run's id
 # RUN<n> -- and `./target/release/capacity report
 # crates/fennec-bench/results/capacity.tsv` prints the medians and the
@@ -55,7 +60,7 @@
 # is named p7-<its pid>-* -- containers, the network, the volumes -- so
 # that a run never removes another's, and removed when it ends, however it
 # ends: `kill <its pid>` stops it cleanly, the lines of the cells measured
-# so far kept (`--self-test` holds the trap to it with toys).
+# so far kept (`--self-test` holds the trap's stops with toys, not this).
 set -eu
 cd "$(dirname "$0")/../../.."
 ENV_PREFIX=p7
@@ -82,7 +87,7 @@ MODES=${MODES:-idle,rate}
 CELL_SECONDS=${CELL_SECONDS:-30}
 WARMUP=${WARMUP:-5}
 SETTLE=${SETTLE:-3}
-TENANTS=${TENANTS:-1000,10000}
+TENANTS=${TENANTS:-1000,5000,10000}
 KINDS=${KINDS:-empty,hash,sorted,text,hnsw}
 ROWS=${ROWS:-1000}
 DIM=${DIM:-32}
