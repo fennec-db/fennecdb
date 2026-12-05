@@ -41,10 +41,11 @@ before it is on disk, to what that promises instead: a thread more reads
 fsync has covered, and notes each page as it comes. Every write a page held
 must be there after the cut; an acknowledged write may be gone only if no
 page held it, and only if it was answered within 250 ms and two syncs' own
-time of the cut, a fixed bound (`SYNC_OWN`); no page may come later than
-`GAP_CEILING` after the one before it, nor the cut after the last; and the
-pages must come every 250 ms and a median sync's own time (`SYNC_MEDIAN`)
-at the median (`Check.window`). None of these numbers is read from the
+time of the cut, a fixed bound (`SYNC_OWN`); no acknowledged write may wait
+for a page more than `GAP_CEILING` past the one before it, nor at the cut
+past the last -- an idle stretch, with no write to sync, is no late sync;
+and the pages must come every 250 ms and a median sync's own time
+(`SYNC_MEDIAN`) at the median (`Check.window`). None of these numbers is read from the
 pages being judged. What the cut kept is a prefix of the writes, by the
 change each was answered as.
 The load leaves out the spills and the compacts there: its durability is
@@ -133,7 +134,13 @@ SYNC_MEDIAN = 0.1
 # by as much as the turn (34 ms at most over the ten cuts, the longest gap
 # 427 ms). A second is four times the interval and more than twice the
 # longest gap seen, so a gap past it is no runner's slow moment but a sync
-# 750 ms late: a syncer stopped or stuck.
+# 750 ms late: a syncer stopped or stuck. A gap counts only while an
+# acknowledged write waited through it, from the later of the page before
+# and the first acknowledged write that page had not handed over: a server
+# with nothing to sync hands no page over, and run 47567460066's first cut
+# read tenant `d`'s first two pages 1 304 ms apart, its writers' first
+# write answered 1 029 ms after the first page and handed over 275 ms later
+# (`Check.window`).
 GAP_CEILING = 1.0
 # How far behind the node's tip the standby may be at a cut: it is held to
 # the node only as far as it had followed it, so one far behind would pass
@@ -686,23 +693,43 @@ class Check:
         any write in flight (`window` checks them against its bound)."""
         return self.handover()[1]
 
+    def placed(self):
+        """Each acknowledged write's answer and the page that handed it
+        over: (the index of the first page reaching the change it landed as,
+        or the number of pages if none did, the time of its answer)."""
+        nexts = [p["next"] for p in self.pages]
+        for q, e in self.acked.items():
+            seq = e.get("seq")
+            if seq is None or self.sent[q]["op"] == "k":
+                continue
+            yield bisect.bisect_left(nexts, seq), e["t"]
+
     def handover(self):
         """How long each acknowledged write took to reach the disk, from its
         answer to the first page reaching the change it landed as (unsorted),
         and how many no page had reached when the cut came."""
         lags = []
         unsynced = 0
-        nexts = [p["next"] for p in self.pages]
-        for q, e in self.acked.items():
-            seq = e.get("seq")
-            if seq is None or self.sent[q]["op"] == "k":
-                continue
-            k = bisect.bisect_left(nexts, seq)
-            if k == len(nexts):
+        for k, t in self.placed():
+            if k == len(self.pages):
                 unsynced += 1
             else:
-                lags.append(max(0.0, self.pages[k]["at"] - e["t"]))
+                lags.append(max(0.0, self.pages[k]["at"] - t))
         return lags, unsynced
+
+    def waiting(self):
+        """When an acknowledged write began to wait for each page: for page
+        k, the earliest answer of a write it or a later page handed over --
+        one the page before it had not -- and last, of a write no page had
+        handed over at the cut; None where no such write was answered."""
+        first = [None] * (len(self.pages) + 1)
+        for k, t in self.placed():
+            if first[k] is None or t < first[k]:
+                first[k] = t
+        for k in range(len(self.pages) - 1, -1, -1):
+            if first[k + 1] is not None and (first[k] is None or first[k + 1] < first[k]):
+                first[k] = first[k + 1]
+        return first
 
     def in_flight(self):
         """The writes in flight at the cut: sent no later than the host's
@@ -938,13 +965,17 @@ class Check:
         -- the host's clock read before the kill, earlier than the guest's
         end, and at the write's answer, later than its landing, only shorten
         the span measured. And each page came once a sync was done, `ms` and
-        its own time after the one before: no gap between pages, after the
-        first acknowledged write or before the cut is past `GAP_CEILING`,
-        or a sync came late, and at the median they came `ms` and
-        `SYNC_MEDIAN` apart at most, or the syncer was slowed. No bound is
-        read from the pages: one read from them grew with the stall it was
-        to find. What the cut kept is a prefix of the writes: no write it
-        took landed before one it kept."""
+        its own time after the one before, while a write waited for it: no
+        acknowledged write waited for a page more than `GAP_CEILING` past
+        the page before it -- or past its own answer, if that came later --
+        nor at the cut past the last page, or a sync came late; and at the
+        median the pages came `ms` and `SYNC_MEDIAN` apart at most, or the
+        syncer was slowed. A server with nothing to sync hands no page over,
+        so a gap counts only from the first acknowledged write the page
+        before it had not handed over: an idle stretch is no late sync. No
+        bound is read from the pages: one read from them grew with the stall
+        it was to find. What the cut kept is a prefix of the writes: no
+        write it took landed before one it kept."""
         a = self.args
         if self.cut_at is None:
             return
@@ -954,12 +985,24 @@ class Check:
             self.fail(f"the /_changes reader was handed {len(ats)} page(s): nothing to hold the window to")
             return
         gaps = [y - x for x, y in zip(ats, ats[1:])]
-        spans = [(g, f"between pages {i} and {i + 1}") for i, g in enumerate(gaps, 1)]
-        writes = [e["t"] for q, e in self.acked.items() if self.sent[q]["op"] != "k"]
-        if writes:
-            spans.insert(0, (ats[0] - min(writes), "from the first acknowledged write to the first page"))
-        spans.append((cut - ats[-1], "from the last page to the cut"))
-        longest = max(spans)
+        # Each stretch a write may wait through -- to the first page, between
+        # two, from the last to the cut -- counted from the later of its start
+        # and the first acknowledged write that waited through it, if any did.
+        first = self.waiting()
+        stretches = [(None, ats[0], first[0], None, "from the first acknowledged write to the first page")]
+        stretches += [
+            (x, y, first[i], f"between pages {i} and {i + 1}", f"between pages {i} and {i + 1}, from the first acknowledged write after page {i}")
+            for i, (x, y) in enumerate(zip(ats, ats[1:]), 1)
+        ]
+        stretches.append((ats[-1], cut, first[-1], "from the last page to the cut", "from the first acknowledged write after the last page to the cut"))
+        spans = []
+        idle = []
+        for start, end, w, whole, after in stretches:
+            if w is not None and w < end:
+                spans.append((end - w, after) if start is None or w > start else (end - start, whole))
+            if start is not None and end - start > GAP_CEILING and (w is None or w > start):
+                idle.append((end - start, end - w if w is not None and w < end else 0.0, whole))
+        longest = max(spans, default=(0.0, "no acknowledged write waited for a page"))
         late = [s for s in spans if s[0] > GAP_CEILING]
         if late:
             self.fail(
@@ -986,6 +1029,12 @@ class Check:
                 f"an acknowledged write handed over {lags[len(lags) // 2] * 1000:.0f} ms after its answer (median), "
                 f"{lags[min(len(lags) - 1, len(lags) * 99 // 100)] * 1000:.0f} ms at p99, {lags[-1] * 1000:.0f} ms at most; "
                 f"{unsynced} acknowledged writes not handed over before the cut"
+            )
+        if idle:
+            g, waited, where = max(idle)
+            print(
+                f"IDLE {len(idle)} gap(s) past the ceiling that no acknowledged write waited through whole, "
+                f"the longest {g * 1000:.0f} ms {where}, of which one waited {waited * 1000:.0f} ms"
             )
         lost = sorted(self.lost, key=lambda x: x[0])
         span = cut - lost[0][0] if lost else 0.0

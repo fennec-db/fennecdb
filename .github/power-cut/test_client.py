@@ -11,10 +11,15 @@ stopped 3 s before the cut, one that syncs every second, one every half
 second and one stuck for a second and a half in the middle each fail --
 the first two the cases PR #627's review found the window's bound, read
 from the pages being judged, letting pass (bounds of 3 058 and 1 708 ms;
-3 050 and 1 707 here). A cut with no write in flight fails as the rig's
-(under `--sync 250` only if no acknowledged write was unsynced either),
-and so does a standby far behind the node; one at its tip counts what a
-promotion at the cut would have lost. Under `--sync 250` a node's standby
+3 050 and 1 707 here). A gap with no acknowledged write waiting is no late
+sync: an early page and an idle second before the writes, as run
+47567460066's tenant `d` met them, and the writers idle mid-load, each
+pass; a syncer stuck at the load's start, after such an idle second, for
+two slow syncs back to back as run 45788961922's node met them, and after
+writes answered while a sync was under way each fail. A cut with no write
+in flight fails as the rig's (under `--sync 250` only if no acknowledged
+write was unsynced either), and so does a standby far behind the node;
+one at its tip counts what a promotion at the cut would have lost. Under `--sync 250` a node's standby
 is held from when a write was on disk, the first page reaching it: one at
 the last sync, or a sync behind, passes, and one lacking what was on disk
 2 s before the cut fails. The standard library alone, as client.py:
@@ -51,22 +56,27 @@ class Rows:
         return []
 
 
-def load(interval, own, until, stop=None, stall=None, slow=None, every=0.004):
+def load(interval, own, until, stop=None, stall=None, slow=None, every=0.004, begin=0.0, pause=None):
     """A cut's events and what the cut kept, for a syncer that sleeps
     `interval` after each sync, takes every write landed by then and hands
     its page over `own` later -- taking none from `stop` seconds into the
     load, none from `stall[0]` to `stall[1]`, and the first sync taking its
-    writes from each of `slow`'s seconds in its own time. A single put is answered
-    every `every` s from the load's start to the cut, `until` s in, each the
-    next change; one more is sent as QEMU is killed, and never answered.
-    The cut keeps every write a sync took whose page came before it."""
+    writes from each of `slow`'s seconds in its own time; a sync with nothing
+    to take hands no page over. A single put is answered every `every` s from
+    `begin` s into the load to the cut, `until` s in, none from `pause[0]`
+    to `pause[1]`, each the next change; one more is sent as QEMU is killed,
+    and never answered. The cut keeps every write a sync took whose page
+    came before it."""
     cut_at = T0 + until
     killed = cut_at + 0.002
     ev = [{"ev": "start", "cut": CUT, "t": T0}]
     acks = []
     n = 0
-    t = T0 + every
+    t = T0 + begin + every
     while t < cut_at:
+        if pause and pause[0] <= t - T0 < pause[1]:
+            t = T0 + pause[1]
+            continue
         n += 1
         i = CUT * client.BASE + n
         ev.append({"ev": "send", "op": "s", "q": n, "id": i, "t": round(t, 4)})
@@ -107,6 +117,14 @@ def load(interval, own, until, stop=None, stall=None, slow=None, every=0.004):
         take = at + interval
     rows = [{"id": i, "w": "s", "c": CUT, "p": client.text("s", i, n=client.SINGLE_LEN)} for _, i in kept]
     return ev, rows, cut_at, killed
+
+
+def early(ev, at=0.0255):
+    """The reader's first page `at` s into the load, holding none of its
+    writes: what was on disk before them, as run 47567460066's first cut
+    handed tenant `d` the setup's five changes 25.5 ms in."""
+    page = {"ev": "durable", "sent": T0 + 0.0085, "at": T0 + at, "next": 0, "seq": 0, "w": [], "t": T0 + at}
+    return ev[:1] + [page] + ev[1:]
 
 
 class Cut:
@@ -231,6 +249,80 @@ class Window(unittest.TestCase):
         bad = c.window(rows)
         self.assertFalse(has(bad, "past the window"), bad)
         self.assertTrue(has(bad, "a late sync: 1 gap(s)") and has(bad, "between pages"), bad)
+
+    def test_an_idle_second_after_an_early_page_passes(self):
+        # Run 47567460066's first cut, tenant `d`: the reader's first page
+        # 25 ms in, holding none of the load's writes, the writers' first
+        # write answered a second after it, and the next page 243 ms after
+        # that -- pages 1.37 s apart, and no acknowledged write waited
+        # through more than a sync of it. A server with nothing to sync
+        # hands no page over.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 9.0, begin=1.15)
+        c = Cut(self, early(ev), cut_at, killed)
+        pages = [p["at"] for p in c.check.pages]
+        self.assertGreater(pages[1] - pages[0], client.GAP_CEILING)
+        self.assertEqual(c.window(rows), [], c.out.getvalue())
+        self.assertIn("IDLE 1 gap(s) past the ceiling that no acknowledged write waited through whole", c.out.getvalue())
+        self.assertIn("1372 ms between pages 1 and 2, of which one waited 243 ms", c.out.getvalue())
+
+    def test_writers_idle_mid_load_pass(self):
+        # No write sent for 1.5 s mid-load, the syncer on time: no page
+        # while there is nothing to sync, and no write waited for one.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 9.0, pause=(4.0, 5.5))
+        c = Cut(self, ev, cut_at, killed)
+        pages = [p["at"] for p in c.check.pages]
+        self.assertGreater(max(y - x for x, y in zip(pages, pages[1:])), client.GAP_CEILING)
+        self.assertEqual(c.window(rows), [], c.out.getvalue())
+        self.assertIn("IDLE 1 gap(s)", c.out.getvalue())
+
+    def test_a_syncer_stuck_at_the_start_fails(self):
+        # The first sync 1.5 s after the first write's answer.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 9.0, stall=(0.0, 1.5))
+        c = Cut(self, ev, cut_at, killed)
+        bad = c.window(rows)
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)") and has(bad, "1503 ms from the first acknowledged write to the first page"), bad)
+
+    def test_a_syncer_stuck_after_an_early_page_fails(self):
+        # Run 47567460066's shape, the syncer stuck as the writes began: the
+        # first write answered 1.15 s in waited 1.65 s for its page, and the
+        # idle second before it excuses none of that.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 9.0, begin=1.15, stall=(1.0, 2.8))
+        c = Cut(self, early(ev), cut_at, killed)
+        bad = c.window(rows)
+        self.assertTrue(
+            has(bad, "a late sync: 1 gap(s)")
+            and has(bad, "1654 ms between pages 1 and 2, from the first acknowledged write after page 1"),
+            bad,
+        )
+
+    def test_two_slow_syncs_back_to_back_on_the_node_fail(self):
+        # Run 45788961922's fourth cut, tenant `a`: a sync of half a second,
+        # then one of 950 ms -- pages 1.2 s apart, and a write answered just
+        # after the first took its writes handed over 1.7 s after its answer.
+        # Every write waited from the page before, so the whole gap counts.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 22.0, slow={15.0: 0.5, 15.7: 0.95})
+        c = Cut(self, ev, cut_at, killed)
+        bad = c.window(rows)
+        self.assertAlmostEqual(max(c.check.handover()[0]), 1.7, delta=0.005)
+        self.assertFalse(has(bad, "past the window"), bad)
+        self.assertTrue(has(bad, "a late sync: 1 gap(s) past the ceiling of 1000 ms, the longest 1200 ms between pages"), bad)
+
+    def test_a_write_answered_during_a_sync_then_a_stall_fails(self):
+        # Writes answered while a 200 ms sync was under way, after it took
+        # its writes and before its page; then none for 1.6 s, and the next
+        # sync 1.3 s late. Those writes waited for a page through the whole
+        # gap, from before the page that began it: no write answered after
+        # that page shortens it.
+        ev, *_ = load(0.25, 0.008, 6.0, slow={3.0: 0.2})
+        page = next(e["at"] for e in ev if e["ev"] == "durable" and e["at"] > T0 + 3.0)
+        take = page - 0.2 - T0
+        ev, rows, cut_at, killed = load(
+            0.25, 0.008, 8.0, slow={3.0: 0.2}, pause=(take + 0.1, take + 1.7), stall=(take + 0.3, take + 1.75)
+        )
+        c = Cut(self, ev, cut_at, killed)
+        bad = c.window(rows)
+        self.assertGreater(max(c.check.handover()[0]), 1.7)
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)") and has(bad, "1558 ms between pages"), bad)
 
     def test_a_write_a_page_held_gone_fails(self):
         ev, rows, cut_at, killed = load(0.25, 0.008, 6.0)
