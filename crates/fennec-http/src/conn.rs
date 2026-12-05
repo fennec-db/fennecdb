@@ -34,11 +34,18 @@ pub const HANDSHAKE: Duration = Duration::from_secs(10);
 pub const PLAIN_TO_TLS: &str =
     "this port speaks HTTPS alone (--tls-cert): ask it at https:// rather than http://";
 
-/// A listener's certificate chain and key (`--tls-cert`, `--tls-key`), and
-/// the bound on a handshake.
+/// A listener's certificate chain and key (`--tls-cert`, `--tls-key`), read
+/// again as their files change ([`Tls::served`]), and the bound on a
+/// handshake. Shared by the listeners that serve it -- the HTTP one and
+/// `--metrics` -- so the files are looked at, and a change said and
+/// counted, once for both.
 #[cfg(feature = "tls")]
 pub struct Tls {
-    server: fennec_tls::Server,
+    /// The pair served, its files and the looks at them: the pair taken by
+    /// the accept loops alone, never by a handshake, which is handed the
+    /// pair its connection was accepted under ([`Served`]), and the files
+    /// by a look on a thread of its own.
+    renewal: Arc<renewal::Renewal>,
     /// [`HANDSHAKE`] unless a test asks for less.
     pub handshake: Duration,
 }
@@ -46,6 +53,37 @@ pub struct Tls {
 /// A build without the `tls` feature has no TLS: no value of it.
 #[cfg(not(feature = "tls"))]
 pub enum Tls {}
+
+/// What a connection accepted now is served: the pair its listener's files
+/// held as the accept loop looked ([`Tls::served`]), and the bound on its
+/// handshake. Handed to the connection's thread with its socket, so no
+/// handshake waits on a look or a lock.
+#[cfg(feature = "tls")]
+pub struct Served {
+    server: fennec_tls::Server,
+    handshake: Duration,
+}
+
+/// A build without the `tls` feature serves no pair.
+#[cfg(not(feature = "tls"))]
+pub enum Served {}
+
+#[cfg(feature = "tls")]
+mod renewal;
+#[cfg(feature = "tls")]
+pub use renewal::{Reload, LOOK_EVERY, LOOK_WITHIN, RELOADS};
+
+/// Why a listener's files were read again, as `outcome` labels it in
+/// `/_metrics`: none in a build without the `tls` feature.
+#[cfg(not(feature = "tls"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reload {
+    Loaded = 0,
+    Failed = 1,
+}
+
+#[cfg(not(feature = "tls"))]
+pub const RELOADS: [(Reload, &str); 2] = [(Reload::Loaded, "loaded"), (Reload::Failed, "failed")];
 
 impl Tls {
     /// The certificate chain and key in two PEM files, refused -- naming
@@ -55,11 +93,8 @@ impl Tls {
     /// protocol it did not ask for.
     #[cfg(feature = "tls")]
     pub fn from_pem_files(cert: &Path, key: &Path) -> Result<Tls, String> {
-        let server = fennec_tls::Server::from_pem_files(cert, key)
-            .map_err(|e| e.to_string())?
-            .alpn(&[b"http/1.1"]);
         Ok(Tls {
-            server,
+            renewal: renewal::Renewal::open(cert, key)?,
             handshake: HANDSHAKE,
         })
     }
@@ -67,6 +102,42 @@ impl Tls {
     #[cfg(not(feature = "tls"))]
     pub fn from_pem_files(_: &Path, _: &Path) -> Result<Tls, String> {
         Err("this build has no TLS: it was built without the `tls` feature".into())
+    }
+
+    /// What a connection accepted now is served, for its accept loop to
+    /// hand its thread: the pair the files hold, looked at once in
+    /// [`LOOK_EVERY`] at most and read again where they changed and stand
+    /// still (docs/design/http.md#renewal); the pair served before where
+    /// what they hold now cannot be served, or where the look -- a stat of
+    /// each file, on a thread of its own -- is not done within
+    /// [`LOOK_WITHIN`]. Never called by a handshake: the lock is the
+    /// accept loops' alone, and no file's I/O is done under it.
+    #[cfg(feature = "tls")]
+    #[inline]
+    pub fn served(&self) -> Served {
+        Served {
+            server: self.renewal.served(std::time::Instant::now()),
+            handshake: self.handshake,
+        }
+    }
+
+    #[cfg(not(feature = "tls"))]
+    pub fn served(&self) -> Served {
+        match *self {}
+    }
+
+    /// The files' changes read again for `why`: [`Reload::Loaded`] or
+    /// [`Reload::Failed`], counted once a change.
+    pub fn reloads(&self, why: Reload) -> u64 {
+        #[cfg(feature = "tls")]
+        {
+            self.renewal.reloads[why as usize].load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "tls"))]
+        {
+            let _ = why;
+            match *self {}
+        }
     }
 
     /// The bound on a handshake, for a test to shorten.
@@ -83,6 +154,52 @@ impl Tls {
         {
             let _ = within;
             match self {}
+        }
+    }
+
+    /// The time between two looks at the files, for a test to make zero:
+    /// every connection's accept looks, and a change is judged at once
+    /// (`renewal::decide`).
+    #[doc(hidden)]
+    pub fn looking_every(self, every: Duration) -> Tls {
+        #[cfg(feature = "tls")]
+        {
+            self.renewal.every(every);
+            self
+        }
+        #[cfg(not(feature = "tls"))]
+        {
+            let _ = every;
+            match self {}
+        }
+    }
+
+    /// The bound on an accept's wait for the look it began, for a test to
+    /// lengthen: on a loaded machine a look is never outwaited, so a
+    /// connection is served what that look read.
+    #[doc(hidden)]
+    pub fn waiting_for_looks(&self, within: Duration) {
+        #[cfg(feature = "tls")]
+        self.renewal.within(within);
+        #[cfg(not(feature = "tls"))]
+        {
+            let _ = within;
+            match *self {}
+        }
+    }
+
+    /// The next connection accepted looks at the files, however lately the
+    /// last look was, and the looks from it on judge the files' times by a
+    /// wall clock `ahead` of where it is: for a test to hold the interval
+    /// between two looks and a change's age as it needs them.
+    #[doc(hidden)]
+    pub fn look_at_next_accept(&self, ahead: Duration) {
+        #[cfg(feature = "tls")]
+        self.renewal.look_at_next_accept(ahead);
+        #[cfg(not(feature = "tls"))]
+        {
+            let _ = ahead;
+            match *self {}
         }
     }
 }
@@ -449,12 +566,13 @@ pub enum Conn {
 impl Conn {
     /// `stream` as a connection: itself where `tls` is `None`, else once
     /// its handshake is done within [`Tls::handshake`], on the calling
-    /// thread -- the connection's own. `None` where it failed, timed out,
-    /// or was not TLS: a plain HTTP request is answered 400
+    /// thread -- the connection's own -- with the pair its accept loop
+    /// handed it ([`Tls::served`]). `None` where it failed, timed out, or
+    /// was not TLS: a plain HTTP request is answered 400
     /// ([`PLAIN_TO_TLS`]) in the clear and its connection ended as a
     /// refused one is, other bytes closed on.
     #[inline]
-    pub fn open(stream: TcpStream, tls: Option<&Tls>) -> Option<Conn> {
+    pub fn open(stream: TcpStream, tls: Option<Served>) -> Option<Conn> {
         match tls {
             None => Some(Conn::Plain(stream)),
             Some(tls) => Conn::secured(stream, tls),
@@ -462,14 +580,14 @@ impl Conn {
     }
 
     #[cfg(not(feature = "tls"))]
-    fn secured(_: TcpStream, tls: &Tls) -> Option<Conn> {
-        match *tls {}
+    fn secured(_: TcpStream, tls: Served) -> Option<Conn> {
+        match tls {}
     }
 
     #[cfg(feature = "tls")]
     #[cold]
     #[inline(never)]
-    fn secured(stream: TcpStream, tls: &Tls) -> Option<Conn> {
+    fn secured(stream: TcpStream, tls: Served) -> Option<Conn> {
         use std::time::Instant;
         let deadline = Instant::now() + tls.handshake;
         // The first byte, looked at before rustls reads it: a handshake's
@@ -1274,7 +1392,7 @@ mod tests {
             let _ = wait.recv_timeout(Duration::from_secs(30));
         });
         let (stream, _) = listener.accept().unwrap();
-        let conn = Conn::open(stream, Some(&tls)).expect("a handshake done");
+        let conn = Conn::open(stream, Some(tls.served())).expect("a handshake done");
         let Conn::Tls(t) = &conn else {
             panic!("a connection over TLS opened plain")
         };

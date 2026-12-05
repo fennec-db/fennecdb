@@ -230,6 +230,12 @@
   ],
   "type": "counter"
  },
+ "fennec_tls_reloads_total": {
+  "labels": [
+   "outcome"
+  ],
+  "type": "counter"
+ },
  "fennec_trace_spans_dropped_total": {
   "labels": [
    "reason"

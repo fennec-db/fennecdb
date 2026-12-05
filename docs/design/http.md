@@ -2327,7 +2327,8 @@ listener, a `--dir` node's and the router's take a certificate chain and
 its key (PEM; PKCS#8, PKCS#1 or SEC1), both or neither, read and matched
 at the start -- a file unread, unparsed or a key not the certificate's is
 refused (2) before anything is opened (`conn::from_flags`), so a server
-told to speak HTTPS never falls back to plain HTTP. With them the listener
+told to speak HTTPS never falls back to plain HTTP -- and read again as
+they change ([Renewal](#renewal)). With them the listener
 speaks TLS 1.2 and 1.3 through `fennec-tls` (rustls with ring,
 [crates.md](crates.md#tls-the-one-exception)), ALPN `http/1.1` alone (a
 client offering only `h2` is refused in the handshake rather than answered
@@ -2597,10 +2598,202 @@ the session, handshake counts, `close_notify` ends and key warning cost
 gained a discriminant test in the router's watch and a relaxed load in a
 stream's wait, nothing on a request's.
 
-*Renewal* is a restart: the files are read once, at the start. A reload
-on a signal, the next connections taking the new certificate, is a
-follow-up. What fennecdb dials takes HTTPS by its URL
+*Renewal* takes no restart: the files are read again as they change
+([below](#renewal)). What fennecdb dials takes HTTPS by its URL
 ([below](#dialing-https)).
+
+## Renewal
+
+**The pair is read again as its files change, and served to the
+connections accepted after** (`conn/renewal.rs`). Before, `--tls-cert`
+and `--tls-key` were read once, at the start, and every renewal took a
+restart -- which ends every stream, held write and replica's connection
+-- with public certificates heading for lifetimes of weeks.
+
+*What notices a change.* The accept loops, as a connection comes: each
+TLS accept asks `Tls::served` for the pair to hand the connection's
+thread, and that begins a look at the files once in `LOOK_EVERY` (a
+second) at most -- a `stat` of each, its links followed -- and nothing in
+between: an `Instant::now()` and an uncontended lock an accept. The look
+runs on a thread begun for it, one at a time (`Renewal::look`), and the
+accept that began it waits for it `LOOK_WITHIN` (100 ms) at most -- a
+look the storage answers is a thread's start and two `stat`s, well under
+a millisecond -- so its connection is served what the look read. A
+listener that accepts nothing does nothing, and the first connection after
+hours of none looks at once. Never a handshake: the connection's thread is
+handed the pair it was accepted under (`Served`, an `Arc` of rustls's
+config, which the handshake took from the `Tls` before), and no file's
+I/O is done under the accept loops' lock. What is compared is each file's stamp --
+device and inode, length, modified time and, on Unix, ctime, which
+neither `touch -d` nor `cp -p` can set back; on Windows, which std names
+no file index for, its creation and write times -- because every way a
+certificate is renewed moves one of them:
+
+- certbot writes the renewal to new files in `archive/<name>/` and
+  retargets each link in `live/<name>/` to them: another inode;
+- a Kubernetes secret volume writes a new timestamped directory and swaps
+  its `..data` link to it, the files' own links (`tls.crt ->
+  ..data/tls.crt`) untouched: followed, another inode -- the stamp of the
+  link itself (`symlink_metadata`) would never have moved;
+- an atomic writer, or an operator's `mv`, renames a new file into place:
+  another inode; on Windows, where NTFS gives a file renamed over another
+  that other's creation time (its tunnelling), a write time of its own,
+  the renewal being written weeks after the file it replaces;
+- an operator's `cp` over the file writes it in place: the same inode, a
+  new length as it is written and a new ctime.
+
+*A change is read once it has stood still for a look*
+(`renewal::decide`): where the look before saw the same stamps, or where
+every file's ctime is at least a look old. A copy in progress changes
+look to look and is not judged half written; a pair whose certificate has
+been swapped and whose key is about to be is judged once both stand. A
+pair renewed hours before the first connection after it is judged at that
+connection, by its times. A file missing has no time, and is judged once
+two looks saw it missing; a clock set back puts the files' times ahead of
+it, and they are judged at the next look rather than waited on until the
+clock catches up. So while connections come, one accepted two seconds
+after the last change is served what the files hold -- a second for the
+change to stand, and up to a second more for the look that judges it
+(measured 1.25 to 1.54 s, an accept every 50 ms) -- and one before is
+served the pair before, valid still (certificates are renewed weeks
+before they lapse); after a quiet spell, the first connection is.
+
+*A pair that cannot be served* -- the certificate replaced and the key not
+yet, a file half written, a PEM that does not parse, a key that is not the
+certificate's -- leaves the pair served before served, said in the log
+and counted in `fennec_tls_reloads_total{outcome="failed"}` (the router's
+`fennec_router_tls_reloads_total`) once a change, never once a look, and
+the files are read again when they next change. One that could not be read
+-- an error opening it, which says nothing of what it holds: a process out
+of descriptors, a file renamed away as it was opened -- is read again at
+every look until it reads, said and counted once. A change whose bytes
+are the pair served -- a `touch`, a `chmod`, the same files copied again
+-- loads nothing and counts nothing (a hash of the bytes served is kept).
+A pair that could not be read and then reads, and does not serve, is said
+and counted again, for what it holds. The parse is rustls's, on the
+look's thread: one that panicked is a pair that does not serve
+(`catch_unwind`), said and counted, and any other panic ends that look
+alone (`Renewal::look_now`): its end is taken as any look's, the next one
+runs, and it reads the files again as it reads files that could not be
+read, whether or not they moved -- a look that panicked once it had marked
+a change judged, before reading it, left that change unread until the
+files changed again -- a pair already said not to serve said and counted
+again. Held by renewal.rs's unit tests
+`a_look_that_panics_is_over_and_the_next_one_runs` and
+`a_change_a_look_panicked_judging_is_read_again`, the look made to panic
+there by a fault only a test build has (`panic_judging`, `cfg(test)`). A
+count moves under the accept loops' lock with the look's end, so a count
+seen is a pair the accepts after take.
+`outcome="loaded"` counts the pairs taken, each said in the log. An
+operator alerts on `increase(fennec_tls_reloads_total{outcome="failed"}[1h]) > 0`:
+a renewal that will not be served before the certificate in use lapses.
+The counts are the listener's (`Tls::reloads`), the HTTP listener's and
+`--metrics`' one pair shared by both, so the files are looked at and a
+change said once.
+
+*Storage that stops answering holds up no accept.* A `stat` or a read of
+a file on storage that does not answer -- a hard-mounted network file
+system gone quiet, or a FIFO at the path, which the test uses -- on the
+accepting thread, as this change first had it, stopped the listener
+accepting until it answered, and `--metrics` with it, the two sharing one
+`Tls`: the review saw two dials time out at their 3 s while a FIFO's read
+waited, where before reloads the accept path made no file system call. On
+its own thread it holds up the accept that began it for `LOOK_WITHIN`,
+served the pair before, and no other: no look begins while one is under
+way, the listeners serve the pair they have, and the look ends, its
+outcome taken as any look's, once the files answer. A process at its
+thread limit begins no look, and looks a second later
+(`a_look_no_thread_can_be_made_for_is_begun_a_second_later`, the thread
+refused by a stack no address space holds, as `accept::FailSpawns`
+refuses one, by a fault only a test build has: `refuse_look`).
+
+*Open connections keep their session*: rustls's session holds the config
+it began with, and nothing ends a connection on a change. A stream or a
+replica's connection runs on under the certificate it began with,
+however long, as every TLS server's does.
+
+*Rejected.* `SIGHUP`, as nginx and PostgreSQL reload: it is one of the one
+shutdown's signals ([durability.md](durability.md#the-one-shutdown),
+server.html), and reading it as a reload would change what a documented
+signal does; a renewal hook would also have to name the process, where
+the files' own change is the event. A thread of its own looking each
+second: an idle server woken once a second for nothing, where a thread
+begun by an accept for its look wakes nothing while nothing connects. The
+look on the accepting thread: storage that stops answering stopped both
+listeners (above). A `stat` a handshake: two system
+calls a connection for an event of once in weeks. inotify and kqueue: a
+system interface each, unsafe calls in a crate with no dependency to make
+them, and a watch on a link's target misses the link retargeted. The
+modified time alone: `cp -p` keeps it, and a file system keeping whole
+seconds gave a copy in place the time it had. A handshake reading the pair
+from a lock the look swaps: a handshake could wait on it, and every
+handshake would contend for it.
+
+*What it costs.* A TLS accept takes an `Instant::now()`, an uncontended
+lock and a clone of the config's `Arc` (one more reference count each way
+than the handshake took alone), and a look once a second while
+connections come -- a thread begun and waited for, two `stat`s on it:
+25 to 32 us on the accepting thread where two `stat`s on it took 3.4 us,
+an accept that does not look 52 ns where it took 56 (a test's loop of
+`Tls::served`, debug, macOS arm64, under a load of 2, this tree and the
+look on the accepting thread in turns, two rounds of seven each) -- and
+a read and a parse once a change. The thread's 22 us more once a second
+is 0.002 % of the accepting thread's time, far under the spread of `make
+tls-bench`'s rounds below (14 578 to 15 627 handshakes a second), which
+was not run again for it. A plain accept
+takes nothing more: `cfg.tls` is `None`, the `Option` the connection's
+thread tested before is tested on the accepting one, and the connection's
+closure carries an `Option<Served>` -- 24 bytes in the allocation it had,
+none without the `tls` feature, where `Served` is an empty enum.
+Measured against main's tree in turns (`make tls-bench BASE=<main's
+fennec-server>`, which holds HTTPS to the base too since; macOS arm64,
+seven rounds, each begun under a 1-minute load of 2.5 beside other
+builds, its turns at 2.3 to 3.5, rotated; medians, main's first): a
+connection a request over TLS -- a full handshake each -- 15 063 /
+15 425 a second, main's rounds 14 578 to 15 627 and this tree's 15 194
+to 15 519, within what a run moves by; kept alive over TLS 146 097 /
+146 630 requests a second at a p50 of 23.3 / 23.2 us; plain HTTP 35 773
+/ 35 746 connections and 152 598 / 152 438 requests a second at 21.3 /
+21.2 us. `fennec-server`, release, macOS arm64, 7 372 288 -> 7 388 816
+bytes: 2 880 of code, 335 of strings and 464 of unwind tables, which
+took one more 16 KB page; `fennec-shard` 6 312 224 -> 6 312 240.
+
+*Held by* fennec-http's `a_renewed_certificate_is_served_without_a_restart`
+(a secret volume's `..data` swapped and certbot's links retargeted on
+Unix, a pair renamed into place, a copy in place; a connection opened
+before answering throughout; a `touch` loading nothing) and
+`a_broken_renewal_keeps_the_old_certificate` (the certificate before its
+key, half a PEM, a key not the certificate's, a key missing looked at
+twice and counted once, then the pair fixed), each certificate told by its
+channel binding (`server_end_point`, the hash of its bytes), and their
+twins for the router in fennec-shard's `tests/tls.rs`; `renewal::decide`
+by its unit tests on a clock they set (a copy in progress, a renewal hours
+old, a file missing, a clock set back). The tests look at every accept
+(`Tls::looking_every(ZERO)`), so none waits out a second. Each renewal a
+test makes is written, never copied, at a write time other than the
+file's it replaces (`renamed_in`, `Pair::renew`, written again until the
+file system's clock gives it one): on Windows, where a rename into place
+keeps the creation time and the fixtures are of one length, a copy kept
+its fixture's write time -- one tick's for fixtures checked out together
+-- and a file written within a tick (15.6 ms) of the one it replaced had
+that one's, so no look judged the renewal and four tests failed there;
+the stamp's Windows branch built on macOS failed them alike over HFS+,
+which keeps whole seconds. Each part
+was held by a mutation of it: the accept loops never looking failed both
+tests and both twins; the stamp's links left unfollowed
+(`symlink_metadata`) failed at the `..data` swap -- certbot's own
+retargeting is seen either way, its link renamed over being another
+inode; the stamp the inode alone failed at the copy in place and at half
+a PEM; no hash of the pair served counted the `touch` as a load; the
+once-a-change guard dropped counted the missing key at each look; the
+wait for a change to stand still dropped, or an unread pair not read
+again, failed `decide`'s tests; a scrape handed no `Tls`, the node's or
+the router's, failed the counts; a look marked under way before its
+refused thread's return failed
+`a_look_no_thread_can_be_made_for_is_begun_a_second_later`, its mark
+cleared only by a look that returned failed both panic tests, and a
+panicked look's files not marked unread failed
+`a_change_a_look_panicked_judging_is_read_again`.
 
 ## Slow clients
 

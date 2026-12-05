@@ -285,3 +285,190 @@ fn a_held_request_s_close_notify_goes_on_to_the_node() {
     assert!(h.starts_with("HTTP/1.1 200"), "{h}");
     assert_eq!(body(&mut client, length.unwrap()), answer.as_bytes());
 }
+
+/// A directory of a test's own, removed with it.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let at = std::env::temp_dir().join(format!(
+            "fennec-router-renewal-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        Scratch(at)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cert_file(name: &str) -> Vec<u8> {
+    std::fs::read(certs().join(name)).unwrap()
+}
+
+/// The certificate `<name>` holds, by its channel binding: the hash of
+/// its bytes, its serial among them.
+fn binding_of(name: &str) -> Vec<u8> {
+    let der = fennec_tls::pem_certs(&cert_file(name)).unwrap();
+    fennec_tls::server_end_point(&der[0]).unwrap()
+}
+
+/// The certificate a connection the router accepts now is shown.
+fn shown(port: u16) -> Vec<u8> {
+    dial(port).get_ref().server_end_point().unwrap()
+}
+
+/// `bytes` renamed over `path`, as an atomic writer puts a file in place,
+/// at a write time other than `path`'s: on Windows, where a file renamed
+/// into place keeps the creation time of the one it replaces, one of the
+/// same length written in its tick was its stamp (fennec-http's
+/// `tests/tls.rs`).
+fn renamed_in(path: &Path, bytes: &[u8]) {
+    let next = path.with_extension("next");
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let was = modified(path);
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        std::fs::write(&next, bytes).unwrap();
+        if modified(&next) != was {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the file system's clock stood still"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::fs::rename(&next, path).unwrap();
+}
+
+/// `path`'s modified time set an hour back, as `install -p` keeps a
+/// source's: a copy over it in place then moves that time whatever the
+/// file system's tick, where a rename and a copy a handshake apart can
+/// share every other part of a stamp (fennec-http's `tests/tls.rs`).
+fn an_hour_old(path: &Path) {
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    let back = std::time::SystemTime::now() - Duration::from_secs(3600);
+    f.set_modified(back).unwrap();
+}
+
+/// The pair in `cert` and `key`, every accept looking at its files and
+/// waiting for its look as long as a loaded machine takes one.
+fn watching(cert: &Path, key: &Path) -> Arc<Tls> {
+    let tls = Tls::from_pem_files(cert, key).unwrap();
+    let tls = tls.looking_every(Duration::ZERO);
+    tls.waiting_for_looks(Duration::from_secs(60));
+    Arc::new(tls)
+}
+
+/// A router serving HTTPS with `tls`, every accept looking at its files,
+/// and no node: what is asked of it here it answers itself.
+fn router_with(tls: &Arc<Tls>) -> u16 {
+    fennec_http::audit::set_delay(0);
+    let router = Router::new(
+        Directory::in_memory(),
+        Config {
+            addr: "127.0.0.1:0".into(),
+            upstream_timeout: Duration::from_secs(10),
+            tls: Some(Arc::clone(tls)),
+            ..Config::default()
+        },
+    );
+    let listener = router.bind().unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _ = router.serve_on(listener);
+    });
+    port
+}
+
+/// `GET /_metrics` on a kept-alive connection: the router's renewals'
+/// lines, the connection answering.
+fn reloads(r: &mut BufReader<fennec_tls::TlsStream>) -> Vec<String> {
+    r.get_mut()
+        .write_all(b"GET /_metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    r.get_mut().flush().unwrap();
+    let (h, length) = head(r);
+    assert!(h.starts_with("HTTP/1.1 200"), "{h}");
+    let text = String::from_utf8(body(r, length.unwrap())).unwrap();
+    text.lines()
+        .filter(|l| l.starts_with("fennec_router_tls_reloads_total{"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The router's listener takes a renewed certificate as a node's does
+/// (docs/design/http.md#renewal): a pair renamed into place and a copy in
+/// place are served to the connections accepted after, one opened before
+/// keeps its session, and `/_metrics` counts each under the router's name.
+#[test]
+fn a_renewed_certificate_is_served_without_a_restart() {
+    use fennec_http::conn::Reload;
+    let dir = Scratch::new("renewed");
+    let (old, new) = (binding_of("server.pem"), binding_of("renewed.pem"));
+    let (cert, key) = (dir.0.join("cert.pem"), dir.0.join("key.pem"));
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    let tls = watching(&cert, &key);
+    let port = router_with(&tls);
+    let mut before = dial(port);
+    assert_eq!(before.get_ref().server_end_point().unwrap(), old);
+
+    renamed_in(&cert, &cert_file("renewed.pem"));
+    renamed_in(&key, &cert_file("renewed.key"));
+    an_hour_old(&cert);
+    an_hour_old(&key);
+    assert_eq!(shown(port), new, "the renewal is not served");
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    assert_eq!(shown(port), old, "a copy in place is not served");
+    assert_eq!(tls.reloads(Reload::Loaded), 2);
+    // The connection from before keeps its session, and is told the
+    // counts.
+    assert_eq!(
+        reloads(&mut before),
+        [
+            "fennec_router_tls_reloads_total{outcome=\"loaded\"} 2",
+            "fennec_router_tls_reloads_total{outcome=\"failed\"} 0"
+        ]
+    );
+}
+
+/// The router's listener keeps the pair it serves where a renewal cannot
+/// be served -- the certificate replaced and its key not yet, a PEM that
+/// does not parse -- counted once a change; the files fixed are served.
+#[test]
+fn a_broken_renewal_keeps_the_old_certificate() {
+    use fennec_http::conn::Reload;
+    let dir = Scratch::new("broken");
+    let (old, new) = (binding_of("server.pem"), binding_of("renewed.pem"));
+    let (cert, key) = (dir.0.join("cert.pem"), dir.0.join("key.pem"));
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    let tls = watching(&cert, &key);
+    let port = router_with(&tls);
+    let mut before = dial(port);
+
+    renamed_in(&cert, &cert_file("renewed.pem"));
+    assert_eq!(shown(port), old, "half a renewal was served");
+    assert_eq!(shown(port), old);
+    assert_eq!(tls.reloads(Reload::Failed), 1, "counted once a look");
+    renamed_in(&key, b"-----BEGIN PRIVATE KEY-----\nnot a key\n");
+    assert_eq!(shown(port), old, "a key that does not parse was served");
+    assert_eq!(tls.reloads(Reload::Failed), 2);
+    renamed_in(&key, &cert_file("renewed.key"));
+    assert_eq!(shown(port), new, "the files fixed are not served");
+    assert_eq!(
+        reloads(&mut before),
+        [
+            "fennec_router_tls_reloads_total{outcome=\"loaded\"} 1",
+            "fennec_router_tls_reloads_total{outcome=\"failed\"} 2"
+        ]
+    );
+}

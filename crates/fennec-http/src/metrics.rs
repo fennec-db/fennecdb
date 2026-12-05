@@ -485,7 +485,7 @@ pub(crate) fn handle(cfg: &Config, req: &Request, source: Source) -> Response {
     }
     Response {
         status: 200,
-        body: render(source).into_bytes(),
+        body: render(source, cfg.tls.as_deref()).into_bytes(),
         content_type: "text/plain; version=0.0.4; charset=utf-8",
         extra: Vec::new(),
         seq: None,
@@ -551,8 +551,9 @@ pub fn head(out: &mut Text) {
     );
 }
 
-/// The exposition: counters, then what the source holds.
-fn render(source: Source) -> String {
+/// The exposition: counters, then what the source holds; `tls` the
+/// listener's pair, whose renewals it counts.
+fn render(source: Source, tls: Option<&crate::conn::Tls>) -> String {
     let mut out = Text::new();
     head(&mut out);
 
@@ -657,6 +658,7 @@ fn render(source: Source) -> String {
     );
     connections_refused(&mut out, "fennec_connections_refused_total");
     handshakes_failed(&mut out, "fennec_tls_handshakes_failed_total");
+    tls_reloads(&mut out, "fennec_tls_reloads_total", tls);
     client_timeouts(&mut out, "fennec_client_timeouts_total");
     let held = crate::waits::totals();
     out.family(
@@ -870,6 +872,22 @@ pub fn handshakes_failed(out: &mut Text, name: &str) {
     );
     for (why, reason) in FAILURES {
         out.sample(name, &[("reason", reason)], handshakes_failed(why));
+    }
+}
+
+/// The changes to `tls`'s files read again, by outcome
+/// ([`crate::conn::Reload`]), as `name`: a node's family, and the router's
+/// under its own. Every outcome 0 on a plain listener.
+pub fn tls_reloads(out: &mut Text, name: &str, tls: Option<&crate::conn::Tls>) {
+    use crate::conn::RELOADS;
+    out.family(
+        name,
+        "counter",
+        "Changes to the --tls-cert and --tls-key files read again, looked at once a second at most as connections come, by outcome: loaded (the pair they hold is served to the connections accepted after), failed (a file unread or unparsed, or a key not the certificate's: the pair before is served still, and the files are read again when they next change; counted once a change). Alert on failed.",
+    );
+    for (why, outcome) in RELOADS {
+        let n = tls.map_or(0, |t| t.reloads(why));
+        out.sample(name, &[("outcome", outcome)], n);
     }
 }
 

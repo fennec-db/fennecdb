@@ -704,7 +704,7 @@ fence-bench:
 	$(CARGO) run --release -p fennec-http --example fence -- $(or $(ARGS),201)
 
 ## What HTTPS served by fennec-server costs, a row by id kept alive and a
-## connection a request, and plain HTTP held to BASE=<another
+## connection a request, and plain HTTP and HTTPS held to BASE=<another
 ## fennec-server> in turns, each round once the load is under 2.5
 ## (crates/fennec-http/examples/tls.rs)
 tls-bench:

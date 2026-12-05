@@ -150,8 +150,9 @@ usage: fennec-server [options]
       --tls-cert <pem>      serve HTTPS alone, with this certificate chain
       --tls-key <pem>       (the server's first, then its intermediates) and
                             its private key, both or neither. --metrics
-                            speaks it too. Read at the start: a renewed
-                            certificate takes a restart
+                            speaks it too. Read again as they change, a
+                            look a second at most: a renewal needs no
+                            restart
       --tls-ca <pem>        the CAs every https:// this server dials is held
                             to -- --replica-of's primary, --otlp-endpoint,
                             a tenant's primary -- in place of Mozilla's
