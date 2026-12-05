@@ -3,7 +3,9 @@
     "The binaries a release ships, in bytes, as CI's required build job (`build (release + cli profile)`, .github/workflows/ci.yml) builds and measures them: for x86_64-unknown-linux-musl, static, on ubuntu-24.04 with the toolchain rust-toolchain.toml pins and that release's musl-tools, each by the command beside it in a cargo run of its own -- release.yml's runner and commands for its x86_64 Linux tarball -- and each file's bytes read, as `wc -c` reads them. docs/design/benchmarks.md#binary-sizes says why these.",
     "measured: what the job measured when the entry was last written. The docs quote it, a KB 1024 bytes, and site/build.py holds every figure they write within 1% of it.",
     "budget: the measurement plus 0.5%, rounded up to a thousand bytes. tools/size_budgets.py fails the job on a binary past its budget, more than 1% under it or more than 1% from its measurement, and prints the two figures to write; a pull request that grows a binary past its budget writes them and says in its body what the bytes buy.",
-    "fennec-server's figure is the image's too, in MB of 1 000 000 bytes: the root Dockerfile builds the same binary with the same toolchain, on Alpine, and copies it alone into scratch -- what `docker images` reports is not it. The monitoring (Grafana) job, the one that builds the image, holds its binary within 1% of this measurement."
+    "fennec-server's figure is the image's too, in MB of 1 000 000 bytes: the root Dockerfile builds the same binary with the same toolchain, on Alpine, and copies it alone into scratch -- what `docker images` reports is not it. The monitoring (Grafana) job, the one that builds the image, holds its binary within 1% of this measurement.",
+    "browser: what a page downloads, in each compression the docs quote, as CI's required test job (`test (ubuntu-latest)`) measures it in site/build.py's step after `make wasm wasm-lite wasm-min`: raw bytes, `gzip -9` (Python's, mtime 0) and `brotli -q 11` (Ubuntu's apt package). Each entry's `of` says what it is; docs/design/browser-module.md#the-modules-bytes-held says why these.",
+    "A browser figure's budget is its measurement plus its room, 0.75% of it and never under 1 024 bytes, held either way: tools/size_budgets.py fails the job on a figure past its budget, further under its measurement than its room, or whose budget its measurement does not give, and prints the two figures to write; a pull request that grows one past its budget writes them and says in its body what the bytes buy. The job's summary holds every figure it measured."
   ],
   "binaries": {
     "fennec": {
@@ -20,6 +22,97 @@
       "build": "make small TARGET=x86_64-unknown-linux-musl",
       "measured": 3062440,
       "budget": 3078000
+    }
+  },
+  "browser": {
+    "fennec.wasm": {
+      "of": "make wasm: the module @fennecdb/web ships, every feature",
+      "raw": {
+        "measured": 872281,
+        "budget": 878824
+      },
+      "gzip": {
+        "measured": 361721,
+        "budget": 364434
+      },
+      "brotli": {
+        "measured": 299057,
+        "budget": 301300
+      }
+    },
+    "fennec-lite.wasm": {
+      "of": "make wasm-lite: without the indexes or the schema check, a test build no package ships",
+      "raw": {
+        "measured": 636357,
+        "budget": 641130
+      },
+      "gzip": {
+        "measured": 266215,
+        "budget": 268212
+      },
+      "brotli": {
+        "measured": 222569,
+        "budget": 224239
+      }
+    },
+    "fennec-min.wasm": {
+      "of": "make wasm-min: with no feature, a test build no package ships",
+      "raw": {
+        "measured": 575072,
+        "budget": 579386
+      },
+      "gzip": {
+        "measured": 237297,
+        "budget": 239077
+      },
+      "brotli": {
+        "measured": 199101,
+        "budget": 200595
+      }
+    },
+    "client": {
+      "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
+      "raw": {
+        "measured": 290940,
+        "budget": 293123
+      },
+      "gzip": {
+        "measured": 90263,
+        "budget": 91287
+      },
+      "brotli": {
+        "measured": 76178,
+        "budget": 77202
+      }
+    },
+    "app-client": {
+      "of": "an app that connects to a server through @fennecdb/web/client (web/client.js), bundled by esbuild 0.28.2 --bundle --minify (site/build.py's APP)",
+      "raw": {
+        "measured": 36211,
+        "budget": 37235
+      },
+      "gzip": {
+        "measured": 13096,
+        "budget": 14120
+      },
+      "brotli": {
+        "measured": 11862,
+        "budget": 12886
+      }
+    },
+    "app": {
+      "of": "the same app through @fennecdb/web (web/fennec.js), bundled the same way, the module not counted",
+      "brotli": {
+        "measured": 15734,
+        "budget": 16758
+      }
+    },
+    "studio": {
+      "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, each gzipped",
+      "gzip": {
+        "measured": 76895,
+        "budget": 77919
+      }
     }
   }
 }

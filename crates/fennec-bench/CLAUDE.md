@@ -109,4 +109,9 @@ macOS the allocator draws its path from a binary's identity.
 `release.yml` builds it (x86_64 musl): one past its budget, or 1% under
 it or off its `measured`, fails, and the pull request writes the figures
 the job prints and says what the bytes buy; the docs quote `measured`,
-held within 1% by `site/build.py`.
+held within 1% by `site/build.py`. So is what a page downloads, in the
+same file (`browser`): the three modules, the client, an app's bundles
+of it and studio's first load, in each compression the docs quote, by
+the test job's `site/build.py` with the figures it holds the docs to,
+never measured twice -- its room 0.75% either way of `measured`, never
+under a KB ([long form](../../docs/design/browser-module.md#the-modules-bytes-held)).

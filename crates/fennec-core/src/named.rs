@@ -859,10 +859,12 @@ pub fn hook_condition_refused(e: &Expr) -> Option<String> {
         }
         why = match e {
             Expr::Field(f) if f == "hook.event" => None,
-            Expr::Field(f) if f.starts_with("event.") => keys_refused(&f["event.".len()..]),
-            Expr::Field(f) => Some(format!(
-                "`{f}`: a hook's condition reads the event, `event.<path>`, and `hook.event`"
-            )),
+            Expr::Field(f) => match f.strip_prefix("event.") {
+                Some(path) => keys_refused(path),
+                None => Some(format!(
+                    "`{f}`: a hook's condition reads the event, `event.<path>`, and `hook.event`"
+                )),
+            },
             Expr::Param(_) | Expr::InParam(..) => Some(HOOKED_CONDITION_VALUES.into()),
             Expr::InSelect(..) => Some(
                 "a hook's condition reads the event alone: a read of a collection is its body's \

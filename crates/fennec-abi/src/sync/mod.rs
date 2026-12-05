@@ -444,7 +444,10 @@ impl RowAccess for NoRow {
 }
 
 /// A list of the top-level members of a JSON object, each value's text as
-/// it stands: a seed's rows are read where they lie, not parsed twice.
+/// it stands: a seed's rows are read where they lie, not parsed twice. A
+/// text's ends are a quote and where `skip` stops, past an ASCII byte or
+/// at the end, so char boundaries: `get` slices it without the str slice
+/// panic.
 fn members(src: &str) -> Result<Vec<(String, &str)>> {
     let b = src.as_bytes();
     let bad = || Error::Query("malformed JSON from the server".into());
@@ -473,7 +476,7 @@ fn members(src: &str) -> Result<Vec<(String, &str)>> {
         }
         let start = i;
         i = skip(b, i).ok_or_else(bad)?;
-        let key = match json::parse(&src[start..i])? {
+        let key = match json::parse(src.get(start..i).ok_or_else(bad)?)? {
             Value::Text(k) => k,
             _ => return Err(bad()),
         };
@@ -485,7 +488,7 @@ fn members(src: &str) -> Result<Vec<(String, &str)>> {
         ws(&mut i);
         let start = i;
         i = skip(b, i).ok_or_else(bad)?;
-        out.push((key, &src[start..i]));
+        out.push((key, src.get(start..i).ok_or_else(bad)?));
     }
 }
 
@@ -2575,10 +2578,9 @@ impl Sync {
     ///   has not answered is reached on the server by its key.
     pub fn write(&mut self, db: &mut Database, p: &Prepared, sql: &str) -> Result<Response> {
         let spans = fennec_ql::spans(sql)?;
+        let apart = || Error::Query("the text's statements could not be told apart".into());
         if spans.len() != p.stmts.len() {
-            return Err(Error::Query(
-                "the text's statements could not be told apart".into(),
-            ));
+            return Err(apart());
         }
         db.begin()?;
         let n = self.next_n;
@@ -2587,8 +2589,10 @@ impl Sync {
             let mut all = Vec::new();
             let mut last = Response::Ok("empty".into());
             for (s, &(a, b)) in p.stmts.iter().zip(&spans) {
-                let applied =
-                    self.apply(db, s, sql[a..b].trim().trim_end_matches(';'), &p.params)?;
+                // The lexer's spans start and end on tokens, so on char
+                // boundaries: `get` says so without the str slice panic.
+                let text = sql.get(a..b).ok_or_else(apart)?;
+                let applied = self.apply(db, s, text.trim().trim_end_matches(';'), &p.params)?;
                 last = applied.response.clone();
                 all.push(applied);
             }
