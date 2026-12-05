@@ -7,12 +7,15 @@
 //!
 //! The corpus is the test's alone: documents from a seeded generator, the
 //! engine's clock set (`set_clock`), written in blocks of a fixed size. What
-//! else reaches the bytes is the format's and is the same everywhere: a
-//! graph is linked in parallel into the graph it would link in turn, the
-//! distance kernels give the scalar strips' bits on every target, levels
-//! are drawn from a seeded generator, a claim counts in pages of 4 096
-//! bytes whatever the system's page is, and nothing here is synced but
-//! where the test asks -- the claims move only with a completed fsync.
+//! else reaches the bytes is the format's and is the same everywhere but
+//! for one machine's core count: a graph is linked in parallel into the
+//! graph it would link in turn on two cores or more, while on one a batch
+//! past 1 024 nodes links a node at a time into another graph, pinned beside
+//! (`one_core`); the distance kernels give the scalar strips' bits on every
+//! target, levels are drawn from a seeded generator, a claim counts in
+//! pages of 4 096 bytes whatever the system's page is, and nothing here is
+//! synced but where the test asks -- the claims move only with a completed
+//! fsync.
 //! What a platform does on its own is left out of the sequence: a drop
 //! writes the closing mark only where every byte is durable, and Linux's
 //! fsyncs the file as it lets its sync log go where macOS's and Windows' do
@@ -46,9 +49,12 @@ const ITEMS: &str = "create collection items (
 
 /// The kinds a 1.0 file may hold that `items` leaves out, in a second,
 /// small collection: `@unique`, an index over several fields, `@geo`,
-/// `sparse` under `@inverted`, `@ttl`, a `json` field, an `int8` index and
-/// an `f16` vector -- and writes over and deletes, so the file holds dead
-/// versions, `del` frames and a graph's tombstones before the compact.
+/// `sparse` under `@inverted`, `@ttl`, a `json` field, an `int8` index, an
+/// `f16` vector, a `float`, `bytes`, `bool` and list field, a null, a text
+/// collated, compared by its case fold and under `@text` beside a `@hash`,
+/// and a field dropped -- with writes over and deletes, so the file holds
+/// dead versions, `del` frames and a graph's tombstones before the compact.
+/// What it leaves out, and why: docs/design/storage.md#bytes-a-row.
 #[cfg(feature = "geo")]
 const KINDS: &str = "create collection kinds (
     slug text @unique,
@@ -60,6 +66,12 @@ const KINDS: &str = "create collection kinds (
     meta json,
     e vector<32> @hnsw(cosine, quant=int8),
     h vector<16, f16>,
+    score float,
+    blob bytes,
+    flag bool,
+    labels [text],
+    title text collate tr nocase @hash @text,
+    retired int,
     @sorted(org, at desc)
 )";
 #[cfg(feature = "geo")]
@@ -146,19 +158,35 @@ fn kind(r: &mut Rng, n: usize) -> Value {
     ]);
     let lon = (r.below(360_000) as f64) / 1000.0 - 180.0;
     let lat = (r.below(180_000) as f64) / 1000.0 - 90.0;
+    let mut blob = Vec::new();
+    for _ in 0..r.below(9) {
+        blob.push(r.next() as u8);
+    }
+    let labels = (0..1 + r.below(3))
+        .map(|_| Value::Text(words(r, 1, 1)))
+        .collect();
+    // A quotient IEEE 754 rounds the same everywhere; every seventh row's
+    // is a null.
+    let score = Value::Float(r.below(1_000_000) as f64 / 1000.0);
+    // The fields ascending by name, as `Value::Object` keeps them.
     Value::Object(vec![
         (
             "at".into(),
             Value::Timestamp(NOW - r.below(365) as i64 * day),
         ),
+        ("blob".into(), Value::Bytes(blob)),
         ("e".into(), r.vector(32)),
+        ("flag".into(), Value::Bool(r.below(2) == 0)),
         ("h".into(), r.vector(16)),
+        ("labels".into(), Value::List(labels)),
         (
             "loc".into(),
             Value::List(vec![Value::Float(lon), Value::Float(lat)]),
         ),
         ("meta".into(), meta),
         ("org".into(), Value::Int(r.below(20) as i64)),
+        ("retired".into(), Value::Int(r.below(1000) as i64)),
+        ("score".into(), if n % 7 == 0 { Value::Null } else { score }),
         // An hour to a day ahead of the clock: no row expires under it.
         (
             "seen".into(),
@@ -169,6 +197,16 @@ fn kind(r: &mut Rng, n: usize) -> Value {
             Value::Text(format!("{}-{n}", words(r, 1, 2).replace(' ', "-"))),
         ),
         ("terms".into(), Value::Sparse(1000, terms)),
+        ("title".into(), Value::Text(words(r, 2, 4))),
+    ])
+}
+
+/// A row of `notes`, the collection a block writes beside `kinds`.
+#[cfg(feature = "geo")]
+fn note(r: &mut Rng, n: usize) -> Value {
+    Value::Object(vec![
+        ("body".into(), Value::Text(words(r, 3, 8))),
+        ("n".into(), Value::Int(n as i64)),
     ])
 }
 
@@ -243,15 +281,27 @@ impl Part {
 }
 
 /// A file at one point: its length, its digest and its parts, as the
-/// full build writes it. A build without the graph (`vector`) writes the
-/// same file without the graph's records: `len` less theirs, and
-/// `without_graph` its digest.
+/// full build writes it on two cores or more. A build without the graph
+/// (`vector`) writes the same file without the graph's records: `len` less
+/// theirs, and `without_graph` its digest. On one core a batch past 1 024
+/// nodes links a node at a time, each into the graph of every node before
+/// it, and another graph comes of it (docs/design/storage.md#bytes-a-row):
+/// where one does, `one_core` is that graph's record and the file's digest.
 #[derive(Clone, Copy, Debug)]
 struct Pin {
     len: u64,
     digest: u64,
     without_graph: u64,
+    one_core: Option<(Part, u64)>,
     parts: &'static [Part],
+}
+
+/// Whether the engine links a batch here as on one core: `threads` in
+/// fennec-core reads the same count (on Linux a container's quota and the
+/// affinity mask among it), and nothing in a test binary asks it for one
+/// thread (`one_thread` is the fuzzer's).
+fn one_core() -> bool {
+    std::thread::available_parallelism().map_or(1, |n| n.get()) < 2
 }
 
 fn uvarint(b: &[u8], at: &mut usize) -> u64 {
@@ -267,40 +317,29 @@ fn uvarint(b: &[u8], at: &mut usize) -> u64 {
     }
 }
 
-/// The record kinds by their numbers (`REC_*` in engine.rs), read here
-/// from the bytes as the format lays them out, not through the engine:
-/// `[kind][collection][length][body]`, a checked kind's claim (its width
-/// in the kind's bits 5 and 6) and CRC32C inside the length, the change
-/// counter's head a fixed 17 bytes.
-fn parts(file: &[u8]) -> Vec<Part> {
-    const NAMES: [&str; 15] = [
-        "?",
-        "schema",
-        "drop",
-        "data records",
-        "graph",
-        "index",
-        "counter head",
-        "id counter and frame index",
-        "history",
-        "block",
-        "spill",
-        "land",
-        "fields",
-        "statement",
-        "closing mark",
-    ];
-    let mut out: Vec<Part> = vec![Part {
-        what: "signature",
-        count: 1,
-        framing: 0,
-        body: 8,
-        check: 0,
-    }];
-    let mut add = |what: &'static str, count, framing, body, check| match out
-        .iter_mut()
-        .find(|p| p.what == what)
-    {
+/// The record kinds by their numbers (`REC_*` in engine.rs).
+const NAMES: [&str; 15] = [
+    "?",
+    "schema",
+    "drop",
+    "data records",
+    "graph",
+    "index",
+    "counter head",
+    "id counter and frame index",
+    "history",
+    "block",
+    "spill",
+    "land",
+    "fields",
+    "statement",
+    "closing mark",
+];
+
+/// `n` more of `what`, in the part of that name, pushed in the order a
+/// file first holds each.
+fn add(out: &mut Vec<Part>, what: &'static str, count: u64, framing: u64, body: u64, check: u64) {
+    match out.iter_mut().find(|p| p.what == what) {
         Some(p) => {
             p.count += count;
             p.framing += framing;
@@ -314,29 +353,48 @@ fn parts(file: &[u8]) -> Vec<Part> {
             body,
             check,
         }),
-    };
+    }
+}
+
+/// The parts of a file, read here from the bytes as the format lays them
+/// out, not through the engine: `[kind][collection][length][body]`, a
+/// checked kind's claim (its width in the kind's bits 5 and 6) and CRC32C
+/// inside the length, the change counter's head a fixed 17 bytes.
+fn parts(file: &[u8]) -> Vec<Part> {
+    let mut out = vec![part("signature", 1, 0, 8, 0)];
     assert_eq!(&file[..8], b"FENECDB\x01", "the signature");
     let mut at = 8;
     while at < file.len() {
-        let kind = file[at];
-        if kind == 6 {
-            add("counter head", 1, 1, 16, 0);
+        if file[at] == 6 {
+            add(&mut out, "counter head", 1, 1, 16, 0);
             at += 17;
             continue;
         }
-        let from = at;
-        at += 1;
-        let _collection = uvarint(file, &mut at);
-        let len = uvarint(file, &mut at) as usize;
-        let head = (at - from) as u64;
-        let check = match kind & 0x80 {
-            0 => 0,
-            _ => (((kind & 0x60) >> 5) + 1) as usize + 4,
-        };
-        let body = &file[at..at + len - check];
-        let what = NAMES.get((kind & 0x1f) as usize).copied().unwrap_or("?");
-        if kind & 0x1f == 3 {
-            // A data record's frames: `[op][id][length][payload]`.
+        record(file, &mut at, &mut out);
+    }
+    assert_eq!(at, file.len(), "a record runs past the file's end");
+    out
+}
+
+/// The record at `at`, added to `out`: a data record's frames as the
+/// documents, and a block's records -- unchecked, inside its own check --
+/// each as its kind.
+fn record(b: &[u8], at: &mut usize, out: &mut Vec<Part>) {
+    let kind = b[*at];
+    let from = *at;
+    *at += 1;
+    let _collection = uvarint(b, at);
+    let len = uvarint(b, at) as usize;
+    let head = (*at - from) as u64;
+    let check = match kind & 0x80 {
+        0 => 0,
+        _ => (((kind & 0x60) >> 5) + 1) as usize + 4,
+    };
+    let body = &b[*at..*at + len - check];
+    let what = NAMES.get((kind & 0x1f) as usize).copied().unwrap_or("?");
+    match kind & 0x1f {
+        // A data record's frames: `[op][id][length][payload]`.
+        3 => {
             let (mut p, mut frames, mut heads) = (0, 0, 0);
             while p < body.len() {
                 let f = p;
@@ -347,51 +405,88 @@ fn parts(file: &[u8]) -> Vec<Part> {
                 p += n;
                 frames += 1;
             }
-            add("documents", frames, heads, body.len() as u64 - heads, 0);
-            add(what, 1, head, 0, check as u64);
-        } else {
-            add(what, 1, head, body.len() as u64, check as u64);
+            add(
+                out,
+                "documents",
+                frames,
+                heads,
+                body.len() as u64 - heads,
+                0,
+            );
+            add(out, what, 1, head, 0, check as u64);
         }
-        at += len;
+        9 => {
+            let mut p = 0;
+            while p < body.len() {
+                record(body, &mut p, out);
+            }
+            add(out, what, 1, head, 0, check as u64);
+        }
+        _ => add(out, what, 1, head, body.len() as u64, check as u64),
     }
-    assert_eq!(at, file.len(), "a record runs past the file's end");
-    out
+    *at += len;
 }
 
 /// The file at `path` held to `pin`, every figure as it now stands written
-/// into `moved` where one moved.
+/// into `moved` where one moved, under the field of the pin this build and
+/// this machine give it.
 fn held(stage: &str, path: &Path, pin: &Pin, moved: &mut String) {
     let file = std::fs::read(path).unwrap();
     let got = parts(&file);
     let sum: u64 = got.iter().map(Part::bytes).sum();
     assert_eq!(sum, file.len() as u64, "{stage}: the parts are the file");
-    let graph = pin.parts.iter().filter(|p| p.what == "graph");
-    let (want_len, want_digest) = match cfg!(feature = "vector") {
-        true => (pin.len, pin.digest),
-        false => (
-            pin.len - graph.map(Part::bytes).sum::<u64>(),
-            pin.without_graph,
-        ),
+    let is_graph = |p: &&Part| p.what == "graph";
+    let pinned = pin.parts.iter().find(is_graph).copied();
+    // The graph's record this build writes here, and the file's digest.
+    let (graph, want_digest) = match (cfg!(feature = "vector"), pin.one_core) {
+        (false, _) => (None, pin.without_graph),
+        (true, Some((g, d))) if one_core() => (Some(g), d),
+        (true, _) => (pinned, pin.digest),
     };
     let want: Vec<Part> = pin
         .parts
         .iter()
-        .copied()
-        .filter(|p| cfg!(feature = "vector") || p.what != "graph")
+        .filter_map(|p| match p.what {
+            "graph" => graph,
+            _ => Some(*p),
+        })
         .collect();
+    let want_len = pin.len - pinned.map_or(0, |p| p.bytes()) + graph.map_or(0, |p| p.bytes());
     let (len, d) = (file.len() as u64, digest(&file));
-    if len != want_len || d != want_digest || got != want {
-        moved.push_str(&format!(
-            "{stage}: {len} bytes, digest {d:#018x}, pinned {want_len} and {want_digest:#018x} \
-             in this build; now\n    len: {len},\n    digest: {d:#018x},\n    parts: &[\n",
-        ));
+    if len == want_len && d == want_digest && got == want {
+        return;
+    }
+    moved.push_str(&format!(
+        "{stage}: {len} bytes, digest {d:#018x}, pinned {want_len} and {want_digest:#018x} \
+         in this build; now\n",
+    ));
+    let list = |moved: &mut String, indent: &str| {
+        moved.push_str(&format!("{indent}parts: &[\n"));
         for p in &got {
             moved.push_str(&format!(
-                "        part({:?}, {}, {}, {}, {}),\n",
+                "{indent}    part({:?}, {}, {}, {}, {}),\n",
                 p.what, p.count, p.framing, p.body, p.check
             ));
         }
-        moved.push_str("    ],\n");
+        moved.push_str(&format!("{indent}],\n"));
+    };
+    let now = got.iter().find(is_graph);
+    if !cfg!(feature = "vector") {
+        moved.push_str(&format!(
+            "    without_graph: {d:#018x},\n    // `len`, `digest` and `parts` are the full \
+             build's; this one's, its graph's record left out:\n",
+        ));
+        list(moved, "    // ");
+    } else if let (true, Some(g)) = (one_core(), now) {
+        moved.push_str(&format!(
+            "    one_core: Some((part({:?}, {}, {}, {}, {}), {d:#018x})),\n    // `len`, \
+             `digest` and `parts` are two cores' or more; this one's:\n",
+            g.what, g.count, g.framing, g.body, g.check
+        ));
+        list(moved, "    // ");
+    } else {
+        moved.push_str(&format!("    len: {len},\n    digest: {d:#018x},\n"));
+        list(moved, "    ");
     }
 }
 
@@ -449,6 +544,7 @@ const ITEMS_PINS: Pins = Pins {
         len: 6_278_956,
         digest: 0xa9ce420e330fb470,
         without_graph: 0xa9ce420e330fb470,
+        one_core: None,
         parts: &[
             part("signature", 1, 0, 8, 0),
             part("schema", 1, 3, 46, 5),
@@ -460,6 +556,7 @@ const ITEMS_PINS: Pins = Pins {
         len: 6_680_773,
         digest: 0x4673b5383dc9eeeb,
         without_graph: 0x39c3f48bdbc6733b,
+        one_core: Some((part("graph", 1, 5, 403423, 5), 0xdf8f9483cfa63421)),
         parts: &[
             part("signature", 1, 0, 8, 0),
             part("schema", 1, 3, 46, 5),
@@ -473,6 +570,7 @@ const ITEMS_PINS: Pins = Pins {
         len: 6_720_741,
         digest: 0x1e85fb93e0706e93,
         without_graph: 0x8a6cd3a0d6638ea7,
+        one_core: Some((part("graph", 1, 5, 403423, 5), 0xc25864cc19ebac77)),
         parts: &[
             part("signature", 1, 0, 8, 0),
             part("counter head", 1, 1, 16, 0),
@@ -488,41 +586,55 @@ const ITEMS_PINS: Pins = Pins {
 #[cfg(feature = "geo")]
 const KINDS_PINS: Pins = Pins {
     written: Pin {
-        len: 189_706,
-        digest: 0x50cc3aa3a757482e,
-        without_graph: 0x50cc3aa3a757482e,
+        len: 235_853,
+        digest: 0x56749078f4c30c39,
+        without_graph: 0x56749078f4c30c39,
+        one_core: None,
         parts: &[
             part("signature", 1, 0, 8, 0),
-            part("schema", 1, 3, 99, 5),
-            part("documents", 675, 3212, 186333, 0),
-            part("data records", 5, 21, 0, 25),
+            part("schema", 3, 10, 195, 15),
+            part("documents", 736, 3424, 230339, 0),
+            part("data records", 345, 1339, 0, 25),
+            part("block", 1, 5, 0, 5),
+            part("index", 1, 4, 164, 5),
+            part("fields", 1, 4, 165, 5),
+            part("drop", 1, 3, 0, 5),
+            part("statement", 1, 4, 124, 5),
         ],
     },
     reopened: Pin {
-        len: 216_917,
-        digest: 0x6bd10d76c82b5dea,
-        without_graph: 0xd853024d1eaf2af9,
+        len: 263_728,
+        digest: 0x7bd9fed8a3a2eb1c,
+        without_graph: 0xcbee26562b5903da,
+        one_core: None,
         parts: &[
             part("signature", 1, 0, 8, 0),
-            part("schema", 1, 3, 99, 5),
-            part("documents", 675, 3212, 186333, 0),
-            part("data records", 5, 21, 0, 25),
-            part("graph", 1, 5, 27193, 5),
+            part("schema", 3, 10, 195, 15),
+            part("documents", 736, 3424, 230339, 0),
+            part("data records", 345, 1339, 0, 25),
+            part("block", 1, 5, 0, 5),
+            part("index", 1, 4, 164, 5),
+            part("fields", 1, 4, 165, 5),
+            part("drop", 1, 3, 0, 5),
+            part("statement", 1, 4, 124, 5),
+            part("graph", 1, 5, 27857, 5),
             part("closing mark", 1, 3, 0, 5),
         ],
     },
     compacted: Pin {
-        len: 193_330,
-        digest: 0x52a49208675eb1d1,
-        without_graph: 0x123ebccf9b656832,
+        len: 224_309,
+        digest: 0x474713357b787863,
+        without_graph: 0xa76b97ea6f024541,
+        one_core: None,
         parts: &[
             part("signature", 1, 0, 8, 0),
             part("counter head", 1, 1, 16, 0),
-            part("schema", 1, 3, 99, 5),
-            part("id counter and frame index", 1, 4, 2345, 5),
-            part("documents", 577, 2762, 164860, 0),
-            part("data records", 1, 5, 0, 5),
-            part("graph", 1, 5, 23202, 5),
+            part("schema", 2, 7, 175, 10),
+            part("id counter and frame index", 2, 8, 2475, 10),
+            part("documents", 611, 2855, 195974, 0),
+            part("data records", 2, 9, 0, 10),
+            part("graph", 1, 5, 22608, 5),
+            part("statement", 1, 4, 124, 5),
         ],
     },
 };
@@ -544,28 +656,51 @@ fn a_fixed_corpus_is_the_bytes_it_was_pinned_to() {
     });
 }
 
-/// Every other kind a 1.0 file may hold, 600 rows in two blocks, then the
-/// rows of one `org` of 20 written over, another's given one vector (a
-/// node and its aliases) and a third's deleted: the dead versions, the
-/// `del` frames and the graph's tombstones the close keeps, then the
-/// compact that reclaims them -- opened mapped and read into memory, to the
+/// The kinds `items` leaves out ([`KINDS`]), 600 rows in two blocks, the
+/// second with a second collection's rows (a block record, its data records
+/// inside), then the rows of one `org` of 20 written over, another's given
+/// one vector (a node and its aliases) and a third's deleted: the dead
+/// versions, the `del` frames and the graph's tombstones the close keeps,
+/// then the compact that reclaims them. Before it, the records no row
+/// writes: an index added, a field dropped, a collection created and
+/// dropped, a named statement. Opened mapped and read into memory, to the
 /// same bytes. A build without `geo` refuses `@geo` where it is declared,
 /// so it leaves this corpus out.
 #[cfg(feature = "geo")]
 #[test]
-fn every_kind_a_file_may_hold_is_the_bytes_it_was_pinned_to() {
+fn the_kinds_items_leaves_out_are_the_bytes_they_were_pinned_to() {
     for (tag, open) in [("kinds", mapped as Open), ("kinds-in-memory", in_memory)] {
         run_corpus(tag, open, &KINDS_PINS, KINDS, |db| {
             let mut r = Rng(0x5EED_0000_0001_0053);
-            for half in 0..2 {
-                let docs: Vec<Value> = (0..KIND_ROWS / 2)
-                    .map(|i| kind(&mut r, half * KIND_ROWS / 2 + i))
-                    .collect();
-                exec(db, "put kinds $1", &[Value::List(docs)]);
-            }
+            let half = |r: &mut Rng, which: usize| {
+                let docs = (0..KIND_ROWS / 2).map(|i| kind(r, which * KIND_ROWS / 2 + i));
+                Value::List(docs.collect())
+            };
+            exec(db, "put kinds $1", &[half(&mut r, 0)]);
+            exec(db, "create collection notes (n int @hash, body text)", &[]);
+            let (kinds, notes) = (
+                fennec_ql::parse_one("put kinds $1").unwrap(),
+                fennec_ql::parse_one("put notes $1").unwrap(),
+            );
+            let both = [
+                half(&mut r, 1),
+                Value::List((0..40).map(|n| note(&mut r, n)).collect()),
+            ];
+            db.execute_block(&[(&kinds, &both[..1]), (&notes, &both[1..])])
+                .unwrap_or_else(|(_, e)| panic!("the block: {e}"));
             exec(db, "set kinds {org: org + 20} where org = 3", &[]);
             exec(db, "set kinds {e: $1} where org = 5", &[r.vector(32)]);
             exec(db, "del kinds where org = 7", &[]);
+            exec(db, "create index on kinds (org) @hash", &[]);
+            exec(db, "alter collection kinds drop field retired", &[]);
+            exec(db, "create collection gone (n int)", &[]);
+            exec(db, "put gone {n: 1}", &[]);
+            exec(db, "drop collection gone", &[]);
+            exec(
+                db,
+                "create statement bump($o int) public as set kinds {flag: true} where org = $o",
+                &[],
+            );
         });
     }
 }
