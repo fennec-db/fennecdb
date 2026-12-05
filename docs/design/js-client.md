@@ -759,7 +759,15 @@ disk.
 
 **Runs and failures.** Three runs a cell, each its own run id --
 `<RECORD>-<n>`, the time's by default -- which the pages' medians take; the
-full run does not start above a one-minute load of `QUIET_LOAD` (1.5). A
+full run does not start above a one-minute load of `QUIET_LOAD` (1.5). Its
+rows go to the tree's results, whose every line names its machine by a
+label `site/build.py`'s `MACHINES` lists (`FENNEC_BENCH_MACHINE`,
+[benchmarks.md](benchmarks.md#ycsb)): the target asks for it once the
+module is built and before a browser is launched, since
+`tools/bench_record.py`, which refuses the rows without one, is handed
+them only after every cell is measured -- `speed.py` run by hand is
+refused there, its figures printed and none kept. A run into `RECORD_DIR`
+and the short one need no label. A
 cell that failed is `failed` 1 and `error_<name>` 1 (its message printed),
 which no median counts: a 100 MB image a browser cannot keep or restore --
 its quota, its memory -- is a finding, its cell carrying the error, never a

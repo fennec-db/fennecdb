@@ -202,9 +202,14 @@ build.py's text by `tools/bench_record.py`'s `machines`); each
 `--preflight` says it last, its builds made all the same.
 `tools/bench_record.py` refuses the tree's results the same, unset or
 unlisted, and `make <bench> RECORD=<run>` with no label before its recipe
-builds anything (`RECORDED`); `ycsb` refuses a line for the tree's
-results without the label, before its first cell, and leaves an unlisted
-one to the build. The two fall back to `hostname -s` only for a run by
+builds anything (`RECORDED`); `make browser-speed`, which appends there
+with no `RECORD`, asks once its module is built and before a browser is
+launched, where `bench_record.py` is handed its rows only after every
+cell is measured
+([js-client.md](js-client.md#measured-in-real-browsers)); `ycsb` refuses a
+line for the tree's results without the label, before its first cell, and
+leaves an unlisted one to the build. `bench_record.py` and `ycsb` fall
+back to `hostname -s` only for a run by
 hand into a file elsewhere, `ycsb.tsv` in the working directory: the
 smoke names its machine `smoke`, and a dry run asks for the label as a
 run does. Rejected: a fallback the build alone catches, which would leave
@@ -4038,7 +4043,7 @@ reads it from the environment (`FENNECBENCH_TRANSFERS` for `recon`,
 | `size-report` | none: a build | printed | no | as published | wasm |
 | `wasm-speed` | fixed: 10 000 x 128, 20 000 rows | printed | no | as published (a minute) | wasm |
 | `wasm-exact-speed` | `ROWS` | printed | no | `ROWS=1000` | wasm |
-| `browser-speed` | `SHORT`; fixed otherwise: `wasm-speed`'s sizes, 32 and 100 MB images, three runs | `browser`, into results/ by default ([js-client.md](js-client.md#measured-in-real-browsers)) | no | `SHORT=1`: every cell once, 1 and 3 MB images, Chrome and Firefox, into `RECORD_DIR` | wasm |
+| `browser-speed` | `SHORT`; fixed otherwise: `wasm-speed`'s sizes, 32 and 100 MB images, three runs | `browser`, into results/ by default, its machine `FENNEC_BENCH_MACHINE`'s label ([js-client.md](js-client.md#measured-in-real-browsers)) | no | `SHORT=1`: every cell once, 1 and 3 MB images, Chrome and Firefox, into `RECORD_DIR` | wasm |
 | `memory` | fixed: 100 000 x 128 | printed | no | `MEMORY_ROWS=2000`, `MEMORY_DIM=32` | in-process |
 | `open-bench` | `OPEN_ROWS`, `OPEN_FILE` | printed | no | 5 000 rows, a file of the run's | in-process |
 | `ycsb/run-soak.sh` | its variables (`MINUTES`, `RECORDS`, ...) | `soak` lines of its own | its server image, a replica, the Linux tools | not run (above) | -- |
