@@ -1,6 +1,6 @@
 # The crates
 
-The long form of the invariants [CLAUDE.md](../../CLAUDE.md) lists under *The crates*: zero dependencies, limits that error rather than truncate and the build profiles -- and the toolchain's, which [tools/CLAUDE.md](../../tools/CLAUDE.md) keeps under that title (moved there to make room). Each section below but the last is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [CLAUDE.md](../../CLAUDE.md) lists under *The crates*: zero dependencies, limits that error rather than truncate and the build profiles -- and the toolchain's, which [tools/CLAUDE.md](../../tools/CLAUDE.md) keeps under that title (moved there to make room). Each section below but the last, and but the measurement under Profiles ([where the binaries' bytes went](#where-the-binaries-bytes-went)), is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## Zero dependencies
 
@@ -1362,6 +1362,145 @@ Both binaries hold 72 KB of the standard library's backtrace symbolizer
 (`gimli`, `addr2line`, `rustc_demangle`, `object`), which only a nightly
 `build-std` leaves out.
 
+### Where the binaries' bytes went
+
+Between v0.1.12 (2026-10-25) and v0.2.0 (2026-11-11) the x86_64 musl
+tarball's `fennec-server` grew from 5 168 544 bytes to 8 174 128 and
+`fennec` from 3 168 800 to 4 852 496; aarch64-apple-darwin's from 4 424 944
+to 6 891 744 and from 2 457 696 to 3 702 400. TLS came in between them, and
+no pull request measured the rest: the size job of every pull request reads
+the browser module alone, and the binaries' budgets
+([benchmarks.md](benchmarks.md#binary-sizes)) took the sizes of their day as
+their baseline. Here is that growth, and what came after it to this tree
+(train-h, #746, at `05e77fdb`), by crate: `make size-report
+BIN=fennec-server BASE=v0.1.12`, then `BASE=v0.2.0`, and the same two for
+`BIN=fennec`, with `FEATURES=none` (the server) and `FEATURES="import backup
+mcp"` (the shell) for the same tree without TLS.
+
+The figures are aarch64-apple-darwin's, the machine the reports ran on: each
+build keeps its symbols and is then stripped by `strip -x`, within a
+fraction of a KB of what the profile's own strip writes. One compiler built
+every side -- rustc 1.100.0, the head's pinned release, which the report
+names for a base whose `rust-toolchain.toml` says `stable`, as both
+releases' do -- so a difference is the code's. The tarballs were built by
+the compiler of their day, which puts the same code within 0.7% of them:
+
+| bytes | v0.1.12 | v0.2.0 | this tree | v0.1.12's tarball | v0.2.0's |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fennec-server` | 4 441 624 | 6 924 936 | 7 388 936 | 4 424 944 | 6 891 744 |
+| `fennec` | 2 474 344 | 3 702 536 | 3 918 424 | 2 457 696 | 3 702 400 |
+
+No x86_64 musl table was made: Docker on this Mac is an arm64 machine, and
+six fat-LTO builds under x86_64 emulation would have taken past the hour
+they were given. The x86_64 musl tarball's server grew more, +3 005 584
+bytes against aarch64-apple-darwin's +2 466 800, which no table here splits.
+
+**`fennec-server`** grew 2 947 312 bytes, 2 483 312 of them by v0.2.0. Its
+code by crate is 70.2% of that; with its unwind tables, TLS's constants and
+the files it embeds, 92.6% is named below. TLS alone is 1 225 344 bytes of
+it (41.6%): this tree's server is 6 163 592 bytes without it.
+
+| KB | v0.1.12 | v0.2.0 | this tree | growth, bytes | what it gained |
+| --- | ---: | ---: | ---: | ---: | --- |
+| fennec_http | 832.5 | 1 292.2 | 1 396.7 | +577 724 | To 0.2.0: schedules (`schedule`, 52 KB, #484-#491), webhooks (`hooks` and `tenant_hooks`, 67 KB, #496-#514), named statements over HTTP (#430-#443), HTTPS served (`conn`, #465) and chunked bodies (#460), gzip answers (#556), the OpenAPI document (#537), ES256 tokens and their issuers (#406, #407), `--request-rate` (#554), `If-Match` (#542). Since: replication's streams and a seed in parts (`replication` +35 KB, `sse` +15 KB: #665, #667, G14 F1 in #678), G14's HTTP edge (#677) |
+| fennec_core | 1 096.3 | 1 381.8 | 1 502.6 | +416 020 | To 0.2.0: named statements (`named` 57 KB, `engine::stored` and `engine::call` 60 KB: #423-#443), schedules' due times (`engine::due`, #485), webhooks' records (`engine::hooked`, #498), write-bound statements (`engine::bound`, #472), a block undone through a panic (`engine::rewind`, #475, #512), the accent fold (#488), Windows (#518, #521). Since: a compact in turns, beside the database, keeping its places (`engine::maintenance` +28 KB, `store` +25 KB: #684, #692, #698, #699, #702, #707), a copy's times of its primary's writes (`times`, 14 KB: #667, #734), file modes and a stepped release (`fs`: #678, #709), a worn graph rebuilt (`vector`: #694, #697) |
+| rustls | -- | 371.3 | 371.9 | +380 776 | TLS (#461, #465, #467): the handshakes (`client` 102 KB, `server` 58 KB) and their messages (`msgs` 98 KB) |
+| core | 443.4 | 594.7 | 617.5 | +178 248 | The standard library's generics, for the new code's types: drop glue (`core::ptr` +105 KB; 1 599 copies, 318 KB, at this tree), formatting (`core::fmt` +40 KB), sorts (`core::slice` +23 KB) |
+| ring | -- | 159.1 | 159.1 | +162 912 | TLS's cryptography: its C and assembly 96 KB, its Rust 63 KB |
+| fennec_ql | 181.7 | 258.3 | 257.6 | +77 796 | The parser's named statements, hooks, schedules and webhooks (`parser` +68 KB: #423, #466, #484, #496) |
+| fennec_server | 93.1 | 120.6 | 156.4 | +64 804 | To 0.2.0 its `main` (+28 KB): the flags and the start of TLS (#465, #467), schedules and webhooks (#487, #490, #506, #507), `--request-rate` (#554), gzip (#556), Windows (#518-#522). Since: a node's `serve_dir` and `main` (+26 KB, G14's edge in #677), the mirror's follower holding no lock (`mirror` +7 KB), a root start dropping to its user (`user`, #653) |
+| alloc | 77.0 | 111.3 | 135.9 | +60 372 | Generics: collections, `Vec`, `Arc`; since 0.2.0, reads to the end (`alloc::io` +16 KB) |
+| webpki | -- | 35.3 | 35.4 | +36 224 | TLS: a certificate's chain checked |
+| fennec_wire | 21.2 | 29.0 | 54.4 | +34 068 | G14's PostgreSQL client since 0.2.0 (`client` +25 KB, #677): verify-full, SCRAM bound to TLS |
+| fennec_tls | -- | 16.4 | 27.8 | +28 488 | The crate (#461); since, a channel binding's certificate hash (#677) |
+| hashbrown | 34.8 | 46.8 | 49.2 | +14 748 | Generics: hash tables |
+| std | 85.3 | 94.9 | 99.2 | +14 272 | Threads, files, the network |
+| fennec_abi | 16.4 | 26.9 | 29.0 | +12 864 | Named statements' and hooks' answers |
+| rustls_pki_types | -- | 11.3 | 11.3 | +11 556 | TLS |
+| fennec_import | 78.5 | 83.3 | 77.3 | -1 176 | |
+| the rest of the code | | | | +84 | |
+| **code** (`__text`) | 3 038.3 | 4 711.8 | 5 059.5 | +2 069 780 | |
+| unwind and exception tables | 478.5 | 722.2 | 781.7 | +310 476 | The code's own: `release` unwinds, a connection's panic dropping its request alone ([above](#profiles)); 115 248 bytes of them TLS's |
+| TLS's constants and strings | -- | | 294.5 | +301 592 | ring's precomputed curve tables (P-256's 151 552 bytes, Curve25519's 24 576) and the root certificates, this tree against itself without `tls` |
+| files embedded | 520.6 | 564.0 | 565.4 | +45 934 | studio's pages and the client they import (`web/builder.js` +12.4 KB, `studio/schema.js` +12.1 KB, `web/http.js` +10.4 KB, the statements' views +8.5 KB) |
+| left | | | | +219 530 | |
+
+Left (7.4%): the rest of the code's constants (`__TEXT,__const`, +102 742
+beyond TLS's and the files), vtables and other relocated pointers
+(`__DATA_CONST,__const`, +35 696), panic messages and other strings
+(`__cstring`, +26 111), the file's own tables and page padding (+49 717),
+data and stubs (+5 264). A constant carries no name a crate can be read
+from -- the compiler emits most of them anonymous -- so these are by section.
+
+**`fennec`** grew 1 444 080 bytes, 1 228 192 of them by v0.2.0. Its code by
+crate is 72.6%; with TLS's constants and the unwind tables 94.2% is named.
+TLS is 764 160 bytes of it (52.9%), for `fennec import`'s `sslmode`, its
+crates built for size ([above](#profiles)): this tree's shell is 3 154 264
+bytes without it.
+
+| KB | v0.1.12 | v0.2.0 | this tree | growth, bytes | what it gained |
+| --- | ---: | ---: | ---: | ---: | --- |
+| fennec_core | 865.3 | 1 083.1 | 1 151.8 | +293 340 | As the server's: to 0.2.0 named statements (`named` +57 KB, `engine` +126 KB); since, a compact in turns (`store` +17 KB), file modes (`fs` +11 KB), the graph (`vector` +9 KB) |
+| rustls | -- | 164.1 | 160.7 | +164 588 | TLS to PostgreSQL (#467), at `opt-level = "z"` |
+| ring | -- | 97.1 | 97.1 | +99 388 | TLS's cryptography |
+| core | 274.9 | 354.6 | 363.7 | +90 948 | Generics: formatting (+33 KB), drop glue (+34 KB), sorts (+17 KB) |
+| fennec_ql | 167.9 | 235.6 | 238.8 | +72 548 | The parser's named statements, hooks and schedules (`parser` +63 KB: #423, #466, #484) |
+| fennec_http | 106.0 | 145.8 | 167.5 | +62 980 | To 0.2.0 `api` +16 KB, `fennec mcp` +7 KB, a dial over TLS +7 KB; since, the sealed format's version 3 (`archive` +16 KB, `seal` +3 KB: G14, #677) |
+| fennec | 162.4 | 208.0 | 215.3 | +54 112 | `fennec types` for named statements (`types` +15 KB, `langs` +15 KB: #442, #443), `backup` +10 KB |
+| fennec_wire | 18.9 | 25.0 | 53.5 | +35 416 | G14's PostgreSQL client (#677) |
+| fennec_tls | -- | 19.2 | 32.4 | +33 180 | TLS |
+| alloc | 59.0 | 84.3 | 90.4 | +32 200 | Generics |
+| fennec_import | 93.4 | 96.5 | 124.2 | +31 504 | G14's SQLite reader (`sqlite` +26 KB, #677) |
+| webpki | -- | 28.6 | 28.6 | +29 272 | TLS |
+| (outlined by LLVM) | 11.4 | 31.8 | 34.3 | +23 468 | What LLVM's outliner made of the crates built for size: fennec-http's, and TLS's since 0.2.0 |
+| std | 76.3 | 80.2 | 83.9 | +7 760 | |
+| rustls_pki_types | -- | 7.0 | 7.0 | +7 140 | TLS |
+| hashbrown | 10.7 | 12.8 | 15.1 | +4 468 | |
+| the rest of the code | | | | +6 684 | ring's C outside its names +3 408, fennec_abi +2 572 |
+| **code** (`__text`) | 1 924.3 | 2 758.0 | 2 948.7 | +1 048 996 | |
+| TLS's constants and strings | -- | | 292.8 | +299 831 | As the server's |
+| unwind and exception tables | 52.3 | 61.2 | 63.3 | +11 328 | `cli` aborts on a panic: only what a backtrace reads |
+| left | | | | +83 925 | |
+
+Left (5.8%): the rest of the constants (+37 084), vtables (+13 792),
+strings (+19 995), the file's own tables and padding (+11 598), data and
+stubs (+1 456). The files the shell embeds -- the collation tables and the
+zones, 185.2 KB -- did not change.
+
+`BIN=fennec-ffi` reads the native library the same way, the cdylib an app
+links (2 527.0 KB stripped at v0.1.12, 3 109.2 at this tree, fennec_core
++338 KB of it); its attribution is plan item B10's.
+
+What could come out, from these tables -- candidates, none taken: a cut is a
+pull request of its own, with its measurement.
+
+- studio's files and the client it imports, embedded as they are written:
+  389 377 bytes of the server, 139 302 gzipped file by file, so 250 075
+  fewer (3.4%) were they embedded compressed and sent so -- plan item B52,
+  the owner's, since a client that takes no gzip would need them inflated.
+- A cold crate at `opt-level = 3`: the server's fennec-import and
+  fennec-wire, which `--follow` and nothing else of a request runs, built
+  for size took 48 704 bytes off the stripped server (their code 28 344 and
+  23 904), measured here; at no cost only if `make mirror-bench` says so,
+  as the shell's importer, at 251 ms to 285 for a SQLite import, did not.
+- The sorts: 159 028 bytes of the server in 181 functions of
+  `core::slice::sort` (129 896 of the shell), a copy per element type and
+  comparator; the cold ones -- listings, an open, the admin's answers --
+  could share one, sorting indices by a key, where a query's `order` keeps
+  its own.
+- `Debug`: 89 684 bytes of the server's code (71 520 of the shell's) are
+  `Debug::fmt`, for the types errors and logs print with `{:?}`; one only a
+  test prints could lose it.
+- A table shipped twice: none. Each file embedded is held once
+  (`latin.bin`, named twice in `collate/layout.rs`, is one copy), and
+  fennec-core's case tables are its own, under 1.5 KB beside the standard
+  library's.
+
+Not candidates: drop glue (325 572 bytes of the server in 1 599 copies), a
+type's own; and the backtrace symbolizer (75 176 bytes, `gimli`,
+`addr2line`, `rustc_demangle`, `object`), which only a nightly `build-std`
+leaves out.
+
 ## Toolchain
 
 **The compiler CI tests with is the one that ships.** `rust-toolchain.toml`
@@ -1419,7 +1558,8 @@ holds each entry's `rustc -V` to the file's release and, on Linux, to the
 as the image job's build stage resolves it: a difference stops the release
 before its draft, whose notes open with the compiler. The size job's summary
 names the compiler each side was built by (`size_report.py`, the base by its
-own toolchain file), `site/build.py` names the one beside the sizes it
+own toolchain file; a native build's base by the head's release, [one
+compiler for both sides](#where-the-binaries-bytes-went)), `site/build.py` names the one beside the sizes it
 holds, in the test job, and the build job writes `rustc -V` before it
 builds what a release ships: three logs of one pull request's run, one
 line each to hold to the others.
