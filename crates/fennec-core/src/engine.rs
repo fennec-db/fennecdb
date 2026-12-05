@@ -1739,7 +1739,9 @@ fn unmade_collection(cid: u64) -> Error {
 /// fixed-width head -- and `*pos` moved past it: how a record handed whole
 /// is read, a feed's or a block's. A walk over a file reads each head once,
 /// where it judges it ([`whole_record`]), and makes its record of what it
-/// read there ([`Rec::framed`]) as this makes it, in a copy of its own:
+/// read there ([`Rec::framed`]) as this makes it, in a copy of its own
+/// that a unit test holds to this one, head by head
+/// (`a_walk_makes_each_record_as_record_at_does_and_a_short_one_holds_nothing`):
 /// this one made through that, it was no longer inlined where a replica
 /// notes a block's records (`note_record`), 403 instructions an op more of
 /// the gate's `sync-apply` on aarch64. The claim's width is in the kind
@@ -1890,7 +1892,12 @@ impl<'a> Walk<'a> {
                 self.torn = true;
                 Ok(None)
             }
-            Err(e) if self.stops => {
+            // The counter's head at the front, cut short, refuses even a
+            // walk that stops: a rewrite writes it whole, and a reader's
+            // survey (`surveyed`) refuses it too.
+            Err(e)
+                if self.stops && !(self.pos == MAGIC.len() && self.bytes[self.pos] == REC_SEQ) =>
+            {
                 self.refused = Some(e);
                 Ok(None)
             }
@@ -20516,5 +20523,73 @@ mod tests {
         // Below the edge, the sum.
         assert_eq!(wider(100, 10, 3), 103);
         assert_eq!(wider(5, 10, 3), 13);
+    }
+
+    /// A walk makes each record of the head it judged (`Rec::framed`), and
+    /// `record_at` of a head it reads, in a copy of its own: the two make
+    /// the same record of every head, each width of claim and a checked
+    /// record too short for its claim and sum among them. Such a record
+    /// holds nothing and is summed by nothing, whatever its bytes -- here
+    /// the sum of its head, which a sum read at its body's start takes --
+    /// so that no sum is read or written where none is (`put_sum`, the
+    /// fuzzer's first finding).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_walk_makes_each_record_as_record_at_does_and_a_short_one_holds_nothing() {
+        use super::{checked_kind, crc32c, head, record_at, resum_all, Walk};
+        use super::{MAGIC, REC_CREATE, REC_DATA, REC_SEQ, SUM};
+        let mut file = MAGIC.to_vec();
+        // The counter's head at the front.
+        file.push(REC_SEQ);
+        file.extend(1..=16u8);
+        // Each record and whether it holds.
+        let mut holds = vec![true];
+        for (kind, cid, len) in [(REC_DATA, 3, 5), (REC_CREATE, 300, 200)] {
+            let (h, n) = head(kind, cid, len);
+            file.extend_from_slice(&h[..n]);
+            file.extend((0..len).map(|i| i as u8));
+            holds.push(true);
+        }
+        for w in 1..=4 {
+            // Whole: a body, a claim of `w` bytes, and the sum of them all.
+            let body = b"checked";
+            let (h, n) = head(checked_kind(REC_DATA, w), 7, body.len() + w + SUM);
+            let at = file.len();
+            file.extend_from_slice(&h[..n]);
+            file.extend_from_slice(body);
+            file.extend((1..=w).map(|i| i as u8));
+            let sum = crc32c(0, &file[at..]);
+            file.extend_from_slice(&sum.to_le_bytes());
+            holds.push(true);
+            // Too short for its claim and sum, by every length that is.
+            for len in 0..w + SUM {
+                let (h, n) = head(checked_kind(REC_DATA, w), 7, len);
+                let sum = crc32c(0, &h[..n]).to_le_bytes();
+                file.extend_from_slice(&h[..n]);
+                file.extend((0..len).map(|i| sum.get(i).copied().unwrap_or(0xaa)));
+                holds.push(false);
+            }
+        }
+        let fields = |r: &super::Rec<'_>| {
+            let body = r.body.to_vec();
+            (r.kind, r.cid, r.at, r.body_at, body, r.claim_at, r.sum_at)
+        };
+        let mut walk = Walk::new(&file, MAGIC.len());
+        let (mut pos, mut i) = (MAGIC.len(), 0);
+        while let Some(walked) = walk.next().unwrap() {
+            let read = record_at(&file, &mut pos).unwrap();
+            assert_eq!(fields(&walked), fields(&read), "record {i}");
+            assert_eq!(walk.pos, pos, "record {i}");
+            assert_eq!(walked.holds(&file), holds[i], "walked, record {i}");
+            assert_eq!(read.holds(&file), holds[i], "read, record {i}");
+            i += 1;
+        }
+        assert!(!walk.torn);
+        assert_eq!((pos, i), (file.len(), holds.len()));
+        // The whole checked records summed again, as they were; the short
+        // ones not at all.
+        let mut summed = file.clone();
+        assert_eq!(resum_all(&mut summed), 4);
+        assert!(summed == file);
     }
 }
