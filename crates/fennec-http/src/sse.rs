@@ -2375,7 +2375,10 @@ mod tests {
     /// read woken but not yet run on a loaded runner read as one never
     /// woken: a merge group's `test (ubuntu-latest)` failed so (2026-12-05),
     /// and 80 of 1 000 runs under `docker run --cpus=2` beside three busy
-    /// loops, the read looking once its thread ran, 4 to 66 ms after it.
+    /// loops. Those runs kept no times: in a build made to keep them, each
+    /// of its 8 failures in 400 runs, 7 of them beside eight busy loops,
+    /// was a read that looked once its thread ran, 4 to 66 ms after the
+    /// mark.
     fn looks_again(looks: &AtomicUsize, seen: usize) -> bool {
         let until = Instant::now() + Duration::from_secs(20);
         while looks.load(Ordering::SeqCst) == seen {
