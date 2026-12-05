@@ -165,7 +165,7 @@ impl Tls {
 
     /// The time between two looks at the files, for a test to make zero:
     /// every connection's accept looks, and a change is judged at once
-    /// ([`renewal::decide`]).
+    /// (`renewal::decide`).
     #[doc(hidden)]
     pub fn looking_every(self, every: Duration) -> Tls {
         #[cfg(feature = "tls")]

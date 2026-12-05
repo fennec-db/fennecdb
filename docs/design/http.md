@@ -2661,6 +2661,9 @@ of descriptors, a file renamed away as it was opened -- is read again at
 every look until it reads, said and counted once. A change whose bytes
 are the pair served -- a `touch`, a `chmod`, the same files copied again
 -- loads nothing and counts nothing (a hash of the bytes served is kept).
+The parse is rustls's, on the accepting thread, which every connection
+waits on: one that panicked is a pair that does not serve
+(`catch_unwind`), never the listener's end.
 `outcome="loaded"` counts the pairs taken, each said in the log. An
 operator alerts on `increase(fennec_tls_reloads_total{outcome="failed"}[1h]) > 0`:
 a renewal that will not be served before the certificate in use lapses.

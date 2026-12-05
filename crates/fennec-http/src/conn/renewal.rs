@@ -222,7 +222,14 @@ impl Watch {
                 if digest == self.digest {
                     return;
                 }
-                match serving(&cert, &key) {
+                // Parsed by rustls on the accepting thread, which a panic
+                // would end, and every connection with it: one is a pair
+                // that does not serve, its message in the log by the hook.
+                let parsed =
+                    std::panic::catch_unwind(|| serving(&cert, &key)).unwrap_or_else(|_| {
+                        Err(fennec_tls::Error::Config("reading them panicked".into()))
+                    });
+                match parsed {
                     Ok(server) => {
                         self.server = server;
                         self.digest = digest;
