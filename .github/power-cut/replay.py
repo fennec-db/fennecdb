@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """A disk whose write cache was lost: the writes QEMU's blklogwrites logged,
-replayed up to the last flush the guest asked for.
+replayed up to the last flush its log holds whole.
 
-    replay.py LOG SOCKET [--upto flush|all]
+    replay.py LOG SOCKET [--served] [--upto flush|all]
 
 LOG is the log blklogwrites kept beside the guest's disk from its start
 (dm-log-writes' format: a superblock, then an entry a sector, each followed
 by the data it wrote). SOCKET is qemu-nbd's, serving an overlay on the disk
 as it was when the log began. The whole writes before the last whole flush
 entry are written to it, in the order the log holds them, and those after
-it are dropped: what a disk that honours flushes and loses its volatile
-cache at a power cut may come back with, the worst of it. The standard
-library alone.
+it are dropped: a disk that honours flushes and loses its volatile cache at
+a power cut may come back so. It is one such disk and not the worst of
+them ("What a pass does not show", below). `--served`: the log was written
+through a server that takes an entry whole or not at all, and only then is
+a place never written walked past. The standard library alone.
 
 The log's order (block/blklogwrites.c, `blk_log_writes_co_log` and
 `blk_log_writes_co_do_log`, the same from QEMU 8.2 to 10.2): a request does
@@ -29,13 +31,28 @@ the first such place rebuilds a disk older than a flush the guest saw
 complete -- an acknowledged write gone, by the rig's doing
 (docs/design/durability.md, "A place taken and not yet written").
 
+What a pass does not show. The disk rebuilt is no older than a flush the
+guest saw complete, and it may be newer than any: a flush's entry is whole
+in the log before its superblock is written and before the guest is
+answered, so the last whole flush need not have been answered; and a
+write's place is before a flush's wherever its request on the disk returned
+before the flush's did, asked for before it or not. So a write a server
+answered before its fdatasync returned is on this disk whenever any flush's
+entry follows its own, which under a load flushing every few milliseconds
+is nearly always: a check that passes here does not show the server waited
+for its fsync. What it holds is the other direction -- an answered write
+that no whole flush follows in the log fails it -- and the file system's
+and the server's recovery from a disk without its unflushed tail.
+
 So the walk goes on past a place never written, where the next entry's
-place is beyond doubt. An entry's header is the first of it to reach the
-log, so a place holds a header or nothing of its entry, and the first
-sector after it that holds a byte is the next written entry's header. Every
-sector the walk takes for a header must be one as blklogwrites writes it
-(`header`), within the disk, and the chain from it must hold to the log's
-end: an entry's end, or a last entry the kill cut short, which is dropped.
+place is beyond doubt (`--served`, below). An entry's header reaches the
+log before its data or with it -- a file's `pwritev` in the buffers' order,
+a server's one write -- so a place holds a header or nothing of its entry,
+and the first sector after it that holds a byte is the next written entry's
+header. Every sector the walk takes for a header must be one as
+blklogwrites writes it (`header`), within the disk, and the chain from it
+must hold to the log's end: an entry's end, or a last entry the kill cut
+short, which is dropped.
 Anything else -- a sector that is neither a header nor zeros where one is
 due, a place never written further from the end than requests can be in
 flight, more of them than a queue holds, a count far past the entries -- is
@@ -51,16 +68,28 @@ dropped as before, whole or not.
 What no walk can see is an entry whose header is in the log and whose data
 is not all there, with entries after it already written: its zeros read as
 data. A file blklogwrites writes itself can hold one -- `kill -9` stops the
-`pwritev` between two pages -- so the Linux rig hands it a log behind a
-server of its own, which takes an entry whole or not at all
-(.github/linux-power-cut/vm.sh, `log_server`); there a header in the log
-has its data. Such a log is as long as its export, and ends where its bytes
-do.
+`pwritev` between two pages -- and likeliest where it holds a place never
+written too: the megabytes in flight at the kill make both. So the Linux
+rig hands blklogwrites a log behind a server of its own, which takes an
+entry whole or not at all (.github/linux-power-cut/vm.sh, `log_server`),
+and says so here (`--served`): there a header in the log has its data, and
+a place never written is walked past. Such a log is as long as its export,
+and ends where its bytes do. Not told so -- Windows' rig, whose log is
+still a file -- the script takes a place never written with a flush whole
+beyond it for a log it cannot place, and refuses it in the same words:
+stopping at the place rebuilds a disk older than a flush the guest may
+have seen complete, and walking on replayed a torn megabyte's zeros under
+that flush (3 of 380 kills of a qemu-storage-daemon logging to a file;
+durability.md). With no flush beyond the place nothing beyond it is
+replayed, and the disk is the one the walk always rebuilt. A torn entry
+with no such place before it reads as whole wherever the log is a file,
+and is replayed as the zeros it reads as: not covered.
 
 Discards are dropped: QEMU passes none down here (the drive's `discard` is
 `ignore`), and a discarded range may read back as it was.
 """
 
+import argparse
 import errno
 import os
 import socket
@@ -187,9 +216,11 @@ def scan(path, disk=None):
         os.close(fd)
 
 
-def plan(path, disk=None, upto="flush"):
+def plan(path, disk=None, upto="flush", served=False):
     """`scan`, held to what a kill can leave, and what of it is replayed:
-    (count, entries, holes, cut, the index the replay ends before)."""
+    (count, entries, holes, cut, the index the replay ends before).
+    `served`: the log's writer took each entry whole or not at all, so the
+    entries beyond a place never written have their data."""
     nr, es, holes, cut = scan(path, disk)
     if nr is not None and nr > len(es) + IN_FLIGHT:
         at = holes[0][2] if holes else len(es)
@@ -208,6 +239,16 @@ def plan(path, disk=None, upto="flush"):
         end = len(es)
     else:
         end = max((i for i, e in enumerate(es) if e[3] & FLUSH), default=-1) + 1
+    if holes and not served and end > holes[0][2]:
+        # A replay that ends before the place takes nothing beyond it: the
+        # disk is the one the walk that stopped there rebuilt.
+        at, _, before = holes[0]
+        beyond = "a flush is among the" if upto != "all" else "--upto all asks for the"
+        raise Unreadable(
+            f"the place of entry {before + 1}, sector {at} of the log, was never written and {beyond} "
+            f"{len(es) - before} entries beyond it, in a log not said to be served whole (--served): a write among "
+            "them may hold its header and not all its data, zeros that read as data"
+        )
     return nr, es, holes, cut, end
 
 
@@ -252,8 +293,10 @@ class Nbd:
 
 
 def summary(nr, es, holes, cut, end):
-    """The line a run's summary keeps. A log with no place left unwritten
-    reads as it always did."""
+    """The line a run's summary keeps. A log whose every entry is whole
+    reads as it always did; one that ends inside its last entry no longer
+    counts that entry, nor its write among the dropped (the walk as it was
+    took a header for an entry, its data there or not)."""
     writes = lambda xs: [e for e in xs if not e[3] & DISCARD and e[2]]
     kept, dropped = writes(es[:end]), writes(es[end:])
     flushes = sum(1 for e in es if e[3] & FLUSH)
@@ -301,12 +344,26 @@ def listing(es, holes, cut, end):
     return out
 
 
+def arguments(argv):
+    p = argparse.ArgumentParser(prog="replay.py", description="A write log of blklogwrites replayed up to its last whole flush.")
+    p.add_argument("log", help="the log blklogwrites kept")
+    p.add_argument("socket", help="qemu-nbd's socket, serving the disk to rebuild")
+    p.add_argument(
+        "--served",
+        action="store_true",
+        help="the log was written through a server that takes an entry whole or not at all: "
+        "a place never written is walked past, not refused",
+    )
+    p.add_argument("--upto", choices=("flush", "all"), default="flush", help="where the replay ends: the last whole flush, or the last whole entry")
+    return p.parse_args(argv)
+
+
 def main():
-    log, sock = sys.argv[1], sys.argv[2]
-    upto = sys.argv[3] if len(sys.argv) > 3 else "flush"
+    args = arguments(sys.argv[1:])
+    log, sock, upto = args.log, args.socket, args.upto
     nbd = Nbd(sock)
     try:
-        nr, es, holes, cut, end = plan(log, nbd.size // SECTOR, upto)
+        nr, es, holes, cut, end = plan(log, nbd.size // SECTOR, upto, args.served)
     except Unreadable as e:
         # On stdout, where the run's log of the replay is kept, and the
         # step fails: no disk is rebuilt from a log read on a guess.

@@ -547,7 +547,13 @@ lock_held() {
 # The names a cut may leave on the data disk, as `boot_check` lists it:
 # the file, its lock, the sync log, and the image a compact it stopped was
 # writing (`.beside` for a compact beside the database, `.compacting` for
-# one under the lock), which the server's open after removes; ext4's own
+# one under the lock) with the scratch file it sorts a collection's
+# records through (`.sorting`: made from 4 MiB of live records on, where
+# the file is past the page cache or the process waits for the disk, as
+# one reading a cold file after a boot can -- `store::InTurn::at` -- and
+# here there only from its open to its unlink), each of which the server's
+# open after removes (`fs::LEFT_BESIDE`, whose other two names are a
+# replica's and the shell's, made by no server here); ext4's own
 # lost+found (XFS keeps none). A node's directory holds each tenant's, its
 # identity (`<t>.instance`) and `schedules.hint`, written again by rename
 # from `schedules.hint.writing`. And the times (`<file>.times`,
@@ -561,7 +567,7 @@ lock_held() {
 # them. (A 32-bit build and Windows' keep none anywhere; this guest's is
 # neither.)
 kept_names() {
-    local t beside='lock|sync|beside|compacting'
+    local t beside='lock|sync|beside|compacting|sorting'
     if [ -n "$IS_NODE" ]; then
         # Every tenant's, by name: run 43702806628's first cut of four
         # tenants failed as the rig's on `c`'s and `d`'s files.
@@ -591,7 +597,11 @@ lost_disk() {
     # cut ends here as the rig's, in the summary's words, never a pass and
     # never the server's failure. Its log of the replay lists the log's
     # last entries (`TAIL`), what a failed check after it is read from.
-    if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" > "$VM/replay-$n.log"; then
+    # `--served`: this log came through `log_server`, an entry whole or not
+    # at all, which is what lets the replay walk past a place never
+    # written; of a file QEMU wrote itself it refuses one with a flush
+    # beyond it.
+    if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" --served > "$VM/replay-$n.log"; then
         cat "$VM/replay-$n.log"
         say "RIG cut $n: $(grep '^REPLAY could not' "$VM/replay-$n.log" | sed 's/^REPLAY //' | grep . || echo 'replay.py failed before it read the log')"
         kill "$np" 2>/dev/null || true

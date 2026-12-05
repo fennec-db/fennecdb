@@ -12,12 +12,18 @@ flush before, and the replay now reaches the one beyond, leaving out only
 the write that never came. Two such places; one at the log's very end; a
 write whole beyond one and no flush after it, which stays dropped; a log
 that ends inside its last entry. A data sector that reads as a header,
-inside an entry and where the walk would have to guess. A log with no such
-place is replayed as it always was, its summary line and the bytes on the
-disk the same, over logs drawn at random. And what the walk refuses, in
-words that name the rig: a sector that is neither a header nor zeros where
-one is due, a place never written far from the log's end, a count far past
-the entries. The standard library alone: ci.yml's fmt job runs it.
+inside an entry and where the walk would have to guess. A log whose every
+entry is whole is replayed as it always was, its summary line and the bytes
+on the disk the same, over logs drawn at random. And what the walk refuses,
+in words that name the rig: a sector that is neither a header nor zeros
+where one is due, a place never written far from the log's end, a count far
+past the entries -- and a place never written with a flush beyond it in a
+log its caller does not say was served whole (`--served`), a file QEMU
+wrote itself, where an entry beyond the place may be a header and part of
+its data: walked past, a megabyte's zeros went onto the disk under that
+flush. Last, what a pass on the rebuilt disk does not show: a write under a
+flush nothing says was answered is replayed. The standard library alone:
+ci.yml's fmt job runs it.
 """
 
 import contextlib
@@ -162,14 +168,14 @@ class Replay(unittest.TestCase):
             f.write(superblock(nr) + b"".join(parts))
         return path
 
-    def run_replay(self, path):
-        """replay.py's `main` over `path`: (its output, the disk after, its
-        exit status)."""
+    def run_replay(self, path, served=False):
+        """replay.py's `main` over `path`, told the log was served whole or
+        not: (its output, the disk after, its exit status)."""
         sock = os.path.join(self.dir.name, f"nbd-{self.n}-{random.random()}.sock")
         disk = Disk(sock)
         out, status = io.StringIO(), 0
         argv = sys.argv
-        sys.argv = ["replay.py", path, sock]
+        sys.argv = ["replay.py", path, sock] + (["--served"] if served else [])
         try:
             with contextlib.redirect_stdout(out):
                 replay.main()
@@ -199,7 +205,7 @@ class Replay(unittest.TestCase):
         )
         nr, es, end = old_walk(path)
         self.assertEqual((nr, len(es), end), (7, 4, 2), "the walk as it was stops at the place and drops the flush beyond it")
-        out, disk, status = self.run_replay(path)
+        out, disk, status = self.run_replay(path, served=True)
         self.assertEqual(status, 0, out)
         self.assertEqual(self.held(disk, 8, 8), 1)
         self.assertEqual(self.held(disk, 64, 16), 2)
@@ -225,7 +231,7 @@ class Replay(unittest.TestCase):
             write(256, 8, 4),
             nr=8,
         )
-        out, disk, status = self.run_replay(path)
+        out, disk, status = self.run_replay(path, served=True)
         self.assertEqual(status, 0, out)
         self.assertEqual([self.held(disk, s, 8) for s in (8, 64, 128)], [1, 2, 3])
         self.assertEqual(self.held(disk, 256, 8), BLANK, "a write after the last flush is dropped, whole as it is")
@@ -250,7 +256,7 @@ class Replay(unittest.TestCase):
         # Nothing is replayed that no flush covers: the write beyond the
         # place is whole, and after the last flush.
         path = self.log(write(8, 8, 1), FLUSH, never(1 + 1024), write(64, 8, 2), nr=4)
-        out, disk, status = self.run_replay(path)
+        out, disk, status = self.run_replay(path, served=True)
         self.assertEqual(status, 0, out)
         self.assertEqual(self.held(disk, 8, 8), 1)
         self.assertEqual(self.held(disk, 64, 8), BLANK)
@@ -264,7 +270,7 @@ class Replay(unittest.TestCase):
             f.write(superblock(5) + write(8, 8, 1) + FLUSH)
             f.seek((1 + 8192) * S, os.SEEK_CUR)
             f.write(write(64, 8, 2) + FLUSH)
-        nr, es, holes, cut, end = replay.plan(path, DISK)
+        nr, es, holes, cut, end = replay.plan(path, DISK, served=True)
         self.assertEqual([(e[1], e[2], e[3]) for e in es], [(8, 8, 0), (0, 0, 1), (64, 8, 0), (0, 0, 1)])
         self.assertEqual(holes, [(11, 8193, 2)])
         self.assertEqual(end, 4)
@@ -298,21 +304,118 @@ class Replay(unittest.TestCase):
         # Beyond a place never written the first sector holding a byte must
         # be a header and the chain from it must hold to the log's end. One
         # that reads as a header and leads to what is none is a log this
-        # script cannot place: no disk is rebuilt from it.
+        # script cannot place: no disk is rebuilt from it, served whole or
+        # not. What the chain cannot refuse is a place holding data and no
+        # header, one sector of it reading as a header whose chain holds:
+        # that no log holds one stands on the order an entry reaches it in,
+        # its header before its data or with it (a file's `pwritev`, the
+        # server's one write), not on the chain.
         path = self.log(
             write(8, 8, 1), FLUSH, never(1 + 64),
             head(900, 4, 0) + data(7, 4) + data(9, 3) + FLUSH,
             nr=5,
         )
         with self.assertRaises(replay.Unreadable) as e:
-            replay.plan(path, DISK)
+            replay.plan(path, DISK, served=True)
         self.assertIn("is neither a header blklogwrites writes nor zeros", str(e.exception))
-        out, disk, status = self.run_replay(path)
+        out, disk, status = self.run_replay(path, served=True)
         self.assertEqual(status, 1)
         self.assertIn("REPLAY could not rebuild the disk as of its last flush: sector 81 of the log", out)
         self.assertIn("the rig's failure, not the server's; nothing replayed", out)
         self.assertNotIn("REPLAY done", out)
         self.assertEqual(set(disk), {BLANK}, "nothing is replayed from a log read on a guess")
+
+    def test_a_place_never_written_in_a_log_not_served_whole_is_refused(self):
+        # A file QEMU wrote itself (Windows' rig): `kill -9` stops an
+        # entry's `pwritev` between two pages, so an entry beyond a place
+        # never written may be its header, a quarter of its megabyte and
+        # zeros, with a write and a flush whole beyond it. Walked past the
+        # place, 1 792 sectors of zeros no one wrote went onto the disk
+        # under that flush; the walk as it was stopped at the place, a disk
+        # older than a flush the guest may have seen complete. Neither is
+        # a disk as of a flush: refused, in the rig's words.
+        torn = head(500, 2048, 0) + data(6, 256) + bytes(1792 * S)
+        path = self.log(write(8, 8, 1), FLUSH, never(1 + 2048), torn, write(300, 4, 3), FLUSH, nr=6)
+        self.assertEqual(old_walk(path)[1:], ([(1, 8, 8, 0), (10, 0, 0, 1)], 2))
+        with self.assertRaises(replay.Unreadable) as e:
+            replay.plan(path, DISK)
+        self.assertIn(
+            "the place of entry 3, sector 11 of the log, was never written and a flush is among the 3 entries beyond it",
+            str(e.exception),
+        )
+        out, disk, status = self.run_replay(path)
+        self.assertEqual(status, 1)
+        self.assertIn(
+            "REPLAY could not rebuild the disk as of its last flush: the place of entry 3, sector 11 of the log, "
+            "was never written and a flush is among the 3 entries beyond it, in a log not said to be served whole (--served)",
+            out,
+        )
+        self.assertIn("the rig's failure, not the server's; nothing replayed", out)
+        self.assertNotIn("REPLAY done", out)
+        self.assertEqual(set(disk), {BLANK}, "no zeros onto the disk, and no disk short of the flush either")
+        # What the word stands for: said of this log it would be false, and
+        # the zeros would go out -- the server takes an entry whole or not
+        # at all, so no log of its holds this one.
+        out, disk, status = self.run_replay(path, served=True)
+        self.assertEqual(status, 0, out)
+        self.assertEqual(self.held(disk, 756, 1792), 0)
+        # The plainest such log, every entry beyond the place whole, is
+        # refused too: from the file alone it cannot be told from the one
+        # above.
+        path = self.log(write(8, 8, 1), FLUSH, never(1 + 1024), write(64, 8, 2), FLUSH, nr=5)
+        out, disk, status = self.run_replay(path)
+        self.assertEqual(status, 1)
+        self.assertIn("the place of entry 3, sector 11 of the log, was never written and a flush is among the 2 entries beyond it", out)
+        self.assertEqual(set(disk), {BLANK})
+
+    def test_a_place_and_no_flush_beyond_it_needs_no_word(self):
+        # No flush beyond the place: nothing beyond it is replayed whoever
+        # wrote the log, torn or whole, and the disk is the one the walk
+        # that stopped at the place rebuilt. A write whole beyond it; and
+        # only the entry the log ends inside, where the line is the old one
+        # too.
+        beyond = self.log(write(8, 8, 1), FLUSH, write(64, 8, 2), never(1 + 1024), write(128, 64, 3), nr=5)
+        # Asked for every whole entry, the replay would take the write
+        # beyond the place: refused of a file, as a flush beyond it is.
+        with self.assertRaises(replay.Unreadable) as e:
+            replay.plan(beyond, DISK, upto="all")
+        self.assertIn("--upto all asks for the 1 entries beyond it", str(e.exception))
+        self.assertEqual(replay.plan(beyond, DISK, upto="all", served=True)[4], 4)
+        inside = self.log(write(8, 8, 1), FLUSH, write(64, 8, 2), never(1 + 1024), write(128, 64, 3)[: 40 * S], nr=5)
+        for served in (False, True):
+            for path in (beyond, inside):
+                nr, es, holes, cut, end = replay.plan(path, DISK, served=served)
+                self.assertEqual((holes, end, end), ([(20, 1025, 3)], 2, old_walk(path)[2]))
+                out, disk, status = self.run_replay(path, served=served)
+                self.assertEqual(status, 0, out)
+                self.assertEqual(self.held(disk, 8, 8), 1)
+                self.assertEqual(self.held(disk, 64, 8), BLANK)
+                self.assertEqual(self.held(disk, 128, 64), BLANK)
+            self.assertEqual(replay.plan(inside, DISK, served=served)[3], (1045, 128, 64, 0))
+            self.assertTrue(self.run_replay(inside, served=served)[0].startswith(old_line(*old_walk(inside))))
+
+    def test_the_last_whole_flush_need_not_have_been_answered(self):
+        # What a pass on the rebuilt disk does not show. A flush's entry is
+        # whole in the log before its superblock is written and before the
+        # guest is answered: here the superblock still counts 2, the first
+        # flush's, and the second flush's entry is there. The write between
+        # them is replayed -- a write whose fsync had not returned when the
+        # power went. A server that answered for it before its fsync
+        # returned passes on this disk; that it waits is not this rig's to
+        # show.
+        path = self.log(write(8, 8, 1), FLUSH, write(64, 8, 2), FLUSH, nr=2)
+        out, disk, status = self.run_replay(path)
+        self.assertEqual(status, 0, out)
+        self.assertEqual(self.held(disk, 64, 8), 2)
+        self.assertIn("REPLAY 4 entries whole in the log (its superblock counted 2), 2 flushes; 2 writes", out)
+
+    def test_the_arguments(self):
+        a = replay.arguments(["log.bin", "nbd.sock"])
+        self.assertEqual((a.log, a.socket, a.served, a.upto), ("log.bin", "nbd.sock", False, "flush"))
+        a = replay.arguments(["log.bin", "nbd.sock", "--served", "--upto", "all"])
+        self.assertEqual((a.served, a.upto), (True, "all"))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            replay.arguments(["log.bin", "nbd.sock", "all"])
 
     def test_what_is_no_header(self):
         ok = head(8, 8, 0)
@@ -345,12 +448,13 @@ class Replay(unittest.TestCase):
         # thousands before the end. No write in flight at a kill.
         after = [write(64, 1, 2)] * (replay.IN_FLIGHT + 1)
         path = self.log(write(8, 8, 1), FLUSH, never(1 + 1024), *after, FLUSH, nr=4 + len(after))
-        with self.assertRaises(replay.Unreadable) as e:
-            replay.plan(path, DISK)
-        self.assertIn(f"the place of entry 3 was never written and {len(after) + 1} entries follow it", str(e.exception))
+        for served in (True, False):
+            with self.assertRaises(replay.Unreadable) as e:
+                replay.plan(path, DISK, served=served)
+            self.assertIn(f"the place of entry 3 was never written and {len(after) + 1} entries follow it: no write in flight", str(e.exception))
         # One fewer, and they can all have been in flight.
         path = self.log(write(8, 8, 1), FLUSH, never(1 + 1024), *after[2:], FLUSH, nr=2 + len(after))
-        self.assertEqual(replay.plan(path, DISK)[4], len(after) + 1)
+        self.assertEqual(replay.plan(path, DISK, served=True)[4], len(after) + 1)
 
     def test_a_count_far_past_the_entries_is_refused(self):
         path = self.log(write(8, 8, 1), FLUSH, nr=2 + replay.IN_FLIGHT + 1)
