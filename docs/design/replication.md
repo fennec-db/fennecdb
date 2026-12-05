@@ -79,43 +79,55 @@ for every follower, every second, to look at a flag the primary's next
 message brings it to anyway.
 
 **The cut goes through the session's own socket, never a duplicate**
-(`replication::Link`, `Follower::conn`, `Receiver::handle`). The session
-handed `halt` a `try_clone` taken as its dial returned, and on Windows that
-is `WSADuplicateSocketW`: a `SOCKET` of its own, whose Winsock state is its
-own -- a timeout set through one bounded none of a TLS session's reads
-([windows.md](windows.md#7-what-else-windows-differs-in), 7g). Once its cut
-reached nothing: `windows (http)` run 47526926985 (2026-12-05, a pull
-request touching no Rust; its base and its next head passed) failed
-`a_halt_ends_a_follower_held_between_two_reads` at its 20 s, the relay
-between the follower and its primary never seeing the follower's side end
-after the halt had set its flag and shut the duplicate. From the dial to
-the hello's callback the session is one thread, its handle set before the
-request goes out and taken by the halt alone, so off Windows the cut cannot
-miss: the test alone passed 500 runs of 500 on macOS and 500 of 500 in
-Docker on Linux, `--cpus=3` beside three busy loops, before the change and
-again after it. What Windows did is read from the code and that log, not
-seen -- no Windows machine but CI's: a shutdown through the duplicate,
-taken before the socket's own state was settled, refused (its error is
-dropped, `let _`) or acting on the duplicate alone. With the cut taken out
-(`halt`'s `shutdown` dropped, standing for one that reaches nothing) the
-test fails on macOS as it did on Windows, at the same line with the same
-words, in 20.04 s. Now a plain connection's socket is held in an `Arc` the
-session reads through and the halt shuts, and a TLS session's is its own
-already (`fennec_tls::TlsStream::socket`, as `conn.rs` keys a TLS
-connection's for the one shutdown): no `try_clone` is left in a stream,
-two duplications fewer a session -- the halt's and `Receiver::handle`'s --
-for an `Arc` a session and a pointer's load a read.
-`replication::tests::a_halts_cut_is_the_sessions_own_socket` holds the
-handle on every platform, where a `dup` would cut as well off Windows: the
-halt's is shared with the session's stream, and with a `try_clone` in its
-place the test fails (one holder). On Windows the relay test holds the cut
-itself; one green run of it there shows nothing of a failure seen once.
-Whether a read begun after a cut through the session's own handle reads
-on, as it did after one through the duplicate, Windows has not been seen
-to say; the session's looks at the flag end it either way. Rejected:
-reading the cut's error and cutting again, or waiting for the duplicate's
-state to settle -- a poll on Winsock's state for a cut the session's own
-handle makes in one call.
+(`replication::Link`, `Follower::conn`, `Receiver::handle`). The dial runs
+on a `fennec-dial` thread of its own and hands its socket over
+(`dial::connect_unless`); the session then took a `try_clone` of it for
+`halt` on its own thread, before its request went out, and another for its
+`Receiver` once the request had (`Upstream::request`). On Windows a
+`try_clone` is `WSADuplicateSocketW`: a `SOCKET` of its own, whose Winsock
+state is its own -- a timeout set through one bounded none of a TLS
+session's reads ([windows.md](windows.md#7-what-else-windows-differs-in),
+7g). `windows (http)` run 47526926985 (2026-12-05, a pull request touching
+no Rust; its base and its next head passed) failed
+`a_halt_ends_a_follower_held_between_two_reads` at its 20 s: the relay
+between the follower and its primary never saw the follower's side end
+after the halt had set its flag and shut the duplicate. The halt dropped
+what the shutdown answered, so the run cannot tell a refusal from a cut
+answered and lost. The reading taken -- a cut through the duplicate that
+reached nothing, refused or acting on the duplicate alone -- is read from
+the code and that log, not seen: there is no Windows machine but CI's, and
+off Windows the cut cannot miss, a `dup` sharing the socket whole. The test
+alone passed 500 runs of 500 on macOS and 500 of 500 in Docker on Linux,
+`--cpus=3` beside three busy loops, before the change and after it. A
+mutation does not stand in for the failure: with `halt`'s shutdown dropped
+the test fails on macOS at the same line with the same words, in 20.04 s on
+main's code and 20.05 s on this, which shows the test notices a cut that
+reaches nothing and nothing of whether the change makes one reach; with a
+duplicate put back in `halt`'s slot it passes on macOS in 0.06 s. Off
+Windows only `replication::tests::a_halts_cut_is_the_sessions_own_socket`
+tells the two apart, by the handle: the halt's is shared with the session's
+stream, one holder with a `try_clone` in its place, and its shutdown answers
+Ok. What watches Windows itself: the halt keeps what its shutdown answered
+(`Follower::cut`: Ok, the error, or no socket to cut), and the relay test
+names it when the cut never comes, so a failure again says which it was;
+and `replication::tests::what_a_cut_through_a_dials_duplicate_reaches`
+dials 200 times through each handle as a session does -- through
+`connect_unless`, a byte out and one back, the cut between two reads, the
+far side's read of the end -- holding the session's own handle to cut every
+time, a duplicate taken as the dial returns too off Windows, and on Windows
+printing what each cut through a duplicate answered and reached (`windows
+(http)`'s printed step), a miss given `SILENCE` and the duplicate let go at
+its second. A run printing no miss leaves the reading as it was, as one
+green relay run shows nothing of a failure seen once. Now a plain
+connection's socket is held in an `Arc` the session reads through and the
+halt shuts, and a TLS session's is its own already
+(`fennec_tls::TlsStream::socket`, as `conn.rs` keys a TLS connection's for
+the one shutdown): no `try_clone` is left in a stream, two duplications
+fewer a session -- the halt's and the `Receiver`'s -- for an `Arc` a
+session and a pointer's load a read; a halt's words are a string a halt.
+Rejected: reading the cut's error and cutting again, or waiting for the
+duplicate's state to settle -- a poll on Winsock's state for a cut the
+session's own handle makes in one call.
 
 A durable
 write is answered once every stream has written it into its socket

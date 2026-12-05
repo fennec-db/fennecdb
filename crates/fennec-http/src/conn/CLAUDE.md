@@ -71,10 +71,13 @@ Linux and macOS cannot pass: `a_tls_connections_socket_is_its_sessions_own_handl
 `what_is_set_through_the_socket_bounds_the_session` (`socket` against
 `get_ref`, a dial's and an accept's). A follower's halt cuts its
 session's own socket too, plain or TLS, never a `dup`
-([`replication::Link`](../../../../docs/design/replication.md#replication)):
-through one, a halt's cut once reached nothing on Windows. Held by
+([`replication::Link`](../../../../docs/design/replication.md#replication)),
+and keeps what the shutdown answered (`Follower::cut`): a cut through one
+is the reading of a Windows failure no run has shown. Held by
 `a_halts_cut_is_the_sessions_own_socket`, the halt's handle shared with
-the stream.
+the stream and its cut answered Ok; on Windows,
+`what_a_cut_through_a_dials_duplicate_reaches` prints what a duplicate's
+cut reaches.
 
 **[`--tls-cert` and `--tls-key` make a listener HTTPS
 alone](../../../../docs/design/http.md#tls)**, `--metrics` too, each handshake on its
