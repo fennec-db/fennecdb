@@ -1,0 +1,142 @@
+name: bench-smoke
+
+# Every make target behind a figure the site publishes
+# (site/content/docs/benchmarks.html#reproduce, and open-bench) run at a size
+# of seconds by `make bench-smoke` (tools/bench_smoke.py), a group a job: each
+# exits 0 with no panic, writes the results lines it records in the one
+# schema (tools/bench_record.py) into a directory of the run's own -- never
+# the committed results -- the compared system's cells among them, and
+# `ycsb --verify` finds no mismatch in any cell. No time is held: the runner
+# is shared, and a figure measured small is no figure. What it holds is that
+# each script still runs, not what it measures
+# (docs/design/benchmarks.md#the-smoke-run).
+#
+# The systems compared against run in containers, by the digests the
+# benches and the Makefile pin (`make pgvector-up`'s PostgreSQL + pgvector;
+# ycsb's PostgreSQL, MongoDB and Redis; roundtrip's server image and
+# PostgreSQL); each step runs in a process group of its own, which a stop of
+# the script, a cancel among them, stops whole.
+#
+# Run on a pull request that changes a bench or an example (or this smoke),
+# weekly for what comes with time (runner images, the pinned images), and by
+# dispatch -- on a release candidate's commit before its night
+# (RELEASING.md). Not a required check, and never a merge group's: it has no
+# merge_group trigger, as miri does not run for one, since a red here is a
+# script's and not the product's; its jobs' names are literal, none an
+# expression could show as one of the perf gate's.
+on:
+  pull_request:
+    paths:
+      - 'crates/fennec-bench/**'
+      - 'crates/*/examples/**'
+      - 'crates/fennec-wasm/*.mjs'
+      - 'crates/fennec-wasm/sizes.py'
+      - 'crates/fennec-wasm/size_report.py'
+      - 'tools/bench_smoke.py'
+      - 'tools/bench_record.py'
+      - '.github/workflows/bench-smoke.yml'
+  schedule:
+    - cron: '41 4 * * 2'
+  workflow_dispatch:
+
+# A newer commit on the same pull request ends the run of the one before
+# it, as ci.yml's runs do: the account's 20 job slots are CI's bottleneck.
+concurrency:
+  group: bench-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The engine in process, SQLite beside it: concurrency, growth, search,
+  # fuzzy, beir on the committed synthetic dataset, bench, sweep, quant,
+  # memory, open and the CLI's small build.
+  in-process:
+    name: bench smoke (in process)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show
+      - name: Every in-process target, small
+        run: make bench-smoke SMOKE=in-process
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-smoke-in-process
+          path: target/bench-smoke/
+          retention-days: 7
+
+  # fennec-server over HTTP against PostgreSQL + pgvector in Docker:
+  # recon, requests, load, compare, scale and roundtrip (whose server image
+  # is built from this tree).
+  server:
+    name: bench smoke (server and pgvector)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show
+      - name: Every server target, small, PostgreSQL in a container
+        run: make bench-smoke SMOKE=server
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-smoke-server
+          path: target/bench-smoke/
+          retention-days: 7
+
+  # YCSB's six workloads over fennecdb in process, SQLite, fennec-server,
+  # and PostgreSQL, MongoDB and Redis each in its container, every answer
+  # verified.
+  ycsb:
+    name: bench smoke (ycsb, every answer verified)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show
+      - name: ycsb against every system, small, --verify
+        run: make bench-smoke SMOKE=ycsb
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-smoke-ycsb
+          path: target/bench-smoke/
+          retention-days: 7
+
+  # The browser module: what each feature weighs (one, `geo`, both ways),
+  # where its bytes go, and its speed in Node with the index and without.
+  wasm:
+    name: bench smoke (browser module)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Install brotli
+        run: sudo apt-get install -y --no-install-recommends brotli
+      - name: Every browser-module target, small
+        run: make bench-smoke SMOKE=wasm
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-smoke-wasm
+          path: target/bench-smoke/
+          retention-days: 7
