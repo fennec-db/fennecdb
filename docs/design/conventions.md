@@ -414,8 +414,14 @@ on a Linux runner. A fennec-server a bench starts natively listens on port
 one that ends first or says nothing in time is a panic with every line it
 wrote, and its stderr is read off after the line on a thread of its own,
 since a server writing into a pipe nobody reads stops once the pipe is
-full. A container a bench starts outside what it times is published on a
-port Docker picks and read back (`http::published`, bounded the same):
+full. Two timed paths take a native server's start in -- `ycsb`'s load of
+its `server` and `scale`'s reopen -- and there the start now ends at the
+line, 3.3 ms after the spawn at the median of 40 starts on an empty file,
+where the loop's connect tried every 20 ms took 27.7: about 24 ms of a
+load `results/ycsb.tsv` has at 6.5 to 9.2 s, 0.4% of the shortest where
+the runs spread over 40%, and inside the reopen's own 50 ms poll. A
+container a bench starts outside what it times is published on a port
+Docker picks and read back (`http::published`, bounded the same):
 `ycsb`'s PostgreSQL and MongoDB, `roundtrip`'s PostgreSQL and server,
 `geo`'s PostgreSQL and Redis, the soak's server of a restored backup and
 `ycsb/calibration/run.sh`'s two. Two kinds keep a port the system picked,
