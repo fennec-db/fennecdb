@@ -14,8 +14,10 @@ web/fennec.compat.test.js.
         --locked --offline` of fennec-server and fennec as the tag's
         release.yml builds them
         (`--release` and `--profile cli`, for the host's target; their
-        crates from outside the workspace, behind `tls`, from cargo's
-        cache: nothing downloaded), the tag's own `make wasm`, and
+        crates from outside the workspace, behind `tls`, copied from
+        cargo's cache into a cargo home of the build's own beside the
+        tree, `cargo/`, whose path the programs hold in place of a home
+        directory's: nothing downloaded), the tag's own `make wasm`, and
         tools/compat/writer.rs built as an example of the tag's
         fennec-core, by the pinned compiler and no other; the binaries, the
         tag's web/ and its @fennecdb/cloudflare module copied into
@@ -1345,12 +1347,87 @@ def tree_of(tag):
     return Path("/tmp").resolve() / f"fennec-compat-build-{tag}"
 
 
-def cargo_home(env):
-    """Where cargo keeps the crates from outside the workspace, as it names
-    the place (`CARGO_HOME`, or `~/.cargo`): their sources' path is in every
-    panic location of theirs a program holds, so a program built under
-    another cargo home is other bytes."""
-    return os.path.abspath(env.get("CARGO_HOME") or os.path.expanduser("~/.cargo"))
+def cargo_home_of(tag):
+    """The cargo home `build` builds `tag`'s programs under: one path on
+    every machine, beside the tree ([`tree_of`]), and nobody's. The
+    sources of the crates from outside the workspace are unpacked under
+    it, and their path is in every panic location of theirs a program
+    holds: built under `~/.cargo`, a program's bytes move with its
+    builder's home, and carry the builder's login into a public set."""
+    return tree_of(tag) / "cargo"
+
+
+def machine_cargo_home(env):
+    """Where this machine's cargo keeps the crates it fetched (`CARGO_HOME`,
+    or `~/.cargo`): what `build` copies the tag's locked crates from, and
+    never writes to."""
+    return Path(env.get("CARGO_HOME") or os.path.expanduser("~/.cargo"))
+
+
+# A home directory on macOS, Linux and Windows, as a path a manifest records
+# starts: a set is public, and a path under one names its owner's login.
+HOME_DIRECTORY = re.compile(r"^(/Users/|/home/|/root(/|$)|/var/root(/|$)|[A-Za-z]:[\\/]Users[\\/])")
+
+
+def homes_named(manifest):
+    """The members of a set's or a build's manifest that name a path under a
+    home directory: none, for a manifest `write` takes and a set the tree
+    holds (`tools/test_compat_fixtures.py`)."""
+    return [k for k, v in manifest.items() if isinstance(v, str) and HOME_DIRECTORY.match(v)]
+
+
+def index_entry(name):
+    """Where a sparse index's cache keeps a crate's entry, as cargo lays it
+    out: `1/a`, `2/ab`, `3/a/abc`, `ab/cd/abcd...`."""
+    n = name.lower()
+    return {1: f"1/{n}", 2: f"2/{n}", 3: f"3/{n[0]}/{n}"}.get(len(n), f"{n[:2]}/{n[2:4]}/{n}")
+
+
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def fill_cargo_home(home, lock, source):
+    """`home` made a cargo home for `cargo build --locked --offline` of the
+    tree whose Cargo.lock is `lock`: copies of what the cargo home `source`
+    holds of each crates.io package the lock names -- its `.crate` and its
+    entry in the index's cache -- and of the index's `config.json`. Cargo
+    unpacks the sources under `home` itself, as it would under `source`.
+    Copies, never links: cargo writes beside what it reads -- its locks,
+    its record of what it used, the unpacked sources -- which a link would
+    put into the machine's own cache. What `source` lacks is left out, and
+    the build that needs it names it. A lock naming a source other than
+    crates.io (a git dependency, another registry) is refused: its sources'
+    path would be in the programs too, and nothing here copies it. How
+    many files were copied."""
+    packages = []
+    for block in lock.split("[[package]]")[1:]:
+        name = re.search(r'^name = "([^"]+)"$', block, flags=re.M).group(1)
+        version = re.search(r'^version = "([^"]+)"$', block, flags=re.M).group(1)
+        src = re.search(r'^source = "([^"]+)"$', block, flags=re.M)
+        if src is None:
+            continue
+        if src.group(1) != CRATES_IO:
+            die(f"Cargo.lock: {name} {version} comes from {src.group(1)}, not crates.io: `fill_cargo_home` "
+                "copies crates.io's alone")
+        packages.append((name, version))
+    copied = 0
+
+    def copy(frm, to):
+        nonlocal copied
+        if frm.is_file():
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(frm, to)
+            copied += 1
+
+    for index in sorted((source / "registry" / "index").glob("index.crates.io-*")):
+        mine = home / "registry" / "index" / index.name
+        copy(index / "config.json", mine / "config.json")
+        cache = source / "registry" / "cache" / index.name
+        for name, version in packages:
+            copy(index / ".cache" / index_entry(name), mine / ".cache" / index_entry(name))
+            crate = f"{name}-{version}.crate"
+            copy(cache / crate, home / "registry" / "cache" / index.name / crate)
+    return copied
 
 
 def linked_with(program):
@@ -1436,12 +1513,19 @@ def build(tag, bins):
         if archive.wait() != 0:
             die(f"git archive {tag} failed")
         shutil.copyfile(COMPAT / "writer.rs", src / "crates" / "fennec-core" / "examples" / "compat_writer.rs")
-        # Nothing downloaded: cargo resolves the tag's Cargo.lock from its
-        # own cache, offline. The release binaries take rustls, ring and
-        # webpki-roots behind their default `tls` feature -- the only crates
-        # from outside the workspace -- so a cache that lacks them is told
-        # so, never fetched behind the build's back.
+        # Nothing downloaded: cargo resolves the tag's Cargo.lock offline,
+        # from copies of what this machine's cache holds of it, in a cargo
+        # home of the build's own at one path on every machine -- the
+        # programs hold its path, never the builder's home directory. The
+        # release binaries take rustls, ring and webpki-roots behind their
+        # default `tls` feature -- the only crates from outside the
+        # workspace -- so a cache that lacks them is told so, never fetched
+        # behind the build's back.
         version, env, said, host = toolchain(tag, src)
+        home = cargo_home_of(tag)
+        copied = fill_cargo_home(home, (src / "Cargo.lock").read_text(), machine_cargo_home(env))
+        print(f"compat_fixtures: {copied} files of {machine_cargo_home(env)}'s cache copied into {home}", flush=True)
+        env["CARGO_HOME"] = str(home)
         # As the tag's release.yml builds them: `fennec` under the `cli`
         # profile (panic = abort, its network crates built for size),
         # `fennec-server` under `release`, each for the target named. And
@@ -1482,10 +1566,12 @@ def build(tag, bins):
             "cargo": said["cargo"],
             "target": host,
             # What a program's bytes move with beside the commit, the lock
-            # file and the compiler: built again elsewhere, the programs
-            # match these digests only under the same cargo home and SDK.
-            # The module and the files of the tag's tree hold neither.
-            "cargo_home": cargo_home(env),
+            # file and the compiler: the cargo home and the tree, one path
+            # each on every machine, and the SDK, the machine's -- built
+            # again on another machine of the same SDK, the programs match
+            # these digests. The module and the files of the tag's tree
+            # move with none of them.
+            "cargo_home": str(home),
             "sdk": linked_with(made["fennec-server"]),
             "tree": str(src),
             "built": {k: " ".join(map(str, v[1:] if v[0] == CARGO else v)) for k, v in builds.items()},
@@ -1519,6 +1605,12 @@ def checked(bins, tag):
     for k in ("cargo_home", "sdk", "tree"):
         if not m.get(k):
             problems.append(f"no `{k}`: the programs' digests are its build's alone, and the manifest names where")
+    # The manifest goes into the set, public, and the programs hold the
+    # cargo home's path: one under a home directory names its owner, and
+    # `build` builds under its own (`cargo_home_of`).
+    for k in homes_named(m):
+        problems.append(f"`{k}` is under a home directory: a set names nobody's, and `build` builds under "
+                        f"{cargo_home_of(tag)}")
     files = m.get("files", {})
     held = {p.relative_to(bins).as_posix() for p in bins.rglob("*") if p.is_file()} - {"MANIFEST.json"}
     for name in sorted(held - files.keys()):
