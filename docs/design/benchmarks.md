@@ -3914,7 +3914,9 @@ and passes only where:
   each turn whole (a mode's build, its three beams and its filtered line).
 
 `tools/test_bench_smoke.py`, in ci.yml's fmt job on every change, holds
-the steps to the page (a target its table names that no step runs fails),
+the steps to the page (a `make` target its table names that no step runs
+fails; the one script the table names by its path is none, and is among
+what is not run, below),
 each variable a step sets to a recipe or a `main` that reads it (one no
 one reads would run the step at its published size, or not as asked, and
 pass), each check to the input it must refuse, `main` to a stand-in for
@@ -3936,7 +3938,19 @@ Linux tools built in a container, a peak and a fraction of minutes each,
 then `ycsb soak report` judging the run by P6's exit criterion, rates and
 memory meant over hours, whose verdict is the script's exit status -- a
 smoke of it needs the script to tell its run's failure from its report's
-verdict, left for later), `make
+verdict, left for later), the larger-than-memory run
+(`ycsb/run-larger-than-memory.sh`, [above](#data-larger-than-memory): the
+one recipe the page's table names by a script's path, with figures behind
+it -- about four hours at its defaults on a machine doing nothing else,
+its server image built from the tree and the Linux tools built in a
+container as the soak's, each system's turn in a container under
+`--memory`; the script refuses live data under twice that limit and a
+machine whose load is over `QUIET_LOAD`, so a smoke of it has a limit, a
+size and a load to choose for a shared runner, and is no step yet; what
+CI holds of it is `ycsb`'s unit tests, a cell's lines among them, and the
+script's `--self-test`, in ci.yml's clippy job, and
+`tools/test_bench_smoke.py` reads the table's `make` targets alone, so
+nothing here fails when the script stops running), `make
 capacity-bench` ([above](#capacity): three runs about five hours on a
 machine doing nothing else, everything in Docker, and no page's figure
 behind it until that run; what CI holds of it is `capacity`'s unit tests
@@ -3979,6 +3993,7 @@ reads it from the environment (`FENNECBENCH_TRANSFERS` for `recon`,
 | `memory` | fixed: 100 000 x 128 | printed | no | `MEMORY_ROWS=2000`, `MEMORY_DIM=32` | in-process |
 | `open-bench` | `OPEN_ROWS`, `OPEN_FILE` | printed | no | 5 000 rows, a file of the run's | in-process |
 | `ycsb/run-soak.sh` | its variables (`MINUTES`, `RECORDS`, ...) | `soak` lines of its own | its server image, a replica, the Linux tools | not run (above) | -- |
+| `ycsb/run-larger-than-memory.sh` | its variables (`RECORDS`, `MEMORY`, `RUNS`, `CELL_SECONDS`, ...) | `ycsb_larger` lines of its own | its server image, the Linux tools, each system under `--memory` | not run (above) | -- |
 | `capacity-bench` | its variables (`CONNS`, `TENANTS`, `KINDS`, `SEED_ROWS`, `RUNS`, ...) | `capacity` lines of its own | the server, its clients and the Linux tools, each in a container | not run (above) | -- |
 
 **BEIR.** BEIR's corpora are other people's text, downloaded where they
