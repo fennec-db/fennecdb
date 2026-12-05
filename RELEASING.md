@@ -207,7 +207,11 @@ nothing reaches a registry before the notes have had a read.
    lost, every acknowledged write read back (docs/design/windows.md, the
    owner's ninth decision): `gh run list --workflow windows-power-cut.yml
    --limit 1`, and if it ran before the commit being released, `gh workflow
-   run windows-power-cut.yml --ref main` and wait for it. After the draft is
+   run windows-power-cut.yml --ref main` and wait for it. A red run whose
+   summary begins `NOT A CUT` stopped in the guest's install, before any
+   fennec code ran: the rig's or the runner's failure, no finding against
+   the release and no pass either -- read its `stall-install.txt`, record
+   it there, and the release still waits for a green run. After the draft is
    published, run `irm https://fennecdb.com/install.ps1 | iex` once on a
    Windows machine and the Quickstart's Windows line, as the other
    installs are run once more.

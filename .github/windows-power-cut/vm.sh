@@ -161,8 +161,8 @@ install() {
         -device ide-cd,drive=cd0,bus=ide.1,bootindex=1 \
         -drive if=none,id=cd1,file="$VM/config.iso",media=cdrom,readonly=on \
         -device ide-cd,drive=cd1,bus=ide.2
-    # Bounded at 1800 s, some six times the slowest install of the thirty
-    # runs to 2026-12-04 (318 s) and inside the step's forty minutes: a
+    # Bounded at 1800 s, five and a half times the slowest install of the
+    # 27 runs to 2026-12-03 (325 s) and inside the step's forty minutes: a
     # guest alive and never arriving is given up here, with its state, not
     # by the step's timeout with nothing said (the 3600 s before could not
     # be reached). Stuck after 900 s in which nothing moved.
