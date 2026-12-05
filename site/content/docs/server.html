@@ -362,7 +362,10 @@ itself. No proxy goes in front.</p>
     looks at both files once a second at most, following their links, so
     certbot retargeting <code>live/&lt;name&gt;/</code>, a Kubernetes secret
     volume swapping its <code>..data</code>, a file renamed into place and
-    one copied over in place are all seen. A change is read once it has
+    one copied over in place are all seen. On Windows, where a file renamed
+    over another keeps that other's creation time, a renewed file is told
+    from the one it replaces by its length and its write time. A change is
+    read once it has
     stood still for a second, and the connections accepted after are served
     the new certificate, within two seconds of the last write; open
     connections keep theirs. The look runs beside the listener, so files on
