@@ -86,6 +86,37 @@ class Steps(unittest.TestCase):
         named = set(re.findall(r'const \w+: &str = "(fennecrt-[\w-]+)"', roundtrip))
         self.assertEqual(set(by["roundtrip-bench"].containers), named)
 
+    def test_every_port_is_one_the_system_picks(self):
+        """A fixed port, or one found free and handed over, can be another
+        socket's on a shared runner (docs/design/conventions.md#ports): no
+        bench publishes a container on a host port it names, none finds a
+        port free to hand over, and PostgreSQL's address reaches each bench
+        that dials it from `pgvector-up`'s server as Docker published it."""
+        sources = {}
+        for root, _, files in os.walk(os.path.join(REPO, "crates", "fennec-bench")):
+            for f in files:
+                if f.endswith((".rs", ".sh")):
+                    sources[os.path.relpath(os.path.join(root, f), REPO)] = read(root, f)
+        for path, text in sources.items():
+            fixed = re.search(r"127\.0\.0\.1:[1-9][0-9]*:[0-9]+", text)
+            self.assertIsNone(fixed, f"{path}: a fixed host port, {fixed and fixed.group(0)}")
+            self.assertNotIn("free_port", text, path)
+            if "dbname=fennecbench" in text:
+                self.assertIn('env::var("FENNECBENCH_PG")', text, path)
+        for s in self.steps:
+            if s.pg:
+                recipe = re.search(r"(?ms)^%s:.*?(?=^\S|\Z)" % re.escape(s.target), self.makefile)
+                self.assertIn("$(BENCH_PG) ", recipe.group(0), s.target)
+
+    def test_postgresql_comes_up_on_a_port_docker_picks(self):
+        runner = bench_smoke.Runner("make", "/out")
+        with mock.patch.object(bench_smoke.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                mock.patch.object(runner, "call", return_value=(0, "")) as call:
+            self.assertEqual(runner.pg_up(), [])
+        call.assert_called_once_with(["make", "-s", "pgvector-up", "PG_PORT=0"])
+        self.assertTrue(runner.pg_ours)
+
     def test_the_images_run_by_tag_are_the_ones_the_texts_name(self):
         """The compared systems' images run by a tag, the published
         recipes', not a digest: each is in its bench, and the script's, the
