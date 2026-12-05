@@ -6602,9 +6602,10 @@ mod tests {
     /// state of its own, and a cut through the one a session took as it
     /// dialed is the reading given of the one failure of
     /// `a_halt_ends_a_follower_held_between_two_reads` (run 47526926985),
-    /// the primary's side seeing no end in 20 s -- a reading no run has
-    /// seen ([`what_a_cut_through_a_dials_duplicate_reaches`] prints what
-    /// one reaches there). On Linux and macOS a `dup` shares the socket
+    /// the primary's side seeing no end in 20 s -- a reading no run had
+    /// seen until [`what_a_cut_through_a_dials_duplicate_reaches`] printed
+    /// what one reaches there: 2 of 158 refused, reaching nothing (its
+    /// comment has the run). On Linux and macOS a `dup` shares the socket
     /// whole and cuts as well, so the handle itself is held here, on every
     /// platform: the one the halt is given is shared with the session's
     /// stream, not a handle of its own, and its shutdown answers Ok.
@@ -6644,9 +6645,15 @@ mod tests {
     /// duplicate is a `SOCKET` of its own (`WSADuplicateSocketW`), and the
     /// one failure of `a_halt_ends_a_follower_held_between_two_reads` (run
     /// 47526926985) was read as a cut through it that reached nothing -- a
-    /// reading no run had seen: what its cuts answered and reached is
-    /// printed (`windows (http)` runs this with `--nocapture`), and the
-    /// dial's own handle is held to cut every time there too. A cut is
+    /// reading no run had seen before this test's first there: what its
+    /// cuts answered and reached is printed (`windows (http)` runs this
+    /// with `--nocapture`), and the dial's own handle is held to cut every
+    /// time there too. That run, 47557610168, printed 2 of the 158 cuts
+    /// through a duplicate refused with `WSAENOTCONN` (os error 10057), the
+    /// far side reading no end in `SILENCE` and the connection alive -- cut
+    /// again through the dial's own handle, it answered Ok and the far side
+    /// read its end -- and 200 of 200 through the own handle reaching it:
+    /// a rate seen once, no bound on it. A cut is
     /// given `SILENCE` to reach the far side, and a miss as long again
     /// after a cut through the own handle: the duplicate is let go after
     /// its second, the own handle's first ends the dials.

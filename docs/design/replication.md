@@ -94,9 +94,10 @@ between the follower and its primary never saw the follower's side end
 after the halt had set its flag and shut the duplicate. The halt dropped
 what the shutdown answered, so the run cannot tell a refusal from a cut
 answered and lost. The reading taken -- a cut through the duplicate that
-reached nothing, refused or acting on the duplicate alone -- is read from
-the code and that log, not seen: there is no Windows machine but CI's, and
-off Windows the cut cannot miss, a `dup` sharing the socket whole. The
+reached nothing, refused or acting on the duplicate alone -- was read from
+the code and that log before any run had seen one: there is no Windows
+machine but CI's, and off Windows the cut cannot miss, a `dup` sharing the
+socket whole. The
 test alone passed 500 runs of 500 on macOS and 500 of 500 in Docker on
 Linux, `--cpus=3` beside three busy loops, before the change, after it,
 and again once the halt kept what its cut answered. A mutation does not
@@ -118,8 +119,17 @@ far side's read of the end -- holding the session's own handle to cut
 every time, a duplicate taken as the dial returns too off Windows, and on
 Windows printing what each cut through a duplicate answered and reached
 (`windows (http)`'s printed step), a miss given `SILENCE` and the
-duplicate let go at its second. A run printing no miss leaves the reading
-as it was, as one green relay run shows nothing of a failure seen once.
+duplicate let go at its second. Its first run there saw the refusal
+(`windows (http)`, run 47557610168, 2026-12-05, at 11a90566): of the 158
+cuts made through a duplicate before it was let go, 2 -- dials 125 and 315
+-- answered `WSAENOTCONN` (os error 10057) and the far side read no end in
+10 s, though the connection was alive (cut again through the dial's own
+handle, it answered Ok and the far side read its end); the other 156
+answered Ok and reached it, as did every one of the 200 through the dial's
+own handle. That is a rate seen in one run and no bound on it -- a run
+printing no miss takes nothing from it, as one green relay run shows
+nothing of a failure seen once -- and the mechanism seen, not the relay's
+failure traced to it: that run's halt kept no answer.
 Now a plain connection's socket is held in an `Arc` the session reads
 through and the halt shuts, and a TLS session's is its own already
 (`fennec_tls::TlsStream::socket`, as `conn.rs` keys a TLS connection's for

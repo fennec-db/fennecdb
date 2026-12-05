@@ -73,8 +73,11 @@ Linux and macOS cannot pass: `a_tls_connections_socket_is_its_sessions_own_handl
 session's own socket too, plain or TLS, never a `dup`
 ([`replication::Link`](../../../../docs/design/replication.md#replication)),
 and keeps what the shutdown answered (`Follower::cut`): a `dup`'s cut
-that reached nothing is how a Windows failure was read, which no run has
-shown. Held by
+that reached nothing is how a Windows failure was read, and what
+`windows (http)` then saw -- 2 of 158 cuts through a dial's `dup` refused
+with `WSAENOTCONN`, the connection alive, and 200 of 200 through its own
+handle reaching the far side (run 47557610168: a rate seen once, no
+bound). Held by
 `a_halts_cut_is_the_sessions_own_socket`, the halt's handle shared with
 the stream and its cut answered Ok; on Windows,
 `what_a_cut_through_a_dials_duplicate_reaches` prints what a duplicate's
