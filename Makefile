@@ -1536,10 +1536,11 @@ sweep:
 ## SMOKE_DIR (never the committed results), and ycsb's --verify finds no
 ## mismatch; no time is held (tools/bench_smoke.py). SMOKE=in-process, server,
 ## ycsb or wasm for one group, or targets by name; server and ycsb need Docker.
+## MAKE_COMMAND, not MAKE: a recipe naming $(MAKE) runs under `make -n` too.
 SMOKE_DIR ?= target/bench-smoke
 .PHONY: bench-smoke
 bench-smoke:
-	python3 tools/bench_smoke.py --make '$(MAKE)' --out '$(SMOKE_DIR)' $(SMOKE)
+	python3 tools/bench_smoke.py --make '$(MAKE_COMMAND)' --out '$(SMOKE_DIR)' $(SMOKE)
 
 ## The website and the documentation. Plain static files, stdlib-only
 ## generator; the live console on the home page needs `make wasm` first.
