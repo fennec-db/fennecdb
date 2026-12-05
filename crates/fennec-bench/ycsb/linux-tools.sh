@@ -7,13 +7,15 @@
 #            crates (`--no-default-features`)
 #   fennec   `fennec verify`, `backup` and `restore` against a server's
 #            volume (run-soak.sh), `backup` alone of its features
+#   capacity the clients of run-capacity.sh's containers, on the run's
+#            network (`capacity agent`)
 #
 #   crates/fennec-bench/ycsb/linux-tools.sh p6
 #
 # Built in the rust image the server's own Dockerfile builds in, by the
 # digest its FROM names -- so static musl binaries for the VM's
 # architecture, and the image the pre-flight found (ycsb/env-check.sh) --
-# from this checkout mounted read-only, with no network: neither binary
+# from this checkout mounted read-only, with no network: no binary
 # takes a crate from outside the workspace, and cargo resolves the lock
 # file from the host's registry index (~/.cargo/registry, mounted
 # read-only), so nothing is fetched and nothing is pulled. The target
@@ -46,8 +48,9 @@ docker run --rm --pull never --network none --name "$prefix-build" \
     -v "$prefix-tools":/tools \
     -w /src "$image" sh -c '
         cargo build --release --locked --offline -q \
-            -p fennec-bench --bin ycsb --no-default-features &&
+            -p fennec-bench --bin ycsb --bin capacity --no-default-features &&
         cargo build --release --locked --offline -q \
             -p fennec-cli --bin fennec --no-default-features --features backup &&
-        cp /tools/target/release/ycsb /tools/target/release/fennec /tools/ &&
+        cp /tools/target/release/ycsb /tools/target/release/capacity \
+            /tools/target/release/fennec /tools/ &&
         /tools/fennec --version'

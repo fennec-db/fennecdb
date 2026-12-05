@@ -17,7 +17,7 @@ the method.</p>
 
 <ul class="cards">
   <li><a href="benchmarks-ycsb.html">YCSB benchmarks</a>
-    <p>Everyday reads and writes: YCSB's six core workloads over a million records. fennecdb in process against SQLite; fennec-server over HTTP against PostgreSQL, MongoDB and Redis. Durable and buffered, every cell, the ones fennecdb loses too.</p></li>
+    <p>Everyday reads and writes: YCSB's six core workloads over a million records. fennecdb in process against SQLite; fennec-server over HTTP against PostgreSQL, MongoDB and Redis. Durable and buffered, every cell, the ones fennecdb loses too, and B, C and E over live data more than twice the memory the system may use.</p></li>
   <li><a href="benchmarks-requests.html">Concurrency and request benchmarks</a>
     <p>Many writers and the readers beside them against SQLite, what one request to fennec-server costs and where its time goes, and what loading rows costs against PostgreSQL with pgvector.</p></li>
   <li><a href="benchmarks-text.html">Text search benchmarks</a>
@@ -61,6 +61,15 @@ and MongoDB, all three in Docker, durable, an fsync a write.</p>
 </tbody>
 </table>
 </div>
+
+<p><b>Live data larger than memory:</b> 4 700 000 records, 4.82 GB live,
+in a container whose memory limit, page cache included, was 2.15 GB.
+fennec-server in it does YCSB's B at 16 clients, durable, at 13.8 k
+operations a second, reading what the memory cannot hold from the disk at
+3 233 major faults a second, its own memory 74 MB at most; no cell failed
+and none was killed for its memory (<a
+href="benchmarks-ycsb.html#larger-than-memory">Live data larger than
+memory</a>, with the heap each index kind holds a row).</p>
 
 <p><b>Many writers, and readers beside them:</b> one process against
 SQLite, a row a write, a row by id a read (<a href="benchmarks-requests.html#concurrency">Writers
@@ -167,7 +176,7 @@ arguments and what each needs.</p>
 <table>
 <thead><tr><th>Page</th><th>Make targets</th></tr></thead>
 <tbody>
-<tr><td><a href="benchmarks-ycsb.html">YCSB</a></td><td><code>make ycsb</code></td></tr>
+<tr><td><a href="benchmarks-ycsb.html">YCSB</a></td><td><code>make ycsb</code>; <code>crates/fennec-bench/ycsb/run-larger-than-memory.sh</code> for the data larger than memory, in Docker</td></tr>
 <tr><td><a href="benchmarks-requests.html">Concurrency and requests</a></td><td><code>make concurrency-bench</code>, <code>make recon-bench</code>, <code>make growth-bench</code>, <code>make roundtrip-bench</code>, <code>make requests-bench</code>, <code>make load-bench</code>; <code>make pgvector-up</code> first for PostgreSQL's side of the last two, which are skipped without it</td></tr>
 <tr><td><a href="benchmarks-text.html">Text search</a></td><td><code>make search-bench</code>, <code>make fuzzy-bench</code>, <code>make beir</code></td></tr>
 <tr><td><a href="benchmarks-vector.html">Vector search</a></td><td><code>make compare</code>, <code>make scale-bench</code>, <code>make bench</code>, <code>make sweep</code>, <code>make quant-bench</code>; <code>make pgvector-up</code> first for pgvector's side</td></tr>

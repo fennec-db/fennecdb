@@ -124,7 +124,9 @@ needs no cache in front, a service with a file per tenant in one region or sever
 and search over its own rows, a store's, a docs site's or an agent's
 memory. The scale limit is **the indexes fitting in memory**: the documents
 stay in the mapped file, so a server's memory follows its indexes, not its
-data ([Limits](https://fennecdb.com/docs/limits#memory-and-scale)).
+data ([Limits](https://fennecdb.com/docs/limits#memory-and-scale)), and
+live data more than twice its container's memory is read from the disk as
+it is asked for ([measured](https://fennecdb.com/docs/benchmarks-ycsb#larger-than-memory)).
 
 **SQLite** when you need relational data, SQL with JOINs and a mature
 toolchain. Also in very short-lived processes: for a tool that runs

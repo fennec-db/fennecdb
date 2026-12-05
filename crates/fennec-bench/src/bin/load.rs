@@ -25,6 +25,9 @@
 //! `INSERT` of 1 000 rows a statement, with `synchronous_commit = off`, as
 //! fennec-server's writes reach the disk within `--sync 250`; it answers from
 //! inside Docker's virtual machine, whose network carries every byte.
+//!
+//! `FENNECBENCH_ROWS` loads another count than 100 000 (`make bench-smoke`
+//! a few thousand).
 
 #[path = "../http.rs"]
 mod http;
@@ -32,9 +35,17 @@ mod http;
 use fennec_core::prelude::*;
 use postgres::{Client, NoTls};
 use std::io::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-const ROWS: usize = 100_000;
+/// The rows loaded each way: `FENNECBENCH_ROWS`, set at the start of
+/// `main` (`make bench-smoke` loads a few), 100 000 unless set.
+static ROWS: AtomicUsize = AtomicUsize::new(100_000);
+
+fn total() -> usize {
+    ROWS.load(Ordering::Relaxed)
+}
+
 const DIM: usize = 128;
 const BATCH: usize = 1_000;
 const CATEGORIES: [&str; 4] = ["a", "b", "c", "d"];
@@ -66,7 +77,7 @@ fn rows() -> Vec<Row> {
     let centres: Vec<Vec<f32>> = (0..16)
         .map(|_| (0..DIM).map(|_| rng.f32()).collect())
         .collect();
-    (0..ROWS)
+    (0..total())
         .map(|i| {
             let embed: Vec<f32> = centres[i % 16]
                 .iter()
@@ -91,7 +102,8 @@ fn schema(name: &str, indexed: bool) -> String {
 }
 
 fn rate(t: Instant) -> String {
-    format!("{:>9.0} rows/s", ROWS as f64 / t.elapsed().as_secs_f64())
+    let secs = t.elapsed().as_secs_f64();
+    format!("{:>9.0} rows/s", total() as f64 / secs)
 }
 
 // -------------------------------------------------------------- fennecdb
@@ -209,7 +221,7 @@ fn http_pages(addr: &str, name: &str) -> String {
         rows += ids.len();
         last = end;
     }
-    assert_eq!(rows, ROWS, "{name}");
+    assert_eq!(rows, total(), "{name}");
     format!(
         "{:.1}k rows/s",
         rows as f64 / t.elapsed().as_secs_f64() / 1e3
@@ -291,12 +303,18 @@ fn copy_out(c: &mut Client, name: &str, binary: bool) -> String {
             rows
         }
     };
-    assert_eq!(rows, ROWS, "{name}");
+    assert_eq!(rows, total(), "{name}");
     let secs = t.elapsed().as_secs_f64();
     format!("{:.1}k rows/s", rows as f64 / secs / 1e3)
 }
 
 fn main() {
+    if let Ok(n) = std::env::var("FENNECBENCH_ROWS") {
+        let n = n
+            .parse()
+            .unwrap_or_else(|_| panic!("FENNECBENCH_ROWS={n}: a count"));
+        ROWS.store(n, Ordering::Relaxed);
+    }
     let rows = rows();
     let dir = std::env::temp_dir().join(format!("fennecbench-load-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -314,7 +332,10 @@ fn main() {
             .unwrap();
     }
 
-    println!("{ROWS} rows of a text, an int and a vector<{DIM}>, {BATCH} a request\n");
+    println!(
+        "{} rows of a text, an int and a vector<{DIM}>, {BATCH} a request\n",
+        total()
+    );
     println!("{:<34} {:>16} {:>16}", "", "HNSW kept", "no vector index");
     let mut admin = http::Http::connect(&http_addr);
     let mut n = 0;

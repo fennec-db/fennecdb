@@ -1,8 +1,9 @@
 #cloud-config
 # The Linux power-cut guest (vm.sh, docs/design/durability.md#a-power-cut):
 # one user the host reaches with this run's key (vm.sh writes it in for
-# @KEY@), nothing installed or upgraded, and nothing left to write to the
-# disks on a timer of its own between the cuts.
+# @KEY@), nothing installed or upgraded, nothing left to write to the
+# disks on a timer of its own between the cuts, and no mount but the
+# root's that a boot fails with.
 hostname: fennec-cut
 users:
   - name: fennec
@@ -32,5 +33,19 @@ runcmd:
       snapd.service snapd.socket snapd.seeded.service;
       do systemctl disable --now "$u" 2>/dev/null || true; done
   - update-grub
+  # No mount of fstab but the root's is one the boot waits for or fails
+  # with (`nofail`; vm.sh holds `local-fs.target` to it after the restart).
+  # The image's /boot and /boot/efi are partitions of the root disk the rig
+  # never reads, and as the image has them a boot that cannot mount one
+  # ends in emergency mode with no sshd: run 47504294859's `data=writeback`
+  # guest, the boot after its second cut, where the kernel could not look
+  # up /dev/disk/by-label/BOOT in the instant after its fsck (vm.sh).
+  - - sed
+    - -i
+    - -E
+    - >-
+      /^[^#[:space:]][^[:space:]]*[[:space:]]+\/[^[:space:]]/
+      s/^([^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+)([^[:space:]]+)/\1\2,nofail,x-systemd.device-timeout=10s/
+    - /etc/fstab
   - sync
   - touch /var/lib/power-cut-ready

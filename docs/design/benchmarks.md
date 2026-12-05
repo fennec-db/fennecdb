@@ -1,6 +1,6 @@
 # Benchmarks
 
-The long form of the invariants [crates/fennec-bench/CLAUDE.md](../../crates/fennec-bench/CLAUDE.md) lists under *Benchmarks*: what `make scale-bench` and `make ycsb` measure and how, the two regimes `ycsb` runs in a container under a memory limit -- [data larger than memory](#data-larger-than-memory) and [the soak](#the-soak) --, [the night](#the-night) a release candidate is measured beside the release before it, [the gate](#the-gate) every pull request's instruction counts are held to, and [the budgets](#binary-sizes) the binaries a release ships are held to. The first two sections are paragraphs moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists. [Instruction counts](#instruction-counts) holds no invariant of the code: it is how two builds' counts are read on macOS, which `tools/instr/` runs. [Binary sizes](#binary-sizes) is how the binaries a release ships are measured and held to their budgets, which CI's build job does.
+The long form of the invariants [crates/fennec-bench/CLAUDE.md](../../crates/fennec-bench/CLAUDE.md) lists under *Benchmarks*: what `make scale-bench` and `make ycsb` measure and how, the two regimes `ycsb` runs in a container under a memory limit -- [data larger than memory](#data-larger-than-memory) and [the soak](#the-soak) --, [the night](#the-night) a release candidate is measured beside the release before it, [the smoke run](#the-smoke-run) that keeps every target behind a figure running, [the gate](#the-gate) every pull request's instruction counts are held to, and [the budgets](#binary-sizes) the binaries a release ships are held to. The first two sections are paragraphs moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists. [Instruction counts](#instruction-counts) holds no invariant of the code: it is how two builds' counts are read on macOS, which `tools/instr/` runs. [Binary sizes](#binary-sizes) is how the binaries a release ships are measured and held to their budgets, which CI's build job does.
 
 ## scale-bench
 
@@ -343,8 +343,10 @@ collection of as many rows -- a 16-letter token for `@hash`, an integer for
 `@text`, a `vector<32>` for `@hnsw(cosine)` -- each index made by `create
 index`, measured once no vector waits to be linked
 (`fennec_vectors_unlinked`), and dropped with its field before the
-next, the server started again over its file so that no freed memory of
-one kind's build is reused by the next: `server-docker:heap:<kind>`, with
+next (`heap_drop_after`), the server started again over its file so that
+no freed memory of one kind's build is reused by the next; the last kind's
+field, the collection's only one by then, is kept, since the engine keeps
+one at least: `server-docker:heap:<kind>`, with
 `bytes`, `bytes_row`, `build_s`, `rows` and `live`, failed where the
 server was killed building it. It runs with no memory limit: `@hnsw` over
 millions of vectors is heap that has to fit, and under the cells' 2 GB the
@@ -354,6 +356,47 @@ engine's own accounting (`bytes_row`, what each index's tables hold:
 kernel charged, the container's anonymous memory changed by the build
 (`cg_anon_bytes`, `cg_anon_bytes_row`): the allocator's own and every
 buffer the build kept.
+
+The first whole run was on 2026-12-04 from 21:15 to 23:24 UTC, on the
+M1 MacBook Air in Docker Desktop's VM (its lines name the Mac by its host
+name, where `ycsb.tsv`'s say `m1-air`: no `FENNEC_BENCH_MACHINE` was set), from
+main at 702268d5, the server's image built from that tree by
+`--preflight` (its files `d1e912ba80d0`), the defaults unchanged: 4 700 000
+records, `--memory 2g`, three runs, 30 s cells after a 5 s warm-up at 1 and
+16 threads, three idle minutes between the turns. The cgroup's
+`memory.max` read 2 147 483 648 bytes in every cell; the server counted
+4 824 786 339 live bytes after its load, 2.25 times it, and the process in
+a container 4.83 to 4.88 GB by the engine's stats. Its lines are
+`results/ycsb_larger.tsv`, runs `lm1` to `lm3` and the heap's `lmh`, as
+`ycsb` wrote them, and the verdicts `ycsb/verify-larger.tsv`. Each
+system's ten cells -- B and E durable and buffered, C buffered alone, at 1
+and 16 -- have three runs each, every one with `failed 0` and `oom 0`, no
+`env_failed` line and no run under twice its limit, and every verdict 0
+mismatches and 0 undecided. Over `fennec_memory_bytes` an index held 139.0 bytes a row as
+`@hash`, 20.0 as `@sorted`, 95.3 as `@text` and 323.6 as `@hnsw(cosine)`
+over `vector<32>`, the container's anonymous memory growing by 191.0,
+18.6, 124.3 and 333.1. One thing failed: after the fourth kind's line the
+step sent the drop of `v`, the collection's last field, the server
+answered 400 ("`v` is the only field of `kinds`, which keeps one at
+least"), and `ycsb heap` panicked, the script saying "the heap's
+measurement ended early". Nothing was owed after that point: every kind
+had been measured and its line written before the drop, the panic
+unwound through `Server`'s drop -- `docker stop`, its container removed,
+`remove_volume` -- and the script's cleanup removed every `p51-<pid>-*`
+container and volume as it does at every end; Docker listed none of them
+afterwards, and the step's scratch directory is never made for a server
+in Docker. The drop after the last kind is no longer sent
+(`heap_drop_after`, held by `the_heap_step_sends_nothing_the_engine_refuses`,
+which sends the step's statements to the engine in process).
+
+What the figures do not say: they are one machine's, the M1 Air's SSD
+behind Docker's VM; the server ran in that VM and was asked through
+Docker's network, a quarter of a millisecond of every request, as in the
+grid; and fennecdb in process beside it is another system's figure, its
+threads calling the engine with its verify logs in its own memory, not
+the same thing asked another way. The pages set the server's B, durable,
+beside the grid's over a million records the page cache held whole, which
+were measured on other days, and say so.
 
 Not measured: a machine with a disk slower than this Mac's SSD behind
 Docker's VM (a major fault here is the VM's block device on APFS), a
@@ -3323,6 +3366,297 @@ into the tail the p99 is judged on. An fsync in flight on a thread other
 than the primary's main one, where `--sync always` makes them: under it a
 kill takes nothing answered, so nothing turns on it.
 
+## Capacity
+
+`make capacity-bench` (`ycsb/run-capacity.sh`, `src/bin/capacity.rs`)
+measures what a connection and an open tenant cost fennec-server, which
+nothing measured before: the site's one figure, "each is about 50 KB of
+memory" (sharding-reference.html, of a connection), was hand text held by
+no run, and how many tenants a node holds and where `--max-memory` goes
+rested on it. Three parts, each a step of the script, three runs each:
+
+- **connections**: the server over a file of 1 000 rows, a fresh server
+  and volume a cell, `--idle-timeout 0`, `--max-connections` the largest
+  size and 64; 100, 1 000 and 10 000 connections from the client
+  container, each answered once -- a `get` by id -- before it counts, so
+  the server has made its thread for it; then held idle, or each sending
+  that `get` once a second from a thread of its own, the connections'
+  starts spread over the first second, 30 s measured after 5 s. A
+  request's time runs from when it was due, not when it went out: a stall
+  counts every request it held back. After the reading each connection
+  the clients still hold asks once more (`held`, `held_errors`): an idle
+  connection the server dropped answered its first request and would
+  count nowhere else. `errors` is every refused connect, failed request
+  and non-200 answer, the warm-up's and that last ask's too, and the bar
+  is held (`judged`): a cell with fewer connections connected or held
+  than it asked for, or an error, is written whole with `failed` 1, which
+  no median takes, and enters no slope -- at 10 000 as at 100.
+- **tenants**: a `--dir` node of 1 000, 5 000 and 10 000 tenants, each the
+  copy of one made with 1 000 rows under one kind -- `empty` (no
+  collection), `@hash` (a 16-letter token), `@sorted` (an integer),
+  `@text` (eight words of a 10 000-word vocabulary, skewed toward the
+  common ones), `@hnsw` (a `vector<32>`, cosine) -- installed through `PUT
+  /_admin/tenants/<t>/file`, as a router moves a tenant in, from the
+  template's image after a shutdown wrote its graph into it. The node
+  started again over them, read; each tenant opened by a read through its
+  index (`--warm` as it comes), read again. Then three more starts of the
+  node over the same files. Under `--max-memory` a tenth of what the open
+  tenants held (`/_admin/stats`' `memory`), every tenant opened again in
+  turn: each open over the ceiling closes idle tenants first, least
+  recently used, and the reading after (`capped_*`) says what the ceiling
+  holds the node to -- a node that never held them all, so beside the
+  first node's reading it says what the ceiling saves, not what a close
+  gives back. Then under an `--idle-close` of twice the first pass's
+  opens and the settle and 15 s: every tenant opened and the node read
+  (`held_*`; the node's stats after the reading say every tenant was
+  still open, `held_open`), then every tenant closed by the idle sweep --
+  the same `Tenants::close` as the ceiling's -- and read again
+  (`closed_*`, `closed_open` 0). `given_back_kb` is that one process's
+  fall, its resident set with every tenant open less the same with none
+  (`given_back_anon_kb` the anonymous pages', the heap's), against
+  `would_give_kb`, what the tenants held over that process's own reading
+  before them (`close_base_*`): the gap is what the process keeps of what
+  it grew to -- musl's allocator's, in the image, and the engine's. A cell
+  is held to every tenant opened, open at once and closed, and no error.
+- **seed**: the server over a file of 1 000 000 rows of `seed-bench`'s shape
+  (an int, a short title, an int), loaded from the client container and
+  the server started again over it; a replica's stream, `GET
+  /items/changes` as `fennec_abi::sync` asks it, read to its seed's last
+  part -- a part a mebibyte of rows (`sse::SEED_PART`), each read on a pin
+  -- while a shell in the server's process namespace reads its resident set
+  and its cgroup ten times a second. The peak of each, and `VmHWM` before
+  and after: where the seed raised the high-water mark past the open's,
+  the mark after it is the seed's peak to the page.
+
+**A reading** is a shell in the server's process namespace
+(`--pid=container:`, `CAP_SYS_PTRACE` to read another user's `/proc/1`),
+never `docker stats`, which rounds and mixes what follows. From
+`/proc/1/status`: `VmRSS` (`rss_kb`), its anonymous pages `RssAnon`
+(`anon_kb`: the heap and the threads' stacks) and file pages `RssFile`
+(`file_kb`: the binary and the mapped file's pages read -- none of them
+heap, and the kernel can drop them), `VmHWM` and `Threads`; from
+`/proc/1/smaps_rollup` the anonymous pages that are 2 MiB huge pages
+(`AnonHugePages`, `anon_huge_kb`), and the kernel's transparent huge page
+mode (`thp_mode`: 2 `always`, 1 `madvise`, 0 `never`); the descriptors in
+`/proc/1/fd`. From the container's cgroup, what a `--memory` limit is
+held to: `memory.current` (`cg_kb`) and `memory.stat`'s `anon` (its huge
+pages `anon_thp`), `file` (the page cache charged to this cgroup: a page
+is charged to the cgroup that first read or wrote it, so a tenant's file
+the earlier container installed is mapped here and charged there --
+`tenants:hnsw:1000` read 181 KB a tenant mapped and a `cg_file_kb` of 0,
+where the capped node, which rewrote the files as it closed tenants, read
+166 MB -- and a binary's pages another container read first are not
+here either), `kernel` (kernel stacks -- 16 KiB a thread on arm64 --,
+page tables and slab, a socket's structures among them) and `sock` (the
+sockets' buffers). `cg_held_kb` is the charge less its page cache: the
+same whichever container touched a file first, and what the kernel
+cannot drop under pressure. The process's set leaves the kernel's part
+out; the cgroup's charge holds it. The server's container runs with no
+health check, whose `--ping` process would join the cgroup every ten
+seconds.
+
+**The figures are slopes.** KB a connection is the reading at the larger
+size less the reading at the smaller, over the sizes' difference, between
+two sizes a run measured next to each other -- each pair a cell of its
+own, `connections:<idle|rate>:slope:100-1000` and `:1000-10000`,
+`tenants:<kind>:slope:1000-5000` and `:5000-10000` -- so that a kind the
+VM cannot hold at 10 000 still has the pair below it. One size divided
+would count the server's own memory into every connection: at 100
+connections the server's own 7 MB was most of the 11.5 MB reading. The
+line's intercept is its value at none, which is not the server's own
+memory: the charge is not linear in connections, a connection above the
+base 77 KB at 1 000 and 85 KB at 10 000, and the idle line between them
+crosses zero at -5.7 MB against a base of 3.3. Each slope cell holds
+`kb_<column>` and `intercept_<column>_kb` for each column above but the
+mode -- `rss`, `anon`, `anon_huge`, `file`, `cg`, `cg_held`, `cg_anon`,
+`cg_anon_thp`, `cg_file`, `cg_kernel`, `cg_sock` -- with `threads_each`,
+`fds_each` and for tenants `kb_engine`, the engine's own count
+(`memory_bytes`), so a page's figure is the median of the runs' slopes,
+held by `site/build.py` as any other. Which column a page quotes:
+`kb_cg_held` for sizing a container's `--memory` -- it holds the kernel
+stack and the socket a connection takes, which the process's set does
+not, and leaves out the page cache whose charge is circumstance -- with
+`kb_file` beside a tenant's as the mapped file's pages it reads, which
+the kernel can drop. `capacity report` prints the medians as
+`site/build.py` takes them (`results_medians`: of an even number of runs
+the upper middle, a run's cell measured again as its last line, a cell
+marked `failed` or `env_failed`, or named in `superseded.tsv`, in none),
+and each figure the pages quote, `no run measured it` where none did.
+
+**Huge pages.** Docker Desktop's VM runs transparent huge pages
+`always`, and a connection's thread has an 8 MiB stack (fennec-http's
+`CONNECTION_STACK`) that one can land in whole: `connections:idle:1000`
+read 50.5, 54.5, 54.6 and 64.7 MB anonymous in four runs of one image,
+6 to 11 huge pages, while `RssAnon` less `AnonHugePages` held at 42.2 to
+42.3 MB in the three read both ways. So under `always` a connection
+carries about 8 to 22 KB of huge pages, a different number each run, over
+about 40 KB of 4 KiB pages, and a host running `madvise` or `never` reads
+about the 40. The median
+of three damps the spread, not the mode: a page quoting `kb_cg_held`
+names the mode it was measured under (`thp_mode`) and the huge pages'
+share of it (`kb_cg_anon_thp`). That the server's comment on its stacks
+("untouched pages are never resident") does not hold under `always` is
+the server's matter, not the harness's.
+
+**Everything in Docker, on a network of the run's own.** The clients run
+in a container of their own on `p7-<pid>-net`, made `--internal`, and
+reach the server by its container's name: never this machine's loopback,
+where many clients' ports ran out on 2026-10-25 and cut every program here
+off the network. Both containers get `--ulimit nofile` past twice the
+largest size; at a request a second the clients hold a thread a
+connection (64 KiB stacks), so the two sides take two threads a
+connection of the VM's `kernel.threads-max` (31 330 in Docker Desktop's
+4 GiB VM here): a cell past it, less 2 000 for the rest, is written
+`skipped` with the ceiling, never run to fail. A tenants cell is estimated
+from the size before it -- its cgroup charge over the base, a tenant at
+that -- and skipped past four fifths of the VM's memory, its line naming
+the estimate and the VM. `capacity` itself runs on both sides: on the
+host it starts the containers and reads the server, and the client
+containers run its static Linux build from the run's tools volume
+(`ycsb/linux-tools.sh`, which builds it beside `ycsb`).
+
+**The script** has `run-larger-than-memory.sh`'s shape and shares its
+checks (`ycsb/env-check.sh`): `--preflight` in a window where the network
+may be used builds the server's image from this tree, labelled with its
+identity; a run pulls, fetches and builds nothing but this tree's tools,
+offline, and refuses an image built from another tree. Before each part
+the load must be down to `QUIET_LOAD` and both disks must have the run's
+need, and while a part runs they are held to a gigabyte: a part the
+environment cannot take ends the run, written `env_failed` -- never a
+pass and never the server's. Everything it starts is named `p7-<pid>-*`
+and removed however it ends. Each part's lines go to `FENNECBENCH_RECORD`
+as each cell is measured and are appended to `results/capacity.tsv`
+through `tools/bench_record.py` as the part ends -- or as the script is
+stopped, the cells measured so far kept, which the reviewer held by hand
+(a TERM in the second cell of `CONNS=100,1000` kept the first's 26 lines,
+exit 130), not the toys. `--self-test` holds the trap's stops and the
+guard to their promises with the toys the other two scripts' use, in
+CI's clippy job; the toys write no line of results.
+
+**What it cannot say.** One machine's VM: Docker Desktop's 8-CPU, 4.1 GiB
+Linux VM on the M1 Air, kernel 6.12, the server and its clients sharing
+its CPUs -- a p99 here is the server's and the clients' scheduling
+together, and says nothing of a machine where they are apart. One request,
+a `get` by id of a 1 000-row collection, at one rate; a heavier request
+holds more of a thread's stack and buffers while it runs. A connection's
+memory is its idle cost and its cost at that rate, not under a long
+answer or a subscription's stream (`--http-max-streams` counts those
+apart), and under the VM's huge page mode (above). Tenants are copies of
+one file, all of a kind, each opened by one read: a node's real tenants
+differ, and a tenant written to holds what its writes left. The tenant
+figure leaves out the mapped file's pages, which the kernel can drop and
+a node under pressure reads again (`kb_file` says how many). The seed's
+peak is sampled ten times a second, each column's peak its own, not one
+moment's; `VmHWM` bounds the process's set exactly but not the cgroup's.
+The closes are the idle sweep's: `--max-memory`'s ceiling closes through
+the same `Tenants::close`, a few at a time as opens come, which the
+harness reads only as where the capped node settles. And the musl
+allocator in the image decides what `given_back_kb` is; another build's
+allocator would give back otherwise.
+
+**On this machine** every connections cell runs -- 10 000 at a request a
+second takes 22 000 threads of the VM's 31 330, and about a gigabyte --
+but two tenants cells do not: 10 000 tenants of 1 000 rows under `@text`
+and under `@hnsw`. A 1 000-tenant cell reads a tenant at about 433 KB of
+the cgroup's charge under `@text` and 349 KB under `@hnsw` (the reviewer's
+run), about 4.2 GB and 3.4 GB for 10 000, past four fifths of the VM's
+3.9 GB (3.1 GB); the run writes each `skipped` with the estimate its
+5 000-tenant cell makes. Without 5 000 in the grid neither kind would have
+a slope at all -- one size measured is no figure, and the run says so
+(`no slope`) -- so 5 000, which both fit (about 2.2 GB and 1.8 GB), is in
+the default grid, and the pages quote 1 000-5 000 for every kind, the
+pair each measures here. `@hash` at 263 KB is 2.6 GB at 10 000, under the
+four fifths but close, beside nothing else in the VM. A test holds the
+default grid to writing every figure the pages quote with these
+readings (`the_default_grid_writes_every_quoted_figure_on_this_vm`). A
+machine with more memory runs the 10 000 cells as they are, and its
+5 000-10 000 slopes beside: every size is a variable (`CONNS`, `TENANTS`,
+`KINDS`, `ROWS`, `DIM`, `SEED_ROWS`).
+
+**The full run waits for a quiet night**, every other agent and build
+stopped, as `make ycsb`'s do:
+
+    make capacity-bench PREFLIGHT=1   # where the network may be used
+    nohup make capacity-bench > capacity.log 2>&1 &
+
+It needs the disk the script prints, about 5 GB of the host's and as much
+of the VM's -- the tenants' copies at 10 000 the most of it, twice the
+181 KB the largest tenant file measured -- and the VM's 4 GiB free of
+other containers. The time is estimated from the reduced grid below, not
+measured at full size: the tools' build 3 to 8 minutes once, then a run
+about 5 minutes of connections, 90 of tenants (a 10 000-tenant cell some
+14, its copies installed and every tenant opened three times and closed
+once, a 5 000-tenant cell some 7, 13 cells a run as two are skipped) and
+2 of the seed; three runs about five hours. The 5 000 size and the
+closing pass the review added took it from three.
+After it, `./target/release/capacity report
+crates/fennec-bench/results/capacity.tsv` prints the medians and each
+figure the pages quote, and the pages take them -- server.html's limits,
+of a connection, and sharding-reference.html's tenants, of a tenant by
+kind -- replacing the hand "about 50 KB", each held by `site/figures.py`
+to its slope's median:
+
+    SR = "site/content/docs/sharding-reference.html"
+    SV = "site/content/docs/server.html"
+    fig(SR, r"each is about " + NUM + r" KB of memory", "capacity",
+        "connections:idle:slope:1000-10000", "kb_cg_held")
+    fig(SV, r"a connection holds about " + NUM + r" KB", "capacity",
+        "connections:idle:slope:1000-10000", "kb_cg_held")
+    for kind in ("empty", "hash", "sorted", "text", "hnsw"):
+        fig(SR, rf"<td>{kind}</td><td class=\"n\">{NUM} KB", "capacity",
+            f"tenants:{kind}:slope:1000-5000", "kb_cg_held")
+
+which would fail the build today: no run is behind them. A KB figure is
+rounded as the page writes it, never to a scale (`scale` 1). The cells
+they name are `capacity.rs`'s `QUOTED`, which the report prints.
+
+**Proven small**, 2026-12-05, on the M1 Air with other agents building
+beside it (a load of 3 to 8): what it shows is that every part runs whole,
+not the figures. The smallest cell (`CONNS=100 MODES=idle
+PARTS=connections RUNS=1`): 100 connections, 0 errors, 107 threads and 107
+descriptors against 7 and 7 before, the resident set 11.5 MB against 7.1
+(anonymous 6.6 against 2.4), the cgroup 10.5 MB against 3.3, 3.6 of it
+the kernel's against 0.7. The reduced grid once (`CONNS=100,1000
+TENANTS=10,100 SEED_ROWS=100000 RUNS=1`), 9.5 minutes, 3 of them the
+tools' build: 0 errors in every cell; at 1 000 connections 1 007 threads
+and 1 007 descriptors, and a connection, between 100 and 1 000, 73.6 KB
+anonymous and 28.9 KB of kernel idle (96.3 KB of the cgroup's charge), 57.8
+and 28.9 at a request a second (86.4), whose p50, p99 and p99.9 were 1.2,
+8.4 and 24.0 ms over 30 000 requests -- the clients beside the server and
+the agents' builds in the same CPUs. A tenant of 1 000 rows, between 10
+and 100 open, of the cgroup's charge: empty 62 KB, `@sorted` 74, `@hash`
+263, `@hnsw` 392, `@text` 456 (the engine's own count, `kb_engine`: 0, 31,
+160, 304, 357), and 2 descriptors each, no thread. The capped node at 100
+read 25.8 MB under the first node's set under `@hash`, against the 29.7
+MB the tenants it had closed held there, and 50.3 of 52.5 under `@hnsw`
+-- read then as what the closes gave back, which a difference of two
+processes cannot say: the capped one never held them all (the review's
+round below measures the fall in one).
+A 100 000-row seed went in 6 parts, 5.8 MB, in 103 ms, and
+raised the server's high-water mark from 7.7 MB to 14.8 MB. The first
+`--max-memory` pass opened sixteen tenants at once and closed none at 10:
+each open made room while the others' indexes were not built yet -- a read
+after the open builds them -- or were in flight; it opens them in turn
+since, and at 10 tenants of `@hash` left 7 open.
+
+**The review's round**, 2026-12-05, the same machine with agents building
+beside it (a load of 3 to 8): the smallest cell, then the reduced grid
+once more (`CONNS=100,1000 TENANTS=10,50,100 SEED_ROWS=100000 RUNS=1
+QUIET_LOAD=8`), 15 minutes, 3 of them the tools' build and 41 s each
+tenants cell. Every cell met its bar -- every connection held and
+answering after the reading, every tenant open at the reading and closed
+after it, 0 errors -- the VM's mode read `always`, and each kind had two
+slopes, 10-50 and 50-100. An idle connection between 100 and 1 000 held
+86.7 KB of the charge less its page cache, 15.9 KB of it huge pages (57.8
+KB anonymous). The one-process fall at 100 tenants, against what the
+tenants held over that process's reading before them: `@hash` 21.4 MB of
+31.9 (67%), `@sorted` 5.2 of 12.0 (43%), `@text` 40.9 of 54.0 (76%),
+`@hnsw` 50.6 of 55.9 (91%), empty 0.7 of 2.7 -- where the first round's
+difference of two processes said 87% under `@hash` and 96% under
+`@hnsw`: a node that grew keeps more of it than one the ceiling never
+let grow. The sweep closed every tenant 16.4 to 16.7 s after the stats
+began asking, under a 20 s `--idle-close`.
+
 ## The night
 
 `ycsb/run-ab.sh` is a release's night: the candidate against the release
@@ -3540,6 +3874,174 @@ that hangs, a dry run and each refusal, under dash as CI's `sh` is.
 Not done by the script: the rivals; a build on another machine or by
 another compiler than this tree's; the `superseded.tsv` lines and the
 pages, which are a change of their own once a night's rows are in.
+
+## The smoke run
+
+**Every make target behind a figure keeps running.** The site tells a
+reader how to reproduce each figure (`benchmarks.html#reproduce`, some 21
+make targets), and before 1.0's P9 no workflow ran any of them: of the
+bench crate CI ran `joins_sqlite`, `ycsb`'s unit tests and the long
+scripts' `--self-test`, so a target that stopped building or running was
+found the night a release was measured. `make bench-smoke`
+(`tools/bench_smoke.py`) runs each of them, and `open-bench`, at a size
+of seconds, a group at a time (`SMOKE=in-process`, `server`, `ycsb`,
+`wasm`, or targets by name), and `.github/workflows/bench-smoke.yml` runs
+the four groups as four jobs, each one line: `make bench-smoke
+SMOKE=<group>`.
+
+**What it holds.** That each script runs, not what it measures. A step is
+the target itself -- `make <target>` with the variables that shrink it --
+and passes only where:
+
+- it exits 0 and printed no panic, a caught one among them (a `ycsb`
+  cell's is caught and marked failed, the run going on);
+- the results lines it records, where it records some (`RECORD=` for
+  `requests-bench`, `roundtrip-bench`, `scale-bench` and `beir`, `ycsb
+  --out`), are in the one schema `tools/bench_record.py` reads -- the
+  header, eight fields, a finite number -- of the step's own run id, with
+  a cell of each side it compares (`pg_simple:` beside `http:`,
+  `scale_2k_32:pgvector` beside `:fennec-server`, each of ycsb's six
+  systems) and none marked `failed`; they go to `RECORD_DIR`, a directory
+  of the run's own (`target/bench-smoke/results`), never the committed
+  results;
+- `ycsb --verify` wrote a verdict for its cells and no mismatch in any,
+  every operation of every system checked against the model;
+- a target whose other side is skipped without a word when nothing
+  answers -- `compare`'s and `load-bench`'s PostgreSQL arm -- printed a
+  line only that side prints (`PostgreSQL on disk`, `PostgreSQL, COPY`);
+- a target whose recipe loops in the shell, which returns the last turn's
+  status alone -- `quant-bench`'s three modes, each a process -- printed
+  each turn whole (a mode's build, its three beams and its filtered line).
+
+`tools/test_bench_smoke.py`, in ci.yml's fmt job on every change, holds
+the steps to the page (a `make` target its table names that no step runs
+fails; the one script the table names by its path is none, and is among
+what is not run, below),
+each variable a step sets to a recipe or a `main` that reads it (one no
+one reads would run the step at its published size, or not as asked, and
+pass), each check to the input it must refuse, `main` to a stand-in for
+make (a status, a panic, a step that should record and wrote nothing, a
+stopped step's containers removed), the containers a step names to those
+its bench starts, the images run by a tag to the texts that name them,
+and the synthetic dataset to its generator, byte for byte.
+
+**What it does not.** No time is held, nor a figure read: the runner is
+shared, and a figure measured at two thousand rows is no figure. A small
+size leaves out what only a large one reaches -- a table outgrowing itself
+at millions of keys (`growth-bench`'s point), a file past the page cache,
+a graph past memory, a compaction at half the file dead -- and a cell of
+one second is a run of the code, not a measurement of it. The night
+(`ycsb/run-ab.sh`, [above](#the-night)) is what measures; its `--dry` runs
+its own nine units small, the smoke every target. Not run: the soak
+(`ycsb/run-soak.sh`: its server image built from the tree, the
+Linux tools built in a container, a peak and a fraction of minutes each,
+then `ycsb soak report` judging the run by P6's exit criterion, rates and
+memory meant over hours, whose verdict is the script's exit status -- a
+smoke of it needs the script to tell its run's failure from its report's
+verdict, left for later), the larger-than-memory run
+(`ycsb/run-larger-than-memory.sh`, [above](#data-larger-than-memory): the
+one recipe the page's table names by a script's path, with figures behind
+it -- about four hours at its defaults on a machine doing nothing else,
+its server image built from the tree and the Linux tools built in a
+container as the soak's, each system's turn in a container under
+`--memory`; the script refuses live data under twice that limit and a
+machine whose load is over `QUIET_LOAD`, so a smoke of it has a limit, a
+size and a load to choose for a shared runner, and is no step yet; what
+CI holds of it is `ycsb`'s unit tests, a cell's lines among them, and the
+script's `--self-test`, in ci.yml's clippy job, and
+`tools/test_bench_smoke.py` reads the table's `make` targets alone, so
+nothing here fails when the script stops running), `make
+capacity-bench` ([above](#capacity): three runs about five hours on a
+machine doing nothing else, everything in Docker, and no page's figure
+behind it until that run; what CI holds of it is `capacity`'s unit tests
+and `ycsb/run-capacity.sh --self-test`, in ci.yml's clippy job) and `make
+pgvector-up` itself, which the `server` group runs before its first step
+needing PostgreSQL (and removes after, unless it was running already).
+
+**The sizes.** Each target gets a size it can be run at small, its
+default the published figure's, so that the page's recipe runs byte for
+byte as it did -- `make -n <target>` prints the same commands before and
+after for every target -- and no measured path changes: where an example
+took its size as an argument and the Makefile wrote it in the recipe, the
+Makefile names it in a variable (`BENCH_ROWS`, `SEARCH_ROWS`,
+`GROWTH_UNIQUE`, ...); where a bench held it in a constant, its `main`
+reads it from the environment (`FENNECBENCH_TRANSFERS` for `recon`,
+`FENNECBENCH_ROWS` for `load`). What each target takes, and the smoke's:
+
+| target | its size before | results | Docker | the smoke's size | group |
+|---|---|---|---|---|---|
+| `ycsb` | `YCSB_ARGS` (`--records`, `--seconds`, ...) | `--out`'s rows, `--verify`'s verdicts | PostgreSQL, MongoDB, Redis | 2 000 records, 1 s cells, 1 and 4 threads, six systems, no cooling | ycsb |
+| `concurrency-bench` | fixed: 10 000 rows, 2 s and 10 s cells | printed | no | as published (its cells are seconds already) | in-process |
+| `recon-bench` | fixed: 500 000 transfers | printed | no | `FENNECBENCH_TRANSFERS=5000` | server |
+| `growth-bench` | fixed: 4 000 000 keys, 1 000 000 texts, 1 100 000 and 300 000 vectors | printed | no | `GROWTH_UNIQUE=20000`, `GROWTH_TEXT=5000`, `GROWTH_VECTORS=2000`, `GROWTH_VECTORS_768=1000` | in-process |
+| `roundtrip-bench` | `RT_ARGS` | `RECORD`, `requests` | its server image built from the tree, PostgreSQL 17, strace's | `--records 2000 --ops 200` | server |
+| `requests-bench` | fixed: 10 000 rows, 2 s cells | `RECORD`, `requests` | PostgreSQL (`pgvector-up`) | as published | server |
+| `load-bench` | fixed: 100 000 rows | printed | PostgreSQL (`pgvector-up`) | `FENNECBENCH_ROWS=2000` | server |
+| `search-bench` | fixed: 100 000 | printed | no | `SEARCH_ROWS=2000` | in-process |
+| `fuzzy-bench` | fixed: 100 000; `BEIR` | printed | no | `FUZZY_ROWS=2000`, the synthetic dataset's words | in-process |
+| `beir` | a downloaded dataset | `RECORD`, `beir` | no | the synthetic dataset | in-process |
+| `compare` | fixed: 100 000 x 128 | printed | PostgreSQL (`pgvector-up`) | `COMPARE_ROWS=2000`, `COMPARE_DIM=32` | server |
+| `scale-bench` | `SCALE_ROWS`, `SCALE_DIM`, `SCALE_ARGS` | `RECORD`, `vector` | PostgreSQL (`pgvector-up`) | 2 000 x 32, 50 queries | server |
+| `bench` | fixed: 100 000 x 128 | printed | no | `BENCH_ROWS=2000`, `BENCH_DIM=32` | in-process |
+| `sweep` | fixed: 50 000 x 128 | printed | no | `SWEEP_ROWS=2000`, `SWEEP_DIM=32` | in-process |
+| `quant-bench` | `QUANT_ROWS`; fixed: 768 dimensions | printed | no | `QUANT_ROWS=4000`, `QUANT_DIM=64` | in-process |
+| `small` | none: a build | printed | no | as published | in-process |
+| `wasm-sizes` | `ONLY` | printed (`JSON=1`: sizes.json, not here) | no | `ONLY=geo` | wasm |
+| `size-report` | none: a build | printed | no | as published | wasm |
+| `wasm-speed` | fixed: 10 000 x 128, 20 000 rows | printed | no | as published (a minute) | wasm |
+| `wasm-exact-speed` | `ROWS` | printed | no | `ROWS=1000` | wasm |
+| `browser-speed` | `SHORT`; fixed otherwise: `wasm-speed`'s sizes, 32 and 100 MB images, three runs | `browser`, into results/ by default ([js-client.md](js-client.md#measured-in-real-browsers)) | no | `SHORT=1`: every cell once, 1 and 3 MB images, Chrome and Firefox, into `RECORD_DIR` | wasm |
+| `memory` | fixed: 100 000 x 128 | printed | no | `MEMORY_ROWS=2000`, `MEMORY_DIM=32` | in-process |
+| `open-bench` | `OPEN_ROWS`, `OPEN_FILE` | printed | no | 5 000 rows, a file of the run's | in-process |
+| `ycsb/run-soak.sh` | its variables (`MINUTES`, `RECORDS`, ...) | `soak` lines of its own | its server image, a replica, the Linux tools | not run (above) | -- |
+| `ycsb/run-larger-than-memory.sh` | its variables (`RECORDS`, `MEMORY`, `RUNS`, `CELL_SECONDS`, ...) | `ycsb_larger` lines of its own | its server image, the Linux tools, each system under `--memory` | not run (above) | -- |
+| `capacity-bench` | its variables (`CONNS`, `TENANTS`, `KINDS`, `SEED_ROWS`, `RUNS`, ...) | `capacity` lines of its own | the server, its clients and the Linux tools, each in a container | not run (above) | -- |
+
+**BEIR.** BEIR's corpora are other people's text, downloaded where they
+are measured, and the repository holds none of them, nor a slice of one.
+`crates/fennec-bench/beir/synthetic/` is the project's own: a hundred
+documents of made-up words in ten topics, twenty queries of three words
+and their judgments, with the files `embed.mjs` and `splade.mjs` write
+beside a real dataset -- dense vectors that are each word's pseudo-random
+direction summed and normalized, 32 dimensions, and sparse ones that are
+each word's count at a dimension its CRC-32 picks -- written byte for
+byte by `beir/synthetic.py`. So every way `beir` ranks runs: BM25, fuzzy
+and prefix, `near` over the graph and exactly, `rerank`, `fuse` and
+SPLADE's `near` over `@inverted`. What it cannot exercise: the models
+(`embed.mjs` and `splade.mjs` download theirs and run them in Node, which
+the smoke does not), and any nDCG worth reading.
+
+**When it runs.** The owner's decision (2026-12-05, the plan's own
+correction of P9's exit, which had read "green on four consecutive weekly
+runs", a month of calendar on the path to 1.0): green by
+`workflow_dispatch` on a release candidate's commit (RELEASING.md, before
+its night), on every pull request touching `crates/fennec-bench/**`,
+`crates/*/examples/**`, the browser module's bench scripts or the smoke's
+own files (a path filter, as `site-lighthouse.yml`'s), and weekly
+besides. It is not a required check and has no `merge_group` trigger, as
+`miri` runs for none: a red here is a script's, read by the pull request
+that touched it. Its job names are literal, none an expression could show
+as `perf (count)` ([the gate](#the-gate)'s judge names any such job).
+
+**Rejected.** Asserting a time or a ratio: on a shared runner it is
+noise, and the night holds the figures. The full sizes: hours a run.
+Committing a slice of a downloaded BEIR corpus: someone else's text under
+someone else's terms. Running the load itself in containers: the benches
+measure fennec-server natively by design and start the other systems in
+containers; the smoke runs them as a reader would, each step in a process
+group of its own that a stop of the script, a cancelled job among them,
+stops whole. A bench killed so runs no `Drop`, where ycsb and roundtrip
+remove what they started: the containers they name (`fennecycsb-pg`,
+`-mongo`, `-redis`; `fennecrt-server`, `-pg`, `-strace`) and their
+volumes are removed by those names after any step that did not end 0,
+never by a prefix another run's may share. Pinning the compared systems'
+images by digest here: `make pgvector-up`'s is, by its digest, but
+ycsb's `postgres:17`, `mongo:8` and `redis:7` and roundtrip's
+`postgres:17` and `alpine:3` are the tags their published recipes name
+(benchmarks-ycsb.html: "the official `redis:7` image"), ycsb printing
+the version each met, so a weekly run meets the image a reader's would;
+pinning them is a change of the benches and their figures, not the
+smoke's.
 
 ## Instruction counts
 

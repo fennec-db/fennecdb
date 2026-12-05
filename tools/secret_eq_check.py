@@ -67,6 +67,7 @@ ALLOWED = {
         "at + tokens == n": (1, "a snippet's window of words (`tokens` a count) reaching the text's end"),
     },
     "crates/fennec-core/src/engine/maintenance.rs": {
+        "b.parts[i].token == t.token": (1, "the number a maintenance's tail is told apart by"),
         "t.token == token": (1, "the number a maintenance's tail is told apart by"),
         "x.token == token": (1, "the number a maintenance's tail is told apart by"),
     },

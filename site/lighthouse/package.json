@@ -11,6 +11,9 @@
     "lighthouse": "13.6.0"
   },
   "overrides": {
-    "basic-ftp": "6.2.4"
+    "basic-ftp": "6.2.4",
+    "rimraf": {
+      "glob": "14.0.7"
+    }
   }
 }

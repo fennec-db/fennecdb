@@ -158,14 +158,133 @@ too). What they superseded stays in the new file, dead, for the next compact.
 At 1.8 million x 128, a 1.1 GB file, writes waited at most 24 ms against 1.22
 s, for a peak of +67 MB; cloning the segments rather than sharing them held
 the read lock 508 ms and took +1.16 GB. One side file at a time; a collection
-created, dropped or altered meanwhile fails it, and so does a named statement
-defined or dropped; a scheduled statement's mark (kind 13, op 5) does not,
+dropped or altered meanwhile fails it, and so does a named statement
+defined or dropped, while one made meanwhile is carried
+([below](#a-collection-made-meanwhile)); a scheduled statement's mark
+(kind 13, op 5) does not,
 kept beside the statements' table rather than in it: the swap writes each
 schedule's last mark as it stands then (`last_marks`;
 `Statements::defines_as` asks the definitions alone,
 [named-statements.md](named-statements.md#what-f3-has-built)).
 Only a lone statement takes this path; a batch, the shell and `execute`
 hold the lock.
+
+### A collection made meanwhile
+
+**A collection made while a compact writes its file beside the database
+is carried into the new file** (`Database::made_beside`,
+`engine/maintenance.rs`). The finish compared the collections with the ones
+the rewrite began with -- as many, each with its id and no schema change
+on its tail -- so one made meanwhile refused the compact as an alter does,
+though nothing the image held had changed. A server makes collections of
+its own as it goes (`declared::OWN`): the keys' collection, `_idempotency`,
+at a file's first `Idempotency-Key`'d write, in that write's block
+(`idempotent::ensure`), and the others where they are first needed -- a
+`/_changes` consumer's cursors, a webhook consumer's keys, `--follow`'s
+slots, a declared schema's migrations. A client that changed no schema had its
+`compact` refused, a 400, and `--auto-compact` logged the refusal and tried
+again 5 s later; the power-cut rig met it twice, at a guest's first cut,
+where the load's first keyed write landed inside its fifth compact
+([durability.md](durability.md#a-power-cut)). A replica's own compact met
+it where its primary made one.
+
+Now the rewrite looks for them where it drains its tails: at each round,
+under the read lock, and at the finish, under the write lock. Every part
+it holds then is a collection the database holds -- a drop or an alter is
+noted on the part's tail, and its drain says so -- so as many collections
+as parts tells that none was made, a compare, and where one was, the
+collections none of the parts is are the ones, their ids looked up among
+the parts' sorted. It first went by the ids handed out since the last
+look, the database's next id against the one that look saw: a primary that
+compacted a dropped collection away and opened its file again hands that
+id out once more, below the next id a replica keeps -- the highest it
+applied -- and the replica's own compact missed the collection and was
+refused as before while it stood. Each is taken there as a part of the rewrite, a fresh store
+with its collection's counter and dropped places, watched from then on as
+the others are, and its schema and counter go into the side file after
+what is there (`made_into`): the records a file holds of a collection made
+after others, which an image's body takes as well, so nothing of the
+format or of what a record means changes, and the image's header counts
+none of them. Every document it holds was written meanwhile, so it is
+copied as the writes made meanwhile are: by the round, its ids taken under
+the read lock and its documents looked up there 4 096 at a time and copied
+with no lock held -- or under the write lock where it was made after the
+last round. A collection made, taken and dropped before the compact ends
+-- a staging collection, or `ensure` making `_idempotency` again over keys
+kept as text -- has a drop written after its records where the compact
+learns of it, and before any collection made again under its name
+(`Beside::let_go_of`): an open takes a drop by its collection's name, so
+one written after the second's records dropped the second. Its tail goes
+there, nothing writing under its id again. That is the collection made
+again under another id, as every one this database hands out is. A replica
+takes its primary's ids, and a primary that compacted the dropped
+collection away and opened its file again hands that id out once more:
+dropped and made again between two looks, the collection is back under the
+same name and the same id, the part finds it held (`BesidePart::held_by`
+asks by both), and its tail, which the drop marked for good, reads as an
+alter does. The compact is then refused as for one altered, not carried:
+no write is lost, and the next compact begins with the collection as it
+stands.
+
+What the image holds is not carried so, and still refuses the compact in
+the words it always had: a collection the compact began with altered or
+dropped meanwhile -- an alter rewrites no document, and the image holds
+its records as the schema before it read them, the graph phase's graphs
+built on it; a drop would leave the whole of it dead in the new file for
+the next compact -- and one made meanwhile, altered once a look took it and
+not dropped by the finish. A round that finds one so altered passes it by
+and copies what it drained of the others; one that finds a collection the
+compact began with changed copies nothing more, what it drained lost, and
+says so (`Beside::changed`), which the finish refuses whatever it finds
+then. A round first stopped at the altered one as well, leaving the
+refusal to the finish, and a drop of it before then let the finish take a
+file without what that round had drained: a staging collection made,
+loaded, indexed once the first round took it and dropped after the last
+cost the others every write between the two rounds, acknowledged, on the
+primary and in its file, its replica holding them. A
+client's own schema change during its compact is a retry, as it was; so
+is the server's own alter of its collection, `_idempotency`'s expiry moved
+at the first keyed write after a restart with another `--idempotency-ttl`,
+once a restart.
+
+What was weighed against it. The compact running again by itself when
+what changed was a collection made: a second rewrite, 2.1 s a gigabyte, for
+one row, and a tenant making collections as it goes refused at every try.
+The server making its collections before a compact may start, or holding
+their making until it ends: `ensure` runs in the write's block under the
+write lock, so a keyed write would wait out a compact of seconds, and no
+write waits on a compact by the root's durability rules; making them at an
+open writes a record where a read-only open or a replica may not; and a
+client's `create collection` would still be refused. The finish alone
+taking every collection made: its documents copied under the write lock
+however many were written to it meanwhile -- `_idempotency` holds a row a
+keyed write -- where the rounds bound what the lock copies by their pace.
+
+The write path is as it was: `Database::note` is untouched, and a write
+during a compact hands its id to the tails of its collection, one more on
+the list for each collection made meanwhile that a look took. A round where
+none was made asks the compare; one made costs its id list under the read
+lock, a few nanoseconds an id, and its documents what a round's writes
+cost. The finish asks each part's collection by its name, one probe
+(`BesidePart::held_by`): asked by its id, a walk of the order for each
+part, the swap of a file of 3 000 collections with two rows each held the
+write lock 140-183 ms against 15-23 before, and 24-32 against 10-14 at
+1 000 -- by name 16-32 and 10-13, seven compacts each of two interleaved
+passes, a release build. What a compact runs per record -- the image's write, a round's copy
+-- is unchanged, so `make compact-bench` was not run. Held by
+`engine::maintenance`'s tests -- made where the rewrite looks, as the image
+is written, between two rounds and after them, copied under the write lock
+only then; dropped at a round's look, in the middle of the round copying
+it and at the finish, made again or not, the one made again between two
+rounds taken by the second; altered once taken, and altered between two
+rounds, the others' writes then copied, and dropped before the finish or
+not -- by `tests/mapped.rs` against a twin compacted under
+the lock, over a file mapped and one read in, the alters and drops that
+still refuse beside it, by `tests/replica.rs`'s replica compacting while
+its primary makes a collection under an id it handed out again, and by
+fennec-http's replication test of a
+primary's first keyed write landing mid-compact, its replica's own compact
+carrying what the primary made meanwhile.
 
 ### The graphs off the lock
 
@@ -3327,3 +3446,208 @@ and read in one (`record_at`), and a walk over a file's records is a
 `Walk` -- a load, a repoint and the search for the last graphs each wrote
 their own once -- which steps over the counter's fixed-width head and
 stops at a record cut short for its caller to judge.
+
+## Bytes a row
+
+**A fixed corpus's file is pinned to its bytes.** Once 1.0 freezes the
+format ([compatibility.md](compatibility.md#the-frozen-surfaces)), a byte
+every row pays can no longer be taken out without a format change, so the
+bytes are measured and held before: `tests/file_bytes.rs` writes two
+corpora through `fs::open`, closes each as `fennec_close` closes an app's
+database (the graphs saved to the tail, a sync, the drop and its closing
+mark), opens it again and compacts it, and holds the file at each point to
+its exact length, the bytes each kind of record takes, and an FNV-1a digest
+of the whole. The records are read by the test itself, off the bytes, not
+through the engine. It runs in the full build (`tests/all.rs`) and in the
+builds without the indexes and without any feature (`tests/features.rs`,
+`make test`'s third and fourth commands), whose files are the full build's
+less the graph's records -- a file declaring indexes a build lacks is
+written, opened and compacted alike -- each with its own digest
+(`without_graph`).
+
+**The corpora.** `items`: 10 000 documents of one shape, in ten blocks of
+1 000 (`put items $1`) -- `sku text @hash` (12 bytes), `price int @sorted`
+(100 to 99 999), `body text @text` (6 to 20 words of 48) and `v
+vector<128> @hnsw(cosine, m=8, ef_construction=16)`, every number from a
+splitmix64 seeded in the test and every component one an `f32` holds
+exactly. `kinds`: the kinds a 1.0 file may hold that `items` leaves out --
+`@unique`, an index over several fields (`@sorted(org, at desc)`), `@geo`,
+`sparse<1000> @inverted`, `@ttl(1d)`, a `json` field, an `int8` index over
+32 dimensions, an unindexed `vector<16, f16>`, a `float`, a `bytes`, a
+`bool` and a `[text]` field, a null (every seventh row's `float`) and a
+`text collate tr nocase @hash @text` -- 600 rows in two blocks, the second
+in one block with 40 rows of a second collection (a block record, the two
+data records inside it unchecked), then the rows of one `org` written
+over, those of another given one vector (one node, the rest its aliases),
+those of a third deleted: dead versions, `del` frames, a graph's
+tombstones and aliases before the compact, which reclaims them and
+rebuilds the graph. Then the records no row writes: an index added
+(`create index`), a field dropped (its place left in the schema), a
+collection created, written and dropped, and a named statement. So
+between them the corpora write every type tag, 0 to 18, both write ops,
+and every record kind but three. `kinds` runs opened mapped and read into
+memory, to the same pins. It needs `geo` (a build without it refuses
+`@geo` where it is declared), so the build without any feature runs `items`
+alone. Left out, and why: a history (kind 8), which only a fork writes --
+a replica promoted, a file restored to a point; a spill (10) and the land
+that takes it (11), which only a block past `SPILL_AT`, 16 MB, writes -- a
+corpus that size would put the debug run past seconds, and
+`tests/spill.rs` holds their mechanics; `quant=bit`, which codes nothing
+before 2 048 vectors and whose k-means would add seconds to a debug run;
+and the other values of a byte the corpora write once in a schema -- a
+`@unique` over several fields, `collate und`, `cosine`'s siblings --
+which change no length.
+
+The HNSW parameters are the corpus's cost, not the defaults: at `m=16,
+ef_construction=200` the debug build linked the 10 000 vectors in 45-54 s
+wall (CPU in the debug build's distance kernels, `vector::neon::strips` and
+`four` at the top of a `sample`), at `m=8, ef_construction=16` in 9 s, under
+a load of 6 to 15 on this 8-core Mac (31 s of CPU); the test takes 11 s in
+all there at a load of 7 to 10, 15 s built for x86_64 under Rosetta, and
+its builds without the graph 0.4 to 0.8 s. No idle machine was to be had
+for these: a stress test held it. The default's graph is in the table below,
+measured on the same corpus.
+
+**Bytes a row, `items`** (10 000 rows; the values themselves are 614.8 a
+row: the vector's 512, the key's 12, the price's 2.9 as its zigzag
+varint, the body's 87.8):
+
+| What holds them | Written | Closed, opened again | Compacted |
+| --- | ---: | ---: | ---: |
+| The signature | 8 | 8 | 8 |
+| The change counter's head (an image's) | -- | -- | 17 |
+| The schema's record | 54 | 54 | 54 |
+| Values | 6 147 698 | 6 147 698 | 6 147 698 |
+| Each value's type tag (4 a row) | 40 000 | 40 000 | 40 000 |
+| The vector's dimension in each document (2 a row) | 20 000 | 20 000 | 20 000 |
+| The texts' lengths (2.1 a row) | 21 223 | 21 223 | 21 223 |
+| The frames' heads, `[op][id][length]` (5.0 a row) | 49 873 | 49 873 | 49 873 |
+| The data records' heads, claims and CRCs | 100 (10 records) | 100 | 11 (one) |
+| The id counter and the image's frame index (4.0 a row) | -- | -- | 40 048 |
+| The graph at `m=8, ef_construction=16` (40.2 a row) | -- | 401 809 | 401 809 |
+| The closing mark | -- | 8 | -- |
+| **The file** | **6 278 956** | **6 680 773** | **6 720 741** |
+| **A row** | **627.9** | **668.1** | **672.1** |
+| A row, at the default `m=16, ef_construction=200` (graph 667 217, 66.7 a row) | 627.9 | 694.6 | 698.6 |
+
+So what a row pays past its values is 13.1 bytes as written in blocks of
+1 000 -- 2.1% -- and 57.3 once compacted with the graph (83.8 at the
+default parameters), 40.2 of them the graph's. Written one row a statement,
+as a server's single `put`s are, each row is a record of its own and pays
+its head (4 bytes here: kind, collection, a two-byte length), claim (1) and
+CRC (4) besides: 9 more. A graph node is 12 bytes of arrays -- its
+document's id (4), flags (1), level (1), level-0 length (2) and its hash
+half (4, [hnsw.md](hnsw.md#halves)) -- and its lists: 28.2 bytes at `m=8`,
+54.7 at `m=16`.
+
+**`kinds`**: 235 853 bytes written (736 frames: 641 puts, 66 rows written
+again, 29 deleted; 345 data records, 340 of them inside the block), 263 728
+closed with its graph (27 867 bytes, its tombstones' vectors among them)
+and opened again, 224 309 compacted: 611 rows (571 of `kinds`, 40 of
+`notes`) at 367.1 bytes each, the graph 39.6 a `kinds` row, the frame
+index 4.1 a row. The block's 340 rows go in as a data record each inside
+it, not one a collection: a record head of 3 or 4 bytes a row, 1 320
+bytes, where two records would take 9 (below).
+
+**What is the format's and what is a platform's.** The digests are pinned
+because nothing a platform does reaches these bytes, each found so and held
+by CI's runners -- Linux x86_64 and arm64, macOS arm64, Windows x86_64 and
+arm64 (`windows (core)`), and macOS x86_64 under Rosetta (run by hand for
+this table, and by CI's Rosetta job outside pull requests):
+
+- A graph's levels are drawn from `Rng`, seeded per index, through `f32::ln`
+  -- the platform's `logf`, which glibc, Apple's libm and the UCRT round
+  differently in the last place. Replayed from the seed, the first 10 000
+  draws (every node of both corpora, and the kinds graph rebuilt at the
+  compact) come no nearer than 311 `f32` ULPs to a level's boundary, so no
+  `logf` within a few ULPs draws another level. This is the one place a
+  libm reaches the file: a change to the seed, the draws or `level_mult`
+  replays them (the check is a dozen lines: floor(-ln(r) / ln(m)) for each
+  draw, its distance from the nearest whole number in ULPs) before it
+  trusts the digest.
+- The distances the linking compares are the scalar strips' bits on every
+  target: x86_64 compiles the strips (Rust contracts no multiply and add
+  into a fused one), aarch64's NEON keeps their order
+  ([vector-search.md](vector-search.md#neon)), and the cosine norm is a
+  square root, rounded exactly everywhere.
+- A batch links on every core into the graph it would link in turn
+  ([hnsw.md](hnsw.md#parallel-linking)): CI's two to four cores and this
+  Mac's eight write the same lists. One core does not: there a batch
+  goes in a node at a time (`insert_batch_by`, `link_pending`), each node
+  linked into the graph of every node before it, where on two cores or
+  more a batch's candidates are found against the graph before the batch
+  -- a graph past 1 024 nodes (`PARALLEL_FROM`) comes out another, as
+  in the browser module, which links on one thread. `items`'s graph is 403 423 bytes linked on one core
+  against 401 799 (the file 1 624 bytes longer closed and compacted, the
+  same on Linux arm64 under `taskset -c 0` and on this Mac under
+  `one_thread`), so both are pinned and the test takes the one the
+  machine's core count gives (`one_core`, read as fennec-core reads it,
+  a container's quota and affinity among it). `kinds`'s graph, under
+  1 024 nodes, is linked a node at a time on any count.
+- A claim counts in pages of `CLAIM_UNIT`, 4 096 bytes, whatever the
+  system's page is (16 KiB on Apple silicon, a 64 KiB allocation granularity
+  on Windows); nothing in the file reads the system's. Nothing is synced but
+  where the test asks, so every record claims what the open found, nothing,
+  and the claims move with no thread's timing.
+- The drop writes the closing mark only where every byte is durable by
+  then. Linux's fsyncs a file whose sync log it lets go (`let_log_go`),
+  macOS's and Windows' fsync nothing, so a file written after its last sync
+  ends with the mark on Linux and without it elsewhere -- the next open
+  checking the records the mark would have spared it. The test syncs after
+  its last write, as `fennec_close` does before its drop, so every platform
+  writes the mark.
+- The mapping never sets the length: Unix maps room past the end without
+  growing the file, Windows maps views of the file's own length; a volume
+  Windows does not map is read into memory, and `kinds` opened so writes
+  the same bytes.
+- What goes beside the file -- the lock, the sync log, the times -- is not
+  in it.
+- A server writes what this test does not: its keeper appends a graph to
+  the tail on its own clock (`link::keep`, every 5 s, past 10 000 changes)
+  and a deferred open links where an app's restores, so a served file's
+  length is the keeper's timing as well as the format's. The corpus is an
+  app's: an embedded open appends nothing of its own.
+
+**What a change that moves a length owes.** The new pins in
+`tests/file_bytes.rs`, in the same pull request -- a failure prints every
+pin as it now stands, ready to paste under the field its build and machine
+give: the builds without the graph `without_graph` (`cargo test -p
+fennec-core --no-default-features --features std-fs,language --test
+features file_bytes`), one core `one_core` (`taskset -c 0` on Linux, or
+`docker run --cpus=1`) -- and this table's figures,
+with the reason in the pull request and a line here. A change that moves no
+length but a byte (the digest alone) owes the same. Mutated, the test fails
+where it should: a graph record's document ids always 8 bytes moved the
+graph 40 000 bytes and every length after the close; the closing mark
+claiming 2 rather than 1 moved no length and no part, and the digests
+caught it; a `float` and a null each written a byte longer, the readers
+left as they were -- which passed before `kinds` held either -- moved
+`kinds`'s file 605 bytes as written.
+
+**Overheads a row that look cuttable**, measured here and left for the
+owner, not cut: after 1.0 the document's and the frame's cannot be cut
+without a format change, while the graph and the frame index can -- a new
+graph version an older binary rebuilds from, a new `FRAMES_*` mark it walks
+past.
+
+- The vector's dimension in every document, 2 bytes a row at 128 (3 past
+  16 383), which its field's type fixes: 20 000 bytes here, 0.3% of the
+  file. Each typed value's tag is the same kind of byte (4 a row here), but
+  carries `null` and the dropped places, so cutting it needs a null bitmap.
+- In an image every frame is a put in ascending id order, so its op byte and
+  its id (1 + 2 bytes a row here) say what the order already does; the
+  frame's layout is the write path's too.
+- The frame index repeats each payload's length the frame's head holds (2
+  bytes a row), on purpose: the open reads it rather than walk the heads
+  (`Store::image_index`).
+- A graph node's document id is 4 bytes where every id under 65 536 fits 2,
+  and ascends in node order; its flags (0 to 2) and its level (under 32)
+  take a byte each where one holds both; its level-0 length is a `u16`
+  where `2m` up to 254 fits a byte; an alias's document and the aliases'
+  count are 8 bytes whatever the widths: up to 4 bytes a node of the 40
+  here.
+- A block across collections writes each row as a data record of its own
+  inside it, one frame each: a record head of 3 or 4 bytes a row (`kinds`'s
+  340 rows, 1 320 bytes, where a record a collection would take 9). Not
+  frozen: a block's inner data record is applied as any is, frame by
+  frame (`apply_frames`), so a writer may group them after 1.0.

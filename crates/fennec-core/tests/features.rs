@@ -38,6 +38,12 @@ mod model;
 #[path = "limits_docs.rs"]
 mod limits_docs;
 
+/// The file's bytes pinned (`tests/file_bytes.rs`) in this build too: the
+/// same documents and records, a file declaring the indexes the build
+/// lacks written, opened and compacted, and no graph's record among them.
+#[path = "file_bytes.rs"]
+mod file_bytes;
+
 /// The statements of `sql`, each parsed once the ones before it ran: a
 /// refusal a statement's own check makes comes at its parse.
 fn run(db: &mut Database, sql: &str) -> Result<Response> {

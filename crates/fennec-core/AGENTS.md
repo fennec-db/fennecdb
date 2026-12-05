@@ -46,6 +46,10 @@ names its byte; the file only grows; a looking tool opens
 tag, data op or graph version is a number older binaries refuse, never
 misread (a graph's: rebuilds; an op's: the image's index under a new
 `FRAMES_*` mark, which `adopt_index`, reading no op, leaves to the walk).
+A fixed corpus's file is pinned to its length, parts and digest
+([bytes a row](../../docs/design/storage.md#bytes-a-row),
+`tests/file_bytes.rs`): a change that moves a byte of it pins the new
+ones and says why in the same pull request.
 
 **[A value read off the bytes nests no deeper than JSON's
 limit.](../../docs/design/crates.md#how-deep-a-value-nests)**
