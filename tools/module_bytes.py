@@ -3,7 +3,7 @@
 library its rules keep out (crates/fennec-core/CLAUDE.md, *The browser
 module*): CI's test job, once `make wasm wasm-lite wasm-min` has built them.
 
-    python3 tools/module_bytes.py web/fennec.wasm [MODULE ...]
+    python3 tools/module_bytes.py [--libcore RLIB] web/fennec.wasm [MODULE ...]
 
 `core::str::slice_error_fail`, the panic of a `str` sliced off a char
 boundary, and the formatting of a `char` and Unicode's tables it brings:
@@ -24,11 +24,22 @@ one use of each planted, which its probes found, and the modules without,
 which none did. A match names the probes, where the first is, and the
 command that names the call that brought it in (`make size-report
 WHY=...`, which builds the module with its names).
+
+A probe is a toolchain's wording and layout, and one that moved would
+pass a module holding the piece: so the check first finds every probe,
+whole, in the wasm32 `libcore` of the compiler rust-toolchain.toml pins
+(`--libcore` names another), where each piece's code comes from, and
+fails a bump whose standard library no longer holds one -- in the bump's
+own pull request, which plants the two again and moves the probe.
 """
 
 import os
+import subprocess
 import sys
 from fractions import Fraction
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TARGET = "wasm32-unknown-unknown"
 
 
 def cached_powers():
@@ -129,15 +140,79 @@ def check(paths):
     return out
 
 
+def stale(name, data):
+    """Each probe `data`, the toolchain's `libcore` at `name`, does not
+    hold whole: a probe the standard library no longer puts in a module
+    that calls the piece, which the module check would never find."""
+    out = []
+    for piece, probes, command, _ in PIECES:
+        for probe, needles in probes:
+            gone = [n for n in needles if n not in data]
+            if gone:
+                said = (f' "{needles[0].decode()}"' if len(needles) == 1
+                        else f" ({len(gone)} of {len(needles)} missing)")
+                out.append(f"{name}: {probe}{said} of {piece.split(',')[0]} is not in this "
+                           f"toolchain's libcore, so a module calling it would pass. Plant one "
+                           f"use, build with `make wasm`, find with `{command}` what the piece "
+                           f"puts in the module now, and move the probe in tools/module_bytes.py "
+                           f"and docs/design/browser-module.md#the-modules-bytes-held")
+    return out
+
+
+def sysroot():
+    """The sysroot of the compiler rust-toolchain.toml pins, found as `make
+    wasm` finds it (rustup's own first, as the Makefile prefers its cargo),
+    or None."""
+    home = os.path.expanduser("~/.cargo/bin/rustc")
+    try:
+        return subprocess.run([home if os.path.exists(home) else "rustc", "--print", "sysroot"],
+                              cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def libcores(root):
+    """The wasm32 `libcore` rlibs under the sysroot `root`."""
+    lib = os.path.join(root, "lib", "rustlib", TARGET, "lib")
+    try:
+        names = os.listdir(lib)
+    except OSError:
+        return []
+    return [os.path.join(lib, n) for n in sorted(names)
+            if n.startswith("libcore-") and n.endswith(".rlib")]
+
+
+def toolchain(rlibs):
+    """Every probe the `libcore` rlibs at `rlibs` do not hold, a file that
+    cannot be read among them; none at all is a problem too."""
+    if not rlibs:
+        return [f"no {TARGET} libcore under {sysroot() or 'any rustc'} to hold the probes to: "
+                f"`rustup target add {TARGET}`, which `make wasm` needs too, or `--libcore RLIB`"]
+    out = []
+    for path in rlibs:
+        try:
+            with open(path, "rb") as f:
+                out += stale(path, f.read())
+        except OSError as e:
+            out.append(f"{path}: {e.strerror}")
+    return out
+
+
 def main(argv):
+    rlibs = None
+    if argv[:1] == ["--libcore"] and len(argv) > 1:
+        rlibs, argv = [argv[1]], argv[2:]
     if not argv or any(a.startswith("-") for a in argv):
         sys.exit(__doc__)
-    out = check(argv)
+    if rlibs is None:
+        root = sysroot()
+        rlibs = libcores(root) if root else []
+    out = toolchain(rlibs) + check(argv)
     for p in out:
         print(f"::error::{p}" if os.environ.get("GITHUB_ACTIONS") else p, file=sys.stderr)
     if not out:
         print(f"{', '.join(argv)}: neither the str slice panic nor the float formatting "
-              f"of the standard library")
+              f"of the standard library, every probe of which {', '.join(rlibs)} holds")
     return 1 if out else 0
 
 

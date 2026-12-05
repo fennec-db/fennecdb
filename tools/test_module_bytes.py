@@ -5,7 +5,10 @@ alone -- the str slice panic's two messages, flt2dec's source path, any
 one entry of Grisu's table -- fails it, naming the piece, where it is and
 the command that names the call; the table is the standard library's, as
 its first and last entries are; a file that is no module or cannot be read
-is refused.
+is refused. And the toolchain's `libcore` must hold every probe whole: one
+it lost, reworded or moved -- a single message, one entry of the table --
+fails the run naming the probe and what to do, as does a sysroot with no
+wasm32 `libcore`.
 
     python3 tools/test_module_bytes.py
 """
@@ -17,6 +20,7 @@ import os
 import tempfile
 import unittest
 from fractions import Fraction
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("module_bytes", os.path.join(HERE, "module_bytes.py"))
@@ -32,6 +36,11 @@ CLEAN = (b"\0asm\x01\0\0\0" + bytes(range(256)) * 8
 
 def planted(probe, at=1000):
     return CLEAN[:at] + probe + CLEAN[at:]
+
+
+# A toolchain's libcore as the check needs it: every needle of every probe.
+LIBCORE = CLEAN + b"".join(n for _, probes, _, _ in check.PIECES for _, needles in probes
+                           for n in needles)
 
 
 class Probes(unittest.TestCase):
@@ -79,6 +88,39 @@ class Probes(unittest.TestCase):
                          ["core::str::slice_error_fail", "core::num::flt2dec"])
 
 
+class Toolchain(unittest.TestCase):
+    def test_a_libcore_holding_every_probe_passes(self):
+        self.assertEqual(check.stale("libcore.rlib", LIBCORE), [])
+
+    def test_each_probe_it_no_longer_holds_is_named(self):
+        for piece, probes, command, _ in check.PIECES:
+            for probe, needles in probes:
+                # One message reworded, the path moved, one entry of the
+                # table laid out otherwise: each alone fails.
+                why = check.stale("libcore.rlib", LIBCORE.replace(needles[len(needles) // 2], b"?"))
+                self.assertEqual(len(why), 1, (probe, why))
+                self.assertIn(f"libcore.rlib: {probe}", why[0])
+                self.assertIn(f"of {piece.split(',')[0]} is not in this toolchain's libcore", why[0])
+                self.assertIn(f"`{command}`", why[0])
+                self.assertIn("tools/module_bytes.py", why[0])
+
+    def test_it_says_which_message_and_how_much_of_the_table(self):
+        why = check.stale("l", LIBCORE.replace(b"is not a char boundary", b"is not a char edge"))
+        self.assertIn('its message "is not a char boundary" of core::str::slice_error_fail', why[0])
+        why = check.stale("l", LIBCORE.replace(check.GRISU[0], b"").replace(check.GRISU[80], b""))
+        self.assertIn("Grisu's cached powers of ten (2 of 81 missing) of core::num::flt2dec", why[0])
+
+    def test_libcore_is_found_in_the_sysroot(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(check.libcores(root), [])
+            lib = os.path.join(root, "lib", "rustlib", "wasm32-unknown-unknown", "lib")
+            os.makedirs(lib)
+            for name in ("libcore-e7a1bef50de0a44d.rmeta", "libcore-e7a1bef50de0a44d.rlib",
+                         "liballoc-1.rlib"):
+                open(os.path.join(lib, name), "wb").close()
+            self.assertEqual(check.libcores(root), [os.path.join(lib, "libcore-e7a1bef50de0a44d.rlib")])
+
+
 class Table(unittest.TestCase):
     def test_it_is_the_standard_librarys(self):
         powers = check.cached_powers()
@@ -115,9 +157,28 @@ class Files(unittest.TestCase):
         out = check.check([clean, dirty])
         self.assertEqual(len(out), 1, out)
         self.assertTrue(out[0].startswith(f"{dirty}: core::num::flt2dec"), out)
+        libcore = self.file("libcore.rlib", LIBCORE)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(check.main([clean]), 0)
-            self.assertEqual(check.main([clean, dirty]), 1)
+            self.assertEqual(check.main(["--libcore", libcore, clean]), 0)
+            self.assertEqual(check.main(["--libcore", libcore, clean, dirty]), 1)
+
+    def test_a_libcore_that_lost_a_probe_fails_a_clean_module(self):
+        clean = self.file("a.wasm", CLEAN)
+        good = self.file("good.rlib", LIBCORE)
+        moved = self.file("moved.rlib", LIBCORE.replace(b"flt2dec/strategy/", b"flt2dec/"))
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(check.main(["--libcore", good, clean]), 0)
+            self.assertEqual(check.main(["--libcore", moved, clean]), 1)
+        self.assertIn(f'{moved}: its source\'s path "flt2dec/strategy/" of core::num::flt2dec', err.getvalue())
+
+    def test_no_libcore_in_the_sysroot_is_refused(self):
+        clean = self.file("a.wasm", CLEAN)
+        err = io.StringIO()
+        with mock.patch.object(check, "sysroot", lambda: self.dir.name), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(check.main([clean]), 1)
+        self.assertIn(f"no wasm32-unknown-unknown libcore under {self.dir.name}", err.getvalue())
 
     def test_a_missing_file_and_one_that_is_no_module_are_refused(self):
         out = check.check([os.path.join(self.dir.name, "none.wasm"), self.file("x.wasm", b"text")])

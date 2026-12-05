@@ -287,7 +287,8 @@ through `sort_unstable`, `text::best_first` or `order_rows`; slice a `str`
 with `get`, never `s[a..b]` (`clippy::string_slice`, denied in the wasm32
 clippy run), and write a float with `num::f64_into`, never `{}`: the test
 job fails a module holding the slice panic or `flt2dec`
-(`tools/module_bytes.py`, [its probes](../../docs/design/browser-module.md#the-modules-bytes-held)).
+(`tools/module_bytes.py`, [its probes](../../docs/design/browser-module.md#the-modules-bytes-held)
+held to the toolchain's `libcore`).
 
 **[The core lost what it held twice or for one
 use.](../../docs/design/browser-module.md#size-cuts)** What std brings in for one
