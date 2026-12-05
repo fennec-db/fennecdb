@@ -121,12 +121,16 @@ Windows printing what each cut through a duplicate answered and reached
 (`windows (http)`'s printed step), a miss given `SILENCE` and the
 duplicate let go at its second. Its first run there saw the refusal
 (`windows (http)`, run 47557610168, 2026-12-05, at 11a90566): of the 158
-cuts made through a duplicate before it was let go, 2 -- dials 125 and 315
--- answered `WSAENOTCONN` (os error 10057) and the far side read no end in
+cuts made through a duplicate before it was let go, 2 -- the 63rd and the
+158th, the log's dials 125 and 315, which it numbers over both handles --
+answered `WSAENOTCONN` (os error 10057) and the far side read no end in
 10 s, though the connection was alive (cut again through the dial's own
 handle, it answered Ok and the far side read its end); the other 156
 answered Ok and reached it, as did every one of the 200 through the dial's
-own handle. That is a rate seen in one run and no bound on it -- a run
+own handle. A later step of the job ran the test again in the library's
+whole suite, its output captured: the 324 tests finished in 16.61 s, where
+two misses take 20, so at most one of that execution's 200 cuts through a
+duplicate missed. That is a rate seen in one run and no bound on it -- a run
 printing no miss takes nothing from it, as one green relay run shows
 nothing of a failure seen once -- and the mechanism seen, not the relay's
 failure traced to it: that run's halt kept no answer.
