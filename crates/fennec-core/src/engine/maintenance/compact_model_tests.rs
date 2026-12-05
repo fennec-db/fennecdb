@@ -1,32 +1,42 @@
 //! A compact beside the database held to a model of the writes
 //! acknowledged before, during and after it -- kept here, row by row,
-//! never read from the database -- on a primary and on a replica applying
-//! its primary's records (docs/design/storage.md, "A collection made
-//! meanwhile").
+//! never read from the database; the change counter the database said
+//! after each of the writer's turns -- on a primary and on a replica
+//! applying its primary's records (docs/design/storage.md, "A collection
+//! made meanwhile").
 //!
 //! A run draws a database, then compacts it three times: twice beside
 //! steps a writer makes wherever the compact holds no lock -- every seam
-//! [`seamed`] reaches, `begin` and `rewriting` to `written`, the rounds'
-//! `catch up` and `caught up`, `handed over` and, every other seed,
-//! `swapped` -- and once alone. A step writes into a collection, deletes,
+//! of the graph phase ([`GRAPH_SEAMS`]), and one in three of the rest
+//! [`seamed`] reaches, `rewriting` to `written`, the rounds' `catch up`
+//! and `caught up`, `handed over` and, every other seed, `swapped` -- and
+//! once alone. A step writes into a collection, deletes,
 //! makes a collection (past two of a round's 4 096-row chunks at times),
 //! drops one and makes it again under its name, alters one, writes past
 //! `CATCH_UP_DONE` so another round runs, rolls a block back, writes a
 //! block past 16 MB, and on a replica's primary drops the collection of
 //! the highest id, compacts it away and opens its file again, so the id
 //! is handed out once more; the replica applies each record as its
-//! primary acknowledged it, and adopts its primary's image at times. A
-//! compact either swaps or is refused in the words a schema change gets
-//! ("run `compact` again"), and whichever it does, the database and its
-//! file -- copied and opened as the compact left it, then opened again,
-//! written on and opened once more -- hold every acknowledged row, field
-//! by field, every collection's next id past the ids it gave, and the
-//! change counter.
+//! primary acknowledged it, or at times takes its primary's image in
+//! place of a turn's records. A compact either swaps or is refused in the
+//! words a schema change gets ("run `compact` again"), and whichever it
+//! does, the database and its file -- copied and opened as the compact
+//! left it, then opened again, written on and opened once more -- hold
+//! every acknowledged row, field by field, every graph each row's vector
+//! and no other document, every collection's next id past the ids it
+//! gave, and the change counter; no side file is left beside the file,
+//! and nothing runs on beside the database. A run of many seeds holds
+//! itself to having drawn something ([`all`]).
 //!
 //! `FENNEC_COMPACT_MODEL_SEEDS` seeds a side ([`SEEDS`] by default) from
 //! `FENNEC_COMPACT_MODEL_FIRST` (0), or the one `FENNEC_COMPACT_MODEL_SEED`
 //! names, each named as it starts under `FENNEC_COMPACT_MODEL_PROGRESS=1`;
 //! a failing seed prints the line that runs it again.
+
+// Said again of the file itself, which `maintenance.rs` declares under
+// `cfg(test)`: tools/file_create_check.py reads it alone, and leaves out
+// what a `cfg(test)` is on -- a test's copy of its file among them.
+#![cfg(test)]
 
 use super::*;
 use crate::engine::Sink;
@@ -148,6 +158,11 @@ struct State {
     acted: u32,
     /// Seams acted at over the whole run.
     seams: u32,
+    /// Each point acted at over the whole run, and how often.
+    points: BTreeMap<String, u32>,
+    /// Whether the compact under way met a write it must carry: one landed
+    /// after its parts were taken and before its finish.
+    meanwhile: bool,
     bulks: u32,
     spilled: bool,
     /// Whether writes go on once the compact swapped.
@@ -614,6 +629,30 @@ fn agrees(db: &Database, s: &State, what: &str) -> std::result::Result<(), Strin
                 }
             }
         }
+        // The graph holds each row's vector and no other document: what
+        // its phase built and the rewrite carried, the writes made beside
+        // both linked. Read by `holds`, not by a search, which a narrow
+        // graph may answer short.
+        #[cfg(feature = "vector")]
+        if let Some(ix) = live.vectors.get("v") {
+            if ix.len() != c.rows.len() {
+                return Err(format!(
+                    "{what}: {name}'s graph holds {} documents, acknowledged {}",
+                    ix.len(),
+                    c.rows.len()
+                ));
+            }
+            if let Some((id, row)) = c
+                .rows
+                .iter()
+                .find(|(&id, row)| !ix.holds(id, &[1.0, row.val as f32]))
+            {
+                return Err(format!(
+                    "{what}: {name}'s graph does not hold row {id}'s vector [1, {}]",
+                    row.val
+                ));
+            }
+        }
         if live.store.next_id() <= c.top {
             return Err(format!(
                 "{what}: {name}'s next id {} is one it gave, {}",
@@ -642,6 +681,8 @@ fn state(seed: u64) -> State {
         log: Vec::new(),
         acted: 0,
         seams: 0,
+        points: BTreeMap::new(),
+        meanwhile: false,
         bulks: 0,
         spilled: false,
         after_swap: seed % 2 == 1,
@@ -692,7 +733,15 @@ fn begun(db: &mut Database, s: &mut State, seed: u64) {
     s.log.clear();
 }
 
-/// Steps made where a compact holds no lock, at one seam in three.
+/// The graph phase's seams (`graphs_online`), met where a graph is due:
+/// its rebuild's `begin`, its copy's `read` and each round's `round`. A
+/// writer acts at every one, a graph's rows among what it writes, so that
+/// a round has links to make. Their writes land before the rewrite takes
+/// its parts, in the file it copies.
+const GRAPH_SEAMS: [&str; 3] = ["begin", "read", "round"];
+
+/// Steps made where a compact holds no lock: at one seam in three, and at
+/// every seam of the graph phase.
 fn beside(st: &Rc<RefCell<State>>) -> impl FnMut(&str, usize, &RwLock<Database>) + 'static {
     let st = Rc::clone(st);
     move |point, _met, l| {
@@ -701,7 +750,8 @@ fn beside(st: &Rc<RefCell<State>>) -> impl FnMut(&str, usize, &RwLock<Database>)
             return;
         }
         let on = s.rounds_on && point == "caught up";
-        if !on && s.rng.below(3) != 0 {
+        let graph = GRAPH_SEAMS.contains(&point);
+        if !on && !graph && s.rng.below(3) != 0 {
             return;
         }
         let Ok(mut w) = l.try_write() else {
@@ -709,53 +759,100 @@ fn beside(st: &Rc<RefCell<State>>) -> impl FnMut(&str, usize, &RwLock<Database>)
         };
         s.acted += 1;
         s.seams += 1;
+        *s.points.entry(point.to_string()).or_default() += 1;
         s.log.push(format!("-- at `{point}`"));
-        acted(&mut w, &mut s, on);
+        let from = w.change_seq();
+        acted(&mut w, &mut s, on, graph);
+        // A write the compact must carry: one landed once `begin_beside`
+        // took its parts -- past `rewriting` and the graph phase, whose
+        // writes are in the file it copies -- and before its swap.
+        if w.change_seq() != from && !graph && !matches!(point, "rewriting" | "swapped") {
+            s.meanwhile = true;
+        }
     }
 }
 
-/// A few steps against `w`, or against its primary and applied.
-fn acted(w: &mut Database, s: &mut State, bulk: bool) {
+/// A turn of the writer's in which a replica adopts its primary's image in
+/// place of the turn's records: one in this many.
+const ADOPT_ONE_IN: u64 = 50;
+
+/// A few steps against `w`, or against its primary and applied; first,
+/// where `graph`, rows written into a collection holding a graph.
+fn acted(w: &mut Database, s: &mut State, bulk: bool, graph: bool) {
     let steps = 1 + s.rng.below(4);
-    match s.primary.take() {
-        None => {
-            if bulk && s.m.colls.contains_key("a") {
-                let ids: Vec<u64> = (400..400 + CATCH_UP_DONE as u64 + 50).collect();
-                puts(w, s, "a", &ids);
-            }
-            for _ in 0..steps {
-                step(w, s);
+    let mut primary = s.primary.take();
+    let from = primary.as_ref().map(Database::change_seq);
+    {
+        let at = match &mut primary {
+            Some(p) => p,
+            None => &mut *w,
+        };
+        if bulk && s.m.colls.contains_key("a") {
+            let ids: Vec<u64> = (400..400 + CATCH_UP_DONE as u64 + 50).collect();
+            puts(at, s, "a", &ids);
+        }
+        if graph {
+            let graphs: Vec<String> = s
+                .m
+                .order
+                .iter()
+                .filter(|n| s.m.colls[*n].fields.iter().any(|f| f == "v"))
+                .cloned()
+                .collect();
+            if !graphs.is_empty() {
+                let name = graphs[s.rng.below(graphs.len() as u64) as usize].clone();
+                let at_id = 1 + s.rng.below(60);
+                let ids: Vec<u64> = (at_id..at_id + 1 + s.rng.below(3)).collect();
+                puts(at, s, &name, &ids);
             }
         }
-        Some(mut p) => {
-            let tap = s.tap.clone().unwrap();
-            let from = p.change_seq();
-            if bulk && s.m.colls.contains_key("a") {
-                let ids: Vec<u64> = (400..400 + CATCH_UP_DONE as u64 + 50).collect();
-                puts(&mut p, s, "a", &ids);
-            }
-            for _ in 0..steps {
-                step(&mut p, s);
-            }
-            for (_, rec) in tap.since(from) {
-                w.apply(&rec)
-                    .unwrap_or_else(|e| panic!("apply: {e}: {:?}", s.log));
-            }
-            // Its primary's image at times, as a replica too far
-            // behind takes one: whatever the compact made of the
-            // database before it is gone.
-            if s.rng.below(300) == 0 {
+        for _ in 0..steps {
+            step(at, s);
+        }
+    }
+    if let (Some(p), Some(from)) = (primary, from) {
+        // Its primary's image at times in place of the turn's records, as
+        // a replica too far behind takes one: rows and collections no tail
+        // was told of, which a compact must not put back what it copied
+        // over -- taken into the file beside the replica's and renamed in,
+        // as a server with a file takes one (`Database::adopt_side`), or
+        // in memory (`Database::adopt`).
+        match s.rng.below(ADOPT_ONE_IN) {
+            0 => {
                 let image = p.snapshot();
-                let mut fresh = Database::new();
-                fresh.load(&image).expect("load");
-                w.adopt(fresh, &image).expect("adopt");
+                let side = s.rng.below(2) == 0;
+                match side {
+                    true => {
+                        let at = w.image_side().expect("a file");
+                        let mut side = crate::fs::SideFile::create(&at).expect("side");
+                        crate::engine::ImageOut::write(&mut side, &image).expect("written");
+                        side.sync().expect("synced");
+                        let fresh = Database::from_side(&mut side, w.is_mapped()).expect("loaded");
+                        w.adopt_side(fresh, side).expect("adopted");
+                    }
+                    false => {
+                        let mut fresh = Database::new();
+                        fresh.load(&image).expect("load");
+                        w.adopt(fresh, &image).expect("adopt");
+                    }
+                }
                 w.follow(vec![(7, 0)]).expect("follow");
                 s.adopted += 1;
-                s.log.push("the replica adopted its primary's image".into());
+                s.log.push(format!(
+                    "the replica adopted its primary's image{}, not the records",
+                    if side { " by its side file" } else { "" }
+                ));
             }
-            assert_eq!(w.change_seq(), p.change_seq());
-            s.primary = Some(p);
+            _ => {
+                let tap = s.tap.clone().unwrap();
+                for (_, rec) in tap.since(from) {
+                    w.apply(&rec)
+                        .unwrap_or_else(|e| panic!("apply: {e}: {:?}", s.log));
+                }
+            }
         }
+        assert_eq!(w.change_seq(), p.change_seq());
+        s.primary = Some(p);
     }
     s.seq = w.change_seq();
 }
@@ -772,13 +869,17 @@ fn tail(seed: u64, replica: bool, mapped: bool, s: &State, e: String) -> String 
     )
 }
 
-/// What a run did: compacts that swapped, compacts refused, seams a
-/// writer acted at.
+/// What a run did: compacts that swapped, those of them that carried a
+/// write made meanwhile, compacts refused, seams a writer acted at, and
+/// how often at each point.
 #[derive(Default)]
 struct Ran {
     done: u32,
+    carried: u32,
     refused: u32,
     seams: u32,
+    points: BTreeMap<String, u32>,
+    adopted: u32,
 }
 
 /// One run: a compact beside the steps, then the database and the
@@ -823,7 +924,7 @@ fn run(seed: u64, replica: bool) -> std::result::Result<Ran, String> {
     agrees(&db, &s, "opened")?;
     let lock = Arc::new(RwLock::new(db));
     let st = Rc::new(RefCell::new(s));
-    let (mut done, mut refused) = (0, 0);
+    let (mut done, mut carried, mut refused) = (0, 0, 0);
     for nth in 0..3 {
         let which = match (nth, seed % 7) {
             (0, 6) if st.borrow().m.colls.contains_key("a") => Some("a".to_string()),
@@ -833,6 +934,7 @@ fn run(seed: u64, replica: bool) -> std::result::Result<Ran, String> {
         let before = lock.read().expect("lock").compactions();
         let adopted = st.borrow().adopted;
         st.borrow_mut().acted = if nth == 0 { 0 } else { 45 };
+        st.borrow_mut().meanwhile = false;
         let r = match nth {
             // The third alone.
             2 => Database::maintain(&lock, &stmt).expect("a compact"),
@@ -854,8 +956,18 @@ fn run(seed: u64, replica: bool) -> std::result::Result<Ran, String> {
             true => done += 1,
             false => refused += 1,
         }
+        carried += (ok && s.meanwhile) as u32;
         {
             let db = lock.read().expect("lock");
+            // Swapped or refused, nothing of it runs on: a tail left on
+            // the list, or the flag a rewrite beside the database sets,
+            // keeps every compact after it from being due.
+            if db.maintaining() {
+                return Err(fail(format!(
+                    "compact {nth}, done {ok}: the database still says a maintenance runs \
+                     beside it"
+                )));
+            }
             if s.adopted == adopted && db.compactions() != before + ok as u64 {
                 return Err(fail(format!(
                     "compact {nth}: {} compactions after {before}, done {ok}",
@@ -918,7 +1030,7 @@ fn run(seed: u64, replica: bool) -> std::result::Result<Ran, String> {
         s.bulks = 3;
         s.rounds_on = false;
         for _ in 0..4 {
-            acted(&mut back, &mut s, false);
+            acted(&mut back, &mut s, false, false);
         }
         agrees(&back, &s, "opened again and written on")
             .map_err(|e| tail(seed, replica, mapped, &s, e))?;
@@ -933,8 +1045,11 @@ fn run(seed: u64, replica: bool) -> std::result::Result<Ran, String> {
     let _ = std::fs::remove_file(&path);
     Ok(Ran {
         done,
+        carried,
         refused,
         seams: s.seams,
+        points: s.points.clone(),
+        adopted: s.adopted,
     })
 }
 
@@ -961,8 +1076,8 @@ fn seeds() -> std::ops::Range<u64> {
 }
 
 /// The seeds a side by default: a third of a second each of a debug
-/// build on one core, a primary's or a replica's, from 0.07 s to 1.7
-/// (docs/design/storage.md, "A collection made meanwhile").
+/// build on one core, a primary's or a replica's (docs/design/storage.md,
+/// "A collection made meanwhile").
 const SEEDS: u64 = 40;
 
 /// The command that runs `seed` of `test` again, in the build this is.
@@ -1006,8 +1121,13 @@ fn all(replica: bool, test: &str) {
         match r {
             Ok(r) => {
                 ran.done += r.done;
+                ran.carried += r.carried;
                 ran.refused += r.refused;
                 ran.seams += r.seams;
+                for (point, n) in r.points {
+                    *ran.points.entry(point).or_default() += n;
+                }
+                ran.adopted += r.adopted;
             }
             Err(e) => {
                 eprintln!(
@@ -1023,25 +1143,42 @@ fn all(replica: bool, test: &str) {
     }
     let Ran {
         done,
+        carried,
         refused,
         seams,
+        points,
+        adopted,
     } = ran;
     eprintln!(
-        "compact model, replica {replica}, seeds {seeds:?}: {done} compacts swapped, \
-         {refused} refused, a writer at {seams} seams, failed seeds {failed:?}"
+        "compact model, replica {replica}, seeds {seeds:?}: {done} compacts swapped \
+         ({carried} carrying a write made meanwhile), {refused} refused, a writer at \
+         {seams} seams {points:?}, {adopted} images adopted, failed seeds {failed:?}"
     );
     assert!(
         failed.is_empty(),
         "seeds {failed:?} failed: {}",
         again(failed[0], test)
     );
-    // A model that never met a seam, or whose compacts all swapped or all
-    // were refused, holds nothing: a seam renamed away, a step that no
-    // longer reaches its point.
-    if seeds.end - seeds.start >= 20 {
+    // A model that never met a seam, whose compacts all swapped or all
+    // were refused, that swapped only where nothing was written meanwhile,
+    // or never wrote in a graph's phase, holds nothing: a seam renamed
+    // away, a step that no longer reaches its point, a compact refusing
+    // whatever it has to carry -- which passed every other check, its
+    // writer's turns all refused. A compact alone swaps once a seed, and
+    // the 80 beside the writer at the default seeds swap 42 times carrying
+    // a write on a primary and 30 on a replica: a quarter a seed at least.
+    let n = seeds.end - seeds.start;
+    if n >= 20 {
+        let graphs = GRAPH_SEAMS.map(|p| points.get(p).copied().unwrap_or(0));
         assert!(
-            done > 0 && refused > 0 && u64::from(seams) > seeds.end - seeds.start,
-            "the model drew nothing: {done} swapped, {refused} refused, {seams} seams"
+            done > 0
+                && refused > 0
+                && u64::from(seams) > n
+                && u64::from(carried) * 4 >= n
+                && (!cfg!(feature = "vector") || graphs.iter().all(|&g| g > 0)),
+            "the model drew nothing: {done} swapped, {carried} of them carrying a write \
+             made meanwhile, {refused} refused, {seams} seams, at the graph phase's \
+             {GRAPH_SEAMS:?} {graphs:?}"
         );
     }
 }
