@@ -14,9 +14,11 @@ from the pages being judged, letting pass (bounds of 3 058 and 1 708 ms;
 3 050 and 1 707 here). A gap with no acknowledged write waiting is no late
 sync: an early page and an idle second before the writes, as run
 47567460066's tenant `d` met them, and the writers idle mid-load, each
-pass; a syncer stuck at the load's start, after such an idle second, for
-two slow syncs back to back as run 45788961922's node met them, and after
-writes answered while a sync was under way each fail. A cut with no write
+pass, and an idle gap is no part of the median; a syncer stuck at the
+load's start, after such an idle second, behind a late first page holding
+none of the writes, for two slow syncs back to back as run 45788961922's
+node met them, and after writes answered while a sync was under way each
+fail, and answers carrying no change fail as the rig's. A cut with no write
 in flight fails as the rig's (under `--sync 250` only if no acknowledged
 write was unsynced either), and so does a standby far behind the node;
 one at its tip counts what a promotion at the cut would have lost. Under `--sync 250` a node's standby
@@ -275,6 +277,31 @@ class Window(unittest.TestCase):
         self.assertEqual(c.window(rows), [], c.out.getvalue())
         self.assertIn("IDLE 1 gap(s)", c.out.getvalue())
 
+    def test_an_idle_gap_is_no_part_of_the_median(self):
+        # Run 47567460066's tenant `d` as a cut 3 s into its load would have
+        # found it: the early page, the idle second, and five pages, two of
+        # them after syncs of 142 and 134 ms. With the idle gap the median
+        # of the six gaps is a slow sync's, 384 ms; without it, 258.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 3.0, begin=1.15, slow={1.6: 0.142, 2.1: 0.134})
+        c = Cut(self, early(ev), cut_at, killed)
+        gaps = sorted(y["at"] - x["at"] for x, y in zip(c.check.pages, c.check.pages[1:]))
+        self.assertEqual([round(g * 1000) for g in gaps], [258, 258, 258, 384, 392, 1372])
+        self.assertEqual(c.window(rows), [], c.out.getvalue())
+        self.assertIn("the median 258 ms, against 350", c.out.getvalue())
+
+    def test_answers_without_their_change_hold_nothing(self):
+        # A syncer stuck for a second and a half mid-load, and no answer
+        # carrying its change: the late-sync rule places no write at a
+        # page, so the cut held nothing to it, and fails as the rig's.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 9.0, stall=(4.0, 5.5))
+        for e in ev:
+            if e["ev"] == "ack":
+                e["seq"] = None
+        c = Cut(self, ev, cut_at, killed)
+        bad = c.window(rows)
+        self.assertTrue(has(bad, "no acknowledged write was answered with its change"), bad)
+        self.assertIn("RIG no acknowledged write was answered with its change", c.out.getvalue())
+
     def test_a_syncer_stuck_at_the_start_fails(self):
         # The first sync 1.5 s after the first write's answer.
         ev, rows, cut_at, killed = load(0.25, 0.008, 9.0, stall=(0.0, 1.5))
@@ -293,6 +320,20 @@ class Window(unittest.TestCase):
             has(bad, "a late sync: 1 gap(s)")
             and has(bad, "1654 ms between pages 1 and 2, from the first acknowledged write after page 1"),
             bad,
+        )
+        # A gap a write waited through past the ceiling is late, not idle.
+        self.assertNotIn("IDLE", c.out.getvalue())
+
+    def test_a_late_first_page_holding_no_write_fails(self):
+        # The reader's first page 1.61 s into the load, holding none of its
+        # writes, and the writes answered from 10 ms in handed over by the
+        # next, 260 ms later: they waited through the first stretch too,
+        # 1.6 s, though no write of theirs is that page's.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 6.0, begin=0.006, stall=(0.0, 1.862))
+        c = Cut(self, early(ev, at=1.61), cut_at, killed)
+        bad = c.window(rows)
+        self.assertTrue(
+            has(bad, "a late sync: 1 gap(s)") and has(bad, "1599 ms from the first acknowledged write to the first page"), bad
         )
 
     def test_two_slow_syncs_back_to_back_on_the_node_fail(self):
