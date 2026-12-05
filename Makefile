@@ -1083,9 +1083,11 @@ collate-bench:
 ## tests/follow.rs and of fennec-server's tests/follow.rs. CI's `postgres`
 ## job runs its two cargo lines against a service container started as
 ## `pgvector-up` starts this server, and fails unless each test ran and
-## passed. A failure prints the end of the server's log before it goes.
+## passed. The tests are handed the server's URL (PG_URL), so PG_PORT moves
+## them with it. A failure prints the end of the server's log before it goes.
 import-test: pgvector-up
-	@$(MAKE) pgvector-tls && $(CARGO) test -p fennec-import --test all -- --ignored pg:: follow:: && \
+	@$(MAKE) pgvector-tls && export FENNEC_TEST_PG_URL="$(PG_URL)" && \
+	  $(CARGO) test -p fennec-import --test all -- --ignored pg:: follow:: && \
 	  $(CARGO) test -p fennec-server --test all -- --ignored follow::; \
 	  status=$$?; [ $$status -eq 0 ] || docker logs --tail 100 fennecbench-pg; \
 	  $(MAKE) pgvector-down; exit $$status
@@ -1110,6 +1112,17 @@ mirror-bench:
 ## PG_IMAGE=pgvector/pgvector:pg18` tries another.
 PG_IMAGE ?= pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
 
+## The host port `pgvector-up` publishes its server on: 55432, which the
+## tests, the examples and the benchmarks dial unless told another
+## (FENNEC_TEST_PG_URL; FENNECBENCH_PG, which scale-bench does not read), or
+## 0 for one Docker picks. A fixed one is a developer's machine's alone:
+## 55432 lies in the range Linux gives outgoing connections (32768 to
+## 60999), and a CI runner found it taken (ci.yml's `postgres` job, whose
+## service takes a port Docker picks). PG_URL is the server's address as
+## Docker published it, read back in a recipe's shell.
+PG_PORT ?= 55432
+PG_URL = postgres://postgres:fennec@127.0.0.1:$$(docker port fennecbench-pg 5432/tcp | sed -n '1s/.*://p')/fennecbench
+
 ## Starts PostgreSQL with pgvector for the comparison. `wal_level=logical`
 ## is for `fennec import --follow` and its tests; it changes what is logged
 ## for updates and deletes, not how the compared reads run.
@@ -1123,14 +1136,14 @@ PG_IMAGE ?= pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c7
 pgvector-up:
 	docker run -d --name fennecbench-pg --rm \
 	  -e POSTGRES_PASSWORD=fennec -e POSTGRES_DB=fennecbench \
-	  -p 55432:5432 --shm-size=2g $(PG_IMAGE) \
+	  -p $(PG_PORT):5432 --shm-size=2g $(PG_IMAGE) \
 	  -c shared_buffers=1GB -c maintenance_work_mem=1GB \
 	  -c max_parallel_workers_per_gather=0 -c wal_level=logical
 	@echo "waiting for it to become ready..."
 	@n=0; until docker exec fennecbench-pg pg_isready -h 127.0.0.1 -U postgres -d fennecbench >/dev/null 2>&1; do \
 	  n=$$((n + 1)); if [ $$n -ge 120 ]; then docker logs fennecbench-pg; echo "not ready after $$n tries"; exit 1; fi; \
 	  sleep 1; done
-	@echo "postgres://postgres:fennec@127.0.0.1:55432/fennecbench"
+	@echo "$(PG_URL)"
 
 ## Removes the server with its data: the image keeps PostgreSQL's data
 ## directory in an anonymous volume, which `--rm` removes with a container
