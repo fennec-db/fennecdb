@@ -254,6 +254,11 @@ callback API, which `rimraf` 3 calls only for a path with glob magic in it:
 `chrome-launcher` hands it a `mkdtemp` directory, and a path with a `*`, `[`
 or `{` in its temp directory's name would fail with `glob is not a function`
 where it used to be globbed, in a test tool and nowhere a user's data goes.
+Jest 29's `test-exclude` 6 does `promisify(require('glob'))`, which fails
+on glob 14 and with it `jest --coverage`, so Grafana's plugin also takes
+`test-exclude` 7 (glob's sync API, `minimatch` held at 11.0.10 as beside
+`typescript-estree`) and `test:ci` runs with `--coverage`, which fails
+without that entry.
 `rimraf` 6, which asks `glob ^14`, was not taken: its `rimraf(path, cb)` is
 no callback call, and `chrome-launcher`'s `kill()` waits for that callback.
 `site/lighthouse`'s lock file is edited by hand, as in 702268d5: `npm
