@@ -54,6 +54,13 @@
 #                        writes, for a lost cut next.
 #   vm.sh summary        what every step found, for the run's summary page
 #   vm.sh stop           QEMU and the standby stopped
+#
+# A step that fails exits 1, the check's failure or the rig's own; the
+# summary tells them apart. `BAD` and `VERDICT ... FAIL` are the server's.
+# `RIG` is the rig's or the runner's: a cut that tested nothing, a disk
+# that could not be rebuilt, a guest that did not boot as far as SSH
+# (`wait_ssh`) -- no file of the server's was read then, and the line is
+# never to be read as lost writes.
 set -euo pipefail
 VM=${VM:?}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -273,20 +280,50 @@ disk_errors() {
         grep -E 'I/O error, dev vd|Buffer I/O error|EXT4-fs error|XFS \(vd.\).*(error|I/O)' || true
 }
 
-# Until a command runs over SSH, bounded by $1 seconds.
+# What this boot's serial log says failed, systemd's lines and the
+# kernel's: by the time a wait for SSH is over they are a hundred lines
+# above the log's end, behind what started after them.
+boot_failures() {
+    local from
+    from=$(cat "$VM/serial.mark" 2>/dev/null || echo 0)
+    tail -n +"$((from + 1))" "$VM/serial.log" 2>/dev/null | tr -d '\r' | sed $'s/\x1b\\[[0-9;]*m//g' |
+        grep -E "\[(FAILED|DEPEND)\]|Can't lookup blockdev|emergency mode|Kernel panic|Out of memory" |
+        head -n 20 || true
+}
+
+# Until a command runs over SSH, bounded by $1 seconds. A guest that never
+# gets there is the rig's failure and is said so (`RIG`), with what its
+# serial log says failed and the log's last lines: no file of the server's
+# was read in that boot, so a cut whose boot it was has no verdict, and
+# none on its writes. Run 47504294859's `data=writeback` guest, the boot
+# after its second cut: the kernel could not look up
+# /dev/disk/by-label/BOOT in the instant after that partition's fsck, the
+# mount of /boot failed, `local-fs.target` with it, and the guest sat in
+# emergency mode with no sshd for the 300 s -- which read `no ssh after
+# 302s` and nothing else. The mount is one the boot no longer needs
+# (user-data's `nofail`, held in `boot`).
 wait_ssh() {
-    local limit=$1 tag=$2 t0 el
+    local limit=$1 tag=$2 t0 el why failed first
     t0=$(now)
     while :; do
         el=$(( $(now) - t0 ))
-        if ! qemu_alive; then echo "QEMU exited after ${el}s ($tag)"; serial_tail; return 1; fi
+        if ! qemu_alive; then why="QEMU exited after ${el}s"; break; fi
         if timeout 20 ssh "${SSHO[@]}" -p 2222 fennec@127.0.0.1 true 2>/dev/null; then
             echo "ssh up after ${el}s ($tag)"
             return 0
         fi
-        if (( el > limit )); then echo "no ssh after ${el}s ($tag)"; serial_tail; return 1; fi
+        if (( el > limit )); then why="no ssh after ${el}s"; break; fi
         sleep 2
     done
+    serial_tail
+    failed=$(boot_failures)
+    # The log ends inside a line where a guest waits at a prompt.
+    echo
+    echo "== what the serial log says failed in this boot"
+    echo "${failed:-nothing it names}"
+    first=$(grep -m 1 -F '[FAILED]' <<< "$failed" || head -n 1 <<< "$failed")
+    say "RIG the guest did not boot as far as SSH ($tag): $why, its serial log naming ${first:-no failure} -- the rig's guest, not the server: no file of the server's was read in this boot, and this says nothing of the writes"
+    return 1
 }
 
 boot() {
@@ -299,7 +336,7 @@ boot() {
     qemu-img create -q -f qcow2 -b "$VM/cloud.img" -F qcow2 "$VM/root.qcow2" 12G
     qemu-img create -q -f qcow2 "$VM/data.qcow2" 8G
     echo "$VM/data.qcow2" > "$VM/cur"
-    local t0 tr booted again=
+    local t0 tr booted again= fstab needs more
     t0=$(now)
     start_vm "$VM/data.qcow2" ""
     wait_ssh 600 first-boot
@@ -333,6 +370,18 @@ boot() {
         return 1
     fi
     say "TIMING clean_restart_to_first_command=$(( $(now) - tr ))s"
+    # The boot a cut's boot will be needs no mount but its root's: every
+    # other entry of fstab is `nofail` (user-data), so a mount that fails
+    # -- /boot's, once (`wait_ssh`) -- leaves a guest with sshd. Held to
+    # what systemd made of the fstab this boot read, not to the file's text.
+    fstab=$(gssh 'cat /etc/fstab')
+    needs=$(gssh 'systemctl show -p Requires --value local-fs.target')
+    say "FSTAB $(awk '!/^[[:space:]]*(#|$)/ { printf "%s%s %s", s, $2, $4; s = "; " }' <<< "$fstab"); local-fs.target requires: ${needs:-nothing}"
+    more=$(tr ' ' '\n' <<< "$needs" | grep -E '\.mount$' | grep -v -x -e '-\.mount' | tr '\n' ' ' || true)
+    if [ -n "$more" ]; then
+        say "RIG the guest's boot needs a mount beside its root's (${more% }): one that failed after a cut would leave no sshd, as /boot's did"
+        return 1
+    fi
 }
 
 # The data disk at /d, as no boot mounts it itself: the file system's own
