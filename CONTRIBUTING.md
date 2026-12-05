@@ -134,7 +134,8 @@ op beside the figure, and the count uploads each side's profile by function
 with valgrind; on macOS, in Docker. It counts instructions, on one thread, of
 x86_64 musl's code; `perf (instructions, arm64)` counts aarch64 musl's on an
 arm runner, the NEON kernels among them, a check no merge requires yet.
-Beside the count, each kind of index is built over 100 000 fixed rows, and
+Beside the count, each kind of index is made over 100 000 fixed rows (built
+over half and written the rest where a write grows it otherwise), and
 the memory it holds — the engine's `memory_bytes`, and the bytes the
 allocator keeps for it — fails at 2% more than main's. Beside them, four I/O workloads — 500 durable puts, a
 `/batch` of 1 000, a block that spills past 16 MB and a `compact` — run

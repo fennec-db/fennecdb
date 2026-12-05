@@ -4176,12 +4176,20 @@ it. `make perf-gate-io BASE=v0.2.0` is the count there would be, by hand;
 it has not been run against that tag, and whether v0.2.0's server answers
 what `IO_WORKLOADS` sends is untried.
 *An index's memory* is read beside the instructions (`run`, *Each
-index's memory*, below) and held to a tag whose own `gate.rs` lists the
-fixtures, as a pull request's is held to its base's; against a tag from
-before them, v0.2.0 among them, each figure is shown and none judged
-("shown: the base's program lists no memory fixtures"): what the landings
-since did to an index's share of a row was held by no gate, as the I/O
-was not, and a bar over that history would judge it, not the release.
+index's memory*, below) and held to the tag's at +2% as a workload is:
+by the fixtures the tag's own `gate.rs` lists, and by this tree's where
+the tag has no `gate.rs` -- no tag has one yet, v0.1.0 to v0.2.0 -- since
+the job hands the check this tree's program as the tag's list there. So a
+release against v0.2.0 judges what the landings since did to an index's
+share of a row, which no pull request's gate held: this tree's program
+built against v0.2.0's crates, the same program on both sides, as its
+workloads are. With the fixtures as they first landed, built only, the
+review read every figure of v0.2.0 the same as the tree's then but the
+graphs' live bytes, 672 more, and `index-text`'s, 320 more, each far
+under 2%. Only a tag whose `gate.rs` lists no fixtures -- one from
+between the program and the figures, of which there is none -- has each
+shown and none judged ("shown: the base's program lists no memory
+fixtures").
 
 The table goes to the job's summary and, as `notes.md`, into the
 `perf-release` artifact (90 days): a heading, the two commits, the
@@ -4818,11 +4826,23 @@ on the inhabited band -- 100 000 rows each, as the plan asked, every draw
 the seed's. `gate memory NAME` sets the rows up with no such index,
 reads `memory_bytes` and the allocator's live bytes -- `Counting` keeps
 them, each allocation's size less each free's, a `realloc` by its move
--- creates the index and asks one read of it, so what a first use builds
-is built, and reads both again: each figure is the move. `run` reads
-every fixture `MEMORY_RUNS` (3) times a side with the two programs it
-counted, natively: they are sizes, which no instrumenting moves, and the
-graphs, built in seconds natively, would take minutes under valgrind. The
+-- makes the index and asks one read of it, so what a first use builds
+is built, and reads both again: each figure is the move. An index a
+write grows otherwise than its build does is made as a database holds
+it: `create index` over existing rows builds `@sorted`, the composite
+and `@geo` as exact chunks of 128 (`Chunked::from_sorted`) and shrinks
+`@text`'s and `@inverted`'s lists to fit, where a write splits a chunk or
+grows a list, so a fixture of those -- and of `@hash`, whose table a
+write grows a 256th at a time -- puts the same rows again into a database
+of their own, makes the index once half of them are in and puts the rest
+into it (`written_into`), and that database takes the plain one's place,
+the plain one dropped as it does: its documents leave as the other's
+come, and what moves is the index, built over half and written half. The
+graphs and `fuzzy`'s words are made over the rows as they stand. `run`
+reads every fixture `MEMORY_RUNS` (3) times a side with each side's
+memory build (*A build of its own*, below), natively: they are sizes,
+which no instrumenting moves, and the graphs, built in seconds natively,
+would take minutes under valgrind. The
 check (`judge_memory`) fails a figure 2% or more above the base's unless
 the pull request adds a PERF_ACCEPTED entry naming the fixture as its
 workload and the figure as its metric (`"metric": "live"`), as the bytes
@@ -4837,11 +4857,42 @@ buys: a tenth of the 20% that passed before.
 part of it is an estimate: an ordered index counts its entries at a
 quarter again their size, its chunks running between half full and full
 -- 20.0 bytes a row for `@sorted` and `@geo`, 40.0 for the composite,
-where the allocator holds 16.3 and 32.4 for them -- so a change to how its
-chunks split moves the live bytes and not the figure. The live bytes are
+whether the allocator holds 16.3 and 32.4 for them, built, or 23.8 and
+47.1, built over half and written half -- so a change to how its chunks
+split moves the live bytes and not the figure. With the fixtures built
+only, the review gave every chunk `Chunked::insert` starts or splits off
+room for 8 x 128 entries and all nine read the same to the byte, the
+gate passing it; written half, on the M1, `index-sorted`'s live bytes
+went 2 378 121 -> 8 110 473, the composite's 4 711 148 -> 15 987 436 and
+`index-geo`'s 2 342 915 -> 7 866 371, each some +240%, `memory_bytes`
+the same. The live bytes are
 what the program asked the allocator to keep, never what musl's size
 classes round it to, which the heap's layout would move: the code's
 alone, as the bytes an op are.
+
+*A build of its own.* The live count is an atomic add in every allocator
+call -- `alloc`'s, `realloc`'s, `dealloc`'s -- and the counted workloads
+call the allocator three to thirty times an op. Kept in the one program
+both counts ran, it cost 13 of the 25 workloads 0.5% or more an op on
+main's own commit (38528a138c; the review's reading of `perf (count)`
+with main's program and with that one: `http-batch` +1.222%, `http-put`
++1.219%, `core-get-id` +0.908%, the median +0.51%), two to seven
+instructions a call as the link inlined it. Both sides pay it, so every
+regression reads that much smaller against +1%: 150 instructions an op
+more on `http-put`, +1.004% under main's program, read +0.992% and
+passed. So only a build compiled with `FENNEC_GATE_MEMORY` set keeps it:
+`MEMORY_BUILD`, `option_env!`'s constant, guards every touch of `LIVE`,
+and `--list-memory` and `memory` with it, which a counted build refuses
+(exit 2) -- a constant, so the counted build compiles none of it, its
+allocator the one before the memory figures and none of the fixtures in
+it (49 664 bytes fewer natively on the M1). A branch on a static in its
+place would cost a load and a jump a call, the same order as the count
+it spares. rustc writes the variable into the build's dependency file and
+cargo builds the program again where it changed (the M1: 32 s each way,
+LTO off). `run` builds each side's memory build first, kept as
+`gate-memory` beside the binary, then the counted one, which leaves the
+target directory's `gate` the program `perf-gate-io` finds built: one
+more build of the program a side, the two sides in parallel.
 
 *On one processor.* A graph a batch links in parallel is the graph it
 links in turn (`vector::spread`), but each thread keeps scratch of its
@@ -4863,30 +4914,38 @@ thread, five runs of each fixture read the same to the byte; one run took
 and 8.7 s for `index-hnsw-bit`.
 
 *The figures, and their control.* Each fixture's two moves, and a row's
-share of them, on x86_64 musl:
+share of them: on x86_64 musl as the fixtures first landed, every one
+built only, and, for the six now written half, on the M1 natively (the
+pull request that wrote them was read so before its push; its body holds
+x86_64's):
 
-| fixture | `memory_bytes` | a row | live | a row |
-|---|---:|---:|---:|---:|
-| `index-hash` | 2 256 352 | 22.6 | 2 373 585 | 23.7 |
-| `index-sorted` | 2 000 000 | 20.0 | 1 632 057 | 16.3 |
-| `index-composite` | 4 000 000 | 40.0 | 3 244 668 | 32.4 |
-| `index-text` | 24 109 168 | 241.1 | 23 991 060 | 239.9 |
-| `index-fuzzy` | 63 072 | 0.6 | 63 072 | 0.6 |
-| `index-hnsw` | 44 405 344 | 444.1 | 45 526 537 | 455.3 |
-| `index-hnsw-bit` | 20 538 624 | 205.4 | 22 189 161 | 221.9 |
-| `index-inverted` | 26 395 436 | 264.0 | 26 524 573 | 265.2 |
-| `index-geo` | 2 000 000 | 20.0 | 1 631 667 | 16.3 |
+| fixture | `memory_bytes` | a row | live | a row | written half, on the M1: `memory_bytes`, live |
+|---|---:|---:|---:|---:|---|
+| `index-hash` | 2 256 352 | 22.6 | 2 373 585 | 23.7 | 2 256 352, 2 373 577 |
+| `index-sorted` | 2 000 000 | 20.0 | 1 632 057 | 16.3 | 2 000 000, 2 378 121 |
+| `index-composite` | 4 000 000 | 40.0 | 3 244 668 | 32.4 | 4 000 000, 4 711 148 |
+| `index-text` | 24 109 168 | 241.1 | 23 991 060 | 239.9 | 34 871 296, 34 753 188 |
+| `index-fuzzy` | 63 072 | 0.6 | 63 072 | 0.6 | built only |
+| `index-hnsw` | 44 405 344 | 444.1 | 45 526 537 | 455.3 | built only |
+| `index-hnsw-bit` | 20 538 624 | 205.4 | 22 189 161 | 221.9 | built only |
+| `index-inverted` | 26 395 436 | 264.0 | 26 524 573 | 265.2 | 36 574 736, 36 703 865 |
+| `index-geo` | 2 000 000 | 20.0 | 1 631 667 | 16.3 | 2 000 000, 2 342 915 |
 
+Written half, the text and sparse indexes hold some 45% more than built
+-- the lists a write grows past what they hold -- and the ordered ones
+their split chunks' room; the hash table, sized as it grows, the same.
 aarch64 musl and the M1 natively read every `memory_bytes` the same and
 the live bytes within 712 of x86_64's: `index-hnsw` and `index-hnsw-bit` 712
 more, `index-hash` and `index-inverted` 8 fewer -- the two sides of a pull
-request are read on one runner. The control (`perf-holdout.yml`'s `memory`
+request are read on one runner. Each written fixture took 0.07 to 0.38 s
+a run on the M1, twice the rows put. The control (`perf-holdout.yml`'s `memory`
 part): two builds of one commit at two paths, twenty runs a side on a
-hosted x86_64 runner (an AMD EPYC 7763, four processors), every fixture's
+hosted x86_64 runner (an AMD EPYC 9V74, then a 7763, four processors each), every fixture's
 forty runs the same to the byte, in run 47510848227 (6ccce3ad, the
 fixtures on the fuzzer's `one_thread`) and in run 47512392024 (7bde86b0,
-held to one processor as they land) alike, the figures of the one the
-figures of the other. The arm64 control read every fixture three times a
+held to one processor, every fixture built only) alike, the figures of
+the one the figures of the other; the written fixtures' control, the same
+part run on the commit that wrote them, is in that pull request's body. The arm64 control read every fixture three times a
 side in each of its twenty rounds, on four runners of two processor
 models: 120 runs each, the same to the byte, in both of its runs, the
 same figures again. Its time: on x86_64 the 360 runs of twenty a side,
@@ -4904,7 +4963,11 @@ checker but once*, above). A program the base's crates do not build
 falls back to the base's own copy, whose fixtures are then held to these
 by name. The holdout's pairs read none (`run --no-memory`): their
 `--expect` judges instructions and bytes, and refuses results holding
-memory figures.
+memory figures. Elsewhere results that hold none where the base's
+program lists fixtures fail the check, naming them: a count that lost
+them -- `run`'s reading turned off in a refactor, `--no-memory` passed
+where it should not be -- would pass every index unjudged, and nothing
+else would say so (`MemoryCheck`, `MemoryBuilds`).
 
 *The arm64 leg.* x86_64's count never runs aarch64's code: the NEON strips
 of the distance kernels ([crates/fennec-core/CLAUDE.md](../../crates/fennec-core/CLAUDE.md),
@@ -4928,7 +4991,9 @@ part): four jobs of five rounds, each job two builds of one commit at two
 paths, each round five callgrind runs a side of every one of the 25
 workloads, judged as the job judges, and `perf_gate.py control` reading
 every round. Run 47510837588 (6ccce3ad) and run 47511707998 (7bde86b0,
-the program as it lands): every workload's widest judged move over the
+the program whose counted build still kept the live count, which moved
+every workload's count on both sides alike and no round's spread): every
+workload's widest judged move over the
 twenty rounds under 0.05% -- `core-group` +0.036% and +0.043%,
 `core-insert` -0.009% and -0.014%, `core-near` +0.012% in both,
 `core-near-filtered` -0.006% and -0.012%, every other 0.009% or less: a

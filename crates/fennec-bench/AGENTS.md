@@ -42,11 +42,16 @@ calls at the base's cost a call, never a call line's inclusive cost -- or
 in the bytes asked of it: a call's cost moves with the heap's layout, the
 calls and bytes with the code. Beside the count, natively, `run` reads
 what each kind of index holds for `gate.rs`'s fixed dataset
-(`MEMORY_INDEXES`, 100 000 seeded rows, built on one processor): the
-engine's `memory_bytes` and the allocator's live bytes across the build,
-three runs a side the same to the byte or failing, either figure failing
-at +2% -- judged from the pull request after the one that brought them,
-whose base's checker read none; the holdout replays none (`--no-memory`).
+(`MEMORY_INDEXES`, 100 000 seeded rows on one processor, an index a
+write grows apart from its build made over half and written the rest):
+the engine's `memory_bytes` and the allocator's live bytes across its
+making, off a build of the program of its own (`FENNEC_GATE_MEMORY`) --
+the counted build's allocator keeps no live count, which cost workloads
+up to 1.2% an op and every regression as much of the bar -- three runs a
+side the same to the byte or failing, either figure failing at +2%, and
+results holding none where the base's program lists fixtures failing --
+judged from the pull request after the one that brought them, whose
+base's checker read none; the holdout replays none (`--no-memory`).
 `perf (count, arm64)` and `perf (instructions, arm64)` count and judge
 the workloads again in the aarch64 musl build on `ubuntu-24.04-arm` --
 the NEON strips x86_64 never runs -- the I/O aside, held to x86_64's steps
@@ -112,7 +117,8 @@ none of the gate's; its table on x86_64 the verdict, taken as it is --
 never another target's read for it, nothing of the gate's changed to pass
 it; and no I/O, which a tag from before the I/O gate (#677) leaves counted
 by no run -- v0.2.0, over the 84 landings between them -- as its text
-says, nor an index's memory held to a tag whose program lists none.
+says; an index's memory is held to the tag's as a workload is, by this
+tree's fixtures where the tag has no program, v0.2.0 among them.
 
 **[Two builds' instruction counts](../../docs/design/benchmarks.md#instruction-counts)**
 differing by under ~500 a request are read over re-signed copies'

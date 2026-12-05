@@ -391,7 +391,8 @@ endif
 ## a median 1% or more above the base's, in instructions or bytes, fails
 ## unless the pull request adds a PERF_ACCEPTED entry (tools/perf_gate.py);
 ## beside them, natively, each index's memory over the program's fixed rows,
-## three runs a side, failing at +2%. HEAD=<ref> replays two
+## read off a build of its own (FENNEC_GATE_MEMORY), three runs a side,
+## failing at +2%. HEAD=<ref> replays two
 ## commits; TARGET=x86_64-unknown-linux-musl builds as CI does
 ## (aarch64-unknown-linux-musl as its arm64 leg does). Linux with
 ## valgrind: on macOS, in Docker. Scratch in target/perf-gate, BASE's
