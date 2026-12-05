@@ -28,13 +28,16 @@ and every file taken from the tag's tree was the tag's own bytes (`git
 show {tag}:<path>`).
 
 The three programs are built from the tag, not taken from the release's
-assets, and their digests reproduce only on a machine whose cargo home is
-the one the manifest records (`cargo_home`: `{cargo_home}`) and whose SDK
-is too (`sdk`: {sdk}): a program holds its cargo home's path in the panic
-locations of the crates from outside the workspace, and its layout moves
-with the SDK and its linker. `build` puts the tag's tree at one path on
-every machine (`tree`: `{tree}`), since the linker's UUID of a program
-hashes the paths of the objects it was handed. There, build the tag again
+assets, and their digests reproduce on a machine whose SDK is the one the
+manifest records (`sdk`: {sdk}): a program's layout moves with the SDK and
+its linker. `build` puts the tag's tree at one path on every machine
+(`tree`: `{tree}`), since the linker's UUID of a program hashes the paths
+of the objects it was handed, and builds under a cargo home of its own
+beside it (`cargo_home`: `{cargo_home}`), holding copies of what the
+machine's cargo cache holds of the tag's `Cargo.lock`, since a program
+holds its cargo home's path in the panic locations of the crates from
+outside the workspace: a home directory's would name its owner and move
+with the machine. There, build the tag again
 (`tools/compat_fixtures.py build {tag} <dir>`) and compare `shasum -a 256
 <dir>/<file>` with the line of `files` naming it. The release's published
 binaries are not these bytes: they were built under its runner's cargo

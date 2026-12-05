@@ -293,7 +293,7 @@ pub const ALTERNATIVES: &[&str] = &[
 pub const RELEASES: &[Writes] = &[Writes {
     set: "v0.2.0",
     tag: "v0.2.0",
-    sums: "b77d24bd7d87dc88fe17150fdbb2f895a6a76e683af33bdc5fd61562eee797d2",
+    sums: "39891ef618df3c089976123514ae410625d54497f6f36134c0748c8dc79eaccb",
     kinds: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     ops: &[1, 2, 3, 4, 5, 6],
     graphs: &[9, 10],
