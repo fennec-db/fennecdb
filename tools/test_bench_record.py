@@ -1,6 +1,7 @@
 """bench_record.py: every way a bench's figures reach a results file is the
 one schema, and what is no measurement writes nothing."""
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,29 @@ class Record(unittest.TestCase):
         got = self.record("--run", "n1", "--", "true", ok=False)
         self.assertIn("recorded nothing", got.stderr)
         self.assertFalse(os.path.exists(self.results))
+
+    def test_the_trees_results_take_a_label_never_the_hosts_name(self):
+        # No FENNEC_BENCH_MACHINE (or an empty one) and no --machine: the
+        # tree's results, `make <bench> RECORD=<run>`'s, refuse before
+        # anything is read, the call naming the variable -- `superseded`,
+        # a family no file may be, ends a call without the refusal before
+        # it writes there -- and another directory takes the host's name,
+        # as a run by hand's.
+        env = {k: v for k, v in os.environ.items() if k != "FENNEC_BENCH_MACHINE"}
+        for machine in (None, ""):
+            if machine is not None:
+                env["FENNEC_BENCH_MACHINE"] = machine
+            got = subprocess.run([sys.executable, TOOL, "superseded", "--run", "n1", "--cell", "x", "v=1",
+                                  "--commit", "abc12345"], env=env, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 1, got.stderr)
+            self.assertIn("set FENNEC_BENCH_MACHINE (or pass --machine) to a name for the hardware", got.stderr)
+            self.assertIn("never this host's name", got.stderr)
+            got = subprocess.run([sys.executable, TOOL, "requests", "--run", "n1", "--cell", "x", "v=1",
+                                  "--results", self.results, "--commit", "abc12345"],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual({line.split("\t")[2] for line in self.read("requests.tsv")[1:]},
+                         {socket.gethostname().split(".")[0]})
 
     def test_the_base_sides_rows_go_under_base(self):
         self.record("vector", "--base", "--run", "ab-base-1", "--cell", "c", "load_s=50")

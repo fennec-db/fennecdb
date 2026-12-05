@@ -8,6 +8,7 @@
 # worse than the base's by more than the larger of the two sides' spreads
 # and 3%).
 #
+#   export FENNEC_BENCH_MACHINE=m1-air
 #   crates/fennec-bench/ycsb/run-ab.sh --preflight
 #   crates/fennec-bench/ycsb/run-ab.sh --plan
 #   crates/fennec-bench/ycsb/run-ab.sh --dry
@@ -81,9 +82,13 @@
 # otherwise, no wait for a quiet machine, its rows in WORK/dry/results
 # and never the tree's (RESULTS is not read), its verdict no verdict.
 #
-# Refused before anything starts: something the pre-flight makes that is
-# missing or was made for another commit, compiler or harness (each said,
-# with how to get it), less free disk than the largest unit needs. While
+# Refused before anything starts, a dry run too: no FENNEC_BENCH_MACHINE,
+# the label every row names the hardware by (site/build.py's MACHINES
+# lists them: `m1-air` an M1 MacBook Air), or this host's name for one --
+# the pre-flight says it last, its builds made all the same --; something
+# the pre-flight makes that is missing or was made for another commit,
+# compiler or harness (each said, with how to get it), less free disk than
+# the largest unit needs. While
 # a unit runs, the disks are held to a floor and its output to a line
 # every SILENT seconds; one that fails either is stopped, and the run
 # ends there as the environment's failure, its pairs owed. Everything a
@@ -183,7 +188,9 @@ base_short=$(printf '%.8s' "$base_commit")
 cand_short=$(printf '%.8s' "$cand_commit")
 RUN=${RUN:-ab-$cand_short}
 [ "$ab_mode" = --dry ] && RUN=dry-$cand_short
-machine=${FENNEC_BENCH_MACHINE:-$(hostname -s)}
+# The label every row names the hardware by, which a run and a dry run
+# ask for first (env-check.sh's `env_labelled`); a plan shows its place.
+machine=${FENNEC_BENCH_MACHINE:-'<FENNEC_BENCH_MACHINE>'}
 channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
 
 # The units a family is, in the order they run.
@@ -397,6 +404,7 @@ if [ "$ab_mode" != --plan ]; then
     # was in, stopped, however the script ends.
     trap env_end EXIT
     trap 'exit 130' INT TERM
+    [ "$ab_mode" = --preflight ] || env_labelled
 fi
 
 child=
@@ -730,6 +738,11 @@ preflight() {
         done
         ab_pf "$pf_s" "BEIR's $BEIR_DATASET and its vectors in $pf_dir" "$pf_how"
     fi
+    # Last: a missing label makes nothing above less.
+    pf_s=0
+    env_machine || pf_s=1
+    ab_pf "$pf_s" "the label every row names the machine by, FENNEC_BENCH_MACHINE=${FENNEC_BENCH_MACHINE:-}" \
+        "$ENV_WHY: $ENV_MACHINE_HOW"
     [ "$pf_docker" = 1 ] && env_within 60 "docker rm" docker rm -f "$ENV_PREFIX-df" >/dev/null 2>&1
     return "$ab_bad"
 }

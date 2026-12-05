@@ -24,9 +24,11 @@ commit, machine and date replaced by this call's; `--wide` the wide lines
 as `ycsb` itself turns them into rows.
 
 The commit is the tree's HEAD (`-dirty` with uncommitted changes), the
-machine `FENNEC_BENCH_MACHINE` or the host's name; `--commit`, `--machine`
-and `--date` override them -- a build from an export of another commit has
-no checkout to ask. `--results` names another directory than the tree's (a
+machine `FENNEC_BENCH_MACHINE`, a label for the hardware (`m1-air`), which
+the tree's results take alone -- site/build.py's MACHINES lists them -- and
+another directory falls back to the host's name for; `--commit`,
+`--machine` and `--date` override them -- a build from an export of
+another commit has no checkout to ask. `--results` names another directory than the tree's (a
 dry run's), and `--base` its `base/`: the rows of the release a candidate
 was measured beside, which no page's median reads
 (docs/design/benchmarks.md#the-night). A file is only appended to: a run
@@ -184,10 +186,20 @@ def main(argv=None):
     ap.add_argument("--base", action="store_true",
                     help="the rows of the release a candidate is measured beside: <results>/base/")
     ap.add_argument("--commit", help="the commit measured, where it is not this tree's HEAD")
-    ap.add_argument("--machine", default=os.environ.get("FENNEC_BENCH_MACHINE") or socket.gethostname().split(".")[0])
+    ap.add_argument("--machine", default=os.environ.get("FENNEC_BENCH_MACHINE") or None,
+                    help="a label for the hardware, FENNEC_BENCH_MACHINE's unless given")
     ap.add_argument("--date", default=datetime.datetime.now(datetime.timezone.utc).date().isoformat())
     ap.add_argument("values", nargs="*", metavar="metric=value")
     args = ap.parse_args(argv)
+    if args.machine is None:
+        # The host's name is its owner's to choose, and the tree's results
+        # publish a line's machine with every figure: soak.tsv's and
+        # ycsb_larger.tsv's carried one until 2026-12-05.
+        if os.path.realpath(args.results) == os.path.realpath(RESULTS):
+            sys.exit("no machine label for the tree's results: set FENNEC_BENCH_MACHINE (or pass --machine) to a "
+                     "name for the hardware, as results/ycsb.tsv's m1-air, never this host's name -- it is published "
+                     "with every figure, and site/build.py refuses one its MACHINES does not list")
+        args.machine = socket.gethostname().split(".")[0]
     if not args.machine.strip():
         sys.exit("no machine name: set FENNEC_BENCH_MACHINE or pass --machine")
     sources = [s for s in (args.lines, args.rows, args.wide, command, args.values or None) if s]

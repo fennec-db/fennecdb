@@ -9,6 +9,7 @@
 # mapped and there is no buffer pool: what does not fit is read again from
 # the disk, which is what this measures.
 #
+#   export FENNEC_BENCH_MACHINE=m1-air
 #   crates/fennec-bench/ycsb/run-larger-than-memory.sh --preflight
 #   nohup crates/fennec-bench/ycsb/run-larger-than-memory.sh > larger.log 2>&1 &
 #   crates/fennec-bench/ycsb/run-larger-than-memory.sh --self-test
@@ -36,8 +37,10 @@
 # writes the ones a killed process could not). `./target/release/ycsb
 # report $OUT` prints the medians, the faults, the memory and the failures.
 #
-# Refused before anything starts: a live size under twice the limit at the
-# smallest record measured, a Docker VM with less memory than the limit
+# Refused before anything starts: no FENNEC_BENCH_MACHINE, the label every
+# line names the hardware by (site/build.py's MACHINES lists them: `m1-air`
+# an M1 MacBook Air), or this host's name for one -- `--preflight` says so
+# too --, a live size under twice the limit at the smallest record measured, a Docker VM with less memory than the limit
 # and a gigabyte, less free disk than the run needs (printed), a load
 # average over QUIET_LOAD (printed). After each load, before any cell,
 # `ycsb` reads the live bytes and the cgroup's own limit (memory.max) and
@@ -99,6 +102,9 @@ LINUX_TOOLS=${LINUX_TOOLS:-crates/fennec-bench/ycsb/linux-tools.sh}
 # The run's own names, its process id in each.
 P=p51-$$
 ENV_PREFIX=$P
+# The label every line of the run names the machine by, asked first:
+# refused without one before anything is built or started (env-check.sh).
+env_labelled
 
 # A size as Docker writes it -- 512m, 2g -- in bytes.
 bytes() {
@@ -190,8 +196,7 @@ fi
 
 commit=$(git rev-parse --short=8 HEAD)
 [ -z "$(git status --porcelain --untracked-files=no)" ] || commit="$commit-dirty"
-machine=${FENNEC_BENCH_MACHINE:-$(hostname -s)}
-export FENNEC_BENCH_COMMIT="$commit" FENNEC_BENCH_MACHINE="$machine"
+export FENNEC_BENCH_COMMIT="$commit" FENNEC_BENCH_MACHINE
 mkdir -p "$(dirname "$OUT")" "$(dirname "$VERIFY")"
 outdir=$(cd "$(dirname "$OUT")" && pwd)
 verifydir=$(cd "$(dirname "$VERIFY")" && pwd)

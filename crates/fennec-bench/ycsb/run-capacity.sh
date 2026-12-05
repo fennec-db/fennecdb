@@ -13,6 +13,7 @@
 # src/bin/capacity.rs says what each part reads and how;
 # docs/design/benchmarks.md#capacity what it cannot say.
 #
+#   export FENNEC_BENCH_MACHINE=m1-air
 #   crates/fennec-bench/ycsb/run-capacity.sh --preflight
 #   nohup crates/fennec-bench/ycsb/run-capacity.sh > capacity.log 2>&1 &
 #   crates/fennec-bench/ycsb/run-capacity.sh --self-test
@@ -44,8 +45,11 @@
 # crates/fennec-bench/results/capacity.tsv` prints the medians and the
 # slopes the pages quote.
 #
-# Refused before anything starts: less free disk than the run needs
-# (printed), a load average over QUIET_LOAD, a part it has no name for.
+# Refused before anything starts: no FENNEC_BENCH_MACHINE, the label every
+# line names the hardware by (site/build.py's MACHINES lists them:
+# `m1-air` an M1 MacBook Air), or this host's name for one -- `--preflight`
+# says so too --, less free disk than the run needs (printed), a load
+# average over QUIET_LOAD, a part it has no name for.
 # Before each part the load must be down to QUIET_LOAD (waited for,
 # ENV_LOAD_WAIT s at most) and the host's and Docker's VM's disks must
 # have room, and while it runs both are held to a gigabyte
@@ -122,6 +126,9 @@ for part in $(echo "$PARTS" | tr , ' '); do
         exit 2
     }
 done
+# The label every line of the run names the machine by, asked first:
+# refused without one before anything is built or started (env-check.sh).
+env_labelled
 
 # The largest of a list of sizes.
 largest() {
@@ -206,8 +213,7 @@ awake=""
 if command -v caffeinate >/dev/null 2>&1; then
     awake="caffeinate -i"
 fi
-machine=${FENNEC_BENCH_MACHINE:-$(hostname -s)}
-export FENNEC_BENCH_MACHINE="$machine"
+export FENNEC_BENCH_MACHINE
 
 env_preflight || {
     echo "the pre-flight failed: nothing was started" >&2

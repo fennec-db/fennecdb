@@ -4,7 +4,8 @@
 # disks with room, before every step that measures and while it runs. A
 # step the environment cannot take is the environment's failure, marked so
 # in the results (`env_failed`), never a pass and never the server's.
-# run-capacity.sh sources them too.
+# run-capacity.sh and run-ab.sh source them too, and run-redis.sh for the
+# label its lines name the machine by (`env_labelled`).
 #
 # The script sets, before it calls these:
 #   QUIET_LOAD   the one-minute load average a step may start under
@@ -434,7 +435,9 @@ env_image() {
 #     cargo in this tree installs a missing one from the network;
 #   cargo's registry index, which the tools' build reads offline;
 #   the image `fennecdb-ycsb` built from this tree: labelled with this
-#     tree's identity (`env_files`, `env_image`), its id in ENV_IMAGE.
+#     tree's identity (`env_files`, `env_image`), its id in ENV_IMAGE;
+#   the label the run's lines name the machine by (`env_machine`), last:
+#     missing, it builds nothing less.
 #
 # With `build` -- `--preflight`, in a window where the network may be used
 # -- an image not labelled with this tree is built, with the network as a
@@ -522,7 +525,48 @@ env_preflight() {
         fi
         rm -f "$ENV_DIR/build"
     fi
+    pf_s=0
+    env_machine || pf_s=1
+    pf "$pf_s" "the label the run's lines name the machine by, FENNEC_BENCH_MACHINE=${FENNEC_BENCH_MACHINE:-}" \
+        "$ENV_WHY: $ENV_MACHINE_HOW"
     return "$pf_bad"
+}
+
+# env_machine: whether FENNEC_BENCH_MACHINE is a label for the hardware a
+# run measures on, as results/ycsb.tsv's `m1-air` names an M1 MacBook Air:
+# set, letters, digits, `.`, `_` and `-` alone, and not this host's name;
+# 1 where it is not, why in ENV_WHY. Every line a run appends to the tree's
+# results names it, and the site publishes it with every figure; a host's
+# name is its owner's to choose, and soak.tsv's and ycsb_larger.tsv's lines
+# carried the Mac's, its owner's first name in it, until the owner had them
+# relabelled (2026-12-05). site/build.py refuses a line naming a label its
+# MACHINES does not list.
+ENV_MACHINE_HOW="set it to a name for the hardware, as results/ycsb.tsv's m1-air (an M1 MacBook Air), never this host's name: it is published with every figure the run appends, and site/build.py refuses a label its MACHINES does not list"
+env_machine() {
+    case ${FENNEC_BENCH_MACHINE:-} in
+    '')
+        ENV_WHY="FENNEC_BENCH_MACHINE is not set"
+        return 1
+        ;;
+    *[!A-Za-z0-9._-]*)
+        ENV_WHY="FENNEC_BENCH_MACHINE '$FENNEC_BENCH_MACHINE' holds more than letters, digits, '.', '_' and '-'"
+        return 1
+        ;;
+    esac
+    em_host=$(hostname -s 2>/dev/null || :)
+    if [ "$(printf '%s' "$FENNEC_BENCH_MACHINE" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$em_host" | tr '[:upper:]' '[:lower:]')" ]; then
+        ENV_WHY="FENNEC_BENCH_MACHINE is this host's name"
+        return 1
+    fi
+    return 0
+}
+
+# env_labelled: a run's first check, before anything is built or started:
+# env_machine, or the run refused in words with 2.
+env_labelled() {
+    env_machine && return 0
+    echo "$ENV_WHY: $ENV_MACHINE_HOW; nothing was started" >&2
+    exit 2
 }
 
 # env_toys DIR: what a script's self-test runs it with instead of Docker,
@@ -640,12 +684,13 @@ TOY
 
 # env_toy_run DIR SCRIPT ARGS...: SCRIPT run in the background over the
 # toys in DIR, small enough for any disk and under any load, its files in
-# DIR too; its pid in `toy_run`.
+# DIR too, its machine `toy_machine`'s label; its pid in `toy_run`.
 env_toy_run() {
     tr_dir=$1
     shift
     TOY_DIR=$tr_dir TMPDIR=$tr_dir PATH="$tr_dir/bin:$PATH" CARGO_HOME="$tr_dir/cargo" \
         YCSB="$tr_dir/bin/ycsb" CAPACITY="$tr_dir/bin/ycsb" CARGO=true LINUX_TOOLS=true \
+        FENNEC_BENCH_MACHINE="$toy_machine" \
         QUIET_LOAD=100000 RECORDS=4000 MEMORY=1m RUNS=1 GAP=0 FRACTIONS="50 80" \
         OUT="$tr_dir/out.tsv" VERIFY="$tr_dir/verify.tsv" RUN=toy \
         "${ENV_SHELL:-sh}" "$@" >>"$tr_dir/run.log" 2>&1 &
@@ -675,7 +720,8 @@ env_toy_wait() {
 # starts its servers from that image by its id and builds nothing, and
 # refuses one labelled for another tree, starting nothing (so a file
 # changed outside crates/fennec-bench while it runs fails it: every run
-# hashes the tree as it is then). Interrupted in the
+# hashes the tree as it is then), and without a label for the lines'
+# machine says so, last. Interrupted in the
 # middle of a step run under `caffeinate`, the script stops the
 # measurement itself, not only its parent; where SOAK is not empty, it
 # leaves the volumes the soak said to keep and removes its others, and a
@@ -683,12 +729,14 @@ env_toy_wait() {
 # and marked hung. Interrupted in a bounded docker call that never ends --
 # its own shell's, before a step, and its guard's, while one runs --
 # nothing it started is left running 30 s after: the call's command and
-# watch, the guard, the step. Every toy is stopped however the test ends.
-# 0 when each held.
+# watch, the guard, the step. A run with no label for its lines' machine
+# is refused in words, nothing built or started, not even Docker asked.
+# Every toy is stopped however the test ends. 0 when each held.
 env_self_test() {
     st_script=$1
     st_silent=$2
     shift 2
+    toy_machine=toy
     # A failing check is the test's to say, not `set -e`'s to end it on.
     set +e
     st_dir=$(mktemp -d "${TMPDIR:-/tmp}/ycsb-self-test.XXXXXX")
@@ -714,6 +762,15 @@ env_self_test() {
     [ "$(grep -c '^build ' "$st_dir/docker.log")" = 1 ] || st_s=1
     grep -q " com.fennecdb.tree=$st_files" "$st_dir/image" || st_s=1
     st "$st_s" "the pre-flight built the image, labelled with this tree's files"
+    # Again with no label for the lines' machine: said, last, and failed.
+    toy_machine=
+    env_toy_run "$st_dir" "$st_script" --preflight
+    toy_machine=toy
+    st_s=0
+    env_toy_ended 60 "the unlabelled pre-flight's end" || st_s=1
+    [ "$st_rc" = 1 ] || st_s=1
+    tail -n 1 "$st_dir/run.log" | grep -q "^  MISSING  the label the run's lines name the machine by, FENNEC_BENCH_MACHINE=: FENNEC_BENCH_MACHINE is not set: set it" || st_s=1
+    st "$st_s" "the pre-flight with no label says so, last"
     # Interrupted while its toy measures.
     env_toy_run "$st_dir" "$st_script" "$@"
     env_toy_wait 60 "the toy's first line" test -s "$st_dir/toy.out"
@@ -799,6 +856,20 @@ env_self_test() {
     [ -s "$st_dir/ycsb.log" ] && st_s=1
     [ -s "$st_dir/toy.out" ] && st_s=1
     st "$st_s" "an image labelled for another tree refused, nothing built or started"
+    # No label for the lines' machine: refused before anything, Docker
+    # not even asked.
+    : >"$st_dir/docker.log"
+    toy_machine=
+    env_toy_run "$st_dir" "$st_script" "$@"
+    toy_machine=toy
+    st_s=0
+    env_toy_ended 60 "the unlabelled run's end" || st_s=1
+    [ "$st_rc" = 2 ] || st_s=1
+    grep -q "FENNEC_BENCH_MACHINE is not set: set it to a name for the hardware" "$st_dir/run.log" || st_s=1
+    [ -s "$st_dir/docker.log" ] && st_s=1
+    [ -s "$st_dir/ycsb.log" ] && st_s=1
+    [ -s "$st_dir/toy.out" ] && st_s=1
+    st "$st_s" "a run with no label for its lines' machine refused, nothing built or started"
     env_toy_stop "$st_dir"
     env_end
     trap - EXIT INT TERM

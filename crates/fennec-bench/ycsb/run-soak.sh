@@ -6,6 +6,7 @@
 # every 30 minutes -- its file verified at each restart and at the end
 # (`ycsb soak`, crates/fennec-bench/src/soak.rs, says what each does).
 #
+#   export FENNEC_BENCH_MACHINE=m1-air
 #   crates/fennec-bench/ycsb/run-soak.sh --preflight
 #   nohup crates/fennec-bench/ycsb/run-soak.sh 250 > soak-250.log 2>&1 &
 #   nohup crates/fennec-bench/ycsb/run-soak.sh always > soak-always.log 2>&1 &
@@ -41,6 +42,9 @@
 # that label, and starts its servers from that image's id, failing in words
 # where one is missing or the image was built from another tree: nothing is
 # pulled, fetched or built while one runs. Refused before anything starts:
+# no FENNEC_BENCH_MACHINE, the label every line names the hardware by
+# (site/build.py's MACHINES lists them: `m1-air` an M1 MacBook Air), or
+# this host's name for one -- `--preflight` says so too --,
 # --memory not under the file's size, a Docker VM without room for the
 # server and its replica, less free disk than the run needs (printed), a
 # load average over QUIET_LOAD (printed). Before the peak and each fraction
@@ -93,6 +97,9 @@ case $sync in
     exit 2
     ;;
 esac
+# The label every line of the run names the machine by, asked first:
+# refused without one before anything is built or started (env-check.sh).
+env_labelled
 MINUTES=${MINUTES:-480}
 FRACTIONS=${FRACTIONS:-50 80}
 # Four minutes of a freshly loaded file measured its best: the second dry

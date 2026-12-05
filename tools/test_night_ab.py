@@ -732,6 +732,28 @@ class Night(unittest.TestCase):
         self.assertEqual((status, len(self.turns())), (0, 20), out)
         self.assertEqual(sorted(os.listdir(dry)), ["base", "requests.tsv"])
 
+    def test_no_label_for_the_rows_machine_is_refused_before_anything_starts(self):
+        # Unset, empty, not a label, or the host's own name: a run and a dry
+        # run refuse at once, nothing made under WORK and nothing built.
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip()
+        for mode in ((), ("--dry",)):
+            for machine, why in ((None, "is not set"), ("", "is not set"), ("m 1", "holds more than letters, digits, '.', '_' and '-'"),
+                                 (host.upper(), "is this host's name")):
+                status, out = self.night(*mode, FENNEC_BENCH_MACHINE=machine)
+                self.assertEqual(status, 2, out)
+                self.assertIn(f"{why}: set it to a name for the hardware, as results/ycsb.tsv's m1-air", out)
+                self.assertTrue(out.rstrip().endswith("nothing was started"), out)
+                self.assertFalse(os.path.exists(self.work), out)
+                self.assertEqual(os.listdir(os.path.join(self.t, "tmp")), [], out)
+                self.assertEqual((self.log("cargo.log"), self.log("bench.log")), ([], []))
+        # The pre-flight makes everything all the same and says it last.
+        status, out = self.night("--preflight", FENNEC_BENCH_MACHINE=None)
+        self.assertEqual(status, 2, out)
+        self.assertIn("MISSING  the label every row names the machine by, FENNEC_BENCH_MACHINE=: "
+                      "FENNEC_BENCH_MACHINE is not set: set it to a name for the hardware", out)
+        self.assertEqual(out.count("MISSING"), 1, out)
+        self.assertIn("ok       the label every row names the machine by, FENNEC_BENCH_MACHINE=m", self.preflight())
+
     def test_refused_before_anything_starts(self):
         # No pre-flight: nothing to run.
         status, out = self.night()
