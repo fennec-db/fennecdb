@@ -725,15 +725,19 @@ jobs:
   # and TLS against the real server -- are tests marked `#[ignore]`, which
   # need PostgreSQL 17 with pgvector and wal_level=logical: the server
   # `make pgvector-up` starts on a developer's machine, here a service
-  # container given the same image, options and port (a service's `command`
-  # is the runner's since 2.333.0). It is ready once `pg_isready` answers
-  # over TCP, polled a second apart and failed after 120 tries: the image
-  # first runs a server of its own on the socket alone, for its setup. TLS
-  # is turned on once the checkout holds fennec-wire's test certificates,
-  # by `make pgvector-tls`. No cache: a checkout's new file times make
-  # cargo build the workspace's crates again whatever target/ holds, what it
-  # would keep is fennec-tls's few crates from outside, and the
-  # repository's caches are at GitHub's 10 GB already.
+  # container given the same image and options (a service's `command` is
+  # the runner's since 2.333.0) on a host port Docker picks, which the tests
+  # are handed in FENNEC_TEST_PG_URL: `pgvector-up`'s 55432 lies in the
+  # range Linux gives outgoing connections (32768 to 60999), and a runner
+  # found it taken before the container could start (run 47445368223,
+  # docs/design/conventions.md#ports). It is ready once `pg_isready`
+  # answers over TCP, polled a second apart and failed after 120 tries: the
+  # image first runs a server of its own on the socket alone, for its
+  # setup. TLS is turned on once the checkout holds fennec-wire's test
+  # certificates, by `make pgvector-tls`. No cache: a checkout's new file
+  # times make cargo build the workspace's crates again whatever target/
+  # holds, what it would keep is fennec-tls's few crates from outside, and
+  # the repository's caches are at GitHub's 10 GB already.
   postgres:
     name: postgres (import and --follow)
     runs-on: ubuntu-latest
@@ -747,8 +751,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: fennec
           POSTGRES_DB: fennecbench
+        # The container's port alone: the host's is Docker's to pick.
         ports:
-          - 55432:5432
+          - 5432
         command: >-
           postgres -c shared_buffers=1GB -c maintenance_work_mem=1GB
           -c max_parallel_workers_per_gather=0 -c wal_level=logical
@@ -775,6 +780,8 @@ jobs:
 
       # `make import-test`'s two runs, less its server's start and stop.
       - name: The import's and --follow's tests against PostgreSQL 17
+        env:
+          FENNEC_TEST_PG_URL: postgres://postgres:fennec@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/fennecbench
         run: |
           set -o pipefail
           { cargo test -p fennec-import --test all -- --ignored pg:: follow:: &&
