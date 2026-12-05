@@ -274,5 +274,83 @@ class Synthetic(unittest.TestCase):
                     self.assertEqual(a.read(), b.read(), name)
 
 
+sys.path.insert(0, os.path.join(REPO, "crates", "fennec-bench", "browser"))
+import speed  # noqa: E402
+
+
+class BrowserSpeed(unittest.TestCase):
+    """`browser-speed`'s harness (crates/fennec-bench/browser/speed.py): the
+    cells the smoke asks of it are the ones it writes, a run's rows go under
+    their own run id, a failed cell is recorded failed, and a short run's
+    rows never reach the committed results."""
+
+    def test_the_cells_the_smoke_asks_for_are_the_ones_written(self):
+        work = read("crates", "fennec-wasm", "workload.mjs")
+        names = re.findall(r"^  \['\w+', '(\w+)', ", work, re.M)
+        self.assertEqual(len(names), 7)
+        written = set(names) | {f"{kind}_{s}" for kind in ("image", "restore") for s in speed.STORES}
+        self.assertEqual(set(bench_smoke.BROWSER_CELLS), written)
+
+    def test_each_restore_follows_its_own_image(self):
+        steps = speed.plan("short", 2, (1, 3))
+        self.assertEqual([s["id"] for s in steps], list(range(len(steps))))
+        self.assertEqual([s["run"] for s in steps if s["kind"] == "speed"], [1, 2])
+        tail = [(s["kind"], s.get("store"), s.get("mb"), s.get("run")) for s in steps if s["kind"] != "speed"]
+        want = [(k, st, mb, r) for mb in (1, 3) for r in (1, 2)
+                for k, st in (("image", None), ("restore", "idb"), ("restore", "opfs"))]
+        self.assertEqual(tail, want + [("empty", None, None, None)])
+
+    def results(self, steps, failed=None):
+        out = {}
+        for s in steps:
+            if s["id"] == failed:
+                out[s["id"]] = {"error": {"name": "QuotaExceededError", "message": "the quota"}}
+            elif s["kind"] == "speed":
+                out[s["id"]] = {"result": {"cells": [["near", "1000x128", 0.25]]}}
+            elif s["kind"] == "image":
+                out[s["id"]] = {"result": {"persisted": 14.0, "written": 7.5}}
+            elif s["kind"] == "restore":
+                out[s["id"]] = {"result": {"ms": 9.0}}
+            else:
+                out[s["id"]] = {"result": {}}
+        return out
+
+    def test_a_failed_cell_is_recorded_failed_with_its_error(self):
+        steps = speed.plan("short", 1, (1,))
+        failed = next(s["id"] for s in steps if s["kind"] == "restore" and s["store"] == "opfs")
+        rows, errors = speed.rows_of("chrome_1.2", steps, self.results(steps, failed))
+        cell = "chrome_1.2:restore_opfs:1_mb"
+        self.assertIn((cell, "failed", "1"), rows[1])
+        self.assertIn((cell, "error_QuotaExceededError", "1"), rows[1])
+        self.assertNotIn((cell, "ms"), [(c, m) for c, m, _ in rows[1]])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("the quota", errors[0])
+        self.assertIn(("chrome_1.2:restore_idb:1_mb", "ms", "9.0"), rows[1])
+        self.assertIn(("chrome_1.2:image_opfs:1_mb", "ms", "7.5"), rows[1])
+
+    def test_each_run_is_its_own_run_id(self):
+        steps = speed.plan("short", 3, (1,))
+        rows, _ = speed.rows_of("firefox_9", steps, self.results(steps))
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            speed.record(rows, "b", d)
+            lines = [line.split("\t") for line in read(d, "browser.tsv").splitlines()]
+        self.assertEqual(lines[0], HEAD.strip().split("\t"))
+        runs = {f[0] for f in lines[1:]}
+        self.assertEqual(runs, {"b-1", "b-2", "b-3"})
+        for run in runs:
+            cells = {f[5] for f in lines[1:] if f[0] == run}
+            self.assertEqual(len(cells), 5, run)  # near, two images, two restores
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            speed.record(speed.rows_of("firefox_9", speed.plan("short", 1, (1,)),
+                                       self.results(speed.plan("short", 1, (1,))))[0], "s", d)
+            self.assertEqual({f.split("\t")[0] for f in read(d, "browser.tsv").splitlines()[1:]}, {"s"})
+
+    def test_a_short_run_never_records_into_the_committed_results(self):
+        for argv in (["--short", "--record", "x"], ["--short", "--record", "x", "--results", speed.RESULTS]):
+            with self.assertRaises(SystemExit) as e:
+                speed.main(argv)
+            self.assertIn("committed results", str(e.exception.code), argv)
+
+
 if __name__ == "__main__":
     unittest.main()
