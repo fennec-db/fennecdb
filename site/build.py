@@ -13,6 +13,7 @@ across a dozen files and drift.
 import gzip as gziplib
 import hashlib
 import html
+import importlib.util
 import html.parser
 import json
 import os
@@ -30,6 +31,12 @@ from ffi_sizes_check import ROW as FFI_ROW  # the one table-row pattern, shared
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(ROOT)
+
+# tools/size_budgets.py, the one judge of tools/size-budgets.json: the build
+# job's of the binaries, and here of what a page downloads.
+_spec = importlib.util.spec_from_file_location("size_budgets", os.path.join(REPO, "tools", "size_budgets.py"))
+size_budgets = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(size_budgets)
 OUT = os.path.join(ROOT, "dist")
 
 REPO_URL = "https://github.com/fennec-db/fennecdb"
@@ -1499,9 +1506,9 @@ def app_bundle(entry):
     return run.stdout.encode("utf-8")
 
 
-def studio_gz():
-    """fennec studio's first load, in KB: its page, and each stylesheet and
-    module the page names (`client.js`, `builder.js` and `http.js` are
+def studio_gz_bytes():
+    """fennec studio's first load, in bytes: its page, and each stylesheet
+    and module the page names (`client.js`, `builder.js` and `http.js` are
     web/'s, which the server serves beside the studio's own), each gzipped
     as a proxy in front would send it."""
     page = open(os.path.join(REPO, "studio", "index.html"), encoding="utf-8").read()
@@ -1510,7 +1517,12 @@ def studio_gz():
     for name in names:
         where = "web" if name in CLIENT_MODULES else "studio"
         total += len(gziplib.compress(open(os.path.join(REPO, where, name), "rb").read(), 9, mtime=0))
-    return total / 1024
+    return total
+
+
+def studio_gz():
+    """[`studio_gz_bytes`] in KB."""
+    return studio_gz_bytes() / 1024
 
 
 SYNC_SCENARIOS = os.path.join(REPO, "integrations", "sync-scenarios.json")
@@ -1529,22 +1541,32 @@ WASM_SIZES = os.path.join(REPO, "crates", "fennec-wasm", "sizes.json")
 EXTRAS = ("geo", "collate", "sparse", "analytics")
 
 
+# The module's two ends as size_facts names them, by their entries in
+# tools/size-budgets.json's `browser`: every feature, and none.
+WASM_ENDS = (("full", "fennec.wasm"), ("none", "fennec-min.wasm"))
+
+
 def size_facts():
     """`(facts, units)` of the sizes kept in files committed from a
     measurement: the native library's in MB (`ffi:<target>`, CI's own table,
     held to a fresh run by integrations/ffi_sizes_check.py) and the browser
-    module's in KB (`sz:...`, `make wasm-sizes JSON=1`, regenerated at each
-    release; `sz:share:...` a part's share of the module's code, in
-    percent), which a page quotes to the digit it writes."""
+    module's in KB (`sz:...`), which a page quotes to the digit it writes:
+    its two ends what tools/size-budgets.json measured, held to the built
+    modules by the test job, and what each feature adds and saves and its
+    code by crate `make wasm-sizes JSON=1`'s, regenerated at each release
+    (`sz:share:...` a part's share of the code, in percent)."""
     truth = {}
     if os.path.exists(FFI_SIZES):
         for target, nbytes in FFI_ROW.findall(open(FFI_SIZES, encoding="utf-8").read()):
             truth[f"ffi:{target}"] = int(nbytes) / 1e6
-    if os.path.exists(WASM_SIZES):
+    with open(BUDGETS, encoding="utf-8") as f:
+        browser = json.load(f).get("browser", {})
+    if os.path.exists(WASM_SIZES) and all(name in browser for _, name in WASM_ENDS):
         rec = json.load(open(WASM_SIZES, encoding="utf-8"))
-        for end in ("full", "none"):
-            for k, v in rec[end].items():
-                truth[f"sz:{end}:{k}"] = v / 1024
+        for end, name in WASM_ENDS:
+            for k in size_budgets.COMPRESSIONS:
+                if k in browser[name]:
+                    truth[f"sz:{end}:{k}"] = browser[name][k]["measured"] / 1024
         for f, row in rec["features"].items():
             for way in ("added", "saved"):
                 for k, v in row[way].items():
@@ -1586,38 +1608,24 @@ def size_facts():
     return truth, {k: unit(k) for k in truth}
 
 
-# sizes.json is committed from a release's measurement, so nothing else holds
-# it to a build: a module that grew a few KB would fail no claim. Here, where
-# the built modules exist (CI's test job runs `make wasm wasm-min`), its raw
-# and brotli figures must stay within this share of them, in both directions:
-# panic paths embed the build directory, so a build in another target
-# directory (sizes.py's own) moves raw bytes slightly.
-WASM_SIZES_TOLERANCE = 0.0075
-
-
-def wasm_sizes_drift(modules):
-    """The figures of sizes.json that drifted from a built module's: `modules`
-    maps "full" and "none" to the module's path, a missing file left out.
-    "none" is `make wasm-min`'s, built with `--no-default-features` and no
-    feature, which is what sizes.py measures as none."""
-    if not os.path.exists(WASM_SIZES):
-        return []
-    rec = json.load(open(WASM_SIZES, encoding="utf-8"))
-    out = []
-    for end, path in modules.items():
-        if not os.path.exists(path):
-            continue
-        raw = os.path.getsize(path)
-        _, br = compressed(path)
-        for k, got in (("raw", raw), ("brotli", br)):
-            want = rec[end][k]
-            if got is not None and abs(got - want) > WASM_SIZES_TOLERANCE * want:
-                out.append(
-                    f"crates/fennec-wasm/sizes.json: {end} {k} is {want} bytes, "
-                    f"{os.path.relpath(path, REPO)} is {got} ({(got - want) / want:+.1%}, "
-                    f"more than {WASM_SIZES_TOLERANCE:.2%}); `make wasm-sizes JSON=1` "
-                    f"regenerates it, with the docs' figures")
-    return out
+def browser_budgets(figures):
+    """What a page downloads, held to tools/size-budgets.json's `browser`
+    (tools/size_budgets.py judges): `figures` maps `(artifact, compression)`
+    to the bytes `check_claims` measured, None where it could not (no
+    `brotli`, no esbuild, a module not built), so nothing is measured
+    twice. Under CI the table goes to the log and the job's summary, the
+    figures a pull request writes when one moves past its room."""
+    with open(BUDGETS, encoding="utf-8") as f:
+        entries = json.load(f).get("browser", {})
+    rows, problems = size_budgets.run_browser(entries, figures)
+    if os.environ.get("CI"):
+        text = size_budgets.table(rows, "figure")
+        print("\n  what a page downloads, against tools/size-budgets.json:\n" + text)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as f:
+                f.write("What a page downloads, against tools/size-budgets.json\n\n" + text + "\n")
+    return problems
 
 
 def rustc_version():
@@ -1655,10 +1663,16 @@ def check_claims():
                               or f in ("kb_studio_gz", "scenarios") or f in ratios)
     size = os.path.getsize(wasm)
     wasm_gz, wasm_br = compressed(wasm)
+    # Every figure in bytes, by its artifact's name in tools/size-budgets.json
+    # (`browser_budgets`), measured once here for the claims and the budgets.
+    figures = {("fennec.wasm", "raw"): size, ("fennec.wasm", "gzip"): wasm_gz,
+               ("fennec.wasm", "brotli"): wasm_br}
     # The client is fennec.js and the two modules it imports, as a page loads
     # them with no build step.
     client = b"".join(open(web(n), "rb").read() for n in CLIENT_MODULES if n != "client.js")
     client_gz, client_br = compressed_bytes(client)
+    figures.update({("client", "raw"): len(client), ("client", "gzip"): client_gz,
+                    ("client", "brotli"): client_br})
     kb = lambda n: None if n is None else n / 1024
     # The module built without the indexes or the schema check (`make
     # wasm-lite`) and the one with no feature at all (`make wasm-min`),
@@ -1668,16 +1682,22 @@ def check_claims():
     for key, name in (("lite", "fennec-lite.wasm"), ("min", "fennec-min.wasm")):
         if os.path.exists(web(name)):
             gz, br = compressed(web(name))
-            other[f"kb_{key}"] = kb(os.path.getsize(web(name)))
+            raw = os.path.getsize(web(name))
+            figures.update({(name, "raw"): raw, (name, "gzip"): gz, (name, "brotli"): br})
+            other[f"kb_{key}"] = kb(raw)
             other[f"kb_{key}_gz"] = kb(gz)
             other[f"kb_{key}_br"] = kb(br)
     apps = {}
-    for key, entry in (("kb_app", "fennec.js"), ("kb_app_client", "client.js")):
+    for key, entry, name in (("kb_app", "fennec.js", "app"), ("kb_app_client", "client.js", "app-client")):
         bundle = app_bundle(entry)
         gz, br = (None, None) if bundle is None else compressed_bytes(bundle)
+        figures.update({(name, "raw"): None if bundle is None else len(bundle),
+                        (name, "gzip"): gz, (name, "brotli"): br})
         apps[key] = None if bundle is None else kb(len(bundle))
         apps[f"{key}_gz"] = kb(gz)
         apps[f"{key}_br"] = kb(br)
+    studio = studio_gz_bytes()
+    figures[("studio", "gzip")] = studio
     truth = {
         "bytes": size,
         "kb": kb(size),
@@ -1696,7 +1716,7 @@ def check_claims():
         # forgets the README is caught at the bump rather than after it
         # has shipped.
         "version": workspace_version(),
-        "kb_studio_gz": studio_gz(),
+        "kb_studio_gz": kb(studio),
         "scenarios": sync_scenarios(),
     }
     bench, bench_unit = bench_facts()
@@ -1709,7 +1729,7 @@ def check_claims():
     truth = {**truth, **bench, **sizes, **binaries}
     ratios = ratio_facts(truth)
     return (claims_against({**truth, **ratios}, {**unit, **ratio_units(ratios)}, lambda f: True)
-            + wasm_sizes_drift({"full": wasm, "none": web("fennec-min.wasm")}))
+            + browser_budgets(figures))
 
 
 # The flags of fennec-shard, which docs/sharding-reference lists in a table of
@@ -1871,9 +1891,10 @@ DESIGN = "docs/design/browser-module.md"
 
 
 def size_claims(truth):
-    """Claims on the browser module's sizes, held to crates/fennec-wasm/sizes.json
-    with no drift: its feature table, the table of its code by crate, and the
-    prose that quotes either end or a feature."""
+    """Claims on the browser module's sizes, held with no drift to its two
+    ends' measurements in tools/size-budgets.json and to crates/fennec-wasm/
+    sizes.json's features and code: its feature table, the table of its code
+    by crate, and the prose that quotes either end or a feature."""
     if "sz:full:raw" not in truth:
         return []
     out = [
@@ -1966,7 +1987,8 @@ def claims_against(truth, unit, wanted):
                 else "a module `make wasm-lite` did not build" if fact not in truth
                 else "a brotli size and `brotli` is not installed"
             )
-            why = ("a size integrations/ffi-sizes.md or crates/fennec-wasm/sizes.json does not hold"
+            why = ("a size integrations/ffi-sizes.md, crates/fennec-wasm/sizes.json or "
+                   "tools/size-budgets.json's browser figures do not hold"
                    if fact.startswith(SIZE_FACTS) else why)
             why = ("a binary tools/size-budgets.json does not hold"
                    if fact.startswith(("kb_bin_", "mb_image")) else why)

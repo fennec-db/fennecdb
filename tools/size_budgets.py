@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """What a release ships, held to its budget: CI's build job, once it has
-built each binary as tools/size-budgets.json says (its `about` says how).
+built each binary as tools/size-budgets.json says (its `about` says how),
+and the test job's site/build.py, once it has measured the browser module,
+its two test builds and the client (`browser`, `run_browser`).
 
     python3 tools/size_budgets.py [--summary FILE] NAME=PATH ...
     python3 tools/size_budgets.py --near NAME=PATH
@@ -19,6 +21,11 @@ unheld; --summary appends the table, Markdown, to FILE (the job's summary).
 fennec-server, which the root Dockerfile builds on Alpine with the same
 toolchain -- within 1% of the entry's measurement, either way: the docs
 quote that figure for the image too.
+
+The file's `browser` holds what a page downloads, each artifact in each
+compression the docs quote, with a room either way of its measurement
+(`browser_room`): site/build.py measures them as it holds the docs' figures
+-- nothing is measured twice -- and judges each here (`run_browser`).
 """
 
 import json
@@ -79,9 +86,9 @@ def judge_near(name, entry, size):
     return None
 
 
-def table(rows):
+def table(rows, what="binary"):
     """The measurements as a Markdown table."""
-    out = ["| binary | bytes | KB | budget | room left | against `measured` |",
+    out = [f"| {what} | bytes | KB | budget | room left | against `measured` |",
            "| --- | ---: | ---: | ---: | ---: | ---: |"]
     for name, size, entry in rows:
         budget, measured = entry["budget"], entry["measured"]
@@ -89,6 +96,81 @@ def table(rows):
         out.append(f"| `{name}` | {size} | {int(size / 1024 + 0.5)} | {budget} | {budget - size} | "
                    f"{(size - measured) / measured:+.2%} |")
     return "\n".join(out) + "\n"
+
+
+# The browser module, its two test builds and the client, measured as a
+# page downloads them: a module's compressed sizes move by up to 0.3 KB with
+# the layout of its bytes alone (two lines of comment at the top of
+# engine.rs moved brotli 46 bytes), so a figure is held to its measurement
+# by a room either way -- the 0.75% that held crates/fennec-wasm/sizes.json
+# to the module -- and never less than a KB, the unit the docs quote the
+# small ones in: 0.75% of the client entry's 12 KB bundle is 89 bytes,
+# under what layout alone moves a module and a tenth of the docs' unit
+# (docs/design/browser-module.md#the-modules-bytes-held).
+# The budget is the measurement and its room, so a figure inside the room
+# passes either way, one past the budget writes its new measurement and
+# says what the bytes buy, and one that fell further measures again.
+BROWSER_ROOM = 0.0075
+BROWSER_FLOOR = 1024
+COMPRESSIONS = ("raw", "gzip", "brotli")
+
+
+def browser_room(size):
+    """How far a browser figure of `size` bytes moves before it is
+    measured again, either way."""
+    return max(math.ceil(size * BROWSER_ROOM), BROWSER_FLOOR)
+
+
+def browser_budget_for(size):
+    """The budget a browser figure measured at `size` bytes is written
+    with."""
+    return size + browser_room(size)
+
+
+def browser_again(name, kind, size):
+    """What to write for `name`'s `kind` figure measured at `size`."""
+    return (f'measure it again: "measured": {size}, "budget": {browser_budget_for(size)} '
+            f'under "browser" -> "{name}" -> "{kind}" in tools/size-budgets.json, and the '
+            f"docs' figures site/build.py names")
+
+
+def judge_browser(name, kind, entry, size):
+    """Why `size` bytes, `name`'s figure under `kind`, fail its entry, or
+    None."""
+    budget, measured = entry["budget"], entry["measured"]
+    what = f"{name} ({kind})"
+    if size > budget:
+        return (f"{what}: {size} bytes, {size - budget} past its budget of {budget} "
+                f"({(size - budget) / budget:+.2%}); {browser_again(name, kind, size)}, and say "
+                f"in the pull request what the bytes buy")
+    if budget != browser_budget_for(measured):
+        return (f"{what}: a budget of {budget}, where its measurement of {measured} gives "
+                f"{browser_budget_for(measured)}; {browser_again(name, kind, size)}")
+    if size < measured - browser_room(measured):
+        return (f"{what}: {size} bytes, {measured - size} under the {measured} it was measured "
+                f"at, past its room of {browser_room(measured)}; {browser_again(name, kind, size)}")
+    return None
+
+
+def run_browser(entries, figures):
+    """`(rows, problems)` for `figures`, `{(name, kind): bytes or None}` as
+    site/build.py measured them, against the file's `browser` entries:
+    every figure an entry holds must have been measured."""
+    rows, problems = [], []
+    for name, entry in entries.items():
+        for kind in COMPRESSIONS:
+            if kind not in entry:
+                continue
+            size = figures.get((name, kind))
+            if size is None:
+                problems.append(f"{name} ({kind}): in tools/size-budgets.json, and this run "
+                                f"measured no figure of it")
+                continue
+            rows.append((f"{name} ({kind})", size, entry[kind]))
+            why = judge_browser(name, kind, entry[kind], size)
+            if why:
+                problems.append(why)
+    return rows, problems
 
 
 def run(entries, pairs, near=False):

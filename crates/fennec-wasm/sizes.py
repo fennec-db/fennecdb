@@ -16,9 +16,11 @@ counted in each one's first and in neither one's second.
     make wasm-sizes JSON=1           # also crates/fennec-wasm/sizes.json, in bytes
 
 sizes.json is what site/build.py holds every size the docs quote of a
-feature or of the two ends to, with no drift: a page's figure is this file's
-rounded, and the file is regenerated at each release (RELEASING.md), since
-CI measures the module only against a pull request's base.
+feature, or of the module's code by crate, to, with no drift: a page's
+figure is this file's rounded, and the file is regenerated at each release
+(RELEASING.md), since CI builds no feature alone. The two ends it prints are
+not written there: the module with every feature and with none are
+tools/size-budgets.json's, held to the modules CI's test job builds.
 
 What each feature is, and what a build without it does with a file or a
 statement that needs it, is written beside it in fennec-core's Cargo.toml.
@@ -92,7 +94,7 @@ def main():
         sys.exit("unknown features: %s (of %s)" % (" ".join(unknown), " ".join(FEATURES)))
     full = build(FEATURES)
     least = build([])
-    record = {"full": sizes(full), "none": sizes(least), "features": {}}
+    record = {"features": {}}
     print("| module | raw KB | gzip KB | brotli KB |")
     print("| --- | ---: | ---: | ---: |")
     print("| every feature (`make wasm`) | %s |" % " | ".join(kb(n) for n in full))

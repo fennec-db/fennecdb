@@ -504,7 +504,11 @@ jobs:
       # on main, so phase 8 grew the module 490 -> 497 KB through two pull
       # requests that passed and a deploy that failed after the merge. One
       # runner is enough: the module is the one the site workflow builds, to
-      # the byte, and brotli comes from apt.
+      # the byte, and brotli comes from apt. What a page downloads -- the
+      # three modules, the client, the client entry's app bundle and
+      # studio's first load -- it holds to tools/size-budgets.json's
+      # `browser` budgets with the same figures, the table in the summary
+      # (tools/size_budgets.py judges).
       # esbuild bundles the app the docs weigh the client entry by, pinned as
       # the site's deploy pins it. The same build writes the site's search
       # index through the module and fails when a known query does not find
