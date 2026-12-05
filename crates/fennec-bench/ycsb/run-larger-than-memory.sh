@@ -38,9 +38,10 @@
 # report $OUT` prints the medians, the faults, the memory and the failures.
 #
 # Refused before anything starts: no FENNEC_BENCH_MACHINE, the label every
-# line names the hardware by (site/build.py's MACHINES lists them: `m1-air`
-# an M1 MacBook Air), or this host's name for one -- `--preflight` says so
-# too --, a live size under twice the limit at the smallest record measured, a Docker VM with less memory than the limit
+# line names the hardware by, or one site/build.py's MACHINES does not list
+# (`m1-air`, an M1 MacBook Air, is one; never this host's name) --
+# `--preflight` says so too --, a live size under twice the limit at the
+# smallest record measured, a Docker VM with less memory than the limit
 # and a gigabyte, less free disk than the run needs (printed), a load
 # average over QUIET_LOAD (printed). After each load, before any cell,
 # `ycsb` reads the live bytes and the cgroup's own limit (memory.max) and
@@ -69,6 +70,10 @@ ENV_PREFIX=p51
 # in, stopped, however the script ends (the pre-flight's build among them).
 trap env_end EXIT
 trap 'exit 130' INT TERM
+# Where the lines go, before the pre-flight asks for their machine's label
+# (`env_machine`: the tree's results take one MACHINES lists).
+OUT=${OUT:-crates/fennec-bench/results/ycsb_larger.tsv}
+ENV_RESULTS=$(dirname "$OUT")
 case ${1:-} in
 --self-test)
     env_self_test crates/fennec-bench/ycsb/run-larger-than-memory.sh ''
@@ -94,7 +99,6 @@ GAP=${GAP:-180}
 DIM=${DIM:-32}
 RUN=${RUN:-lm}
 QUIET_LOAD=${QUIET_LOAD:-4}
-OUT=${OUT:-crates/fennec-bench/results/ycsb_larger.tsv}
 VERIFY=${VERIFY:-crates/fennec-bench/ycsb/verify-larger.tsv}
 # What the run is made of, each replaced by a toy in `--self-test`.
 YCSB=${YCSB:-./target/release/ycsb}

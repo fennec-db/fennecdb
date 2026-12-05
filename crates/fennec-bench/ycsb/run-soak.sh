@@ -42,9 +42,9 @@
 # that label, and starts its servers from that image's id, failing in words
 # where one is missing or the image was built from another tree: nothing is
 # pulled, fetched or built while one runs. Refused before anything starts:
-# no FENNEC_BENCH_MACHINE, the label every line names the hardware by
-# (site/build.py's MACHINES lists them: `m1-air` an M1 MacBook Air), or
-# this host's name for one -- `--preflight` says so too --,
+# no FENNEC_BENCH_MACHINE, the label every line names the hardware by, or
+# one site/build.py's MACHINES does not list (`m1-air`, an M1 MacBook Air,
+# is one; never this host's name) -- `--preflight` says so too --,
 # --memory not under the file's size, a Docker VM without room for the
 # server and its replica, less free disk than the run needs (printed), a
 # load average over QUIET_LOAD (printed). Before the peak and each fraction
@@ -78,6 +78,10 @@ ENV_PREFIX=p6
 # in, stopped, however the script ends (the pre-flight's build among them).
 trap env_end EXIT
 trap 'exit 130' INT TERM
+# Where the lines go, before the pre-flight asks for their machine's label
+# (`env_machine`: the tree's results take one MACHINES lists).
+OUT=${OUT:-crates/fennec-bench/results/soak.tsv}
+ENV_RESULTS=$(dirname "$OUT")
 
 case ${1:-} in
 --self-test)
@@ -130,7 +134,6 @@ RESTART_MAX=${RESTART_MAX:-120}
 RUN=${RUN:-p6}
 QUIET_LOAD=${QUIET_LOAD:-4}
 KEEP_GOING=${KEEP_GOING:-0}
-OUT=${OUT:-crates/fennec-bench/results/soak.tsv}
 # What the run is made of, each replaced by a toy in `--self-test`.
 YCSB=${YCSB:-./target/release/ycsb}
 LINUX_TOOLS=${LINUX_TOOLS:-crates/fennec-bench/ycsb/linux-tools.sh}

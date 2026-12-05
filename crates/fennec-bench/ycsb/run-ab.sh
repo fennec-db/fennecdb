@@ -83,9 +83,10 @@
 # and never the tree's (RESULTS is not read), its verdict no verdict.
 #
 # Refused before anything starts, a dry run too: no FENNEC_BENCH_MACHINE,
-# the label every row names the hardware by (site/build.py's MACHINES
-# lists them: `m1-air` an M1 MacBook Air), or this host's name for one --
-# the pre-flight says it last, its builds made all the same --; something
+# the label every row names the hardware by, or this host's name for one,
+# and, for the tree's results, one site/build.py's MACHINES does not list
+# (`m1-air`, an M1 MacBook Air, is one) -- the pre-flight says it last, its
+# builds made all the same --; something
 # the pre-flight makes that is missing or was made for another commit,
 # compiler or harness (each said, with how to get it), less free disk than
 # the largest unit needs. While
@@ -404,6 +405,10 @@ if [ "$ab_mode" != --plan ]; then
     # was in, stopped, however the script ends.
     trap env_end EXIT
     trap 'exit 130' INT TERM
+    # A label MACHINES lists for the tree's results, any label but this
+    # host's name for a dry run's (`env_machine`).
+    # shellcheck disable=SC2034 # env-check.sh's, which env_machine reads
+    ENV_RESULTS=$results
     [ "$ab_mode" = --preflight ] || env_labelled
 fi
 

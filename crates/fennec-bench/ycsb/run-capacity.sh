@@ -46,10 +46,10 @@
 # slopes the pages quote.
 #
 # Refused before anything starts: no FENNEC_BENCH_MACHINE, the label every
-# line names the hardware by (site/build.py's MACHINES lists them:
-# `m1-air` an M1 MacBook Air), or this host's name for one -- `--preflight`
-# says so too --, less free disk than the run needs (printed), a load
-# average over QUIET_LOAD, a part it has no name for.
+# line names the hardware by, or one site/build.py's MACHINES does not list
+# (`m1-air`, an M1 MacBook Air, is one; never this host's name) --
+# `--preflight` says so too --, less free disk than the run needs
+# (printed), a load average over QUIET_LOAD, a part it has no name for.
 # Before each part the load must be down to QUIET_LOAD (waited for,
 # ENV_LOAD_WAIT s at most) and the host's and Docker's VM's disks must
 # have room, and while it runs both are held to a gigabyte
@@ -73,6 +73,10 @@ ENV_PREFIX=p7
 # in, stopped, however the script ends (the pre-flight's build among them).
 trap env_end EXIT
 trap 'exit 130' INT TERM
+# Where the lines go, before the pre-flight asks for their machine's label
+# (`env_machine`: the tree's results take one MACHINES lists).
+RESULTS=${RESULTS:-crates/fennec-bench/results}
+ENV_RESULTS=$RESULTS
 case ${1:-} in
 --self-test)
     # Sizes any disk has room for: the toys measure nothing.
@@ -101,7 +105,6 @@ RUNS=${RUNS:-3}
 GAP=${GAP:-60}
 RUN=${RUN:-cap}
 QUIET_LOAD=${QUIET_LOAD:-4}
-RESULTS=${RESULTS:-crates/fennec-bench/results}
 # What the run is made of, each replaced by a toy in `--self-test`.
 CAPACITY=${CAPACITY:-./target/release/capacity}
 LINUX_TOOLS=${LINUX_TOOLS:-crates/fennec-bench/ycsb/linux-tools.sh}

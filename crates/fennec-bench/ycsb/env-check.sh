@@ -26,6 +26,9 @@
 #                      soak --progress`): a step whose file gained nothing
 #                      in ENV_SILENT seconds (600) is stopped as hung, its
 #                      reason in ENV_MARKER.hung
+#   ENV_RESULTS        the directory the run appends its lines to, where
+#                      it is not the tree's (crates/fennec-bench/results):
+#                      set from its OUT or RESULTS before its `--preflight`
 #
 # The host's free disk is `df` here; Docker's VM's is a container's `df` on
 # the run's data volume (alpine by its digest, which must be local: nothing
@@ -64,6 +67,10 @@ ENV_IMAGE=
 # and a `df`'s answer (ENV_DF, the guard's apart).
 ENV_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ycsb-env.XXXXXX")
 ENV_DF=$ENV_DIR/df
+# The directory the run appends its lines to, the script's to set where it
+# is not the tree's (from its OUT or RESULTS, before its `--preflight`): a
+# line for the tree's results names a label MACHINES lists (`env_machine`).
+ENV_RESULTS=crates/fennec-bench/results
 
 # env_within SECS WHAT CMD...: CMD, stopped after SECS with WHAT named on
 # stderr; CMD's status (143 when it was stopped). No `timeout` on a Mac.
@@ -534,14 +541,18 @@ env_preflight() {
 
 # env_machine: whether FENNEC_BENCH_MACHINE is a label for the hardware a
 # run measures on, as results/ycsb.tsv's `m1-air` names an M1 MacBook Air:
-# set, letters, digits, `.`, `_` and `-` alone, and not this host's name;
-# 1 where it is not, why in ENV_WHY. Every line a run appends to the tree's
-# results names it, and the site publishes it with every figure; a host's
-# name is its owner's to choose, and soak.tsv's and ycsb_larger.tsv's lines
-# carried the Mac's, its owner's first name in it, until the owner had them
-# relabelled (2026-12-05). site/build.py refuses a line naming a label its
-# MACHINES does not list.
-ENV_MACHINE_HOW="set it to a name for the hardware, as results/ycsb.tsv's m1-air (an M1 MacBook Air), never this host's name: it is published with every figure the run appends, and site/build.py refuses a label its MACHINES does not list"
+# set, letters, digits, `.`, `_` and `-` alone, not this host's name as
+# `hostname` or `hostname -s` prints it, and, where the run appends to the
+# tree's results (ENV_RESULTS, `env_committed`), one site/build.py's
+# MACHINES lists (tools/bench_record.py's `machines` reads them, and that
+# script refuses the same); 1 where it is not, why in ENV_WHY. Every line a
+# run appends there names it, and the site publishes it with every figure;
+# a host's name is its owner's to choose, and soak.tsv's and
+# ycsb_larger.tsv's lines carried the Mac's, its owner's first name in it,
+# until the owner had them relabelled (2026-12-05). The list, not the form
+# alone: `<host>.local` or a slip of `m1-air` would start a night whose
+# every line the build then refuses, to be relabelled by hand.
+ENV_MACHINE_HOW="set it to a name for the hardware, as results/ycsb.tsv's m1-air (an M1 MacBook Air), never this host's name: it is published with every figure the run appends, and the tree's results take only a label site/build.py's MACHINES lists (new hardware is a line added there)"
 env_machine() {
     case ${FENNEC_BENCH_MACHINE:-} in
     '')
@@ -553,12 +564,36 @@ env_machine() {
         return 1
         ;;
     esac
-    em_host=$(hostname -s 2>/dev/null || :)
-    if [ "$(printf '%s' "$FENNEC_BENCH_MACHINE" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$em_host" | tr '[:upper:]' '[:lower:]')" ]; then
-        ENV_WHY="FENNEC_BENCH_MACHINE is this host's name"
-        return 1
+    em_label=$(printf '%s' "$FENNEC_BENCH_MACHINE" | tr '[:upper:]' '[:lower:]')
+    for em_host in "$(hostname 2>/dev/null || :)" "$(hostname -s 2>/dev/null || :)"; do
+        if [ -n "$em_host" ] && [ "$em_label" = "$(printf '%s' "$em_host" | tr '[:upper:]' '[:lower:]')" ]; then
+            ENV_WHY="FENNEC_BENCH_MACHINE is this host's name"
+            return 1
+        fi
+    done
+    env_committed "$ENV_RESULTS" || return 0
+    em_listed=$(python3 -c 'import sys; sys.path[:0] = ["tools"]; import bench_record; print(*sorted(bench_record.machines()))' 2>/dev/null) || em_listed=
+    case " $em_listed " in
+    *" $FENNEC_BENCH_MACHINE "*) return 0 ;;
+    esac
+    em_listed=$(printf '%s' "$em_listed" | sed 's/ /, /g')
+    ENV_WHY="FENNEC_BENCH_MACHINE '$FENNEC_BENCH_MACHINE' is no label site/build.py's MACHINES lists (${em_listed:-none read}), and $ENV_RESULTS is the tree's results"
+    return 1
+}
+
+# env_committed DIR: whether DIR is the tree's results, a
+# crates/fennec-bench/results directory or its base/, as `ycsb`'s
+# `committed` tells them: resolved where it is there, by its name where the
+# run has yet to make it.
+env_committed() {
+    ec_dir=${1%/}
+    if [ -d "$ec_dir" ]; then
+        ec_dir=$(cd "$ec_dir" && pwd -P)
     fi
-    return 0
+    case /$ec_dir in
+    */crates/fennec-bench/results | */crates/fennec-bench/results/base) return 0 ;;
+    esac
+    return 1
 }
 
 # env_labelled: a run's first check, before anything is built or started:
@@ -684,7 +719,8 @@ TOY
 
 # env_toy_run DIR SCRIPT ARGS...: SCRIPT run in the background over the
 # toys in DIR, small enough for any disk and under any load, its files in
-# DIR too, its machine `toy_machine`'s label; its pid in `toy_run`.
+# DIR too -- its lines in `toy_results` where that is set --, its machine
+# `toy_machine`'s label; its pid in `toy_run`.
 env_toy_run() {
     tr_dir=$1
     shift
@@ -692,7 +728,8 @@ env_toy_run() {
         YCSB="$tr_dir/bin/ycsb" CAPACITY="$tr_dir/bin/ycsb" CARGO=true LINUX_TOOLS=true \
         FENNEC_BENCH_MACHINE="$toy_machine" \
         QUIET_LOAD=100000 RECORDS=4000 MEMORY=1m RUNS=1 GAP=0 FRACTIONS="50 80" \
-        OUT="$tr_dir/out.tsv" VERIFY="$tr_dir/verify.tsv" RUN=toy \
+        OUT="${toy_results:-$tr_dir}/out.tsv" RESULTS="${toy_results:-$tr_dir/results}" \
+        VERIFY="$tr_dir/verify.tsv" RUN=toy \
         "${ENV_SHELL:-sh}" "$@" >>"$tr_dir/run.log" 2>&1 &
     toy_run=$!
 }
@@ -729,14 +766,17 @@ env_toy_wait() {
 # and marked hung. Interrupted in a bounded docker call that never ends --
 # its own shell's, before a step, and its guard's, while one runs --
 # nothing it started is left running 30 s after: the call's command and
-# watch, the guard, the step. A run with no label for its lines' machine
-# is refused in words, nothing built or started, not even Docker asked.
-# Every toy is stopped however the test ends. 0 when each held.
+# watch, the guard, the step. A run with no label for its lines' machine,
+# or for lines into the tree's results with one MACHINES does not list, is
+# refused in words, nothing built or started, not even Docker asked. The
+# toys' lines go to the test's directory, never the tree's results. Every
+# toy is stopped however the test ends. 0 when each held.
 env_self_test() {
     st_script=$1
     st_silent=$2
     shift 2
     toy_machine=toy
+    toy_results=
     # A failing check is the test's to say, not `set -e`'s to end it on.
     set +e
     st_dir=$(mktemp -d "${TMPDIR:-/tmp}/ycsb-self-test.XXXXXX")
@@ -870,6 +910,21 @@ env_self_test() {
     [ -s "$st_dir/ycsb.log" ] && st_s=1
     [ -s "$st_dir/toy.out" ] && st_s=1
     st "$st_s" "a run with no label for its lines' machine refused, nothing built or started"
+    # A label MACHINES does not list, for lines into the tree's results (a
+    # directory of that name here): refused the same.
+    mkdir -p "$st_dir/crates/fennec-bench/results"
+    toy_results=$st_dir/crates/fennec-bench/results
+    env_toy_run "$st_dir" "$st_script" "$@"
+    toy_results=
+    st_s=0
+    env_toy_ended 60 "the unlisted label's run's end" || st_s=1
+    [ "$st_rc" = 2 ] || st_s=1
+    grep -q "FENNEC_BENCH_MACHINE 'toy' is no label site/build.py's MACHINES lists (.*m1-air.*), and .* is the tree's results: set it to a name for the hardware" "$st_dir/run.log" || st_s=1
+    [ -s "$st_dir/docker.log" ] && st_s=1
+    [ -s "$st_dir/ycsb.log" ] && st_s=1
+    [ -s "$st_dir/toy.out" ] && st_s=1
+    [ -n "$(ls -A "$st_dir/crates/fennec-bench/results")" ] && st_s=1
+    st "$st_s" "a label MACHINES does not list, for the tree's results, refused, nothing built or started"
     env_toy_stop "$st_dir"
     env_end
     trap - EXIT INT TERM

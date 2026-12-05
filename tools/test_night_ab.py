@@ -376,6 +376,9 @@ class Night(unittest.TestCase):
         # its server as a user its Dockerfile names, the candidate's
         # becomes one by itself.
         self.write("Dockerfile", "FROM scratch\nUSER 65534:65534\nVOLUME /data\n")
+        # The labels the tree's results take (site/build.py's MACHINES),
+        # the toys' machine among them.
+        self.write("site/build.py", 'MACHINES = {\n    "m": "the toys\' machine",\n}\n')
         self.git("init", "-q")
         self.commit("the release before")
         self.git("tag", "v0")
@@ -733,12 +736,17 @@ class Night(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(dry)), ["base", "requests.tsv"])
 
     def test_no_label_for_the_rows_machine_is_refused_before_anything_starts(self):
-        # Unset, empty, not a label, or the host's own name: a run and a dry
-        # run refuse at once, nothing made under WORK and nothing built.
+        # Unset, empty, not a label, or the host's own name as `hostname -s`
+        # or `hostname` prints it (a Mac's `<host>.local`): a run and a dry
+        # run refuse at once, nothing made under WORK and nothing built; a
+        # run for the tree's results, a label MACHINES does not list too.
         host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip()
+        full = subprocess.run(["hostname"], capture_output=True, text=True).stdout.strip()
+        unlisted = "'m2' is no label site/build.py's MACHINES lists (m), and crates/fennec-bench/results is the tree's results"
         for mode in ((), ("--dry",)):
-            for machine, why in ((None, "is not set"), ("", "is not set"), ("m 1", "holds more than letters, digits, '.', '_' and '-'"),
-                                 (host.upper(), "is this host's name")):
+            cases = [(None, "is not set"), ("", "is not set"), ("m 1", "holds more than letters, digits, '.', '_' and '-'"),
+                     (host.upper(), "is this host's name"), (full, "is this host's name")]
+            for machine, why in cases + ([] if mode else [("m2", unlisted)]):
                 status, out = self.night(*mode, FENNEC_BENCH_MACHINE=machine)
                 self.assertEqual(status, 2, out)
                 self.assertIn(f"{why}: set it to a name for the hardware, as results/ycsb.tsv's m1-air", out)
