@@ -754,3 +754,239 @@ fn past_the_ceiling_is_told_an_alert() {
         200
     );
 }
+
+/// A directory of a test's own, for the files its listener is told:
+/// removed with it, a failed assertion's unwinding too.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let at = std::env::temp_dir().join(format!("fennec-renewal-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        Scratch(at)
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `tests/certs/<name>`'s bytes.
+fn cert_file(name: &str) -> Vec<u8> {
+    std::fs::read(certs().join(name)).unwrap()
+}
+
+/// The certificate `tests/certs/<name>` holds, by its channel binding --
+/// the hash of its bytes, its serial among them -- as a dial is shown it.
+fn binding_of(name: &str) -> Vec<u8> {
+    let der = fennec_tls::pem_certs(&cert_file(name)).unwrap();
+    fennec_tls::server_end_point(&der[0]).unwrap()
+}
+
+/// The certificate a connection accepted now is shown, by its binding.
+fn shown(port: u16) -> Vec<u8> {
+    dial(port).unwrap().server_end_point().unwrap()
+}
+
+/// `bytes` renamed over `path`, as an atomic writer puts a file in place.
+fn renamed_in(path: &Path, bytes: &[u8]) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, bytes).unwrap();
+    std::fs::rename(&next, path).unwrap();
+}
+
+/// What `/_metrics` counts of a listener's renewals.
+fn reloads(port: u16) -> Vec<String> {
+    let got = scrape(port).unwrap();
+    let text = String::from_utf8_lossy(&got);
+    text.lines()
+        .filter(|l| l.starts_with("fennec_tls_reloads_total{"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A certificate renewed is served to the connections accepted after,
+/// with no restart (docs/design/http.md#renewal), each way one is renewed:
+/// a Kubernetes secret volume's `..data` link swapped to a new directory,
+/// the files' own links untouched; certbot's links retargeted to new files;
+/// a pair renamed into place (an atomic writer); a copy over the files in
+/// place, their inodes kept. A connection opened before keeps its session;
+/// the files touched with their bytes as they were load nothing. Every
+/// accept looks here (`looking_every(ZERO)`): the second between two
+/// looks, and the wait for a change to stand still, are
+/// `renewal::decide`'s, held by its unit tests on a clock they set.
+#[test]
+fn a_renewed_certificate_is_served_without_a_restart() {
+    use fennec_http::conn::Reload;
+    let dir = Scratch::new("renewed");
+    let (old, new) = (binding_of("server.pem"), binding_of("renewed.pem"));
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    // A secret volume's layout where links can be made: each file a link
+    // through `..data`, itself a link to the directory of the version.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        std::fs::create_dir(dir.join("..v1")).unwrap();
+        std::fs::write(dir.join("..v1/cert.pem"), cert_file("server.pem")).unwrap();
+        std::fs::write(dir.join("..v1/key.pem"), cert_file("server.key")).unwrap();
+        symlink("..v1", dir.join("..data")).unwrap();
+        symlink("..data/cert.pem", &cert).unwrap();
+        symlink("..data/key.pem", &key).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&cert, cert_file("server.pem")).unwrap();
+        std::fs::write(&key, cert_file("server.key")).unwrap();
+    }
+    let tls = Tls::from_pem_files(&cert, &key).unwrap();
+    let tls = Arc::new(tls.looking_every(Duration::ZERO));
+    let (port, _server) = start(|c| c.tls = Some(Arc::clone(&tls)));
+    let before = dial(port).unwrap();
+    assert_eq!(before.server_end_point().unwrap(), old);
+    let mut before = BufReader::new(before);
+    let made = ask(
+        &mut before,
+        "/query",
+        &query("create collection notes (n int)"),
+    );
+    assert_eq!(made.status, 200, "{}", made.text());
+    let mut loaded = 0;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // The volume renewed: a new directory, and `..data` swapped to it
+        // by a link renamed over it. The files' links did not move.
+        std::fs::create_dir(dir.join("..v2")).unwrap();
+        std::fs::write(dir.join("..v2/cert.pem"), cert_file("renewed.pem")).unwrap();
+        std::fs::write(dir.join("..v2/key.pem"), cert_file("renewed.key")).unwrap();
+        symlink("..v2", dir.join("..data.next")).unwrap();
+        std::fs::rename(dir.join("..data.next"), dir.join("..data")).unwrap();
+        assert_eq!(shown(port), new, "a swapped ..data is not served");
+        loaded += 1;
+        assert_eq!(tls.reloads(Reload::Loaded), loaded);
+
+        // certbot: the renewal written to files of its own in `archive/`,
+        // each link in `live/` retargeted by a link renamed over it.
+        std::fs::write(dir.join("cert3.pem"), cert_file("server.pem")).unwrap();
+        std::fs::write(dir.join("key3.pem"), cert_file("server.key")).unwrap();
+        for (link, to) in [(&cert, "cert3.pem"), (&key, "key3.pem")] {
+            let next = link.with_extension("link");
+            symlink(dir.join(to), &next).unwrap();
+            std::fs::rename(&next, link).unwrap();
+        }
+        assert_eq!(shown(port), old, "a link retargeted is not served");
+        loaded += 1;
+        assert_eq!(tls.reloads(Reload::Loaded), loaded);
+    }
+    // The connection from before keeps its session.
+    let a = ask(&mut before, "/query", &query("put notes {n: 1}"));
+    assert_eq!(a.status, 200, "{}", a.text());
+
+    // A pair renamed into place.
+    renamed_in(&cert, &cert_file("renewed.pem"));
+    renamed_in(&key, &cert_file("renewed.key"));
+    assert_eq!(shown(port), new, "a pair renamed into place is not served");
+    loaded += 1;
+    assert_eq!(tls.reloads(Reload::Loaded), loaded);
+
+    // A copy over the files in place: the same inodes, new bytes.
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    assert_eq!(shown(port), old, "a copy in place is not served");
+    loaded += 1;
+    assert_eq!(tls.reloads(Reload::Loaded), loaded);
+
+    // Touched, its bytes as they were: a change of its times alone, which
+    // loads nothing and counts nothing.
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    let f = std::fs::File::options().write(true).open(&cert).unwrap();
+    f.set_modified(later).unwrap();
+    drop(f);
+    assert_eq!(shown(port), old);
+    assert_eq!(tls.reloads(Reload::Loaded), loaded);
+    assert_eq!(tls.reloads(Reload::Failed), 0);
+    assert_eq!(
+        reloads(port),
+        [
+            format!("fennec_tls_reloads_total{{outcome=\"loaded\"}} {loaded}"),
+            "fennec_tls_reloads_total{outcome=\"failed\"} 0".to_string()
+        ]
+    );
+    let a = ask(&mut before, "/query", &query("get notes select n"));
+    assert_eq!(a.status, 200, "{}", a.text());
+    assert!(a.text().contains("\"n\":1"), "{}", a.text());
+}
+
+/// A renewal that cannot be served leaves the pair served before served,
+/// each way one breaks -- the certificate replaced and its key not yet, a
+/// copy in place cut short, a key not the certificate's, a key missing --
+/// counted once a change, never once a look; and the files fixed are
+/// served. A connection opened before keeps its session throughout.
+#[test]
+fn a_broken_renewal_keeps_the_old_certificate() {
+    use fennec_http::conn::Reload;
+    let dir = Scratch::new("broken");
+    let (old, new) = (binding_of("server.pem"), binding_of("renewed.pem"));
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    std::fs::write(&cert, cert_file("server.pem")).unwrap();
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    let tls = Tls::from_pem_files(&cert, &key).unwrap();
+    let tls = Arc::new(tls.looking_every(Duration::ZERO));
+    let (port, _server) = start(|c| c.tls = Some(Arc::clone(&tls)));
+    let mut before = BufReader::new(dial(port).unwrap());
+    let made = ask(
+        &mut before,
+        "/query",
+        &query("create collection notes (n int)"),
+    );
+    assert_eq!(made.status, 200, "{}", made.text());
+
+    // The certificate renewed, its key not yet: no pair. Looked at by
+    // two connections, counted once.
+    renamed_in(&cert, &cert_file("renewed.pem"));
+    assert_eq!(shown(port), old, "half a renewal was served");
+    assert_eq!(shown(port), old);
+    assert_eq!(tls.reloads(Reload::Failed), 1, "counted once a look");
+    // Its key comes: the pair is served.
+    renamed_in(&key, &cert_file("renewed.key"));
+    assert_eq!(shown(port), new);
+    assert_eq!(tls.reloads(Reload::Loaded), 1);
+
+    // A copy in place cut short: half the certificate's PEM.
+    let whole = cert_file("server.pem");
+    std::fs::write(&cert, &whole[..whole.len() / 2]).unwrap();
+    assert_eq!(shown(port), new, "a file half written was served");
+    assert_eq!(tls.reloads(Reload::Failed), 2);
+    // The copy done, the key the renewal's still: not the certificate's.
+    std::fs::write(&cert, &whole).unwrap();
+    assert_eq!(shown(port), new);
+    assert_eq!(tls.reloads(Reload::Failed), 3);
+    // The key gone a moment: unread, read again at every look, counted
+    // once.
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(shown(port), new);
+    assert_eq!(shown(port), new);
+    assert_eq!(tls.reloads(Reload::Failed), 4);
+    // The key the certificate's: the pair is served.
+    std::fs::write(&key, cert_file("server.key")).unwrap();
+    assert_eq!(shown(port), old, "the files fixed are not served");
+    assert_eq!(tls.reloads(Reload::Loaded), 2);
+    assert_eq!(tls.reloads(Reload::Failed), 4);
+    assert_eq!(
+        reloads(port),
+        [
+            "fennec_tls_reloads_total{outcome=\"loaded\"} 2",
+            "fennec_tls_reloads_total{outcome=\"failed\"} 4"
+        ]
+    );
+    let a = ask(&mut before, "/query", &query("put notes {n: 1}"));
+    assert_eq!(a.status, 200, "{}", a.text());
+}

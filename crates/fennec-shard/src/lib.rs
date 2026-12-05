@@ -1009,10 +1009,13 @@ impl Router {
                 continue;
             };
             let router = Arc::clone(self);
+            // As a node's: the pair the files hold now, looked at on this
+            // thread once a second at most and handed to the connection's.
+            let tls = self.cfg.tls.as_deref().map(fennec_http::conn::Tls::served);
             let builder = std::thread::Builder::new().name("fennec-shard".into());
             let spawned =
                 fennec_http::accept::spawn(builder, stream, &self.fail_spawns, move |s| {
-                    router.connection(s, slot);
+                    router.connection(s, slot, tls);
                 });
             // No thread: answered 503 as the ceiling answers, with the
             // router's mark, where it was closed unanswered
@@ -2266,12 +2269,17 @@ impl Router {
     }
 
     /// A client's connection, holding its `slot` under `--max-connections`
-    /// until it ends.
-    fn connection(&self, stream: TcpStream, slot: fennec_http::accept::Slot) {
+    /// until it ends, served `tls` where the router speaks it.
+    fn connection(
+        &self,
+        stream: TcpStream,
+        slot: fennec_http::accept::Slot,
+        tls: Option<fennec_http::conn::Served>,
+    ) {
         let _ = stream.set_nodelay(true);
         // The handshake, where it speaks TLS: on this, the connection's own
         // thread, as a node's.
-        let Some(conn) = Conn::open(stream, self.cfg.tls.as_deref()) else {
+        let Some(conn) = Conn::open(stream, tls) else {
             return;
         };
         // Given back before the socket closes, on every way out, a panic's
@@ -3881,7 +3889,7 @@ impl Router {
         }
         let mut out = fennec_http::metrics::Text::new();
         fennec_http::metrics::head(&mut out);
-        metrics::counters(&mut out);
+        metrics::counters(&mut out, self.cfg.tls.as_deref());
         let seq = {
             let dir = self.read_dir();
             let (by_node, moving) = dir.load_by_node();

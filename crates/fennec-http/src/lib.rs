@@ -546,11 +546,16 @@ impl Server {
 
             let backend = self.backend.clone();
             let cfg = Arc::clone(&self.cfg);
+            // The pair the files hold now, looked at here -- on this
+            // thread, once a second at most -- and handed to the
+            // connection's, so no handshake waits on a look
+            // (docs/design/http.md#renewal). Nothing where it is plain.
+            let tls = self.cfg.tls.as_deref().map(conn::Tls::served);
             let builder = std::thread::Builder::new()
                 .name("fennec-http".into())
                 .stack_size(CONNECTION_STACK);
             let spawned = accept::spawn(builder, stream, &self.fail_spawns, move |stream| {
-                serve_connection(stream, slot, &backend, &cfg);
+                serve_connection(stream, slot, tls, &backend, &cfg);
             });
             // No thread: answered as the ceiling answers, where it was
             // closed unanswered (`accept`'s comment). Its slot went with the
@@ -1098,11 +1103,18 @@ fn streamed(cfg: &Config, imports: bool, head: &http::Head, ceiling: usize) -> b
 
 /// A single connection: reads consecutive requests on a keep-alive
 /// connection, holding its `slot` under `--max-connections` until it ends.
-fn serve_connection(stream: TcpStream, slot: accept::Slot, backend: &Backend, cfg: &Config) {
+fn serve_connection(
+    stream: TcpStream,
+    slot: accept::Slot,
+    tls: Option<conn::Served>,
+    backend: &Backend,
+    cfg: &Config,
+) {
     let _ = stream.set_nodelay(true);
     // The handshake, where it speaks TLS: here, on the connection's own
-    // thread, never the accepting one ([`conn`]).
-    let Some(conn) = conn::Conn::open(stream, cfg.tls.as_deref()) else {
+    // thread, never the accepting one ([`conn`]), with the pair the
+    // accepting one handed it.
+    let Some(conn) = conn::Conn::open(stream, tls) else {
         return;
     };
     // Bound after the socket, so it is given back first, on every way out

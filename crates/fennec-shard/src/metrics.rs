@@ -326,8 +326,9 @@ impl Drop for Connection {
     }
 }
 
-/// The counters' part of a scrape.
-pub fn counters(out: &mut Text) {
+/// The counters' part of a scrape; `tls` the router's pair, whose
+/// renewals it counts.
+pub fn counters(out: &mut Text, tls: Option<&fennec_http::conn::Tls>) {
     out.family(
         "fennec_router_refused_total",
         "counter",
@@ -539,6 +540,7 @@ pub fn counters(out: &mut Text) {
     );
     fennec_http::metrics::connections_refused(out, "fennec_router_connections_refused_total");
     fennec_http::metrics::handshakes_failed(out, "fennec_router_tls_handshakes_failed_total");
+    fennec_http::metrics::tls_reloads(out, "fennec_router_tls_reloads_total", tls);
     // Its clients' requests read through `fennec_http::conn::Paced`, and
     // its answers written through a `Conn`, counted as a node's.
     fennec_http::metrics::client_timeouts(out, "fennec_router_client_timeouts_total");

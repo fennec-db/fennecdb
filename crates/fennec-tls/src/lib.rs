@@ -1899,34 +1899,49 @@ mod tests {
     /// The certificates the HTTPS listeners' tests serve and trust, in
     /// `crates/fennec-http/tests/certs` -- fennec-server's, fennec-shard's
     /// and the JS client's tests read them there too: the server's chain is
-    /// good for `localhost`, `127.0.0.1` and `::1` under `ca.pem`, and
-    /// `other.key` is a key that is not its. `FENNEC_WRITE_CERTS=1 cargo
-    /// test -p fennec-tls http_certs` writes them again (valid 2026 to
-    /// 2126).
+    /// good for `localhost`, `127.0.0.1` and `::1` under `ca.pem`,
+    /// `other.key` is a key that is not its, and `renewed.pem` and
+    /// `renewed.key` are its renewal -- the same names under the same CA, a
+    /// certificate and key of their own -- for the listeners' renewal
+    /// tests. `FENNEC_WRITE_CERTS=1 cargo test -p fennec-tls http_certs`
+    /// writes them again (valid 2026 to 2126).
     #[test]
     fn http_certs() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fennec-http/tests/certs");
+        let names = ["localhost", "127.0.0.1", "::1"];
         if std::env::var_os("FENNEC_WRITE_CERTS").is_some() {
             std::fs::create_dir_all(&dir).unwrap();
             let ca = ca("fennec test CA");
-            let (chain, key) = leaf(&ca, &["localhost", "127.0.0.1", "::1"]);
+            let (chain, key) = leaf(&ca, &names);
             std::fs::write(dir.join("ca.pem"), ca.cert.pem()).unwrap();
             std::fs::write(dir.join("server.pem"), chain).unwrap();
             std::fs::write(dir.join("server.key"), key).unwrap();
             let other = KeyPair::generate().unwrap();
             std::fs::write(dir.join("other.key"), other.serialize_pem()).unwrap();
+            let (chain, key) = leaf(&ca, &names);
+            std::fs::write(dir.join("renewed.pem"), chain).unwrap();
+            std::fs::write(dir.join("renewed.key"), key).unwrap();
         }
         let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
-        let server = Server::from_pem(&read("server.pem"), &read("server.key")).unwrap();
         let ca = Client::trusting(&pem_certs(&read("ca.pem")).unwrap()).unwrap();
-        for name in ["localhost", "127.0.0.1"] {
-            let (port, served) = serve(server.clone(), b"pong");
-            let mut s = dial(&ca, port, name).unwrap();
-            assert_eq!(ping(&mut s), b"pong");
-            served.recv().unwrap().unwrap();
+        for (pem, key) in [("server.pem", "server.key"), ("renewed.pem", "renewed.key")] {
+            let server = Server::from_pem(&read(pem), &read(key)).unwrap();
+            for name in ["localhost", "127.0.0.1"] {
+                let (port, served) = serve(server.clone(), b"pong");
+                let mut s = dial(&ca, port, name).unwrap();
+                assert_eq!(ping(&mut s), b"pong");
+                served.recv().unwrap().unwrap();
+            }
         }
-        let e = Server::from_pem(&read("server.pem"), &read("other.key")).unwrap_err();
-        assert!(e.to_string().contains("KeyMismatch"), "{e}");
+        assert_ne!(read("server.pem"), read("renewed.pem"));
+        for (pem, key) in [
+            ("server.pem", "other.key"),
+            ("server.pem", "renewed.key"),
+            ("renewed.pem", "server.key"),
+        ] {
+            let e = Server::from_pem(&read(pem), &read(key)).unwrap_err();
+            assert!(e.to_string().contains("KeyMismatch"), "{pem} {key}: {e}");
+        }
     }
 
     /// A self-signed certificate's DER, signed with `alg`.

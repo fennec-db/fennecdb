@@ -33,9 +33,9 @@ usage: fennec-shard [options]
                             forwarding there to a node that asks no token
       --tls-cert <pem>      serve clients HTTPS alone, with this certificate
       --tls-key <pem>       chain and its private key, both or neither. Read
-                            at the start: a renewed certificate takes a
-                            restart. A node is asked over TLS where its
-                            address is https://host:port
+                            again as they change, a look a second at most: a
+                            renewal needs no restart. A node is asked over
+                            TLS where its address is https://host:port
       --tls-ca <pem>        the CAs every https:// the router dials is held
                             to -- its nodes, a region's routers, --replica-of
                             and --global -- in place of Mozilla's roots
