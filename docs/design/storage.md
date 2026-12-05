@@ -3354,18 +3354,30 @@ splitmix64 seeded in the test and every component one an `f32` holds
 exactly. `kinds`: the kinds a 1.0 file may hold that `items` leaves out --
 `@unique`, an index over several fields (`@sorted(org, at desc)`), `@geo`,
 `sparse<1000> @inverted`, `@ttl(1d)`, a `json` field, an `int8` index over
-32 dimensions and an unindexed `vector<16, f16>` -- 600 rows in two blocks,
-then the rows of one `org` written over, those of another given one vector
-(one node, the rest its aliases), those of a third deleted: dead versions,
-`del` frames, a graph's tombstones and aliases before the compact, which
-reclaims them and rebuilds the graph. `kinds` runs opened mapped and read
-into memory, to the same pins. It needs `geo` (a build without it refuses
+32 dimensions, an unindexed `vector<16, f16>`, a `float`, a `bytes`, a
+`bool` and a `[text]` field, a null (every seventh row's `float`) and a
+`text collate tr nocase @hash @text` -- 600 rows in two blocks, the second
+in one block with 40 rows of a second collection (a block record, the two
+data records inside it unchecked), then the rows of one `org` written
+over, those of another given one vector (one node, the rest its aliases),
+those of a third deleted: dead versions, `del` frames, a graph's
+tombstones and aliases before the compact, which reclaims them and
+rebuilds the graph. Then the records no row writes: an index added
+(`create index`), a field dropped (its place left in the schema), a
+collection created, written and dropped, and a named statement. So
+between them the corpora write every type tag, 0 to 18, both write ops,
+and every record kind but three. `kinds` runs opened mapped and read into
+memory, to the same pins. It needs `geo` (a build without it refuses
 `@geo` where it is declared), so the build without any feature runs `items`
-alone. Left out: `quant=bit`, which codes nothing before 2 048 vectors and
-whose k-means would add seconds to a debug run; `collate` and `nocase`,
-whose values are stored as written (their tags, 11 and 17, are in the
-compatibility fixtures); named statements, a history and a spill, records
-of their own that no row pays for.
+alone. Left out, and why: a history (kind 8), which only a fork writes --
+a replica promoted, a file restored to a point; a spill (10) and the land
+that takes it (11), which only a block past `SPILL_AT`, 16 MB, writes -- a
+corpus that size would put the debug run past seconds, and
+`tests/spill.rs` holds their mechanics; `quant=bit`, which codes nothing
+before 2 048 vectors and whose k-means would add seconds to a debug run;
+and the other values of a byte the corpora write once in a schema -- a
+`@unique` over several fields, `collate und`, `cosine`'s siblings --
+which change no length.
 
 The HNSW parameters are the corpus's cost, not the defaults: at `m=16,
 ef_construction=200` the debug build linked the 10 000 vectors in 45-54 s
@@ -3409,10 +3421,14 @@ document's id (4), flags (1), level (1), level-0 length (2) and its hash
 half (4, [hnsw.md](hnsw.md#halves)) -- and its lists: 28.2 bytes at `m=8`,
 54.7 at `m=16`.
 
-**`kinds`**: 189 706 bytes written (675 frames: 600 puts, 52 rows written
-again, 23 deleted), 216 917 closed with its graph (27 203 bytes, its
-tombstones' vectors among them) and opened again, 193 330 compacted: 577
-rows at 335.1 bytes each, 40.2 of them the graph's, 4.1 the frame index's.
+**`kinds`**: 235 853 bytes written (736 frames: 641 puts, 66 rows written
+again, 29 deleted; 345 data records, 340 of them inside the block), 263 728
+closed with its graph (27 867 bytes, its tombstones' vectors among them)
+and opened again, 224 309 compacted: 611 rows (571 of `kinds`, 40 of
+`notes`) at 367.1 bytes each, the graph 39.6 a `kinds` row, the frame
+index 4.1 a row. The block's 340 rows go in as a data record each inside
+it, not one a collection: a record head of 3 or 4 bytes a row, 1 320
+bytes, where two records would take 9 (below).
 
 **What is the format's and what is a platform's.** The digests are pinned
 because nothing a platform does reaches these bytes, each found so and held
@@ -3437,7 +3453,18 @@ this table, and by CI's Rosetta job outside pull requests):
   square root, rounded exactly everywhere.
 - A batch links on every core into the graph it would link in turn
   ([hnsw.md](hnsw.md#parallel-linking)): CI's two to four cores and this
-  Mac's eight write the same lists.
+  Mac's eight write the same lists. One core does not: there a batch
+  goes in a node at a time (`insert_batch_by`, `link_pending`), each node
+  linked into the graph of every node before it, where on two cores or
+  more a batch's candidates are found against the graph before the batch
+  -- a graph past 1 024 nodes (`PARALLEL_FROM`) comes out another, as
+  in the browser module, which links on one thread. `items`'s graph is 403 423 bytes linked on one core
+  against 401 799 (the file 1 624 bytes longer closed and compacted, the
+  same on Linux arm64 under `taskset -c 0` and on this Mac under
+  `one_thread`), so both are pinned and the test takes the one the
+  machine's core count gives (`one_core`, read as fennec-core reads it,
+  a container's quota and affinity among it). `kinds`'s graph, under
+  1 024 nodes, is linked a node at a time on any count.
 - A claim counts in pages of `CLAIM_UNIT`, 4 096 bytes, whatever the
   system's page is (16 KiB on Apple silicon, a 64 KiB allocation granularity
   on Windows); nothing in the file reads the system's. Nothing is synced but
@@ -3464,15 +3491,19 @@ this table, and by CI's Rosetta job outside pull requests):
 
 **What a change that moves a length owes.** The new pins in
 `tests/file_bytes.rs`, in the same pull request -- a failure prints every
-pin as it now stands, ready to paste, and the builds without the graph give
-`without_graph` (`cargo test -p fennec-core --no-default-features --features
-std-fs,language --test features file_bytes`) -- and this table's figures,
+pin as it now stands, ready to paste under the field its build and machine
+give: the builds without the graph `without_graph` (`cargo test -p
+fennec-core --no-default-features --features std-fs,language --test
+features file_bytes`), one core `one_core` (`taskset -c 0` on Linux, or
+`docker run --cpus=1`) -- and this table's figures,
 with the reason in the pull request and a line here. A change that moves no
 length but a byte (the digest alone) owes the same. Mutated, the test fails
 where it should: a graph record's document ids always 8 bytes moved the
 graph 40 000 bytes and every length after the close; the closing mark
 claiming 2 rather than 1 moved no length and no part, and the digests
-caught it.
+caught it; a `float` and a null each written a byte longer, the readers
+left as they were -- which passed before `kinds` held either -- moved
+`kinds`'s file 605 bytes as written.
 
 **Overheads a row that look cuttable**, measured here and left for the
 owner, not cut: after 1.0 the document's and the frame's cannot be cut
@@ -3496,3 +3527,8 @@ past.
   where `2m` up to 254 fits a byte; an alias's document and the aliases'
   count are 8 bytes whatever the widths: up to 4 bytes a node of the 40
   here.
+- A block across collections writes each row as a data record of its own
+  inside it, one frame each: a record head of 3 or 4 bytes a row (`kinds`'s
+  340 rows, 1 320 bytes, where a record a collection would take 9). Not
+  frozen: a block's inner data record is applied as any is, frame by
+  frame (`apply_frames`), so a writer may group them after 1.0.
