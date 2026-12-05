@@ -202,55 +202,55 @@ impl Watch {
 
     /// The files read as they are, `seen`: served where they are a pair
     /// other than the one served, the one served kept where they are not --
-    /// said in the log and counted once a change, never once a look.
+    /// said in the log and counted once a change, never once a look: a
+    /// look judges the same stamps again only where they could not be read.
     fn judge(&mut self, seen: Seen, counts: &[AtomicU64; 2]) {
         let fresh = seen != self.judged;
         self.judged = seen;
-        let (cert, key) = match read(&self.cert, &self.key) {
-            Ok(pair) => pair,
+        let refused = match read(&self.cert, &self.key) {
             // An error reading says nothing of what the files hold -- a
             // process out of descriptors, a file renamed away as it was
             // opened -- so they are read again at every look until they
-            // read, said and counted once.
+            // read.
             Err(e) => {
                 self.unread = true;
-                if fresh {
-                    self.refused(counts, &e, "read again at each look until they read");
+                (e, "read again at each look until they read")
+            }
+            Ok((cert, key)) => {
+                self.unread = false;
+                let digest = digest(&cert, &key);
+                if digest == self.digest {
+                    return;
                 }
-                return;
+                match serving(&cert, &key) {
+                    Ok(server) => {
+                        self.server = server;
+                        self.digest = digest;
+                        counts[Reload::Loaded as usize].fetch_add(1, Ordering::Relaxed);
+                        crate::log!(
+                            "--tls-cert {} and --tls-key {} changed: the pair they hold is \
+                             served to the connections accepted from now on, those open \
+                             keeping theirs",
+                            self.cert.display(),
+                            self.key.display()
+                        );
+                        return;
+                    }
+                    Err(e) => (e.to_string(), "read again when they next change"),
+                }
             }
         };
-        self.unread = false;
-        let digest = digest(&cert, &key);
-        if digest == self.digest {
-            return;
+        if fresh {
+            let (e, again) = refused;
+            counts[Reload::Failed as usize].fetch_add(1, Ordering::Relaxed);
+            crate::log!(
+                "--tls-cert {} and --tls-key {} changed, and cannot be served: {e}. The pair \
+                 read before is served still; they are {again} (counted in /_metrics as a \
+                 failed reload)",
+                self.cert.display(),
+                self.key.display()
+            );
         }
-        match serving(&cert, &key) {
-            Ok(server) => {
-                self.server = server;
-                self.digest = digest;
-                counts[Reload::Loaded as usize].fetch_add(1, Ordering::Relaxed);
-                crate::log!(
-                    "--tls-cert {} and --tls-key {} changed: the pair they hold is served to \
-                     the connections accepted from now on, those open keeping theirs",
-                    self.cert.display(),
-                    self.key.display()
-                );
-            }
-            Err(e) if fresh => self.refused(counts, &e, "read again when they next change"),
-            Err(_) => {}
-        }
-    }
-
-    /// A change that cannot be served, counted and said.
-    fn refused(&self, counts: &[AtomicU64; 2], e: &dyn std::fmt::Display, again: &str) {
-        counts[Reload::Failed as usize].fetch_add(1, Ordering::Relaxed);
-        crate::log!(
-            "--tls-cert {} and --tls-key {} changed, and cannot be served: {e}. The pair read \
-             before is served still; they are {again} (counted in /_metrics as a failed reload)",
-            self.cert.display(),
-            self.key.display()
-        );
     }
 }
 

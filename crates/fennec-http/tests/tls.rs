@@ -974,7 +974,7 @@ fn a_broken_renewal_keeps_the_old_certificate() {
     std::fs::remove_file(&key).unwrap();
     assert_eq!(shown(port), new);
     assert_eq!(shown(port), new);
-    assert_eq!(tls.reloads(Reload::Failed), 4);
+    assert_eq!(tls.reloads(Reload::Failed), 4, "an unread pair counted a look");
     // The key the certificate's: the pair is served.
     std::fs::write(&key, cert_file("server.key")).unwrap();
     assert_eq!(shown(port), old, "the files fixed are not served");
