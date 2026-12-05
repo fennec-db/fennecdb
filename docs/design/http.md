@@ -2699,7 +2699,19 @@ while connections come; a read and a parse once a change. A plain accept
 takes nothing more: `cfg.tls` is `None`, the `Option` the connection's
 thread tested before is tested on the accepting one, and the connection's
 closure carries an `Option<Served>` -- 24 bytes in the allocation it had,
-none without the `tls` feature, where `Served` is an empty enum. RENEWAL_COST
+none without the `tls` feature, where `Served` is an empty enum.
+Measured against main's tree in turns (`make tls-bench BASE=<main's
+fennec-server>`, which holds HTTPS to the base too since; macOS arm64,
+seven rounds, each begun under a 1-minute load of 2.5 beside other
+builds, its turns at 2.3 to 3.5, rotated; medians, main's first): a
+connection a request over TLS -- a full handshake each -- 15 063 /
+15 425 a second, main's rounds 14 578 to 15 627 and this tree's 15 194
+to 15 519, within what a run moves by; kept alive over TLS 146 097 /
+146 630 requests a second at a p50 of 23.3 / 23.2 us; plain HTTP 35 773
+/ 35 746 connections and 152 598 / 152 438 requests a second at 21.3 /
+21.2 us. `fennec-server`, release, macOS arm64, 7 372 288 -> 7 388 816
+bytes: 2 880 of code, 335 of strings and 464 of unwind tables, which
+took one more 16 KB page; `fennec-shard` 6 312 224 -> 6 312 240.
 
 *Held by* fennec-http's `a_renewed_certificate_is_served_without_a_restart`
 (a secret volume's `..data` swapped and certbot's links retargeted on
