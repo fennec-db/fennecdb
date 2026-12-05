@@ -38,7 +38,6 @@ use std::time::{Duration, Instant};
 
 const FIELDS: usize = 10;
 const FIELD_LEN: usize = 100;
-const PG_URL: &str = "host=127.0.0.1 port=55434 user=postgres password=fennec dbname=ycsb";
 const DOCKER_SERVER: &str = "fennecrt-server";
 const DOCKER_PG: &str = "fennecrt-pg";
 
@@ -139,6 +138,9 @@ fn docker(args: &[&str]) -> bool {
 // ---- fennec-server
 
 struct Fennec {
+    /// The port of the server started last: natively one the system
+    /// picks, said on its stderr; in Docker one Docker publishes it on,
+    /// read back. Each start's own, before anything is timed.
     port: u16,
     file: PathBuf,
     docker: Option<String>,
@@ -150,22 +152,21 @@ impl Fennec {
         self.stop();
         let Some(image) = &self.docker else {
             let bin = std::env::var("FENNEC_SERVER").unwrap_or_default();
-            let child = std::process::Command::new(if bin.is_empty() {
-                concat!(
+            let bin = match bin.is_empty() {
+                true => concat!(
                     env!("CARGO_MANIFEST_DIR"),
                     "/../../target/timing/release/fennec-server"
-                )
-            } else {
-                &bin
-            })
-            .args(["--http", &format!("127.0.0.1:{}", self.port)])
-            .args(["--file", self.file.to_str().unwrap(), "--no-checkpoint"])
-            .args(["--sync", sync])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("fennec-server built with --features timing (make roundtrip-bench)");
-            self.proc = Some(http::Server::from_child(child));
+                ),
+                false => &bin,
+            };
+            let server = http::start_at(
+                std::path::Path::new(bin),
+                &self.file,
+                "fennec-server built with --features timing (make roundtrip-bench)",
+                &["--sync", sync],
+            );
+            self.port = server.port();
+            self.proc = Some(server);
             self.wait();
             return;
         };
@@ -175,7 +176,7 @@ impl Fennec {
             "--name",
             DOCKER_SERVER,
             "-p",
-            &format!("127.0.0.1:{}:8080", self.port),
+            "127.0.0.1::8080",
             "-v",
             &format!("{DOCKER_SERVER}:/data"),
             image,
@@ -188,6 +189,7 @@ impl Fennec {
             "--sync",
             sync,
         ]));
+        self.port = http::published(DOCKER_SERVER, 8080);
         self.wait();
     }
 
@@ -531,7 +533,9 @@ fn report(
 
 // ---- PostgreSQL
 
-fn pg_start(records: u64) {
+/// PostgreSQL 17 in Docker, loaded with `records`: the address it is
+/// reached at, on the port Docker published it on.
+fn pg_start(records: u64) -> String {
     docker(&["rm", "-f", "-v", DOCKER_PG]);
     docker(&["volume", "rm", "-f", DOCKER_PG]);
     assert!(docker(&[
@@ -544,7 +548,7 @@ fn pg_start(records: u64) {
         "-e",
         "POSTGRES_DB=ycsb",
         "-p",
-        "127.0.0.1:55434:5432",
+        "127.0.0.1::5432",
         "--shm-size=1g",
         "-v",
         &format!("{DOCKER_PG}:/var/lib/postgresql/data"),
@@ -558,15 +562,19 @@ fn pg_start(records: u64) {
         "-c",
         "shared_preload_libraries=pg_stat_statements",
     ]));
+    let url = format!(
+        "host=127.0.0.1 port={} user=postgres password=fennec dbname=ycsb",
+        http::published(DOCKER_PG, 5432)
+    );
     let until = Instant::now() + Duration::from_secs(120);
     let mut c = loop {
         // The image's entrypoint starts the server twice: wait for the
         // second, the one that stays.
         std::thread::sleep(Duration::from_secs(1));
-        if let Ok(mut c) = postgres::Client::connect(PG_URL, postgres::NoTls) {
+        if let Ok(mut c) = postgres::Client::connect(&url, postgres::NoTls) {
             if c.simple_query("select 1").is_ok() {
                 std::thread::sleep(Duration::from_secs(3));
-                if let Ok(c) = postgres::Client::connect(PG_URL, postgres::NoTls) {
+                if let Ok(c) = postgres::Client::connect(&url, postgres::NoTls) {
                     break c;
                 }
             }
@@ -595,11 +603,12 @@ fn pg_start(records: u64) {
     w.finish().unwrap();
     c.batch_execute("VACUUM ANALYZE usertable").unwrap();
     c.batch_execute("CHECKPOINT").unwrap();
+    url
 }
 
-fn run_pg(cfg: &Config, sync: &str) {
+fn run_pg(cfg: &Config, sync: &str, url: &str) {
     let durable = sync == "always";
-    let mut c = postgres::Client::connect(PG_URL, postgres::NoTls).unwrap();
+    let mut c = postgres::Client::connect(url, postgres::NoTls).unwrap();
     c.batch_execute(if durable {
         "SET synchronous_commit = on"
     } else {
@@ -621,7 +630,7 @@ fn run_pg(cfg: &Config, sync: &str) {
         c.query_one(&read, &[&k]).unwrap();
     }
     let values: Vec<String> = (0..256).map(|_| rng.value()).collect();
-    let mut admin = postgres::Client::connect(PG_URL, postgres::NoTls).unwrap();
+    let mut admin = postgres::Client::connect(url, postgres::NoTls).unwrap();
     for op in &cfg.ops_list {
         let op = op.as_str();
         let scan: Option<i64> = op.strip_prefix("scan").map(|n| n.parse().unwrap());
@@ -802,7 +811,7 @@ fn main() {
         match sys.as_str() {
             "server" | "server-docker" => {
                 let mut f = Fennec {
-                    port: http::free_port(),
+                    port: 0,
                     file: std::env::temp_dir()
                         .join(format!("roundtrip-{}.fennec", std::process::id())),
                     docker: (sys == "server-docker").then(|| image.clone()),
@@ -815,9 +824,9 @@ fn main() {
                 drop(f);
             }
             "pg" => {
-                pg_start(cfg.records);
+                let url = pg_start(cfg.records);
                 for m in &modes {
-                    run_pg(&cfg, m);
+                    run_pg(&cfg, m, &url);
                 }
                 docker(&["rm", "-f", "-v", DOCKER_PG]);
                 docker(&["volume", "rm", "-f", DOCKER_PG]);

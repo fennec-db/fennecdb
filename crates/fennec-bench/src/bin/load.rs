@@ -320,9 +320,8 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("load.fennec");
     let _ = std::fs::remove_file(&file);
-    let http_port = http::free_port();
-    let _server = http::start_fennec(&file, http_port, "load-bench", &[]);
-    let http_addr = format!("127.0.0.1:{http_port}");
+    let _server = http::start_fennec(&file, "load-bench", &[]);
+    let http_addr = _server.addr().to_string();
     let pg_url = std::env::var("FENNECBENCH_PG").unwrap_or_else(|_| {
         "host=127.0.0.1 port=55432 user=postgres password=fennec dbname=fennecbench".into()
     });

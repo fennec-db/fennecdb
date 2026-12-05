@@ -207,25 +207,11 @@ fn main() {
         2 * transfers,
         t.elapsed().as_secs_f64()
     );
-    let port = http::free_port();
     let server = match std::env::var("FENNEC_SERVER") {
-        Ok(bin) => {
-            let child = std::process::Command::new(&bin)
-                .args(["--http", &format!("127.0.0.1:{port}")])
-                .args(["--file", file.to_str().unwrap(), "--no-checkpoint"])
-                .args(["--sync", "250"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap_or_else(|e| panic!("{bin}: {e}"));
-            while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            http::Server::from_child(child)
-        }
-        Err(_) => http::start_fennec(&file, port, "recon-bench", &["--sync", "250"]),
+        Ok(bin) => http::start_at(Path::new(&bin), &file, &bin, &["--sync", "250"]),
+        Err(_) => http::start_fennec(&file, "recon-bench", &["--sync", "250"]),
     };
-    let addr = format!("127.0.0.1:{port}");
+    let addr = server.addr().to_string();
     // The indexes a snapshot reads, and the `@unique` one a transfer's
     // entries are asked against, built before anything is timed: the
     // first write over a million entries builds that one under the write

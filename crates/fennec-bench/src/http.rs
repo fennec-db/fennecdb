@@ -13,8 +13,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::OnceLock;
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The `Authorization` line every request of this process carries, set
@@ -413,26 +413,186 @@ fn write_f32(s: &mut String, x: f32) {
     let _ = write!(s, "{x}");
 }
 
-pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// How long a server this module starts has to say it listens, and a
+/// container's port to be read back: the bound the connect loop before
+/// them had.
+const STARTS_WITHIN: Duration = Duration::from_secs(120);
+
+/// A port the system picked, held by a listener of this process's until
+/// what is to listen on it starts ([`Held::take`]): a container whose
+/// address is fixed before it binds, as docs/design/conventions.md#ports
+/// allows -- one a bench starts inside what it times, where a `docker port`
+/// read back would be timed with it, or starts again under clients that
+/// keep its address, where Docker would pick another port at each start.
+/// Nothing connects to the stand-in: nothing but this process knows its
+/// port while it holds it.
+pub struct Held {
+    port: u16,
+    listener: Option<TcpListener>,
 }
 
-/// fennec-server, killed when dropped.
-pub struct Server(Child);
+impl Held {
+    /// A port the system picks, held from now.
+    pub fn pick() -> Held {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Held {
+            port: listener.local_addr().unwrap().port(),
+            listener: Some(listener),
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Lets go of the port for what starts on it now, and says which.
+    pub fn take(&mut self) -> u16 {
+        self.listener = None;
+        self.port
+    }
+
+    /// Holds the port again once what listened on it is gone -- or
+    /// another the system picks, where something took it meanwhile: the
+    /// next start's either way.
+    pub fn hold(&mut self) {
+        if self.listener.is_none() {
+            let listener = TcpListener::bind(("127.0.0.1", self.port))
+                .or_else(|_| TcpListener::bind("127.0.0.1:0"))
+                .unwrap();
+            self.port = listener.local_addr().unwrap().port();
+            self.listener = Some(listener);
+        }
+    }
+}
+
+/// The host port Docker published `container`'s `port` on: a container a
+/// bench starts asks for one Docker picks (`-p 127.0.0.1::<port>`), and
+/// this reads it back, within [`STARTS_WITHIN`]. Called after the start,
+/// before anything is timed.
+pub fn published(container: &str, port: u16) -> u16 {
+    try_published(container, port, STARTS_WITHIN).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// [`published`] within `within`, or what Docker said instead.
+pub fn try_published(container: &str, port: u16, within: Duration) -> Result<u16, String> {
+    let until = Instant::now() + within;
+    loop {
+        let out = Command::new("docker")
+            .args(["port", container, &format!("{port}/tcp")])
+            .output();
+        // "127.0.0.1:49153": the address it is published on.
+        let said = out
+            .as_ref()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                let text = String::from_utf8_lossy(&o.stdout);
+                text.lines().next()?.rsplit_once(':')?.1.trim().parse().ok()
+            });
+        if let Some(p) = said {
+            return Ok(p);
+        }
+        if Instant::now() >= until {
+            let why = match out {
+                Ok(o) => format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+                Err(e) => e.to_string(),
+            };
+            return Err(format!(
+                "docker port {container} {port}/tcp: {}",
+                why.trim()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// fennec-server, killed when dropped, and the address it said it listens
+/// on.
+pub struct Server {
+    child: Child,
+    addr: String,
+}
+
 impl Server {
-    /// A server started elsewhere, killed when dropped as one this module
-    /// started.
-    pub fn from_child(child: Child) -> Server {
-        Server(child)
+    /// `cmd`, a fennec-server told `--http 127.0.0.1:0`, started and its
+    /// stderr read to its `listening on: http://<address>` line within
+    /// [`STARTS_WITHIN`], as the tests find theirs
+    /// (docs/design/conventions.md#ports); the rest of its stderr read off
+    /// on a thread of its own, since a server writing into a pipe nobody
+    /// reads stops once the pipe is full. One that ends first, or says
+    /// nothing in time, is a panic with every line it wrote. `hint` follows
+    /// a binary that cannot be started.
+    pub fn listening(cmd: &mut Command, hint: &str) -> Server {
+        let mut child = cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| {
+                panic!("{}: {e} -- {hint}", Path::new(cmd.get_program()).display())
+            });
+        let mut err = BufReader::new(child.stderr.take().unwrap());
+        let (lines, said) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                if !matches!(err.read_until(b'\n', &mut line), Ok(n) if n > 0) {
+                    return;
+                }
+                let text = String::from_utf8_lossy(&line).into_owned();
+                let listening = text.contains(LISTENING);
+                if lines.send(text).is_err() || listening {
+                    break;
+                }
+            }
+            let _ = std::io::copy(&mut err, &mut std::io::sink());
+        });
+        let mut server = Server {
+            child,
+            addr: String::new(),
+        };
+        // "fennec-http 0.2.0 listening on: http://127.0.0.1:54321  [no auth]"
+        let until = Instant::now() + STARTS_WITHIN;
+        let mut wrote = String::new();
+        loop {
+            match said.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(line) => match line.split_once(LISTENING) {
+                    Some((_, rest)) => {
+                        server.addr = rest.split_whitespace().next().unwrap_or("").into();
+                        return server;
+                    }
+                    None => wrote.push_str(&line),
+                },
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+                    "fennec-server said nothing of listening within {} s; it wrote:\n{wrote}",
+                    STARTS_WITHIN.as_secs()
+                ),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let status = server.child.wait();
+                    panic!(
+                        "fennec-server ended before it listened ({status:?}); it wrote:\n{wrote}"
+                    )
+                }
+            }
+        }
+    }
+
+    /// `127.0.0.1:<port>`, as its line said.
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    pub fn port(&self) -> u16 {
+        self.addr.rsplit_once(':').unwrap().1.parse().unwrap()
     }
 
     /// Its process id, to read its resident set by.
     pub fn pid(&self) -> u32 {
-        self.0.id()
+        self.child.id()
     }
 
     /// Stops it as a supervisor does, with SIGTERM, and waits for it: its
@@ -440,21 +600,23 @@ impl Server {
     /// <ms>` loses those of the last interval.
     pub fn terminate(mut self) {
         let _ = Command::new("kill")
-            .args(["-TERM", &self.0.id().to_string()])
+            .args(["-TERM", &self.child.id().to_string()])
             .status();
-        let _ = self.0.wait();
+        let _ = self.child.wait();
     }
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
-/// fennec-server over `file`, its HTTP on `http`, with `extra` flags;
-/// `target` names the make target that builds it.
-pub fn start_fennec(file: &Path, http: u16, target: &str, extra: &[&str]) -> Server {
+const LISTENING: &str = "listening on: http://";
+
+/// fennec-server over `file`, on a port the system picks, with `extra`
+/// flags; `target` names the make target that builds it.
+pub fn start_fennec(file: &Path, target: &str, extra: &[&str]) -> Server {
     // `FENNECBENCH_SERVER` names another build -- one with `--features
     // timing`, or another commit's -- to hold beside this one.
     let bin = std::env::var_os("FENNECBENCH_SERVER")
@@ -462,19 +624,17 @@ pub fn start_fennec(file: &Path, http: u16, target: &str, extra: &[&str]) -> Ser
         .unwrap_or_else(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/fennec-server")
         });
-    let child = Command::new(&bin)
-        .args(["--http", &format!("127.0.0.1:{http}")])
-        .args(["--file", file.to_str().unwrap(), "--no-checkpoint"])
-        .args(extra)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap_or_else(|e| panic!("{}: {e} -- make {target} builds it", bin.display()));
-    let server = Server(child);
-    let until = Instant::now() + Duration::from_secs(120);
-    while TcpStream::connect(("127.0.0.1", http)).is_err() {
-        assert!(Instant::now() < until, "fennec-server did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    server
+    start_at(&bin, file, &format!("make {target} builds it"), extra)
+}
+
+/// `bin` over `file` with `--no-checkpoint` and `extra` flags, on a port
+/// the system picks; `hint` follows a binary that cannot be started.
+pub fn start_at(bin: &Path, file: &Path, hint: &str, extra: &[&str]) -> Server {
+    Server::listening(
+        Command::new(bin)
+            .args(["--http", "127.0.0.1:0"])
+            .args(["--file", file.to_str().unwrap(), "--no-checkpoint"])
+            .args(extra),
+        hint,
+    )
 }
