@@ -19,6 +19,7 @@ import http.server
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import socketserver
@@ -138,11 +139,64 @@ def executable(which):
     return exe
 
 
+WARMED = set()
+
+
+def warm(exe, mark):
+    """A browser's own files read once before it first starts, as
+    web/browser/run.mjs's `warm` reads them (docs/design/conventions.md
+    #browsers): started cold, a browser faults its binary in a page and a
+    readahead at a time, and on a fresh runner's disk its first launch has
+    spent 5 to 20 s of it, inside the first step's bound. A directory that
+    is not the browser's own -- a wrapper script's, /usr/bin's -- holds
+    none of `mark`'s files and is passed over; an `.app` is read whole, its
+    resources being in its framework."""
+    real = os.path.realpath(exe)
+    app = re.match(r"(.*?\.app)/", real)
+    root = app.group(1) if app else os.path.dirname(real)
+    if root in WARMED:
+        return
+    WARMED.add(root)
+    if not app and not any(n.endswith(mark) for n in os.listdir(root)):
+        return
+    for d, _, names in os.walk(root):
+        for n in names:
+            path = os.path.join(d, n)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as f:
+                    while f.read(1 << 20):
+                        pass
+            except OSError:
+                continue  # not ours to read, and so not the browser's either
+
+
+def ends_on_signals():
+    """SIGTERM and SIGHUP end this process as Ctrl-C does, through its
+    `finally`s, which stop the browser. `launch` starts the browser in a
+    session of its own, which a signal to this process's group --
+    bench_smoke.py's stop of a step, a closed terminal -- does not reach:
+    ended by the default handler, the harness left it running, its profile
+    held. A second signal while the `finally`s run is let pass, so that
+    they stop the browser whole. Set from the main thread, where `launch`
+    is called."""
+    def end(sig, _):
+        for s in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        sys.exit(128 + sig)
+
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, end)
+
+
 def launch(url, profile, which=None):
-    """`url` opened in a browser, its profile in `profile`: the process,
-    the leader of a session of its own so that `stop` ends every process it
-    started, or None for Safari, which `open` hands the URL to and which is
-    left open."""
+    """`url` opened in a browser, its profile in `profile`, its files read
+    first (`warm`): the process, the leader of a session of its own so that
+    `stop` ends every process it started -- and this process's end by a
+    signal stops it (`ends_on_signals`) -- or None for Safari, which `open`
+    hands the URL to and which is left open."""
     which = (which or os.environ.get("BROWSER", "chrome")).lower()
     if which == "safari":
         if platform.system() != "Darwin":
@@ -150,6 +204,8 @@ def launch(url, profile, which=None):
         subprocess.run(["open", "-a", "Safari", url], check=True)
         return None
     exe = executable(which)
+    warm(exe, "omni.ja" if which == "firefox" else ".pak")
+    ends_on_signals()
     if which == "firefox":
         with open(os.path.join(profile, "user.js"), "w") as f:
             for k, v in FIREFOX_PREFS.items():
