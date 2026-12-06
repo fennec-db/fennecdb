@@ -6002,11 +6002,17 @@ How each figure is counted.
   the change to the studio's files weighs, and a change of the compressor
   reads `0` in it, both sides being the head's gzip -- that one moves
   `fennec-server`'s row, and the test job holds the figure itself to its
-  budget. A base the head's script does not count -- one lacking a file it
-  lists, or whose page names one it does not, as a pull request moving a
-  module between `studio/` and `web/` or taking one out leaves it -- has no
-  figure: the log says which tree and which file, the row reads `--`, and
-  nothing fails. So it reads on a machine with no `rustc`.
+  budget. A file the script lists and the base lacks is the pull request's
+  own, the case the row is for: where the base's page does not name it, the
+  base is counted by what it has -- an empty file stands in the count's
+  folder for the script to read, and is no entry of what is added up -- so
+  a view fetched as it opens reads `0` and a module added to the first load
+  reads its bytes. A base the head's script does not count -- one whose
+  page names a file the script does not list, or one the base does not
+  hold where the script reads it, as a pull request taking a module out or
+  moving one between `studio/` and `web/` leaves it -- has no figure: the
+  log says which tree and which file, the row reads `--`, and nothing
+  fails. So it reads on a machine with no `rustc`.
 
 That a bigger binary shows. `test_size_report.py` holds the table over
 figures and no build: each artifact's row, the noise mark at 307 bytes and

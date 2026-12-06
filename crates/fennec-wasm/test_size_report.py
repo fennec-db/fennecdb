@@ -17,8 +17,9 @@ code beside its file; a build for a triple, the library with `jni` where
 ffi-sizes.sh gives it; the package packed in a copy of web/ laid out as the
 Makefile's `wasm` leaves it; the studio counted by site/build.py's rule
 over either tree, what this tree's build script embeds of it (the one
-build here, of that script, where there is a rustc), and a tree the script
-does not count said and left out; both sides built by their own toolchain file, a lane a
+build here, of that script, where there is a rustc), a base lacking a file
+the head adds counted by what it has, and a tree the script does not count
+said and left out; both sides built by their own toolchain file, a lane a
 profile, as many at once as asked; the module's names kept by a flag and
 never by a profile, and the head's module held to the one `make wasm`
 builds; the job named in every text as ci.yml names it.
@@ -683,17 +684,59 @@ class Studio(unittest.TestCase):
     def test_a_tree_with_no_studio_has_no_figure(self):
         self.assertIsNone(size.first_load(tree(self, files={"web/client.js": "x"})))
 
-    def test_a_tree_lacking_a_file_the_script_lists_is_said_and_has_no_figure(self):
+    def test_a_tree_lacking_a_file_its_page_names_is_said_and_has_no_figure(self):
         # A base whose module the pull request moved from studio/ to web/.
+        # The mark is no part of a first load: lacking it is not said.
         with open(os.path.join(size.ROOT, "web", "http.js"), "rb") as f:
             moved = f.read()
         root = self.studio(**{"web/http.js": None, "studio/http.js": moved, "site/mark.svg": None})
         self.assertEqual(self.said(root), "studio's first load is not counted: "
-                         f"{os.path.realpath(root)} has no site/mark.svg, web/http.js, "
-                         "which this tree's crates/fennec-http/build.rs lists\n")
-        # site/build.py itself refuses such a tree, as it refuses its own.
+                         f"{os.path.realpath(root)} has no web/http.js, where this tree's "
+                         "crates/fennec-http/build.rs reads what its page names\n")
+        # site/build.py itself refuses such a tree.
         with self.assertRaises(SystemExit):
             self.site.studio_gz_bytes(root)
+
+    def test_this_tree_lacking_any_file_its_script_lists_is_refused(self):
+        # Its own tree is the one a server is built from: no build of it
+        # reads a file that is not there, whatever the page names.
+        root = self.studio(**{"studio/admin.js": None})
+        with mock.patch.object(self.site, "REPO", root), mock.patch.object(self.site.subprocess, "run", no_build), \
+                self.assertRaises(self.site.Uncounted) as refused:
+            self.site.studio_sent(root)
+        self.assertEqual(str(refused.exception), f"{os.path.realpath(root)} has no studio/admin.js, "
+                         "which this tree's crates/fennec-http/build.rs lists")
+
+    @unittest.skipUnless(RUSTC, "no rustc here")
+    def test_a_tree_lacking_a_file_its_page_does_not_name_is_counted_by_what_it_has(self):
+        # The base of a pull request that adds a module to the first load,
+        # a view fetched as it opens and a font: the row is for that pull
+        # request, and its base is counted without the three.
+        with open(os.path.join(size.ROOT, "studio", "index.html"), "rb") as f:
+            page = f.read()
+        named = b'<link rel="modulepreload" href="grid.js">\n'
+        self.assertIn(named, page)
+        root = self.studio(**{"studio/index.html": page.replace(named, b""), "studio/grid.js": None,
+                              "studio/admin.js": None, "site/fonts/plex-mono-500-latin.woff2": None})
+        walk = lambda: sorted(os.path.join(at, name) for at, dirs, files in os.walk(root) for name in dirs + files)
+        before, err = walk(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            head, base = size.first_load(size.ROOT), size.first_load(root)
+        self.assertEqual(err.getvalue(), "")
+        # What it lacks is no file of its count, and no other file's bytes
+        # moved but its page's, a line shorter.
+        here, there = self.site.studio_sent(size.ROOT), self.site.studio_sent(root)
+        self.assertEqual(set(here) - set(there), {"grid.js", "admin.js", "plex-mono-500.woff2"})
+        self.assertEqual({name for name in there if there[name] != here[name]}, {"index.html"})
+        # The module the head's page names is the difference: the view and
+        # the font are on neither side's first load.
+        self.assertEqual(head - base, here["grid.js"] + here["index.html"] - there["index.html"])
+        self.assertGreater(here["grid.js"], 1000)
+        row = rows(size.weighed(weighing(studio=head), weighing(studio=base), "main", WHERE))
+        self.assertEqual(row["studio's first load, as `fennec-server` sends it"],
+                         [size.spaced(head), size.spaced(base), "+" + size.spaced(head - base), ""])
+        # The stand-ins are the count's own folder's, never the tree's.
+        self.assertEqual(walk(), before)
 
     def test_a_tree_whose_page_names_a_file_the_script_does_not_list_is_said_and_has_no_figure(self):
         # A base whose module the pull request took out of the studio.

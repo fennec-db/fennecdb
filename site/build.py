@@ -1546,11 +1546,13 @@ _STUDIO_SENT = {}
 
 
 class Uncounted(SystemExit):
-    """A tree whose first load this tree's build script does not count: it
-    lacks a file the script lists, or its page names one the script does
-    not. It ends a build of the site as any refusal does; the size report
-    (crates/fennec-wasm/size_report.py), counting a pull request's base by
-    the head's script, catches it, says it and counts that side as absent."""
+    """A tree whose first load this tree's build script does not count: its
+    page names a file the script does not list, or one the tree does not
+    hold where the script reads it; and this tree itself, lacking any file
+    the script lists. It ends a build of the site as any refusal does; the
+    size report (crates/fennec-wasm/size_report.py), counting a pull
+    request's base by the head's script, catches it, says it and counts
+    that side as absent."""
 
 
 def studio_listed():
@@ -1579,14 +1581,22 @@ def studio_sent(repo=REPO):
     base too, which may be from before there was one: it runs in a folder
     of this build's laid out as a repository, its own sources this tree's
     and the files it lists copies of `repo`'s, so nothing is written into
-    the tree counted. A tree lacking a file it lists is [`Uncounted`]."""
+    the tree counted.
+
+    A file it lists that another tree lacks is no entry of the answer: the
+    base of a pull request adding a file to the studio is counted by what
+    it has, an empty file standing in the folder for the script to read.
+    [`studio_gz_bytes`] refuses a tree whose page names such a file before
+    anything is built. This tree lacking one is [`Uncounted`]: no server is
+    built from it."""
     repo = os.path.realpath(repo)
     if repo in _STUDIO_SENT:
         return _STUDIO_SENT[repo]
     listed, sources = studio_listed()
-    lacks = sorted(f for f in listed.values() if not os.path.isfile(os.path.join(repo, f)))
-    if lacks:
-        raise Uncounted(f"{repo} has no {', '.join(lacks)}, which this tree's crates/fennec-http/build.rs lists")
+    lacks = sorted(name for name, file in listed.items() if not os.path.isfile(os.path.join(repo, file)))
+    if lacks and repo == os.path.realpath(REPO):
+        raise Uncounted(f"{repo} has no {', '.join(sorted(listed[name] for name in lacks))}, "
+                        "which this tree's crates/fennec-http/build.rs lists")
     home = os.path.expanduser("~/.cargo/bin/rustc")
     rustc = home if os.path.exists(home) else shutil.which("rustc")
     sent = None
@@ -1601,10 +1611,17 @@ def studio_sent(repo=REPO):
             raise SystemExit(f"rustc failed on crates/fennec-http/build.rs:\n{built.stderr}")
         tree = os.path.join(work, "tree")
         crate = os.path.join(tree, "crates", "fennec-http")
-        for held, names, to in ((STUDIO_CRATE, sources, crate), (repo, listed.values(), tree)):
-            for name in names:
-                os.makedirs(os.path.dirname(os.path.join(to, name)), exist_ok=True)
-                shutil.copyfile(os.path.join(held, name), os.path.join(to, name))
+        copies = [(os.path.join(STUDIO_CRATE, source), os.path.join(crate, source)) for source in sources]
+        copies += [(None if name in lacks else os.path.join(repo, file), os.path.join(tree, file))
+                   for name, file in listed.items()]
+        for held, to in copies:
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            if held:
+                shutil.copyfile(held, to)
+            else:
+                # The script reads every file it lists: an empty one where
+                # the tree has none, left out of the answer below.
+                open(to, "wb").close()
         out = os.path.join(work, "out")
         env = {**os.environ, "OUT_DIR": out, "CARGO_FEATURE_STUDIO": "1", "CARGO_MANIFEST_DIR": crate}
         ran = subprocess.run([exe], cwd=crate, env=env, capture_output=True, text=True)
@@ -1616,6 +1633,8 @@ def studio_sent(repo=REPO):
         if set(sent) != set(listed):
             raise SystemExit("crates/fennec-http/build.rs embeds other files than site/build.py reads from its list: "
                              + ", ".join(sorted(set(sent) ^ set(listed))))
+        for name in lacks:
+            del sent[name]
     _STUDIO_SENT[repo] = sent
     return sent
 
@@ -1628,14 +1647,23 @@ def studio_gz_bytes(repo=REPO):
     rustc. `repo` is the tree counted: the size report counts a pull
     request's base by this one rule too, this tree's build script over that
     tree's files. A page naming a file the script does not list is
-    [`Uncounted`], as a tree lacking one it lists is."""
+    [`Uncounted`], and so is one naming a file its tree does not hold where
+    the script reads it, as the base of a pull request moving a module is;
+    a file the tree lacks and its page does not name is no part of its
+    first load, and the tree is counted without it ([`studio_sent`])."""
     with open(os.path.join(repo, "studio", "index.html"), encoding="utf-8") as f:
         page = f.read()
     names = re.findall(r'<link rel="(?:stylesheet|modulepreload)" href="([^"]+)"', page)
-    unlisted = sorted(set(names) - set(studio_listed()[0]))
+    listed = studio_listed()[0]
+    unlisted = sorted(set(names) - set(listed))
     if unlisted:
         raise Uncounted(f"studio/index.html of {os.path.realpath(repo)} names {', '.join(unlisted)}, "
                         "which this tree's crates/fennec-http/build.rs does not list")
+    lacks = sorted(file for file in map(listed.get, {"index.html", *names})
+                   if not os.path.isfile(os.path.join(repo, file)))
+    if lacks:
+        raise Uncounted(f"{os.path.realpath(repo)} has no {', '.join(lacks)}, where this tree's "
+                        "crates/fennec-http/build.rs reads what its page names")
     sent = studio_sent(repo)
     if sent is None:
         return None

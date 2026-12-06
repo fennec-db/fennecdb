@@ -336,9 +336,14 @@ script, not the base's: the script runs in a folder laid out as a
 repository, its own sources the head's -- it reads them again as it runs,
 and a base from before it has none -- and the files it lists copies of the
 tree counted, so nothing is written into that tree. The list is read from
-`FILES` and held to what the script then embeds; a tree lacking a file of
-it, or whose page names a file it does not hold, is refused by the tree and
-the file before anything is compiled.
+`FILES` and held to what the script then embeds. A file of it that a base
+lacks -- one the pull request adds -- is stood in for by an empty file in
+that folder and left out of what is added up: 12 of the 25 are on no first
+load, and a base refused for any of them left the row without a base in
+every pull request adding a file to the studio. A tree whose page names a
+file the list does not hold, or one the tree lacks where the list reads
+it, is refused by the tree and the file before anything is compiled; so is
+the head's own tree lacking any file of its list.
 
 **Rejected.** Compressing each answer on its way out: 1.8 ms of a request's
 deflate a first load, and the tag rule above. The gzip files committed to

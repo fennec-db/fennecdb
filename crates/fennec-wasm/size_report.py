@@ -1327,11 +1327,16 @@ def first_load(root):
     sends it, the gzip its build embeds (`studio_gz_bytes`). Counted by the
     head's rule over either tree -- the head's crates/fennec-http/build.rs,
     run over that tree's files -- so a pull request changing the rule is
-    not read as one changing the studio. None for a tree with no studio,
-    on a machine with no rustc, and for a tree the head's script does not
-    count -- one lacking a file it lists, or whose page names one it does
-    not, as a pull request moving a module leaves its base: which tree and
-    which file is said on stderr, and that side's figure is absent."""
+    not read as one changing the studio. A file the head's script lists
+    and a base lacks is no part of the base's count where its page does
+    not name it: a pull request adding a file to the studio has a base, and
+    a module it adds to the first load is the row's difference. None for a
+    tree with no studio, on a machine with no rustc, and for a tree the
+    head's script does not count -- one whose page names a file the script
+    does not list, or one the tree does not hold where the script reads
+    it, as a pull request taking a module out or moving one leaves its
+    base: which tree and which file is said on stderr, and that side's
+    figure is absent."""
     if not os.path.isfile(os.path.join(root, "studio", "index.html")):
         return None
     site = site_build()
