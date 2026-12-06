@@ -636,15 +636,19 @@ jobs:
       # `--version` is the name and the version alone, never a test build's
       # mark (`+test-clock`, which only deploy/Dockerfile's chaos stage
       # builds; the root Dockerfile takes FEATURES): `binaries` holds its
-      # own the same way.
+      # own the same way. Its fennec-server, a build of its own, is held
+      # stripped by the strip check beside it
+      # (docs/design/crates.md#stripping-and-debug-info).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: workflow
           persist-credentials: false
-          sparse-checkout: tools/image-check.sh
+          sparse-checkout: |
+            tools/image-check.sh
+            tools/strip_check.py
           sparse-checkout-cone-mode: false
 
-      - name: Run it, its version and its own health check
+      - name: Run it, its version and its own health check, its binary stripped
         run: workflow/tools/image-check.sh "$IMAGE:${TAG#v}-${{ matrix.arch }}" "${TAG#v}"
 
       - name: Keep it
@@ -989,11 +993,15 @@ jobs:
       # library and module in the files, each archive opened -- the
       # tarballs, zips, AAR, packages and XCFrameworks -- holds no debug
       # information and no symbol table past its interface; the symbols
-      # assets are the debug information, passed over. By this run's
-      # commit's check, as the ceilings are: a tag from before it may fail
-      # here, its static XCFramework kept the standard library's DWARF.
+      # assets (`*.tar.xz`), the debug information, are not passed. By
+      # this run's commit's check, as the ceilings are: a tag from before
+      # it may fail here, its static XCFramework kept the standard
+      # library's DWARF. Each asset that holds binaries is a PATH of its
+      # own, so that one holding none -- or an archive whose binaries the
+      # check could not find -- fails by its name; a `none` line names an
+      # archive inside one that holds no binary (an AAR's classes.jar).
       - name: Every binary in them stripped
-        run: python3 tools/strip_check.py dist
+        run: python3 tools/strip_check.py dist/*.tar.gz dist/*.zip dist/*.aar dist/*.deb dist/*.rpm
 
       - name: Each file under the ceiling of its pattern
         run: |

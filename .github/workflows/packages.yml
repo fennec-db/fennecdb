@@ -452,6 +452,7 @@ jobs:
             tools/install-flutter.sh
             tools/size_check.py
             tools/size-budgets.json
+            tools/strip_check.py
           sparse-checkout-cone-mode: false
 
       - name: Flutter 3.50.0
@@ -524,6 +525,7 @@ jobs:
               python3 workflow/tools/size_check.py --of pub --some "$RUNNER_TEMP/$pkg.tar.gz"
               if [ "$pkg" = fennecdb_flutter ]; then
                 python3 tools/flutter_archive_check.py "$RUNNER_TEMP/$pkg.tar.gz" >/dev/null
+                python3 workflow/tools/strip_check.py "$RUNNER_TEMP/$pkg.tar.gz"
               fi
               if (cd "$out" && flutter pub publish --force); then
                 break

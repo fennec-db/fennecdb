@@ -100,6 +100,9 @@ build() {
             --config "target.$target.rustflags=['-C', 'strip=none']"
     fi
 }
+# rustup installs what rust-toolchain.toml asks for once, here: two cargo
+# runs starting at once each tried, and one failed renaming the download.
+rustc -V >/dev/null
 build cli fennec-cli >"$work/fennec.log" 2>&1 &
 cli=$!
 build release fennec-server >"$work/fennec-server.log" 2>&1 &

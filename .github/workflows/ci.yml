@@ -3599,6 +3599,9 @@ jobs:
           cp LICENSE "$out/"
           (cd "$out" && flutter pub publish --skip-validation --to-archive="$RUNNER_TEMP/fennecdb_flutter.tar.gz")
           python3 tools/flutter_archive_check.py "$RUNNER_TEMP/fennecdb_flutter.tar.gz" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The AAR's and the dynamic XCFramework's libraries, as pub.dev
+          # gets them: stripped (docs/design/crates.md#stripping-and-debug-info).
+          python3 tools/strip_check.py "$RUNNER_TEMP/fennecdb_flutter.tar.gz"
 
       # The archive unpacked: its example's `path: ../` is the plugin as
       # packed, and `fennecdb` is this commit's (pubspec_overrides.yaml, in

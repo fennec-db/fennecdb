@@ -18,6 +18,7 @@ import contextlib
 import gzip
 import importlib.util
 import io
+import lzma
 import os
 import pathlib
 import struct
@@ -141,24 +142,29 @@ def fat(*slices):
     return head + b"\0" * (4096 - len(head)) + body
 
 
-def pe(codeview=None, symbols=0, dll=False):
+def pe(codeview=None, symbols=0, dll=False, sections=(), form=b"RSDS", second=False):
     """A PE32+ with one section, .rdata, holding the debug directory and,
-    where given, a CodeView record naming `codeview`."""
+    where given, a CodeView record of `form` naming `codeview` -- the
+    directory's second entry if `second` -- then `sections`, names alone."""
     rdata = bytearray(0x200)
-    debug = b""
+    cv = b""
     if codeview is not None:
-        rec = b"RSDS" + bytes(range(16)) + struct.pack("<I", 1) + codeview.encode() + b"\0"
+        rec = form + bytes(range(16)) + struct.pack("<I", 1) + codeview.encode() + b"\0"
         rdata[0x40:0x40 + len(rec)] = rec
-        debug = struct.pack("<IIHHIIII", 0, 0, 0, 0, 2, len(rec), 0x1040, 0x400 + 0x40)
-    debug += struct.pack("<IIHHIIII", 0, 0, 0, 0, 12, 20, 0x1100, 0x500)
+        cv = struct.pack("<IIHHIIII", 0, 0, 0, 0, 2, len(rec), 0x1040, 0x400 + 0x40)
+    other = struct.pack("<IIHHIIII", 0, 0, 0, 0, 12, 20, 0x1100, 0x500)
+    debug = other + cv if second else cv + other
     rdata[0:len(debug)] = debug
     mz = b"MZ" + b"\0" * 58 + struct.pack("<I", 0x40)
-    coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0x600 if symbols else 0, symbols, 240, 0x2022 if dll else 0x22)
+    coff = struct.pack("<HHIIIHH", 0x8664, 1 + len(sections), 0, 0x600 if symbols else 0, symbols, 240,
+                       0x2022 if dll else 0x22)
     opt = bytearray(240)
     struct.pack_into("<H", opt, 0, 0x20B)
     struct.pack_into("<I", opt, 108, 16)
     struct.pack_into("<II", opt, 112 + 6 * 8, 0x1000, len(debug))
     sect = struct.pack("<8sIIIIIIHHI", b".rdata", 0x200, 0x1000, 0x200, 0x400, 0, 0, 0, 0, 0x40000040)
+    for i, name in enumerate(sections):
+        sect += struct.pack("<8sIIIIIIHHI", name.encode(), 0, 0x2000 + 0x1000 * i, 0, 0, 0, 0, 0, 0, 0x42000040)
     head = mz + b"PE\0\0" + coff + bytes(opt) + sect
     return head + b"\0" * (0x400 - len(head)) + bytes(rdata)
 
@@ -195,9 +201,9 @@ def ar(*members, bsd=False):
     return out
 
 
-def tar_gz(files):
+def tar_gz(files, mode="w:gz"):
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+    with tarfile.open(fileobj=buf, mode=mode) as t:
         for name, data in files:
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -217,7 +223,7 @@ def zip_of(files, links=()):
     return buf.getvalue()
 
 
-def rpm(files):
+def rpm(files, compress=gzip.compress):
     cpio = b""
     for name, data in list(files) + [("TRAILER!!!", b"")]:
         mode = 0o100755 if data else 0
@@ -229,7 +235,15 @@ def rpm(files):
         cpio += b"\0" * (-len(cpio) % 4)
     header = b"\x8e\xad\xe8\x01" + b"\0" * 4 + struct.pack(">II", 0, 0)
     sig = header + b"\0" * (-len(header) % 8)
-    return b"\xed\xab\xee\xdb" + b"\0" * 92 + sig + header + gzip.compress(cpio)
+    return b"\xed\xab\xee\xdb" + b"\0" * 92 + sig + header + compress(cpio)
+
+
+def central(z, at, value, fmt="<H"):
+    """The zip `z` with the first central directory entry's field at `at`
+    set to `value`: what zipfile reads an entry's flags and method from."""
+    out = bytearray(z)
+    struct.pack_into(fmt, out, z.find(b"PK\1\2") + at, value)
+    return bytes(out)
 
 
 def pdb(guid, age):
@@ -284,6 +298,8 @@ class Elf(Case):
         self.refused("exe", elf(2, [TEXT, DEBUG]), "debug information: .debug_info (40 bytes)")
         self.refused("exe", elf(2, [TEXT, (".zdebug_line", 1, 0, b"x")]), ".zdebug_line")
         self.refused("exe", elf(2, [TEXT, SYMTAB]), "a symbol table, .symtab (48 bytes)")
+        self.refused("exe", elf(2, [TEXT, (".gnu_debugdata", 1, 0, b"x")]), "debug information: .gnu_debugdata")
+        self.refused("exe", elf(2, [TEXT, (".stab", 1, 0, b"x")]), "debug information: .stab")
 
     def test_a_pie_is_an_executable(self):
         # A static PIE has no interpreter: DF_1_PIE says what it is.
@@ -305,6 +321,16 @@ class Elf(Case):
         struct.pack_into("<Q", far, 0x28, len(good) + 100)  # e_shoff past the end
         self.refused("far", bytes(far), "section headers", "runs past the end")
         self.refused("short", good[:20], "the ELF header")
+
+    def test_a_section_name_outside_its_table(self):
+        good = elf(2, [TEXT])
+        shoff = struct.unpack_from("<Q", good, 0x28)[0]
+        outside = bytearray(good)
+        struct.pack_into("<I", outside, shoff + 64, 0xFFFF)  # .text's name
+        self.refused("exe", bytes(outside), "section 1's name at", "is outside its table")
+        unended = bytearray(good)
+        unended[good.index(b".shstrtab\0") + 9] = ord("x")  # the table's last NUL
+        self.refused("exe", bytes(unended), "runs past its table")
 
 
 class StaticLibrary(Case):
@@ -336,6 +362,19 @@ class MachO(Case):
                      "a STABS debug map, 1 entries")
         self.refused("exe", macho(2, [("__TEXT", ["__text"]), ("__DWARF", ["__debug_info"])]),
                      "debug information: __DWARF,__debug_info (8 bytes)")
+        self.refused("exe", macho(2, [("__TEXT", ["__text", "__apple_names"])]),
+                     "debug information: __TEXT,__apple_names")
+        # What Apple's `strip` leaves in an executable that imports: a
+        # marker, no debug map.
+        self.passes("exe", macho(2, [("__TEXT", ["__text"])], [("__mh_execute_header", 0x0F, 0x10),
+                                                              ("_puts", 0x01, 0), ("radr://5614542", 0x3C, 0)]))
+        self.refused("exe", macho(2, [("__TEXT", ["__text"])], [("radr://1", 0x3C, 0)]), "a STABS debug map")
+        self.refused("exe", macho(2, [("__TEXT", ["__text"])], [("radr://5614542", 0x24, 0)]), "a STABS debug map")
+        self.refused("exe", macho(2, [("__TEXT", ["__text"]), ("__DWARF", [])]), "debug information: __DWARF (0 bytes)")
+
+    def test_a_kind_that_ships_in_nothing(self):
+        self.refused("exe", macho(10, uuid=bytes(16)), "a Mach-O dSYM companion, which ships in nothing")
+        self.refused("exe", macho(99), "Mach-O of file type 99")
 
     def test_a_dylib_keeps_its_exports(self):
         self.passes("lib.dylib", macho(6, [("__TEXT", ["__text"])], [("_fennec_open", 0x0F, 0)]), "Mach-O dylib")
@@ -357,6 +396,14 @@ class MachO(Case):
         lying = bytearray(fat((0x100000C, macho(6))))
         struct.pack_into(">I", lying, 16, 1 << 30)  # the slice's offset
         self.refused("fat", bytes(lying), "fat slice 0")
+        # A slice that is the fat file itself: refused, never a recursion.
+        itself = bytearray(fat((0x100000C, macho(6))))
+        struct.pack_into(">II", itself, 16, 0, len(itself))
+        self.refused("fat", bytes(itself), "fat slice arm64 at 0 is neither a thin Mach-O nor a static library")
+
+    def test_a_fat_static_library(self):
+        obj = macho(1, [("", ["__text"])], [("_inner", 0x0E, 0)])
+        self.passes("lib.a", fat((0x100000C, ar(("a.o", obj)))), "lib.a[arm64]: static library of 1 objects")
 
     def test_a_java_class_is_no_fat_file(self):
         bad, out = self.check(self.file("A.class", b"\xca\xfe\xba\xbe\0\0\0\x34" + b"\0" * 64))
@@ -385,6 +432,13 @@ class Pe(Case):
     def test_no_coff_symbol_table(self):
         self.refused("x.exe", pe("x.pdb", symbols=12), "a COFF symbol table, 12 symbols")
 
+    def test_no_debug_section_and_every_codeview_record_read(self):
+        self.passes("x.exe", pe("x.pdb", sections=[".text", ".reloc"]))
+        self.refused("x.exe", pe("x.pdb", sections=[".debug_i"]), "debug sections: .debug_i")
+        self.refused("x.exe", pe("x.pdb", sections=["/4"]), "debug sections: /4")  # a long name, mingw's DWARF
+        self.refused("x.exe", pe("x.pdb", form=b"NB10"), "a CodeView record of form b'NB10'")
+        self.refused("x.exe", pe("C:\\b\\x.pdb", second=True), "build machine's path C:\\b\\x.pdb")
+
     def test_headers_that_run_past_the_file(self):
         good = pe("x.pdb")
         lying = bytearray(good)
@@ -398,6 +452,9 @@ class Pe(Case):
         self.refused("x.exe", bytes(record), "a CodeView record")
         self.refused("x.exe", good[:0x300], "the debug directory at 1024")
         self.refused("x.exe", good[:0x150], "section headers")
+        dirs = bytearray(good)
+        struct.pack_into("<I", dirs, 0x40 + 24 + 108, 1000)  # NumberOfRvaAndSizes
+        self.refused("x.exe", bytes(dirs), "1000 data directories, past the optional header's 240 bytes")
 
 
 class Module(Case):
@@ -426,8 +483,53 @@ class Archives(Case):
         self.refused("p.deb", deb, "p.deb!data.tar.gz!./usr/bin/fennec")
         self.refused("p.rpm", rpm([("./usr/bin/fennec", dirty)]), "p.rpm!./usr/bin/fennec")
         self.passes("p.rpm", rpm([("./usr/bin/fennec", exe)]), "p.rpm!./usr/bin/fennec: ELF executable")
-        aar = zip_of([("jni/arm64-v8a/libfennec_ffi.so", elf(3, [TEXT, DYNSYM])), ("classes.jar", zip_of([]))])
-        self.passes("x.aar", aar, "x.aar!jni/arm64-v8a/libfennec_ffi.so: ELF shared library")
+        aar = zip_of([("jni/arm64-v8a/libfennec_ffi.so", elf(3, [TEXT, DYNSYM])), ("classes.jar", zip_of([("A.class", b"\xca\xfe\xba\xbe\0\0\0\x34")]))])
+        self.passes("x.aar", aar, "x.aar!jni/arm64-v8a/libfennec_ffi.so: ELF shared library",
+                    "none " + os.path.join(self.dir.name, "x.aar!classes.jar"))
+        for mode in ("w:xz", "w:bz2", "w"):
+            self.refused("a.tar", tar_gz([("a/fennec", dirty)], mode), "a.tar!a/fennec: ELF executable")
+        self.refused("p.rpm", rpm([("./usr/bin/fennec", dirty)], lzma.compress), "p.rpm!./usr/bin/fennec")
+
+    def test_an_archive_this_check_cannot_read_is_refused(self):
+        exe, dirty = elf(2, [TEXT]), elf(2, [TEXT, SYMTAB])
+        zstd = b"\x28\xb5\x2f\xfd" + b"\0" * 64
+        deb = ar(("debian-binary", b"2.0\n"), ("data.tar.zst", zstd))
+        self.refused("p.deb", deb, "compressed as zstd, which this check does not read")
+        self.refused("a.tar.zst", zstd, "compressed as zstd")
+        z = zip_of([("a/fennec", dirty), ("b/fennec", exe)])
+        self.refused("a.zip", central(z, 8, 1), "the archive does not open", "encrypted")  # its flags
+        self.refused("a.zip", central(z, 10, 99), "the archive does not open")  # its method
+        self.refused("a.zip", central(z, 42, 1 << 31, "<I"), "the archive does not open")  # its header's offset
+        self.refused("a.tar.gz", gzip.compress(b"not a tarball"), "a gzip stream holding no tarball")
+        # Inside another, a tarball cut short is refused: only a compressed
+        # file holding no tarball at all is a file like any other.
+        self.refused("a.tar.gz", tar_gz([("a/inner.tar.gz", tar_gz([("fennec", exe)])[:-20])]),
+                     "the archive does not open")
+
+    def test_an_archive_holding_no_binary_says_so(self):
+        # In a directory beside a binary, a tarball with none is named in a
+        # line of its own, never passed over in silence.
+        self.file("dist/fennec", elf(2, [TEXT]))
+        self.file("dist/notes.tar.gz", tar_gz([("README", b"text")]))
+        bad, out = self.check(os.path.join(self.dir.name, "dist"))
+        self.assertEqual(bad, 0, out)
+        self.assertIn("none " + os.path.join(self.dir.name, "dist", "notes.tar.gz") + ": an archive of 1 files", out)
+        deb = ar(("debian-binary", b"2.0\n"), ("data.tar.gz", tar_gz([("./usr/share/doc/x", b"text")])))
+        bad, out = self.check(self.file("p.deb", deb))
+        self.assertEqual(bad, 1, out)
+        self.assertIn("p.deb!data.tar.gz: an archive of 1 files", out)
+        self.assertIn("p.deb: an ar archive holding no object, executable, library or module", out)
+        self.assertIn("p.deb: holds no executable, library or module", out)
+        # A zip's symbolic link is no file of it.
+        bad, out = self.check(self.file("l.zip", zip_of([("README", b"text")], links=[("a/link", "README")])))
+        self.assertIn("l.zip: an archive of 1 files", out)
+
+    def test_an_rpm_mode_past_its_type(self):
+        # The 32 bits of a cpio mode as written: S_ISREG overflows on them.
+        rec = rpm([("./usr/bin/fennec", elf(2, [TEXT]))], lambda c: c)
+        cpio = rec[rec.index(b"070701"):]
+        lying = b"070701" + b"0" * 8 + b"f00081ed" + cpio[22:]
+        self.assertEqual([n for n, _ in sc.cpio_members(sc.Blob("x", lying))], ["./usr/bin/fennec"])
 
     def test_an_archive_that_does_not_open(self):
         self.refused("a.tar.gz", b"\x1f\x8b" + b"\0" * 40, "the archive does not open")
@@ -444,6 +546,7 @@ class Archives(Case):
         self.assertEqual(bad, 1)
         self.assertIn("holds no executable, library or module", out)
         bad, out = self.check(os.path.join(self.dir.name, "missing"))
+        self.assertEqual(bad, 1)
         self.assertIn("no such file", out)
 
     def test_a_directory_is_walked(self):
@@ -457,6 +560,13 @@ class Archives(Case):
         self.assertEqual(sc.main([]), 2)
         self.assertEqual(sc.main(["--tie", "a"]), 2)
         self.assertEqual(sc.main(["--same", "a"]), 2)
+        good, dirty = self.file("good", elf(2, [TEXT])), self.file("dirty", elf(2, [TEXT, SYMTAB]))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sc.main([good]), 0)
+            self.assertEqual(sc.main([good, dirty]), 1)
+            self.assertEqual(sc.main([os.path.join(self.dir.name, "missing")]), 1)
+        self.assertIn("strip_check: " + dirty, out.getvalue())
 
 
 class Tie(Case):
@@ -469,8 +579,12 @@ class Tie(Case):
         self.assertIn("carries no build id", sc.tie(exe, bare))
         moved = self.file("moved.debug", elf(2, [(".text", 1, 6, b"\x90" * 48)], build_id=b"\1" * 20))
         self.assertIn("allocated sections", sc.tie(exe, moved))
-        with contextlib.redirect_stdout(io.StringIO()):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
             self.assertEqual(sc.main(["--tie", exe, other]), 1)
+            self.assertEqual(sc.main(["--tie", exe, self.file("x.debug", elf(2, [TEXT, SYMTAB], build_id=b"\1" * 20))]), 0)
+            self.assertEqual(sc.main(["--tie", exe, self.file("y.debug", b"this is no ELF" * 4)]), 1)
+        self.assertIn("no ELF magic", out.getvalue())
 
     def test_a_mach_o_by_its_uuid(self):
         exe = self.file("fennec", macho(2, [("__TEXT", ["__text"])], uuid=bytes(range(16))))
@@ -481,6 +595,10 @@ class Tie(Case):
         self.assertIn("UUIDs are", sc.tie(exe, os.path.join(self.dir.name, "other.dSYM")))
         bare = self.file("bare", macho(2, [("__TEXT", ["__text"])]))
         self.assertIn("carries no LC_UUID", sc.tie(bare, dsym))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sc.main(["--tie", exe, self.file("not-a-dsym", b"this is no Mach-O")]), 1)
+        self.assertIn("no Mach-O magic at 0", out.getvalue())
 
     def test_a_pe_by_its_pdbs_guid_and_age(self):
         exe = self.file("fennec_server.exe", pe("fennec_server.pdb"))
@@ -506,6 +624,16 @@ class Tie(Case):
         with self.assertRaises(sc.Refused) as e:
             sc.pdb_identity(sc.Blob("x.pdb", bytes(lying)))
         self.assertIn("names block 9 of 5", str(e.exception))
+        for at, value, says in ((32, 300, "blocks of 300 bytes"),
+                                (44, 512 * 129, "whose block list is past one block"),
+                                (512 * 3, 1, "no info stream"),
+                                (512 * 3 + 8, 4, "an info stream of 4 bytes"),
+                                (512 * 3 + 12, 9, "the info stream names block 9 of 5")):
+            lying = bytearray(whole)
+            struct.pack_into("<I", lying, at, value)
+            with self.subTest(says=says), self.assertRaises(sc.Refused) as e:
+                sc.pdb_identity(sc.Blob("x.pdb", bytes(lying)))
+            self.assertIn(says, str(e.exception))
 
 
 class Same(Case):
@@ -522,6 +650,11 @@ class Same(Case):
         m = self.file("m", macho(2, uuid=bytes(16)))
         why, _ = sc.same(m, self.file("n", macho(2, uuid=bytes(range(16)))))
         self.assertIn("the first byte at", why)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sc.main(["--same", a, os.path.join(self.dir.name, "c")]), 0)
+            self.assertEqual(sc.main(["--same", a, os.path.join(self.dir.name, "d")]), 1)
+        self.assertIn("strip_check: not the same", out.getvalue())
 
 
 class Workflows(unittest.TestCase):
@@ -534,22 +667,43 @@ class Workflows(unittest.TestCase):
     def runs(self, job):
         return "\n".join(str(s["run"]) for s in wc.steps(job) if "run" in s)
 
+    def sparse(self, job):
+        return "\n".join(str(s.get("with", {}).get("sparse-checkout", "")) for s in wc.steps(job))
+
     def test_each_place_runs_it(self):
         ci, release, packages = self.jobs("ci.yml"), self.jobs("release.yml"), self.jobs("packages.yml")
+        swift = self.jobs("swift-binary.yml")
+        musl = "target/x86_64-unknown-linux-musl"
         for jobs, job, what in ((ci, "fmt", "python3 tools/test_strip_check.py"),
                                 (ci, "build", "tools/symbols.sh"),
-                                (ci, "build", "python3 tools/strip_check.py --same"),
+                                (ci, "build", f"python3 tools/strip_check.py --same {musl}/cli/fennec "),
+                                (ci, "build", f"python3 tools/strip_check.py --same {musl}/release/fennec-server "),
                                 (ci, "symbols-macos", "tools/symbols.sh"),
                                 (ci, "test", "python3 tools/strip_check.py web/fennec.wasm"),
                                 (ci, "linux-ffi", "python3 tools/strip_check.py dist"),
                                 (ci, "mobile-android", "python3 tools/strip_check.py dist-mobile"),
                                 (ci, "mobile-apple", "python3 tools/strip_check.py integrations/swift/build"),
+                                (ci, "flutter-plugin", 'python3 tools/strip_check.py "$RUNNER_TEMP/fennecdb_flutter.tar.gz"'),
+                                (ci, "grafana", "tools/image-check.sh fennecdb"),
                                 (release, "binaries", "tools/symbols.sh"),
-                                (release, "sizes", "python3 tools/strip_check.py dist"),
+                                (release, "image", "workflow/tools/image-check.sh"),
+                                # Each asset a PATH of its own: one holding no binary fails.
+                                (release, "sizes", "python3 tools/strip_check.py dist/*.tar.gz dist/*.zip dist/*.aar "
+                                                   "dist/*.deb dist/*.rpm"),
                                 (packages, "build", "python3 tools/strip_check.py web/fennec.wasm dist-packages"),
-                                (packages, "maven", "python3 workflow/tools/strip_check.py")):
+                                (packages, "maven", "python3 workflow/tools/strip_check.py"),
+                                (packages, "pub", 'python3 workflow/tools/strip_check.py "$RUNNER_TEMP/$pkg.tar.gz"'),
+                                (swift, "build", "python3 tools/strip_check.py integrations/swift/build/FennecFFI"
+                                                 ".xcframework.zip integrations/swift/build/FennecFFIDynamic")):
             with self.subTest(job=job, what=what):
                 self.assertIn(what, self.runs(jobs[job]))
+        # The image's binary, a build of its own, is checked by the script
+        # both run, with the check beside it in the release's checkout.
+        self.assertIn('python3 "$(dirname "$0")/strip_check.py"',
+                      (ROOT / "tools" / "image-check.sh").read_text(encoding="utf-8"))
+        for jobs, job in ((release, "image"), (packages, "pub"), (packages, "maven"), (release, "sizes")):
+            with self.subTest(job=job):
+                self.assertIn("tools/strip_check.py", self.sparse(jobs[job]))
         self.assertIn("tools/symbols.sh", (ROOT / "tools" / "windows-zip.sh").read_text(encoding="utf-8"))
         self.assertIn("tools/windows-zip.sh", self.runs(ci["windows-release"]))
         self.assertIn("tools/windows-zip.sh", self.runs(release["windows"]))

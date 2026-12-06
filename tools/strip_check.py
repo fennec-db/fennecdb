@@ -14,9 +14,12 @@ data and an .rpm's payload -- and a static library is walked to its
 objects, a fat Mach-O to its slices. Every other file is known by its first
 bytes, never by its name: ELF, Mach-O, PE and WebAssembly. A release's
 symbols assets (`*-symbols.tar.xz`) are the debug information on purpose
-and are passed over, said so; a PATH that holds no executable, library or
-module at all fails, since an archive whose binaries were missed would
-otherwise pass in silence.
+and are passed over, said so. Nothing is passed in silence: an archive
+holding no binary says so in a line of its own (`none`), one whose members
+this check cannot read -- a .deb's data.tar.zst, a zip's encrypted entry --
+is refused, and a PATH that holds no executable, library or module at all
+fails, so a caller passing each file that must hold one as a PATH of its
+own (release.yml's `sizes`) fails on a file holding none.
 
 The rule of each kind, which is what a release needs of it and no more:
 
@@ -46,11 +49,13 @@ runs on every runner, without readelf, otool or dumpbin.
 `--tie BINARY SYMBOLS` holds a shipped binary to the symbols made beside it
 (tools/symbols.sh): a Mach-O's LC_UUID to its .dSYM's, slice by slice; a
 PE's CodeView GUID and age, and the PDB's name, to the PDB's; an ELF's
-allocated sections -- name, address, size -- to those of the file
-`objcopy --only-keep-debug` wrote, which tools/symbols.sh ties by the
-binary's SHA-256 as well (an ELF here carries no build id).
+build id (.note.gnu.build-id, which every musl binary a release ships
+carries) to the one in the file `objcopy --only-keep-debug` wrote, and its
+allocated sections -- name, address, size -- to that file's.
 """
 
+import bz2
+import gzip
 import io
 import os
 import stat
@@ -113,6 +118,8 @@ def elf_header(b):
     """`(end, class64, e_type, sections, phdrs)` of the ELF in `b`:
     sections as (name, type, flags, addr, offset, size)."""
     ident = b.take(0, 16, "the ELF identification")
+    if ident[:4] != ELF_MAGIC:  # a symbols file --tie was given that is none
+        raise Refused("no ELF magic")
     if ident[4] not in (1, 2) or ident[5] not in (1, 2):
         raise Refused(f"ELF class {ident[4]} or byte order {ident[5]} is neither 32/64-bit nor little/big-endian")
     is64 = ident[4] == 2
@@ -253,7 +260,10 @@ def macho(b, base=0, size=None):
     `base`: sections as (segment, name, size), a segment's own entry with no
     name; symbols as (n_type, n_desc, name)."""
     size = len(b.data) - base if size is None else size
-    end, is64 = MH_MAGIC[b.take(base, 4, "the Mach-O magic")]
+    magic = b.take(base, 4, "the Mach-O magic")
+    if magic not in MH_MAGIC:  # a fat file's slice, or a dSYM --tie was given, that is no Mach-O
+        raise Refused(f"no Mach-O magic at {base}")
+    end, is64 = MH_MAGIC[magic]
     hdr = 32 if is64 else 28
     cputype, _, filetype, ncmds, sizeofcmds = b.unpack(end + "iIIII", base + 4, "the Mach-O header")
     if hdr + sizeofcmds > size:
@@ -309,7 +319,9 @@ def check_macho(b, base=0, size=None):
         names = [n for n, _ in debug if "," in n] or [n for n, _ in debug]
         found.append(f"debug information: {', '.join(names[:4])}{' and more' if len(names) > 4 else ''}"
                      f" ({sum(z for _, z in debug)} bytes)")
-    stabs = sum(1 for t, _, _ in symbols if t & 0xE0)
+    # Apple's `strip` leaves one N_OPT entry, `radr://5614542`, in an
+    # executable that imports: a marker, no debug map.
+    stabs = sum(1 for t, _, n in symbols if t & 0xE0 and (t, n) != (0x3C, "radr://5614542"))
     if stabs and filetype != 1:
         found.append(f"a STABS debug map, {stabs} entries")
     defined = [(t, d, n) for t, d, n in symbols if not t & 0xE0 and t & 0x0E != 0]
@@ -546,7 +558,7 @@ def cpio_members(b):
         if name == "TRAILER!!!":
             return out
         b.take(data, size, f"cpio member {name}")
-        if stat.S_ISREG(mode):
+        if mode & 0o170000 == stat.S_IFREG:  # its 32 bits as written: S_ISREG overflows on a lying one
             out.append((name, b.data[data:data + size]))
         off = data + size
         off += -off % 4
@@ -568,13 +580,45 @@ def kind_of(data):
     return None
 
 
+def compression(data):
+    """The compression `data` is in, by its first bytes, or None."""
+    if data[:2] == b"\x1f\x8b":
+        return "gzip"
+    if data[:6] == b"\xfd7zXZ\0":
+        return "xz"
+    if data[:3] == b"BZh" and data[4:10] == b"\x31\x41\x59\x26\x53\x59":
+        return "bzip2"
+    if data[:4] == b"\x28\xb5\x2f\xfd":
+        return "zstd"
+    return None
+
+
+DECOMPRESS = {"gzip": gzip.decompress, "xz": lzma.decompress, "bzip2": bz2.decompress}
+
+# What reading an archive the stdlib's way raises on bytes that lie, beside
+# its own errors: an encrypted or unknown-method zip entry (RuntimeError,
+# NotImplementedError), a negative seek or an undecodable name
+# (ValueError), a field past its type (OverflowError, struct.error).
+UNREADABLE = (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error, lzma.LZMAError, OSError,
+              RuntimeError, NotImplementedError, ValueError, OverflowError, struct.error)
+
+
 def container(name, data, nested=False):
     """The members of an archive, as (name, bytes), or None if it is none.
-    One that does not open is refused where it was given; inside another,
-    a .gz that holds no tarball is a file like any other."""
+    One this check cannot read is refused; inside another, a compressed
+    file that holds no tarball (a page served as .gz) is a file like any
+    other."""
+    how = compression(data)
+    if how == "zstd":
+        raise Refused("compressed as zstd, which this check does not read")
     try:
-        if data[:2] == b"\x1f\x8b" or data[:6] == b"\xfd7zXZ\0" or data[257:262] == b"ustar":
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as t:
+        if how or data[257:262] == b"ustar":
+            raw = DECOMPRESS[how](data) if how else data
+            if raw[257:262] != b"ustar":
+                if nested:
+                    return None
+                raise Refused(f"a {how} stream holding no tarball")
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as t:
                 return [(m.name, t.extractfile(m).read()) for m in t.getmembers() if m.isfile()]
         if data[:4] == b"PK\3\4":
             with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -585,14 +629,9 @@ def container(name, data, nested=False):
                         continue
                     out.append((i.filename, z.read(i)))
                 return out
-        if data[:8] == b"!<arch>\n" and name.endswith(".deb"):
-            b = Blob(name, data)
-            return [(n, b.data[o:o + s]) for n, o, s in ar_members(b) if n.startswith("data.tar")]
         if data[:4] == b"\xed\xab\xee\xdb":
             return cpio_members(Blob(name, rpm_payload(Blob(name, data))))
-    except (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error, lzma.LZMAError, OSError) as e:
-        if nested:
-            return None
+    except UNREADABLE as e:
         raise Refused(f"the archive does not open: {e}")
     return None
 
@@ -607,6 +646,8 @@ def check_blob(b, out, nested=False):
         n = 0
         for m, data in members:
             n += check_blob(Blob(f"{b.name}!{m}", data), out, nested=True)
+        if not n:
+            out.append((None, b.name, f"an archive of {len(members)} files, no executable, library or module"))
         return n
     if k == "ar":
         # A static library's objects, held alike and said once: a library of
@@ -633,11 +674,17 @@ def check_blob(b, out, nested=False):
             report(out, b.name, what, [f"{count} of its objects hold {head}, the first {first}"
                                        for head, (first, count) in bad.items()])
             n += 1
+        elif not n:
+            out.append((None, b.name, "an ar archive holding no object, executable, library or module"))
         return n
     if k == "fat":
         n = 0
         for arch, off, size in fat_slices(b):
             sub = Blob(f"{b.name}[{arch}]", b.data[off:off + size])
+            # A thin Mach-O, or a static library's (a fat .a): a slice that
+            # is the fat file again would never end.
+            if kind_of(sub.data) not in ("macho", "ar"):
+                raise Refused(f"fat slice {arch} at {off} is neither a thin Mach-O nor a static library")
             n += check_blob(sub, out, nested=True)
         return n
     what, found = {"elf": check_elf, "macho": check_macho, "pe": check_pe, "wasm": check_wasm}[k](b)
@@ -690,7 +737,9 @@ def check_paths(paths, write=print):
                 seen += 1
                 continue
             for ok, name, text in out:
-                if ok:
+                if ok is None:
+                    write(f"none {name}: {text}")
+                elif ok:
                     write(f"ok   {name}: {text}")
                 else:
                     write(f"strip_check: {name}: {text}")
