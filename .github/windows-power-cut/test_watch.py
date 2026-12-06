@@ -630,8 +630,10 @@ cut = args[args.index("--cut") + 1]
 if "load" in args:
     with open(os.path.join(args[args.index("--state") + 1], f"events-{cut}.jsonl"), "a") as f:
         f.write('{"ev": "ack"}\\n')
-elif os.environ.get("CHECK") == "fail":
+elif os.environ.get("CHECK") in ("fail", "fail-" + args[args.index("--label") + 1]):
     print("BAD single put 40001229 acknowledged and gone")
+    print("BAD docs 40001229 was acknowledged and is gone")
+    print("LOST 1 acknowledged writes gone, answered 96 to 96 ms before the cut")
     print(f"VERDICT cut {cut} {args[args.index('--label') + 1]} FAIL")
     sys.exit(1)
 else:
@@ -817,11 +819,13 @@ class Cut(Rig):
         "qemu-system-x86_64": 'while [ $# -gt 1 ]; do if [ "$1" = -pidfile ]; then pidfile=$2; fi; shift; done\n'
                               'sleep 120 > /dev/null 2>&1 < /dev/null &\n'
                               'echo $! > "$pidfile"; echo $! >> "$VM/pids"',
-        "qemu-img": "exit 0",
-        # qemu-nbd --socket=S ...: a disk on S for replay.py, gone when its
-        # one client is (`NBD`).
-        "qemu-nbd": 'for a; do case $a in --socket=*) s=${a#--socket=} ;; esac; done\n'
-                    'exec python3 -B "$VM/nbd.py" "$s"',
+        # qemu-img create, and what check and map say of an image.
+        "qemu-img": 'case $1 in check) echo "No errors were found on the image." ;; map) echo "[]" ;; esac',
+        # qemu-nbd --socket=S ... FILE: a disk on S for replay.py and
+        # verify.py, gone when its one client is (`NBD`), holding what FILE
+        # holds where the test wrote one.
+        "qemu-nbd": 'for a; do case $a in --socket=*) s=${a#--socket=} ;; esac; f=$a; done\n'
+                    'exec python3 -B "$VM/nbd.py" "$s" "$f"',
         # sshpass -p PW ssh|scp ...: the guest, by the command it is given.
         "sshpass": 'kind=$3; for last; do :; done\n'
                    'if [ "$kind" = scp ]; then\n'
@@ -848,7 +852,11 @@ class Cut(Rig):
     NBD = """import os, sys
 sys.path.insert(0, {shared!r})
 import test_replay
-disk = test_replay.Disk(sys.argv[1] + ".up")
+image = None
+if os.path.exists(sys.argv[2]):
+    with open(sys.argv[2], "rb") as f:
+        image = f.read()
+disk = test_replay.Disk(sys.argv[1] + ".up", image)
 os.rename(sys.argv[1] + ".up", sys.argv[1])
 disk.join(60)
 """
@@ -892,18 +900,38 @@ disk.join(60)
         done = self.vm_sh("cut", "3", "plain", "plain", SEED="1", WINDOW_LO="0", WINDOW_HI="0", **env)
         return done, self.read("summary.txt")
 
-    def lost(self, *parts, nr):
+    def lost(self, *parts, nr, n=2, mode="lost", disk=None, **env):
         """Cut 2, which loses the disk's cache too: replay.py as it is, over
         a write log of `parts` whose superblock counts `nr` entries, the
-        file QEMU's blklogwrites left of the boot before."""
-        shutil.copy(os.path.join(SHARED, "replay.py"), os.path.join(self.vm, "rig", "power-cut"))
+        file QEMU's blklogwrites left of the boot before; verify.py as it
+        is, over that log and the image QEMU left, which holds `disk`
+        (test_replay.image's), or what the log's writes up to its last flush
+        leave, over a disk the boot began from of `BLANK`."""
+        for script in ("replay.py", "verify.py"):
+            shutil.copy(os.path.join(SHARED, script), os.path.join(self.vm, "rig", "power-cut"))
         with open(os.path.join(self.vm, "nbd.py"), "w") as f:
             f.write(self.NBD.format(shared=SHARED))
-        with open(os.path.join(self.vm, "log-2.bin"), "wb") as f:
+        with open(os.path.join(self.vm, f"log-{n}.bin"), "wb") as f:
             f.write(test_replay.superblock(nr) + b"".join(parts))
-        with open(os.path.join(self.vm, "base-2"), "w") as f:
-            f.write(os.path.join(self.vm, "disk.qcow2") + "\n")
-        done = self.vm_sh("cut", "2", "lost", "plain", SEED="1", WINDOW_LO="0", WINDOW_HI="0")
+        if disk is None:
+            image = os.path.join(self.vm, "replayed.bin")
+            server = test_replay.Disk(os.path.join(self.vm, "replay.sock"))
+            argv = sys.argv
+            sys.argv = ["replay.py", os.path.join(self.vm, f"log-{n}.bin"), os.path.join(self.vm, "replay.sock")]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
+                    test_replay.replay.main()
+            finally:
+                sys.argv = argv
+            server.join(10)
+            disk = bytes(server.disk)
+        with open(os.path.join(self.vm, "disk.qcow2"), "wb") as f:
+            f.write(disk)
+        with open(os.path.join(self.vm, "base.qcow2"), "wb") as f:
+            f.write(test_replay.image())
+        with open(os.path.join(self.vm, f"base-{n}"), "w") as f:
+            f.write(os.path.join(self.vm, "base.qcow2") + "\n")
+        done = self.vm_sh("cut", str(n), mode, "plain", SEED="1", WINDOW_LO="0", WINDOW_HI="0", **env)
         return done, self.read("summary.txt")
 
     def kept(self):
@@ -929,7 +957,11 @@ disk.join(60)
         self.assertIn("KEPT the files cut 3-plain left, before the server opened them: "
                       "evidence/files-3-plain.tar.gz, ", said)
         self.assertNotIn("RIG", said)
-        self.assertEqual(self.kept(), ["files-3-plain.tar.gz"])
+        # What the image the kill left was, before its boot (`imaged`).
+        self.assertIn("KEPT what places cut 3's loss: its plain image's check and map (no write log)", said)
+        self.assertEqual(self.kept(), ["files-3-plain.tar.gz", "map-3.json.gz", "qcow-3.txt"])
+        with open(os.path.join(self.vm, "evidence", "qcow-3.txt")) as f:
+            self.assertEqual(f.read(), "No errors were found on the image.\nqemu-img check exited 0\n")
 
     def test_files_that_do_not_come_out_do_not_keep_the_check_from_running(self):
         """The verdict is said, and the step then fails as the rig's own."""
@@ -1001,6 +1033,73 @@ disk.join(60)
         self.assertEqual(done.returncode, 3, done.stdout)
         self.assertIn("RIG cut 2: replay.py failed before it read the log. Neither disk of this cut was checked.", said)
         self.assertNotIn("VERDICT", said)
+
+    def test_a_lost_cut_holds_its_plain_disk_to_its_log_before_any_boot(self):
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, r.write(300, 4, 3), nr=3)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("VERIFY cut 2: HELD: 1 writes up to the log's last flush (entry 2 of 3 whole, 1 flushes) leave 8 "
+                      "sectors (0.0 MB) the image must hold; every one is there", said)
+        self.assertIn("TIMING cut2_verify=", said)
+        self.assertLess(said.index("VERIFY cut 2: HELD"), said.index("FILES cut 2 plain"))
+        self.assertNotIn("KEPT", said)
+        self.assertEqual(self.kept(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.vm, "log-2.bin")))
+
+    def test_a_plain_disk_without_a_write_its_guest_flushed_is_the_rigs(self):
+        """Both disks checked and both pass: the image QEMU left is what
+        failed, and the step is the rig's, with what places it kept."""
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, r.write(300, 4, 3), nr=3, disk=r.image())
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("VERIFY cut 2: MISSING: ", said)
+        self.assertIn("DIFFER cut 2: disk sector 8 +8: last written by entry 1 (the 2nd write from the log's end, "
+                      "1 flushes after it); the image holds before", said)
+        self.assertLess(said.index("VERDICT cut 2 plain PASS"), said.index("VERDICT cut 2 lost PASS"))
+        self.assertIn("RIG cut 2: the disk QEMU left lacks writes its guest flushed (VERIFY, above), so the plain "
+                      "disk's verdict says nothing of fennec-server; the disk as of the last flush, rebuilt from the "
+                      "log, passed its check.", said)
+        self.assertIn("TAIL cut 2: kept 0 MiB of the log's 0 MiB, from entry 1 of the log's 3 places", said)
+        self.assertEqual(self.kept(), ["log-tail-2.bin.gz", "map-2.json.gz", "qcow-2.txt", "verify-2.log"])
+        self.assertFalse(os.path.exists(os.path.join(self.vm, "log-2.bin")))
+
+    def test_a_disk_as_of_the_flush_that_fails_beside_it_is_the_checks(self):
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, nr=2, disk=r.image(), CHECK="fail-lost")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("the disk as of the last flush, rebuilt from the log, failed its check, above.", said)
+
+    def test_a_lost_cut_whose_plain_disk_fails_checks_its_lost_disk_too(self):
+        """As it was, the plain disk's failure ended the step: run
+        47655139461's disk as of its last flush was never checked."""
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, nr=2, CHECK="fail-plain")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertLess(said.index("VERDICT cut 2 plain FAIL"), said.index("VERDICT cut 2 lost PASS"))
+        self.assertIn("2-plain: BODIES of the 1 gone writes the check names: 0 in the log ahead of its last flush, "
+                      "0 after it only, 1 in no entry", said)
+        self.assertIn("KEPT what places cut 2's loss: evidence/verify-2.log, log-tail-2.bin.gz", said)
+        self.assertEqual(self.kept(), ["bodies-2-plain.txt", "files-2-plain.tar.gz", "log-tail-2.bin.gz",
+                                       "map-2.json.gz", "qcow-2.txt", "verify-2.log"])
+        self.assertNotIn("RIG", said)
+        self.assertFalse(os.path.exists(os.path.join(self.vm, "log-2.bin")))
+
+    def test_a_logged_plain_cut_that_fails_checks_its_disk_as_of_the_flush(self):
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, nr=2, n=3, mode="plain", CHECK="fail-plain")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("VERIFY cut 3: HELD", said)
+        self.assertLess(said.index("VERDICT cut 3 plain FAIL"), said.index("REPLAY cut 3:"))
+        self.assertLess(said.index("REPLAY cut 3:"), said.index("VERDICT cut 3 lost PASS"))
+        self.assertIn("3-plain: BODIES of the 1 gone writes", said)
+
+    def test_a_log_verify_cannot_read_is_the_rigs_after_a_pass(self):
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, r.data(7, 1), nr=2, n=3, mode="plain", disk=r.image())
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("VERIFY cut 3: could not hold the disk to its log: sector 11 of the log", said)
+        self.assertIn("VERDICT cut 3 plain PASS", said)
+        self.assertIn("RIG cut 3 passed its checks, above, and its plain disk was not held to its write log", said)
 
 if __name__ == "__main__":
     unittest.main()

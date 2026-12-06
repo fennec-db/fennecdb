@@ -167,20 +167,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/windows-power-cut/vm.sh fennec
-      - name: Cut 1, the disk as QEMU left it
+      # hunt: every cut's boot logs its disk's writes, every plain disk held
+      # to its log (verify.py); cut 1's boot is a second one, logged.
+      - name: The guest booted again, its writes logged for cut 1
         timeout-minutes: 15
+        run: .github/windows-power-cut/vm.sh relog
+      - name: Cut 1, the disk as QEMU left it
+        timeout-minutes: 25
         run: .github/windows-power-cut/vm.sh cut 1 plain log
       - name: Cut 2, and the disk as of its last flush
-        timeout-minutes: 20
-        run: .github/windows-power-cut/vm.sh cut 2 lost plain
+        timeout-minutes: 30
+        run: .github/windows-power-cut/vm.sh cut 2 lost log
       - name: Cut 3, the disk as QEMU left it
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: .github/windows-power-cut/vm.sh cut 3 plain log
       - name: Cut 4, and the disk as of its last flush
-        timeout-minutes: 20
-        run: .github/windows-power-cut/vm.sh cut 4 lost plain
+        timeout-minutes: 30
+        run: .github/windows-power-cut/vm.sh cut 4 lost log
       - name: Cut 5, the disk as QEMU left it
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: .github/windows-power-cut/vm.sh cut 5 plain plain
       # The rig's own, the cuts done: the report a guest that did not arrive
       # is read from (watch.py), made of this healthy one at every run, its
@@ -241,6 +246,8 @@ jobs:
         with:
           name: power-cut-ntfs
           path: |
+            ${{ env.VM }}/held/verify-*.log
+            ${{ env.VM }}/held/qcow-*.txt
             ${{ env.VM }}/evidence/ntfs-*.txt
             ${{ env.VM }}/check-*.log
             ${{ env.VM }}/load-*.log
