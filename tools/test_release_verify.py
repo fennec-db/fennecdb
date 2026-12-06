@@ -362,32 +362,32 @@ class ReleaseVerify(unittest.TestCase):
 
     def test_a_release_verifies(self):
         self.given("v1.0.0")
-        out = self.assertVerifies(self.run_it("v1.0.0"), 23)
+        out = self.assertVerifies(self.run_it("v1.0.0"), 29)
         for line in ("ok   fennec-v1.0.0-x86_64-unknown-linux-musl.tar.gz: release.yml at refs/tags/v1.0.0",
                      "ok   FennecFFI.xcframework.zip: swift-binary.yml at refs/heads/main",
                      "ok   fennec-studio-v1.0.0-macos-arm64.dmg: desktop.yml at refs/heads/main",
                      f"ok   {IMAGE}:1.0.0 {digest(1)}: release.yml at refs/tags/v1.0.0",
                      f"ok   {IMAGE}:1.0.0-arm64 {digest(3)}: release.yml at refs/tags/v1.0.0",
-                     "ok   SHA256SUMS: release.yml at refs/tags/v1.0.0, its 16 lines before the app's",
-                     "ok   SHA256SUMS lists 21 assets, each by its sum",
+                     "ok   SHA256SUMS: release.yml at refs/tags/v1.0.0, its 22 lines before the app's",
+                     "ok   SHA256SUMS lists 27 assets, each by its sum",
                      "ok   npm @fennecdb/langchain@1.0.0: SLSA provenance, packages.yml at refs/tags/v1.0.0",
                      "ok   npm audit signatures",
                      "ok   PyPI fennecdb-1.0.0.tar.gz: attested, packages.yml of o/r",
                      "ok   v1.0.0 verified"):
             self.assertIn(line, out)
         # One line an asset, SHA256SUMS's its attestation's.
-        self.assertEqual(sum(1 for line in out.splitlines() if re.match(r"ok   \S+: \S+\.yml at ", line)), 23)
+        self.assertEqual(sum(1 for line in out.splitlines() if re.match(r"ok   \S+: \S+\.yml at ", line)), 29)
 
     def test_a_candidate_has_no_app_and_verifies(self):
         self.given("v1.0.0-rc.1")
-        out = self.assertVerifies(self.run_it("v1.0.0-rc.1"), 18)
+        out = self.assertVerifies(self.run_it("v1.0.0-rc.1"), 24)
         self.assertIn("a candidate has no app files", out)
         self.assertIn("ok   PyPI fennecdb-1.0.0rc1-py3-none-any.whl", out)
         self.assertNotIn("fennec-studio", out)
 
     def test_a_draft_verifies_as_far_as_a_draft_goes(self):
         self.given("v1.0.0", draft=True, latest="")
-        out = self.assertVerifies(self.run_it("v1.0.0"), 18)
+        out = self.assertVerifies(self.run_it("v1.0.0"), 24)
         self.assertIn("verified as far as a draft goes", out)
         self.assertFalse((self.state / "npm-calls").exists())
 
@@ -411,7 +411,7 @@ class ReleaseVerify(unittest.TestCase):
                 (self.state / "attested").write_text(lines)
                 got = self.run_it(tag)
                 if passes:
-                    out = self.assertVerifies(got, 18 if "-" in tag else 23)
+                    out = self.assertVerifies(got, 24 if "-" in tag else 29)
                     self.assertIn(f"ok   FennecFFIDynamic.xcframework.zip: swift-binary.yml at {ref}", out)
                 else:
                     self.assertFails(got, "FennecFFI.xcframework.zip: no attestation by swift-binary.yml at"
@@ -525,7 +525,7 @@ class ReleaseVerify(unittest.TestCase):
             ("a line twice", own(lambda t: t + next(l for l in t.splitlines(True) if l.endswith(name + "\n"))),
              f"SHA256SUMS lists {name} more than once"),
             ("a line for no asset", own(lambda t: t + "0" * 64 + "  other.tar.gz\n"),
-             "SHA256SUMS has 22 lines for 21"),
+             "SHA256SUMS has 28 lines for 27"),
         )
         for what, change, why in cases:
             with self.subTest(what=what):
@@ -538,7 +538,7 @@ class ReleaseVerify(unittest.TestCase):
         # replaced by hand. Nothing after it is checked, and it says so.
         self.given("v1.0.0", skip=[("attest", "SHA256SUMS")])
         got = self.run_it("v1.0.0")
-        self.assertFails(got, "SHA256SUMS: its 16 lines before the app's are no file release.yml attested at"
+        self.assertFails(got, "SHA256SUMS: its 22 lines before the app's are no file release.yml attested at"
                          " refs/tags/v1.0.0, so no sum in it is read", "HTTP 404")
         self.assertEqual(self.not_checked(got), [
             "SHA256SUMS's sums", "each .checksum", "each asset's attestation", "the image's three tags",
@@ -549,7 +549,7 @@ class ReleaseVerify(unittest.TestCase):
                 self.given("v1.0.0", skip=[("attest", "SHA256SUMS")])
                 text = (self.state / "files" / "SHA256SUMS").read_text()
                 self.attest(own_part(text).encode(), workflow, ref)
-                self.assertFails(self.run_it("v1.0.0"), "SHA256SUMS: its 16 lines before the app's are no file"
+                self.assertFails(self.run_it("v1.0.0"), "SHA256SUMS: its 22 lines before the app's are no file"
                                  " release.yml attested", "no matching CertificateIdentity")
 
     def test_two_files_names_swapped(self):
@@ -564,7 +564,7 @@ class ReleaseVerify(unittest.TestCase):
         sums = self.state / "files" / "SHA256SUMS"
         ha, hb = hashlib.sha256(da).hexdigest(), hashlib.sha256(db).hexdigest()
         self.sums(sums.read_text().replace(ha, "@").replace(hb, ha).replace("@", hb), attest=False)
-        self.assertFails(self.run_it("v1.0.0"), "SHA256SUMS: its 16 lines before the app's are no file release.yml"
+        self.assertFails(self.run_it("v1.0.0"), "SHA256SUMS: its 22 lines before the app's are no file release.yml"
                          " attested at refs/tags/v1.0.0")
 
     def test_the_apps_lines_are_held_by_their_files(self):
@@ -751,6 +751,18 @@ class Assets(unittest.TestCase):
         for targets in self.matrix(jobs["binaries"], "targets"):
             for t in targets.split():
                 want[f"fennec-v{version}-{t}.tar.gz"] = "release"
+        # Each target's symbols, beside its tarball or zip: tools/symbols.sh
+        # names them, and both builds hand them on.
+        symbols = self.text("tools/symbols.sh")
+        self.assertIn("name=fennec-v$version-$target-symbols", symbols)
+        self.assertIn('"$dist/$name.tar.xz"', symbols)
+        self.assertIn('sh tools/symbols.sh "$version" "$t" "$stage" dist', binaries)
+        self.assertIn('sh tools/symbols.sh "$version" "$target" "$work/$stage" "$dist"', self.text("tools/windows-zip.sh"))
+        for job in ("binaries", "windows"):
+            upload = next(s for s in wc.steps(jobs[job]) if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+            self.assertIn("dist/*-symbols.tar.xz", str(upload["with"]["path"]).split())
+        for t in [t for ts in self.matrix(jobs["binaries"], "targets") for t in ts.split()] + self.matrix(jobs["windows"], "target"):
+            want[f"fennec-v{version}-{t}-symbols.tar.xz"] = "release"
         self.assertIn('tools/windows-zip.sh "${TAG#v}" ${{ matrix.target }} dist', self.runs(jobs["windows"]))
         self.assertIn("stage=fennec-v$version-$target", self.text("tools/windows-zip.sh"))
         self.assertIn('"$stage.zip"', self.text("tools/windows-zip.sh"))
@@ -785,7 +797,7 @@ class Assets(unittest.TestCase):
         self.assertIn("mv dist/" + " dist/".join(names) + " swift/", publish)
         for n in names:
             want[n] = "swift"
-        self.assertIn("sha256sum *.tar.gz *.zip *.aar *.deb *.rpm > SHA256SUMS", publish)
+        self.assertIn("sha256sum $(ls *.tar.gz *.tar.xz *.zip *.aar *.deb *.rpm 2>/dev/null) > SHA256SUMS", publish)
         # SHA256SUMS attested once written, in the tag's own run alone.
         names = [str(s.get("name", "")) for s in wc.steps(jobs["publish"])]
         attest = next(s for s in wc.steps(jobs["publish"]) if str((s.get("with") or {}).get("subject-path", ""))
@@ -828,7 +840,7 @@ class Assets(unittest.TestCase):
     def test_a_release_is_what_the_workflows_attach(self):
         want = {**self.built("1.4.2"), **self.app("1.4.2")}
         self.assertEqual(self.listed("v1.4.2"), want)
-        self.assertEqual(len(want), 23)
+        self.assertEqual(len(want), 29)
 
     def test_a_candidate_has_no_app(self):
         # desktop.yml and attach.sh take X.Y.Z alone.
@@ -836,7 +848,7 @@ class Assets(unittest.TestCase):
                            ("integrations/studio-desktop/scripts/attach.sh", "'v?[0-9]+\\.[0-9]+\\.[0-9]+'")):
             self.assertIn(form, self.text(path))
         self.assertEqual(self.listed("v1.0.0-rc.1"), self.built("1.0.0-rc.1"))
-        self.assertEqual(len(self.listed("v1.0.0-rc.1")), 18)
+        self.assertEqual(len(self.listed("v1.0.0-rc.1")), 24)
 
 
 # The one form a release's tag takes: vX.Y.Z, or vX.Y.Z-rc.N for a

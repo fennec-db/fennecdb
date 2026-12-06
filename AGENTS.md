@@ -563,6 +563,7 @@ Covers the install channels' and release scripts in `tools/` and `site/` and eve
 
 *The crates*
 - The compiler CI tests with is the one that ships.
+- What ships is stripped, its symbols beside it.
 
 *Integrations and deploy*
 - A release is installed from its own files, each checked before it is used.

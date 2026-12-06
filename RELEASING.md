@@ -169,7 +169,13 @@ nothing reaches a registry before the notes have had a read.
    refuses another form in its first step, saying so, and
    `tools/release-verify.sh` and `release-latest.sh` take the same one
    (`tools/test_release_verify.py` holds each copy to it).
-   `release.yml` builds the binaries for Linux and macOS, the Windows zips
+   `release.yml` builds the binaries for Linux and macOS and, from the
+   same builds, their symbols (`fennec-vX.Y.Z-<target>-symbols.tar.xz`
+   for each of the six targets, Windows' among them, `tools/symbols.sh`:
+   each binary held to its symbols by build id, UUID or PDB before its
+   job ends, and every binary the release's files hold held stripped
+   before the draft by `tools/strip_check.py`,
+   docs/design/crates.md#stripping-and-debug-info), the Windows zips
    (`fennec-vX.Y.Z-<arch>-pc-windows-msvc.zip` for x86_64 and aarch64, each
    on a runner of its architecture, `tools/windows-zip.sh`: the
    C runtime linked in, installed through `install.ps1` from the folder it
@@ -183,8 +189,8 @@ nothing reaches a registry before the notes have had a read.
    bundle, the Android AAR (`fennecdb-android-X.Y.Z.aar`, the native library
    for each ABI inside) and the multi-arch image on ghcr.io as
    `X.Y.Z` -- each architecture's run on the runner that built it before
-   it is pushed, its `--version` and its server healthy by its own
-   HEALTHCHECK (`tools/image-check.sh`), pushed from Docker's classic image
+   it is pushed, its `--version`, its server healthy by its own
+   HEALTHCHECK and its binary stripped (`tools/image-check.sh`), pushed from Docker's classic image
    store and read back, each tag and the list held to v0.2.0's Docker v2
    manifests and gzip layers; `latest` waits for step 4 -- takes the
    XCFramework zips step 2's run kept -- the static one held to the checksum the tag's
@@ -511,10 +517,11 @@ nothing reaches a registry before the notes have had a read.
    one line an asset, and stops non-zero at the first thing missing or
    wrong, its last lines (`not checked: ...`) naming every check it did
    not make:
-   - the assets are exactly `release.yml`'s 17 -- its own 14 and
-     `swift-binary.yml`'s three XCFramework files -- `SHA256SUMS`, and for
-     an X.Y.Z the app's 5: 23, none missing and none beside them; a
-     candidate's are 18, no app (`tools/release-verify.sh --assets
+   - the assets are exactly `release.yml`'s 23 -- its own 20, six of them
+     the binaries' symbols, and `swift-binary.yml`'s three XCFramework
+     files -- `SHA256SUMS`, and for an X.Y.Z the app's 5: 29, none missing
+     and none beside them; a candidate's are 24, no app
+     (`tools/release-verify.sh --assets
      vX.Y.Z` lists them, held to the workflows by
      `tools/test_release_verify.py`);
    - a candidate is a pre-release, an X.Y.Z is not, and GitHub's Latest is

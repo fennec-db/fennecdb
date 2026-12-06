@@ -65,6 +65,12 @@ jobs:
           make wasm
           integrations/packages.sh dist-packages
 
+      # The module @fennecdb/web packs, and whatever binary a package
+      # holds, opened: no custom section, no debug information
+      # (docs/design/crates.md#stripping-and-debug-info).
+      - name: What the packages hold is stripped
+        run: python3 tools/strip_check.py web/fennec.wasm dist-packages/dist
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages
@@ -298,6 +304,7 @@ jobs:
           sparse-checkout: |
             tools/size_check.py
             tools/size-budgets.json
+            tools/strip_check.py
             integrations/ffi-sizes.md
           sparse-checkout-cone-mode: false
 
@@ -343,7 +350,7 @@ jobs:
 
       # The two components' own files, before the bundle that holds them is
       # uploaded: the Portal keeps a version for good.
-      - name: The jar and the AAR under their ceilings
+      - name: The jar and the AAR under their ceilings, the AAR's libraries stripped
         if: steps.keys.outputs.set == 'true'
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
@@ -353,6 +360,9 @@ jobs:
           python3 workflow/tools/size_check.py --of maven --summary "$GITHUB_STEP_SUMMARY" \
             "$repo/fennecdb/$version/fennecdb-$version.jar" \
             "$repo/fennecdb-android/$version/fennecdb-android-$version.aar"
+          # Each ABI's library in the AAR, stripped to its exports
+          # (docs/design/crates.md#stripping-and-debug-info).
+          python3 workflow/tools/strip_check.py "$repo/fennecdb-android/$version/fennecdb-android-$version.aar"
 
       # AUTOMATIC: the Portal releases the deployment once it validates.
       # A version already there is refused by the Portal, and the job says so.
@@ -442,6 +452,7 @@ jobs:
             tools/install-flutter.sh
             tools/size_check.py
             tools/size-budgets.json
+            tools/strip_check.py
           sparse-checkout-cone-mode: false
 
       - name: Flutter 3.50.0
@@ -514,6 +525,7 @@ jobs:
               python3 workflow/tools/size_check.py --of pub --some "$RUNNER_TEMP/$pkg.tar.gz"
               if [ "$pkg" = fennecdb_flutter ]; then
                 python3 tools/flutter_archive_check.py "$RUNNER_TEMP/$pkg.tar.gz" >/dev/null
+                python3 workflow/tools/strip_check.py "$RUNNER_TEMP/$pkg.tar.gz"
               fi
               if (cd "$out" && flutter pub publish --force); then
                 break

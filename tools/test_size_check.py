@@ -353,7 +353,7 @@ class Files(unittest.TestCase):
         groups, figs = check.load()
         for tag in ("v1.2.3", "v1.0.0-rc.2"):
             dist = self.release(tag)
-            self.assertEqual(len(os.listdir(dist)), 17, tag)
+            self.assertEqual(len(os.listdir(dist)), 23, tag)
             code, out, err = self.sizes(True, dist)
             self.assertEqual((code, err), (0, ""), tag)
             self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), len(groups["release"]), tag)
@@ -377,10 +377,10 @@ class Files(unittest.TestCase):
         # of a dispatch for it, and is one of the tag's own run, whose
         # patterns are its own tree's names.
         dist = self.release("v1.2.3", but="fennec-ffi-v*")
-        self.assertEqual(len(os.listdir(dist)), 15)
+        self.assertEqual(len(os.listdir(dist)), 21)
         code, out, err = self.sizes(False, dist)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), 14)
+        self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), 20)
         code, _, err = self.sizes(True, dist)
         self.assertEqual(code, 1)
         self.assertEqual(err.splitlines(), [
@@ -540,7 +540,7 @@ class TheFile(unittest.TestCase):
 
     def test_the_groups(self):
         self.assertEqual({g: len(e) for g, e in self.groups.items()},
-                         {"release": 16, "desktop": 5, "pypi": 2, "npm": 4, "nuget": 1, "maven": 2, "pub": 2})
+                         {"release": 22, "desktop": 5, "pypi": 2, "npm": 4, "nuget": 1, "maven": 2, "pub": 2})
 
     def test_each_asset_of_a_release_is_one_patterns_and_each_pattern_one_assets(self):
         # A release and a candidate, whose version is spelled into the
@@ -548,7 +548,7 @@ class TheFile(unittest.TestCase):
         # holds it to them), so an asset renamed there fails here until its
         # pattern follows, and never loses its ceiling at a release.
         group_of = {"release": "release", "swift": "release", "desktop": "desktop"}
-        for tag, assets in (("v1.2.3", 23), ("v1.0.0-rc.2", 18)):
+        for tag, assets in (("v1.2.3", 29), ("v1.0.0-rc.2", 24)):
             names = listed(tag)
             self.assertEqual(len(names), assets, tag)
             held = {}
