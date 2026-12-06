@@ -291,8 +291,9 @@ page loads with no build step (`web/fennec.js`, `builder.js`, `http.js`),
 an app that connects to a server through `@fennecdb/web/client` bundled by
 esbuild (`app-client`), the same app through `@fennecdb/web` (`app`) and
 fennec studio's first load (`studio`) -- each in every compression the
-docs quote of it: raw bytes, `gzip -9` and `brotli -q 11`. CI's required
-test job (`test (ubuntu-latest)`) measures each in the step that holds the
+docs quote of it: raw bytes, `gzip -9` and `brotli -q 11`, but the
+studio's, which is the gzip `fennec-server` sends
+([http.md](http.md#the-studios-files-as-gzip)). CI's required test job (`test (ubuntu-latest)`) measures each in the step that holds the
 docs' figures to the modules it built (`site/build.py`'s `check_claims`),
 once, and hands the figures to `tools/size_budgets.py` (`run_browser`).
 A figure past its budget fails, and so does one further under its
