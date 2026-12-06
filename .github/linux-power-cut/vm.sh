@@ -63,6 +63,11 @@
 # never to be read as lost writes.
 set -euo pipefail
 VM=${VM:?}
+# Where the data disk's images and its write log are kept on the host: the
+# runner's disk with the rest ($VM), or a tmpfs (the hunt's memory arm).
+DISKS=${DISKS:-$VM}
+# TRACE nonempty: the server under strace in the guest (`serve`).
+TRACE=${TRACE:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 SHARED=$(cd "$HERE/../power-cut" && pwd)
 SEED=${SEED:-0}
@@ -334,11 +339,11 @@ boot() {
     printf 'instance-id: fennec-power-cut\nlocal-hostname: fennec-cut\n' > "$VM/seed/meta-data"
     genisoimage -quiet -J -r -V cidata -o "$VM/seed.iso" "$VM/seed/user-data" "$VM/seed/meta-data"
     qemu-img create -q -f qcow2 -b "$VM/cloud.img" -F qcow2 "$VM/root.qcow2" 12G
-    qemu-img create -q -f qcow2 "$VM/data.qcow2" 8G
-    echo "$VM/data.qcow2" > "$VM/cur"
+    qemu-img create -q -f qcow2 "$DISKS/data.qcow2" 8G
+    echo "$DISKS/data.qcow2" > "$VM/cur"
     local t0 tr booted again= fstab needs more
     t0=$(now)
-    start_vm "$VM/data.qcow2" ""
+    start_vm "$DISKS/data.qcow2" ""
     wait_ssh 600 first-boot
     for _ in $(seq 1 150); do
         gssh 'test -e /var/lib/power-cut-ready' 2>/dev/null && break
@@ -439,6 +444,14 @@ keep() {
 # never the command line (argv shows up in a process listing) nor the log.
 # `--sync 250` is named, though it is the default, so that a change of the
 # default changes nothing here.
+# The calls the server's syncs make, timed by strace in the guest when
+# TRACE is set (the hunt): the file's appends (`write`), the times' and the
+# sync log's (`pwrite64`), their syncs, and the sleeps between, on every
+# thread -- a seccomp filter stops a thread at these alone. The trace goes
+# out over the server's SSH session, apart from its log, as it is written:
+# the cut takes the guest's memory.
+TRACED=write,pwrite64,fdatasync,fsync,clock_nanosleep,nanosleep
+STRACE="strace -f --seccomp-bpf -qq -ttt -T -y -s 0 -e signal=none -e trace=$TRACED"
 serve() {
     local tag=$1 t0 code sp run
     case $MODE in
@@ -449,9 +462,17 @@ serve() {
         dir | dir250) run="FENNEC_ADMIN_TOKEN=\$(cat ci/admin) FENNEC_REPLICATION_TOKEN=\$(cat ci/repl); export FENNEC_ADMIN_TOKEN FENNEC_REPLICATION_TOKEN; exec ci/fennec-server --dir $NODE --http 0.0.0.0:8080 --sync ${SYNC_MS:-always}" ;;
     esac
     t0=$(now)
-    setsid ssh "${SSHO[@]}" -p 2222 fennec@127.0.0.1 \
-        "FENNEC_HTTP_TOKEN=\$(cat ci/token); export FENNEC_HTTP_TOKEN; $run" \
-        > "$VM/server-$tag.log" 2>&1 < /dev/null &
+    echo "$tag" > "$VM/serving"
+    if [ -n "$TRACE" ]; then
+        run="${run/exec ci\/fennec-server/exec $STRACE -o /dev/fd/9 ci/fennec-server} 9>&2 2>&1"
+        setsid ssh "${SSHO[@]}" -p 2222 fennec@127.0.0.1 \
+            "FENNEC_HTTP_TOKEN=\$(cat ci/token); export FENNEC_HTTP_TOKEN; $run" \
+            > "$VM/server-$tag.log" 2> "$VM/trace-$tag.log" < /dev/null &
+    else
+        setsid ssh "${SSHO[@]}" -p 2222 fennec@127.0.0.1 \
+            "FENNEC_HTTP_TOKEN=\$(cat ci/token); export FENNEC_HTTP_TOKEN; $run" \
+            > "$VM/server-$tag.log" 2>&1 < /dev/null &
+    fi
     sp=$!
     for _ in $(seq 1 120); do
         if ! kill -0 "$sp" 2>/dev/null; then
@@ -553,6 +574,12 @@ fennec() {
         gssh 'chmod 600 ci/admin ci/repl'
     fi
     say "FENNEC $(gssh 'ci/fennec-server --version')"
+    if [ -n "$TRACE" ]; then
+        gssh 'command -v strace >/dev/null' || gssh 'sudo apt-get install -y -qq strace >/dev/null'
+        gssh "$STRACE -o /dev/null true" || { echo "strace refused its options"; return 1; }
+        say "STRACE $(gssh 'strace -V | head -1'): $STRACE"
+    fi
+    say "ARM data disk and write log in $DISKS ($(findmnt -no FSTYPE,SOURCE -T "$DISKS" | tr '\n' ' '))${TRACE:+, the server traced}"
     # The data disk, made whole now: no lazy init writing the inode tables
     # or the journal behind the cuts.
     case $FS in
@@ -635,7 +662,7 @@ kept_names() {
 lost_disk() {
     local n=$1 base lost np t0
     base=$(cat "$VM/base-$n")
-    lost=$VM/lost-$n.qcow2
+    lost=$DISKS/lost-$n.qcow2
     qemu-img create -q -f qcow2 -b "$base" -F qcow2 "$lost"
     rm -f "$VM/nbd.sock"
     qemu-nbd --socket="$VM/nbd.sock" --format=qcow2 --cache=writeback "$lost" &
@@ -650,7 +677,7 @@ lost_disk() {
     # at all, which is what lets the replay walk past a place never
     # written; of a file QEMU wrote itself it refuses one with a flush
     # beyond it.
-    if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" --served > "$VM/replay-$n.log"; then
+    if ! python3 "$SHARED/replay.py" "$DISKS/log-$n.bin" "$VM/nbd.sock" --served > "$VM/replay-$n.log"; then
         cat "$VM/replay-$n.log"
         say "RIG cut $n: $(grep '^REPLAY could not' "$VM/replay-$n.log" | sed 's/^REPLAY //' | grep . || echo 'replay.py failed before it read the log')"
         kill "$np" 2>/dev/null || true
@@ -661,8 +688,8 @@ lost_disk() {
     say "$(grep '^REPLAY [0-9]' "$VM/replay-$n.log" | sed "s/^REPLAY/REPLAY cut $n:/")"
     # The log's bytes on the host, not its length: the file is as long as
     # its export (`log_server`).
-    say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %b "$VM/log-$n.bin") * 512 >> 20 ))MiB"
-    rm -f "$VM/log-$n.bin"
+    say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %b "$DISKS/log-$n.bin") * 512 >> 20 ))MiB"
+    rm -f "$DISKS/log-$n.bin"
 }
 
 # Boot with data disk $3 (logging to $4 when given), the disk mounted, the
@@ -736,22 +763,28 @@ boot_check() {
             return 1
         fi
         cat "$checked"
-        grep -E '^(VERDICT|DOCS|CHURN|SPILL|IDEM|LOAD|BATCH|INFLIGHT|PROBE|WARM|SYNCS|IDLE|NODE|WINDOW|LOST|REPLICA|STANDBY)' "$checked" >> "$VM/summary.txt"
+        grep -E '^(VERDICT|DOCS|CHURN|SPILL|IDEM|LOAD|BATCH|INFLIGHT|PROBE|WARM|SYNCS|IDLE|NODE|WINDOW|SOFT|LOST|REPLICA|STANDBY)' "$checked" >> "$VM/summary.txt"
     done
     [ -n "$IS_NODE" ] && lock_held "$n-$label" "$NODE/${TENANTS[0]}.fennec"
     say "TIMING cut${n}_${label}_check=$(( $(now) - t0 ))s"
+    say "DISKS cut $n $label: $(du -sh --apparent-size "$DISKS" | cut -f1) apparent, $(du -sh "$DISKS" | cut -f1) held in $DISKS; the host $(free -m | awk '/^Mem:/ {print $3 " of " $2 " MiB used, " $7 " available"}')"
 }
 
 power_cut() {
     local n=$1 mode=$2 next=$3 lp delay cur base log errs t first
     local ops=() lps=()
     cur=$(cat "$VM/cur")
-    if [ "$mode" = lost ] && [ ! -f "$VM/log-$n.bin" ]; then
+    if [ "$mode" = lost ] && [ ! -f "$DISKS/log-$n.bin" ]; then
         echo "cut $n is to lose the disk's cache, and its boot logged no writes"
         return 1
     fi
     # The loads are killed below once the cut stopped them; a step cancelled
     # or failing before leaves none behind either.
+    cp "$VM/serving" "$VM/serving-$n.txt"
+    # The guest's clock less the host's, for the trace's times: the closest
+    # of 30 round trips over one session, a guest's python answering each.
+    python3 "$HERE/clock.py" "${SSHO[@]}" -p 2222 fennec@127.0.0.1 > "$VM/clock-$n.txt" || true
+    say "CLOCK cut $n: $(cat "$VM/clock-$n.txt"), the server's log server-$(cat "$VM/serving").log"
     trap 'kill -9 ${lps[*]:-} 2>/dev/null || true' EXIT
     trap 'kill -9 ${lps[*]:-} 2>/dev/null; exit 143' INT TERM
     for t in "${TENANTS[@]}"; do
@@ -771,6 +804,7 @@ power_cut() {
         kill "${lps[@]}" 2>/dev/null || true
         return 1
     fi
+    gssh 'p=$(pgrep -x -o fennec-server) && cd /proc/$p/task && for t in *; do echo "$t $(cat $t/comm)"; done' > "$VM/threads-$n.txt" 2>&1 || true
     delay=$(python3 -c 'import random, sys; print(f"{random.Random(sys.argv[1]).uniform(float(sys.argv[2]), float(sys.argv[3])):.3f}")' \
         "$SEED-$n" "$WINDOW_LO" "$WINDOW_HI")
     say "CUT $n ($mode) ${delay}s into the writes (seed $SEED, a window of ${WINDOW_LO} to ${WINDOW_HI}s)"
@@ -813,15 +847,15 @@ power_cut() {
             boot_check "$n" plain "$cur" ""
             qemu_kill
         fi
-        cur=$VM/lost-$n.qcow2
+        cur=$DISKS/lost-$n.qcow2
     fi
     log=
     if [ "$next" = log ]; then
         base=$cur
         echo "$base" > "$VM/base-$((n + 1))"
-        cur=$VM/run-$((n + 1)).qcow2
+        cur=$DISKS/run-$((n + 1)).qcow2
         qemu-img create -q -f qcow2 -b "$base" -F qcow2 "$cur"
-        log=$VM/log-$((n + 1)).bin
+        log=$DISKS/log-$((n + 1)).bin
     fi
     echo "$cur" > "$VM/cur"
     boot_check "$n" "$mode" "$cur" "$log" --commit

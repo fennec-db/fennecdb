@@ -644,6 +644,14 @@ class Check:
         if len(self.bad) <= 40:
             print(f"BAD {what}")
 
+    def soft(self, what):
+        """hunt-sync-disk: the window's verdicts printed and not failed
+        (POWER_CUT_WINDOW_SOFT), so that every cut of a job runs."""
+        if os.environ.get("POWER_CUT_WINDOW_SOFT"):
+            print(f"SOFT {what}")
+        else:
+            self.fail(what)
+
     def rig(self, what):
         """A cut that did not test what it was for -- the rig's failure,
         not the server's, and the cut's all the same: it held nothing."""
@@ -1053,7 +1061,7 @@ class Check:
         longest = max(spans, default=(0.0, "no acknowledged write waited for a page", None, None))
         late = [s for s in spans if s[0] > GAP_CEILING]
         if late:
-            self.fail(
+            self.soft(
                 f"a late sync: {len(late)} gap(s) past the ceiling of {GAP_CEILING * 1000:.0f} ms, "
                 f"the longest {longest[0] * 1000:.0f} ms {longest[1]}"
             )
@@ -1063,7 +1071,7 @@ class Check:
         held = [y - x for i, (x, y) in enumerate(zip(ats, ats[1:]), 1) if first[i] is not None and first[i] <= x] or gaps
         med = sorted(held)[len(held) // 2]
         if med > self.sync + SYNC_MEDIAN:
-            self.fail(
+            self.soft(
                 f"a slowed syncer: its pages came every {med * 1000:.0f} ms at the median, past "
                 f"{(self.sync + SYNC_MEDIAN) * 1000:.0f} ms, {self.sync * 1000:.0f} and a median sync's own time of "
                 f"{SYNC_MEDIAN * 1000:.0f} ms at most"
@@ -1111,7 +1119,7 @@ class Check:
             + f"; the median {med * 1000:.0f} ms, against {(self.sync + SYNC_MEDIAN) * 1000:.0f}"
         )
         if span > bound:
-            self.fail(f"an acknowledged write answered {span * 1000:.0f} ms before the cut is gone: past the window's {bound * 1000:.0f} ms ({lost[0][2]})")
+            self.soft(f"an acknowledged write answered {span * 1000:.0f} ms before the cut is gone: past the window's {bound * 1000:.0f} ms ({lost[0][2]})")
         gone = [x for x in lost if x[1] is not None]
         if gone and self.kept:
             first = min(gone, key=lambda x: x[1])
