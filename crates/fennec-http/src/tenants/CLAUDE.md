@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-http's node syncs -- each tenant synced on a thread of its own, and the syncs ended before a shutdown's locks -- for code in `crates/fennec-http/src/tenants/`, which binds `tenants.rs`'s syncs (`sync_now`, `sync_dirty`) and the marks a shutdown leaves (`held::beside`, `kept_to_exit`) too; the tenant registry's rules are [fennec-shard's](../../../fennec-shard/CLAUDE.md), the rest of fennec-http's in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
+fennec-http's node syncs -- each tenant synced on a thread of its own, and the syncs ended before a shutdown's locks -- for code in `crates/fennec-http/src/tenants/`, which binds `tenants.rs`'s syncs (`sync_now`, `sync_dirty`), a release's loan (`release`) and the marks a shutdown leaves (`held::beside`, `kept_to_exit`) too; the tenant registry's rules are [fennec-shard's](../../../fennec-shard/CLAUDE.md), the rest of fennec-http's in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
 
 ## Invariants
 
