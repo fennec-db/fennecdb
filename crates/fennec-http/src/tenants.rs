@@ -1564,7 +1564,7 @@ impl Tenants {
                 if t.is_frozen() {
                     return Err(frozen(name).into());
                 }
-                release(t, name)?;
+                self.release(t, name)?;
                 *held = Held::Closed;
             }
             if !path.exists() {
@@ -2358,8 +2358,10 @@ impl Tenants {
     /// The open tenants, cloned out of their slots. A slot busy as it looks
     /// is skipped: opening or closing, it is not open yet or not any more,
     /// and a request on its way to its tenant holds it for a moment, which
-    /// these looks pass over and the syncer may not -- its tick looks again
-    /// ([`Self::sync_each`]).
+    /// these looks pass over and a sync may not -- the tick and the pass in
+    /// turn look again ([`Self::sync_each`], [`Self::sync_dirty`]), and take
+    /// the tenant a release lends while it waits under its slot
+    /// ([`Self::lend`]).
     fn open_tenants(&self) -> Vec<Arc<Tenant>> {
         self.all_slots()
             .iter()
@@ -2414,18 +2416,25 @@ impl Tenants {
     /// millisecond beside four readers. `--sync <ms>` syncs each tenant on
     /// a thread of its own instead (`sync_each`): one after another,
     /// a tenant's sync waited for every one before it.
+    ///
+    /// A slot busy as it looks is looked at again, as a tick's is, at waits
+    /// doubling from 1 ms for up to 250 ms (`syncs::IN_TURN`), and a tenant
+    /// a release lends while it waits under its slot is synced (`lend`):
+    /// passed over -- a request on its way in holding the slot a moment, a
+    /// delete waiting out a request under it -- its acknowledged writes
+    /// waited for the final sync, which a process the system ends first
+    /// never makes.
     pub fn sync_dirty(&self) {
-        for t in self.open_tenants() {
-            // After a storage error nothing is clean again, and every pass
-            // would log it; the writes that follow are refused and say so.
-            let pending = {
-                let g = t.read();
-                g.is_dirty() && g.failure().is_none()
-            };
-            if !pending {
-                continue;
+        let mut slots = self.all_slots().iter().map(Arc::downgrade).collect();
+        let until = Instant::now() + syncs::IN_TURN;
+        let mut again = syncs::AGAIN;
+        loop {
+            slots = self.sync_in_turn(slots);
+            if slots.is_empty() || Instant::now() + again >= until {
+                return;
             }
-            sync_now(&t);
+            std::thread::sleep(again);
+            again *= 2;
         }
     }
 
@@ -2801,7 +2810,7 @@ impl Tenants {
                 return Err(Kept::Other(carried));
             }
             if let Held::Open(t) = &*held {
-                release(t, name)?;
+                self.release(t, name)?;
                 let bound = t.bound();
                 *held = Held::Closed;
                 // Held from its open to here: what its own renames made of
@@ -2834,6 +2843,53 @@ impl Tenants {
         out
     }
 
+    /// Ends what holds an open tenant besides its slot -- its
+    /// subscriptions, the replicas it feeds and its follower -- and waits up
+    /// to [`RELEASE_WAIT`] for a request still running, under the slot its
+    /// caller holds (a delete, a follow, a router's take-back). A replica's
+    /// stream holds the tenant as a subscription does, and is ended for the
+    /// same reason. 409 when something does not let go, with everything
+    /// started again: left ended, the tenant took writes its replicas were
+    /// never sent. A rebuild of a worn graph beside the database, and a
+    /// compact rebuilding its graphs, give up at their next step
+    /// (`held::let_go`): let run, it held the database, and its file's lock,
+    /// through a build of up to a minute, and the delete or the open after
+    /// the release waited [`RELEASE_WAIT`] for the lock and answered 500.
+    ///
+    /// The tenant is lent to the syncs while it waits ([`Self::lend`]):
+    /// every look found its slot busy, and the writes it acknowledged before
+    /// reached the disk only once the wait ended -- five seconds and an
+    /// interval on where it gave up, the tenant left open.
+    fn release(&self, t: &Arc<Tenant>, name: &str) -> std::result::Result<(), Refused> {
+        crate::held::let_go(&t.db);
+        t.hub.close();
+        if let Some(repl) = &t.repl {
+            repl.close_streams();
+        }
+        let deadline = Instant::now() + RELEASE_WAIT;
+        let mut lent = self.lend(name, t);
+        loop {
+            if Arc::strong_count(t) == 1 {
+                // Withdrawn, then counted again: a sync that took it before
+                // is a holder, waited out as any is, and none takes it after
+                // -- the close after this is its last `Arc`'s.
+                drop(lent.take());
+                if Arc::strong_count(t) == 1 {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                t.hub.reopen();
+                if let Some(repl) = &t.repl {
+                    repl.reopen_streams(format!("fennec-replica-{name}"));
+                }
+                crate::held::taken_back(&t.db);
+                return Err(Refused(409, format!("tenant `{name}` is still in use")));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn delete_held(&self, name: &str, held: &mut Held) -> std::result::Result<(), Refused> {
         let frozen = matches!(&*held, Held::Open(t) if t.is_frozen());
         let deleted = self.delete_unfrozen(name, held);
@@ -2857,7 +2913,7 @@ impl Tenants {
     /// [`Self::delete_held`] but for what a frozen tenant's failure owes.
     fn delete_unfrozen(&self, name: &str, held: &mut Held) -> std::result::Result<(), Refused> {
         if let Held::Open(t) = &*held {
-            release(t, name)?;
+            self.release(t, name)?;
             // The last `Arc`: dropping it syncs, and the file is closed
             // before it is removed.
             *held = Held::Closed;
@@ -3293,37 +3349,6 @@ pub mod refusals {
     }
 }
 
-/// Ends what holds an open tenant besides its slot -- its subscriptions, the
-/// replicas it feeds and its follower -- and waits up to [`RELEASE_WAIT`]
-/// for a request still running. A replica's stream holds the tenant as a
-/// subscription does, and is ended for the same reason. 409 when something
-/// does not let go, with everything started again: left ended, the tenant
-/// took writes its replicas were never sent. A rebuild of a worn graph
-/// beside the database, and a compact rebuilding its graphs, give up at
-/// their next step (`held::let_go`): let run,
-/// it held the database, and its file's lock, through a build of up to a
-/// minute, and the delete or the open after the release waited
-/// [`RELEASE_WAIT`] for the lock and answered 500.
-fn release(t: &Arc<Tenant>, name: &str) -> std::result::Result<(), Refused> {
-    crate::held::let_go(&t.db);
-    t.hub.close();
-    if let Some(repl) = &t.repl {
-        repl.close_streams();
-    }
-    let deadline = Instant::now() + RELEASE_WAIT;
-    while Arc::strong_count(t) > 1 {
-        if Instant::now() >= deadline {
-            t.hub.reopen();
-            if let Some(repl) = &t.repl {
-                repl.reopen_streams(format!("fennec-replica-{name}"));
-            }
-            crate::held::taken_back(&t.db);
-            return Err(Refused(409, format!("tenant `{name}` is still in use")));
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    Ok(())
-}
 
 pub struct Stats {
     pub tenants: usize,
@@ -4593,6 +4618,119 @@ mod tests {
             1,
             "a poisoned slot's tenant not open"
         );
+        drop(t);
+        drop(reg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A delete waits under the tenant's slot for a request still running
+    /// on it (`release`, up to `RELEASE_WAIT`), and so do a follow and a
+    /// router's take-back of a file: every look the syncer took meanwhile
+    /// found the slot busy, and the writes the tenant acknowledged before
+    /// the delete reached the disk only once it ended -- five seconds and
+    /// an interval on, where it gave up and left the tenant open. The
+    /// syncer at 10 ms, the test's hold on the tenant the request running,
+    /// a delete waiting behind it: the write is on disk while the delete
+    /// still waits, and so is one the request writes meanwhile; let go,
+    /// the delete goes on and the tenant is gone.
+    #[test]
+    fn a_tenant_whose_slot_a_delete_holds_is_synced_while_it_waits() {
+        let dir = scratch("delete-waits");
+        let reg = Arc::new(synced_later(&dir));
+        let name = "delete-waits";
+        let t = reg.create(name).unwrap();
+        run(&t, "create collection n (i int)");
+        reg.sync_dirty();
+        run(&t, "put n {i: 1}");
+        assert!(!on_disk(&t), "the write was on disk before any sync");
+        let r = Arc::clone(&reg);
+        let deleting = std::thread::spawn(move || r.delete(name));
+        until("the delete under the tenant's slot", &|| {
+            reg.all_slots().iter().all(|s| s.held.try_lock().is_err())
+        });
+        reg.sync_every(Duration::from_millis(10), no_stop).unwrap();
+        let asked = Instant::now();
+        let synced_while_it_waits = |what: &str| {
+            until(what, &|| {
+                // Read before the delete is: on disk with the delete still
+                // waiting after, it was on disk while it waited.
+                let down = on_disk(&t);
+                assert!(
+                    !deleting.is_finished(),
+                    "the delete ended {:?} on, its tenant's write not on disk before",
+                    asked.elapsed()
+                );
+                down
+            })
+        };
+        synced_while_it_waits("the write on disk while the delete waits");
+        run(&t, "put n {i: 2}");
+        synced_while_it_waits("a write the request made meanwhile on disk");
+        drop(t);
+        assert!(
+            deleting.join().unwrap().is_ok(),
+            "the delete was refused once let go"
+        );
+        assert!(!reg.on_disk(name), "the deleted tenant's file is there");
+        assert_eq!(reg.shutdown(), 0);
+        drop(reg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether a tenant of `reg`'s is lent to the syncs ([`Tenants::lend`]).
+    fn lent(reg: &Tenants) -> bool {
+        reg.syncs.loans() > 0
+    }
+
+    /// The pass in turn (`sync_dirty`), Windows' shutdown's before its
+    /// waits, syncs the tenant a delete lends while it waits under its
+    /// slot: passed over, the tenant's acknowledged writes waited for the
+    /// final sync, which a process the system ends first never makes.
+    #[test]
+    fn the_pass_in_turn_syncs_a_tenant_a_delete_waits_under() {
+        let dir = scratch("pass-delete-waits");
+        let reg = Arc::new(synced_later(&dir));
+        let name = "pass-delete-waits";
+        let t = reg.create(name).unwrap();
+        run(&t, "create collection n (i int)");
+        reg.sync_dirty();
+        run(&t, "put n {i: 1}");
+        let r = Arc::clone(&reg);
+        let deleting = std::thread::spawn(move || r.delete(name));
+        until("the delete lending its tenant", &|| lent(&reg));
+        reg.sync_dirty();
+        let down = on_disk(&t);
+        assert!(!deleting.is_finished(), "the delete ended");
+        assert!(down, "the pass passed over the tenant a delete waits under");
+        drop(t);
+        assert!(deleting.join().unwrap().is_ok(), "the delete was refused");
+        assert!(!lent(&reg), "the loan outlived the delete");
+        drop(reg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pass in turn looks again at a slot a request held as it looked,
+    /// as a tick does: passed over, its tenant's writes waited for the
+    /// final sync. The slot held across the pass's first look, then let go.
+    #[test]
+    fn the_pass_in_turn_looks_again_at_a_slot_a_request_holds() {
+        let dir = scratch("pass-busy-slot");
+        let reg = Arc::new(synced_later(&dir));
+        let name = "pass-busy-slot";
+        let t = reg.create(name).unwrap();
+        run(&t, "create collection n (i int)");
+        reg.sync_dirty();
+        run(&t, "put n {i: 1}");
+        let request = a_request_holding(&reg, name);
+        let before = syncs::held::passes_over();
+        let r = Arc::clone(&reg);
+        let pass = std::thread::spawn(move || r.sync_dirty());
+        until("the pass finding the slot busy", &|| {
+            syncs::held::passes_over() > before
+        });
+        request.let_go();
+        pass.join().unwrap();
+        assert!(on_disk(&t), "the pass did not look again at a slot let go");
         drop(t);
         drop(reg);
         let _ = std::fs::remove_dir_all(&dir);

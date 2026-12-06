@@ -33,6 +33,17 @@
 //! and on ([`Tenants::look_again`]), each a look that waits for no one: a
 //! slot opening or closing stays passed over and holds up neither the
 //! clock nor a thread.
+//!
+//! A delete, a follow and a router's take-back hold the slot longer: each
+//! waits under it, up to `RELEASE_WAIT` (5 s), for a request still running
+//! on the tenant (`Tenants::release`), and every look found the slot busy
+//! meanwhile -- the writes the tenant acknowledged before reached the disk
+//! once the wait ended, five seconds and an interval on where it gave up.
+//! So the holder lends the tenant to the syncs while it waits
+//! ([`Tenants::lend`]): a look finding the slot busy takes the tenant lent
+//! ([`Tenants::look_at`]), and the release counts the sync that took it as
+//! a holder, waited out as any is, withdrawing the loan before it last
+//! counts them, so the close after it is the last `Arc`'s.
 
 use super::{sync_now, Look, Slot, Tenant, Tenants};
 use std::collections::VecDeque;
@@ -44,7 +55,14 @@ use std::time::{Duration, Instant};
 /// for each after it until the next tick: a request holds its slot for a
 /// moment, and a slot an open or a close holds is looked at a few times an
 /// interval, never waited for.
-const AGAIN: Duration = Duration::from_millis(1);
+pub(super) const AGAIN: Duration = Duration::from_millis(1);
+
+/// How long the pass in turn ([`Tenants::sync_dirty`]) looks again at the
+/// slots it found busy, at [`AGAIN`]'s doubling waits: as long as a tick at
+/// the default interval (`--sync 250`) does, 1 to 64 ms apart, 127 ms in
+/// all. A request's hold is let go long before; an open or a close holds
+/// its slot for as long as it takes, the close syncing its tenant itself.
+pub(super) const IN_TURN: Duration = Duration::from_millis(250);
 
 /// How many tenants a node syncs at once. A sync waits on the disk, not
 /// the processor, and a thread is made only where more tenants wait than
@@ -56,6 +74,37 @@ pub(crate) const THREADS: usize = 16;
 #[derive(Default)]
 pub(crate) struct Syncs {
     inner: Arc<Inner>,
+    /// The open tenants their slots' holders lend the syncs while they
+    /// wait under them, by slot ([`Tenants::lend`]). A leaf: nothing is
+    /// taken under its lock.
+    lent: Mutex<Loans>,
+}
+
+/// A tenant lent to the syncs by the holder of its slot ([`Tenants::lend`]),
+/// withdrawn as it drops -- a panic's unwinding too.
+pub(super) struct Lent<'a> {
+    syncs: &'a Syncs,
+    slot: Arc<Slot>,
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        loans(&self.syncs.lent).retain(|(s, _)| !Arc::ptr_eq(s, &self.slot));
+    }
+}
+
+type Loans = Vec<(Arc<Slot>, Weak<Tenant>)>;
+
+#[cfg(test)]
+impl Syncs {
+    /// How many tenants are lent to the syncs now.
+    pub(super) fn loans(&self) -> usize {
+        loans(&self.lent).len()
+    }
+}
+
+fn loans(m: &Mutex<Loans>) -> MutexGuard<'_, Loans> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Default)]
@@ -247,7 +296,7 @@ impl Tenants {
         let mut open = Vec::new();
         let mut busy = Vec::new();
         for slot in self.all_slots() {
-            match slot.look() {
+            match self.look_at(&slot) {
                 Look::Open(t) => open.push(t),
                 Look::Closed => {}
                 Look::Busy => busy.push(Arc::downgrade(&slot)),
@@ -269,7 +318,7 @@ impl Tenants {
         let mut still = Vec::new();
         for weak in busy {
             let Some(slot) = weak.upgrade() else { continue };
-            match slot.look() {
+            match self.look_at(&slot) {
                 Look::Open(t) => open.push(t),
                 Look::Closed => {}
                 Look::Busy => still.push(weak),
@@ -279,6 +328,71 @@ impl Tenants {
             self.hand_if_dirty(t);
         }
         still
+    }
+
+    /// Lends `t`, open in `name`'s slot, which the caller holds and waits
+    /// under -- a release waiting out a request (`Tenants::release`) -- to
+    /// the syncs until the loan drops: a tick, a look again and the pass in
+    /// turn find the slot busy and take the tenant lent ([`Self::look_at`]),
+    /// its acknowledged writes synced within the interval however long the
+    /// holder waits. A sync holds it while it runs, so the holder counts
+    /// that sync among the tenant's holders, and drops the loan before it
+    /// last counts them: a look takes the tenant under the loan's lock, and
+    /// none takes it after.
+    pub(super) fn lend(&self, name: &str, t: &Arc<Tenant>) -> Option<Lent<'_>> {
+        // The registry's slot of the name is the one held: only `with_slot`
+        // removes one, under its lock, and inserts one only where none is.
+        let slot = self.registry().get(name).cloned()?;
+        loans(&self.syncs.lent).push((Arc::clone(&slot), Arc::downgrade(t)));
+        Some(Lent {
+            syncs: &self.syncs,
+            slot,
+        })
+    }
+
+    /// A slot as a sync finds it: [`Slot::look`], and where its lock is
+    /// taken, the tenant its holder lends while it waits ([`Self::lend`]).
+    /// The loan's lock is taken with no slot's held.
+    fn look_at(&self, slot: &Arc<Slot>) -> Look {
+        match slot.look() {
+            Look::Busy => loans(&self.syncs.lent)
+                .iter()
+                .find(|(s, _)| Arc::ptr_eq(s, slot))
+                .and_then(|(_, t)| t.upgrade())
+                .map_or(Look::Busy, Look::Open),
+            look => look,
+        }
+    }
+
+    /// One look of the pass in turn at `slots` ([`Tenants::sync_dirty`]):
+    /// each dirty tenant open, or lent by its slot's holder, synced here,
+    /// one after another, each with no slot's lock held; answers the slots
+    /// still busy. A slot gone from the registry is a closed tenant's.
+    pub(super) fn sync_in_turn(&self, slots: Vec<Weak<Slot>>) -> Vec<Weak<Slot>> {
+        let mut busy = Vec::new();
+        for weak in slots {
+            let Some(slot) = weak.upgrade() else { continue };
+            let t = match self.look_at(&slot) {
+                Look::Open(t) => t,
+                Look::Closed => continue,
+                Look::Busy => {
+                    #[cfg(test)]
+                    held::passed_over();
+                    busy.push(weak);
+                    continue;
+                }
+            };
+            // After a storage error nothing is clean again, and every pass
+            // would log it; the writes that follow are refused and say so.
+            let pending = {
+                let g = t.read();
+                g.is_dirty() && g.failure().is_none()
+            };
+            if pending {
+                sync_now(&t);
+            }
+        }
+        busy
     }
 
     fn hand_if_dirty(&self, t: Arc<Tenant>) {
@@ -388,6 +502,17 @@ pub(super) mod held {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+
+    /// How many slots the pass in turn found busy, in this process.
+    static PASSED_OVER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    pub(in crate::tenants) fn passed_over() {
+        PASSED_OVER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn passes_over() -> usize {
+        PASSED_OVER.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(in crate::tenants) fn pass(name: &str) {
