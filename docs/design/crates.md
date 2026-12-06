@@ -1577,7 +1577,7 @@ binaries it is of, never inside their tarball or zip:
 | Family | In the archive | Tied by |
 | --- | --- | --- |
 | Linux (`*-linux-musl`) | `fennec.debug`, `fennec-server.debug`: `objcopy --only-keep-debug` of the build -- its symbol table, and the line tables of the standard library's and musl's objects | the build id (`.note.gnu.build-id`, 20 bytes), the same in the binary and its `.debug`; `readelf -n` shows both |
-| macOS (`*-apple-darwin`) | `fennec.dSYM`, `fennec-server.dSYM`: `dsymutil` of the build -- its symbol table and the line tables of the objects still there (rustc's own are gone once it linked: some 21 warnings a binary, counted) | `LC_UUID`, the same in the binary and the dSYM; `dwarfdump --uuid` shows both |
+| macOS (`*-apple-darwin`) | `fennec.dSYM`, `fennec-server.dSYM`: `dsymutil` of the build -- its symbol table and the line tables of any object its debug map names that is still there (rustc's own are gone once it linked: 21 warnings a binary on arm64, 27 on x86_64, counted) | `LC_UUID`, the same in the binary and the dSYM; `dwarfdump --uuid` shows both |
 | Windows (`*-pc-windows-msvc`) | `fennec.pdb`, `fennec_server.pdb`, the files the link wrote | the PDB's GUID and age, which the binary's CodeView record names |
 
 Each archive also holds `binaries.sha256`, the SHA-256 of the binaries it
@@ -1620,7 +1620,13 @@ that ships, allowing an ELF's build id alone.
   Every musl binary carries the note already (0.2.0's both
   architectures), so no byte is added; its value changes. CI's build job
   holds `x86_64-unknown-linux-musl` to the same on every change, built on
-  ubuntu-24.04 as the release builds it.
+  ubuntu-24.04 as the release builds it (GNU ld of binutils 2.42): its
+  first run, e08a08c9's (run 47683423266), found both binaries byte for
+  byte but for those 20 bytes, and read `fennec_server::main` at 0x89600
+  back through the symbols. The symbols build beside the profile's took
+  the job from 128 s (c0deb567's run) to 305 s, its build step from 97 s
+  to 236 s, the two builds of tools/symbols.sh one after the other
+  (2 min 15 s and 1 min 37 s) the longest path; built at once since.
 - **macOS.** At c0deb567, `aarch64-apple-darwin` on macOS 26: `fennec`
   3 918 320 bytes and `fennec-server` 7 157 792, byte for byte. ld's UUID
   does not read the symbol table. The one byte that differed at first was
@@ -1638,9 +1644,14 @@ that ships, allowing an ELF's build id alone.
   31% less, each object's symbol table kept. The C library for Linux's
   `libfennec_ffi.a` was stripped so already.
 
-The symbols assets, xz at level 9: `aarch64-unknown-linux-musl`
-1 171 388 bytes and `aarch64-apple-darwin` 254 324 at c0deb567 (above);
-the others are this change's CI's, in `tools/size-budgets.json`.
+The symbols assets, xz at level 9: `x86_64-unknown-linux-musl` 1 279 940
+bytes (CI's build job), `aarch64-unknown-linux-musl` 1 171 388 (the alpine
+build above), `aarch64-apple-darwin` 254 324 and `x86_64-apple-darwin`
+198 904 (this Mac, the Intel one cross-compiled as the release builds it):
+a Linux binary's symbols carry the standard library's and musl's line
+tables, a Mac's mostly the symbol table, most objects its debug map names
+being gone once rustc linked. The
+Windows PDBs' are `windows (release zip)`'s, in `tools/size-budgets.json`.
 
 Rejected: the build id added where there is none (every musl binary has
 it); a tie by the binary's SHA-256 alone, with no id a debugger reads (the

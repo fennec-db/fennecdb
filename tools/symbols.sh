@@ -130,8 +130,8 @@ case $family in
             mv "$work/strip/$crate" "$stage/${b#*/}"
             # The objects the debug map names are rustc's, gone once it
             # linked: the dSYM holds the symbol table, and the line tables
-            # of the standard library's objects, which are still there. A
-            # missing object is a warning a line, counted here.
+            # of any object the map names that is still there. A missing
+            # object is a warning a line, counted here.
             dsymutil -q "$out/$b" -o "$syms/${b#*/}.dSYM" 2>"$work/dsymutil.log" || {
                 cat "$work/dsymutil.log" >&2
                 exit 1
