@@ -16,7 +16,9 @@ inside 0.3 KB marked as noise and a count of bytes never; a native build's
 code beside its file; a build for a triple, the library with `jni` where
 ffi-sizes.sh gives it; the package packed in a copy of web/ laid out as the
 Makefile's `wasm` leaves it; the studio counted by site/build.py's rule
-over either tree; both sides built by their own toolchain file, a lane a
+over either tree, what this tree's build script embeds of it (the one
+build here, of that script, where there is a rustc), and a tree the script
+does not count said and left out; both sides built by their own toolchain file, a lane a
 profile, as many at once as asked; the module's names kept by a flag and
 never by a profile, and the head's module held to the one `make wasm`
 builds; the job named in every text as ci.yml names it.
@@ -26,7 +28,6 @@ builds; the job named in every text as ci.yml names it.
 
 import collections
 import contextlib
-import gzip
 import importlib.util
 import io
 import json
@@ -127,7 +128,7 @@ def module(raw, gz, brotli, sha="head"):
 
 def weighing(raw=872_281, gz=361_721, brotli=299_057, fennec=(5_155_792, 2_400_000),
              server=(8_702_800, 4_100_000), library=(3_653_752, 2_000_000), package=(1_406_112, 26),
-             studio=76_895):
+             studio=76_955):
     """One side of the table: each artifact's figures, a native build's
     `(stripped, code)`."""
     native = lambda pair: {"stripped": pair[0], "code": pair[1]}
@@ -456,7 +457,7 @@ class Weighed(unittest.TestCase):
     def test_each_artifact_is_a_row_of_its_bytes_the_base_s_and_the_difference(self):
         head = weighing(raw=873_281, gz=362_721, brotli=300_057, fennec=(5_159_888, 2_401_500),
                         server=(8_711_000, 4_102_000), library=(3_657_848, 2_000_900),
-                        package=(1_407_112, 27), studio=77_895)
+                        package=(1_407_112, 27), studio=77_955)
         text = size.weighed(head, weighing(), "main", WHERE)
         self.assertEqual(text.splitlines()[:2], ["| artifact | bytes | `main` | difference | |",
                                                  "| --- | ---: | ---: | ---: | --- |"])
@@ -468,7 +469,7 @@ class Weighed(unittest.TestCase):
             f"`fennec-server`, `{MUSL}`, stripped": ["8 711 000", "8 702 800", "+8 200", "its code +2 000"],
             self.LIBRARY: ["3 657 848", "3 653 752", "+4 096", "its code +900"],
             "`@fennecdb/web`, unpacked (`npm pack`)": ["1 407 112", "1 406 112", "+1 000", "27 files"],
-            "studio's first load, each file gzipped": ["77 895", "76 895", "+1 000", ""],
+            "studio's first load, as `fennec-server` sends it": ["77 955", "76 955", "+1 000", ""],
         })
 
     def test_a_smaller_one_is_a_difference_below_zero_and_the_same_one_is_0(self):
@@ -476,22 +477,22 @@ class Weighed(unittest.TestCase):
         self.assertEqual(got[self.MODULE + "raw"][2], "-2 000")
         self.assertEqual(got[f"`fennec-server`, `{MUSL}`, stripped"][2:], ["-4 096", "its code -2 000"])
         self.assertEqual(got[f"`fennec`, `{MUSL}`, stripped"][2:], ["0", ""])
-        self.assertEqual(got["studio's first load, each file gzipped"][2], "0")
+        self.assertEqual(got["studio's first load, as `fennec-server` sends it"][2], "0")
 
     def test_a_compressed_size_inside_0_3_kb_is_noise_and_a_count_of_bytes_never_is(self):
         # 0.3 KB is 307.2 bytes: 307 is inside it, 308 is not.
         head = weighing(raw=872_281 + 46, gz=361_721 + 307, brotli=299_057 - 307,
-                        package=(1_406_112 + 46, 26), studio=76_895 + 120)
+                        package=(1_406_112 + 46, 26), studio=76_955 + 120)
         got = rows(size.weighed(head, weighing(), "main", WHERE))
         self.assertEqual(got[self.MODULE + "`gzip -9`"][2], "+307, noise")
         self.assertEqual(got[self.MODULE + "`brotli -q 11`"][2], "-307, noise")
-        self.assertEqual(got["studio's first load, each file gzipped"][2], "+120, noise")
+        self.assertEqual(got["studio's first load, as `fennec-server` sends it"][2], "+120, noise")
         self.assertEqual(got[self.MODULE + "raw"][2], "+46")
         self.assertEqual(got["`@fennecdb/web`, unpacked (`npm pack`)"][2], "+46")
-        past = rows(size.weighed(weighing(gz=361_721 + 308, brotli=299_057 - 308, studio=76_895 + 308),
+        past = rows(size.weighed(weighing(gz=361_721 + 308, brotli=299_057 - 308, studio=76_955 + 308),
                                  weighing(), "main", WHERE))
         self.assertEqual([past[k][2] for k in (self.MODULE + "`gzip -9`", self.MODULE + "`brotli -q 11`",
-                                              "studio's first load, each file gzipped")],
+                                              "studio's first load, as `fennec-server` sends it")],
                          ["+308", "-308", "+308"])
 
     def test_code_that_moved_under_a_page_is_read_beside_a_file_that_did_not(self):
@@ -505,7 +506,7 @@ class Weighed(unittest.TestCase):
         got = rows(size.weighed(weighing(package=None, brotli=None), weighing(studio=None), "main", WHERE))
         self.assertEqual(got["`@fennecdb/web`, unpacked (`npm pack`)"], ["--", "1 406 112", "--", "no npm here"])
         self.assertEqual(got[self.MODULE + "`brotli -q 11`"], ["--", "299 057", "--", ""])
-        self.assertEqual(got["studio's first load, each file gzipped"], ["76 895", "--", "--", ""])
+        self.assertEqual(got["studio's first load, as `fennec-server` sends it"], ["76 955", "--", "--", ""])
 
     def test_without_a_base_it_is_each_artifact_s_bytes(self):
         text = size.weighed(weighing(), None, None, WHERE)
@@ -619,26 +620,102 @@ class Package(unittest.TestCase):
         self.assertIn("cp $(WASM_OUT) web/fennec.wasm", recipe)
 
 
-class Studio(unittest.TestCase):
-    PAGE = ('<link rel="stylesheet" href="studio.css">\n<link rel="modulepreload" href="app.js">\n'
-            '<link rel="modulepreload" href="client.js">\n<script type="module" src="app.js"></script>\n')
+def no_build(*a, **kw):
+    raise AssertionError(f"the studio's count ran {a[0]}")
 
+
+class Studio(unittest.TestCase):
+    """The studio's first load is site/build.py's count: what this tree's
+    crates/fennec-http/build.rs embeds of the tree named."""
+
+    site = property(lambda self: size.site_build())
+    RUSTC = os.path.exists(os.path.expanduser("~/.cargo/bin/rustc")) or shutil.which("rustc")
+
+    def studio(self, **files):
+        """A tree holding each file this tree's build script lists as this
+        tree has it, and nothing else of this tree -- no build script, as a
+        base from before there was one -- then `files` (`{path: bytes}`,
+        None for a file it lacks)."""
+        held = {}
+        for path in self.site.studio_listed()[0].values():
+            with open(os.path.join(size.ROOT, path), "rb") as f:
+                held[path] = f.read()
+        held.update(files)
+        return tree(self, files={path: body for path, body in held.items() if body is not None})
+
+    def said(self, root):
+        """What `first_load` says of a tree it does not count, nothing
+        compiled or run for it."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(self.site.subprocess, "run", no_build):
+            self.assertIsNone(size.first_load(root))
+        return err.getvalue()
+
+    def test_the_files_counted_are_read_from_this_tree_s_build_script(self):
+        listed, sources = self.site.studio_listed()
+        self.assertEqual(sources, ["build.rs", "src/gzip/deflate.rs", "src/gzip/inflate.rs"])
+        # An entry on one line, and one rustfmt wrapped over five.
+        self.assertEqual(listed["index.html"], "studio/index.html")
+        self.assertEqual(listed["client.js"], "web/client.js")
+        self.assertEqual(listed["plex-mono-400.woff2"], "site/fonts/plex-mono-400-latin.woff2")
+        for path in list(listed.values()) + [os.path.join("crates", "fennec-http", s) for s in sources]:
+            self.assertTrue(os.path.isfile(os.path.join(size.ROOT, path)), path)
+
+    @unittest.skipUnless(RUSTC, "no rustc here")
     def test_it_is_site_build_py_s_count_over_the_tree_named(self):
-        files = {"studio/index.html": self.PAGE, "studio/studio.css": "body { margin: 0 }\n" * 40,
-                 "studio/app.js": "export const studio = 1;\n" * 90, "web/client.js": "export const c = 2;\n" * 30,
-                 "studio/unnamed.js": "export const unnamed = 3;\n" * 500}
-        root = tree(self, files=files)
-        counted = sum(len(gzip.compress(files[f].encode(), 9, mtime=0))
-                      for f in ("studio/index.html", "studio/studio.css", "studio/app.js", "web/client.js"))
-        self.assertEqual(size.first_load(root), counted)
-        # Another tree's, by the same rule: a base's is not the head's figure.
-        files["studio/app.js"] += "export const more = 4;\n" * 200
-        self.assertGreater(size.first_load(tree(self, files=files)), counted)
-        # And this tree's is the figure the docs and the budget hold.
-        self.assertEqual(size.first_load(size.ROOT), size.site_build().studio_gz_bytes())
+        with open(os.path.join(size.ROOT, "studio", "app.js"), "rb") as f:
+            app = f.read()
+        more = "".join(f"export const more{i} = {i * 7919};\n" for i in range(200)).encode()
+        root = self.studio(**{"studio/app.js": app + more, "studio/unlisted.js": b"export const unlisted = 3;\n" * 500})
+        walk = lambda: sorted(os.path.join(at, name) for at, dirs, files in os.walk(root) for name in dirs + files)
+        before = walk()
+        # This tree's is the figure the docs and the budget hold.
+        here, there = self.site.studio_sent(size.ROOT), self.site.studio_sent(root)
+        self.assertEqual(size.first_load(size.ROOT), self.site.studio_gz_bytes())
+        # Another tree's, by this tree's script though it has none: a
+        # base's is not the head's figure, and differs by its own files.
+        self.assertEqual({name for name in here if here[name] != there[name]}, {"app.js"})
+        self.assertGreater(there["app.js"], here["app.js"])
+        self.assertEqual(size.first_load(root) - size.first_load(size.ROOT), there["app.js"] - here["app.js"])
+        # Nothing was written into the tree counted.
+        self.assertEqual(walk(), before)
 
     def test_a_tree_with_no_studio_has_no_figure(self):
         self.assertIsNone(size.first_load(tree(self, files={"web/client.js": "x"})))
+
+    def test_a_tree_lacking_a_file_the_script_lists_is_said_and_has_no_figure(self):
+        # A base whose module the pull request moved from studio/ to web/.
+        with open(os.path.join(size.ROOT, "web", "http.js"), "rb") as f:
+            moved = f.read()
+        root = self.studio(**{"web/http.js": None, "studio/http.js": moved, "site/mark.svg": None})
+        self.assertEqual(self.said(root), "studio's first load is not counted: "
+                         f"{os.path.realpath(root)} has no site/mark.svg, web/http.js, "
+                         "which this tree's crates/fennec-http/build.rs lists\n")
+        # site/build.py itself refuses such a tree, as it refuses its own.
+        with self.assertRaises(SystemExit):
+            self.site.studio_gz_bytes(root)
+
+    def test_a_tree_whose_page_names_a_file_the_script_does_not_list_is_said_and_has_no_figure(self):
+        # A base whose module the pull request took out of the studio.
+        with open(os.path.join(size.ROOT, "studio", "index.html"), "rb") as f:
+            page = f.read()
+        root = self.studio(**{"studio/index.html": b'<link rel="modulepreload" href="gone.js">\n' + page,
+                              "studio/gone.js": b"export const gone = 1;\n"})
+        self.assertEqual(self.said(root), "studio's first load is not counted: "
+                         f"studio/index.html of {os.path.realpath(root)} names gone.js, "
+                         "which this tree's crates/fennec-http/build.rs does not list\n")
+
+    def test_a_machine_with_no_rustc_has_no_figure_and_the_row_reads_so(self):
+        root = self.studio()
+        with mock.patch.object(self.site.os.path, "exists", lambda path: False), \
+                mock.patch.object(self.site.shutil, "which", lambda tool: None), \
+                mock.patch.object(self.site.subprocess, "run", no_build):
+            self.assertIsNone(size.first_load(root))
+        none = weighing(studio=None)
+        row = "studio's first load, as `fennec-server` sends it"
+        self.assertEqual(rows(size.weighed(none, weighing(studio=None), "main", WHERE))[row], ["--", "--", "--", ""])
+        self.assertEqual(rows(size.weighed(none, weighing(), "main", WHERE))[row], ["--", "76 955", "--", ""])
+        self.assertEqual(rows(size.weighed(none, None, None, WHERE))[row], ["--"])
 
 
 class All(unittest.TestCase):
@@ -680,7 +757,7 @@ class All(unittest.TestCase):
             others=lambda root, target: {"fennec-lite.wasm": (636_357, 266_215, 222_569)},
             measure_native=lambda path, root: measured((OPEN, grown if head(root) else 100)),
             packed=lambda root, served: (1_406_112 + (2_000 if head(root) else 0), 26),
-            first_load=lambda root: 76_895,
+            first_load=lambda root: 76_955,
             host=lambda: "x86_64-unknown-linux-gnu")
         with mock.patch.multiple(size, **stand_ins), mock.patch.dict(os.environ, env or {}):
             text = size.all_report(base, base and "main", MUSL, jobs, run)
@@ -713,7 +790,7 @@ class All(unittest.TestCase):
                          "+1 500")
         self.assertEqual(got["the browser module (`fennec.wasm`), raw"], ["874 281", "872 281", "+2 000", ""])
         self.assertEqual(got["`@fennecdb/web`, unpacked (`npm pack`)"][2], "+2 000")
-        self.assertEqual(got["studio's first load, each file gzipped"][2], "0")
+        self.assertEqual(got["studio's first load, as `fennec-server` sends it"][2], "0")
         # Under the table, each build's own report says where: one folded section an artifact built.
         self.assertEqual(text.count("<details><summary>"), 4)
         self.assertEqual(text.count("</details>"), 4)

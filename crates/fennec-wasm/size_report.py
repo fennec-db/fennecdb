@@ -31,8 +31,9 @@ quote, with the same allowance.
 `--bin` reports a native build instead -- `fennec`, `fennec-server`,
 `fennec-shard` or the native library `fennec-ffi`, several at once -- with
 its symbols kept: its sections, the files of the tree it holds whole
-(studio's pages, the collation tables), its code by crate, and the largest
-functions. With a base, the base is built in a worktree outside the
+(the collation tables, studio's fonts; studio's other files are in it as
+the gzip its build makes, and are not looked for), its code by crate, and
+the largest functions. With a base, the base is built in a worktree outside the
 repository by the same profile, and by the head's pinned release, so that
 one compiler builds both sides (a base from before the pin says `stable`);
 one that does not build with it is built by its own toolchain file, and
@@ -1040,9 +1041,10 @@ EMBEDDED_MIN = 64
 def embedded(root, data):
     """`{path: (bytes, copies)}`: the files of the tree in `root` that a
     crate's source names -- in `include_bytes!` or `include_str!`, or as a
-    path from the repository's root, which studio.rs's macro takes -- and
-    that the build's bytes `data` hold whole, by how many times. A file
-    named but not found is a test's, or not built in."""
+    path from the repository's root, which fennec-http's build script lists
+    studio's files by -- and that the build's bytes `data` hold whole, by
+    how many times. A file named but not found is a test's, not built in,
+    or built in as another form of itself: a studio file as its gzip."""
     names = set()
     for at, dirs, files in os.walk(os.path.join(root, "crates")):
         dirs[:] = [d for d in dirs if d != "target"]
@@ -1321,13 +1323,23 @@ def site_build():
 
 def first_load(root):
     """fennec studio's first load in the tree in `root`, in bytes: its page
-    and each stylesheet and module the page names, each gzipped
-    (`studio_gz_bytes`). Counted by the head's rule over either tree, so a
-    pull request changing the rule is not read as one changing the studio.
-    None for a tree with no studio."""
+    and each stylesheet and module the page names, each as fennec-server
+    sends it, the gzip its build embeds (`studio_gz_bytes`). Counted by the
+    head's rule over either tree -- the head's crates/fennec-http/build.rs,
+    run over that tree's files -- so a pull request changing the rule is
+    not read as one changing the studio. None for a tree with no studio,
+    on a machine with no rustc, and for a tree the head's script does not
+    count -- one lacking a file it lists, or whose page names one it does
+    not, as a pull request moving a module leaves its base: which tree and
+    which file is said on stderr, and that side's figure is absent."""
     if not os.path.isfile(os.path.join(root, "studio", "index.html")):
         return None
-    return site_build().studio_gz_bytes(root)
+    site = site_build()
+    try:
+        return site.studio_gz_bytes(root)
+    except site.Uncounted as why:
+        print(f"studio's first load is not counted: {why}", file=sys.stderr)
+        return None
 
 
 def spaced(n):
@@ -1359,7 +1371,8 @@ def weighed(head, base, called, where):
     package, was = head["package"], side(base, "package")
     rows.append(("`@fennecdb/web`, unpacked (`npm pack`)", package and package[0], was and was[0], 0,
                  f"{package[1]} files" if package else "no npm here"))
-    rows.append(("studio's first load, each file gzipped", head["studio"], side(base, "studio"), NOISE, ""))
+    rows.append(("studio's first load, as `fennec-server` sends it", head["studio"], side(base, "studio"), NOISE,
+                 ""))
     out = ["| artifact | bytes |" + (f" `{called}` | difference | |" if base else ""),
            "| --- | ---: |" + (" ---: | ---: | --- |" if base else "")]
     for label, v, was, noise, more in rows:
