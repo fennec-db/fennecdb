@@ -207,8 +207,10 @@ class Cut:
         return self(self.check.docs, self.check.window)
 
 
-# The loss bound, in the check's words: 250 ms and two syncs' own time.
-LOSS_MS = round(client.loss_bound(0.25) * 1000)
+# The loss bound, in the check's words: 250 ms and two syncs' own time of
+# 200, written out as the ceiling's 450 is: read from `loss_bound`, it held
+# no number, and a bound of 850 ms in memory passed every test.
+LOSS_MS = 650
 
 
 def has(bad, what):
