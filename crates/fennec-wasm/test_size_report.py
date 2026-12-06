@@ -642,7 +642,9 @@ class All(unittest.TestCase):
     head's."""
 
     def report(self, base="HEAD^1", jobs=1, grown=1600, base_rustc=None, env=None):
-        calls, lock = [], threading.Lock()
+        """`(the report, the cargo calls, the module builds)`, each build in
+        the order it began; `self.began` is both in one order."""
+        calls, lock, self.began = [], threading.Lock(), []
 
         def run(cmd, cwd=None, env=None, **kw):
             if cmd[0] == "git":
@@ -656,13 +658,18 @@ class All(unittest.TestCase):
                 calls.append(("head" if cwd == size.ROOT else "base", cmd[cmd.index("-p") + 1],
                               cmd[cmd.index("--target") + 1] if "--target" in cmd else None,
                               env.get("RUSTUP_TOOLCHAIN"), env["CARGO_TARGET_DIR"]))
+                self.began.append(calls[-1][:2])
             return types.SimpleNamespace(stdout="")
         head = lambda root: root == size.ROOT
         modules = []
+
+        def measure(root, target, features=None):
+            with lock:
+                modules.append(("head" if head(root) else "base", target))
+                self.began.append((modules[-1][0], "the module"))
+            return module(872_281 + (2_000 if head(root) else 0), 361_721, 299_057, modules[-1][0])
         stand_ins = dict(
-            measure=lambda root, target, features=None: (modules.append(("head" if head(root) else "base", target)),
-                                                         module(872_281 + (2_000 if head(root) else 0), 361_721, 299_057,
-                                                                "head" if head(root) else "base"))[1],
+            measure=measure,
             others=lambda root, target: {"fennec-lite.wasm": (636_357, 266_215, 222_569)},
             measure_native=lambda path, root: measured((OPEN, grown if head(root) else 100)),
             packed=lambda root, served: (1_406_112 + (2_000 if head(root) else 0), 26),
@@ -715,13 +722,15 @@ class All(unittest.TestCase):
 
     def test_builds_beside_each_other_give_the_report_one_at_a_time_gives(self):
         one, calls, _ = self.report(jobs=1)
+        # One at a time, the native builds come first, the head's before
+        # the base's, then each side's module: begun in that order beside
+        # each other, the longest builds are the first to have a core.
+        self.assertEqual(self.began, [(side, package) for side in ("head", "base")
+                                      for package in ("fennec-cli", "fennec-server", "fennec-ffi")]
+                         + [("head", "the module"), ("base", "the module")])
         four, beside, _ = self.report(jobs=4)
         self.assertEqual(four, one)
         self.assertEqual(sorted(beside), sorted(calls))
-        # One at a time, the native builds come first, the head's before the base's.
-        self.assertEqual([c[:2] for c in calls],
-                         [(side, package) for side in ("head", "base")
-                          for package in ("fennec-cli", "fennec-server", "fennec-ffi")])
 
     def test_without_a_base_only_this_tree_is_built(self):
         text, calls, modules = self.report(base=None)

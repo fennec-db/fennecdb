@@ -1402,6 +1402,7 @@ def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.r
                               "package": packed(root, module["served"]), "studio": first_load(root)}
             compilers.append(compiler(root, None, run))
     head, base = measured["head"], measured.get("base")
+    with_jni = jni(ROOT, BINARIES["fennec-ffi"][0])
     note = f"Built by `{compilers[0]}`"
     if base:
         note += f", `{called}` by `{compilers[1]}`"
@@ -1412,6 +1413,8 @@ def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.r
     text += ("A native build's file is stripped by `strip " + ("-x" if sys.platform == "darwin" else "--strip-all")
              + "` from the build that keeps its symbols, within a fraction of a KB of the profile's own strip, "
              "and is laid out a page at a time: what its code moved by is beside it. "
+             + ("The native library is built with `jni`, as `integrations/ffi-sizes.sh` builds the file the "
+                "docs quote. " if with_jni else "")
              + ("A compressed size moves by up to 0.3 KB with the layout of the bytes alone, and a difference "
                 "inside that is marked as noise. " if base else "")
              + "Nothing here fails: the budgets are the build job's and the test job's "
@@ -1422,8 +1425,8 @@ def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.r
                     + f"\n\n### Without the indexes (`make wasm-lite`), and without any feature{against}\n\n"
                     + others_report(head["others"], base and base["others"]))
     for n in ALL:
-        text += "\n" + details(f"<code>{n}</code>: its sections and its code by crate" + (", and what moved" if base else ""),
-                               f"### `{n}`, `--profile {BINARIES[n][1]}`, for `{where[n]}`{against}\n\n"
+        summary = f"<code>{n}</code>: its sections and its code by crate" + (", and what moved" if base else "")
+        text += "\n" + details(summary, f"### `{n}`, `--profile {BINARIES[n][1]}`, for `{where[n]}`{against}\n\n"
                                + native_report(n, head["natives"][n], base and base["natives"][n]))
     return text
 
