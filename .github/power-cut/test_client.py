@@ -182,6 +182,10 @@ class Cut:
         return self(self.check.docs, self.check.window)
 
 
+# The loss bound, in the check's words: 250 ms and two syncs' own time.
+LOSS_MS = round(client.loss_bound(0.25) * 1000)
+
+
 def has(bad, what):
     return any(what in b for b in bad)
 
@@ -210,13 +214,14 @@ class Window(unittest.TestCase):
         bad = c.window(rows)
         lost = sorted(c.check.lost)
         self.assertAlmostEqual(cut_at - lost[0][0], 3.0, delta=0.005)
-        self.assertTrue(has(bad, "past the window's 650 ms"), bad)
+        self.assertTrue(has(bad, f"past the window's {LOSS_MS} ms"), bad)
         self.assertTrue(has(bad, "a late sync") and has(bad, "from the last page to the cut"), bad)
 
     def test_a_syncer_every_second_fails(self):
         # The review's second case: a second's sleep and 8 ms of syncing,
         # the writes gone from 907 ms before the cut, which the bound read
-        # from the pages, 1 707 ms, let pass.
+        # from the pages, 1 707 ms, let pass. Within the loss bound, and
+        # its pages 8 ms past the ceiling: the median is what names it.
         ev, rows, cut_at, killed = load(1.0, 0.008, 10.0)
         last = max(e["at"] for e in ev if e["ev"] == "durable")
         # The cut 907 ms after the last sync took its writes.
@@ -225,9 +230,9 @@ class Window(unittest.TestCase):
         bad = c.window(rows)
         lost = sorted(c.check.lost)
         self.assertAlmostEqual(cut_at - lost[0][0], 0.907, delta=0.005)
-        self.assertTrue(has(bad, "past the window's 650 ms"), bad)
-        self.assertTrue(has(bad, "a late sync"), bad)
-        self.assertTrue(has(bad, "a slowed syncer"), bad)
+        self.assertFalse(has(bad, "past the window"), bad)
+        self.assertTrue(has(bad, "a late sync: 9 gap(s) past the ceiling of 1000 ms, the longest 1008 ms"), bad)
+        self.assertTrue(has(bad, "a slowed syncer: its pages came every 1008 ms at the median"), bad)
 
     def test_a_syncer_every_half_second_fails(self):
         # Slowed under the ceiling, and its losses -- half a second at most
@@ -253,6 +258,56 @@ class Window(unittest.TestCase):
         lost = sorted(c.check.lost)
         self.assertAlmostEqual(cut_at - lost[0][0], 0.531, delta=0.005)
 
+    def test_a_cut_in_a_slow_sync_after_a_slow_sync_passes(self):
+        # Run 47650231608's fifth cut: a sync of 210 ms, the sleep, and the
+        # next 395 ms into its own when the cut came -- its first loss
+        # answered 853 ms before the cut, past the 650 ms the window allowed
+        # when a sync was allowed 200 ms and the ceiling 750, and within
+        # 1 750, two syncs' own time of 750 ms each.
+        slow = {12.0: 0.21, 12.3: 0.6}
+        ev, *_ = load(0.25, 0.008, 14.0, slow=slow)
+        pages = [e["at"] for e in ev if e["ev"] == "durable"]
+        first = next(y for x, y in zip(pages, pages[1:]) if y - x > 0.4)
+        ev, rows, cut_at, killed = load(0.25, 0.008, first - T0 + 0.25 + 0.395, slow=slow)
+        c = Cut(self, ev, cut_at, killed)
+        self.assertEqual(c.window(rows), [], c.out.getvalue())
+        lost = sorted(c.check.lost)
+        self.assertAlmostEqual(cut_at - lost[0][0], 0.855, delta=0.005)
+        self.assertGreater(cut_at - lost[0][0], 0.25 + 2 * 0.2)
+        self.assertIn(f"the bound 250 + 2 x 750 (two syncs' own time) = {LOSS_MS} ms", c.out.getvalue())
+
+    def test_two_syncs_of_700_ms_the_cut_in_the_second_passes(self):
+        # As slow as one sync's own time allows twice: pages 950 ms apart,
+        # under the ceiling, and a write answered just after the first took
+        # its writes gone 1.6 s before the cut, under the loss bound.
+        slow = {6.0: 0.7, 6.3: 0.9}
+        ev, *_ = load(0.25, 0.008, 9.0, slow=slow)
+        pages = [e["at"] for e in ev if e["ev"] == "durable"]
+        first = next(y for x, y in zip(pages, pages[1:]) if y - x > 0.9)
+        ev, rows, cut_at, killed = load(0.25, 0.008, first - T0 + 0.25 + 0.65, slow=slow)
+        c = Cut(self, ev, cut_at, killed)
+        self.assertEqual(c.window(rows), [], c.out.getvalue())
+        lost = sorted(c.check.lost)
+        self.assertAlmostEqual(cut_at - lost[0][0], 1.6, delta=0.005)
+
+    def test_a_write_no_sync_took_fails_the_window_alone(self):
+        # What the loss bound holds beside the ceiling: an acknowledged
+        # write answered 2 s before the cut that no sync took, the pages
+        # coming on time with the writes around it, gone with the cut.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 9.0)
+        skipped = next(e for e in ev if e["ev"] == "ack" and e["t"] > cut_at - 2.0)
+        top = max(e["seq"] for e in ev if e["ev"] == "ack")
+        skipped["seq"] = top + 1
+        i = CUT * client.BASE + skipped["q"]
+        for e in ev:
+            if e["ev"] == "durable":
+                e["w"] = [w for w in e["w"] if w[2] != i]
+        c = Cut(self, ev, cut_at, killed)
+        bad = c.window([r for r in rows if r["id"] != i])
+        self.assertTrue(has(bad, "an acknowledged write answered 2000 ms before the cut is gone"), bad)
+        self.assertTrue(has(bad, f"past the window's {LOSS_MS} ms"), bad)
+        self.assertFalse(has(bad, "a late sync") or has(bad, "a slowed syncer"), bad)
+
     def test_a_syncer_stuck_in_the_middle_fails(self):
         # A sync 1.5 s late 4 s in, then on time again: no write lost past
         # the bound at the cut, and the stall named all the same.
@@ -272,7 +327,7 @@ class Window(unittest.TestCase):
         ev, rows, cut_at, killed = load(0.25, 0.008, 9.0, begin=1.15)
         c = Cut(self, early(ev), cut_at, killed)
         pages = [p["at"] for p in c.check.pages]
-        self.assertGreater(pages[1] - pages[0], client.GAP_CEILING)
+        self.assertGreater(pages[1] - pages[0], client.ceiling(0.25))
         self.assertEqual(c.window(rows), [], c.out.getvalue())
         self.assertIn("IDLE 1 gap(s) past the ceiling that no acknowledged write waited through whole", c.out.getvalue())
         self.assertIn("1372 ms between pages 1 and 2, of which one waited 243 ms", c.out.getvalue())
@@ -283,7 +338,7 @@ class Window(unittest.TestCase):
         ev, rows, cut_at, killed = load(0.25, 0.008, 9.0, pause=(4.0, 5.5))
         c = Cut(self, ev, cut_at, killed)
         pages = [p["at"] for p in c.check.pages]
-        self.assertGreater(max(y - x for x, y in zip(pages, pages[1:])), client.GAP_CEILING)
+        self.assertGreater(max(y - x for x, y in zip(pages, pages[1:])), client.ceiling(0.25))
         self.assertEqual(c.window(rows), [], c.out.getvalue())
         self.assertIn("IDLE 1 gap(s)", c.out.getvalue())
 
@@ -384,7 +439,7 @@ class Window(unittest.TestCase):
 
 class Node(unittest.TestCase):
     """The NODE line, a node's tenant's: over the stretch it waited longest
-    through, past the window's 650 ms, each other tenant's longest wait for
+    through, past the ceiling, each other tenant's longest wait for
     a page, read from the events beside its own by the rule its own are
     read by. Run 47588473610's fourth cut stalled all four tenants' syncs at
     one tick, pages 957 to 1 097 ms apart, and the check of `a` failed
@@ -421,7 +476,7 @@ class Node(unittest.TestCase):
     def test_another_tenant_with_no_write_waiting_is_not_late(self):
         # `b` wrote nothing over `a`'s stall and `c` began again inside it,
         # their syncers on time: the gaps between their pages, 1.5 and 1.0 s,
-        # are idle, as a tenant's own are (`GAP_CEILING`), and only `d`'s
+        # are idle, as a tenant's own are (`ceiling`), and only `d`'s
         # stalled sync is late with `a`'s.
         c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": {"pause": (3.75, 5.5)}, "c": {"pause": (3.75, 4.9)}, "d": (4.0, 5.2)})
         self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
@@ -430,8 +485,8 @@ class Node(unittest.TestCase):
         self.assertIn(": d late with it", out)
 
     def test_a_wait_past_the_interval_and_a_median_sync_is_late(self):
-        # One sync of `b`'s 150 ms slower than its own: within the window's
-        # 650 ms and the ceiling, and a sync late over the same instant.
+        # One sync of `b`'s 150 ms slower than its own: within the loss
+        # bound and the ceiling, and a sync late over the same instant.
         c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": {"slow": {4.5: 0.158}}, "c": None, "d": None})
         self.assertIn("b 408, c 258, d 258 ms, 1 of 3 past 350 ms", out)
         self.assertIn(": b late with it", out)
