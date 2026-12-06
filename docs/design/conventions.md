@@ -175,7 +175,7 @@ is main's periodic whole run: the badge, runner and base images that drift,
 the ledger's view of main, and the backstop for an evicted cache (unused for 7
 days, the 10 GB limit). Jobs gated on the event: `test (macos x86_64,
 Rosetta)` runs on everything but a pull request, so on the schedule, and `size
-(browser module)` only on a pull request.
+(against the base)` only on a pull request.
 
 **Every cache is restored by every run and saved by a run on main alone, and
 what main saves is small.** A cache saved on a pull request's ref is read by

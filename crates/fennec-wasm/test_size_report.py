@@ -788,5 +788,28 @@ class Options(unittest.TestCase):
                 size.options(args)
 
 
+class Named(unittest.TestCase):
+    def test_every_text_names_the_size_job_as_ci_yml_does(self):
+        # A paragraph wraps the name over a line, where a grep for it finds
+        # nothing: conventions.md kept the name the job had while it
+        # weighed the module alone (#766). A former name is said by the
+        # sentence that says until when it was the name, and by no other.
+        with open(os.path.join(size.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            job = re.search(r"^  size:\n    name: (.+)$", f.read(), re.M).group(1)
+        texts = subprocess.run(["git", "ls-files", "-z", "*.md", "*.html", "*.yml", "*.py", "*.sh", "Makefile"],
+                               cwd=size.ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
+        named, former = 0, []
+        for path in filter(None, texts):
+            with open(os.path.join(size.ROOT, path), encoding="utf-8") as f:
+                text = f.read()
+            for m in re.finditer(r"`size\s*\(([^`()]*)\)`(\s+until\b)?", text):
+                name = f"size ({' '.join(m.group(1).split())})"
+                named += name == job
+                if name != job and not m.group(2):
+                    former.append(f"{path}:{text.count(chr(10), 0, m.start()) + 1}: `{name}`")
+        self.assertEqual(former, [], f"the job is `{job}`")
+        self.assertGreater(named, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
