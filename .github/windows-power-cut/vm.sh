@@ -507,18 +507,30 @@ power_cut() {
         "$SEED-$n" "$WINDOW_LO" "$WINDOW_HI")
     say "CUT $n ($mode) ${delay}s into the writes (seed $SEED, a window of ${WINDOW_LO} to ${WINDOW_HI}s)"
     sleep "$delay"
+    # hunt: aimed, the kill AIM ms after the next compact the load is answered
+    # (run 47655139461's cut came 44 ms after one, its loss the writes
+    # answered after that compact's swap).
+    if [ -n "${AIM_HI:-}" ]; then
+        aim=$(python3 -c 'import random, sys; print(int(random.Random(sys.argv[1] + "-aim").uniform(float(sys.argv[2]), float(sys.argv[3]))))' \
+            "$SEED-$n" "${AIM_LO:-0}" "$AIM_HI")
+        python3 "$HERE/aimed.py" "$VM/state/events-$n.jsonl" "$aim" 10 > "$VM/aim-$n.txt" || true
+    fi
     date +%s.%N > "$VM/cut-$n.time"
     kill -9 "$(cat "$VM/qemu.pid")"
     date +%s.%N >> "$VM/cut-$n.time"
     qemu_kill
+    if [ -s "$VM/aim-$n.txt" ]; then say "AIM cut $n: $(cat "$VM/aim-$n.txt")"; fi
     # The load's threads each stop at their first error, which the cut is.
     for _ in $(seq 1 120); do kill -0 "$lp" 2>/dev/null || break; sleep 0.5; done
     kill -9 "$lp" 2>/dev/null || true
     wait "$lp" 2>/dev/null || true
+    local plain_failed=
     if [ "$mode" = lost ]; then
         lost_disk "$n"
-        boot_check "$n" plain "$cur" ""
+        boot_check "$n" plain "$cur" "" || plain_failed=1
         qemu_kill
+        # hunt: what the plain disk is, beside what it held.
+        qemu-img check "$cur" 2>&1 | sed "s/^/QCOW cut $n plain: /" | tail -n 4 || true
         cur=$VM/lost-$n.qcow2
     fi
     log=
@@ -531,6 +543,10 @@ power_cut() {
     fi
     echo "$cur" > "$VM/cur"
     boot_check "$n" "$mode" "$cur" "$log" --commit
+    if [ -n "$plain_failed" ]; then
+        say "HUNT cut $n: the plain disk failed its check, above, and the disk as of the last flush was checked after it"
+        exit 1
+    fi
     untaken "$n"
 }
 

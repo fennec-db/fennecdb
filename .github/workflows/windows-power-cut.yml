@@ -28,10 +28,25 @@
 # the file and its flushes (fs, fs/windows), the sync log, the engine's
 # flush and commit (engine.rs, its handover and the maintenance beside it)
 # and the lock. A Windows release needs its last run green (RELEASING.md).
+#
+# hunt-windows-loss-main: main (74d01f66) with windows-loss-record's LOST
+# lines and NTFS record, under the aimed rig hunt-windows-loss ran
+# a2a85cd1's server with, to see whether main loses what run 47655139461
+# lost. Dispatched by hand; never a pull request against main.
 name: windows power cut
+run-name: windows power cut (hunt-windows-loss-main, seed ${{ inputs.seed || 'of the run id' }}${{ inputs.aim_hi && format(', aimed 0-{0} ms', inputs.aim_hi) || '' }})
 
 on:
   workflow_dispatch:
+    inputs:
+      seed:
+        description: 'The seed of the load and the cuts; empty for the run id'
+        required: false
+        default: ''
+      aim_hi:
+        description: 'Aimed: each cut this many ms at most after the next compact answered past its drawn time; empty for the cut as drawn'
+        required: false
+        default: ''
   schedule:
     - cron: '23 4 * * 1'
   push:
@@ -52,7 +67,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-power-cut-${{ github.ref }}
+  group: windows-power-cut-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
@@ -99,7 +114,8 @@ jobs:
       # cached: 6 GB, and the repository's caches are full.
       ISO_URL: 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us'
       ISO_SHA256: d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d
-      SEED: ${{ github.run_id }}-${{ github.run_attempt }}
+      SEED: ${{ inputs.seed || format('{0}-{1}', github.run_id, github.run_attempt) }}
+      AIM_HI: ${{ inputs.aim_hi }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -214,5 +230,17 @@ jobs:
             ${{ env.VM }}/replay-*.log
             ${{ env.VM }}/files-*.txt
             ${{ env.VM }}/evidence/
+          retention-days: 90
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: power-cut-ntfs
+          path: |
+            ${{ env.VM }}/evidence/ntfs-*.txt
+            ${{ env.VM }}/check-*.log
+            ${{ env.VM }}/load-*.log
+            ${{ env.VM }}/state/
+            ${{ env.VM }}/summary.txt
           retention-days: 90
           if-no-files-found: ignore
