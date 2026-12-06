@@ -2861,13 +2861,15 @@ impl Tenants {
     /// reached the disk only once the wait ended -- five seconds and an
     /// interval on where it gave up, the tenant left open.
     fn release(&self, t: &Arc<Tenant>, name: &str) -> std::result::Result<(), Refused> {
+        // From the first: a copy's follower, halted with its streams, may
+        // take as long to end as an image's load under way.
+        let mut lent = self.lend(name, t);
         crate::held::let_go(&t.db);
         t.hub.close();
         if let Some(repl) = &t.repl {
             repl.close_streams();
         }
         let deadline = Instant::now() + RELEASE_WAIT;
-        let mut lent = self.lend(name, t);
         loop {
             if Arc::strong_count(t) == 1 {
                 // Withdrawn, then counted again: a sync that took it before
