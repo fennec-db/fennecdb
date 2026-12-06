@@ -1721,7 +1721,7 @@ clean:
 ## The Rust and JS suites ITER (20) times in `docker run --cpus=3` beside BUSY
 ## (3) busy loops, GitHub's three-core runner, the way a flake reproduces
 ## (docs/design/conventions.md#reruns). CRATE=fennec-ql: that crate's tests
-## alone; TIMEOUT seconds (14400), CPUS, IMAGE (the pinned rust image) and
+## alone; TIMEOUT seconds (43200), CPUS, IMAGE (the pinned rust image) and
 ## LOGDIR (under /tmp) as tools/stress-test.sh says. Needs Docker.
 stress-test:
 	ITER="$(ITER)" CRATE="$(CRATE)" TIMEOUT="$(TIMEOUT)" BUSY="$(BUSY)" CPUS="$(CPUS)" IMAGE="$(IMAGE)" LOGDIR="$(LOGDIR)" ./tools/stress-test.sh
