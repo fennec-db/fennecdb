@@ -907,7 +907,9 @@ disk.join(60)
         return done, self.read("summary.txt")
 
     def kept(self):
-        return sorted(os.listdir(os.path.join(self.vm, "evidence")))
+        # hunt-windows-loss: ntfs.ps1's record is taken at every check and
+        # kept, whatever the verdict (`take_ntfs`).
+        return sorted(f for f in os.listdir(os.path.join(self.vm, "evidence")) if not f.startswith("ntfs-"))
 
     def test_a_cut_that_passes_keeps_no_file(self):
         done, said = self.cut()

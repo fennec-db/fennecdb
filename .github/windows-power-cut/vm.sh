@@ -278,6 +278,41 @@ take_files() {
     say "TIMING cut${tag/-/_}_files_out=$(( $(now) - t0 ))s $(( $(stat -c %s "$out") >> 10 ))KiB"
 }
 
+# hunt-windows-loss: what NTFS says of the files a cut left, before the
+# server opens them (ntfs.ps1): each file's id and times, and the change
+# journal's records naming the database's files, which say whether the name
+# names the image the last compact renamed in or the file before it. Into
+# evidence/ntfs-<tag>.txt, its head and tail into the log; no condition of
+# anything.
+take_ntfs() {
+    local out=$VM/evidence/ntfs-$1.txt
+    mkdir -p "$VM/evidence"
+    # Sent as the command line itself (UTF-16LE, base64: 3 KB of cmd's 8 KB),
+    # so that nothing is copied into the guest for it.
+    if ! gssh "powershell -NoProfile -EncodedCommand $(iconv -f UTF-8 -t UTF-16LE "$HERE/ntfs.ps1" | base64 -w0)" |
+        tr -d '\r' > "$out"; then
+        say "NTFS cut $1: ntfs.ps1 did not run whole ($(wc -l < "$out" 2>/dev/null || echo 0) lines)"
+    fi
+    grep -E '^(NOW|FILE|JOURNAL)' "$out" | sed "s/^/NTFS cut $1: /" || true
+    say "NTFS cut $1: $(grep -c '^USN ' "$out" || true) journal records name t.fennec*, the last 16 below"
+    grep '^USNHEAD' "$out" | sed "s/^/NTFS cut $1: /" || true
+    grep '^USN ' "$out" | tail -n 16 | sed "s/^/NTFS cut $1: /" || true
+}
+
+# hunt-windows-loss: the guest's clock against the host's before a cut's
+# load -- the journal's times are the guest's, the load's the host's.
+clock() {
+    local h0 g h1
+    h0=$(date +%s%3N)
+    g=$(gssh 'powershell -NoProfile -Command "[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()"' | tr -dc 0-9) || g=
+    h1=$(date +%s%3N)
+    if [ -n "$g" ]; then
+        say "CLOCK cut $1: the guest's clock $(( g - (h0 + h1) / 2 )) ms off the host's, within $(( (h1 - h0) / 2 )) ms"
+    else
+        say "CLOCK cut $1: the guest's clock was not read"
+    fi
+}
+
 keep() {
     if [ -s "$VM/evidence/files-$1.tar.gz" ]; then
         say "KEPT the files cut $1 left, before the server opened them: evidence/files-$1.tar.gz, $(stat -c %s "$VM/evidence/files-$1.tar.gz") bytes"
@@ -415,12 +450,13 @@ boot_check() {
     wait_ssh 600 10 "boot$n-$label" 240 60
     say "TIMING cut${n}_${label}_boot_to_first_command=$(( $(now) - t0 ))s"
     # What the cut left beside the file: its lock, and the image a compact
-    # it stopped was writing (`.beside`, which the server's open below
-    # removes). Windows keeps no sync log (docs/design/windows.md, decision
+    # it stopped was writing (`.beside`, which a2a85cd1's server leaves for
+    # its next compact to write anew; main's open removes it). Windows keeps no sync log (docs/design/windows.md, decision
     # 3), so nothing else.
     gssh 'dir /b C:\d' | tr -d '\r' | grep -v '^$' > "$VM/files-$n-$label.txt"
     say "FILES cut $n $label: $(tr '\n' ' ' < "$VM/files-$n-$label.txt")"
     take_files "$n-$label" || true
+    take_ntfs "$n-$label" || true
     if grep -v -x -E 't\.fennec|t\.fennec\.lock|t\.fennec\.beside' "$VM/files-$n-$label.txt"; then
         echo "a file the server does not keep is beside the database"
         keep "$n-$label"
@@ -444,7 +480,7 @@ boot_check() {
     if ! "${CLIENT[@]}" check --cut "$n" --label "$label" --cut-time "$(tr '\n' ' ' < "$VM/cut-$n.time")" $commit \
             > "$VM/check-$n-$label.log" 2>&1; then
         cat "$VM/check-$n-$label.log"
-        grep -E '^(VERDICT|BAD|RIG)' "$VM/check-$n-$label.log" >> "$VM/summary.txt" || true
+        grep -E '^(VERDICT|BAD|RIG|LOST|LOAD|INFLIGHT)' "$VM/check-$n-$label.log" >> "$VM/summary.txt" || true
         keep "$n-$label"
         return 1
     fi
@@ -461,6 +497,7 @@ power_cut() {
         echo "cut $n is to lose the disk's cache, and its boot logged no writes"
         return 1
     fi
+    clock "$n"
     "${CLIENT[@]}" load --cut "$n" --seed "$SEED" > "$VM/load-$n.log" 2>&1 &
     lp=$!
     for _ in $(seq 1 120); do
