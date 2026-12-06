@@ -4865,12 +4865,11 @@ brotli in the module without the indexes and the one without any feature:
 brotli's figure here is where the bytes fall more than what they are.
 Taken as read, it is 0.2% of the 292.5 KB served, which the site's 292 KB
 still names, for 31% of an open's instructions. **The job's count is
-green against v0.2.0, on that branch's tree** (47551112118, dispatched
-with `base=v0.2.0` on `72fb7481`, the branch that won it back, cut before
-an index's memory was read beside the count (#745): the run read none,
-and neither the memory's read nor `main`'s tree has had a run of the job;
-both binaries naming rustc 1.100.0; 2 minutes 26 seconds, 120 of them the
-counting): `file-open`
+green against v0.2.0, on that branch's tree first** (47551112118,
+dispatched with `base=v0.2.0` on `72fb7481`, the branch that won it back,
+cut before an index's memory was read beside the count (#745), so the run
+read none; both binaries naming rustc 1.100.0; 2 minutes 26 seconds, 120
+of them the counting): `file-open`
 152,624,816 at the tag and 105,080,121 here, -31.15%, 1,050.8
 instructions a record where the tag's are 1,526.2 -- 500.5 fewer than the
 first run's head (500.2 in the two runs' profiles), the walk 172.0 of
@@ -4885,7 +4884,17 @@ front as a reader's survey (`surveyed`) refuses it, cost 18.0
 instructions a record on x86_64, all of them in `Walk::next` (47559609398
 on `7664406f`: `file-open` 106,880,139), and was taken out: the walk's
 survey stops at that head where `surveyed` refuses it, and an open
-refuses the file either way.
+refuses the file either way. **And on `main`** (47588563896, 2026-12-06,
+dispatched on `main` at `61d82946` with `base=v0.2.0`): green, `file-open`
+105,080,121 against the tag's 152,624,833, -31.15%, all 25 workloads ok
+-- 19 under the tag's count and six above it, `core-order` +0.36% the
+most still and `core-group` +0.02% the sixth -- and the memory's read
+with it, each of the nine indexes' `memory_bytes` the tag's to the byte
+and its live bytes the tag's but for the 672 and the 320 *An index's
+memory* gives (`index-hnsw` and `index-hnsw-bit`, `index-text`). The
+first run to read an index's memory was 47577046712, on #759's branch at
+`25eecb7a`, the tree `main` took: every verdict the same, and the memory
+to the byte.
 
 *Why fennec-http's examples.* The program reaches every crate a request
 does and no more. In `fennec-bench`, its bundled SQLite, the MongoDB
