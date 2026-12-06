@@ -207,7 +207,11 @@ standard library — a <code>fold</code>, an <code>extend</code> — with the
 closure it runs, which it holds inlined. What is left of the standard library
 is split by what it is for. <code>make size-report BASE=main</code> shows what
 a change did against main, down to the ten functions that moved most, and
-every pull request's CI run shows the same against the branch it goes into.</p>
+every pull request's CI run shows the same against the branch it goes into,
+under one table of what the change weighs: the module, <code>fennec</code>
+and <code>fennec-server</code>, the native library, the npm package unpacked
+and studio's first load, each in bytes beside the base's (<code>make
+size-report ALL=1 BASE=main</code>).</p>
 
 <div class="tbl">
 <table>
