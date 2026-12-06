@@ -35,7 +35,11 @@ its digest; ycsb's `postgres:17`, `mongo:8` and `redis:7` and roundtrip's
 `postgres:17` and strace's `alpine:3` by the tags their published recipes
 name, ycsb printing the version each one met -- and the `server` group's
 PostgreSQL is `make pgvector-up`'s, started here unless it is running
-already and then removed only if it was started here. Each step runs in a
+already and then removed only if it was started here. Every port is one the
+system picks, never a fixed one a runner's other sockets may hold
+(docs/design/conventions.md#ports): PostgreSQL's here (`PG_PORT=0`), handed
+to each bench by its target as Docker published it (`BENCH_PG`), the
+benches' servers' and containers' by each bench. Each step runs in a
 process group of its own, which a stop of this script stops whole; a bench
 killed so runs no `Drop`, so the containers it starts (`containers`) are
 removed by name after a step that did not end 0.
@@ -278,7 +282,9 @@ class Runner:
         if running.stdout.strip():
             print("== PostgreSQL: the fennecbench-pg running already")
             return []
-        status, _ = self.call([self.make, "-s", "pgvector-up"])
+        # A port Docker picks: the recipe prints it, and each bench's target
+        # reads it back.
+        status, _ = self.call([self.make, "-s", "pgvector-up", "PG_PORT=0"])
         if status != 0:
             return [f"make pgvector-up ended with {status}"]
         self.pg_ours = True

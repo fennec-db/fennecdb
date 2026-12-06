@@ -117,7 +117,11 @@ opt-level = "z"
 # that unwind, as the server's do -- each call catches one at the boundary
 # and answers FENNEC_PANIC, where `abort` would take the app down with it.
 # Named rather than left to `release` so the choice is written where it is
-# made, and so a change to `release` does not move it.
+# made, and so a change to `release` does not move it. No crate in it is
+# built for size: fennec-ql at "z" took 128 KB off the library and a put
+# went 16-21% slower, since every call's text is parsed; fennec-abi took
+# 96 KB and a replica's change of one row 17-29%
+# (docs/design/native-and-sync.md).
 [profile.ffi]
 inherits = "release"
 panic = "unwind"

@@ -77,6 +77,9 @@ use postgres::types::{Kind, Type};
 use postgres::{Client, NoTls};
 use std::time::{Duration, Instant};
 
+/// `make pgvector-up`'s server where a person started it, on its default
+/// port; `FENNECBENCH_PG` names another, as the Makefile's target hands it
+/// the address Docker published (`make pgvector-up PG_PORT=0`).
 const PG: &str = "host=127.0.0.1 port=55432 user=postgres password=fennec dbname=fennecbench";
 const M: usize = 16;
 const EF_CONSTRUCTION: usize = 64;
@@ -910,10 +913,10 @@ fn run(server: &Server, w: &Workload) -> Measured {
     }
 }
 
-/// fennec-server over `file`, on a port of its own.
+/// fennec-server over `file`, on a port the system picks.
 fn start(file: &std::path::Path) -> Server {
-    let http = http::free_port();
-    let s = http::start_fennec(file, http, "scale-bench", &[]);
+    let s = http::start_fennec(file, "scale-bench", &[]);
+    let http = s.port();
     Server {
         engine: Engine::Fennec,
         dsn: String::new(),
@@ -1033,11 +1036,12 @@ fn main() {
         results.push(("fennec-server", r));
     }
     if only.as_deref() != Some("fennec") {
-        match Client::connect(PG, NoTls) {
+        let pg = std::env::var("FENNECBENCH_PG").unwrap_or_else(|_| PG.into());
+        match Client::connect(&pg, NoTls) {
             Ok(_) => {
                 let server = Server {
                     engine: Engine::Pg,
-                    dsn: PG.into(),
+                    dsn: pg,
                     fennec: None,
                     http: 0,
                 };
