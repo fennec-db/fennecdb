@@ -486,8 +486,11 @@ wasm-exact-speed: wasm wasm-lite
 ## fennec-server (for TARGET), the native library, what npm pack says
 ## @fennecdb/web unpacks to and studio's first load -- against BASE's, each
 ## side built by its own rust-toolchain.toml, and each build's report under
-## it: make size-report ALL=1 BASE=main. JOBS=<n> runs n of its twelve builds
-## at once (one unless told: each ends in an LTO of a core and gigabytes)
+## it: make size-report ALL=1 BASE=main. JOBS=<n> runs n of its thirteen
+## builds at once (one unless told: each ends in an LTO of a core and
+## gigabytes). The module it measures is the one `make wasm` builds, byte for
+## byte, its function names kept beside it: ALL=1 builds this tree's once
+## more without them and fails unless the two are one file
 size-report:
 	@python3 crates/fennec-wasm/size_report.py $(BASE) $(if $(ALL),--all) $(if $(WHY),--why '$(WHY)') $(if $(BIN),--bin '$(BIN)') $(if $(FEATURES),--features '$(if $(filter none,$(FEATURES)),,$(FEATURES))') $(if $(TARGET),--target '$(TARGET)') $(if $(JOBS),--jobs '$(JOBS)')
 

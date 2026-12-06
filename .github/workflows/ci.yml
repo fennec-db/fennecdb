@@ -1409,22 +1409,25 @@ jobs:
   # no package ships (crates/fennec-wasm/size_report.py --all,
   # docs/design/benchmarks.md#a-pull-requests-bytes). A pull request is
   # checked out as its merge, so the base is the merge's first parent, and
-  # each side is built by its own rust-toolchain.toml. It fails nothing: a
-  # size the docs quote is held by site/build.py in the test job, a
-  # binary's budget by the build job.
+  # each side is built by its own rust-toolchain.toml. It fails on no size:
+  # a size the docs quote is held by site/build.py in the test job, a
+  # binary's budget by the build job. Its own errors fail it, a side that
+  # does not build or a module that is not the shipped one.
   #
   # Only on a pull request: nobody reads a summary in a merge group, and
-  # every entry of the queue would pay the twelve builds. On ubuntu-latest,
-  # not the build job's ubuntu-24.04: the module's brotli is the test job's
-  # that way (the runner's package, 1.2.0 where 24.04 has 1.1.0), and a
-  # native build's bytes here are read against the base's from the same
-  # runner, never against the budget. No cache: the workspace's own crates
-  # and the LTO over them are 86% of a cold build's compile seconds
-  # (fennec-server's), which no cache holds; the crates from outside it are
-  # done 11 s into its 73, beside fennec-core, which takes longer than all
-  # of them; and their cache would be saved by a run of this job on main,
-  # which there is none of. Its first run took 4 min 3 s (#766), the
-  # module alone 1.6 before it.
+  # every entry of the queue would pay the thirteen builds. On
+  # ubuntu-latest, not the build job's ubuntu-24.04: the module's gzip and
+  # brotli are the test job's that way -- the report holds its module to
+  # the file `make wasm` builds, byte for byte, and the runner's brotli is
+  # 1.2.0 where 24.04 has 1.1.0 -- and a native build's bytes here are read
+  # against the base's from the same runner, never against the budget. No
+  # cache: the workspace's own crates and the LTO over them are 86% of a
+  # cold build's compile seconds (fennec-server's), which no cache holds;
+  # the crates from outside it are done 11 s into its 73, beside
+  # fennec-core, which takes longer than all of them; and their cache would
+  # be saved by a run of this job on main, which there is none of. Its
+  # first two runs took 4 min 3 s and 5 min 12 s (#766), the module alone
+  # 1.6 before it.
   size:
     name: size (against the base)
     if: github.event_name == 'pull_request'
@@ -1458,7 +1461,8 @@ jobs:
 
       # A profile of a side is a build beside the others, as many at once
       # as the runner has cores: the six native builds first, each ending
-      # in one LTO of a core, the module's three a side beside the last.
+      # in one LTO of a core, the module's three a side beside the last,
+      # the head's once more as `make wasm` builds it.
       - name: Six artifacts against the base
         env:
           BASE: ${{ github.base_ref }}

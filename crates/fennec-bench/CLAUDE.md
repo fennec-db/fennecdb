@@ -160,6 +160,7 @@ What a pull request moves under a budget is read in its size job's
 summary (`size_report.py --all`): one table of the module, the two musl
 programs, the native library, the web package unpacked and studio's
 first load, each against the merge's first parent, both sides built in
-the run. It reports and fails nothing, writes no comment (its token only
-reads) and runs in no merge group
+the run. It reports and fails on no size -- on its own errors alone, a
+side that does not build or a module that is not `make wasm`'s byte for
+byte -- writes no comment (its token only reads) and runs in no merge group
 ([long form](../../docs/design/benchmarks.md#a-pull-requests-bytes)).

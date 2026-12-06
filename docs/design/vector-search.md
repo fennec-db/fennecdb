@@ -17,7 +17,9 @@ address the code takes as a padded five-byte LEB, 36 KB of the module and
 2.2 KB brotli, and V8, which tiers a function up by its size in bytes, runs
 the smaller one faster -- `near` 12%, a page of vectors as JSON 15% (`make
 wasm-speed`). A build that keeps the names strips the debug information
-the flag refuses (`strip = "debuginfo"`, as `make size-report` does).
+the flag refuses, by `-Cstrip=debuginfo` after the config's flags and never
+by the profile's `strip`, whose module is laid out otherwise (as `make
+size-report` does, [benchmarks.md](benchmarks.md#a-pull-requests-bytes)).
 
 ## NEON
 
