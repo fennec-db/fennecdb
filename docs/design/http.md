@@ -3047,18 +3047,30 @@ at `61d82946`, the 1-minute load 1.9 at its end: the kept-alive client
 heads cut at 10.5 s and 505 bodies at 10.5 to 10.6 s, each 408; 63 readers
 let go at 60.1 to 61.3 s; 15 290 refusals met, a fresh connection refused
 58 times of 59. The half second between the two runs' cuts is the
-earning's, though a byte every half second earns 2 ms a second: the bound
-now falls some 70 ms after the byte sent at 10.0 s, where the first
-version's ten seconds, by its cuts, ran out as that byte came, and a
-request is cut where a read returns, which is at the next byte while the
-wait set cannot run past the bound by more than an eighth of
-`--header-timeout` (*Where the bound is kept*). A probe sending as the
-check's tricklers do, six connections against a release build of that
-code, read it so: a head a byte every half second answered 408 at 10.54 s,
-its bound at 10.07 s; a byte every 0.3 s, at 10.27 s against 10.08; every
-0.05 s, at 10.28 s against 10.24. A slot a cut frees goes to whoever asks
-first, mostly the trickler cut from it -- these bounds hold a connection to
-its request's time, not a client to its share of the slots.
+earning's on a quiet machine, and by a narrow margin, though a byte every
+half second earns 2 ms a second. A request is cut where a read returns,
+which is at the next byte while the wait set cannot run past the bound by
+more than an eighth of `--header-timeout` (*Where the bound is kept*); the
+first version's ten seconds, by its cuts, ran out as a trickler's 21st
+byte came, the one its count puts at 10.0 s, and a head's bound is now
+10.07 s, ten seconds and what its 72 bytes earn. That byte leaves later
+than counted: a turn of the trickler's loop, a byte and a `recv` bounded
+at half a second, took 501.8 to 502.0 ms for four head tricklers against a
+release build of that code, each byte's time kept, the 1-minute load 2.0
+to 2.1, so the 21st left 10.04 s in, 30 to 34 ms inside the bound, and each
+was answered 408 as its 22nd came, at 10.54 s. A turn past some 503.5 ms
+-- 10.07 s over twenty -- puts the 21st byte past the bound and the cut
+back at 10.1 s: with the `recv` bounded at 0.503 s, a turn 504.8 to
+505.0 ms, the same build answered 408 at 10.10 s. So a later run of this
+code under load may read 10.1 s, as the first version's did, and is no
+regression: the two runs differ in their load as in their code. A probe
+sending as the check's tricklers do, six connections against a release
+build of that code, read the gaps so: a head a byte every half second
+answered 408 at 10.54 s, its bound at 10.07 s; a byte every 0.3 s, at
+10.27 s against 10.08; every 0.05 s, at 10.28 s against 10.24. A slot a
+cut frees goes to whoever asks first, mostly the trickler cut from it --
+these bounds hold a connection to its request's time, not a client to its
+share of the slots.
 
 Instruction counts, `make instr-compare` over `--bin` builds of
 `served.rs` (fennec-http) and `routed.rs` (fennec-shard: a tenant's row by
