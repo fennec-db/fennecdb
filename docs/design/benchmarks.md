@@ -2102,9 +2102,10 @@ fsync. The syncer sleeps 250 ms, then takes the lock, writes and fsyncs: a
 write answered just after one flush's write waits out that sync's own time,
 the interval, and the next one's lock and write. So it is in the kernel
 within 250 ms and two syncs' own time: the window the power-cut rig holds a
-cut to (`.github/power-cut/client.py`, 200 ms a sync, 650 ms), which also
-covers the second sync's fsync a kill does not need. But the rig measured a
-sync's own time on a GitHub runner with no compact running; the soak kills
+cut to (`.github/power-cut/client.py`, 200 ms a sync with the guest's disk in
+the host's memory, 650 ms), which also covers the second sync's fsync a kill
+does not need. But the rig measured a sync's own time on a GitHub runner,
+that disk in its memory, with no compact running; the soak kills
 on Docker Desktop's disk, every third kill in a compact, and a slow fsync
 keeps answered writes in the process longer. So the bound is a parameter,
 `--loss-ms` (`LOSS_MS`), its present value the default, and the run

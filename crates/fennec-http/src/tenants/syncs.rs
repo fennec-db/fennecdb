@@ -11,9 +11,10 @@
 //! and with any one's slow fsync -- or with a writer holding one's lock
 //! through a spill, which the pass's look at it waited out. Two tenants on
 //! the power-cut rig handed a write over 772 and 734 ms after its answer
-//! (runs 43696612848 and 43697476087), past the 650 ms a file's window
-//! holds, and on a laptop a node of 32 tenants' pages came 415-419 ms apart
-//! at the median where a file's come 256 (`make node-sync-bench`).
+//! (runs 43696612848 and 43697476087), past the 650 ms the rig's window
+//! held them to, and on a laptop a node of 32 tenants' pages came
+//! 415-419 ms apart at the median where a file's come 256
+//! (`make node-sync-bench`).
 //!
 //! Here a clock of its own ([`Tenants::sync_every`]) hands each dirty
 //! tenant to a thread every interval ([`Tenants::sync_each`]) and goes on:

@@ -19,10 +19,13 @@
 #     acknowledged write there;
 #   - `--sync 250`, the default, on ext4: every write `/_changes` handed
 #     over as on disk there, an acknowledged write gone only if it was
-#     answered within 250 ms and two syncs' own time of the cut, a fixed
-#     bound, no acknowledged write waiting for a sync more than a second
-#     past the one before nor the syncs slowed at the median, and what the
-#     cut kept a prefix of the writes;
+#     answered within 250 ms and two syncs' own time of the cut, no
+#     acknowledged write waiting for a sync more than 250 ms and one sync's
+#     own time past the one before -- one fixed number, a sync's own time
+#     -- nor the syncs slowed at the median, and what the cut kept a prefix
+#     of the writes; its data disk's image and write log in the host's
+#     memory, so that a sync's own time is the server's and the guest's,
+#     not the runner's disk's (vm.sh's DISKS);
 #   - a `--dir` node of two tenants under `--sync always` on ext4, followed
 #     by a standby node on the runner, which the cut leaves running: every
 #     acknowledged write there when the node reopens, the standby near the
@@ -32,7 +35,7 @@
 #   - that node under `--sync 250`, of four tenants, each synced on a
 #     thread of its own (`Tenants::sync_each`), not by a file's syncer:
 #     each tenant held to the `--sync 250` guest's check, and the standby
-#     to the node's.
+#     to the node's; its disk in memory as that guest's is.
 #
 # .github/linux-power-cut/ holds the guest's side, .github/power-cut/ the
 # host's files both systems' rigs run.
@@ -126,7 +129,13 @@ jobs:
         # standby under either; `tenants` the node's count, two unless named
         # -- four under `--sync 250`, where a pass syncing each in turn grew
         # a tenant's window with the count (docs/design/durability.md,
-        # *A node's syncs*). No arm64
+        # *A node's syncs*). `disks: memory` keeps the data disk's images
+        # and its write log in a tmpfs on the host (vm.sh's DISKS): a
+        # `--sync 250` guest's window is held to the server's own time
+        # (client.py's SYNC_OWN, 200 ms in memory; vm.sh refuses such a
+        # guest elsewhere unless given SYNC_OWN_MS), where the runner's
+        # disk held a guest's fsync for up to 941 ms
+        # (docs/design/durability.md, *Whose time a sync's is*). No arm64
         # entry: a ubuntu-24.04-arm runner is a Hyper-V guest whose kernel
         # has no KVM ("HYP mode not available", run 43438990710;
         # docs/design/durability.md).
@@ -135,9 +144,9 @@ jobs:
           - { id: ext4-writeback, name: 'ext4, data=writeback', fs: ext4, mode: always, mount: data=writeback }
           - { id: ext4-journal, name: 'ext4, data=journal', fs: ext4, mode: always, mount: data=journal }
           - { id: xfs, name: xfs, fs: xfs, mode: always }
-          - { id: sync-250, name: 'ext4, --sync 250', fs: ext4, mode: sync250 }
+          - { id: sync-250, name: 'ext4, --sync 250', fs: ext4, mode: sync250, disks: memory }
           - { id: dir, name: 'ext4, a --dir node and its standby', fs: ext4, mode: dir }
-          - { id: dir-sync-250, name: 'ext4, --sync 250, a --dir node of four tenants and its standby', fs: ext4, mode: dir250, tenants: 4 }
+          - { id: dir-sync-250, name: 'ext4, --sync 250, a --dir node of four tenants and its standby', fs: ext4, mode: dir250, tenants: 4, disks: memory }
     timeout-minutes: 60
     permissions:
       contents: read
@@ -155,6 +164,7 @@ jobs:
       MOUNT_OPTIONS: ${{ matrix.mount }}
       MODE: ${{ matrix.mode }}
       NODE_TENANTS: ${{ matrix.tenants }}
+      IMAGES_IN: ${{ matrix.disks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,6 +179,21 @@ jobs:
             VM=$RUNNER_TEMP/vm; mkdir -p "$VM"
           fi
           echo "VM=$VM" >> "$GITHUB_ENV"
+          # The data disk's images and write log in memory, every cut's
+          # kept to the job's end: by the hunts' DISKS lines (twelve runs)
+          # 0.8 GB at most on the file and 1.8 GB on the node, whose five
+          # loads ran 118 s -- 16 MB a second of load -- the host's use
+          # 7 560 of 15 983 MiB then, 5 716 besides the tmpfs (the guest's
+          # 4 GiB among it). Five cuts at the window's 30 s would hold some
+          # 2.4 GB, and 2.7 while a lost cut's write log is replayed beside
+          # its image: a tmpfs of 6 GB, which the runner fills only as it
+          # is written, leaves 3.3 GB over that, and the host near 4 GB
+          # free were it full.
+          if [ "$IMAGES_IN" = memory ]; then
+            sudo mkdir -p /mnt/images
+            sudo mount -t tmpfs -o "size=6g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/images
+            echo "DISKS=/mnt/images" >> "$GITHUB_ENV"
+          fi
           # The server's token: made here, a file only the runner's user
           # reads, copied into the guest; never printed.
           (umask 077; python3 -c 'import secrets, sys; sys.stdout.write(secrets.token_urlsafe(32))' > "$VM/token")
