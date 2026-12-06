@@ -221,38 +221,59 @@ have given a `curl` without `--compressed`, a script or a proxy that strips
 the header no file at all. The inflater (`gzip/inflate.rs`, RFC 1951 and
 1952, one table a code as deep as its longest length) ran 327 MB/s over the
 studio's files on an M-series core: `builder.js`, 74 667 bytes, in 263 to
-272 us, against 1.2 us for the copy every answer makes of a file's bytes. An
-inflate a request would have made such a client's request some 200 times
-the work main's copy was, so each file's identity is inflated the first
-time a client taking no gzip asks for it and kept (`Studio::identity`, a
-`OnceLock` a file): every later answer is main's copy. It costs at most the
-files' own 369 265 bytes of heap, file by file, and only in a process such
-a client has asked; a browser never does, every one sending `gzip`.
+272 us, against 1.2 us for the copy main's answer made of a file's bytes.
+An inflate a request would have made such a client's request some 200
+times the work main's copy was, so each file's identity is inflated the
+first time a client taking no gzip asks for it and kept (`Studio::identity`,
+a `OnceLock` a file): every later answer is written from it. It costs at
+most the files' own 369 265 bytes of heap, file by file, and only in a
+process such a client has asked; a browser never does, every one sending
+`gzip`.
 
-**What a request pays.** A request taking gzip is answered from the
-embedded bytes as they are: no deflate and no inflate, the copy into the
-answer a third of main's (each file's gzip against its bytes). Nor does
-it depend on `--http-gzip` or on `gzip::local`: both weigh a deflate's time
-against the bytes it saves, where this deflate was the build's and the
-identity would cost an inflate; on loopback the browser inflates the first
-load's 77 KB in well under a millisecond. A `HEAD` is answered with the head
-of the representation its `Accept-Encoding` selects, the gzip's length
-where gzip is taken. Measured in Docker (rust:1.100.0-alpine, arm64, an
-M-series Mac whose load average was 2.3 to 3.6 over the run): main's
-`fennec-server`, main's with an empty build script and this one, each
-serving `--studio` on loopback, a client of 2 keep-alive connections
-turning from one server to the next every 5 s, eight rounds, the order
-reversed each round, asking the first load's thirteen files in turn. The
-medians: a client taking gzip 38 734 requests a second against main's
-35 744 (+8.4%); a font, which goes as it is in both, 40 964 against
-40 684 (+0.7%); a client taking no gzip 36 176 against 36 678 (-1.4% by
-the medians, -0.1% by the mean of the rounds' pairs, whose spread is
-wider), the 23 bytes of `Vary` its answer carries and its client reads.
-That `Vary` was first an `extra`, two allocations, and with it the list's
-third growth: such a client was 2.0% under main, so it is a flag in the
-answer's padding (`Response::vary_encoding`), as `no_transform` is, and
-the studio sizes its list once. Main with an empty build script was within
-0.3% of main on all three: the build script moves nothing.
+**What a request pays.** Neither representation is copied into its answer:
+`studio::Answer` is the answer's head and the file it sends, the embedded
+gzip or the kept identity, written from where it is in the one `writev`
+every answer makes (`Response::write_body`). Main copied the file into each
+answer (`to_vec`), and so did this change's first form: a large allocation
+a request, which musl's malloc -- a release's static binary's -- maps and
+unmaps for the larger files. `strace -c` over 400 rounds of the first
+load's thirteen files: main made 7.3 `mmap`s and as many `munmap`s a round,
+with 54 page faults; the first form, its identities kept, 9.1 and 56 --
+mallocng lets go of a size class's emptied group while another of the class
+has room (`okay_to_free`), and the kept copies were of the answers' sizes.
+A client taking no gzip was 1.5% to 2.1% under main in four benches, behind
+in 32 of their 33 rounds, though it ran 3% fewer instructions (callgrind:
+26 480 a request against 27 284), and without `Vary` it was still 1.5%
+under: the allocator, not the header's 23 bytes, as the first form's text
+had it. Written from where they are kept, 400 rounds map nothing and fault
+0.02 times a request, and a request runs 22 959 instructions taking no gzip
+and 28 347 taking gzip, against main's 27 284 and 31 065. Held by
+fennec-http's `message_peak` test
+(`a_studio_file_is_answered_holding_no_copy_of_it`: under 4 KB held for
+`builder.js`'s 74 667 bytes, where a copy held 77 039).
+
+Nor does it depend on `--http-gzip` or on `gzip::local`: both weigh a
+deflate's time against the bytes it saves, where this deflate was the
+build's and the identity would cost an inflate; on loopback the browser
+inflates the first load's 77 KB in well under a millisecond. A `HEAD` is
+answered with the head of the representation its `Accept-Encoding` selects,
+the gzip's length where gzip is taken, and a 304 with no `Content-Encoding`
+(RFC 9110 15.4.5: a 304 carries no representation's metadata but its tag
+and `Vary`). Measured in Docker (rust:1.100.0-alpine, arm64, an M-series Mac
+whose load average was 4.0 to 4.7 over the run, other agents building; 0.2
+to 1.7 in the container): main's `fennec-server`, the first form and this
+one, each serving `--studio` on loopback, a client of 2 keep-alive
+connections turning from one server to the next every 5 s, eight rounds,
+the order rotated each round, asking the first load's thirteen files in
+turn. The medians: a client taking no gzip 44 276 requests a second against
+main's 39 919 (+10.9%, ahead in 8 of 8 rounds; the first form 39 307,
+-1.5%); one taking gzip 45 358 against 39 742 (+14.1%, 8 of 8; the first
+form +12.6%); a font, which goes as it is to both, 45 394 against 45 103
+(+0.6%). `Vary` is a flag in the answer's padding
+(`Response::vary_encoding`), as `no_transform` is, where an `extra` was two
+allocations, and the studio sizes its header list once. Main with an empty
+build script was within 0.3% of main on all three in the first form's
+bench: the build script moves nothing.
 
 **Tags.** Each representation has its own strong tag, both written by the
 build into the table, so `Studio::new` hashes nothing at a start: the
@@ -1573,14 +1594,14 @@ the identity's) and an archive's or a backup's pages
 each event deflated alone and ended with a sync flush, so its client reads
 it whole as it arrives and the stream keeps nothing between events but
 the member's CRC and length. The deflate is fennecdb's own (RFC 1951): no
-crate, not even a test's. A studio file is no answer of this rule's: it is
-the gzip the build made, under that gzip's own tag, whatever `--http-gzip`
-says ([The studio's files as gzip](#the-studios-files-as-gzip)). The global entry (a Cloudflare Worker) passes
+crate, not even a test's. The global entry (a Cloudflare Worker) passes
 such an answer on with its `Content-Encoding` and `Content-Length` as the
 router wrote them: checked under a real workerd, whose `fetch()` decodes the
 body for the Worker and re-encodes it for a client taking gzip, so the
 client reads the origin's bytes, a length of its own and each stream event
-as it is flushed (`entry.test.js`).
+as it is flushed (`entry.test.js`). A studio file is no answer of this
+rule's: it is the gzip the build made, under that gzip's own tag, whatever
+`--http-gzip` says ([The studio's files as gzip](#the-studios-files-as-gzip)).
 
 ### What is compressed, and for whom
 
