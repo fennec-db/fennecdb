@@ -3351,7 +3351,6 @@ pub mod refusals {
     }
 }
 
-
 pub struct Stats {
     pub tenants: usize,
     pub disk: u64,
