@@ -180,6 +180,7 @@ jobs:
             ${{ env.VM }}/server-*.log
             ${{ env.VM }}/trace-*.log
             ${{ env.VM }}/clock-*.txt
+            ${{ env.VM }}/cut-*.time
             ${{ env.VM }}/serving-*.txt
             ${{ env.VM }}/threads-*.txt
             ${{ env.VM }}/standby.log
