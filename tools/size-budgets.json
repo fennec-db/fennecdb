@@ -166,20 +166,32 @@
         "at": 13666080
       },
       "fennec-v*-aarch64-unknown-linux-musl-symbols.tar.xz": {
-        "of": "the same for aarch64 Linux; built from this change's tree (its Rust as c0deb567's) in rust:1.100.0-alpine (binutils 2.45.1), not the release runner",
+        "of": "the same for aarch64 Linux; built from this change's tree (its Rust as c0deb567's) in rust:1.100.0-alpine (binutils 2.45.1), which no CI job builds on the release's runner",
         "measured": 1171388,
         "with": "binaries",
         "at": 13666080
       },
       "fennec-v*-aarch64-apple-darwin-symbols.tar.xz": {
-        "of": "the same for macOS on Apple silicon, the two .dSYM bundles dsymutil makes; built from this change's tree on macOS 26 arm64",
-        "measured": 254324,
+        "of": "the same for macOS on Apple silicon, the two .dSYM bundles dsymutil makes; CI's symbols (macOS) job at e08a08c9 (run 47683423266)",
+        "measured": 254212,
         "with": "binaries",
         "at": 13666080
       },
       "fennec-v*-x86_64-apple-darwin-symbols.tar.xz": {
-        "of": "the same for macOS on Intel, cross-compiled on Apple silicon as release.yml builds it; built from this change's tree on macOS 26 arm64",
-        "measured": 198904,
+        "of": "the same for macOS on Intel, cross-compiled on Apple silicon as release.yml builds it; the same job",
+        "measured": 198776,
+        "with": "binaries",
+        "at": 13666080
+      },
+      "fennec-v*-x86_64-pc-windows-msvc-symbols.tar.xz": {
+        "of": "the same for x86_64 Windows, the two PDBs the link writes; CI's windows (release zip, x86_64) at e08a08c9 (run 47683423266)",
+        "measured": 1017180,
+        "with": "binaries",
+        "at": 13666080
+      },
+      "fennec-v*-aarch64-pc-windows-msvc-symbols.tar.xz": {
+        "of": "the same for Windows on Arm; its windows (release zip, aarch64)",
+        "measured": 1050932,
         "with": "binaries",
         "at": 13666080
       },
@@ -232,8 +244,8 @@
         "at": 29140856
       },
       "FennecFFI.xcframework.zip": {
-        "of": "the static XCFramework SwiftPM fetches, three slices; CI's at 7477c513",
-        "measured": 16958766,
+        "of": "the static XCFramework SwiftPM fetches, three slices, its static libraries without debug sections (integrations/swift/build-xcframework.sh); CI's at e08a08c9 (run 47683423266), 16958766 at c0deb567 before the strip",
+        "measured": 11598575,
         "with": "library",
         "at": 29140856
       },

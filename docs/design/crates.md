@@ -1636,22 +1636,31 @@ that ships, allowing an ELF's build id alone.
   that name and renames it.
 - **Windows.** Nothing moves: the build is the one it was, the PDBs it
   wrote are kept. 0.2.0's executables name them already (42 and 35
-  bytes of CodeView record).
+  bytes of CodeView record). CI's two zips at e08a08c9 are c0deb567's
+  to the byte count -- 6 740 758 and 6 335 093, `fennec.exe` 4 683 264
+  and 4 094 976, `fennec-server.exe` 9 699 840 and 8 476 160 -- each
+  executable tied to its PDB by GUID and age.
 - **The static XCFramework.** Rust links no static library, so no
   profile strips one, and 0.2.0's held the standard library's DWARF in
   every object (279 objects in an x86_64 slice, 374 in an arm64 one):
   `xcrun strip -S` takes its zip from 15 811 797 bytes to 10 864 315,
-  31% less, each object's symbol table kept. The C library for Linux's
-  `libfennec_ffi.a` was stripped so already.
+  31% less, each object's symbol table kept; CI's, built by
+  `build-xcframework.sh` with the strip, went from 16 958 766 bytes
+  (c0deb567's run) to 11 598 575 (e08a08c9's), its three libraries from
+  21 429 328, 10 724 104 and 21 317 424 bytes to 13 816 992, 6 767 616 and
+  13 577 992. The C library for Linux's `libfennec_ffi.a` was stripped so
+  already.
 
 The symbols assets, xz at level 9: `x86_64-unknown-linux-musl` 1 279 940
 bytes (CI's build job), `aarch64-unknown-linux-musl` 1 171 388 (the alpine
-build above), `aarch64-apple-darwin` 254 324 and `x86_64-apple-darwin`
-198 904 (this Mac, the Intel one cross-compiled as the release builds it):
+build above), `aarch64-apple-darwin` 254 212 and `x86_64-apple-darwin`
+198 776 (CI's `symbols (macOS)`, the Intel one cross-compiled as the
+release builds it; 254 324 and 198 904 on this Mac, the dSYMs naming
+another target directory):
 a Linux binary's symbols carry the standard library's and musl's line
 tables, a Mac's mostly the symbol table, most objects its debug map names
-being gone once rustc linked. The
-Windows PDBs' are `windows (release zip)`'s, in `tools/size-budgets.json`.
+being gone once rustc linked. Windows' PDBs, `x86_64` 1 017 180 and
+`aarch64` 1 050 932 (CI's `windows (release zip)`).
 
 Rejected: the build id added where there is none (every musl binary has
 it); a tie by the binary's SHA-256 alone, with no id a debugger reads (the
