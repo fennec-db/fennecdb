@@ -169,7 +169,13 @@ nothing reaches a registry before the notes have had a read.
    refuses another form in its first step, saying so, and
    `tools/release-verify.sh` and `release-latest.sh` take the same one
    (`tools/test_release_verify.py` holds each copy to it).
-   `release.yml` builds the binaries for Linux and macOS, the Windows zips
+   `release.yml` builds the binaries for Linux and macOS and, from the
+   same builds, their symbols (`fennec-vX.Y.Z-<target>-symbols.tar.xz`
+   for each of the six targets, Windows' among them, `tools/symbols.sh`:
+   each binary held to its symbols by build id, UUID or PDB before its
+   job ends, and every binary the release's files hold held stripped
+   before the draft by `tools/strip_check.py`,
+   docs/design/crates.md#stripping-and-debug-info), the Windows zips
    (`fennec-vX.Y.Z-<arch>-pc-windows-msvc.zip` for x86_64 and aarch64, each
    on a runner of its architecture, `tools/windows-zip.sh`: the
    C runtime linked in, installed through `install.ps1` from the folder it
@@ -183,8 +189,8 @@ nothing reaches a registry before the notes have had a read.
    bundle, the Android AAR (`fennecdb-android-X.Y.Z.aar`, the native library
    for each ABI inside) and the multi-arch image on ghcr.io as
    `X.Y.Z` -- each architecture's run on the runner that built it before
-   it is pushed, its `--version` and its server healthy by its own
-   HEALTHCHECK (`tools/image-check.sh`), pushed from Docker's classic image
+   it is pushed, its `--version`, its server healthy by its own
+   HEALTHCHECK and its binary stripped (`tools/image-check.sh`), pushed from Docker's classic image
    store and read back, each tag and the list held to v0.2.0's Docker v2
    manifests and gzip layers; `latest` waits for step 4 -- takes the
    XCFramework zips step 2's run kept -- the static one held to the checksum the tag's
@@ -327,7 +333,8 @@ nothing reaches a registry before the notes have had a read.
    safe to look at for as long as it takes.
    - *A file past its ceiling.* Read what it holds before the ceiling:
      download the job's artifact (`gh run download <run> -n dist-<job>`)
-     and list it (`tar -tzvf`, `unzip -l`). An archive's ceiling moves
+     and list it (`tar -tzvf`, `tar -tJvf` for the symbols' `.tar.xz`,
+     `unzip -l`). An archive's ceiling moves
      with the budgets CI holds its binaries to, and the archive by what
      they pack to, so one past its ceiling most often holds something it
      did not: debug info, a file twice, a directory too many. That is a
@@ -340,22 +347,34 @@ nothing reaches a registry before the notes have had a read.
      (docs/design/integrations.md#asset-ceilings). An archive past its
      ceiling that lists only what it should is the next case.
    - *The bytes are meant* (a new file in the archive, a library added):
-     the pull request that added them met no ceiling. CI packs seven of
-     the sixteen on every change as a release packs them -- the two
-     Windows zips, the C library's two tarballs, the XCFramework's two
-     zips and the AAR, their bytes in the jobs' logs -- and holds none of
-     them to its ceiling there; the other nine are packed at a release
-     alone; and a file added to an archive moves no figure its ceiling is
-     scaled by. It is raised on `main` by a pull request that writes the
-     `"measured"` (and `"at"`) the failure printed and says in its body
-     what the bytes buy -- whoever grew the asset writes it, the owner
-     merges it -- and the release takes the next tag. Never by taking the
-     job out of the run or the file out of its group.
+     the pull request that added them met no ceiling, where the archive
+     is one of the ten packed at a release alone -- the four tarballs of
+     the binaries, the `.deb`s and `.rpm`s, the web bundle, aarch64
+     Linux's symbols: a file added to an archive moves no figure its
+     ceiling is scaled by. The other twelve CI packs on every change as a
+     release packs them, and holds each in the job that packed it, its
+     table in the job's summary (`windows (release zip)`'s two zips and
+     their symbols, `linux (C library)`'s two tarballs, x86_64 Linux's
+     symbols in `build` and the Macs' in `symbols (macOS)`, the mobile
+     jobs' AAR and the XCFramework's two zips: `size_check.py --of
+     release --some`), so the pull request that grew one of those met
+     its ceiling and wrote it again there, and a tag's run meets nothing
+     of theirs CI did not -- but the Macs' symbols, whose job nothing
+     waits for and a pull request can merge past red. A ceiling is
+     raised on `main` by a pull request that writes the `"measured"`
+     (and `"at"`) the failure printed and says in its body what the
+     bytes buy -- whoever grew the asset writes it, the owner merges it
+     -- and a release stopped by one takes the next tag. Never by taking
+     the job out of the run, the step out of its job or the file out of
+     its group.
    - *A pattern with no file.* An asset is missing from what the builds
      handed over, or was renamed and is in the summary's unheld list: its
      pattern follows its name in the same pull request, as
      `tools/release-verify.sh`'s list does (`tools/test_size_check.py`
-     holds one to the other).
+     holds one to the other). A branch's dispatch for a tag takes the
+     group in part and does not stop on it: there the summary says, under
+     an unheld file, the patterns that hold no file, one of which it may
+     have been renamed from.
    - *An unheld file* stops nothing. Read the list at every release: a
      file there went out under no ceiling, and gets a pattern before the
      next one.
@@ -502,10 +521,11 @@ nothing reaches a registry before the notes have had a read.
    one line an asset, and stops non-zero at the first thing missing or
    wrong, its last lines (`not checked: ...`) naming every check it did
    not make:
-   - the assets are exactly `release.yml`'s 17 -- its own 14 and
-     `swift-binary.yml`'s three XCFramework files -- `SHA256SUMS`, and for
-     an X.Y.Z the app's 5: 23, none missing and none beside them; a
-     candidate's are 18, no app (`tools/release-verify.sh --assets
+   - the assets are exactly `release.yml`'s 23 -- its own 20, six of them
+     the binaries' symbols, and `swift-binary.yml`'s three XCFramework
+     files -- `SHA256SUMS`, and for an X.Y.Z the app's 5: 29, none missing
+     and none beside them; a candidate's are 24, no app
+     (`tools/release-verify.sh --assets
      vX.Y.Z` lists them, held to the workflows by
      `tools/test_release_verify.py`);
    - a candidate is a pre-release, an X.Y.Z is not, and GitHub's Latest is
@@ -980,7 +1000,7 @@ every tag. A candidate goes through [A release](#a-release) as its steps
 say for one: drafted and published as a pre-release, never GitHub's
 Latest (step 4, where Maven Central's `<release>`, which a candidate
 becomes while it is the highest version, is said too), no app (step 5),
-and verified as 18 assets (step 6), its XCFramework built from `main`
+and verified as 24 assets (step 6), its XCFramework built from `main`
 (step 2), and no fixture set (step 7): a candidate's files carry no
 promise, a candidate being tried on copies, so a change to a file format
 between two candidates is named in the later candidate's notes, and the

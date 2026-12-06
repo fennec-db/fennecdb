@@ -118,7 +118,7 @@
   "assets": {
     "about": [
       "What a release attaches and the registries are sent, each file held to a ceiling before it is published (tools/size_check.py, whose head says where each group is checked and what a file matching no pattern, or a pattern matching no file, does). A key is a pattern of a file's name (`fnmatch`), one asset or one package's file each; `release` and `desktop` are the release's assets as `tools/release-verify.sh --assets` lists them but for the two checksums, and the other groups the ten packages of packages.yml's registries, PyPI's in two files. docs/design/integrations.md#asset-ceilings says why this shape.",
-      "measured: the file's bytes, and `of` what it holds and where the figure is from. The ten archives of the binaries are 0.2.0's (`gh release download v0.2.0`), a release behind main. What main builds is taken from main itself where a run keeps it: the AAR, the C library's tarballs and the XCFramework's zips from CI's artifacts at 7477c513 (run 47645265065), the app's downloads from desktop.yml's at 61d82946 (run 47588473666), the Flutter plugin from that CI run's summary; the web bundle and the packages of PyPI, npm, NuGet and pub.dev's `fennecdb` were packed from 7477c513's tree on macOS arm64 by the commands their workflows run, nothing published. Maven Central's jar is 0.2.0's file there (328 961 bytes) scaled by `classes.jar` in the AAR, 329 718 bytes then and 337 059 at 7477c513.",
+      "measured: the file's bytes, and `of` what it holds and where the figure is from. The ten archives of the binaries are 0.2.0's (`gh release download v0.2.0`), a release behind main. What main builds is taken from main itself where a run keeps it: the AAR, the C library's tarballs and the dynamic XCFramework's zip from CI's artifacts at 7477c513 (run 47645265065), the static XCFramework's zip and the binaries' symbols from CI's run at e08a08c9 (47683423266; aarch64 Linux's symbols from a container, no CI job building that target), the app's downloads from desktop.yml's at 61d82946 (run 47588473666), the Flutter plugin from that CI run's summary; the web bundle and the packages of PyPI, npm, NuGet and pub.dev's `fennecdb` were packed from 7477c513's tree on macOS arm64 by the commands their workflows run, nothing published. Maven Central's jar is 0.2.0's file there (328 961 bytes) scaled by `classes.jar` in the AAR, 329 718 bytes then and 337 059 at 7477c513.",
       "with, at: a figure CI holds on every change that the file's bytes move with, and what that figure was when the file was measured -- `binaries`: `fennec` and `fennec-server` above, 13 026 624 bytes in 0.2.0's x86_64 musl tarball; `module`: fennec.wasm and the client above, gzip; `library`: integrations/ffi-sizes.md's nine rows. The measurement is scaled by how far the figure has moved since, so the ceiling of an archive of the binaries moves with them, the pull request that grows a binary rewrites no ceiling, and no ceiling is a release behind. The archive itself moves by what its binaries pack to, which is with them but where a change is of bytes packed already: the studio's files embedded as gzip took 1.4% off `binaries` and left the archives 0.3% larger, the three measured since 7.1% to 7.7% under their ceilings where they were 8.6% to 9.2% (docs/design/integrations.md#asset-ceilings, the binary that shrank where its archive did not).",
       "The ceiling is that and room: a tenth, and never under 16 KiB, rounded up to a thousand bytes (`python3 tools/size_check.py --ceilings` prints each). A file past its ceiling stops the run that would publish it, naming the file, its bytes and the ceiling: what it holds is read first, and where the bytes are meant, a pull request writes the measurement the failure prints and says what they buy. An entry with a `ceiling` of its own is held to another check's figure, named by `held`: the Flutter plugin's is tools/flutter_archive_check.py's LIMIT_PACKED, which CI holds the plugin to on every change."
     ],
@@ -158,6 +158,42 @@
         "measured": 5923895,
         "with": "binaries",
         "at": 13026624
+      },
+      "fennec-v*-x86_64-unknown-linux-musl-symbols.tar.xz": {
+        "of": "the symbols of fennec and fennec-server for x86_64 Linux, the two files objcopy --only-keep-debug writes (tools/symbols.sh); CI build job at e08a08c9 (run 47683423266), ubuntu-24.04",
+        "measured": 1279940,
+        "with": "binaries",
+        "at": 13666080
+      },
+      "fennec-v*-aarch64-unknown-linux-musl-symbols.tar.xz": {
+        "of": "the same for aarch64 Linux; built from this change's tree (its Rust as c0deb567's) in rust:1.100.0-alpine (binutils 2.45.1), which no CI job builds on the release's runner",
+        "measured": 1171388,
+        "with": "binaries",
+        "at": 13666080
+      },
+      "fennec-v*-aarch64-apple-darwin-symbols.tar.xz": {
+        "of": "the same for macOS on Apple silicon, the two .dSYM bundles dsymutil makes; CI's symbols (macOS) job at e08a08c9 (run 47683423266)",
+        "measured": 254212,
+        "with": "binaries",
+        "at": 13666080
+      },
+      "fennec-v*-x86_64-apple-darwin-symbols.tar.xz": {
+        "of": "the same for macOS on Intel, cross-compiled on Apple silicon as release.yml builds it; the same job",
+        "measured": 198776,
+        "with": "binaries",
+        "at": 13666080
+      },
+      "fennec-v*-x86_64-pc-windows-msvc-symbols.tar.xz": {
+        "of": "the same for x86_64 Windows, the two PDBs the link writes; CI's windows (release zip, x86_64) at e08a08c9 (run 47683423266)",
+        "measured": 1017180,
+        "with": "binaries",
+        "at": 13666080
+      },
+      "fennec-v*-aarch64-pc-windows-msvc-symbols.tar.xz": {
+        "of": "the same for Windows on Arm; its windows (release zip, aarch64)",
+        "measured": 1050932,
+        "with": "binaries",
+        "at": 13666080
       },
       "fennecdb_*_amd64.deb": {
         "of": "the .deb made from the x86_64 Linux tarball (tools/linux-packages.sh); 0.2.0's",
@@ -208,8 +244,8 @@
         "at": 29140856
       },
       "FennecFFI.xcframework.zip": {
-        "of": "the static XCFramework SwiftPM fetches, three slices; CI's at 7477c513",
-        "measured": 16958766,
+        "of": "the static XCFramework SwiftPM fetches, three slices, its static libraries without debug sections (integrations/swift/build-xcframework.sh); CI's at e08a08c9 (run 47683423266), 16958766 at c0deb567 before the strip",
+        "measured": 11598575,
         "with": "library",
         "at": 29140856
       },

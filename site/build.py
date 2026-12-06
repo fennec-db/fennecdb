@@ -862,6 +862,18 @@ CLAIMS = [
     # image whose one file had grown to 8.6.
     ("site/content/docs/install.html", r"<code>fennec-server</code> alone, (\d+) MB</td>", "mb_image", 0),
     ("site/content/docs/install.html", r"no shell, no\s+libc, (\d+) MB\.", "mb_image", 0),
+    # fennec studio's downloads, as desktop.yml's jobs last made them
+    # (`app_facts`): the Download page wrote each by hand from a release's
+    # assets, under no claim. In MB of 10^6 bytes, the image's MB, and a
+    # whole MB held within one (`size_drifted`): the links are the last
+    # release's files and the measurement main's, 0.1 to 0.4 MB apart
+    # when these were written. The arm64 zip and tarball are linked with no
+    # figure, so nothing of theirs is held.
+    ("site/content/download.html", r"<small>\.dmg · (\d+) MB · Apple silicon</small>", "mb_app_macos-arm64", 0),
+    ("site/content/download.html", r"fennec studio's \.dmg</a>, (\d+) MB\.", "mb_app_macos-arm64", 0),
+    ("site/content/download.html", r'<p class="dl-fig"><b>(\d+) MB</b> the \.dmg, Apple silicon', "mb_app_macos-arm64", 0),
+    ("site/content/download.html", r"<small>\.zip · (\d+) MB · x64</small>", "mb_app_windows-x64", 0),
+    ("site/content/download.html", r"<small>\.tar\.xz · (\d+) MB · x64</small>", "mb_app_linux-x64", 0),
     ("site/content/docs/build.html", r"<code>--profile cli --no-default-features</code>: (\d+) KB on x86-64 Linux", "kb_bin_small", 0),
     ("site/content/docs/import.html", r"<code>fennec</code> is (\d+) KB on x86-64 Linux", "kb_bin_fennec", 0),
     ("site/content/docs/import.html", r"and (\d+) KB without its default features \(<code>make small</code>\)", "kb_bin_small", 0),
@@ -1500,6 +1512,20 @@ def binary_facts():
     return facts, {k: " MB" if k.startswith("mb") else " KB" for k in facts}
 
 
+def app_facts():
+    """`(facts, units)` of fennec studio's downloads, as desktop.yml's build
+    jobs last made them: tools/size-budgets.json's `assets.desktop`, whose
+    measurement each job holds its download under a tenth over
+    (tools/size_check.py). In MB of 10^6 bytes, as the image's figure is,
+    each by the system and processor its pattern names:
+    `fennec-studio-*macos-arm64.dmg` is `mb_app_macos-arm64`."""
+    with open(BUDGETS, encoding="utf-8") as f:
+        entries = json.load(f)["assets"]["desktop"]
+    facts = {"mb_app_" + pattern.partition("*")[2].partition(".")[0]: e["measured"] / 1e6
+             for pattern, e in entries.items()}
+    return facts, {k: " MB" for k in facts}
+
+
 def compressed(path):
     """`(gzip, brotli)` bytes for a file that is served over HTTP.
 
@@ -1809,13 +1835,16 @@ def check_claims():
         bench, bench_unit = bench_facts()
         sizes, sizes_unit = size_facts()
         binaries, binaries_unit = binary_facts()
-        truth = {**bench, **sizes, **binaries, "kb_studio_gz": studio_gz(), "scenarios": sync_scenarios()}
+        downloads, downloads_unit = app_facts()
+        truth = {**bench, **sizes, **binaries, **downloads, "kb_studio_gz": studio_gz(),
+                 "scenarios": sync_scenarios()}
         # The ratios both of whose figures need no module.
         ratios = ratio_facts(truth)
-        unit = {**bench_unit, **sizes_unit, **binaries_unit, "kb_studio_gz": " KB",
+        unit = {**bench_unit, **sizes_unit, **binaries_unit, **downloads_unit, "kb_studio_gz": " KB",
                 "scenarios": " scenarios", **ratio_units(ratios)}
         return claims_against({**truth, **ratios}, unit,
                               lambda f: f.startswith(BENCH_FACTS + SIZE_FACTS) or f in binaries
+                              or f.startswith("mb_app_")
                               or f in ("kb_studio_gz", "scenarios") or f in ratios)
     size = os.path.getsize(wasm)
     wasm_gz, wasm_br = compressed(wasm)
@@ -1878,11 +1907,12 @@ def check_claims():
     bench, bench_unit = bench_facts()
     sizes, sizes_unit = size_facts()
     binaries, binaries_unit = binary_facts()
+    downloads, downloads_unit = app_facts()
     unit = {"glue": " lines", "version": "", "bytes": " bytes", "scenarios": " scenarios"}
     # Every size fact is in KB; without a default the report of a drifted
     # size died on a KeyError instead of saying which file drifted.
-    unit = {**{k: " KB" for k in truth}, **bench_unit, **sizes_unit, **binaries_unit, **unit}
-    truth = {**truth, **bench, **sizes, **binaries}
+    unit = {**{k: " KB" for k in truth}, **bench_unit, **sizes_unit, **binaries_unit, **downloads_unit, **unit}
+    truth = {**truth, **bench, **sizes, **binaries, **downloads}
     ratios = ratio_facts(truth)
     return (claims_against({**truth, **ratios}, {**unit, **ratio_units(ratios)}, lambda f: True)
             + browser_budgets(figures))
@@ -2150,6 +2180,8 @@ def claims_against(truth, unit, wanted):
                    if fact.startswith(SIZE_FACTS) else why)
             why = ("a binary tools/size-budgets.json does not hold"
                    if fact.startswith(("kb_bin_", "mb_image")) else why)
+            why = ("a download of the app tools/size-budgets.json's `assets.desktop` does not hold"
+                   if fact.startswith("mb_app_") else why)
             why = ("a YCSB cell crates/fennec-bench/results/ycsb.tsv does not hold"
                    if fact.startswith(("ycsb:", "ycsbwas:", "ycsbms:", "redis:")) else
                    f"a ratio ({fact[len('ratio:'):]}) one of whose figures this build does not hold"

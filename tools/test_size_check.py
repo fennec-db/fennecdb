@@ -2,14 +2,19 @@
 """tools/size_check.py: a file a byte past its ceiling refused by its name,
 its bytes and the ceiling, and one at it passed; a file matching no pattern
 printed as unheld and passed; a pattern matching no file refused, but where
-the run says it has only some; a file two patterns match held to both; an
-empty directory refused either way; a ceiling moving with the figure its
-entry names; the two runs release.yml's `sizes` makes, as it spells them,
-over a release's files: the tag's own, whole and by `release`'s patterns
-alone, and a branch's dispatch, of a tag's fewer; then the repository's own
-file: its patterns held to the assets `tools/release-verify.sh --assets`
-lists and to the ten packages' files as the workflows name them, one each,
-and every entry's measurement under its own ceiling.
+the run says it has only some, and said there beside an unheld file that
+may be its asset renamed, a line a group; a file two patterns match held to
+both; an empty directory refused either way; a ceiling moving with the
+figure its entry names; the two runs release.yml's `sizes` makes, as it
+spells them, over a release's files: the tag's own, whole and by
+`release`'s patterns alone, and a branch's dispatch, of a tag's fewer; the
+six lines ci.yml's packing jobs run, as it spells them, each a step of the
+job that packs its files which nothing skips or passes over, over the
+twelve archives they pack, by the names a release gives them; then the
+repository's own file: its patterns held to the assets
+`tools/release-verify.sh --assets` lists and to the ten packages' files as
+the workflows name them, one each, and every entry's measurement under its
+own ceiling.
 
     python3 tools/test_size_check.py
 """
@@ -36,6 +41,7 @@ def module(name, path):
 
 
 check = module("size_check", os.path.join(HERE, "size_check.py"))
+wc = module("workflow_check", os.path.join(HERE, "workflow_check.py"))
 
 # No figure of the tree's: a test's ceilings are its own.
 FIGS = {"binaries": lambda: 1_100_000}
@@ -46,6 +52,35 @@ GROUPS = {
     },
 }
 TARBALL, WEB = "fennec-v1.2.3-x86_64-unknown-linux-musl.tar.gz", "fennec-web-v1.2.3.tar.gz"
+
+# What ci.yml's six packing jobs leave where their step looks, in the
+# workflow's order: the job, the paths its step is given, and the files
+# there for each leg of the job's matrix, as a folder lists them. The names
+# are the ones tools/windows-zip.sh, tools/linux-ffi.sh,
+# integrations/kotlin/build-aar.sh and
+# integrations/swift/build-xcframework.sh gave in main's CI at 74d01f66 (run
+# 47655044432: `dist/fennec-v0.2.0-x86_64-pc-windows-msvc.zip` and on), and
+# the ones tools/symbols.sh has given the symbols since -- beside the zip in
+# the Windows job, alone in the build job's folder, both Macs' in `symbols
+# (macOS)`'s (run 47702747611 at b997d143:
+# `fennec-v0.2.0-x86_64-pc-windows-msvc-symbols.tar.xz` and on) -- a
+# release's version in the workspace's place.
+SWIFT = "integrations/swift/build/"
+CI_PACKS = [
+    ("windows-release", ["dist"], [["dist/fennec-v1.2.3-x86_64-pc-windows-msvc-symbols.tar.xz",
+                                    "dist/fennec-v1.2.3-x86_64-pc-windows-msvc.zip"],
+                                   ["dist/fennec-v1.2.3-aarch64-pc-windows-msvc-symbols.tar.xz",
+                                    "dist/fennec-v1.2.3-aarch64-pc-windows-msvc.zip"]]),
+    ("linux-ffi", ["dist"], [["dist/fennec-ffi-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"],
+                             ["dist/fennec-ffi-v1.2.3-aarch64-unknown-linux-gnu.tar.gz"]]),
+    ("build", ["$RUNNER_TEMP/dist"], [["$RUNNER_TEMP/dist/fennec-v1.2.3-x86_64-unknown-linux-musl-symbols.tar.xz"]]),
+    ("symbols-macos", ["dist"], [["dist/fennec-v1.2.3-aarch64-apple-darwin-symbols.tar.xz",
+                                 "dist/fennec-v1.2.3-x86_64-apple-darwin-symbols.tar.xz"]]),
+    ("mobile-android", ["dist-mobile"], [["dist-mobile/fennecdb-android-1.2.3.aar"]]),
+    ("mobile-apple", [SWIFT + "FennecFFI.xcframework.zip", SWIFT + "FennecFFIDynamic.xcframework.zip"],
+     [[SWIFT + "FennecFFI.xcframework.zip", SWIFT + "FennecFFI.xcframework.zip.checksum",
+       SWIFT + "FennecFFIDynamic.xcframework.zip"]]),
+]
 
 
 def listed(tag):
@@ -63,6 +98,15 @@ def asked(workflow):
     with open(os.path.join(HERE, "..", ".github", "workflows", workflow), encoding="utf-8") as f:
         return [shlex.split(line.split("size_check.py ", 1)[1]) for line in f
                 if "size_check.py --" in line and not line.lstrip().startswith("#")]
+
+
+def stepped(workflow):
+    """`[(job, its mapping, step)]`: the steps of a workflow that run the
+    check, each by the job it is in, in the workflow's order."""
+    with open(os.path.join(HERE, "..", ".github", "workflows", workflow), encoding="utf-8") as f:
+        jobs = wc.read(f.read())["jobs"]
+    return [(name, job, step) for name, job in jobs.items() for step in wc.steps(job)
+            if "size_check.py --" in str(step.get("run", ""))]
 
 
 class Ceiling(unittest.TestCase):
@@ -149,6 +193,48 @@ class Run(unittest.TestCase):
         self.assertEqual(len(unheld), 1)
         self.assertEqual(problems, ["no file given is held by a pattern of release: the file this run made was "
                                     "renamed, or was not made"])
+
+    def test_with_some_an_unheld_file_has_the_patterns_holding_none_said_a_line_a_group(self):
+        # The web bundle renamed on a branch, in its dispatch for a tag: the
+        # run passes, and the ceiling that lost its file is named.
+        files = [(TARBALL, 1_000_000), ("fennec-browser-v1.2.3.tar.gz", 500_000)]
+        rows, unheld, sums, problems = check.run(GROUPS, files, FIGS, some=True)
+        self.assertEqual(problems, [])
+        said = check.lost(GROUPS, rows, unheld)
+        self.assertEqual(said, ["`release`: 2 files given, none held by `fennec-web-v*.tar.gz`"])
+        self.assertIn("- `fennec-browser-v1.2.3.tar.gz`, 500000 bytes\n\n"
+                      "An unheld file that is an asset renamed has lost its ceiling, one of these:\n\n"
+                      "- `release`: 2 files given, none held by `fennec-web-v*.tar.gz`\n",
+                      check.table(rows, unheld, sums, said))
+        # A line a group whatever the group lacks, and none for a group
+        # whose every pattern holds a file; a file two patterns hold is one.
+        groups = {"release": GROUPS["release"],
+                  "desktop": {"*.dmg": {"measured": 1}, "fennec-studio.*": {"measured": 1}, "*-x64.zip": {"measured": 1},
+                              "*-arm64.zip": {"measured": 1}},
+                  "nuget": {"*.nupkg": {"measured": 1}}}
+        files = [(TARBALL, 1), (WEB, 1), ("FennecDb.1.nupkg", 1), ("fennec-studio.dmg", 1), ("studio.msi", 1)]
+        rows, unheld, _, problems = check.run(groups, files, FIGS, some=True)
+        self.assertEqual((len(rows), unheld, problems), (5, [("studio.msi", 1)], []))
+        self.assertEqual(check.lost(groups, rows, unheld),
+                         ["`desktop`: 5 files given, none held by `*-x64.zip`, `*-arm64.zip`"])
+        # The one file a job made, renamed: the run fails, and what it was
+        # to be held by is said.
+        rows, unheld, _, problems = check.run(GROUPS, [("fennec-browser-v1.2.3.tar.gz", 1)], FIGS, some=True)
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(check.lost(GROUPS, rows, unheld),
+                         ["`release`: 1 file given, none held by `fennec-v*-x86_64-unknown-linux-musl.tar.gz`, "
+                          "`fennec-web-v*.tar.gz`"])
+
+    def test_with_some_a_run_whose_files_are_all_held_says_nothing_of_the_patterns_without_one(self):
+        # A desktop job's one download of five. A checksum beside it is no
+        # unheld file.
+        rows, unheld, sums, problems = check.run(GROUPS, [(WEB, 500_000), ("SHA256SUMS", 65)], FIGS, some=True)
+        self.assertEqual((unheld, problems), ([], []))
+        self.assertEqual(check.lost(GROUPS, rows, unheld), [])
+        text = check.table(rows, unheld, sums, check.lost(GROUPS, rows, unheld))
+        self.assertEqual(text, check.table(rows, unheld, sums))
+        self.assertNotIn("none held by", text)
+        self.assertNotIn("fennec-v*-x86_64-unknown-linux-musl.tar.gz", text)
 
     def test_a_file_two_patterns_match_is_held_to_both(self):
         groups = {"release": {"fennec-*.tar.gz": {"measured": 2_000_000},
@@ -289,7 +375,7 @@ class Files(unittest.TestCase):
         groups, figs = check.load()
         for tag in ("v1.2.3", "v1.0.0-rc.2"):
             dist = self.release(tag)
-            self.assertEqual(len(os.listdir(dist)), 17, tag)
+            self.assertEqual(len(os.listdir(dist)), 23, tag)
             code, out, err = self.sizes(True, dist)
             self.assertEqual((code, err), (0, ""), tag)
             self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), len(groups["release"]), tag)
@@ -313,10 +399,10 @@ class Files(unittest.TestCase):
         # of a dispatch for it, and is one of the tag's own run, whose
         # patterns are its own tree's names.
         dist = self.release("v1.2.3", but="fennec-ffi-v*")
-        self.assertEqual(len(os.listdir(dist)), 15)
+        self.assertEqual(len(os.listdir(dist)), 21)
         code, out, err = self.sizes(False, dist)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), 14)
+        self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), 20)
         code, _, err = self.sizes(True, dist)
         self.assertEqual(code, 1)
         self.assertEqual(err.splitlines(), [
@@ -330,6 +416,142 @@ class Files(unittest.TestCase):
         code, _, err = self.sizes(False, dist)
         self.assertEqual(code, 1)
         self.assertTrue(err.startswith(f"fennecdb-android-1.2.3.aar: {most + 1} bytes, 1 past its ceiling of {most} "), err)
+
+    def test_a_branchs_dispatch_says_the_ceiling_a_renamed_archive_lost_and_the_tags_own_run_fails_on_it(self):
+        dist = self.release("v1.2.3", but="fennec-web-v*")
+        self.file("fennec-browser-v1.2.3.tar.gz", 1, under="v1.2.3")
+        self.assertEqual(len(os.listdir(dist)), 23)
+        code, out, err = self.sizes(False, dist)
+        self.assertEqual((code, err), (0, ""))
+        said = ("- `fennec-browser-v1.2.3.tar.gz`, 1 bytes\n\n"
+                "An unheld file that is an asset renamed has lost its ceiling, one of these:\n\n"
+                "- `release`: 22 files given, none held by `fennec-web-v*.tar.gz`\n")
+        self.assertIn(said, out)
+        with open(os.path.join(self.dir.name, "summary.md"), encoding="utf-8") as f:
+            self.assertIn(said, f.read())
+        # The tag's own run, its group whole: the pattern's own line fails
+        # it, and the table does not say it a second time.
+        code, out, err = self.sizes(True, dist)
+        self.assertEqual(code, 1)
+        self.assertIn("- `fennec-browser-v1.2.3.tar.gz`, 1 bytes\n", out)
+        self.assertNotIn("none held by", out)
+        self.assertEqual(err, "`fennec-web-v*.tar.gz` (release): no file matches it: one is missing from what is "
+                              "about to be published, or was renamed and is unheld\n")
+
+    def packed(self, job, leg):
+        """`(line, root)`: the check as ci.yml's `job`th packing job spells
+        it, its paths under a folder of the test's holding what the job's
+        `leg` leaves there, a byte a file."""
+        lines = asked("ci.yml")
+        self.assertEqual(lines, [["--of", "release", "--some", "--summary", "$GITHUB_STEP_SUMMARY", *paths]
+                                 for _, paths, _ in CI_PACKS])
+        # Each line in the job that packs what it is given, and the whole of
+        # a step that runs. The lines' text does not say so: three of the
+        # six are given `dist` and no more, so one moved to another job
+        # reads as it did, and a step or a job skipped (`if`) or passed
+        # over when it fails (`continue-on-error`) leaves its line as it
+        # was and holds nothing.
+        steps = stepped("ci.yml")
+        self.assertEqual([name for name, _, _ in steps], [name for name, _, _ in CI_PACKS])
+        self.assertEqual([shlex.split(str(step["run"]))[2:] for _, _, step in steps], lines)
+        self.assertEqual([(name, key) for name, its, step in steps for key in (*its, *step)
+                          if key in ("if", "continue-on-error")], [])
+        _, paths, legs = CI_PACKS[job]
+        root = os.path.join(self.dir.name, f"job-{job}-{leg}")
+        for rel in legs[leg]:
+            self.file(os.path.basename(rel), 1, under=os.path.join(root, os.path.dirname(rel)))
+        put = {"$GITHUB_STEP_SUMMARY": os.path.join(root, "summary.md"), **{p: os.path.join(root, p) for p in paths}}
+        return [put.get(arg, arg) for arg in lines[job]], root
+
+    def test_ci_holds_the_twelve_archives_it_packs_each_in_the_job_that_packed_it(self):
+        groups, figs = check.load()
+        release, held = listed("v1.2.3"), []
+        for job, (_, _, legs) in enumerate(CI_PACKS):
+            for leg, left in enumerate(legs):
+                line, root = self.packed(job, leg)
+                code, out, err = self.run_main(*line)
+                self.assertEqual((code, err), (0, ""), left)
+                rows = [text.split("`")[1] for text in out.splitlines() if text.startswith("| `")]
+                # Each of them an asset of a release by this name.
+                archives = [os.path.basename(rel) for rel in left if not check.is_checksum(os.path.basename(rel))]
+                self.assertEqual(rows, archives, left)
+                self.assertEqual([release.get(name) in ("release", "swift") for name in archives],
+                                 [True] * len(archives), left)
+                self.assertNotIn("Unheld", out)
+                self.assertNotIn("none held by", out)
+                with open(os.path.join(root, "summary.md"), encoding="utf-8") as f:
+                    self.assertIn("What is about to be published (release), against its ceilings\n\n| file |", f.read())
+                held += archives
+                # One of them a byte past its ceiling stops the job by its name.
+                for name in archives:
+                    (pattern,) = [p for p in groups["release"] if check.fnmatch.fnmatchcase(name, p)]
+                    most = check.ceiling(groups["release"][pattern], figs)[0]
+                    (path,) = [os.path.join(root, rel) for rel in left if os.path.basename(rel) == name]
+                    with open(path, "wb") as f:
+                        f.truncate(most + 1)
+                    code, _, err = self.run_main(*line)
+                    self.assertEqual(code, 1, name)
+                    self.assertTrue(err.startswith(f"{name}: {most + 1} bytes, 1 past its ceiling of {most} "
+                                                   f"(`{pattern}`"), err)
+                    self.assertEqual(len(err.splitlines()), 1, err)
+                    with open(path, "wb") as f:
+                        f.truncate(1)
+        self.assertEqual(len(held), 12)
+        self.assertEqual(len(set(held)), 12)
+
+    def test_an_archive_ci_packs_under_another_name_stops_its_job(self):
+        # In a folder the step is given, the one archive its job packs:
+        # the file is unheld, nothing is held, and the pattern it left is
+        # among those said.
+        line, root = self.packed(1, 0)
+        os.rename(os.path.join(root, "dist", "fennec-ffi-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"),
+                  os.path.join(root, "dist", "fennec-ffi-1.2.3-x86_64-unknown-linux-gnu.tar.gz"))
+        code, out, err = self.run_main(*line)
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "no file given is held by a pattern of release: the file this run made was renamed, "
+                              "or was not made\n")
+        self.assertIn("- `fennec-ffi-1.2.3-x86_64-unknown-linux-gnu.tar.gz`, 1 bytes\n", out)
+        self.assertIn("- `release`: 1 file given, none held by ", out)
+        self.assertIn(", `fennec-ffi-v*-x86_64-unknown-linux-gnu.tar.gz`, ", out)
+        # By its name, as the XCFramework's zips are given: the name is not there.
+        line, root = self.packed(5, 0)
+        gone = os.path.join(root, SWIFT + "FennecFFIDynamic.xcframework.zip")
+        os.rename(gone, os.path.join(root, SWIFT + "FennecFFI-dynamic.xcframework.zip"))
+        code, out, err = self.run_main(*line)
+        self.assertEqual(code, 1)
+        self.assertEqual(err, f"{gone}: no such file or directory\n")
+        self.assertIn("| `FennecFFI.xcframework.zip` | 1 |", out)
+
+    def test_one_of_a_folders_two_archives_under_another_name_is_unheld_beside_the_other_and_said(self):
+        # The Windows job's folder holds two since its symbols are packed
+        # beside the zip: one renamed is unheld beside the other, held, so
+        # the step passes, and the line under the unheld names the pattern
+        # it left. What stops that pull request is the name itself, which
+        # tools/test_release_verify.py holds tools/windows-zip.sh and
+        # tools/symbols.sh to, and the tag's own run, its group whole; the
+        # zip's stops its job a step later as well, where
+        # tools/windows-zip-check.ps1 takes a zip by the release's name.
+        for gone, kept in ((".zip", "-symbols.tar.xz"), ("-symbols.tar.xz", ".zip")):
+            line, root = self.packed(0, 0)
+            os.rename(os.path.join(root, "dist", "fennec-v1.2.3-x86_64-pc-windows-msvc" + gone),
+                      os.path.join(root, "dist", "fennec-1.2.3-x86_64-pc-windows-msvc" + gone))
+            code, out, err = self.run_main(*line)
+            self.assertEqual((code, err), (0, ""), gone)
+            self.assertIn(f"| `fennec-v1.2.3-x86_64-pc-windows-msvc{kept}` | 1 |", out)
+            self.assertIn(f"- `fennec-1.2.3-x86_64-pc-windows-msvc{gone}`, 1 bytes\n", out)
+            (said,) = [text for text in out.splitlines() if text.startswith("- `release`: ")]
+            self.assertTrue(said.startswith("- `release`: 2 files given, none held by "), said)
+            self.assertIn(f"`fennec-v*-x86_64-pc-windows-msvc{gone}`", said.split(", "))
+            self.assertNotIn(f"`fennec-v*-x86_64-pc-windows-msvc{kept}`", said.split(", "))
+            shutil.rmtree(root)
+
+    def test_a_desktop_jobs_one_download_says_nothing_of_the_four_it_did_not_make(self):
+        self.file("fennec-studio-windows-x64.zip", 4096)
+        code, out, err = self.run_main("--of", "desktop", "--some", self.dir.name)
+        self.assertEqual((code, err), (0, ""))
+        # The table's two lines of head and the download's row.
+        self.assertEqual(len(out.splitlines()), 3, out)
+        self.assertTrue(out.splitlines()[2].startswith("| `fennec-studio-windows-x64.zip` | 4096 |"), out)
 
     def test_a_path_that_is_not_there_fails_a_run_whose_files_pass(self):
         path = self.file("fennec-studio-macos-arm64.dmg", 4096)
@@ -375,7 +597,7 @@ class TheFile(unittest.TestCase):
 
     def test_the_groups(self):
         self.assertEqual({g: len(e) for g, e in self.groups.items()},
-                         {"release": 16, "desktop": 5, "pypi": 2, "npm": 4, "nuget": 1, "maven": 2, "pub": 2})
+                         {"release": 22, "desktop": 5, "pypi": 2, "npm": 4, "nuget": 1, "maven": 2, "pub": 2})
 
     def test_each_asset_of_a_release_is_one_patterns_and_each_pattern_one_assets(self):
         # A release and a candidate, whose version is spelled into the
@@ -383,7 +605,7 @@ class TheFile(unittest.TestCase):
         # holds it to them), so an asset renamed there fails here until its
         # pattern follows, and never loses its ceiling at a release.
         group_of = {"release": "release", "swift": "release", "desktop": "desktop"}
-        for tag, assets in (("v1.2.3", 23), ("v1.0.0-rc.2", 18)):
+        for tag, assets in (("v1.2.3", 29), ("v1.0.0-rc.2", 24)):
             names = listed(tag)
             self.assertEqual(len(names), assets, tag)
             held = {}

@@ -9,11 +9,12 @@
 # release.yml's and swift-binary.yml's jobs take in their first step,
 # tools/test_release_verify.py holding them to it. The release's
 # assets are exactly those `release.yml` and `desktop.yml` attach (`--assets`
-# prints them, the workflow that attested each first): `release.yml`'s 17 --
-# its own 14 and swift-binary.yml's three XCFramework files -- and
+# prints them, the workflow that attested each first): `release.yml`'s 23 --
+# its own 20, six of them the binaries' symbols, and swift-binary.yml's
+# three XCFramework files -- and
 # SHA256SUMS, and for an X.Y.Z the app's 5, which desktop.yml attaches once
 # the release is published. A candidate has no app files: desktop.yml takes
-# X.Y.Z alone (`release is a tag such as v0.2.0`), so its 18 are all. A
+# X.Y.Z alone (`release is a tag such as v0.2.0`), so its 24 are all. A
 # candidate is a pre-release, which GitHub makes no Latest, and an X.Y.Z is
 # none; Latest is an X.Y.Z. SHA256SUMS is what binds a file to its name in
 # this release, which a file's attestation does not (it names the bytes):
@@ -152,6 +153,10 @@ assets() {
     done
     for t in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
         echo "release fennec-v$version-$t.zip"
+    done
+    for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin \
+        x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+        echo "release fennec-v$version-$t-symbols.tar.xz"
     done
     for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
         echo "release fennec-ffi-v$version-$t.tar.gz"
