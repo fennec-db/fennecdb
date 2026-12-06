@@ -18,7 +18,12 @@ name: packages
 # older minor's patch going out under `release-<major>.<minor>`, and `next`
 # the newest pre-release's (tools/release-latest.sh). A registry keeps what it is given, so
 # nothing goes to one before every package has been built, installed and
-# used (integrations/packages.sh). Each registry takes a token when its
+# used (integrations/packages.sh), and no file goes to one past the ceiling
+# tools/size-budgets.json's `assets` gives it (tools/size_check.py,
+# docs/design/integrations.md#asset-ceilings): PyPI's and npm's in
+# packages.sh and NuGet's in integrations/dotnet/package.sh, which CI runs
+# on every change, Maven Central's and pub.dev's in their jobs below. Each
+# registry takes a token when its
 # secret is set -- NPM_TOKEN, PYPI_API_TOKEN -- and this workflow's OIDC
 # identity otherwise (trusted publishing). RELEASING.md has both.
 #
@@ -280,6 +285,22 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      # The ceilings and their check are this workflow's own commit's, as
+      # `homebrew`'s files are: CI packs neither the jar nor pub.dev's
+      # `fennecdb` on a change, so a ceiling one of them has outgrown is met
+      # here first, raised on main by a pull request, and the packages
+      # dispatched again from main for the same tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.keys.outputs.set == 'true'
+        with:
+          path: workflow
+          persist-credentials: false
+          sparse-checkout: |
+            tools/size_check.py
+            tools/size-budgets.json
+            integrations/ffi-sizes.md
+          sparse-checkout-cone-mode: false
+
       - name: Install the pinned toolchain and the Android targets
         if: steps.keys.outputs.set == 'true'
         run: |
@@ -319,6 +340,19 @@ jobs:
           find build/repo -name 'maven-metadata.xml*' -delete
           (cd build/repo && zip -qr ../central-bundle.zip com)
           unzip -l build/central-bundle.zip
+
+      # The two components' own files, before the bundle that holds them is
+      # uploaded: the Portal keeps a version for good.
+      - name: The jar and the AAR under their ceilings
+        if: steps.keys.outputs.set == 'true'
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+        run: |
+          repo=integrations/kotlin/build/repo/com/fennecdb
+          version="${RELEASE_TAG#v}"
+          python3 workflow/tools/size_check.py --of maven --summary "$GITHUB_STEP_SUMMARY" \
+            "$repo/fennecdb/$version/fennecdb-$version.jar" \
+            "$repo/fennecdb-android/$version/fennecdb-android-$version.aar"
 
       # AUTOMATIC: the Portal releases the deployment once it validates.
       # A version already there is refused by the Portal, and the job says so.
@@ -397,13 +431,17 @@ jobs:
       # tag. The installer is this workflow's own commit's, as `homebrew`'s
       # files are: a dispatch for a tag from before it has none. Not cached:
       # a job that publishes takes nothing another run wrote, and the
-      # archive is held to its sum each time.
+      # archive is held to its sum each time. The packages' ceilings and
+      # their check are that commit's too, as `maven`'s are.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.keys.outputs.set == 'true'
         with:
           path: workflow
           persist-credentials: false
-          sparse-checkout: tools/install-flutter.sh
+          sparse-checkout: |
+            tools/install-flutter.sh
+            tools/size_check.py
+            tools/size-budgets.json
           sparse-checkout-cone-mode: false
 
       - name: Flutter 3.50.0
@@ -467,11 +505,14 @@ jobs:
             # publish refused before its upload goes again, and one whose
             # version is on pub.dev by then counts as done.
             for try in 1 2 3 4 5 6 7 8 9 10; do
+              # The archive pub.dev would get, under its ceiling before
+              # anything is uploaded (tools/size-budgets.json's `assets`),
+              # and the plugin's held to what it must hold (an old-layout
+              # zip would pass prepare.sh's copy with a macOS library
+              # missing).
+              (cd "$out" && flutter pub publish --skip-validation --to-archive="$RUNNER_TEMP/$pkg.tar.gz")
+              python3 workflow/tools/size_check.py --of pub --some "$RUNNER_TEMP/$pkg.tar.gz"
               if [ "$pkg" = fennecdb_flutter ]; then
-                # The archive pub.dev would get, held to what it must hold
-                # before anything is uploaded (an old-layout zip would pass
-                # prepare.sh's copy with a macOS library missing).
-                (cd "$out" && flutter pub publish --skip-validation --to-archive="$RUNNER_TEMP/$pkg.tar.gz")
                 python3 tools/flutter_archive_check.py "$RUNNER_TEMP/$pkg.tar.gz" >/dev/null
               fi
               if (cd "$out" && flutter pub publish --force); then
