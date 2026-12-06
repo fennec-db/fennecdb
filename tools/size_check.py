@@ -50,7 +50,7 @@ no file means a file is missing from what is about to be published, or was
 renamed and is among the unheld: said only in a green run's log, its
 ceiling would be lost in silence. With `--some` a run that holds no file
 at all fails, for the same reason: the one file a job made was renamed.
-And where it holds some and a file given is unheld, the patterns holding
+And wherever a file given is unheld, in that run too, the patterns holding
 no file are said under the unheld, a line a group (`lost`): that file may
 be one of them renamed -- an archive a branch names differently, in its
 dispatch for a tag -- and nothing else would name the ceiling it lost. A
