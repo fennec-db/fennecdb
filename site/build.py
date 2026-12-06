@@ -723,10 +723,10 @@ BENCH_YCSB = "site/content/docs/benchmarks-ycsb.html"
 BENCH_SIZE = "site/content/docs/benchmarks-size.html"
 BENCH_PAGE = BENCH
 CLAIMS = [
-    # fennec studio's first load, which studio/test/statements.test.mjs holds
-    # under 120 KB.
-    ("site/content/docs/studio.html", r"first load is (\d+) KB of JavaScript and CSS, gzipped", "kb_studio_gz", 0),
-    ("site/content/download.html", r"Embedded in the binary: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
+    # fennec studio's first load as fennec-server sends it (`studio_sent`),
+    # which crates/fennec-server/tests/studio.rs holds to 80 000 bytes.
+    ("site/content/docs/studio.html", r"first load is\s+(\d+) KB of JavaScript and CSS, gzipped", "kb_studio_gz", 0),
+    ("site/content/download.html", r"Embedded in the binary, gzipped: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
     ("README.md", r"\*\*Runtime size\*\* \| (\d+) KB gzip wasm", "kb_gz", 0),
     ("README.md", r"gzip wasm \+ (\d+) KB gzip client", "kb_client_gz", 0),
     # A candidate's tag whole (`1.0.0-rc.1`, which tools/version.py writes
@@ -1540,23 +1540,61 @@ def app_bundle(entry):
     return run.stdout.encode("utf-8")
 
 
+_STUDIO_SENT = []
+
+
+def studio_sent():
+    """`{path: bytes}`: what fennec-server sends a browser for each of
+    fennec studio's files -- the gzip crates/fennec-http/build.rs embeds,
+    or the file where gzip does not shrink it -- made by that build script
+    itself, compiled with the pinned rustc as `make wasm` takes it and run
+    as cargo runs it, into a folder of this build's (some 2 s, once). None
+    without a rustc: the figures on it are then reported unverified."""
+    if _STUDIO_SENT:
+        return _STUDIO_SENT[0]
+    home = os.path.expanduser("~/.cargo/bin/rustc")
+    rustc = home if os.path.exists(home) else shutil.which("rustc")
+    sent = None
+    if rustc:
+        crate = os.path.join(REPO, "crates", "fennec-http")
+        work = os.path.join(REPO, "target", "site-studio")
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work)
+        exe = os.path.join(work, "build-script")
+        built = subprocess.run([rustc, "--edition", "2021", "-O", "-o", exe, os.path.join(crate, "build.rs")],
+                               cwd=REPO, capture_output=True, text=True)
+        if built.returncode != 0:
+            raise SystemExit(f"rustc failed on crates/fennec-http/build.rs:\n{built.stderr}")
+        out = os.path.join(work, "out")
+        env = {**os.environ, "OUT_DIR": out, "CARGO_FEATURE_STUDIO": "1", "CARGO_MANIFEST_DIR": crate}
+        ran = subprocess.run([exe], cwd=crate, env=env, capture_output=True, text=True)
+        if ran.returncode != 0:
+            raise SystemExit(f"crates/fennec-http/build.rs failed:\n{ran.stderr}")
+        files = os.path.join(out, "studio")
+        sent = {name: os.path.getsize(os.path.join(files, name)) for name in os.listdir(files)}
+        shutil.rmtree(work, ignore_errors=True)
+    _STUDIO_SENT.append(sent)
+    return sent
+
+
 def studio_gz_bytes():
     """fennec studio's first load, in bytes: its page, and each stylesheet
     and module the page names (`client.js`, `builder.js` and `http.js` are
-    web/'s, which the server serves beside the studio's own), each gzipped
-    as a proxy in front would send it."""
+    web/'s, which the server serves beside the studio's own), each as
+    fennec-server sends it to a browser ([`studio_sent`]); None without a
+    rustc."""
+    sent = studio_sent()
+    if sent is None:
+        return None
     page = open(os.path.join(REPO, "studio", "index.html"), encoding="utf-8").read()
     names = re.findall(r'<link rel="(?:stylesheet|modulepreload)" href="([^"]+)"', page)
-    total = len(gziplib.compress(page.encode("utf-8"), 9, mtime=0))
-    for name in names:
-        where = "web" if name in CLIENT_MODULES else "studio"
-        total += len(gziplib.compress(open(os.path.join(REPO, where, name), "rb").read(), 9, mtime=0))
-    return total
+    return sent["index.html"] + sum(sent[name] for name in names)
 
 
 def studio_gz():
-    """[`studio_gz_bytes`] in KB."""
-    return studio_gz_bytes() / 1024
+    """[`studio_gz_bytes`] in KB, None without a rustc."""
+    total = studio_gz_bytes()
+    return None if total is None else total / 1024
 
 
 SYNC_SCENARIOS = os.path.join(REPO, "integrations", "sync-scenarios.json")
@@ -2016,7 +2054,9 @@ def claims_against(truth, unit, wanted):
             continue
         if truth.get(fact) is None:
             why = (
-                "an app's bundle and `esbuild` is not on PATH" if fact.startswith("kb_app")
+                "fennec studio's first load and no `rustc` builds crates/fennec-http/build.rs"
+                if fact == "kb_studio_gz"
+                else "an app's bundle and `esbuild` is not on PATH" if fact.startswith("kb_app")
                 else "a module `make wasm-min` did not build" if fact.startswith("kb_min") and fact not in truth
                 else "a module `make wasm-lite` did not build" if fact not in truth
                 else "a brotli size and `brotli` is not installed"

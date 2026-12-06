@@ -108,10 +108,10 @@
       }
     },
     "studio": {
-      "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, each gzipped",
+      "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, as fennec-server sends each to a browser -- the gzip crates/fennec-http/build.rs embeds (site/build.py's studio_sent)",
       "gzip": {
-        "measured": 76895,
-        "budget": 77919
+        "measured": 76955,
+        "budget": 77979
       }
     }
   }
