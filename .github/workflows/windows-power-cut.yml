@@ -35,13 +35,17 @@
 # load, and the check's LOST lines. Dispatched by hand with a seed; never a
 # pull request against main.
 name: windows power cut
-run-name: windows power cut (hunt-windows-loss, seed ${{ inputs.seed || 'of the run id' }})
+run-name: windows power cut (hunt-windows-loss, seed ${{ inputs.seed || 'of the run id' }}${{ inputs.aim_hi && format(', aimed 0-{0} ms', inputs.aim_hi) || '' }})
 
 on:
   workflow_dispatch:
     inputs:
       seed:
         description: 'The seed of the load and the cuts (run 45255618401 ran 45255618401-1); empty for the run id'
+        required: false
+        default: ''
+      aim_hi:
+        description: 'Aimed: each cut this many ms at most after the next compact answered past its drawn time; empty for the cut as drawn'
         required: false
         default: ''
   schedule:
@@ -113,6 +117,7 @@ jobs:
       ISO_URL: 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us'
       ISO_SHA256: d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d
       SEED: ${{ inputs.seed || format('{0}-{1}', github.run_id, github.run_attempt) }}
+      AIM_HI: ${{ inputs.aim_hi }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
