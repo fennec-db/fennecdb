@@ -505,7 +505,9 @@ avoid such names. A
 <code>persist</code> or
 <code>putState</code> past the quota is refused with
 <code>QuotaExceededError</code>, what was stored before standing. Over 32.4 MB (61 000 rows with a
-<code>vector&lt;128&gt;</code>), in a worker (<code>make file-bench</code>):</p>
+<code>vector&lt;128&gt;</code>), in a worker (<code>make file-bench</code>, an
+earlier harness than the figures under <a href="#in-a-page">How fast it is in a page</a>,
+so the two differ):</p>
 
 <div class="tbl">
 <table>
@@ -721,7 +723,7 @@ runs). A query answers in the page, with no round trip:</p>
 
 <p>A restore runs from an empty module to the first answer in a page loaded
 afresh, the module's own start left out. From OPFS the two browsers are as fast
-as each other; from IndexedDB, Firefox takes four to five times as long. Every operation,
+as each other; from IndexedDB, Firefox takes several times as long. Every operation,
 what each figure is and what it leaves out are in
 <a href="benchmarks-size.html#in-a-browser">Size and memory benchmarks</a>.</p>
 

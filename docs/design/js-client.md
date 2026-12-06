@@ -817,7 +817,7 @@ of it held after the two images. The medians, in ms:
 | `image_idb` 32 / 100 MB | 75.9 / 260.6 | 156.3 / 531.7 |
 
 What stands out, and no more than that: a restore from IndexedDB takes
-Firefox four to five times as long as Chrome, and from OPFS the two are
+Firefox 4.4 to 5.2 times as long as Chrome, and from OPFS the two are
 within 10%; Chrome answers `json`, `filter` and `near` faster, Firefox puts
 a little faster, `match` is the same. Firefox's three `build` runs were
 1 238.6, 1 245.6 and 1 546.8 ms, its `image_opfs` of 100 MB 184.7, 248.6 and

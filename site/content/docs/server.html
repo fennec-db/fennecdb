@@ -979,13 +979,14 @@ other monitoring systems</a>.</p>
 connection took 71 KB of its container's memory, and 71 KB again while it sent
 one <code>get</code> by id a second. 29 KB of it is the kernel's: the thread's
 stack and the socket's structures, which a process's resident set does not
-show and a container's limit counts. Each is one thread and one descriptor.
+show and a container's limit counts. Each is 1 thread and 1 descriptor.
 Size a container for <code>--max-connections</code> times that, beside the
-server's own memory and the data. At 1 000 and at 10 000 connections every
+server's own memory and the data, and leave room over it: one of the three
+runs read more a connection, under the VM's huge pages (below). At 1 000 and at 10 000 connections every
 connection stayed open and answered, with no error.</p>
 
 <p>A replica's first sync reads a seed, sent in parts. Over a file of
-1 000 000 rows (60.6 MB, 58 parts) the server's high-water mark went from
+1 000 000 rows, a stream of 60.6 MB in 58 parts, the server's high-water mark went from
 44.8 to 61.9 MiB, its anonymous memory peaking at 27.6 MiB beside 11.6 at
 rest. The file's own pages, 34.0 MiB of the high-water mark, are mapped, and
 the kernel can drop them.</p>
@@ -1000,22 +1001,25 @@ at 10 000 connections less the reading at 1 000, over the 9 000 between them,
 never one size divided, which would count the server's own memory into every
 connection. One of the three runs read higher by huge pages: the VM ran transparent
 huge pages <code>always</code>, a connection's 8 MiB stack can land in one
-whole, and the median damps that without removing it. A host
-running <code>madvise</code> or <code>never</code> reads less.</p>
+whole, and the median damps that without removing it. The median of the
+three had 0.2 KB of a connection's figure in huge pages. A host running
+<code>always</code> can read more than the figure; one running
+<code>madvise</code> or <code>never</code> is not measured.</p>
 
 <p>They were measured in a Linux VM of about 4 GB, Docker Desktop's, on an
 Apple M1 MacBook Air, the server and its clients sharing the VM's CPUs, over a
 file of 1 000 rows, each request a <code>get</code> by id. They were not
 measured on a Linux server: a connection holding a long answer or a
 subscription's stream holds more. Each seed reading is sampled ten times a
-second and the seed took under half a second, so the anonymous peak is a
+second and the seed took 401 ms, so the anonymous peak is a
 sample and the high-water mark, which the kernel keeps, is exact.</p>
 
 <p>What the clients saw, at one request a second a connection for 30 s: the
 99th percentile of a request's time, counted from when it was due, was
-3.7 ms at 1 000 connections and 8.2 ms at 10 000, the median of three runs,
-which spread widely at 10 000. It is the server's and
-the clients' scheduling together, in a VM where they share the CPUs, and says
+10.7 ms at 100 connections, 3.7 ms at 1 000 and 8.2 ms at 10 000, the median
+of three runs, which spread widely at 10 000. It does not grow with
+connections: the median request took 3.1 ms at 100, 1.2 at 1 000 and 0.9 at
+10 000. It is the server's and the clients' scheduling together, in a VM where they share the CPUs, and says
 nothing of a host where they are apart.</p>
 </details>
 

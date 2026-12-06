@@ -3655,7 +3655,7 @@ report prints, are the pages' main figures.
 <a id="capacity-run"></a>
 **The base run**, 2026-12-06 02:38 to 03:47 Turkey time (the rows' dates,
 2026-12-05 and 06, are UTC), on `1f049dc1` (main), the M1 Air (`m1-air`)
-with Docker Desktop's VM (8 CPUs, 4.1 GiB), with `FENNEC_BENCH_MACHINE`
+with Docker Desktop's VM (8 CPUs, 3 918 MiB), with `FENNEC_BENCH_MACHINE`
 `m1-air`. Three runs of the whole grid, `cap1` to `cap3`: 5 859 rows, 34
 cells, each in all three runs, appended to `results/capacity.tsv` (sha256
 `0e2af155a42e0689d10c2d71983bf51ef796644b6463163015fdbade6992a204`, the
@@ -3678,7 +3678,7 @@ median of three runs' slopes of `kb_cg_held`:
 | `tenants:text:slope:1000-5000` | 433.0 | 432.5, 433.0, 434.0 |
 | `tenants:hnsw:slope:1000-5000` | 346.3 | 345.9, 346.3, 346.4 |
 
-A connection's third run is the huge pages the section above describes
+A connection's first run (`cap1`) is the huge pages the section above describes
 (`kb_cg_anon_thp` 13.9 KB against 0 and 0.2): the median is the two runs
 without, and a page names the mode. The engine's own count of a tenant
 (`kb_engine`) is 0, 160, 31, 357 and 304 KB for the five kinds in the

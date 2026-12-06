@@ -379,7 +379,8 @@ for kind, label, before, after in HEAP_KINDS:
 # ---- the browser module in real browsers (benchmarks-size.html#in-a-browser,
 # javascript.html#in-a-page): `make browser-speed`, a cell a browser. The
 # browser's version is part of the cell's name, so a newer browser's rows
-# leave these pages' figures unheld until the pages are rewritten.
+# are other cells: the pages go on quoting, and being held to, the version
+# they name until they are rewritten and `superseded.tsv` retires its run.
 BS = "site/content/docs/benchmarks-size.html"
 JS = "site/content/docs/javascript.html"
 CHROME = "chrome_158.0.8127.108"
@@ -411,6 +412,8 @@ browser_row(BS, r"the first 32 MB image into OPFS", "image_opfs:32_mb")
 browser_row(BS, r"the first 32 MB image into IndexedDB", "image_idb:32_mb")
 browser_row(BS, r"the first 100 MB image into OPFS", "image_opfs:100_mb")
 browser_row(BS, r"the first 100 MB image into IndexedDB", "image_idb:100_mb")
+fig(BS, r"IndexedDB took Chrome " + NUM + r" ms and Firefox", "browser", f"{CHROME}:restore_idb:100_mb", "ms")
+fig(BS, r"ms and Firefox " + NUM + r" ms\.", "browser", f"{FIREFOX}:restore_idb:100_mb", "ms")
 
 # ---- what a connection, a tenant and a seed cost fennec-server
 # (server.html#connection-memory, sharding-reference.html#tenant-memory):
@@ -419,21 +422,30 @@ browser_row(BS, r"the first 100 MB image into IndexedDB", "image_idb:100_mb")
 # the runs' slopes -- a connection's between 1 000 and 10 000, a tenant's
 # between 1 000 and 5 000 -- of the cgroup's charge less its page cache
 # (`kb_cg_held`), docs/design/benchmarks.md#capacity.
-SV = "site/content/docs/server.html"
 SR = "site/content/docs/sharding-reference.html"
 CAP = "capacity"
 IDLE, RATE = "connections:idle:slope:1000-10000", "connections:rate:slope:1000-10000"
 fig(SV, r"connection took " + NUM + r" KB of its container's memory", CAP, IDLE, "kb_cg_held")
 fig(SV, r"and " + NUM + r" KB again while it sent", CAP, RATE, "kb_cg_held")
+fig(SV, r"Each is " + NUM + r" thread and \d+ descriptor", CAP, IDLE, "threads_each")
+fig(SV, r"thread and " + NUM + r" descriptor", CAP, IDLE, "fds_each")
+fig(SV, r"had " + NUM + r" KB of a connection's figure in huge pages", CAP, IDLE, "kb_cg_anon_thp")
+fig(SV, r"the seed took " + NUM + r" ms,", CAP, "seed:1000000", "seed_ms")
+fig(SR, r"and " + NUM + r"\s+descriptors and \d+ threads", CAP, "tenants:empty:slope:1000-5000", "fds_each")
+fig(SR, r"descriptors and " + NUM + r" threads", CAP, "tenants:empty:slope:1000-5000", "threads_each")
 fig(SV, NUM + r" KB of it is the kernel's", CAP, IDLE, "kb_cg_kernel")
 fig(SR, r"each is " + NUM + r" KB of memory, <a", CAP, IDLE, "kb_cg_held")
 # the 99th percentile of a request at a request a second a connection, 30 s
-fig(SV, r"was\s+" + NUM + r" ms at 1 000 connections", CAP, "connections:rate:1000", "p99_us", 1000)
-fig(SV, r"connections and " + NUM + r" ms at 10 000", CAP, "connections:rate:10000", "p99_us", 1000)
+fig(SV, r"was\s+" + NUM + r" ms at 100 connections", CAP, "connections:rate:100", "p99_us", 1000)
+fig(SV, r"connections, " + NUM + r" ms at 1 000 and", CAP, "connections:rate:1000", "p99_us", 1000)
+fig(SV, r"and " + NUM + r" ms at 10 000, the median", CAP, "connections:rate:10000", "p99_us", 1000)
+fig(SV, r"took " + NUM + r" ms at 100, ", CAP, "connections:rate:100", "p50_us", 1000)
+fig(SV, r"ms at 100, " + NUM + r" at 1 000 and", CAP, "connections:rate:1000", "p50_us", 1000)
+fig(SV, r"at 1 000 and " + NUM + r" at\s+10 000", CAP, "connections:rate:10000", "p50_us", 1000)
 # a seed of 1 000 000 rows
 SEED = "seed:1000000"
-fig(SV, r"\(" + NUM + r" MB, \d+ parts\)", CAP, SEED, "bytes", 1000000)
-fig(SV, r"MB, " + NUM + r" parts\)", CAP, SEED, "parts")
+fig(SV, r"a stream of " + NUM + r" MB in \d+ parts", CAP, SEED, "bytes", 1000000)
+fig(SV, r"MB in " + NUM + r" parts", CAP, SEED, "parts")
 fig(SV, r"went from\s+" + NUM + r" to [\d.]+ MiB", CAP, SEED, "base_hwm_kb", 1024)
 fig(SV, r"went from\s+[\d.]+ to " + NUM + r" MiB", CAP, SEED, "after_hwm_kb", 1024)
 fig(SV, r"peaking at " + NUM + r" MiB beside", CAP, SEED, "peak_anon_kb", 1024)
