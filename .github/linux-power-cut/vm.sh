@@ -445,12 +445,14 @@ keep() {
 # `--sync 250` is named, though it is the default, so that a change of the
 # default changes nothing here.
 # The calls the server's syncs make, timed by strace in the guest when
-# TRACE is set (the hunt): the file's appends (`write`), the times' and the
-# sync log's (`pwrite64`), their syncs, and the sleeps between, on every
+# TRACE is set (the hunt): the syncs and the sleeps between, on every
 # thread -- a seccomp filter stops a thread at these alone. The trace goes
 # out over the server's SSH session, apart from its log, as it is written:
-# the cut takes the guest's memory.
-TRACED=write,pwrite64,fdatasync,fsync,clock_nanosleep,nanosleep
+# the cut takes the guest's memory. Not the appends (`write`) nor the
+# times' writes (`pwrite64`): the request threads make those, some 200 a
+# second, and run 47663510875 traced with them answered 37 % fewer writes
+# (2 229 a second against 3 552 untraced), a node's tenant 29 % fewer.
+TRACED=fdatasync,fsync,clock_nanosleep,nanosleep
 STRACE="strace -f --seccomp-bpf -qq -ttt -T -y -s 0 -e signal=none -e trace=$TRACED"
 serve() {
     local tag=$1 t0 code sp run
