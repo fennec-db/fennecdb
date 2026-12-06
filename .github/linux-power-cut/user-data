@@ -3,7 +3,10 @@
 # one user the host reaches with this run's key (vm.sh writes it in for
 # @KEY@), nothing installed or upgraded, nothing left to write to the
 # disks on a timer of its own between the cuts, and no mount but the
-# root's that a boot fails with.
+# root's that a boot fails with. hunt-sync-disk: no NTP either -- its first
+# sync after a boot stepped the guest's clock 720 ms forward in the middle
+# of run 47663510875's loads, under the trace's times (clock.py reads the
+# guest's clock against the host's once, before each load).
 hostname: fennec-cut
 users:
   - name: fennec
@@ -30,7 +33,7 @@ runcmd:
     - >-
       for u in apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
       fstrim.timer motd-news.timer man-db.timer e2scrub_all.timer dpkg-db-backup.timer
-      snapd.service snapd.socket snapd.seeded.service;
+      snapd.service snapd.socket snapd.seeded.service systemd-timesyncd.service;
       do systemctl disable --now "$u" 2>/dev/null || true; done
   - update-grub
   # No mount of fstab but the root's is one the boot waits for or fails
