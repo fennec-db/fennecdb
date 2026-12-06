@@ -589,8 +589,8 @@ class Held(unittest.TestCase):
         lines = out.splitlines()
         self.assertTrue(lines[0].startswith("VERIFY MISSING: 2 writes up to the log's last flush (entry 4 of 4 whole, "
                                             "2 flushes) leave 8 sectors"), lines[0])
-        self.assertIn("; 8 differ (8 earlier), last written by the 1st to 1st write from the log's end, 1 to 1 flushes "
-                      "after them;", lines[0])
+        self.assertIn("; 8 differ (8 earlier) in 1 runs, last written by the 1st to 1st write from the log's end, 1 to "
+                      "1 flushes after them;", lines[0])
         self.assertEqual(lines[1:], ["DIFFER disk sector 8 +8: last written by entry 3 (the 1st write from the log's "
                                      "end, 1 flushes after it); the image holds earlier"])
 
@@ -647,6 +647,18 @@ class Held(unittest.TestCase):
         self.assertEqual(status, 1, out)
         self.assertIn("DIFFER disk sector 8 +1: last written by entry 1 (the 3rd write from the log's end, 3 flushes "
                       "after it); the image holds before; the map's depth there 1", out)
+
+    def test_bytes_newer_than_the_log_beside_the_writes_after_its_flush(self):
+        """What a write in flight at the kill leaves, returned from the
+        image and never logged: bytes no logged write wrote, said with how
+        far the run lies from the stream the log goes on with after its
+        flush, and not counted missing."""
+        path = self.log(write(8, 8, 1), FLUSH, write(20, 4, 2))
+        out, status = self.held(path, image((8, 8, 9)), base=image())
+        self.assertEqual(status, 0, out)
+        self.assertIn("8 differ (8 other) in 1 runs", out)
+        self.assertIn("DIFFER disk sector 8 +8: last written by entry 1 (the 2nd write from the log's end, 1 flushes "
+                      "after it); the image holds other; 4 sectors from the nearest write after the flush", out)
 
     def test_the_latest_runs_first(self):
         path = self.log(write(8, 1, 1), FLUSH, write(20, 1, 2), FLUSH)
