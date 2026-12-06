@@ -327,13 +327,17 @@ nothing reaches a registry before the notes have had a read.
      twice, a directory too many. That is a fix on `main` and the next tag
      (the next candidate, or the next patch number): a tag is never moved.
    - *The bytes are meant* (a new file in the archive, a library added):
-     the pull request that added them met no ceiling, CI packing no
-     archive of that kind on a change. It is raised on `main` by a
-     pull request that writes the `"measured"` (and `"at"`) the failure
-     printed and says in its body what the bytes buy -- whoever grew the
-     asset writes it, the owner merges it -- and the release takes the
-     next tag. Never by taking the job out of the run or the file out of
-     its group.
+     the pull request that added them met no ceiling. CI packs seven of
+     the sixteen on every change as a release packs them -- the two
+     Windows zips, the C library's two tarballs, the XCFramework's two
+     zips and the AAR, their bytes in the jobs' logs -- and holds none of
+     them to its ceiling there; the other nine are packed at a release
+     alone; and a file added to an archive moves no figure its ceiling is
+     scaled by. It is raised on `main` by a pull request that writes the
+     `"measured"` (and `"at"`) the failure printed and says in its body
+     what the bytes buy -- whoever grew the asset writes it, the owner
+     merges it -- and the release takes the next tag. Never by taking the
+     job out of the run or the file out of its group.
    - *A pattern with no file.* An asset is missing from what the builds
      handed over, or was renamed and is in the summary's unheld list: its
      pattern follows its name in the same pull request, as
@@ -351,7 +355,12 @@ nothing reaches a registry before the notes have had a read.
    `packages.yml` runs from. One of those past its ceiling at a release is
    raised on `main` the same way, and the packages sent again:
    `gh workflow run packages.yml --ref main -f tag=vX.Y.Z` (every registry
-   passes over what it has). The app's five downloads are held by
+   passes over what it has). But for the Flutter plugin: its ceiling is
+   `tools/flutter_archive_check.py`'s, which CI's Flutter job holds the
+   packed plugin to on every change and `pub` reads from the tag's own
+   tree as well, after `fennecdb` has gone to pub.dev, so a plugin past
+   it at a release is not sent by a dispatch from `main` and takes the
+   next version. The app's five downloads are held by
    `desktop.yml`'s build jobs before they are kept (step 5): a job that
    fails there attaches nothing, the ceiling or the app is fixed on `main`,
    and the workflow is dispatched again.

@@ -287,7 +287,7 @@ jobs:
 
       # The ceilings and their check are this workflow's own commit's, as
       # `homebrew`'s files are: CI packs neither the jar nor pub.dev's
-      # packages on a change, so a ceiling one of them has outgrown is met
+      # `fennecdb` on a change, so a ceiling one of them has outgrown is met
       # here first, raised on main by a pull request, and the packages
       # dispatched again from main for the same tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
