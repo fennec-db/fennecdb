@@ -2,7 +2,9 @@
 """tools/size_check.py: a file a byte past its ceiling refused by its name,
 its bytes and the ceiling, and one at it passed; a file matching no pattern
 printed as unheld and passed; a pattern matching no file refused, but where
-the run says it has only some; a file two patterns match held to both; an
+the run says it has only some, and said there beside an unheld file that
+may be its asset renamed, a line a group; a file two patterns match held to
+both; an
 empty directory refused either way; a ceiling moving with the figure its
 entry names; the two runs release.yml's `sizes` makes, as it spells them,
 over a release's files: the tag's own, whole and by `release`'s patterns
@@ -149,6 +151,48 @@ class Run(unittest.TestCase):
         self.assertEqual(len(unheld), 1)
         self.assertEqual(problems, ["no file given is held by a pattern of release: the file this run made was "
                                     "renamed, or was not made"])
+
+    def test_with_some_an_unheld_file_has_the_patterns_holding_none_said_a_line_a_group(self):
+        # The web bundle renamed on a branch, in its dispatch for a tag: the
+        # run passes, and the ceiling that lost its file is named.
+        files = [(TARBALL, 1_000_000), ("fennec-browser-v1.2.3.tar.gz", 500_000)]
+        rows, unheld, sums, problems = check.run(GROUPS, files, FIGS, some=True)
+        self.assertEqual(problems, [])
+        said = check.lost(GROUPS, rows, unheld)
+        self.assertEqual(said, ["`release`: 2 files given, none held by `fennec-web-v*.tar.gz`"])
+        self.assertIn("- `fennec-browser-v1.2.3.tar.gz`, 500000 bytes\n\n"
+                      "An unheld file that is an asset renamed has lost its ceiling, one of these:\n\n"
+                      "- `release`: 2 files given, none held by `fennec-web-v*.tar.gz`\n",
+                      check.table(rows, unheld, sums, said))
+        # A line a group whatever the group lacks, and none for a group
+        # whose every pattern holds a file; a file two patterns hold is one.
+        groups = {"release": GROUPS["release"],
+                  "desktop": {"*.dmg": {"measured": 1}, "fennec-studio.*": {"measured": 1}, "*-x64.zip": {"measured": 1},
+                              "*-arm64.zip": {"measured": 1}},
+                  "nuget": {"*.nupkg": {"measured": 1}}}
+        files = [(TARBALL, 1), (WEB, 1), ("FennecDb.1.nupkg", 1), ("fennec-studio.dmg", 1), ("studio.msi", 1)]
+        rows, unheld, _, problems = check.run(groups, files, FIGS, some=True)
+        self.assertEqual((len(rows), unheld, problems), (5, [("studio.msi", 1)], []))
+        self.assertEqual(check.lost(groups, rows, unheld),
+                         ["`desktop`: 5 files given, none held by `*-x64.zip`, `*-arm64.zip`"])
+        # The one file a job made, renamed: the run fails, and what it was
+        # to be held by is said.
+        rows, unheld, _, problems = check.run(GROUPS, [("fennec-browser-v1.2.3.tar.gz", 1)], FIGS, some=True)
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(check.lost(GROUPS, rows, unheld),
+                         ["`release`: 1 file given, none held by `fennec-v*-x86_64-unknown-linux-musl.tar.gz`, "
+                          "`fennec-web-v*.tar.gz`"])
+
+    def test_with_some_a_run_whose_files_are_all_held_says_nothing_of_the_patterns_without_one(self):
+        # A desktop job's one download of five. A checksum beside it is no
+        # unheld file.
+        rows, unheld, sums, problems = check.run(GROUPS, [(WEB, 500_000), ("SHA256SUMS", 65)], FIGS, some=True)
+        self.assertEqual((unheld, problems), ([], []))
+        self.assertEqual(check.lost(GROUPS, rows, unheld), [])
+        text = check.table(rows, unheld, sums, check.lost(GROUPS, rows, unheld))
+        self.assertEqual(text, check.table(rows, unheld, sums))
+        self.assertNotIn("none held by", text)
+        self.assertNotIn("fennec-v*-x86_64-unknown-linux-musl.tar.gz", text)
 
     def test_a_file_two_patterns_match_is_held_to_both(self):
         groups = {"release": {"fennec-*.tar.gz": {"measured": 2_000_000},
@@ -330,6 +374,35 @@ class Files(unittest.TestCase):
         code, _, err = self.sizes(False, dist)
         self.assertEqual(code, 1)
         self.assertTrue(err.startswith(f"fennecdb-android-1.2.3.aar: {most + 1} bytes, 1 past its ceiling of {most} "), err)
+
+    def test_a_branchs_dispatch_says_the_ceiling_a_renamed_archive_lost_and_the_tags_own_run_fails_on_it(self):
+        dist = self.release("v1.2.3", but="fennec-web-v*")
+        self.file("fennec-browser-v1.2.3.tar.gz", 1, under="v1.2.3")
+        self.assertEqual(len(os.listdir(dist)), 17)
+        code, out, err = self.sizes(False, dist)
+        self.assertEqual((code, err), (0, ""))
+        said = ("- `fennec-browser-v1.2.3.tar.gz`, 1 bytes\n\n"
+                "An unheld file that is an asset renamed has lost its ceiling, one of these:\n\n"
+                "- `release`: 16 files given, none held by `fennec-web-v*.tar.gz`\n")
+        self.assertIn(said, out)
+        with open(os.path.join(self.dir.name, "summary.md"), encoding="utf-8") as f:
+            self.assertIn(said, f.read())
+        # The tag's own run, its group whole: the pattern's own line fails
+        # it, and the table does not say it a second time.
+        code, out, err = self.sizes(True, dist)
+        self.assertEqual(code, 1)
+        self.assertIn("- `fennec-browser-v1.2.3.tar.gz`, 1 bytes\n", out)
+        self.assertNotIn("none held by", out)
+        self.assertEqual(err, "`fennec-web-v*.tar.gz` (release): no file matches it: one is missing from what is "
+                              "about to be published, or was renamed and is unheld\n")
+
+    def test_a_desktop_jobs_one_download_says_nothing_of_the_four_it_did_not_make(self):
+        self.file("fennec-studio-windows-x64.zip", 4096)
+        code, out, err = self.run_main("--of", "desktop", "--some", self.dir.name)
+        self.assertEqual((code, err), (0, ""))
+        # The table's two lines of head and the download's row.
+        self.assertEqual(len(out.splitlines()), 3, out)
+        self.assertTrue(out.splitlines()[2].startswith("| `fennec-studio-windows-x64.zip` | 4096 |"), out)
 
     def test_a_path_that_is_not_there_fails_a_run_whose_files_pass(self):
         path = self.file("fennec-studio-macos-arm64.dmg", 4096)
