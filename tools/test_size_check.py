@@ -528,7 +528,9 @@ class Files(unittest.TestCase):
         # the step passes, and the line under the unheld names the pattern
         # it left. What stops that pull request is the name itself, which
         # tools/test_release_verify.py holds tools/windows-zip.sh and
-        # tools/symbols.sh to, and the tag's own run, its group whole.
+        # tools/symbols.sh to, and the tag's own run, its group whole; the
+        # zip's stops its job a step later as well, where
+        # tools/windows-zip-check.ps1 takes a zip by the release's name.
         for gone, kept in ((".zip", "-symbols.tar.xz"), ("-symbols.tar.xz", ".zip")):
             line, root = self.packed(0, 0)
             os.rename(os.path.join(root, "dist", "fennec-v1.2.3-x86_64-pc-windows-msvc" + gone),
