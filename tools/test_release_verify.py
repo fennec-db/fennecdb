@@ -797,7 +797,7 @@ class Assets(unittest.TestCase):
         self.assertIn("mv dist/" + " dist/".join(names) + " swift/", publish)
         for n in names:
             want[n] = "swift"
-        self.assertIn("sha256sum *.tar.gz *.tar.xz *.zip *.aar *.deb *.rpm > SHA256SUMS", publish)
+        self.assertIn("sha256sum $(ls *.tar.gz *.tar.xz *.zip *.aar *.deb *.rpm 2>/dev/null) > SHA256SUMS", publish)
         # SHA256SUMS attested once written, in the tag's own run alone.
         names = [str(s.get("name", "")) for s in wc.steps(jobs["publish"])]
         attest = next(s for s in wc.steps(jobs["publish"]) if str((s.get("with") or {}).get("subject-path", ""))

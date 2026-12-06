@@ -1080,10 +1080,12 @@ jobs:
       - name: The XCFramework's files back beside the rest
         run: mv swift/FennecFFI.xcframework.zip swift/FennecFFI.xcframework.zip.checksum swift/FennecFFIDynamic.xcframework.zip dist/
 
+      # A tag from before tools/symbols.sh has no .tar.xz: `ls` lists what
+      # is there, and an empty glob names no file to sum.
       - name: Checksums
         run: |
           cd dist
-          sha256sum *.tar.gz *.tar.xz *.zip *.aar *.deb *.rpm > SHA256SUMS
+          sha256sum $(ls *.tar.gz *.tar.xz *.zip *.aar *.deb *.rpm 2>/dev/null) > SHA256SUMS
           cat SHA256SUMS
 
       # SHA256SUMS is what ties each file to its name in this release (the

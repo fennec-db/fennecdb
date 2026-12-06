@@ -157,9 +157,9 @@ if [ $family = linux ] && command -v addr2line >/dev/null 2>&1; then
     addr=$(nm -C --defined-only "$out/release/fennec-server" | awk '$3 == "fennec_server::main" { print $1; exit }')
     [ -n "$addr" ] || { echo "symbols: no fennec_server::main in the build's symbol table" >&2; exit 1; }
     bare=$(addr2line -f -C -e "$stage/fennec-server" "0x$addr" | head -n 1)
-    read=$(addr2line -f -C -e "$syms/fennec-server.debug" "0x$addr" | head -n 1)
-    echo "0x$addr: [$bare] in the shipped binary alone, [$read] through $name"
-    [ "$read" = fennec_server::main ] || { echo "symbols: 0x$addr reads as [$read], not fennec_server::main" >&2; exit 1; }
+    named=$(addr2line -f -C -e "$syms/fennec-server.debug" "0x$addr" | head -n 1)
+    echo "0x$addr: [$bare] in the shipped binary alone, [$named] through $name"
+    [ "$named" = fennec_server::main ] || { echo "symbols: 0x$addr reads as [$named], not fennec_server::main" >&2; exit 1; }
 fi
 
 # One archive, the same bytes from the same files: sorted, owned by no one,

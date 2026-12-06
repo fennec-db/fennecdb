@@ -364,6 +364,31 @@ installed the packages checks the registry's signatures and the
 attestations they have. It does not fail a package that has none: look for
 the provenance first.</p>
 
+<h2 id="symbols">Reading a backtrace</h2>
+
+<p>The binaries a release ships are stripped: a panic's message still
+names its file and line, but a backtrace
+(<code>RUST_BACKTRACE=full</code>) has addresses and no names. From the
+release after 0.2.0, each target's symbols are an asset beside its tarball
+or zip, <code>fennec-vX.Y.Z-&lt;target&gt;-symbols.tar.xz</code>, made by the
+build that made the binaries: the symbol tables on Linux, <code>.dSYM</code>
+bundles on macOS, PDBs on Windows, each tied to its binary by build id, UUID
+or the PDB's GUID, and the binaries' SHA-256 in
+<code>binaries.sha256</code>. They name functions, not lines. An address
+of the x86_64 Linux binary, which is position-independent, is read less
+the address the process was loaded at (the first line of its
+<code>/proc/PID/maps</code>):</p>
+
+<pre data-lang="bash">tar -xJf fennec-vX.Y.Z-x86_64-unknown-linux-musl-symbols.tar.xz
+SYMS=$PWD/fennec-vX.Y.Z-x86_64-unknown-linux-musl-symbols
+(cd fennec-vX.Y.Z-x86_64-unknown-linux-musl && sha256sum -c "$SYMS/binaries.sha256")
+addr2line -f -C -e "$SYMS/fennec-server.debug" 0x45854c      # a frame's address
+gdb -e fennec-server -s "$SYMS/fennec-server.debug" -c core   # or a core file</pre>
+
+<p>On macOS, <code>atos -o fennec-server.dSYM/Contents/Resources/DWARF/fennec-server
+-l LOAD_ADDRESS ADDRESS</code>, or lldb with the <code>.dSYM</code> beside
+the binary; on Windows, a debugger given the folder of the PDBs.</p>
+
 <h2 id="next">Next</h2>
 
 <ul>

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/version.py` with `tools/test_version.py`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md).
+The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/strip_check.py` with `tools/test_strip_check.py`, `tools/symbols.sh`, `tools/version.py` with `tools/test_version.py`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md).
 
 ## Invariants
 
@@ -18,6 +18,21 @@ size report, `make instr-compare` and `make float-test`. One moving
 `char::UNICODE_VERSION` fails `case::tests::the_unicode_version_is_the_one_the_answers_are_of`,
 owes what its message lists and ships in a minor release, never a patch
 ([compatibility.md](../docs/design/compatibility.md#unicode)).
+
+**[What ships is stripped, its symbols beside it.](../docs/design/crates.md#stripping-and-debug-info)**
+Every executable, library and module a release attaches or a registry is
+sent holds no debug information and no symbol table past its interface --
+an executable none, a shared library its exports, a static library each
+object's own -- and the module no custom section (`tools/strip_check.py`:
+CI's build, test, C library and mobile jobs, `release.yml`'s `sizes`
+before the draft, `packages.yml` before an upload). The binaries' symbols
+are a release's assets, `fennec-vX.Y.Z-<target>-symbols.tar.xz`, from the
+build that makes the binaries, kept by the target's flags (`-C
+strip=none`) -- never debug information, which moves the code, nor a
+profile, which renames it (`tools/symbols.sh`) -- each tied to its binary
+by build id, UUID or PDB GUID and age before its job ends. What ships is
+the profile's build, byte for byte but for a Linux binary's build id,
+which CI's build job holds on every change (`--same`).
 
 ### Integrations and deploy
 
