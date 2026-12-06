@@ -116,6 +116,13 @@ static_slice() {
   for t in "$@"; do libs="$libs $(static_lib "$t")"; done
   # shellcheck disable=SC2086
   lipo -create $libs -output "$XC/$id/libfennec_ffi.a"
+  # Without its debug sections, as the C library for Linux is
+  # (tools/linux-ffi.sh): Rust links no static library, so the profile's
+  # strip never reaches one, and every object kept the standard library's
+  # DWARF -- 0.2.0's zip 15.8 MB where it is 10.9 stripped. The symbol
+  # tables stay: they are what the app's linker links it by
+  # (tools/strip_check.py, docs/design/crates.md#stripping-and-debug-info).
+  xcrun strip -S "$XC/$id/libfennec_ffi.a"
   cp "$ROOT/crates/fennec-ffi/include/fennec.h" "$XC/$id/Headers/"
   cat > "$XC/$id/Headers/module.modulemap" <<'EOF'
 module FennecFFI {

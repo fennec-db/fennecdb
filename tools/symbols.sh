@@ -1,0 +1,187 @@
+#!/bin/sh
+# A release's two binaries and their symbols, from one build, as release.yml
+# makes them on a tag and CI on every change before one:
+#
+#   tools/symbols.sh VERSION TARGET STAGE DIST
+#
+# `fennec` on the cli profile and `fennec-server` on release, as every
+# release builds them (docs/design/crates.md#profiles), for TARGET. STAGE
+# gets the two binaries that ship, DIST
+# fennec-vVERSION-TARGET-symbols.tar.xz, the symbols of exactly those
+# binaries: what a backtrace's addresses are read against
+# (docs/design/crates.md#stripping-and-debug-info).
+#
+# What ships is what the profile builds -- `strip = true` -- and the symbols
+# are what that build's link knows and its strip throws away:
+#
+#   Linux    built keeping its symbol table (`-C strip=none`), then
+#            `objcopy --strip-all`, what the linker's --strip-all writes, the
+#            build id aside: the linker hashes its whole output, symbol
+#            table included, into those 20 bytes, which tie the binary to
+#            `objcopy --only-keep-debug`'s fennec-server.debug.
+#   macOS    the same, stripped by the toolchain's rust-objcopy as rustc
+#            strips, into a file of the crate's name (the ad-hoc
+#            signature's identifier): the profile's build to the byte. The
+#            .dSYM is dsymutil's, of the same UUID.
+#   Windows  built as it is, the link writing its PDB beside every build
+#            (`/DEBUG`, named in the binary by its file name alone, as
+#            /PDBALTPATH:%_PDB% tells it); the PDBs are kept, of the
+#            binaries' own GUID and age.
+#
+# The symbol table, never line tables: debug information turned on changes
+# the code -- rustc adds a load of its .debug_gdb_scripts section to `main`,
+# 8 bytes on aarch64, and the section itself, 34 bytes, allocated -- and
+# every function after `main` moved (2.34 MB of the shell's 3.16 MB of code
+# differed). Kept by the target's flags, never by the profile: Cargo hashes
+# a profile into every crate's symbols, which orders the functions
+# (crates/fennec-wasm/size_report.py, `build`).
+#
+# Then each binary is held to its symbols (tools/strip_check.py --tie: the
+# build id, the UUID, the PDB's GUID and age), STAGE to what ships
+# (tools/strip_check.py), and on Linux an address of fennec-server::main in
+# the shipped binary is read back to its name through the symbols with
+# addr2line. RUSTFLAGS, where the caller sets them (the Windows zip's
+# +crt-static), are kept, the flag added after them; CARGO_TARGET_DIR is
+# where the build goes, as cargo takes it.
+
+set -eu
+
+if [ $# -ne 4 ]; then
+    echo "usage: tools/symbols.sh VERSION TARGET STAGE DIST" >&2
+    exit 2
+fi
+version=$1
+target=$2
+stage=$3
+dist=$4
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+mkdir -p "$stage" "$dist"
+name=fennec-v$version-$target-symbols
+out=${CARGO_TARGET_DIR:-target}/$target
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+syms=$work/$name
+mkdir -p "$syms"
+
+# Python 3, which on a Windows runner is `python`: its `python3` may be the
+# store's stand-in, which runs nothing.
+py=
+for p in python3 python; do
+    if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' 2>/dev/null; then
+        py=$p
+        break
+    fi
+done
+[ -n "$py" ] || { echo "symbols: no Python 3" >&2; exit 1; }
+
+case $target in
+    *-windows-msvc) family=windows ;;
+    *-apple-darwin) family=macos ;;
+    *-linux-*) family=linux ;;
+    *)
+        echo "symbols: $target is no target a release builds" >&2
+        exit 2
+        ;;
+esac
+
+# The build, each binary in a cargo run of its own as a release builds it:
+# one run unifies its packages' features, which would change the bytes.
+build() {
+    if [ $family = windows ]; then
+        cargo build --profile "$1" --target "$target" -p "$2"
+    elif [ -n "${RUSTFLAGS:-}" ]; then
+        RUSTFLAGS="$RUSTFLAGS -C strip=none" cargo build --profile "$1" --target "$target" -p "$2"
+    else
+        cargo build --profile "$1" --target "$target" -p "$2" \
+            --config "target.$target.rustflags=['-C', 'strip=none']"
+    fi
+}
+build cli fennec-cli
+build release fennec-server
+
+case $family in
+    windows)
+        cp "$out/cli/fennec.exe" "$out/release/fennec-server.exe" "$stage/"
+        cp "$out/cli/fennec.pdb" "$out/release/fennec_server.pdb" "$syms/"
+        pairs="fennec.exe:fennec.pdb fennec-server.exe:fennec_server.pdb"
+        ;;
+    macos)
+        sysroot=$(rustc --print sysroot)
+        host=$(rustc -vV | sed -n 's/^host: //p')
+        mkdir -p "$work/strip"
+        for b in cli/fennec release/fennec-server; do
+            # Into a file of the crate's name (fennec_server): the ad-hoc
+            # signature rust-objcopy writes again is identified by its
+            # file's name, as rustc's own strip of the file it linked is.
+            crate=$(echo "${b#*/}" | tr - _)
+            DYLD_FALLBACK_LIBRARY_PATH="$sysroot/lib" "$sysroot/lib/rustlib/$host/bin/rust-objcopy" \
+                --strip-all "$out/$b" "$work/strip/$crate"
+            mv "$work/strip/$crate" "$stage/${b#*/}"
+            # The objects the debug map names are rustc's, gone once it
+            # linked: the dSYM holds the symbol table, and the line tables
+            # of the standard library's objects, which are still there. A
+            # missing object is a warning a line, counted here.
+            dsymutil -q "$out/$b" -o "$syms/${b#*/}.dSYM" 2>"$work/dsymutil.log" || {
+                cat "$work/dsymutil.log" >&2
+                exit 1
+            }
+            echo "dsymutil ${b#*/}: $(grep -c 'unable to open object file' "$work/dsymutil.log" || true) objects rustc removed once it linked"
+        done
+        pairs="fennec:fennec.dSYM fennec-server:fennec-server.dSYM"
+        ;;
+    linux)
+        for b in cli/fennec release/fennec-server; do
+            objcopy --strip-all "$out/$b" "$stage/${b#*/}"
+            objcopy --only-keep-debug "$out/$b" "$syms/${b#*/}.debug"
+        done
+        pairs="fennec:fennec.debug fennec-server:fennec-server.debug"
+        ;;
+esac
+
+for pair in $pairs; do
+    "$py" tools/strip_check.py --tie "$stage/${pair%%:*}" "$syms/${pair#*:}"
+done
+"$py" tools/strip_check.py "$stage"
+
+# The binaries the symbols are of, by their SHA-256, for `sha256sum -c` in
+# the folder that holds them.
+(cd "$stage" && for pair in $pairs; do
+    "$py" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() + "  " + sys.argv[1])' "${pair%%:*}"
+done) >"$syms/binaries.sha256"
+
+# A backtrace's address read back to its function: fennec-server::main's,
+# taken from the build's symbol table, is nothing to the shipped binary and
+# its name through the symbols.
+if [ $family = linux ] && command -v addr2line >/dev/null 2>&1; then
+    addr=$(nm -C --defined-only "$out/release/fennec-server" | awk '$3 == "fennec_server::main" { print $1; exit }')
+    [ -n "$addr" ] || { echo "symbols: no fennec_server::main in the build's symbol table" >&2; exit 1; }
+    bare=$(addr2line -f -C -e "$stage/fennec-server" "0x$addr" | head -n 1)
+    read=$(addr2line -f -C -e "$syms/fennec-server.debug" "0x$addr" | head -n 1)
+    echo "0x$addr: [$bare] in the shipped binary alone, [$read] through $name"
+    [ "$read" = fennec_server::main ] || { echo "symbols: 0x$addr reads as [$read], not fennec_server::main" >&2; exit 1; }
+fi
+
+# One archive, the same bytes from the same files: sorted, owned by no one,
+# dated by the commit (SOURCE_DATE_EPOCH), or 0.
+"$py" - "$work" "$name" "$dist/$name.tar.xz" <<'EOF'
+import os, sys, tarfile
+work, name, out = sys.argv[1:]
+when = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
+
+def norm(info):
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    info.mtime = when
+    info.mode = 0o755 if info.isdir() or info.mode & 0o100 else 0o644
+    return info
+
+with tarfile.open(out, "w:xz", preset=9, format=tarfile.PAX_FORMAT) as tar:
+    for top, dirs, files in os.walk(os.path.join(work, name)):
+        dirs.sort()
+        rel = os.path.relpath(top, work).replace(os.sep, "/")
+        tar.add(top, arcname=rel, recursive=False, filter=norm)
+        for f in sorted(files):
+            tar.add(os.path.join(top, f), arcname=rel + "/" + f, filter=norm)
+EOF
+echo "$name.tar.xz  $(wc -c <"$dist/$name.tar.xz" | tr -d ' ') bytes"
