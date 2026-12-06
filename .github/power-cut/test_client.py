@@ -32,8 +32,9 @@ waiting over it not stalled but idle; within the bound, and for a file,
 there is no such line. Under `--sync always` the `LOST` lines say when the
 gone writes were answered against what the cut kept and the compacts about
 them: gone from the last compact's answer on, gone while a compact ran with
-later ones kept, and nothing said of a cut that kept every acknowledged
-write. The standard library alone, as client.py: ci.yml's fmt job runs it.
+later ones kept, rewrites taken alone, a spill taken or kept, and nothing
+said of a cut that kept every acknowledged write. The standard library
+alone, as client.py: ci.yml's fmt job runs it.
 """
 
 import argparse
