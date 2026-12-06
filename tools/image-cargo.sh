@@ -58,7 +58,9 @@
 # any unit, and what it reads when it runs, which cargo tracks by mtime
 # alone (its rerun-if-changed), is held too: the script leaves a copy of
 # every file it read under its OUT_DIR, in read/<path from the workspace's
-# root>, and each run the build names (its build-script-executed message,
+# root>, emptying read/ first (a run reruns into the OUT_DIR the run before
+# left, whose copy of a file no longer read would be held all the same),
+# and each run the build names (its build-script-executed message,
 # fresh or run now) is held to the context file by file. A run on other
 # bytes fails as a unit compiled from them does; a script that leaves no
 # copy, or a crate whose script compiled and never ran, is refused. Not

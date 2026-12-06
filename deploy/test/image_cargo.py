@@ -77,11 +77,13 @@ LIBC = "0.2.189"
 
 # A workspace crate's build script as fennec-http's is: it reads a file
 # outside its crate, writes what it makes into its OUT_DIR, and leaves there
-# a copy of each file it read, at its path from the workspace's root.
+# a copy of each file it read, at its path from the workspace's root, and
+# only those: a run empties what the run before left.
 READING_SCRIPT = """use std::path::PathBuf;
 fn main() {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let _ = std::fs::remove_dir_all(out.join("read"));
     let word = dir.join("../assets/word.txt");
     println!("cargo:rerun-if-changed={}", word.display());
     println!("cargo:rerun-if-changed=build.rs");

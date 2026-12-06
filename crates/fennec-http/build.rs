@@ -87,6 +87,16 @@ fn main() {
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../..");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    // A run reruns into the OUT_DIR the last left: a copy that run kept of
+    // a file this one no longer reads would be held to the image build's
+    // tree all the same, and fail it naming a file nothing reads.
+    for made in ["read", "studio"] {
+        match std::fs::remove_dir_all(out.join(made)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("OUT_DIR/{made}: {e}"),
+        }
+    }
     // The copies of what it read, for the image build's check: the script's
     // own sources, which every run hangs on -- one without the feature too,
     // so that the check finds what it ran on -- then each file it gzips.
