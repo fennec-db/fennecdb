@@ -1095,13 +1095,13 @@ class Check:
         its pages, from its load's start or to the cut, read from the events
         its load wrote beside this one's. A gap past the interval and a
         median sync's own time (`SYNC_MEDIAN`), longer than pages come at
-        the median, is a sync of that tenant's late over the same instant. Each tenant has a file and a sync thread of its
-        own, so a stall in every tenant at once was held beneath them -- the
-        guest's disk, its journal or the host -- and one in this tenant
-        alone in its own path. A guest's check ends at its first failed
-        verdict, which left run 47588473610's other tenants unjudged at the
-        cut that failed; this line is read from their events, and judges
-        nothing."""
+        the median, is a sync of that tenant's late over the same instant.
+        Each tenant has a file and a sync thread of its own, so a stall in
+        every tenant at once was held beneath them -- the guest's disk, its
+        journal or the host -- and one in this tenant alone in its own path.
+        A guest's check ends at its first failed verdict, which left run
+        47588473610's other tenants unjudged at the cut that failed; this
+        line is read from their events, and judges nothing."""
         a = self.args
         _, where, lo, hi = longest
         mine = os.path.basename(named(a, "events", a.cut))
