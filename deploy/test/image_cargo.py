@@ -27,10 +27,14 @@ of the test's own as the Dockerfiles' is a cache mount:
   outputs made newer than it, as a clock set back between the two builds
   leaves them: that binary, its own sources unchanged, fails the check,
   which names the library it linked;
-- a workspace crate with a build script is refused, as a registry
-  crate's is unless the script names it and its version -- libc's at
-  the version Cargo.lock holds is taken, its compile held to its
-  record, and libc's at another refused.
+- a workspace crate's build script that leaves a copy of what it read
+  under its OUT_DIR (read/<path>), as fennec-http's does, is taken: a
+  file it reads changed in a tree older than the last build runs it
+  again, a run kept from other bytes fails naming the file, and a
+  script that leaves no copy is refused; a registry crate's is refused
+  unless the script names it and its version -- libc's at the version
+  Cargo.lock holds is taken, its compile held to its record, and libc's
+  at another refused.
 
 Each fails with its part taken out: times kept in the copy (`rsync -t`,
 COPY's way), the check, a unit's record kept only once the whole build
@@ -69,6 +73,27 @@ OLD = 1577836800
 # The libc whose build script tools/image-cargo.sh names, as Cargo.lock
 # holds it.
 LIBC = "0.2.189"
+
+
+# A workspace crate's build script as fennec-http's is: it reads a file
+# outside its crate, writes what it makes into its OUT_DIR, and leaves there
+# a copy of each file it read, at its path from the workspace's root.
+READING_SCRIPT = """use std::path::PathBuf;
+fn main() {
+    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let word = dir.join("../assets/word.txt");
+    println!("cargo:rerun-if-changed={}", word.display());
+    println!("cargo:rerun-if-changed=build.rs");
+    let body = std::fs::read(&word).unwrap();
+    std::fs::write(out.join("word.txt"), &body).unwrap();
+    for (from, bytes) in [("assets/word.txt", body), ("d/build.rs", std::fs::read(dir.join("build.rs")).unwrap())] {
+        let at = out.join("read").join(from);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+}
+"""
 
 
 def lib(n):
@@ -255,23 +280,50 @@ def main():
         code, out, err = build(tree)
         expect("the build after it", (code, out), (0, "5 three"), err)
 
-        # A build script: a workspace crate's is refused, its run unfollowed;
-        # a registry crate's -- libc's, as fennec-tls's ring and rustls have
-        # theirs -- is taken at the version the script names, its compile
-        # held to its record, and refused at any other. The registry is
-        # reached over the network, so these come last.
+        # A build script. A workspace crate's, reading a file outside its
+        # crate as fennec-http's reads the studio's, is taken when it leaves
+        # a copy of what it read, its run held to the context file by file;
+        # one leaving none is refused. A registry crate's -- libc's, as
+        # fennec-tls's ring and rustls have theirs -- is taken at the version
+        # the script names, its compile held to its record, and refused at
+        # any other. The registry is reached over the network, so these come
+        # last.
         write(tree, {
-            "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "e"]\n',
+            "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "e", "f"]\n',
             "d/Cargo.toml": '[package]\nname = "d"\nversion = "0.1.0"\nedition = "2021"\n',
-            "d/build.rs": "fn main() {}\n",
-            "d/src/main.rs": 'fn main() { println!("d"); }\n',
+            "d/build.rs": READING_SCRIPT,
+            "d/src/main.rs": ('fn main() { println!("d {}", '
+                              'include_str!(concat!(env!("OUT_DIR"), "/word.txt")).trim()); }\n'),
             "e/Cargo.toml": ('[package]\nname = "e"\nversion = "0.1.0"\nedition = "2021"\n'
                              '[dependencies]\nlibc = "=%s"\n' % LIBC),
             "e/src/main.rs": 'fn main() { println!("e {}", unsafe { libc::getpid() } > 0); }\n',
+            "f/Cargo.toml": '[package]\nname = "f"\nversion = "0.1.0"\nedition = "2021"\n',
+            "f/build.rs": "fn main() {}\n",
+            "f/src/main.rs": 'fn main() { println!("f"); }\n',
         })
         code, out, err = build(tree, "d")
-        expect("a workspace crate's build script",
-               (code, out, "has a build script" in err), (1, "", True), err)
+        expect("a workspace crate's build script that leaves what it read",
+               (code, out), (0, "d three"), err)
+        write(tree, {"assets/word.txt": "four\n"})
+        age(tree)
+        code, out, err = build(tree, "d")
+        expect("a file it reads changed in files older than the last build",
+               (code, out), (0, "d four"), err)
+        # Cargo's freshness lied to: the file the script read changed in the
+        # kept tree with an old time, the context alike, so cargo keeps the
+        # run made from the bytes before.
+        write(tree, {"assets/word.txt": "five\n"})
+        age(tree)
+        in_volume("printf 'five\\n' > /work/src/assets/word.txt && "
+                  "touch -t 202001010000 /work/src/assets/word.txt")
+        code, out, err = build(tree, "d")
+        named = "ran on other bytes than this build's: assets/word.txt" in err
+        expect("a build script's run kept from other bytes", (code, out, named), (1, "", True), err)
+        code, out, err = build(tree, "d")
+        expect("the build after it", (code, out), (0, "d five"), err)
+        code, out, err = build(tree, "f")
+        expect("a workspace crate's build script that leaves no copy of what it read",
+               (code, out, "left no copy of what it read" in err), (1, "", True), err)
         code, out, err = build(tree, "e")
         expect("a registry crate's build script", (code, out), (0, "e true"), err)
         write(tree, {"e/Cargo.toml": ('[package]\nname = "e"\nversion = "0.1.0"\n'

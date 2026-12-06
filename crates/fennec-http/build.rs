@@ -83,19 +83,19 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/gzip/deflate.rs");
     println!("cargo:rerun-if-changed=src/gzip/inflate.rs");
-    if std::env::var_os("CARGO_FEATURE_STUDIO").is_none() {
-        return;
-    }
     let manifest =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../..");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    // The copies of what it read, for the image build's check: the files
-    // this run took, and the script's own sources, which the run's output
-    // hangs on as much.
+    // The copies of what it read, for the image build's check: the script's
+    // own sources, which every run hangs on -- one without the feature too,
+    // so that the check finds what it ran on -- then each file it gzips.
     for own in ["build.rs", "src/gzip/deflate.rs", "src/gzip/inflate.rs"] {
         let body = read(&manifest.join(own));
         keep(&out, &format!("crates/fennec-http/{own}"), &body);
+    }
+    if std::env::var_os("CARGO_FEATURE_STUDIO").is_none() {
+        return;
     }
     let mut table = String::from(
         "// Written by build.rs: every file fennec studio is, as it is embedded.\n\
