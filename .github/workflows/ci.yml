@@ -114,7 +114,7 @@ jobs:
       # this job was a required check, a pull request green on its own took
       # crates/fennec-core/CLAUDE.md past 24 000 bytes once merged with main,
       # through the queue with this job red. Here for the quick answer.
-      - name: Each AGENTS.md is its CLAUDE.md under its own title; the root under 32 000 bytes, an area file under 24 000, each rule in one file and the root's index
+      - name: Each AGENTS.md is its CLAUDE.md under its own title; the root under 33 000 bytes, an area file under 24 000, each rule in one file and the root's index
         run: python3 tools/agents_md.py --check
 
       # docs/design/crates.md#zero-dependencies: only fennec-tls (rustls,
