@@ -66,7 +66,8 @@ VM=${VM:?}
 # Where the data disk's images and its write log are kept on the host: the
 # runner's disk with the rest ($VM), or a tmpfs (the hunt's memory arm).
 DISKS=${DISKS:-$VM}
-# TRACE nonempty: the server under strace in the guest (`serve`).
+# TRACE: `strace`, the server started under strace in the guest; `bpf`,
+# its syncs and sleeps timed by bpftrace beside it (syncs.bt); empty, none.
 TRACE=${TRACE:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 SHARED=$(cd "$HERE/../power-cut" && pwd)
@@ -454,6 +455,23 @@ keep() {
 # (2 229 a second against 3 552 untraced), a node's tenant 29 % fewer.
 TRACED=fdatasync,fsync,clock_nanosleep,nanosleep
 STRACE="strace -f --seccomp-bpf -qq -ttt -T -y -s 0 -e signal=none -e trace=$TRACED"
+# The server's syncs and sleeps from now on, by bpftrace in the guest
+# (syncs.bt), its lines sent out over a session of their own as they are
+# printed, on the guest's CLOCK_MONOTONIC (clock.py reads it against the
+# host's clock before each load).
+trace_bpf() {
+    local tag=$1 p i
+    p=$(gssh 'pgrep -x -o fennec-server')
+    setsid ssh "${SSHO[@]}" -p 2222 fennec@127.0.0.1 "exec sudo bpftrace -B line ci/syncs.bt $p" \
+        > "$VM/trace-$tag.log" 2>&1 < /dev/null &
+    for i in $(seq 1 60); do
+        grep -q '^Attaching' "$VM/trace-$tag.log" 2>/dev/null && break
+        sleep 0.5
+    done
+    sleep 2
+    say "TRACE server-$tag, pid $p: $(head -n 1 "$VM/trace-$tag.log")"
+}
+
 serve() {
     local tag=$1 t0 code sp run
     case $MODE in
@@ -465,7 +483,7 @@ serve() {
     esac
     t0=$(now)
     echo "$tag" > "$VM/serving"
-    if [ -n "$TRACE" ]; then
+    if [ "$TRACE" = strace ]; then
         run="${run/exec ci\/fennec-server/exec $STRACE -o /dev/fd/9 ci/fennec-server} 9>&2 2>&1"
         setsid ssh "${SSHO[@]}" -p 2222 fennec@127.0.0.1 \
             "FENNEC_HTTP_TOKEN=\$(cat ci/token); export FENNEC_HTTP_TOKEN; $run" \
@@ -488,6 +506,7 @@ serve() {
             sed "s/^/SERVER $tag: /" "$VM/server-$tag.log"
             grep -q -E '^(opened|serving tenants from): ' "$VM/server-$tag.log" ||
                 { echo "no \`opened:\` or \`serving tenants from:\` line"; return 1; }
+            [ "$TRACE" = bpf ] && trace_bpf "$tag"
             return 0
         fi
         sleep 1
@@ -576,11 +595,20 @@ fennec() {
         gssh 'chmod 600 ci/admin ci/repl'
     fi
     say "FENNEC $(gssh 'ci/fennec-server --version')"
-    if [ -n "$TRACE" ]; then
+    if [ "$TRACE" = strace ]; then
         gssh 'command -v strace >/dev/null' || gssh 'sudo apt-get install -y -qq strace >/dev/null'
         gssh "$STRACE -o /dev/null true" || { echo "strace refused its options"; return 1; }
         say "STRACE $(gssh 'strace -V | head -1'): $STRACE"
     fi
+    if [ "$TRACE" = bpf ]; then
+        gssh 'command -v bpftrace >/dev/null' ||
+            gssh 'sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bpftrace >/dev/null'
+        gscp "$HERE/syncs.bt" fennec@127.0.0.1:ci/
+        gssh 'sudo bpftrace -e "BEGIN { exit(); }"' >/dev/null || { echo "bpftrace does not run"; return 1; }
+        say "BPFTRACE $(gssh 'bpftrace --version')"
+        gssh sync
+    fi
+    say "SPECTRE $(gssh 'cd /sys/devices/system/cpu/vulnerabilities && grep -H . spec_store_bypass spectre_v2' | tr '\n' ' ')"
     say "ARM data disk and write log in $DISKS ($(findmnt -no FSTYPE,SOURCE -T "$DISKS" | tr '\n' ' '))${TRACE:+, the server traced}"
     # The data disk, made whole now: no lazy init writing the inode tables
     # or the journal behind the cuts.
@@ -807,6 +835,7 @@ power_cut() {
         return 1
     fi
     gssh 'p=$(pgrep -x -o fennec-server) && cd /proc/$p/task && for t in *; do echo "$t $(cat $t/comm)"; done' > "$VM/threads-$n.txt" 2>&1 || true
+    gssh 'p=$(pgrep -x -o fennec-server) && cd /proc/$p/fd && for f in *; do echo "$f $(readlink $f)"; done' > "$VM/fds-$n.txt" 2>&1 || true
     delay=$(python3 -c 'import random, sys; print(f"{random.Random(sys.argv[1]).uniform(float(sys.argv[2]), float(sys.argv[3])):.3f}")' \
         "$SEED-$n" "$WINDOW_LO" "$WINDOW_HI")
     say "CUT $n ($mode) ${delay}s into the writes (seed $SEED, a window of ${WINDOW_LO} to ${WINDOW_HI}s)"

@@ -1,0 +1,34 @@
+// hunt-sync-disk: the server's syncs and sleeps as the guest's kernel saw
+// them, every thread of the process named by $1, on CLOCK_MONOTONIC
+// (nsecs): the fsyncs and fdatasyncs by the descriptor each was given, and
+// each clock_nanosleep. A tracepoint per call of these alone; no thread
+// stops for it, as one traced by strace does.
+tracepoint:syscalls:sys_enter_fdatasync,
+tracepoint:syscalls:sys_enter_fsync
+/pid == $1/
+{
+    @s[tid] = nsecs;
+    @f[tid] = args->fd;
+}
+
+tracepoint:syscalls:sys_exit_fdatasync,
+tracepoint:syscalls:sys_exit_fsync
+/pid == $1 && @s[tid]/
+{
+    printf("sync %d %d %lu %lu %d\n", tid, @f[tid], @s[tid], nsecs, args->ret);
+    delete(@s[tid]);
+    delete(@f[tid]);
+}
+
+tracepoint:syscalls:sys_enter_clock_nanosleep
+/pid == $1/
+{
+    @n[tid] = nsecs;
+}
+
+tracepoint:syscalls:sys_exit_clock_nanosleep
+/pid == $1 && @n[tid]/
+{
+    printf("sleep %d %lu %lu\n", tid, @n[tid], nsecs);
+    delete(@n[tid]);
+}

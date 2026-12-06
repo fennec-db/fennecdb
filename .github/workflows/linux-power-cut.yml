@@ -2,8 +2,9 @@
 # request against main. Whose time a `--sync 250` sync's own time is on the
 # runner: the two `--sync 250` guests, each with its data disk and write log
 # on the runner's disk (`disk`) and in the host's memory (`mem`, a tmpfs),
-# every other thing the same, the server under strace in the guest timing
-# the calls its syncs make (vm.sh, TRACE). `cost: true` adds the disk arm
+# every other thing the same, bpftrace in the guest timing the calls the
+# server's syncs make (vm.sh, TRACE; strace's ptrace cost a third to a half
+# of the writes in runs 47663510875 and 47665565337). `cost: true` adds the disk arm
 # untraced, for what the tracing costs. Run by hand alone.
 name: linux power cut (sync disk hunt)
 
@@ -69,7 +70,7 @@ jobs:
         # `arm`: where the data disk's image and its write log are kept on
         # the host, the runner's disk or a tmpfs; `trace`: the server under
         # strace (vm.sh). One thing apart between a pair.
-        include: ${{ fromJSON(inputs.cost && '[{"id":"sync-250-disk","name":"ext4, --sync 250, disk","mode":"sync250","arm":"disk","trace":"1","tenants":""},{"id":"sync-250-mem","name":"ext4, --sync 250, memory","mode":"sync250","arm":"mem","trace":"1","tenants":""},{"id":"dir-sync-250-disk","name":"ext4, --sync 250, a node of four, disk","mode":"dir250","arm":"disk","trace":"1","tenants":"4"},{"id":"dir-sync-250-mem","name":"ext4, --sync 250, a node of four, memory","mode":"dir250","arm":"mem","trace":"1","tenants":"4"},{"id":"sync-250-disk-untraced","name":"ext4, --sync 250, disk, untraced","mode":"sync250","arm":"disk","trace":"","tenants":""},{"id":"dir-sync-250-disk-untraced","name":"ext4, --sync 250, a node of four, disk, untraced","mode":"dir250","arm":"disk","trace":"","tenants":"4"}]' || '[{"id":"sync-250-disk","name":"ext4, --sync 250, disk","mode":"sync250","arm":"disk","trace":"1","tenants":""},{"id":"sync-250-mem","name":"ext4, --sync 250, memory","mode":"sync250","arm":"mem","trace":"1","tenants":""},{"id":"dir-sync-250-disk","name":"ext4, --sync 250, a node of four, disk","mode":"dir250","arm":"disk","trace":"1","tenants":"4"},{"id":"dir-sync-250-mem","name":"ext4, --sync 250, a node of four, memory","mode":"dir250","arm":"mem","trace":"1","tenants":"4"}]') }}
+        include: ${{ fromJSON(inputs.cost && '[{"id":"sync-250-disk","name":"ext4, --sync 250, disk","mode":"sync250","arm":"disk","trace":"bpf","tenants":""},{"id":"sync-250-mem","name":"ext4, --sync 250, memory","mode":"sync250","arm":"mem","trace":"bpf","tenants":""},{"id":"dir-sync-250-disk","name":"ext4, --sync 250, a node of four, disk","mode":"dir250","arm":"disk","trace":"bpf","tenants":"4"},{"id":"dir-sync-250-mem","name":"ext4, --sync 250, a node of four, memory","mode":"dir250","arm":"mem","trace":"bpf","tenants":"4"},{"id":"sync-250-disk-untraced","name":"ext4, --sync 250, disk, untraced","mode":"sync250","arm":"disk","trace":"","tenants":""},{"id":"dir-sync-250-disk-untraced","name":"ext4, --sync 250, a node of four, disk, untraced","mode":"dir250","arm":"disk","trace":"","tenants":"4"}]' || '[{"id":"sync-250-disk","name":"ext4, --sync 250, disk","mode":"sync250","arm":"disk","trace":"bpf","tenants":""},{"id":"sync-250-mem","name":"ext4, --sync 250, memory","mode":"sync250","arm":"mem","trace":"bpf","tenants":""},{"id":"dir-sync-250-disk","name":"ext4, --sync 250, a node of four, disk","mode":"dir250","arm":"disk","trace":"bpf","tenants":"4"},{"id":"dir-sync-250-mem","name":"ext4, --sync 250, a node of four, memory","mode":"dir250","arm":"mem","trace":"bpf","tenants":"4"}]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -183,6 +184,7 @@ jobs:
             ${{ env.VM }}/cut-*.time
             ${{ env.VM }}/serving-*.txt
             ${{ env.VM }}/threads-*.txt
+            ${{ env.VM }}/fds-*.txt
             ${{ env.VM }}/standby.log
             ${{ env.VM }}/replay-*.log
             ${{ env.VM }}/files-*.txt
