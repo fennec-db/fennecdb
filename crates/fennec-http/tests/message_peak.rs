@@ -13,6 +13,8 @@
 //! writes it beside its file as it comes and loads it from there, `fennec
 //! backup`, sealed or not, and an archive's consolidation, which opens its
 //! end mapped and writes its image from a pin.
+//!
+//! And what a studio file's answer holds: no copy of the file.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -781,4 +783,67 @@ fn an_image_taken_slower_than_its_pace_is_ended_and_said_so() {
         "{end}"
     );
     eprintln!("an image of {len} bytes taken at 512 KiB a second: {end}");
+}
+
+/// A studio file's answer holds no copy of the file, whichever
+/// representation it sends: the gzip from where the binary embeds it, the
+/// identity from where the studio kept it once inflated
+/// (`studio::Answer`). A copy a request was a large allocation, which
+/// musl's malloc mapped and unmapped for the larger files every time, and
+/// more often once the identities it kept shared their sizes: a client
+/// taking no gzip was 2% under main
+/// (docs/design/http.md#the-studios-files-as-gzip).
+#[cfg(feature = "studio")]
+#[test]
+fn a_studio_file_is_answered_holding_no_copy_of_it() {
+    use fennec_http::http::{Method, Request};
+    use fennec_http::studio::{self, Studio, ASSETS};
+    let _alone = alone();
+    let studio = Studio::new(ASSETS, None).unwrap();
+    let file = ASSETS
+        .iter()
+        .filter(|a| a.gzip)
+        .max_by_key(|a| a.size)
+        .unwrap();
+    assert!(file.body.len() > 8192, "{}: {}", file.path, file.body.len());
+    for gzip in [false, true] {
+        let mut headers = vec![("Host".to_string(), "localhost".to_string())];
+        if gzip {
+            headers.push(("Accept-Encoding".to_string(), "gzip".to_string()));
+        }
+        let path = format!("/_studio/{}", file.path);
+        let req = Request {
+            method: Method::Get,
+            target: path.clone(),
+            path,
+            query: Vec::new(),
+            headers,
+            body: Vec::new(),
+            keep_alive: true,
+        };
+        let mut sent = Vec::with_capacity(file.size + 8192);
+        // The first answer taking no gzip inflates the file, once.
+        let answer = studio::handle(Some(&studio), &req);
+        answer.write(&mut sent, true, false).unwrap();
+        let first = std::mem::take(&mut sent);
+        let body = if gzip {
+            file.body.to_vec()
+        } else {
+            let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            std::fs::read(repo.join(file.from)).unwrap()
+        };
+        assert!(first.ends_with(&body), "gzip {gzip}: {}", file.path);
+        let size = body.len();
+        sent.reserve(first.len());
+        let held = peak_of(|| {
+            let answer = studio::handle(Some(&studio), &req);
+            answer.write(&mut sent, true, false).unwrap();
+        });
+        assert!(sent == first, "gzip {gzip}: the same answer again");
+        assert!(
+            held < 4096,
+            "gzip {gzip}: {} held {held} bytes, its body {size}",
+            file.path
+        );
+    }
 }

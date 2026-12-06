@@ -165,4 +165,10 @@ assert c.url == 'http://127.0.0.1:9'
 print('fennecdb imports')
 "
 
+# Each file under its ceiling, PyPI's two and npm's four (tools/size-budgets.json's
+# `assets`, docs/design/integrations.md#asset-ceilings): a package that packed
+# node_modules, a build directory or the module twice stops here, on the change
+# that did it, and packages.yml publishes nothing of a run that stops.
+"$python" "$root/tools/size_check.py" --of pypi,npm "$out/dist"
+
 ls -1 "$out/dist"

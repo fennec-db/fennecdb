@@ -315,6 +315,87 @@ nothing reaches a registry before the notes have had a read.
    ycsb's answers verified (docs/design/benchmarks.md#the-smoke-run). Not a
    required check either: `gh workflow run bench-smoke.yml --ref <the
    candidate's tag or branch>`, and wait for its four jobs.
+
+   **The assets' ceilings.** Before there is a draft, `release.yml`'s
+   `every asset under its ceiling` job (`sizes`) gathers what the builds
+   made and holds each file to the ceiling `tools/size-budgets.json`'s
+   `assets` gives its name (`tools/size_check.py`,
+   docs/design/integrations.md#asset-ceilings): its summary lists every
+   file with its bytes, its ceiling and the room left, then the files no
+   pattern holds. `publish` and `image-push` wait for it, so a run it
+   stops has written nothing -- no draft, no Go tag, no image -- and is
+   safe to look at for as long as it takes.
+   - *A file past its ceiling.* Read what it holds before the ceiling:
+     download the job's artifact (`gh run download <run> -n dist-<job>`)
+     and list it (`tar -tzvf`, `unzip -l`). An archive's ceiling moves
+     with the budgets CI holds its binaries to, and the archive by what
+     they pack to, so one past its ceiling most often holds something it
+     did not: debug info, a file twice, a directory too many. That is a
+     fix on `main` and the next tag (the next candidate, or the next patch
+     number): a tag is never moved. The room is not always the tenth:
+     bytes the binaries come to hold packed already move an archive and
+     its ceiling apart, and since the studio's files went into
+     `fennec-server` as gzip the archives measured are 7.1% to 7.7% under
+     theirs, where they were 8.6% to 9.2%
+     (docs/design/integrations.md#asset-ceilings). An archive past its
+     ceiling that lists only what it should is the next case.
+   - *The bytes are meant* (a new file in the archive, a library added):
+     the pull request that added them met no ceiling, where the archive
+     is one of the nine packed at a release alone -- the four tarballs of
+     the binaries, the `.deb`s and `.rpm`s, the web bundle: a file added
+     to an archive moves no figure its ceiling is scaled by. The other
+     seven CI packs on every change as a release packs them, and holds
+     each in the job that packed it, its table in the job's summary
+     (`windows (release zip)`'s two zips, `linux (C library)`'s two
+     tarballs, the mobile jobs' AAR and the XCFramework's two zips:
+     `size_check.py --of release --some`), so the pull request that grew
+     one of those met its ceiling and wrote it again there, and a tag's
+     run meets nothing of theirs CI did not. A ceiling is raised on
+     `main` by a pull request that writes the `"measured"` (and `"at"`)
+     the failure printed and says in its body what the bytes buy --
+     whoever grew the asset writes it, the owner merges it -- and a
+     release stopped by one takes the next tag. Never by taking the job
+     out of the run, the step out of its job or the file out of its
+     group.
+   - *A pattern with no file.* An asset is missing from what the builds
+     handed over, or was renamed and is in the summary's unheld list: its
+     pattern follows its name in the same pull request, as
+     `tools/release-verify.sh`'s list does (`tools/test_size_check.py`
+     holds one to the other). A branch's dispatch for a tag takes the
+     group in part and does not stop on it: there the summary says, under
+     an unheld file, the patterns that hold no file, one of which it may
+     have been renamed from.
+   - *An unheld file* stops nothing. Read the list at every release: a
+     file there went out under no ceiling, and gets a pattern before the
+     next one.
+
+   The registries' packages are held the same way before they are sent
+   (step 4): PyPI's, npm's and NuGet's by the scripts that pack them,
+   which CI runs on every change, so `packages.yml`'s `build` and
+   `nuget-pack` meet nothing CI did not; Maven Central's jar and AAR and
+   pub.dev's two in their own jobs, by the ceilings of the commit
+   `packages.yml` runs from. One of those past its ceiling at a release is
+   raised on `main` the same way, and the packages sent again:
+   `gh workflow run packages.yml --ref main -f tag=vX.Y.Z` (every registry
+   passes over what it has). But for the Flutter plugin: its ceiling is
+   `tools/flutter_archive_check.py`'s, which CI's Flutter job holds the
+   packed plugin to on every change and `pub` reads from the tag's own
+   tree as well, after `fennecdb` has gone to pub.dev, so a plugin past
+   it at a release is not sent by a dispatch from `main` and takes the
+   next version. The app's five downloads are held by
+   `desktop.yml`'s build jobs before they are kept (step 5): a job that
+   fails there attaches nothing, the ceiling or the app is fixed on `main`,
+   and the workflow is dispatched again.
+
+   To see the job stop a release without making one, once a tag has been
+   built by its own run: a branch off `main` with one `"measured"` under
+   `assets`, `release` lowered (the web bundle's to `400000`), pushed, and
+   `gh workflow run release.yml --ref <that branch> -f tag=vX.Y.Z-rc.N`.
+   The builds pass, `every asset under its ceiling` fails naming the file,
+   its bytes and the ceiling, and `publish the release`, `image (push)`,
+   `image (manifest)` and `image (latest)` are skipped; then the branch is
+   deleted. Never from a branch whose ceilings pass: that run goes on to
+   `publish` and `image-push` for the tag.
 4. Read the draft, then publish it, once step 3's run has passed
    `image (manifest)`, the job that makes the image's `X.Y.Z`:
    `gh release edit vX.Y.Z --draft=false` (with `--latest=false` where
@@ -1192,10 +1273,11 @@ first:
 4. In its body, against main:
    - `make wasm-sizes`, before and after: what each feature adds to the
      module and what leaving it out saves;
-   - the size report: CI's size job measures the module against the base,
-     each built by its own `rust-toolchain.toml` and named in the summary,
-     and `make size-report BIN=fennec-server` and `BIN=fennec`, run on main
-     and on the branch, the binaries' code by crate; a size the docs quote
+   - the size report: CI's size job measures the module, `fennec`,
+     `fennec-server` and the native library against the base, each side
+     built by its own `rust-toolchain.toml` and named in the summary, the
+     binaries' code by crate folded under its table (`make size-report
+     ALL=1 BASE=main` is the same report here); a size the docs quote
      that moved is written again, which `site/build.py` asks for under CI;
    - `make instr-compare`: the instructions a request costs, read over
      re-signed copies ([docs/design/benchmarks.md](docs/design/benchmarks.md#instruction-counts));

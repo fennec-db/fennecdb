@@ -204,6 +204,15 @@ jobs:
       - name: tools/size_budgets.py refuses a binary or a page's download past its budget or off it, and the file's entries pass
         run: python3 tools/test_size_budgets.py
 
+      # docs/design/integrations.md#asset-ceilings: release.yml, desktop.yml
+      # and packages.yml hold what they are about to publish to the file's
+      # `assets`. What that check refuses -- a file past its ceiling, a
+      # pattern no file matches -- and the file's own patterns, one for each
+      # asset tools/release-verify.sh lists and each package's file, are
+      # held here.
+      - name: tools/size_check.py refuses an asset or a package past its ceiling, and each asset has its one pattern
+        run: python3 tools/test_size_check.py
+
       # docs/design/benchmarks.md#the-night: every way a bench's figures
       # reach a results file is the one schema, a failed bench recording
       # nothing; and the judge of a release's night on synthetic rows -- a
@@ -1302,6 +1311,14 @@ jobs:
       - name: The zip, as release.yml makes it
         run: tools/windows-zip.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ${{ matrix.target }} dist
 
+      # docs/design/integrations.md#asset-ceilings: the zip under the ceiling
+      # tools/size-budgets.json's `assets` gives it, as release.yml's `sizes`
+      # holds it at a tag -- where a file added to the archive was first
+      # met, and cost a candidate's number. `--some`: one archive of the
+      # release's sixteen. Windows' runners name their Python `python`.
+      - name: The zip under its ceiling
+        run: python tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" dist
+
       - name: Installed through install.ps1 and run, as release.yml checks it before keeping it
         shell: pwsh
         run: |
@@ -1372,6 +1389,11 @@ jobs:
       - name: The tarball, as release.yml makes it
         run: tools/linux-ffi.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ${{ matrix.target }} dist
 
+      # Under its ceiling on the change that grows it, as the Windows zip
+      # above is (docs/design/integrations.md#asset-ceilings).
+      - name: The tarball under its ceiling
+        run: python3 tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" dist
+
       - name: Linked into a C program and run, here and on glibc 2.34, as release.yml checks it before keeping it
         run: tools/linux-ffi-check.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ${{ matrix.target }} dist
 
@@ -1397,33 +1419,76 @@ jobs:
             target/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # What a pull request does to the browser module against the branch it goes
-  # into, on the run's summary page: raw, gzip and brotli, the code by crate,
-  # module and part of the standard library, the ten functions that moved
-  # most -- and beside it the sizes of the build without the indexes, the
-  # test build `make wasm-lite` makes, which no package ships. A pull
-  # request is checked out as its merge, so the base is the merge's first
-  # parent. It fails nothing -- a size the docs quote is held by
-  # site/build.py in the test job.
+  # What a pull request does to the bytes that ship, against the branch it
+  # goes into, in one table on the run's summary page: the browser module
+  # raw, gzip and brotli, `fennec` and `fennec-server` for
+  # x86_64-unknown-linux-musl as the release's Linux tarball builds them,
+  # the native library an app links, what `npm pack` says @fennecdb/web
+  # unpacks to and studio's first load, each with the base's bytes and the
+  # difference -- and folded under it each build's own report: its code by
+  # crate, module and function, the ten functions that moved most, and the
+  # module without the indexes, the test build `make wasm-lite` makes, which
+  # no package ships (crates/fennec-wasm/size_report.py --all,
+  # docs/design/benchmarks.md#a-pull-requests-bytes). A pull request is
+  # checked out as its merge, so the base is the merge's first parent, and
+  # each side is built by its own rust-toolchain.toml. It fails on no size:
+  # a size the docs quote is held by site/build.py in the test job, a
+  # binary's budget by the build job. Its own errors fail it, a side that
+  # does not build or a module that is not the shipped one.
+  #
+  # Only on a pull request: nobody reads a summary in a merge group, and
+  # every entry of the queue would pay the thirteen builds. On
+  # ubuntu-latest, not the build job's ubuntu-24.04: the module's gzip and
+  # brotli are the test job's that way -- the report holds its module to
+  # the file `make wasm` builds, byte for byte, and the runner's brotli is
+  # 1.2.0 where 24.04 has 1.1.0 -- and a native build's bytes here are read
+  # against the base's from the same runner, never against the budget. No
+  # cache: the workspace's own crates and the LTO over them are 86% of a
+  # cold build's compile seconds (fennec-server's), which no cache holds;
+  # the crates from outside it are done 11 s into its 73, beside
+  # fennec-core, which takes longer than all of them; and their cache would
+  # be saved by a run of this job on main, which there is none of. Its
+  # first two runs took 4 min 3 s and 5 min 12 s (#766), the module alone
+  # 1.6 before it.
   size:
-    name: size (browser module)
+    name: size (against the base)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
-      - name: Install the pinned toolchain
-        run: rustup show
+      # The base's channel beside this tree's, as the perf job installs it:
+      # a pull request moving rust-toolchain.toml builds its base with the
+      # base's compiler, and here rather than by the first build to ask --
+      # four begin at once, each of which would have rustup install it.
+      # musl-tools is the C compiler ring's C is built with for musl. The
+      # report leaves out a figure whose tool is missing, for a machine
+      # without npm or brotli: here that fails the step.
+      - name: Install both sides' toolchains, the musl target, musl-tools and brotli
+        run: |
+          rustup show
+          rustc -V
+          rustup target add x86_64-unknown-linux-musl
+          base=$(git show HEAD^1:rust-toolchain.toml 2>/dev/null | sed -n 's/^channel *= *"\([^"]*\)".*/\1/p')
+          if [ -n "$base" ]; then
+            rustup toolchain install "$base" --profile minimal --target x86_64-unknown-linux-musl,wasm32-unknown-unknown
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-tools brotli
+          npm --version
+          brotli --version
 
-      - name: Measure the module against the base
+      # A profile of a side is a build beside the others, as many at once
+      # as the runner has cores: the six native builds first, each ending
+      # in one LTO of a core, the module's three a side beside the last,
+      # the head's once more as `make wasm` builds it.
+      - name: Six artifacts against the base
         env:
           BASE: ${{ github.base_ref }}
-        run: |
-          sudo apt-get install -y --no-install-recommends brotli
-          python3 crates/fennec-wasm/size_report.py HEAD^1 "$BASE"
+        run: python3 crates/fennec-wasm/size_report.py HEAD^1 "$BASE" --all --target x86_64-unknown-linux-musl --jobs "$(nproc)"
 
   # docs/design/benchmarks.md#the-gate: every workload of
   # crates/fennec-http/examples/gate.rs counted under callgrind in the
@@ -3148,6 +3213,12 @@ jobs:
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           integrations/kotlin/build-aar.sh dist-mobile
 
+      # The AAR a release attaches and Maven Central is sent, under its
+      # ceiling on the change that grows it and not first at a tag
+      # (docs/design/integrations.md#asset-ceilings).
+      - name: The AAR under its ceiling
+        run: python3 tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" dist-mobile
+
       # The Notes example over a Gradle composite build of integrations/kotlin
       # (FENNEC_LOCAL): the JVM CLI's smoke against the library built above,
       # then the Compose app built as an APK.
@@ -3304,6 +3375,14 @@ jobs:
       # and CocoaPods embeds.
       - name: Dynamic XCFramework and macOS's dylib (the Flutter plugin's)
         run: integrations/swift/build-xcframework.sh --dynamic --zip
+
+      # The two zips a release attaches, under their ceilings on the change
+      # that grows them and not first at a tag
+      # (docs/design/integrations.md#asset-ceilings). By their names, so
+      # that one renamed is a path that is not there and stops the job:
+      # given the folder, the other would be held and the run pass.
+      - name: The XCFramework's zips under their ceilings
+        run: python3 tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" integrations/swift/build/FennecFFI.xcframework.zip integrations/swift/build/FennecFFIDynamic.xcframework.zip
 
       # Package.swift takes the XCFramework just built; the sync tests
       # start a fennec-server, kill it and start it again, and the

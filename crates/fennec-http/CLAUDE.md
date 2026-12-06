@@ -297,10 +297,10 @@ or a proxy compressing it weakens the tag `If-Match` compares strongly.
 **[An answer past `--http-gzip` goes as gzip where its client takes it,
 never one carrying a tag.](../../docs/design/http.md#compressed-answers)**
 JSON, NDJSON or text that long says `Vary: Accept-Encoding`, gzipped where
-`gzip::wanted` (taken, the named client not local) and it shrinks, still one
-`writev`; never with an `ETag` or `no-transform`, nor a `HEAD`. A stream is
-one member, each event deflated alone and sync-flushed (`gzip::Stream`):
-nothing kept between events. The deflate is ours, no crate.
+`gzip::wanted` (taken, the named client not local) and it shrinks, in one
+`writev`; never with an `ETag` (but a studio file's) or `no-transform`, nor
+a `HEAD`. A stream is one member, each event deflated alone and sync-flushed
+(`gzip::Stream`), nothing kept between. Deflate is ours.
 
 **[Every HTTP dial takes HTTPS by its URL.](../../docs/design/http.md#dialing-https)**
 `https://host:port` -- a primary, a node, a region's router, the OTLP
