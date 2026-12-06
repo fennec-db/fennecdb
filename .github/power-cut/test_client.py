@@ -29,8 +29,12 @@ bound names on its `NODE` line which other tenants' pages stalled over the
 same instant -- all of them, as at run 47588473610's fourth cut, none, or
 some -- from their events alone, its verdict as it was, one with no write
 waiting over it not stalled but idle; within the bound, and for a file,
-there is no such line. The standard library alone, as
-client.py: ci.yml's fmt job runs it.
+there is no such line. Under `--sync always` the `LOST` lines say when the
+gone writes were answered against what the cut kept and the compacts about
+them: gone from the last compact's answer on, gone while a compact ran with
+later ones kept, rewrites taken alone, a spill taken or kept, and nothing
+said of a cut that kept every acknowledged write. The standard library
+alone, as client.py: ci.yml's fmt job runs it.
 """
 
 import argparse
@@ -54,13 +58,14 @@ CUT = 1
 class Rows:
     """The server after the cut: the rows of each collection it kept."""
 
-    def __init__(self, docs):
+    def __init__(self, docs, **others):
         self.docs = docs
+        self.others = others
 
     def rows(self, q, params=()):
         if q == "get docs":
             return list(self.docs)
-        return []
+        return list(self.others.get(q.split()[-1], []))
 
 
 def load(interval, own, until, stop=None, stall=None, slow=None, every=0.004, begin=0.0, pause=None):
@@ -582,6 +587,135 @@ class MidWrite(unittest.TestCase):
         bad = c(c.check.describe_load)
         self.assertTrue(has(bad, "landed between writes"), bad)
         self.assertIn("AFTER single puts", c.out.getvalue())
+
+
+def always(gone_from, gone_to=None, compacts=((2.0, 2.4), (2.85, None))):
+    """A cut under `--sync always` 3 s into a lane of single puts, one
+    answered every 10 ms, and `compacts` sent and answered (None: in flight
+    at the cut) at their seconds into the load: the events, and the rows the
+    cut kept -- every acknowledged write but those answered from `gone_from`
+    s to `gone_to` (to the cut if None)."""
+    cut_at = T0 + 3.0
+    killed = cut_at + 0.002
+    ev = [{"ev": "start", "cut": CUT, "t": T0}]
+    rows = []
+    for n in range(1, 300):
+        i = CUT * client.BASE + n
+        t = n / 100 + 0.0003
+        ev.append({"ev": "send", "op": "s", "q": n, "id": i, "t": round(T0 + t - 0.0003, 4)})
+        ev.append({"ev": "ack", "op": "s", "q": n, "status": 200, "seq": None, "t": round(T0 + t, 4)})
+        if not (gone_from <= t and (gone_to is None or t < gone_to)):
+            rows.append({"id": i, "w": "s", "c": CUT, "p": client.text("s", i, n=client.SINGLE_LEN)})
+    n = 300
+    ev.append({"ev": "send", "op": "s", "q": n, "id": CUT * client.BASE + n, "t": round(cut_at + 0.001, 4)})
+    for k, (sent, done) in enumerate(compacts, 10_001):
+        ev.append({"ev": "send", "op": "k", "q": k, "n": k - 10_000, "t": T0 + sent})
+        if done is not None:
+            ev.append({"ev": "ack", "op": "k", "q": k, "status": 200, "seq": None, "t": T0 + done})
+    return ev, rows, cut_at, killed
+
+
+class Always(unittest.TestCase):
+    """Under `--sync always` every acknowledged write gone is a finding, and
+    the check says when the gone ones were answered against what the cut
+    kept and the compacts about them: the line run 45255618401's fourth cut
+    lacked to tell its two readings apart."""
+
+    def check(self, ev, rows, cut_at, killed):
+        c = Cut(self, ev, cut_at, killed, sync_ms=0)
+        c.check.s = Rows(rows)
+        bad = c(c.check.describe_load, c.check.docs, c.check.answered)
+        return bad, c.out.getvalue()
+
+    def test_writes_answered_after_a_compact_answered_gone(self):
+        # The first reading's shape: everything answered after the last
+        # compact's answer gone, everything before it there.
+        bad, out = self.check(*always(2.4))
+        self.assertEqual(sum("was acknowledged and is gone" in b for b in bad), 60, bad)
+        self.assertIn("LOAD the last compact answered before the cut, q=10001: sent 1.000 s and answered 0.600 s before it, 60 writes acknowledged after its answer", out)
+        self.assertIn("LOST 60 acknowledged writes gone, answered 600 to 10 ms before the cut", out)
+        self.assertIn("LOST no acknowledged write answered after the oldest gone one is there; the last there was answered 610 ms before the cut: docs 10000239", out)
+        self.assertIn("LOST compact q=10001 sent 1000 ms before the cut, answered 600 ms before it: 0 gone writes answered while it ran, 60 after its answer", out)
+        self.assertIn("LOST compact q=10002 sent 150 ms before the cut, never answered: 15 gone writes answered while it ran, 0 after its answer", out)
+
+    def test_writes_answered_while_a_compact_ran_gone_and_later_ones_kept(self):
+        # Gone while the compact in flight ran, and kept after it: not a
+        # prefix, which the lines say.
+        bad, out = self.check(*always(2.0, 2.4, compacts=((1.9, 2.5),)))
+        self.assertEqual(sum("was acknowledged and is gone" in b for b in bad), 40, bad)
+        self.assertIn("LOST 40 acknowledged writes gone, answered 1000 to 610 ms before the cut", out)
+        self.assertIn("LOST 60 acknowledged writes answered after the oldest gone one are there, the last answered 10 ms before the cut", out)
+        self.assertIn("LOST compact q=10001 sent 1100 ms before the cut, answered 500 ms before it: 40 gone writes answered while it ran, 0 after its answer", out)
+
+    def test_rewrites_taken_alone_are_said(self):
+        # One churn document rewritten every 10 ms, the cut keeping the
+        # version answered with the compact: its 59 later rewrites are gone,
+        # a finding on the version it holds, where `gone` is never reached;
+        # the version it holds was answered before them.
+        cut_at, base = T0 + 3.0, CUT * client.BASE
+        ev = [{"ev": "start", "cut": CUT, "t": T0}]
+        for n in range(1, 300):
+            ev.append({"ev": "send", "op": "c", "q": n, "id": 7, "v": base + n, "t": T0 + n / 100 - 0.0003})
+            ev.append({"ev": "ack", "op": "c", "q": n, "status": 200, "seq": None, "t": T0 + n / 100})
+        ev.append({"ev": "send", "op": "c", "q": 300, "id": 7, "v": base + 300, "t": cut_at + 0.001})
+        ev.append({"ev": "send", "op": "k", "q": 10_001, "n": 1, "t": T0 + 2.0})
+        ev.append({"ev": "ack", "op": "k", "q": 10_001, "status": 200, "seq": None, "t": T0 + 2.4})
+        c = Cut(self, ev, cut_at, cut_at + 0.002, sync_ms=0)
+        c.check.s = Rows([], churn=[{"id": 7, "v": base + 240, "p": client.text("c", 7, base + 240, n=client.CHURN_LEN)}])
+        bad = c(c.check.describe_load, c.check.docs, c.check.churn, c.check.answered)
+        out = c.out.getvalue()
+        self.assertEqual(bad, [f"churn 7 holds version {base + 240}, and only ['{base + 299}', '{base + 300}'] may be there"])
+        self.assertIn(f"LOST 59 acknowledged writes gone, answered 590 to 10 ms before the cut: the oldest churn 7 version {base + 241} (q=241)", out)
+        self.assertIn(f"LOST no acknowledged write answered after the oldest gone one is there; the last there was answered 600 ms before the cut: churn 7 version {base + 240} (q=240)", out)
+        self.assertIn("LOST compact q=10001 sent 1000 ms before the cut, answered 600 ms before it: 0 gone writes answered while it ran, 59 after its answer", out)
+
+    def spills(self, ev, held, *spills):
+        """`spills` sent and answered (None: in flight) at their seconds into
+        the load, after `ev`'s; the spill's 40 documents at the `held`th."""
+        base = CUT * client.BASE
+        for n, (sent, done) in enumerate(spills, 1):
+            ev.append({"ev": "send", "op": "x", "q": 20_000 + n, "v": base + n, "t": T0 + sent})
+            if done is not None:
+                ev.append({"ev": "ack", "op": "x", "q": 20_000 + n, "status": 200, "seq": None, "t": T0 + done})
+        v = base + held
+        return [{"id": i, "v": v, "p": client.text("x", i, v, n=client.SPILL_LEN)} for i in range(1, client.SPILL_DOCS + 1)]
+
+    def test_a_spill_taken_is_said(self):
+        ev, rows, cut_at, killed = always(2.4, compacts=())
+        spill = self.spills(ev, 1, (1.0, 1.5), (2.0, 2.5), (2.8, None))
+        c = Cut(self, ev, cut_at, killed, sync_ms=0)
+        c.check.s = Rows(rows, spill=spill)
+        bad = c(c.check.describe_load, c.check.docs, c.check.spill, c.check.answered)
+        out = c.out.getvalue()
+        self.assertTrue(has(bad, "the spill holds version 10000001, and only ['10000002', '10000003'] may be there"), bad)
+        self.assertIn("LOST 61 acknowledged writes gone, answered 600 to 10 ms before the cut", out)
+        self.assertIn("LOST spill q=20002 sent 1000 ms before the cut, answered 500 ms before it: 11 gone writes answered while it ran, 50 after its answer", out)
+
+    def test_a_spill_kept_after_writes_gone_is_said(self):
+        # Not a prefix: the spill answered after the oldest gone write is
+        # there.
+        ev, rows, cut_at, killed = always(2.4, compacts=())
+        spill = self.spills(ev, 2, (1.0, 1.5), (2.0, 2.5), (2.8, None))
+        c = Cut(self, ev, cut_at, killed, sync_ms=0)
+        c.check.s = Rows(rows, spill=spill)
+        c(c.check.describe_load, c.check.docs, c.check.spill, c.check.answered)
+        self.assertIn("LOST 1 acknowledged writes answered after the oldest gone one are there, the last answered 500 ms "
+                      "before the cut: spill version 10000002 (q=20002)", c.out.getvalue())
+
+    def test_a_cut_that_kept_every_acknowledged_write_says_nothing_lost(self):
+        bad, out = self.check(*always(9.0))
+        self.assertEqual(bad, [])
+        self.assertNotIn("LOST", out)
+
+    def test_answered_is_asked_under_sync_always_only(self):
+        # `run` calls it where a write was gone and no window applies.
+        ev, rows, cut_at, killed = always(2.4)
+        c = Cut(self, ev, cut_at, killed, sync_ms=0)
+        c.check.s = Rows(rows)
+        c.check.probe = lambda: None
+        with contextlib.redirect_stdout(c.out), self.assertRaises(SystemExit):
+            c.check.run()
+        self.assertIn("LOST 60 acknowledged writes gone", c.out.getvalue())
 
 
 class Standby(unittest.TestCase):

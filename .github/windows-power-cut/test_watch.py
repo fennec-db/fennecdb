@@ -632,6 +632,7 @@ if "load" in args:
         f.write('{"ev": "ack"}\\n')
 elif os.environ.get("CHECK") == "fail":
     print("BAD single put 40001229 acknowledged and gone")
+    print("LOST 1 acknowledged writes gone, answered 96 to 96 ms before the cut")
     print(f"VERDICT cut {cut} {args[args.index('--label') + 1]} FAIL")
     sys.exit(1)
 else:
@@ -657,6 +658,7 @@ else:
         os.mkdir(os.path.join(rig, "power-cut"))
         self.script = os.path.join(rig, "windows-power-cut", "vm.sh")
         shutil.copy(os.path.join(self.HERE, "vm.sh"), self.script)
+        shutil.copy(os.path.join(self.HERE, "ntfs.ps1"), os.path.join(rig, "windows-power-cut"))
         with open(os.path.join(rig, "windows-power-cut", "watch.py"), "w") as f:
             f.write(self.WATCH.format(here=self.HERE, proc=proc))
         with open(os.path.join(rig, "power-cut", "client.py"), "w") as f:
@@ -832,6 +834,14 @@ class Cut(Rig):
                    '    "echo ok") echo ok ;;\n'
                    '    "dir /b"*) printf "t.fennec\\r\\nt.fennec.lock\\r\\n" ;;\n'
                    '    tar*) [ "${TAR:-ok}" = ok ] || { echo "tar: files.tgz: Cannot write" >&2; exit 1; } ;;\n'
+                   # ntfs.ps1 as the command line: what it was sent kept, and
+                   # what NTFS would say of the files, or nothing.
+                   '    "powershell -NoProfile -EncodedCommand "*)\n'
+                   '        printf %s "${last##* }" | base64 -d | iconv -f UTF-16LE -t UTF-8 > "$VM/ntfs-sent.ps1"\n'
+                   '        [ "${NTFS:-ok}" = ok ] || exit 1\n'
+                   '        printf "FILE t.fennec 4096 bytes, created x, written x, File ID is 0x0000000000000000000b000000000173\\r\\n"\n'
+                   '        printf "JOURNAL Next Usn         : 0x000000000017ff10\\r\\n"\n'
+                   '        printf \'USN 1530320,"t.fennec",16,0x0000e103,"Rename: new name","12/6/2026 13:07:58"\\r\\n\' ;;\n'
                    '    *"--sync always") echo $$ >> "$VM/pids"; echo "opened: t.fennec, 5 collections"; exec sleep 120 ;;\n'
                    '    *"--http 127.0.0.1:0") echo "error: t.fennec: it is open already" ;;\n'
                    'esac',
@@ -907,7 +917,38 @@ disk.join(60)
         return done, self.read("summary.txt")
 
     def kept(self):
-        return sorted(os.listdir(os.path.join(self.vm, "evidence")))
+        """What the cut kept of the files it left; what NTFS says of them is
+        kept at every check (`ntfs`)."""
+        return sorted(f for f in os.listdir(os.path.join(self.vm, "evidence")) if not f.startswith("ntfs-"))
+
+    def ntfs(self):
+        return sorted(f for f in os.listdir(os.path.join(self.vm, "evidence")) if f.startswith("ntfs-"))
+
+    def test_a_cut_keeps_what_ntfs_says_of_the_files_it_left(self):
+        """ntfs.ps1, its comments left out, is what the guest runs; what it
+        says is kept and its files and last records are in the log."""
+        done, said = self.cut()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("NTFS cut 3-plain: 1 journal records name t.fennec*, their last 12 below; t.fennec is "
+                      "0x0000000000000000000b000000000173", said)
+        self.assertIn('NTFS cut 3-plain: USN 1530320,"t.fennec",16,0x0000e103,"Rename: new name"', done.stdout)
+        self.assertIn("TIMING cut3_plain_ntfs=", said)
+        self.assertEqual(self.ntfs(), ["ntfs-3-plain.txt"])
+        with open(os.path.join(self.HERE, "ntfs.ps1")) as f:
+            script = "".join(line for line in f if not line.startswith("#"))
+        self.assertEqual(self.read("ntfs-sent.ps1"), script)
+        self.assertIn("fsutil usn readjournal C: csv", script)
+
+    def test_what_ntfs_says_not_read_is_the_rigs_own_after_a_pass(self):
+        """As files that do not come out: the verdict said, then exit 3."""
+        done, said = self.cut(NTFS="fail")
+        self.assertEqual(done.returncode, 3, done.stdout)
+        first = said.index("RIG what NTFS says of the files cut 3-plain left was not read whole")
+        verdict = said.index("VERDICT cut 3 plain PASS")
+        last = said.index("RIG cut 3 passed its check, above, and the files it left, or what NTFS says of them, "
+                          "were not taken out of the guest (3-plain-ntfs)")
+        self.assertLess(first, verdict)
+        self.assertLess(verdict, last)
 
     def test_a_cut_that_passes_keeps_no_file(self):
         done, said = self.cut()
@@ -923,6 +964,7 @@ disk.join(60)
         done, said = self.cut(CHECK="fail")
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("BAD single put 40001229 acknowledged and gone", said)
+        self.assertIn("LOST 1 acknowledged writes gone, answered 96 to 96 ms before the cut", said)
         self.assertIn("VERDICT cut 3 plain FAIL", said)
         self.assertIn("KEPT the files cut 3-plain left, before the server opened them: "
                       "evidence/files-3-plain.tar.gz, ", said)
@@ -935,9 +977,9 @@ disk.join(60)
         self.assertEqual(done.returncode, 3, done.stdout)
         first = said.index("RIG the files cut 3-plain left were not taken out of the guest (the guest's tar failed)")
         verdict = said.index("VERDICT cut 3 plain PASS")
-        last = said.index("RIG cut 3 passed its check, above, and the files it left were not taken out of the "
-                          "guest (3-plain): the verdict stands. This failure is the rig's own, and says nothing "
-                          "of fennec-server.")
+        last = said.index("RIG cut 3 passed its check, above, and the files it left, or what NTFS says of them, "
+                          "were not taken out of the guest (3-plain): the verdict stands. This failure is the "
+                          "rig's own, and says nothing of fennec-server.")
         self.assertLess(first, verdict)
         self.assertLess(verdict, last)
         self.assertNotIn("KEPT", said)

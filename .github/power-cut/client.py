@@ -33,7 +33,13 @@ still unsynced at the cut: that cut held it to the window (below), and a
 write is in flight there for well under a millisecond, so a kill may find
 every writer between two writes by chance.
 `--commit` makes what it found the state the next cut is held to. The token
-is read from --token-file, never printed.
+is read from --token-file, never printed. Under `--sync always` every
+acknowledged write gone is a finding, and the check says when the gone ones
+were answered -- how long before the cut, whether one answered after the
+oldest is there, and each compact and spill about them, sent and answered
+(`LOST`, `Check.answered`) -- and at every cut when the last compact before
+it was answered (`LOAD`): run 45255618401's fourth cut said only that 85
+were gone (docs/design/windows.md#the-power-cut).
 
 `--sync-ms 250` holds a server under `--sync 250`, which answers a write
 before it is on disk, to what that promises instead: a thread more reads
@@ -669,6 +675,13 @@ class Check:
         self.lost = []
         # Acknowledged writes the cut kept: (the change it landed as, what).
         self.kept = []
+        # Under `--sync always`, the acknowledged writes the cut took -- each
+        # a finding, or a rewrite or a spill after the version a finding
+        # refused (`took`) -- and those it kept: (when its answer came, q,
+        # what), for `answered` to set against the compacts and spills
+        # around the cut.
+        self.gone_acked = []
+        self.kept_acked = []
 
     def fail(self, what):
         self.bad.append(what)
@@ -716,6 +729,8 @@ class Check:
             self.probe()
             if self.sync:
                 self.window()
+            elif self.gone_acked:
+                self.answered()
             if a.replica_url:
                 self.replica_after()
         except SystemExit as e:
@@ -769,6 +784,14 @@ class Check:
                     print(f"INFLIGHT {names[e['op']]} q={q}, sent as QEMU was killed")
                 else:
                     print(f"AFTER {names[e['op']]} q={q}, tried {e['t'] - self.killed:.3f} s after the cut")
+            done = [(self.acked[q]["t"], q) for q in self.acked if self.sent[q]["op"] == "k" and self.acked[q]["t"] <= self.cut_at]
+            if done:
+                t, q = max(done)
+                after = sum(1 for e in self.acked.values() if e["t"] > t and self.sent[e["q"]]["op"] in "sbicx")
+                print(
+                    f"LOAD the last compact answered before the cut, q={q}: sent {self.cut_at - self.sent[q]['t']:.3f} s "
+                    f"and answered {self.cut_at - t:.3f} s before it, {after} writes acknowledged after its answer"
+                )
             if not flight:
                 # Under `--sync <ms>` a write is in flight for well under a
                 # millisecond, so a kill may find every writer between two
@@ -831,10 +854,15 @@ class Check:
             self.fail(f"{what} was handed over by /_changes as on disk and is gone")
         elif acked and not self.sync:
             self.fail(f"{what} was acknowledged and is gone")
+            self.gone_acked.append((self.acked[e["q"]]["t"], e["q"], what))
 
     def kept_ack(self, e, what):
-        if e["q"] in self.acked and self.acked[e["q"]].get("seq") is not None:
-            self.kept.append((self.acked[e["q"]]["seq"], what))
+        a = self.acked.get(e["q"])
+        if a is None:
+            return
+        self.kept_acked.append((a["t"], e["q"], what))
+        if a.get("seq") is not None:
+            self.kept.append((a["seq"], what))
 
     def docs(self):
         committed = {int(k): v for k, v in self.state["docs"].items()}
@@ -916,6 +944,7 @@ class Check:
             allowed = versions[floor:]
             if v not in allowed:
                 self.fail(f"churn {i} holds version {v}, and only {sorted(map(str, allowed))} may be there")
+                self.took(mine, versions, v, f"churn {i}")
                 continue
             at = versions.index(v, floor)
             for e in mine[at:]:
@@ -949,15 +978,36 @@ class Check:
         v = rows[0].get("v") if rows else None
         if v not in allowed:
             self.fail(f"the spill holds version {v}, and only {sorted(map(str, allowed))} may be there")
+            self.took(mine, versions, v, "spill")
         else:
             at = versions.index(v, floor)
             for e in mine[at:]:
                 self.gone(e, f"spill version {e['v']}", False)
+            if at > 0:
+                self.kept_ack(mine[at - 1], f"spill version {v}")
         for r in rows:
             if r.get("p") != text("x", r["id"], r.get("v"), n=SPILL_LEN):
                 self.fail(f"spill {r['id']} version {r.get('v')} is not whole")
         print(f"SPILL version {v}, all {len(rows)} documents of {SPILL_LEN >> 10} KiB whole; may be {sorted(map(str, allowed))}")
         return v
+
+    def took(self, mine, versions, v, what):
+        """One writer's versions of a document -- a churn document, the
+        spill -- held at one older than the last acknowledged: one finding,
+        the version refused, and `gone` never reached. Under `--sync always`
+        each acknowledged write after the version it holds is one the cut
+        took, and the one it holds one it kept, for the `LOST` lines
+        (`answered`): run 47655139461's fourth cut took 19 rewrites among
+        its 74 writes, and its lines counted 55. A version none of these
+        wrote places nothing; none there, the cut took every write."""
+        if self.sync or (v is not None and v not in versions):
+            return
+        at = versions.index(v) if v in versions else 0
+        for e in mine[at:]:
+            if e["q"] in self.acked:
+                self.gone_acked.append((self.acked[e["q"]]["t"], e["q"], f"{what} version {e['v']}"))
+        if at > 0:
+            self.kept_ack(mine[at - 1], f"{what} version {v}")
 
     def idem(self):
         committed = set(self.state["idem"])
@@ -1017,6 +1067,57 @@ class Check:
             f"{len(flight)} in flight; {replayed} answered Idempotent-Replayed"
         )
         return sorted(committed | {e["k"] for e in mine})
+
+    def answered(self):
+        """Under `--sync always`, when the acknowledged writes the cut took
+        were answered, against what it kept and the compacts and spills
+        about them -- the `LOST` lines. Run 45255618401's fourth cut took 85
+        and its check said only that, which left two readings standing:
+        writes answered after a compact's swap, in a file the cut un-named,
+        and writes answered while the compact in flight wrote its image,
+        never handed to the disk (docs/design/windows.md#the-power-cut).
+        The host's clock throughout: each answer as it came, the cut just
+        before `kill -9`."""
+        cut = self.cut_at
+        if cut is None or not self.gone_acked:
+            return
+        gone = sorted(self.gone_acked)
+        old, new = gone[0], gone[-1]
+        print(
+            f"LOST {len(gone)} acknowledged writes gone, answered {(cut - old[0]) * 1000:.0f} to "
+            f"{(cut - new[0]) * 1000:.0f} ms before the cut: the oldest {old[2]} (q={old[1]}), the newest {new[2]} (q={new[1]})"
+        )
+        later = sorted(k for k in self.kept_acked if k[0] > old[0])
+        if later:
+            print(
+                f"LOST {len(later)} acknowledged writes answered after the oldest gone one are there, "
+                f"the last answered {(cut - later[-1][0]) * 1000:.0f} ms before the cut: {later[-1][2]} (q={later[-1][1]})"
+            )
+        else:
+            kept = max(self.kept_acked, default=None)
+            print(
+                "LOST no acknowledged write answered after the oldest gone one is there"
+                + (f"; the last there was answered {(cut - kept[0]) * 1000:.0f} ms before the cut: {kept[2]} (q={kept[1]})" if kept else "")
+            )
+        # Each compact and spill that ran, or was answered, from a second
+        # before the oldest gone write: when it was sent and answered, and
+        # how many of the gone writes were answered while it ran and after
+        # its answer.
+        names = {"k": "compact", "x": "spill"}
+        for q in sorted(self.sent):
+            e = self.sent[q]
+            if e["op"] not in names or e["t"] > self.killed:
+                continue
+            done = self.acked.get(q, {}).get("t")
+            if done is not None and done < old[0] - 1.0:
+                continue
+            during = sum(1 for g in gone if e["t"] <= g[0] and (done is None or g[0] <= done))
+            after = sum(1 for g in gone if done is not None and g[0] > done)
+            print(
+                f"LOST {names[e['op']]} q={q} sent {(cut - e['t']) * 1000:.0f} ms before the cut, "
+                + (f"answered {(cut - done) * 1000:.0f} ms before it" if done is not None else "never answered")
+                + f": {during} gone writes answered while it ran, {after} after its answer"
+            )
 
     def probe(self):
         i = self.args.cut * 10 + (1 if self.args.label == "plain" else 2)

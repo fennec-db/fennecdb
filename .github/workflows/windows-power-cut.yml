@@ -20,7 +20,8 @@
 # drill whose report is not whole. What a failure is read from is
 # kept ninety days (`power-cut-logs`): a guest that did not arrive leaves
 # the monitor's and the host's state (stall-*.txt), a cut that failed the
-# files it left (evidence/).
+# files it left (evidence/), and every check what NTFS said of them -- each
+# file's id and the change journal's renames (ntfs.ps1).
 #
 # About half an hour, so never on a pull request and not a required check:
 # by hand, weekly, and on a push to main that touches the durability code --
@@ -189,7 +190,9 @@ jobs:
       # and the state of one that did not arrive, QEMU's stderr, the
       # client's record of every write and each check, the server's output,
       # and the files a failed cut left as they were before the server
-      # opened them: never the token, the disks or the write logs. Ninety
+      # opened them, with what NTFS said of them at every check (their ids
+      # and the journal's records): never the token, the disks or the write
+      # logs. Ninety
       # days, the longest a public repository keeps: run 45255618401's seven
       # were over before its failure was read.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

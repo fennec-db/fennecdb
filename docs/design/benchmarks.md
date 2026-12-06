@@ -4656,7 +4656,7 @@ at the base's, 178.1 or 178.5 a run, pooled: with 53 calls an op on both
 sides, only 231 a call would bring it to +1%. `perf (instructions)` stayed
 a check no merge required until the corrected workflow had a green run on
 main (the holdout's, 43709604383); since 2026-11-21 it is required, one of
-the 38 checks every merge group passes, `size (browser module)` and
+the 38 checks every merge group passes, `size (against the base)` and
 `sanitize` left out, and `miri` since #731 ([conventions.md](conventions.md#reruns)).
 
 Those runs were the compiler's the gate built with then, 1.99.1. The third
@@ -5911,3 +5911,176 @@ default features, which ship nowhere and whose rows the table had. What a
 page downloads -- the browser module, its two test builds, the client and
 studio's first load -- is held in the same file by the test job, which
 measures it (`browser`, [browser-module.md](browser-module.md#the-modules-bytes-held)).
+
+## A pull request's bytes
+
+**A pull request's size job writes one table: six artifacts, each in bytes
+at its head, at its base, and the difference.** `size (against the base)`
+(`ci.yml`; `size_report.py --all`, and `make size-report ALL=1 BASE=main`
+is the same report on a desk) builds both sides of the merge -- the base is
+its first parent -- and writes to the run's summary:
+
+- the browser module, raw, `gzip -9` and `brotli -q 11`;
+- `fennec` and `fennec-server` for `x86_64-unknown-linux-musl`, the
+  release's Linux tarball, each stripped;
+- the native library's shared file for `x86_64-unknown-linux-gnu`, with
+  `jni`, as `integrations/ffi-sizes.sh` builds the row the docs quote;
+- what `npm pack` says `@fennecdb/web` unpacks to (`unpackedSize`);
+- studio's first load as `fennec-server` sends it, by `site/build.py`'s
+  count (`studio_gz_bytes`).
+
+Folded under the table is each build's own report: the module's code by
+where it is written, the functions that moved and the two test builds, and
+each native build's sections, the files it holds whole and its code by
+crate, module and function -- what `make size-report BIN=... BASE=...`
+prints. The job fails on nothing but its own errors -- a tool missing, a
+side that does not build, a module that is not the shipped one (below):
+the budgets stay the build job's and the test job's
+([above](#binary-sizes)).
+
+Why a table. A reviewer learned what a change cost from five places, one of
+which had a base: this job's module report. The binaries were in the build
+job's summary against `measured`, a figure as old as its last writing; the
+native library in the two mobile jobs', against nothing; the package's
+unpacked size and studio's first load in no summary. And a budget passes
+whatever stays under it: 25 pull requests landed a percent in a day with no
+run in which anybody read it ([above](#binary-sizes)). A size cost is
+measured and justified a pull request at a time, and this is where one is
+read.
+
+How each figure is counted.
+
+- The module is built once with its function names, for its code by where
+  it is written, and with its custom sections dropped it is the file `make
+  wasm` builds, byte for byte: its gzip and brotli are the test job's and
+  the docs'. The names are kept by `-Cstrip=debuginfo` given as a flag after
+  the profile's own, never by the profile. Cargo hashes a profile into the
+  name of every crate's symbols and a target's flags not, and rustc orders a
+  build's functions by those names: the module built under
+  `CARGO_PROFILE_WASM_STRIP=debuginfo`, the report's until #766, was the
+  shipped one's length with 116 408 of its 872 411 bytes elsewhere, its gzip
+  361 888 where `make wasm`'s file is 361 819 and its brotli 299 189 for
+  299 226 (one tree, on an M1 and in run 47640731857's size and test jobs).
+  `--all` builds the head's module once more as the Makefile's `wasm` does
+  and fails unless the two are one file (`as_shipped`; 9.8 s on an M1), so
+  a Cargo that takes a target's flags into those names too is found by the
+  pull request that brings it; the base's is read beside it from the same
+  kind of build. Where the caller's environment has `RUSTFLAGS`, which
+  Cargo reads in place of every config, the flag goes after them. Rejected:
+  the table's rows read off a stripped build of each side, two builds more
+  where the check is one, and the folded report then of another file than
+  the table's.
+- A native build keeps its symbols and is stripped by `strip --strip-all`,
+  as `BIN=` builds it: the file is within a fraction of a KB of the
+  profile's own strip, and the same build gives the code by crate. A file is
+  laid out a page at a time, so the row carries what its code moved by: a
+  change of a few hundred bytes reads `0` for the file and `its code +212`
+  beside it. Data that moved under a page -- a file it holds whole, a table
+  -- is in its folded report alone.
+- The difference of a compressed size -- the module's gzip and brotli,
+  studio's gzip -- inside 0.3 KB is marked as noise, the report's allowance
+  for the layout of the bytes. A count of bytes as they are -- the module's
+  raw, a stripped file, the package's sum -- is never marked: nothing moves
+  one but a change, and 200 bytes a pull request is the creep the table is
+  for.
+- Each side is built by its own `rust-toolchain.toml`, the native builds
+  too, where `BIN=... BASE=...` builds a base by the head's release: a pull
+  request that moves the pin is weighed with the compiler it brings, and the
+  summary names both.
+- The package is packed dry (`npm pack --dry-run --json`) in a copy of
+  `web/` laid out as `make wasm` leaves it -- the module just measured as
+  its `fennec.wasm`, the collation and zone tables beside it -- so neither
+  tree is written to and a module another build left in `web/` is not the
+  one counted. `test_size_report.py` holds the list of what is copied to the
+  Makefile's recipe.
+- Studio's first load is counted by the head's `site/build.py` over either
+  tree: a pull request changing the rule is not read as one changing the
+  studio. The rule is what the server sends
+  ([http.md](http.md#the-studios-files-as-gzip)), so it is the head's build
+  script (`crates/fennec-http/build.rs`) run over each tree's files, the
+  base's too, whatever script or compressor the base has: the row is what
+  the change to the studio's files weighs, and a change of the compressor
+  reads `0` in it, both sides being the head's gzip -- that one moves
+  `fennec-server`'s row, and the test job holds the figure itself to its
+  budget. The summary says so under its table: the row's label, "as
+  `fennec-server` sends it", is the head's column, and the base's is not
+  what the base's server sent. A file the script lists and the base lacks
+  is the pull request's own, the case the row is for: where the base's page
+  does not name it, the base is counted by what it has -- an empty file
+  stands in the count's folder for the script to read, and is no entry of
+  what is added up -- so a view fetched as it opens reads `0` and a module
+  added to the first load reads its bytes. A base the head's script does not count -- one whose
+  page names a file the script does not list, or one the base does not
+  hold where the script reads it, as a pull request taking a module out or
+  moving one between `studio/` and `web/` leaves it -- has no figure: the
+  log says which tree and which file, the row reads `--`, and nothing
+  fails. So it reads on a machine with no `rustc`.
+
+That a bigger binary shows. `test_size_report.py` holds the table over
+figures and no build: each artifact's row, the noise mark at 307 bytes and
+not at 308, a file's `0` beside `its code +212`, and `--all` over stand-ins
+for the builds, a native build grown 1 500 bytes in the head's tree read in
+its row and in its crate's. And once over two built trees, on an M1
+(2026-12-06, `make size-report ALL=1 BASE=HEAD`, the tree holding a scratch
+change never committed: a 20 000-byte string in `Error`'s `Display` behind
+a branch, 639 bytes of comment in `studio/app.js`): the module +20 170 raw,
++17 980 gzip and +15 062 brotli, over the commit's 361 819 and 299 226, the
+shipped module's; `fennec` +33 024 and the library +33 024, two of Mach-O's
+16 KB pages; `fennec-server` 0, its padding taking the change, with `its
+code +8 512` beside it and its report naming `__TEXT,__const` +20 480 and
+`studio/app.js` +639 among the files it holds; the package +20 170;
+studio's first load +645. That run was before the studio's files went into
+the server as gzip (#767): the first load was then each file gzipped by
+Python, and `app.js` a file the server held whole. Since, the row is what
+the server sends, and the report finds of the studio only its two fonts
+among the files a build holds whole.
+
+What it costs. The job that measured the module alone took a median of 98 s
+over seven runs (2026-12-05 and 06, 84 to 105 s): six module builds one
+after another, about 13 s each with its three compressions. The table is
+thirteen builds: three native ones and the module's three a side, and the
+head's module once more as it ships. One at a time, cold, the twelve took
+433 s on that M1 and the thirteenth 9.8. In CI a profile of a side is a
+build beside the others (`--jobs`, the runner's four cores): Cargo locks a
+target directory by profile, the three native builds are on three profiles,
+and each ends in one LTO of a core; the six native builds begin first, the
+module's three a side run beside the last of them, the head's a fourth. The
+job's first run (47652658717, #766, nothing cached) took 4 min 3 s: 21 s to
+install the musl target and musl-tools, 3 min 36 s for the twelve builds it
+then ran and what is read off them -- 2.4 minutes a pull request's run more
+than before, of its about 170 job-minutes. Its second (47654795092, the
+same twelve on another runner) took 5 min 12 s, 4 min 42 s of it the
+builds. The bound is 10 minutes by the workflow's rule over the two: twice
+their median is 9 min 15 s, the slower plus two 7 min 12 s; a median past
+5 minutes moves it to 15.
+On that merge commit the build job, on ubuntu-24.04 with the profile's own
+strip, measured `fennec` at 5 164 016 bytes and `fennec-server` at
+8 735 568; this job, on ubuntu-latest's 26.04, 5 164 008 and 8 747 848: 8
+bytes and 12 280 (0.14%) apart, another runner's C compiler and linker and
+another strip, which is why a native build's bytes are read here against
+the base's and a budget in the build job's summary.
+
+No cache. One cold `fennec-server` build, by crate (`cargo build --timings`,
+that M1): 73.5 s, of whose 112.6 compile seconds the crates from outside
+the workspace are 15.3 (14%) and done 11.0 s in, beside `fennec-core`'s
+24.0; the binary's LTO alone is 42.1. A cache of the outside crates would
+shorten nothing on the path that decides the build's time, and the
+workspace's own crates are newer than any cache. It would also need a run
+of this job on main to save it -- a pull request's caches are its own
+ref's -- and main runs no size job. Nor does the build job's cache serve:
+its crates are built with the profile's strip, a profile of its own to
+Cargo, and for ubuntu-24.04's compiler.
+
+Rejected: a comment on the pull request, which needs a `pull-requests:
+write` token where every job only reads, and which a fork's run could not
+write; a run in a merge group, where nobody reads a summary and every entry
+of the queue would pay the thirteen builds; ubuntu-24.04, the build job's
+runner, on which the module's brotli would be 1.1.0's where the test job
+and the docs hold 1.2.0's -- a native build's bytes here are read against
+the base's from the same runner, never against the budget; building the
+binaries as the release does, stripped by the profile, which gives the
+budget's exact bytes and no code by crate, or both builds a side for
+both; skipping the builds of a change that reaches none, as the gate's
+`reaches` skips its counting -- a rule that is wrong once reports no
+difference for a change that made one; and failing on a difference, which
+is the budgets' work, with a figure to write when one is passed.

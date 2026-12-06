@@ -2480,12 +2480,19 @@ impl Router {
                 }
                 Some(&"_shard") => answer(&mut out, Route::Shard, self.cors(self.admin(&req))),
                 // The studio's files go without, as a node's do: pages
-                // opened, never fetched from another origin.
-                Some(&"_studio") => answer(
-                    &mut out,
-                    Route::Other,
-                    fennec_http::studio::handle(self.cfg.studio.as_deref(), &req),
-                ),
+                // opened, never fetched from another origin. Written as
+                // `answer` writes, the file from where it is kept rather
+                // than copied into the answer (`studio::Answer`).
+                Some(&"_studio") => {
+                    let studio = fennec_http::studio::handle(self.cfg.studio.as_deref(), &req);
+                    fennec_http::audit::http(&req, studio.resp.status, peer);
+                    metrics::counted(Route::Other, studio.resp.status);
+                    let sent = studio
+                        .write(&mut out, req.keep_alive, req.method == Method::Head)
+                        .is_ok();
+                    metrics::timed(Route::Other, arrived.elapsed());
+                    sent && req.keep_alive
+                }
                 Some(&"_metrics") => {
                     answer(&mut out, Route::Metrics, self.cors(self.metrics(&req)))
                 }
@@ -4013,6 +4020,7 @@ impl Router {
             history: None,
             version: None,
             no_transform: false,
+            vary_encoding: false,
         }
     }
 
