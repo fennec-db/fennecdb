@@ -278,6 +278,34 @@ take_files() {
     say "TIMING cut${tag/-/_}_files_out=$(( $(now) - t0 ))s $(( $(stat -c %s "$out") >> 10 ))KiB"
 }
 
+# What NTFS says of the files a cut left, before the server opens them
+# (ntfs.ps1): each file's id and times, and the change journal's records
+# naming the database's files -- which say whether the name names the image
+# the last compact renamed in or the file before it, the reading run
+# 45255618401 could not make. evidence/ntfs-<tag>.txt at every check, kept
+# whatever its verdict (the cuts before a failed one are what it is read
+# against), its files, the journal's state and its last records in the log.
+# Evidence as take_files' is: a record that is not made is a `RIG` line,
+# the check run all the same, and the step the rig's own failure after a
+# check that passes (`untaken`).
+take_ntfs() {
+    local out=$VM/evidence/ntfs-$1.txt t0
+    t0=$(now)
+    mkdir -p "$VM/evidence"
+    # Sent as the command line itself, its comments left out (UTF-16LE,
+    # base64: 1.6 KB of cmd's 8 KB), nothing copied into the guest for it.
+    if ! gssh "powershell -NoProfile -EncodedCommand $(grep -v '^#' "$HERE/ntfs.ps1" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n')" |
+            tr -d '\r' > "$out" || ! grep -q '^FILE t\.fennec ' "$out" || ! grep -q '^USN ' "$out"; then
+        UNTAKEN="$UNTAKEN $1-ntfs"
+        say "RIG what NTFS says of the files cut $1 left was not read whole (ntfs.ps1, $(wc -l < "$out" | tr -d ' ') lines in evidence/ntfs-$1.txt): its check goes on without it."
+        return 1
+    fi
+    grep -E '^(FILE|JOURNAL (Usn Journal ID|Next Usn|Maximum Size))' "$out" | sed "s/^/NTFS cut $1: /" || true
+    say "NTFS cut $1: $(grep -c '^USN ' "$out") journal records name t.fennec*, their last 12 below; t.fennec is $(sed -n 's/^FILE t\.fennec .*File ID is //p' "$out")"
+    grep '^USN ' "$out" | tail -n 12 | sed "s/^/NTFS cut $1: /" || true
+    say "TIMING cut${1/-/_}_ntfs=$(( $(now) - t0 ))s"
+}
+
 keep() {
     if [ -s "$VM/evidence/files-$1.tar.gz" ]; then
         say "KEPT the files cut $1 left, before the server opened them: evidence/files-$1.tar.gz, $(stat -c %s "$VM/evidence/files-$1.tar.gz") bytes"
@@ -291,7 +319,7 @@ keep() {
 # cut's evidence takes is broken, and a green run would not show it.
 untaken() {
     [ -n "$UNTAKEN" ] || return 0
-    say "RIG cut $1 passed its check, above, and the files it left were not taken out of the guest (${UNTAKEN# }): the verdict stands. This failure is the rig's own, and says nothing of fennec-server."
+    say "RIG cut $1 passed its check, above, and the files it left, or what NTFS says of them, were not taken out of the guest (${UNTAKEN# }): the verdict stands. This failure is the rig's own, and says nothing of fennec-server."
     exit 3
 }
 
@@ -417,10 +445,12 @@ boot_check() {
     # What the cut left beside the file: its lock, and the image a compact
     # it stopped was writing (`.beside`, which the server's open below
     # removes). Windows keeps no sync log (docs/design/windows.md, decision
-    # 3), so nothing else.
+    # 3), so nothing else. Taken out of the guest before the server opens
+    # them, and what NTFS says of them.
     gssh 'dir /b C:\d' | tr -d '\r' | grep -v '^$' > "$VM/files-$n-$label.txt"
     say "FILES cut $n $label: $(tr '\n' ' ' < "$VM/files-$n-$label.txt")"
     take_files "$n-$label" || true
+    take_ntfs "$n-$label" || true
     if grep -v -x -E 't\.fennec|t\.fennec\.lock|t\.fennec\.beside' "$VM/files-$n-$label.txt"; then
         echo "a file the server does not keep is beside the database"
         keep "$n-$label"
