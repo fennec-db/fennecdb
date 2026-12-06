@@ -180,7 +180,7 @@ arguments and what each needs.</p>
 <tr><td><a href="benchmarks-requests.html">Concurrency and requests</a></td><td><code>make concurrency-bench</code>, <code>make recon-bench</code>, <code>make growth-bench</code>, <code>make roundtrip-bench</code>, <code>make requests-bench</code>, <code>make load-bench</code>; <code>make pgvector-up</code> first for PostgreSQL's side of the last two, which are skipped without it</td></tr>
 <tr><td><a href="benchmarks-text.html">Text search</a></td><td><code>make search-bench</code>, <code>make fuzzy-bench</code>, <code>make beir</code></td></tr>
 <tr><td><a href="benchmarks-vector.html">Vector search</a></td><td><code>make compare</code>, <code>make scale-bench</code>, <code>make bench</code>, <code>make sweep</code>, <code>make quant-bench</code>; <code>make pgvector-up</code> first for pgvector's side</td></tr>
-<tr><td><a href="benchmarks-size.html">Size and memory</a></td><td><code>make small</code>, <code>make wasm-sizes</code>, <code>make size-report</code>, <code>make wasm-speed</code>, <code>make wasm-exact-speed</code>, <code>make browser-speed</code>, <code>make memory</code>, <code>make capacity-bench</code> (in Docker)</td></tr>
+<tr><td><a href="benchmarks-size.html">Size and memory</a></td><td><code>make small</code>, <code>make wasm-sizes</code>, <code>make size-report</code>, <code>make wasm-speed</code>, <code>make wasm-exact-speed</code>, <code>make browser-speed</code>, <code>make memory</code>; <code>crates/fennec-bench/ycsb/run-capacity.sh</code> for what a connection and a tenant cost, in Docker</td></tr>
 </tbody>
 </table>
 </div>
