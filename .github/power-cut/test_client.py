@@ -27,8 +27,9 @@ the last sync, or a sync behind, passes, and one lacking what was on disk
 2 s before the cut fails. A node's tenant whose wait passed the window's
 bound names on its `NODE` line which other tenants' pages stalled over the
 same instant -- all of them, as at run 47588473610's fourth cut, none, or
-some -- from their events alone, its verdict as it was; within the bound,
-and for a file, there is no such line. The standard library alone, as
+some -- from their events alone, its verdict as it was, one with no write
+waiting over it not stalled but idle; within the bound, and for a file,
+there is no such line. The standard library alone, as
 client.py: ci.yml's fmt job runs it.
 """
 
@@ -383,14 +384,17 @@ class Window(unittest.TestCase):
 
 class Node(unittest.TestCase):
     """The NODE line, a node's tenant's: over the stretch it waited longest
-    through, past the window's 650 ms, each other tenant's longest gap
-    between pages, read from the events beside its own. Run 47588473610's
-    fourth cut stalled all four tenants' syncs at one tick, pages 957 to
-    1 097 ms apart, and the check of `a` failed first, the others unjudged."""
+    through, past the window's 650 ms, each other tenant's longest wait for
+    a page, read from the events beside its own by the rule its own are
+    read by. Run 47588473610's fourth cut stalled all four tenants' syncs at
+    one tick, pages 957 to 1 097 ms apart, and the check of `a` failed
+    first, the others unjudged."""
 
-    def cut(self, stall=None, others=None, name="a"):
-        ev, rows, cut_at, killed = load(0.25, 0.008, 8.0, stall=stall)
-        c = Cut(self, ev, cut_at, killed, name=name, others={t: load(0.25, 0.008, 8.0, stall=s)[0] for t, s in (others or {}).items()})
+    def cut(self, stall=None, others=None, name="a", stop=None):
+        """`others`: each other tenant's stall, or its load's arguments."""
+        ev, rows, cut_at, killed = load(0.25, 0.008, 8.0, stall=stall, stop=stop)
+        kw = {t: s if isinstance(s, dict) else {"stall": s} for t, s in (others or {}).items()}
+        c = Cut(self, ev, cut_at, killed, name=name, others={t: load(0.25, 0.008, 8.0, **k)[0] for t, k in kw.items()})
         return c, c.window(rows), c.out.getvalue()
 
     def test_a_stall_every_tenant_met_at_once_is_the_nodes(self):
@@ -413,6 +417,31 @@ class Node(unittest.TestCase):
         c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": (6.0, 7.2), "c": (4.0, 5.2), "d": None})
         self.assertIn("1 of 3 past 350 ms", out)
         self.assertIn(": c late with it", out)
+
+    def test_another_tenant_with_no_write_waiting_is_not_late(self):
+        # `b` wrote nothing over `a`'s stall and `c` began again inside it,
+        # their syncers on time: the gaps between their pages, 1.5 and 1.0 s,
+        # are idle, as a tenant's own are (`GAP_CEILING`), and only `d`'s
+        # stalled sync is late with `a`'s.
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": {"pause": (3.75, 5.5)}, "c": {"pause": (3.75, 4.9)}, "d": (4.0, 5.2)})
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("b 0, c 258, d 1230 ms, 1 of 3 past 350 ms", out)
+        self.assertIn(": d late with it", out)
+
+    def test_a_wait_past_the_interval_and_a_median_sync_is_late(self):
+        # One sync of `b`'s 150 ms slower than its own: within the window's
+        # 650 ms and the ceiling, and a sync late over the same instant.
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": {"slow": {4.5: 0.158}}, "c": None, "d": None})
+        self.assertIn("b 408, c 258, d 258 ms, 1 of 3 past 350 ms", out)
+        self.assertIn(": b late with it", out)
+
+    def test_a_wait_to_the_cut_is_read_too(self):
+        # `a`'s syncer and `b`'s and `c`'s stopped 1.5 s before the cut.
+        c, bad, out = self.cut(stop=6.5, others={"b": {"stop": 6.5}, "c": {"stop": 6.5}, "d": None})
+        self.assertIn("its longest wait 1700 ms from the last page to the cut", out)
+        self.assertIn("b 1700, c 1700, d 258 ms, 2 of 3 past 350 ms", out)
+        self.assertIn(": b and c late with it", out)
 
     def test_no_node_line_within_the_bound_nor_for_a_file(self):
         # Its syncs on time, whatever the others met; a file's check reads
