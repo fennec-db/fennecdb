@@ -147,6 +147,17 @@ class Ranges:
         self.lo[i:j] = [a]
         self.hi[i:j] = [b]
 
+    def apart(self, a, b):
+        """How many sectors lie between [a, b) and the nearest range, or
+        None where there is none."""
+        i = bisect.bisect_right(self.lo, a)
+        gaps = []
+        if i > 0:
+            gaps.append(max(a - self.hi[i - 1], 0))
+        if i < len(self.lo):
+            gaps.append(max(self.lo[i] - b, 0))
+        return min(gaps) if gaps else None
+
     def covers(self, x):
         i = bisect.bisect_right(self.lo, x) - 1
         return i >= 0 and x < self.hi[i]
@@ -269,6 +280,7 @@ def held(log, disk, base=None, mapped=None, out=print):
     flushes_after = lambda i: len(flushes) - bisect.bisect_right(flushes, i)
     writes_after = lambda i: len(writes) - bisect.bisect_right(writes, i)
     missing = sum(1 for k in kinds.values() if k in ("earlier", "before"))
+    listed = runs([(x, i) for x, i, _ in differ])
     tally = {}
     for k in kinds.values():
         tally[k] = tally.get(k, 0) + 1
@@ -281,7 +293,7 @@ def held(log, disk, base=None, mapped=None, out=print):
         firsts = [writes_after(i) + 1 for _, i, _ in differ]
         fl = [flushes_after(i) for _, i, _ in differ]
         head += (
-            f"; {len(differ)} differ ({by}), last written by the {nth(min(firsts))} to {nth(max(firsts))} write from the "
+            f"; {len(differ)} differ ({by}) in {len(listed)} runs, last written by the {nth(min(firsts))} to {nth(max(firsts))} write from the "
             f"log's end, {min(fl)} to {max(fl)} flushes after them"
         )
     else:
@@ -299,7 +311,6 @@ def held(log, disk, base=None, mapped=None, out=print):
         except (OSError, ValueError, KeyError, TypeError) as e:
             # The map is a reading beside the verdict, never its condition.
             out(f"MAP the image's map was not read ({type(e).__name__}): its depths are not given")
-    listed = runs([(x, i) for x, i, _ in differ])
     # The most recently written first: a loss shows as a run of the last
     # writes before the cut.
     listed.sort(key=lambda r: (-r[2], r[0]))
@@ -309,6 +320,13 @@ def held(log, disk, base=None, mapped=None, out=print):
             f"DIFFER disk sector {a} +{n}: last written by entry {i + 1} (the {nth(writes_after(i) + 1)} write from the "
             f"log's end, {flushes_after(i)} flushes after it); the image holds {' and '.join(what)}"
         )
+        # Bytes newer than the log's are a write in flight at the kill,
+        # never logged: one of a stream the log goes on with after its
+        # flush lies beside the writes logged there (run 47679685767's
+        # fourth cut: 31 runs of 128 KiB, `other`, 2 408 flushes back).
+        gap = again.apart(a, a + n)
+        if gap is not None:
+            line += f"; {gap} sectors from the nearest write after the flush"
         if extents is not None:
             line += f"; the map's depth there {depth_of(extents, a, a + n)}"
         out(line)
