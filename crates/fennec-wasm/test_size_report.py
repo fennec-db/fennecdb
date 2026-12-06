@@ -866,6 +866,17 @@ class All(unittest.TestCase):
         self.assertIn("### `fennec-ffi`, `--profile ffi`, for `x86_64-unknown-linux-gnu`, against `main`", text)
         self.assertIn("### Without the indexes (`make wasm-lite`), and without any feature, against `main`", text)
 
+    def test_the_base_s_first_load_is_said_to_be_the_head_s_script_s_count(self):
+        # The row's label is the head's column: the base's is not what the
+        # base's server sends, and the summary is read without the docs.
+        text, _, _ = self.report()
+        said = ("Studio's first load is counted by this tree's build script (`crates/fennec-http/build.rs`) "
+                "over each side's files: `main`'s is not what its own server sends, and a change of how the "
+                "files are packed reads 0 in that row and moves `fennec-server`'s. ")
+        self.assertIn(said, text[text.index("| artifact |"):text.index("<details>")])
+        alone, _, _ = self.report(base=None)
+        self.assertNotIn("Studio's first load is counted", alone)
+
     def test_the_same_builds_are_no_difference(self):
         text, _, _ = self.report(grown=100)
         got = rows(text[text.index("| artifact |"):].split("\n\n")[0])

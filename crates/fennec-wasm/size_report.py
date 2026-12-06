@@ -1485,6 +1485,12 @@ def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.r
                 "docs quote. " if with_jni else "")
              + ("A compressed size moves by up to 0.3 KB with the layout of the bytes alone, and a difference "
                 "inside that is marked as noise. " if base else "")
+             # The row's label is the head's column. On the pull request
+             # that embedded the files as gzip, the base's read 76 955
+             # where its server sent 238 740.
+             + ("Studio's first load is counted by this tree's build script (`crates/fennec-http/build.rs`) "
+                f"over each side's files: `{called}`'s is not what its own server sends, and a change of how "
+                "the files are packed reads 0 in that row and moves `fennec-server`'s. " if base else "")
              + "Nothing here fails: the budgets are the build job's and the test job's "
              "(`tools/size-budgets.json`).\n\n")
     against = f", against `{called}`" if base else ""

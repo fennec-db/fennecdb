@@ -6002,7 +6002,9 @@ How each figure is counted.
   the change to the studio's files weighs, and a change of the compressor
   reads `0` in it, both sides being the head's gzip -- that one moves
   `fennec-server`'s row, and the test job holds the figure itself to its
-  budget. A file the script lists and the base lacks is the pull request's
+  budget. The summary says so under its table: the row's label, "as
+  `fennec-server` sends it", is the head's column, and the base's is not
+  what the base's server sent. A file the script lists and the base lacks is the pull request's
   own, the case the row is for: where the base's page does not name it, the
   base is counted by what it has -- an empty file stands in the count's
   folder for the script to read, and is no entry of what is added up -- so
