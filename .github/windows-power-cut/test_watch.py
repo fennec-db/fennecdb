@@ -632,6 +632,7 @@ if "load" in args:
         f.write('{"ev": "ack"}\\n')
 elif os.environ.get("CHECK") == "fail":
     print("BAD single put 40001229 acknowledged and gone")
+    print("LOST 1 acknowledged writes gone, answered 96 to 96 ms before the cut")
     print(f"VERDICT cut {cut} {args[args.index('--label') + 1]} FAIL")
     sys.exit(1)
 else:
@@ -963,6 +964,7 @@ disk.join(60)
         done, said = self.cut(CHECK="fail")
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("BAD single put 40001229 acknowledged and gone", said)
+        self.assertIn("LOST 1 acknowledged writes gone, answered 96 to 96 ms before the cut", said)
         self.assertIn("VERDICT cut 3 plain FAIL", said)
         self.assertIn("KEPT the files cut 3-plain left, before the server opened them: "
                       "evidence/files-3-plain.tar.gz, ", said)

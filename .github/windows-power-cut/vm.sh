@@ -469,12 +469,13 @@ boot_check() {
         return 1
     fi
     t0=$(now)
-    # A failed check's verdict and findings reach the summary too: under
-    # `set -e` a `check | tee` ended the step before they were copied.
+    # A failed check's verdict, findings and when the writes it found gone
+    # were answered (`LOST`) reach the summary too: under `set -e` a
+    # `check | tee` ended the step before they were copied.
     if ! "${CLIENT[@]}" check --cut "$n" --label "$label" --cut-time "$(tr '\n' ' ' < "$VM/cut-$n.time")" $commit \
             > "$VM/check-$n-$label.log" 2>&1; then
         cat "$VM/check-$n-$label.log"
-        grep -E '^(VERDICT|BAD|RIG)' "$VM/check-$n-$label.log" >> "$VM/summary.txt" || true
+        grep -E '^(VERDICT|BAD|RIG|LOST|LOAD|INFLIGHT)' "$VM/check-$n-$label.log" >> "$VM/summary.txt" || true
         keep "$n-$label"
         return 1
     fi

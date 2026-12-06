@@ -644,9 +644,11 @@ class Check:
         self.lost = []
         # Acknowledged writes the cut kept: (the change it landed as, what).
         self.kept = []
-        # Under `--sync always`, the acknowledged writes the cut took, each a
-        # finding, and those it kept: (when its answer came, q, what), for
-        # `answered` to set against the compacts and spills around the cut.
+        # Under `--sync always`, the acknowledged writes the cut took -- each
+        # a finding, or a rewrite or a spill after the version a finding
+        # refused (`took`) -- and those it kept: (when its answer came, q,
+        # what), for `answered` to set against the compacts and spills
+        # around the cut.
         self.gone_acked = []
         self.kept_acked = []
 
@@ -911,6 +913,7 @@ class Check:
             allowed = versions[floor:]
             if v not in allowed:
                 self.fail(f"churn {i} holds version {v}, and only {sorted(map(str, allowed))} may be there")
+                self.took(mine, versions, v, f"churn {i}")
                 continue
             at = versions.index(v, floor)
             for e in mine[at:]:
@@ -944,6 +947,7 @@ class Check:
         v = rows[0].get("v") if rows else None
         if v not in allowed:
             self.fail(f"the spill holds version {v}, and only {sorted(map(str, allowed))} may be there")
+            self.took(mine, versions, v, "spill")
         else:
             at = versions.index(v, floor)
             for e in mine[at:]:
@@ -955,6 +959,24 @@ class Check:
                 self.fail(f"spill {r['id']} version {r.get('v')} is not whole")
         print(f"SPILL version {v}, all {len(rows)} documents of {SPILL_LEN >> 10} KiB whole; may be {sorted(map(str, allowed))}")
         return v
+
+    def took(self, mine, versions, v, what):
+        """One writer's versions of a document -- a churn document, the
+        spill -- held at one older than the last acknowledged: one finding,
+        the version refused, and `gone` never reached. Under `--sync always`
+        each acknowledged write after the version it holds is one the cut
+        took, and the one it holds one it kept, for the `LOST` lines
+        (`answered`): run 47655139461's fourth cut took 19 rewrites among
+        its 74 writes, and its lines counted 55. A version none of these
+        wrote places nothing; none there, the cut took every write."""
+        if self.sync or (v is not None and v not in versions):
+            return
+        at = versions.index(v) if v in versions else 0
+        for e in mine[at:]:
+            if e["q"] in self.acked:
+                self.gone_acked.append((self.acked[e["q"]]["t"], e["q"], f"{what} version {e['v']}"))
+        if at > 0:
+            self.kept_ack(mine[at - 1], f"{what} version {v}")
 
     def idem(self):
         committed = set(self.state["idem"])
