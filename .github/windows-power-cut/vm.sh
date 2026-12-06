@@ -449,12 +449,14 @@ lost_disk() {
 # fails. Run 47655139461's plain disk failed and nothing said what it was;
 # booted, its overlay is no longer what the kill left.
 imaged() {
-    local n=$1 disk=$2 code=0
+    local n=$1 disk=$2 code=0 t0
+    t0=$(now)
     mkdir -p "$VM/held"
     qemu-img check "$disk" > "$VM/held/qcow-$n.txt" 2>&1 || code=$?
     # 3 is leaked clusters, what a kill leaves of allocations it cut short.
     echo "qemu-img check exited $code" >> "$VM/held/qcow-$n.txt"
     qemu-img map --output=json "$disk" > "$VM/held/map-$n.json" 2> "$VM/held/map-$n.err" || true
+    say "TIMING cut${n}_imaged=$(( $(now) - t0 ))s map=$(( $(stat -c %s "$VM/held/map-$n.json") >> 10 ))KiB"
 }
 
 # The plain disk of cut N as the kill left it, held to the log its boot kept
