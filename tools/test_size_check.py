@@ -4,10 +4,12 @@ its bytes and the ceiling, and one at it passed; a file matching no pattern
 printed as unheld and passed; a pattern matching no file refused, but where
 the run says it has only some; a file two patterns match held to both; an
 empty directory refused either way; a ceiling moving with the figure its
-entry names; then the repository's own file: its patterns held to the
-assets `tools/release-verify.sh --assets` lists and to the ten packages'
-files as the workflows name them, one each, and every entry's measurement
-under its own ceiling.
+entry names; the two runs release.yml's `sizes` makes, as it spells them,
+over a release's files: the tag's own, whole and by `release`'s patterns
+alone, and a branch's dispatch, of a tag's fewer; then the repository's own
+file: its patterns held to the assets `tools/release-verify.sh --assets`
+lists and to the ten packages' files as the workflows name them, one each,
+and every entry's measurement under its own ceiling.
 
     python3 tools/test_size_check.py
 """
@@ -17,6 +19,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +46,23 @@ GROUPS = {
     },
 }
 TARBALL, WEB = "fennec-v1.2.3-x86_64-unknown-linux-musl.tar.gz", "fennec-web-v1.2.3.tar.gz"
+
+
+def listed(tag):
+    """`{asset: kind}` of a release, as tools/release-verify.sh lists it."""
+    sh = shutil.which("dash") or shutil.which("sh")
+    got = subprocess.run([sh, os.path.join(HERE, "release-verify.sh"), "--assets", tag],
+                         capture_output=True, text=True, timeout=60)
+    if got.returncode:
+        raise AssertionError(got.stderr)
+    return {name: kind for kind, name in (line.split(" ", 1) for line in got.stdout.splitlines())}
+
+
+def asked(workflow):
+    """The check's arguments wherever a workflow runs it, a list a line."""
+    with open(os.path.join(HERE, "..", ".github", "workflows", workflow), encoding="utf-8") as f:
+        return [shlex.split(line.split("size_check.py ", 1)[1]) for line in f
+                if "size_check.py --" in line and not line.lstrip().startswith("#")]
 
 
 class Ceiling(unittest.TestCase):
@@ -242,6 +262,75 @@ class Files(unittest.TestCase):
         self.assertTrue(err.startswith(f"::error::fennec-studio-macos-arm64.dmg: {most + 1} bytes, 1 past its "
                                        f"ceiling of {most} (`fennec-studio-*macos-arm64.dmg`"), err)
 
+    def release(self, tag, but=""):
+        """A directory as release.yml's `sizes` downloads it: the files its
+        builds hand `publish`, a byte each -- the list's but for the app's,
+        which desktop.yml attaches to a published release, and SHA256SUMS,
+        which `publish` writes -- less those `but` matches."""
+        for name, kind in listed(tag).items():
+            if kind in ("release", "swift") and not check.fnmatch.fnmatchcase(name, but):
+                self.file(name, 1, under=tag)
+        return os.path.join(self.dir.name, tag)
+
+    def sizes(self, own, dist):
+        """`(exit, stdout, stderr)` of the check as release.yml's `sizes`
+        spells it, in the tag's `own` run or a branch's dispatch for the
+        tag, over `dist`: the two lines read from the workflow, so that the
+        job runs nothing these tests have not."""
+        whole = ["--release", "dist", "--summary", "$GITHUB_STEP_SUMMARY"]
+        part = ["--release", "dist", "--some", "--summary", "$GITHUB_STEP_SUMMARY"]
+        self.assertEqual(asked("release.yml"), [whole, part])
+        put = {"dist": dist, "$GITHUB_STEP_SUMMARY": os.path.join(self.dir.name, "summary.md")}
+        return self.run_main(*(put.get(arg, arg) for arg in (whole if own else part)))
+
+    def test_the_tags_own_run_holds_a_whole_release_to_its_own_group_alone(self):
+        # A pattern of the app's or a registry's finds no file among these
+        # and would stop every release: `--release` names `release` alone.
+        groups, figs = check.load()
+        for tag in ("v1.2.3", "v1.0.0-rc.2"):
+            dist = self.release(tag)
+            self.assertEqual(len(os.listdir(dist)), 17, tag)
+            code, out, err = self.sizes(True, dist)
+            self.assertEqual((code, err), (0, ""), tag)
+            self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), len(groups["release"]), tag)
+            self.assertNotIn("Unheld", out)
+            self.assertIn("Checksums, which carry no ceiling: `FennecFFI.xcframework.zip.checksum` (1 bytes)", out)
+        with open(os.path.join(self.dir.name, "summary.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("What is about to be published (release), against its ceilings\n"), 2)
+        # One of them a byte past its ceiling: the run stops by its name.
+        most = check.ceiling(groups["release"]["fennec-web-v*.tar.gz"], figs)[0]
+        with open(os.path.join(dist, "fennec-web-v1.0.0-rc.2.tar.gz"), "wb") as f:
+            f.truncate(most + 1)
+        code, _, err = self.sizes(True, dist)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertTrue(err.startswith(f"fennec-web-v1.0.0-rc.2.tar.gz: {most + 1} bytes, 1 past its ceiling of {most} "
+                                       "(`fennec-web-v*.tar.gz`"), err)
+
+    def test_a_branchs_dispatch_takes_a_tags_fewer_files_and_the_tags_own_run_does_not(self):
+        # A tag from before the C library's tarballs, as v0.2.0 is: the
+        # branch's two patterns for them find nothing, which is no failure
+        # of a dispatch for it, and is one of the tag's own run, whose
+        # patterns are its own tree's names.
+        dist = self.release("v1.2.3", but="fennec-ffi-v*")
+        self.assertEqual(len(os.listdir(dist)), 15)
+        code, out, err = self.sizes(False, dist)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), 14)
+        code, _, err = self.sizes(True, dist)
+        self.assertEqual(code, 1)
+        self.assertEqual(err.splitlines(), [
+            f"`fennec-ffi-v*-{arch}-unknown-linux-gnu.tar.gz` (release): no file matches it: one is missing from "
+            "what is about to be published, or was renamed and is unheld" for arch in ("x86_64", "aarch64")])
+        # What a dispatch has is held all the same.
+        groups, figs = check.load()
+        most = check.ceiling(groups["release"]["fennecdb-android-*.aar"], figs)[0]
+        with open(os.path.join(dist, "fennecdb-android-1.2.3.aar"), "wb") as f:
+            f.truncate(most + 1)
+        code, _, err = self.sizes(False, dist)
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith(f"fennecdb-android-1.2.3.aar: {most + 1} bytes, 1 past its ceiling of {most} "), err)
+
     def test_a_path_that_is_not_there_fails_a_run_whose_files_pass(self):
         path = self.file("fennec-studio-macos-arm64.dmg", 4096)
         gone = os.path.join(self.dir.name, "none")
@@ -284,14 +373,6 @@ class TheFile(unittest.TestCase):
     def setUp(self):
         self.groups, self.figs = check.load()
 
-    def listed(self, tag):
-        """`{asset: kind}` of a release, as tools/release-verify.sh lists it."""
-        sh = shutil.which("dash") or shutil.which("sh")
-        got = subprocess.run([sh, os.path.join(HERE, "release-verify.sh"), "--assets", tag],
-                             capture_output=True, text=True, timeout=60)
-        self.assertEqual(got.returncode, 0, got.stderr)
-        return {name: kind for kind, name in (line.split(" ", 1) for line in got.stdout.splitlines())}
-
     def test_the_groups(self):
         self.assertEqual({g: len(e) for g, e in self.groups.items()},
                          {"release": 16, "desktop": 5, "pypi": 2, "npm": 4, "nuget": 1, "maven": 2, "pub": 2})
@@ -303,10 +384,10 @@ class TheFile(unittest.TestCase):
         # pattern follows, and never loses its ceiling at a release.
         group_of = {"release": "release", "swift": "release", "desktop": "desktop"}
         for tag, assets in (("v1.2.3", 23), ("v1.0.0-rc.2", 18)):
-            listed = self.listed(tag)
-            self.assertEqual(len(listed), assets, tag)
+            names = listed(tag)
+            self.assertEqual(len(names), assets, tag)
             held = {}
-            for name, kind in listed.items():
+            for name, kind in names.items():
                 holds = [(g, p) for g, e in self.groups.items() if g in ("release", "desktop")
                          for p in e if check.fnmatch.fnmatchcase(name, p)]
                 if kind == "sums" or name.endswith(".checksum"):
