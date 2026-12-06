@@ -23,12 +23,28 @@
 //! window is the interval and its own syncs, a file's; a slow one holds a
 //! thread, never the others, nor the clock -- a look that finds its lock
 //! taken hands it over unlooked at, its thread waiting for the lock.
+//!
+//! A tenant's slot is looked at without waiting too, and a request naming
+//! the tenant holds it for a moment on its way in (`with_slot`): a tick
+//! that found it so passed the tenant over whole, its writes waiting a
+//! tick or two more -- one tenant tick in 300 on the power-cut rig, at
+//! some 1 500 writes a second a tenant. The slots a tick finds busy are
+//! looked at again within its interval, 1 ms after it, 2 after that, 4
+//! and on ([`Tenants::look_again`]), each a look that waits for no one: a
+//! slot opening or closing stays passed over and holds up neither the
+//! clock nor a thread.
 
-use super::{sync_now, Tenant, Tenants};
+use super::{sync_now, Look, Slot, Tenant, Tenants};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
+use std::time::{Duration, Instant};
+
+/// The first look again at the slots a tick found busy, the wait doubled
+/// for each after it until the next tick: a request holds its slot for a
+/// moment, and a slot an open or a close holds is looked at a few times an
+/// interval, never waited for.
+const AGAIN: Duration = Duration::from_millis(1);
 
 /// How many tenants a node syncs at once. A sync waits on the disk, not
 /// the processor, and a thread is made only where more tenants wait than
@@ -221,29 +237,67 @@ fn run(t: &Tenant) {
 }
 
 impl Tenants {
-    /// Hands every dirty open tenant to the node's sync threads and returns
-    /// without waiting for any. A tenant still queued or syncing is passed
+    /// A tick: hands every dirty open tenant to the node's sync threads and
+    /// returns without waiting for any, answering the slots it found busy
+    /// for [`Self::look_again`]. A tenant still queued or syncing is passed
     /// over: its sync is under way. One whose lock a writer holds -- a
     /// spill, a long block -- is handed over unlooked at, its thread
     /// waiting for the lock rather than the clock.
-    pub fn sync_each(&self) {
-        for t in self.open_tenants() {
-            let pending = match t.db.try_read() {
-                Ok(g) => g.is_dirty() && g.failure().is_none(),
-                Err(TryLockError::Poisoned(p)) => {
-                    let g = p.into_inner();
-                    g.is_dirty() && g.failure().is_none()
-                }
-                Err(TryLockError::WouldBlock) => true,
-            };
-            if pending && !t.syncing.swap(true, Ordering::AcqRel) {
-                self.syncs.hand(t);
+    pub(super) fn sync_each(&self) -> Vec<Weak<Slot>> {
+        let mut open = Vec::new();
+        let mut busy = Vec::new();
+        for slot in self.all_slots() {
+            match slot.look() {
+                Look::Open(t) => open.push(t),
+                Look::Closed => {}
+                Look::Busy => busy.push(Arc::downgrade(&slot)),
             }
+        }
+        // Each database's lock looked at with no slot's held.
+        for t in open {
+            self.hand_if_dirty(t);
+        }
+        busy
+    }
+
+    /// Looks again at the slots a tick found busy, handing over the dirty
+    /// tenants of those free now, as the tick would have, and answers the
+    /// ones still busy. A slot gone from the registry since is a closed
+    /// tenant's, and is let go.
+    pub(super) fn look_again(&self, busy: Vec<Weak<Slot>>) -> Vec<Weak<Slot>> {
+        let mut open = Vec::new();
+        let mut still = Vec::new();
+        for weak in busy {
+            let Some(slot) = weak.upgrade() else { continue };
+            match slot.look() {
+                Look::Open(t) => open.push(t),
+                Look::Closed => {}
+                Look::Busy => still.push(weak),
+            }
+        }
+        for t in open {
+            self.hand_if_dirty(t);
+        }
+        still
+    }
+
+    fn hand_if_dirty(&self, t: Arc<Tenant>) {
+        let pending = match t.db.try_read() {
+            Ok(g) => g.is_dirty() && g.failure().is_none(),
+            Err(TryLockError::Poisoned(p)) => {
+                let g = p.into_inner();
+                g.is_dirty() && g.failure().is_none()
+            }
+            Err(TryLockError::WouldBlock) => true,
+        };
+        if pending && !t.syncing.swap(true, Ordering::AcqRel) {
+            self.syncs.hand(t);
         }
     }
 
     /// `--sync <ms>` on a node: a thread that hands the dirty tenants over
-    /// every `every` ([`Self::sync_each`]), counted from its last look,
+    /// every `every` (`sync_each`), counted from its last look, the slots a
+    /// tick found busy looked at again within the interval (`look_again`),
     /// until the registry is gone or shutting down -- the shutdown's sync,
     /// under the locks it keeps to the exit, takes in what is left. `stop`
     /// is the one shutdown for a failure, asked for should the thread or a
@@ -259,13 +313,28 @@ impl Tenants {
         std::thread::Builder::new()
             .name("fennec-syncer".into())
             .spawn(move || {
-                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
-                    std::thread::sleep(every);
-                    let Some(tenants) = me.upgrade() else { return };
-                    if tenants.shutting_down.load(Ordering::SeqCst) {
-                        return;
+                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // Weak: a slot left here keeps no tenant open.
+                    let mut busy: Vec<Weak<Slot>> = Vec::new();
+                    loop {
+                        let tick = Instant::now() + every;
+                        let mut again = AGAIN;
+                        while !busy.is_empty() && Instant::now() + again < tick {
+                            std::thread::sleep(again);
+                            again *= 2;
+                            let Some(tenants) = me.upgrade() else { return };
+                            if tenants.shutting_down.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            busy = tenants.look_again(busy);
+                        }
+                        std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+                        let Some(tenants) = me.upgrade() else { return };
+                        if tenants.shutting_down.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        busy = tenants.sync_each();
                     }
-                    tenants.sync_each();
                 }));
                 if let Err(p) = ended {
                     let words = crate::schedule::panic_words(p.as_ref());

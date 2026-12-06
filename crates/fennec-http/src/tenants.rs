@@ -712,6 +712,32 @@ enum Held {
     Open(Arc<Tenant>),
 }
 
+/// A slot as a look that waits for no one finds it ([`Slot::look`]).
+enum Look {
+    Open(Arc<Tenant>),
+    Closed,
+    /// Its lock taken: a request on its way to the tenant (`with_slot`,
+    /// for a moment), or an open, a close or an install under way.
+    Busy,
+}
+
+impl Slot {
+    /// The slot's tenant if it is open, without waiting for its lock. A
+    /// lock a panic poisoned is taken as it stands, as `with_slot` takes
+    /// it: passed over, the slot was busy for good to every look.
+    fn look(&self) -> Look {
+        let held = match self.held.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Look::Busy,
+        };
+        match &*held {
+            Held::Open(t) => Look::Open(Arc::clone(t)),
+            Held::Closed => Look::Closed,
+        }
+    }
+}
+
 impl Tenants {
     /// A registry over `dir`, created when missing. Nothing is opened yet.
     pub fn new(dir: impl Into<PathBuf>) -> std::io::Result<Tenants> {
@@ -2329,14 +2355,17 @@ impl Tenants {
         }
     }
 
-    /// The open tenants, cloned out of their slots. A slot that is busy
-    /// opening or closing is skipped: it is not open yet, or not any more.
+    /// The open tenants, cloned out of their slots. A slot busy as it looks
+    /// is skipped: opening or closing, it is not open yet or not any more,
+    /// and a request on its way to its tenant holds it for a moment, which
+    /// these looks pass over and the syncer may not -- its tick looks again
+    /// ([`Self::sync_each`]).
     fn open_tenants(&self) -> Vec<Arc<Tenant>> {
         self.all_slots()
             .iter()
-            .filter_map(|s| match &*s.held.try_lock().ok()? {
-                Held::Open(t) => Some(Arc::clone(t)),
-                Held::Closed => None,
+            .filter_map(|s| match s.look() {
+                Look::Open(t) => Some(t),
+                Look::Closed | Look::Busy => None,
             })
             .collect()
     }
@@ -2383,7 +2412,7 @@ impl Tenants {
     /// read and write of the tenant waiting out the disk once a pass: up to
     /// 27 ms at a time on macOS, against 1.8 this way, with a write every
     /// millisecond beside four readers. `--sync <ms>` syncs each tenant on
-    /// a thread of its own instead ([`Self::sync_each`]): one after another,
+    /// a thread of its own instead (`sync_each`): one after another,
     /// a tenant's sync waited for every one before it.
     pub fn sync_dirty(&self) {
         for t in self.open_tenants() {
@@ -4407,6 +4436,125 @@ mod tests {
             "the busy tenant's write on disk once its lock was let go",
             &|| on_disk(busy),
         );
+        drop(ts);
+        drop(reg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A request on its way to `name`, holding its slot as every request
+    /// naming a tenant does (`with_slot`, `get`'s look) until it is let go
+    /// ([`Holding::let_go`]): answered once the slot is held.
+    fn a_request_holding(reg: &Arc<Tenants>, name: &str) -> Holding {
+        let (holding, held) = std::sync::mpsc::channel();
+        let (go_on, told) = std::sync::mpsc::channel::<()>();
+        let (reg, name) = (Arc::clone(reg), name.to_string());
+        let request = std::thread::spawn(move || {
+            reg.with_slot(&name, |_| {
+                holding.send(()).unwrap();
+                let _ = told.recv();
+            })
+        });
+        held.recv().unwrap();
+        Holding { go_on, request }
+    }
+
+    struct Holding {
+        go_on: std::sync::mpsc::Sender<()>,
+        request: std::thread::JoinHandle<()>,
+    }
+
+    impl Holding {
+        /// The request goes on, and its slot is let go as it returns.
+        fn let_go(self) {
+            drop(self.go_on);
+            self.request.join().unwrap();
+        }
+    }
+
+    /// A tick passed over a tenant whose slot a request held as it looked
+    /// -- for a moment, on the request's way in -- with its writes waiting:
+    /// the power-cut rig's node synced a tenant a tick or two late at one
+    /// tenant tick in 300 (runs 47666721717 to 47669632683), a write
+    /// handed over 829 ms after its answer. The slot held across a tick,
+    /// the tick answers it busy and hands the others over; looked at again
+    /// while still held it stays busy, the look waiting for no one, and
+    /// once let go the tenant is handed over.
+    #[test]
+    fn a_tenant_whose_slot_a_request_holds_at_the_tick_is_looked_at_again() {
+        let dir = scratch("busy-slot");
+        let reg = Arc::new(synced_later(&dir));
+        let ts: Vec<_> = ["busy-slot-held", "busy-slot-free"]
+            .iter()
+            .map(|n| reg.create(n).unwrap())
+            .collect();
+        for t in &ts {
+            run(t, "create collection n (i int)");
+        }
+        reg.sync_dirty();
+        for t in &ts {
+            run(t, "put n {i: 1}");
+        }
+        let (held, free) = (&ts[0], &ts[1]);
+        let request = a_request_holding(&reg, &held.name);
+        let busy = reg.sync_each();
+        assert_eq!(busy.len(), 1, "the tick found no slot busy");
+        until("the free tenant's write on disk", &|| on_disk(free));
+        assert!(
+            !held.syncing.load(Ordering::SeqCst) && !on_disk(held),
+            "handed over under a request's hold"
+        );
+        let busy = reg.look_again(busy);
+        assert_eq!(busy.len(), 1, "a slot still held looked at as free");
+        request.let_go();
+        let busy = reg.look_again(busy);
+        assert!(busy.is_empty(), "a slot let go still busy");
+        until(
+            "the held tenant's write on disk once looked at again",
+            &|| on_disk(held),
+        );
+        drop(ts);
+        drop(reg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The syncer's thread looks again within the tick's interval: a
+    /// tenant whose slot a request held across the tick, let go just after
+    /// it, is on disk long before the next tick, which is the property --
+    /// passed over, it waited for that tick, two seconds on. Bounded by it
+    /// with a second to spare.
+    #[test]
+    fn the_syncer_looks_again_at_a_busy_slot_before_its_next_tick() {
+        let every = Duration::from_secs(2);
+        let dir = scratch("busy-slot-tick");
+        let reg = Arc::new(synced_later(&dir));
+        let ts: Vec<_> = ["busy-tick-held", "busy-tick-free"]
+            .iter()
+            .map(|n| reg.create(n).unwrap())
+            .collect();
+        for t in &ts {
+            run(t, "create collection n (i int)");
+        }
+        reg.sync_dirty();
+        for t in &ts {
+            run(t, "put n {i: 1}");
+        }
+        let (held, free) = (&ts[0], &ts[1]);
+        let request = a_request_holding(&reg, &held.name);
+        reg.sync_every(every, no_stop).unwrap();
+        // The first tick: it found the held slot busy.
+        until("the free tenant's write on disk at the tick", &|| {
+            on_disk(free)
+        });
+        assert!(!on_disk(held), "synced under a request's hold");
+        let let_go = Instant::now();
+        request.let_go();
+        until("the held tenant's write on disk", &|| on_disk(held));
+        let took = let_go.elapsed();
+        assert!(
+            took < every / 2,
+            "on disk {took:?} after its slot was let go: at the next tick"
+        );
+        assert_eq!(reg.shutdown(), ts.len());
         drop(ts);
         drop(reg);
         let _ = std::fs::remove_dir_all(&dir);
