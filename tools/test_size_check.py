@@ -442,7 +442,8 @@ class Files(unittest.TestCase):
                 # Each of them an asset of a release by this name.
                 archives = [os.path.basename(rel) for rel in left if not check.is_checksum(os.path.basename(rel))]
                 self.assertEqual(rows, archives, left)
-                self.assertEqual([release.get(name) in ("release", "swift") for name in archives], [True] * len(archives), left)
+                self.assertEqual([release.get(name) in ("release", "swift") for name in archives],
+                                 [True] * len(archives), left)
                 self.assertNotIn("Unheld", out)
                 self.assertNotIn("none held by", out)
                 with open(os.path.join(root, "summary.md"), encoding="utf-8") as f:
@@ -457,7 +458,8 @@ class Files(unittest.TestCase):
                         f.truncate(most + 1)
                     code, _, err = self.run_main(*line)
                     self.assertEqual(code, 1, name)
-                    self.assertTrue(err.startswith(f"{name}: {most + 1} bytes, 1 past its ceiling of {most} (`{pattern}`"), err)
+                    self.assertTrue(err.startswith(f"{name}: {most + 1} bytes, 1 past its ceiling of {most} "
+                                                   f"(`{pattern}`"), err)
                     self.assertEqual(len(err.splitlines()), 1, err)
                     with open(path, "wb") as f:
                         f.truncate(1)
