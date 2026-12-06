@@ -94,7 +94,7 @@ v0.2.0's set is the one exception to a landed set never being written again, on 
 - The Rust crates' API: none is published, and `fennec-core`'s items change in any release. Their behaviour through the frozen surfaces is what holds.
 - `fennec-wasm`'s exports: internal to `@fennecdb/web`, which ships `web/fennec.js` and `web/fennec.wasm` together.
 - The IndexedDB and OPFS layout. A page's stored data restores in every later 1.x; how it is laid out may change.
-- The studio's pages and the desktop app (beta). The studio's calls are the API's, frozen as it is.
+- The studio's pages and the desktop app (beta). The studio's calls are the API's, frozen as it is. Its files have gone as the build's gzip to a client taking gzip since B52, and still as they are, under the tag they had, to one taking none -- only grown, as `crates/fennec-server/tests/studio.rs`'s `the_studio_sends_each_file_as_its_gzip_or_itself` holds ([http.md](http.md#the-studios-files-as-gzip)).
 - Measured numbers, benchmarks and their harnesses, `examples/`.
 - 0.x: it promises nothing, and a 0.x client has no compatibility with a 1.x server.
 

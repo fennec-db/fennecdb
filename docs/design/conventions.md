@@ -175,7 +175,7 @@ is main's periodic whole run: the badge, runner and base images that drift,
 the ledger's view of main, and the backstop for an evicted cache (unused for 7
 days, the 10 GB limit). Jobs gated on the event: `test (macos x86_64,
 Rosetta)` runs on everything but a pull request, so on the schedule, and `size
-(browser module)` only on a pull request.
+(against the base)` only on a pull request.
 
 **Every cache is restored by every run and saved by a run on main alone, and
 what main saves is small.** A cache saved on a pull request's ref is read by
@@ -264,7 +264,9 @@ repository holds both, up to 7.4 GiB with main's 3.36 GiB: under the 10 GB.
 
 Which `ci.yml` jobs are required checks is a repository setting (classic
 branch protection on main, not the merge queue's ruleset). All of them are
--- 38 checks since 2026-11-21 -- but `size (browser module)`, which only
+-- 38 checks since 2026-11-21 -- but `size (against the base)` (`size
+(browser module)` until it weighed the binaries too,
+[benchmarks.md](benchmarks.md#a-pull-requests-bytes)), which only
 runs on a pull request and so would never report in the merge queue, and
 `sanitize` ([below](#sanitizers)), whose verdict rests on a dated nightly
 and a sanitizer's runtime, which a runner image can break with no change of
@@ -285,7 +287,7 @@ whole workflow skipped by a path or branch filter reports nothing, its checks
 stay pending, and a required check of one blocks a merge it should not, so
 `ci.yml`'s `pull_request` and `merge_group` triggers take no filter (its
 `push` has a path filter, which no required check is read from). GitHub's
-"Troubleshooting required status checks" says both. `size (browser module)`
+"Troubleshooting required status checks" says both. `size (against the base)`
 is left out because a required check that never reports in the merge queue
 holds every group. The list is kept by hand, the setting being no file: a
 new job is added once its first group is green, and a required job that is

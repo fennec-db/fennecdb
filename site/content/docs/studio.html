@@ -41,12 +41,15 @@ open http://127.0.0.1:8080/_studio/
 <p>The studio is plain ES modules and CSS from the repository's
 <code>studio/</code> folder, with the HTTP client and query builder of
 <code>@fennecdb/web/client</code> beside them — no framework and no build
-step. The server embeds the files, so the binary is all you deploy. Its
-first load is 75 KB of JavaScript and CSS, gzipped, its modules preloaded
-together from the page; the query editor, the schema, the live rows and the
-admin view are fetched the first time each is opened: the first with what the
-views share, 18 to 24 KB, each after it 3 to 9 KB more. The server sends the
-files as they are, uncompressed; a proxy in front may compress them.</p>
+step. The server embeds the files, gzipped when it is built, so the binary
+is all you deploy and carries each file once, compressed. Its first load is
+75 KB of JavaScript and CSS, gzipped, its modules preloaded together from the
+page; the query editor, the schema, the live rows and the admin view are
+fetched the first time each is opened: the first with what the views share,
+18 to 24 KB, each after it 3 to 9 KB more. A browser is sent the gzip as it
+is embedded, whatever <code>--http-gzip</code> says, so a request costs the
+server no compression; a client that takes no gzip, as <code>curl</code>
+without <code>--compressed</code>, is sent the files as they are.</p>
 <p>A router serves it too: <code>fennec-shard --studio</code> puts the
 same pages on the router's address, where each tenant is reached through
 the router (<a href="#tenants">Tenants</a>).</p>
@@ -743,7 +746,7 @@ sign-in and TLS.</p>
 <tr><td>the editor</td><td>runs what you type, as typed, with your token: no more authority than the token</td></tr>
 <tr><td>schema changes</td><td>shown as their statement and the server's plan before they run; a drop runs once its name is typed</td></tr>
 <tr><td>this browser</td><td>keeps the editor's history and saved queries, and the theme; never the token</td></tr>
-<tr><td>caching</td><td>the page is never kept; its modules are asked about again each load (<code>ETag</code>, 304)</td></tr>
+<tr><td>caching</td><td>the page is never kept; its modules are asked about again each load (<code>ETag</code>, 304), each encoding under a tag of its own (<code>Vary: Accept-Encoding</code>)</td></tr>
 <tr><td>off</td><td>without <code>--studio</code>, 404</td></tr>
 </tbody>
 </table>

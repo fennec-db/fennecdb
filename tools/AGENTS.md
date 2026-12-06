@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/version.py` with `tools/test_version.py`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/version.py` with `tools/test_version.py`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -117,7 +117,22 @@ naming every check it did not make ([provenance](../docs/design/integrations.md#
 a checkout keeping no token (`binaries`, `windows`, `linux-ffi`, `wasm`,
 `android`, `linux-packages`, `image`): the crates' build scripts run there, and only
 the jobs that publish write (`publish`, `image-push`, `manifest`,
-`image-latest`, `github-latest`).
+`image-latest`, `github-latest`). Every file a release attaches or a registry is
+sent is under its ceiling before it is published ([asset
+ceilings](../docs/design/integrations.md#asset-ceilings)):
+`tools/size_check.py` holds it by its name's pattern in
+`tools/size-budgets.json`'s `assets` -- its measurement, scaled by the
+figure CI holds that its bytes move with, and a tenth -- in `release.yml`'s
+`sizes`, which reads alone and which `publish` and `image-push` wait for,
+in `desktop.yml`'s build jobs, in `integrations/packages.sh` and
+`integrations/dotnet/package.sh`, which CI runs on every change, and in
+`packages.yml`'s `maven` and `pub`. A file matching no pattern is printed
+as unheld and passes; a pattern matching no file fails where its group is
+whole; an asset added or renamed gets its pattern in the same pull request
+(`tools/test_size_check.py` holds the patterns to `release-verify.sh
+--assets`, one each). A ceiling is raised by a pull request that writes
+the measurement the failure prints and says what the bytes buy, never by
+taking the check out of a run.
 
 **[A workflow runs actions pinned by commit, and a job that writes builds
 nothing.](../docs/design/integrations.md#workflows)** Every `uses:` names a
