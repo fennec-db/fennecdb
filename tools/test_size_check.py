@@ -4,16 +4,16 @@ its bytes and the ceiling, and one at it passed; a file matching no pattern
 printed as unheld and passed; a pattern matching no file refused, but where
 the run says it has only some, and said there beside an unheld file that
 may be its asset renamed, a line a group; a file two patterns match held to
-both; an
-empty directory refused either way; a ceiling moving with the figure its
-entry names; the two runs release.yml's `sizes` makes, as it spells them,
-over a release's files: the tag's own, whole and by `release`'s patterns
-alone, and a branch's dispatch, of a tag's fewer; the four lines ci.yml's
-packing jobs run, as it spells them, over the seven archives they pack, by
-the names a release gives them; then the repository's own
-file: its patterns held to the assets `tools/release-verify.sh --assets`
-lists and to the ten packages' files as the workflows name them, one each,
-and every entry's measurement under its own ceiling.
+both; an empty directory refused either way; a ceiling moving with the
+figure its entry names; the two runs release.yml's `sizes` makes, as it
+spells them, over a release's files: the tag's own, whole and by
+`release`'s patterns alone, and a branch's dispatch, of a tag's fewer; the
+four lines ci.yml's packing jobs run, as it spells them, over the seven
+archives they pack, by the names a release gives them; then the
+repository's own file: its patterns held to the assets
+`tools/release-verify.sh --assets` lists and to the ten packages' files as
+the workflows name them, one each, and every entry's measurement under its
+own ceiling.
 
     python3 tools/test_size_check.py
 """
