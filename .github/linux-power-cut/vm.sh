@@ -48,10 +48,11 @@
 # either way -- and a lost cut rebuilds the disk from the write log as of
 # the last flush the guest asked for, wherever the two are kept. What
 # moves is the time a guest's flush takes on the host: on the runner's
-# disk an fdatasync of the image, which held a `--sync 250` sync's own
+# disk an fdatasync of the image, which held a `--sync 250` guest's
 # fdatasync for up to 669 ms in eight runs and 941 in a trial
-# (docs/design/durability.md, *Whose time a sync's is*), in memory a copy. Those two guests' windows are held to the server's own
-# time then (client.py's SYNC_OWN). What they no longer meet is a disk
+# (docs/design/durability.md, *Whose time a sync's is*), in memory a copy
+# of 37 ms at most. Those two guests' windows are held to the server's own
+# time then (`--sync-own-ms`, below). What they no longer meet is a disk
 # slow for a second under a sync in flight, writes landing beside it: the
 # `--sync always` guests meet it on the runner's disk, and the crates'
 # tests hold that seam on demand (fs.rs's
@@ -134,9 +135,24 @@ if [ -n "$IS_NODE" ]; then
     done
 fi
 NODE=/d/n
-# The client's arguments for the mode: `--sync 250`'s window, held.
+# The client's arguments for the mode: `--sync 250`'s window, held to a
+# sync's own time as the disk under the guest makes it (client.py's
+# SYNC_OWN). Its images in the host's memory: 200 ms, client.py's default,
+# measured there -- 0 of 120 loads red at it, the fixed node's pages 314 ms
+# apart at most. On the runner's disk: 750, what hunt-sync-disk's and
+# hunt-node-tick's disk arms need -- 0 of 305 loads red at it, pages up to
+# 920 ms apart, a guest's fdatasync up to 669 ms and 941 in a trial, where
+# 200 failed 8 of 45 single-file loads; no guest of linux-power-cut.yml
+# runs `--sync <ms>` there now (docs/design/durability.md, *Whose time a
+# sync's is*).
 MODE_ARGS=()
-[ -n "$SYNC_MS" ] && MODE_ARGS=(--sync-ms "$SYNC_MS")
+if [ -n "$SYNC_MS" ]; then
+    case $(findmnt -no FSTYPE -T "$DISKS") in
+        tmpfs) SYNC_OWN_MS=200 ;;
+        *) SYNC_OWN_MS=750 ;;
+    esac
+    MODE_ARGS=(--sync-ms "$SYNC_MS" --sync-own-ms "$SYNC_OWN_MS")
+fi
 # The data disk, by the serial QEMU gives it: /dev/vdb as long as the root
 # disk comes first, but named so it is never taken for another.
 DATA=/dev/disk/by-id/virtio-fennecd
@@ -760,6 +776,10 @@ boot_check() {
     done
     [ -n "$IS_NODE" ] && lock_held "$n-$label" "$NODE/${TENANTS[0]}.fennec"
     say "TIMING cut${n}_${label}_check=$(( $(now) - t0 ))s"
+    # What a tmpfs of the job's own holds by now -- every cut's images, the
+    # write log of the boot under way -- against its size, and the host's
+    # memory beside it: linux-power-cut.yml sizes the tmpfs by these lines.
+    [ "$DISKS" = "$VM" ] || say "DISKS cut $n $label: $(du -sh "$DISKS" | cut -f1) held in $DISKS, of $(df -h --output=size "$DISKS" | tail -1 | tr -d ' '); the host $(free -m | awk '/^Mem:/ {print $3 " of " $2 " MiB used, " $7 " available"}')"
 }
 
 power_cut() {

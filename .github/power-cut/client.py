@@ -53,8 +53,10 @@ acknowledged write may wait for a page more than 250 ms and one sync's own
 time past the one before it -- a page comes a sleep and a sync after the
 one before (`ceiling`) -- nor at the cut past the last, an idle stretch,
 with no write to sync, being no late sync: both from one fixed number, a
-sync's own time (`SYNC_OWN`); and the pages a write waited for whole must
-come every 250 ms and a median
+sync's own time, which is the disk's under the guest as much as the
+server's, so the rig gives its own (`--sync-own-ms`, `SYNC_OWN` unless
+given); and the pages a write waited for whole must come every 250 ms and
+a median
 sync's own time (`SYNC_MEDIAN`) at the median (`Check.window`). None of
 these numbers is read from the pages being judged. What the cut kept is a
 prefix of the writes, by the change each was answered as.
@@ -134,31 +136,37 @@ CHANGES_LIMIT = 10_000
 # the fsync after it (`run_syncer`), the page's way to the reader and the
 # reader's turn -- read on the host as a page's arrival less the newest
 # answer among its writes. It is the one number both bounds come from: a
-# page comes a sleep and a sync after the one before (`ceiling`, 250 ms and
-# one: a second), and a write answered just after a sync took its writes
-# waits out the rest of that sync, the sleep and the next (`loss_bound`,
-# 250 ms and two: 1 750 ms). Both stand against a syncer stopped or stuck,
-# which loses every write since its last page, more each second it stays;
-# a syncer slowed shows in the median (`SYNC_MEDIAN`), the sensitive rule.
-# Until these were made one, the window allowed a sync 200 ms and the
-# ceiling 750, and a cut that fell where the ceiling passed failed the
-# window: run 47650231608's fifth, a sync of 210 ms then one of 395 ms or
-# more, a write gone 853 ms before the cut (test_client.py holds that load,
-# passed now). Measured where main runs the two `--sync 250` guests --
-# their data disks in the host's memory (vm.sh's DISKS), a sync's own time
-# the server's and the guest's -- over eight runs of hunt-sync-disk: a
-# file's 2 811 syncs took 12 ms at the median and 23 at the longest, a
-# node's tenants' 11 605 took 44 and 94 (four readers on the host in
-# them); pages came at most 268 ms apart on the file and 784 on the node,
-# where a tenant was passed over at two ticks in a row (the server's,
-# docs/design/durability.md), and a write was handed over 286 and 829 ms
-# after its answer at the longest. The ceiling has 732 ms of room over the
-# file's longest gap and 216 over the node's, the loss bound
-# 1 464 and 921 ms over their longest handovers. On the runner's disk a
-# guest's fdatasync took up to 669 ms in those runs and 941 in a trial
-# (docs/design/durability.md, *Whose time a sync's is*): the disk's time,
-# which these bounds are not set to.
-SYNC_OWN = 0.75
+# page comes a sleep and a sync after the one before (`ceiling`), and a
+# write answered just after a sync took its writes waits out the rest of
+# that sync, the sleep and the next (`loss_bound`). It is the disk's under
+# the guest as much as the server's -- a guest's fdatasync took up to
+# 669 ms with its image on the runner's disk and 37 ms at most with it in
+# the host's memory, the same server (docs/design/durability.md, *Whose
+# time a sync's is*) -- so a rig gives its own where it calls the check
+# (`--sync-own-ms`, linux-power-cut/vm.sh), and this default is the one
+# main's rigs are measured for: the two Linux `--sync 250` guests, their
+# data disks in a tmpfs on the host. 200 ms: a ceiling of 450 ms and a
+# loss bound of 650. Over twelve runs of those guests (hunt-sync-disk's
+# eight and, for the node, hunt-node-tick's four on #772's server), a
+# file's pages came 268 ms apart at most and a node's tenant's 314 (283 at
+# p99), and a write was handed over 286 and 344 ms after its answer at the
+# longest: the ceiling has 182 and 136 ms of room over the gaps -- a sync
+# allowed 200 ms past the interval where the slowest page came 18 and
+# 64 ms past it, eleven and three times that -- and the loss bound 364 and
+# 306 over the handovers. Below the ceiling stands what it is there to
+# find: a tick that passes a node's tenant over puts its pages two
+# intervals and a sync apart -- 486 to 542 ms at the 40 such ticks of the
+# eight runs before #772, 770 to 784 at the three double ones, every one
+# of the 43 past 450 -- and a syncer stopped or stuck, more each second it
+# stays. A passed-over tick after a sync 50 ms slower than the one after it
+# would read under 450 and pass; the fixed node's gaps, 187 to 314 ms, put
+# a swing that wide under one gap in a thousand, and a server that passes
+# ticks over did so five times a run. At 250 ms one of the 43 (486 ms)
+# would have passed, at 300 all but the three double ones. On the runner's
+# disk these bounds fail 8 of 45 single-file loads and 4 of 80 fixed-node
+# tenant loads, its fdatasyncs of 456 to 669 ms: a rig there gives the
+# disk's own, 750 ms (vm.sh).
+SYNC_OWN = 0.2
 # The syncer's period at the median: 250 ms and the median sync's own time,
 # allowed 100 ms where ten cuts measured 7 to 9 (pages 257 to 259 ms apart).
 # The median is the slowed syncer's check: a few slow syncs leave it where
@@ -172,10 +180,10 @@ SYNC_OWN = 0.75
 SYNC_MEDIAN = 0.1
 
 
-def ceiling(sync):
+def ceiling(sync, own=SYNC_OWN):
     """The longest an acknowledged write may wait for a page past the page
     before it, or the cut past the last: a page comes a sleep and a sync
-    after the one before, `sync` and one sync's own time (`SYNC_OWN`). Past
+    after the one before, `sync` and one sync's own time (`own`). Past
     it a sync came late: a syncer stopped or stuck. A wait counts only while
     an acknowledged write waited through it, from the later of the page
     before and the first acknowledged write that page had not handed over:
@@ -183,15 +191,15 @@ def ceiling(sync):
     first cut read tenant `d`'s first two pages 1 304 ms apart, its writers'
     first write answered 1 029 ms after the first page and handed over
     275 ms later (`Check.window`)."""
-    return sync + SYNC_OWN
+    return sync + own
 
 
-def loss_bound(sync):
+def loss_bound(sync, own=SYNC_OWN):
     """How long before the cut an acknowledged write it took may have been
     answered: one landing just after a sync took its writes waits out the
     rest of that sync, the sleep and the whole of the next -- `sync` and two
-    syncs' own time (`SYNC_OWN`)."""
-    return sync + 2 * SYNC_OWN
+    syncs' own time (`own`)."""
+    return sync + 2 * own
 
 # How far behind the node's tip the standby may be at a cut: it is held to
 # the node only as far as it had followed it, so one far behind would pass
@@ -658,6 +666,8 @@ class Check:
         # their writes were -- each there after the cut, whatever the
         # answers said.
         self.sync = args.sync_ms / 1000 if args.sync_ms else 0
+        # A sync's own time as the rig's disk makes it (`SYNC_OWN`).
+        self.own = args.sync_own_ms / 1000
         self.pages = sorted((e for e in self.ev if e["ev"] == "durable"), key=lambda e: e["at"])
         self.on_disk = {"docs": set(), "churn": {}, "spill": None, "idem": set()}
         for p in self.pages:
@@ -1155,7 +1165,7 @@ class Check:
         not handed over: an idle stretch is no late sync, nor part of the
         median, and a cut none of whose answers carried its change
         (`Fennec-Seq`) held nothing to either, the rig's. Both bounds are
-        one number, a sync's own time (`SYNC_OWN`), and no bound is read
+        one number, a sync's own time (`self.own`), and no bound is read
         from the pages: one read from them grew with the stall it was to
         find. What the cut kept is a prefix of the writes: no
         write it took landed before one it kept."""
@@ -1175,8 +1185,8 @@ class Check:
         if first[0] is None and any(self.sent[q]["op"] != "k" for q in self.acked):
             self.rig("no acknowledged write was answered with its change (`Fennec-Seq`): nothing to hold the syncs to")
         # (how long, where, from, to): each stretch's wait and its instant.
-        ceil = ceiling(self.sync)
-        bound = loss_bound(self.sync)
+        ceil = ceiling(self.sync, self.own)
+        bound = loss_bound(self.sync, self.own)
         spans = []
         idle = []
         for stretch in stretched(ats, first, cut):
@@ -1243,9 +1253,9 @@ class Check:
                 if lost
                 else "no acknowledged write gone with the cut"
             )
-            + f"; the bound {self.sync * 1000:.0f} + 2 x {SYNC_OWN * 1000:.0f} (two syncs' own time) = {bound * 1000:.0f} ms"
+            + f"; the bound {self.sync * 1000:.0f} + 2 x {self.own * 1000:.0f} (two syncs' own time) = {bound * 1000:.0f} ms"
             + f"; the longest gap {longest[0] * 1000:.0f} ms, {longest[1]}, against a ceiling of "
-            + f"{self.sync * 1000:.0f} + {SYNC_OWN * 1000:.0f} (a sleep and a sync) = {ceil * 1000:.0f} ms"
+            + f"{self.sync * 1000:.0f} + {self.own * 1000:.0f} (a sleep and a sync) = {ceil * 1000:.0f} ms"
             + f"; the median {med * 1000:.0f} ms, against {(self.sync + SYNC_MEDIAN) * 1000:.0f}"
         )
         if span > bound:
@@ -1454,8 +1464,16 @@ def main():
     p.add_argument("--name", default="", help="keeps a tenant's state and events apart")
     p.add_argument("--ops", default="", help="the load's threads, a letter each (ssbcxk)")
     p.add_argument("--sync-ms", type=int, default=0, help="the server's --sync <ms>; 0 for always")
+    p.add_argument(
+        "--sync-own-ms",
+        type=int,
+        default=round(SYNC_OWN * 1000),
+        help="a sync's own time on the rig's disk, both of --sync-ms's bounds from it (SYNC_OWN)",
+    )
     p.add_argument("--replica-url", default="", help="a replica of the tenant, held to it")
     a = p.parse_args()
+    if a.sync_own_ms <= 0:
+        p.error(f"--sync-own-ms is a time past 0, not {a.sync_own_ms}")
     if a.cmd == "setup":
         setup(a)
     elif a.cmd == "load":

@@ -131,8 +131,9 @@ jobs:
         # a tenant's window with the count (docs/design/durability.md,
         # *A node's syncs*). `disks: memory` keeps the data disk's images
         # and its write log in a tmpfs on the host (vm.sh's DISKS): a
-        # `--sync 250` guest's window is held to the server's own time,
-        # where the runner's disk held a guest's fsync for up to 941 ms
+        # `--sync 250` guest's window is held to the server's own time
+        # (vm.sh's `--sync-own-ms`, 200 ms in memory), where the runner's
+        # disk held a guest's fsync for up to 941 ms
         # (docs/design/durability.md, *Whose time a sync's is*). No arm64
         # entry: a ubuntu-24.04-arm runner is a Hyper-V guest whose kernel
         # has no KVM ("HYP mode not available", run 43438990710;
@@ -177,12 +178,19 @@ jobs:
             VM=$RUNNER_TEMP/vm; mkdir -p "$VM"
           fi
           echo "VM=$VM" >> "$GITHUB_ENV"
-          # The data disk's images and write log in memory: some 0.5 GB
-          # held at most over the hunt's cuts, in a tmpfs of 4 GB the 16 GB
-          # runner fills only as they are written.
+          # The data disk's images and write log in memory, every cut's
+          # kept to the job's end: by the hunts' DISKS lines (twelve runs)
+          # 0.8 GB at most on the file and 1.8 GB on the node, whose five
+          # loads ran 118 s -- 16 MB a second of load -- the host's use
+          # 7 560 of 15 983 MiB then, 5 716 besides the tmpfs (the guest's
+          # 4 GiB among it). Five cuts at the window's 30 s would hold some
+          # 2.4 GB, and 2.7 while a lost cut's write log is replayed beside
+          # its image: a tmpfs of 6 GB, which the runner fills only as it
+          # is written, leaves 3.3 GB over that, and the host near 4 GB
+          # free were it full.
           if [ "$IMAGES_IN" = memory ]; then
             sudo mkdir -p /mnt/images
-            sudo mount -t tmpfs -o "size=4g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/images
+            sudo mount -t tmpfs -o "size=6g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/images
             echo "DISKS=/mnt/images" >> "$GITHUB_ENV"
           fi
           # The server's token: made here, a file only the runner's user
