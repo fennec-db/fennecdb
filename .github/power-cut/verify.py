@@ -11,14 +11,17 @@ LOG is the log blklogwrites kept of the disk's writes since its boot, read
 as replay.py reads it (`scan`, `plan`). `held`: SOCKET is qemu-nbd's,
 serving the image as the kill left it, read-only and before anything
 booted it; `--base` the disk the logged boot began from, the overlay's
-backing, the same way; `--map` `qemu-img map --output=json` of the image.
-For each sector the log wrote before its last whole flush, the last such
-write is what the image must hold -- unless a write logged after that flush
-covers the sector, or the log ends inside one that does: then the image may
-hold either, and is not held to it. One line says what was held
+backing, the same way (without it a lost write reads as `other`, below,
+and is never missing: the rig always passes it); `--map` `qemu-img map
+--output=json` of the image. For each sector the log wrote before its last
+whole flush, the last such write is what the image must hold -- unless a
+write logged after that flush covers the sector, or the log ends inside one
+that does: then the image may hold that one instead, and a sector holding
+neither is read as any other that differs. One line says what was held
 (`VERIFY HELD` or `VERIFY MISSING`), then a `DIFFER` line for each run of
-sectors that differ, at most `LISTED`; exit 0 held, 1 missing, 2 a log or a
-disk this script cannot read.
+sectors that differ, at most `LISTED`, then what of the writes logged after
+the flush the image holds (`UNFLUSHED`); exit 0 held, 1 missing, 2 a log or
+a disk this script cannot read.
 
 What the log's order supports (QEMU 10.2.1, the runner's: block/
 blklogwrites.c, block/io.c, hw/ide/ahci.c):
@@ -61,13 +64,30 @@ blklogwrites.c, block/io.c, hw/ide/ahci.c):
   third cut: 6 sectors `before` amid 3 167 `other`, the stream of 128 KiB
   writes the log goes on with after its flush, carried on past it). A run
   that holds only `earlier` and `before` is what a write that was flushed
-  and then lost leaves: `MISSING`. Read beside the overlay's map: a run the
-  overlay does not hold at all (`depth` 1 or more, read through to its
-  backing) lost its cluster's mapping too.
+  and then lost leaves: `MISSING`. So is a run with a sector the overlay
+  does not hold (the map's `depth` 1 or more, or not `present`: read
+  through to its backing), whatever its others hold: every write of the
+  boot, logged or in flight, went to the overlay, so none landed there, and
+  a write before the flush had its cluster mapped by the flush.
+- What a kill leaves of the writes logged after the last flush (the
+  `UNFLUSHED` lines, a reading beside the verdict): one into a cluster the
+  overlay already held is in the file; one that allocated its cluster after
+  the flush has that cluster's mapping only in qcow2's caches, which the
+  kill takes, and reads through to the backing as if never made, while a
+  later write into a held cluster stays. A disk with a volatile cache may
+  come back so; a crash of the system alone, or a disk with power-loss
+  protection, does not. Runs 47693121692 and 47695812371 failed on such
+  disks: each lacked the last 88 sectors of a 128-sector write of NTFS's
+  log logged after the flush, in a cluster the overlay did not hold, and
+  held writes logged after it -- no disk replay.py rebuilds. A write there
+  neither on the image nor beneath the overlay had a write in flight, never
+  logged, land over it.
 
 QEMU's AHCI takes no FUA (`process_ncq_command` traces it and goes on), and
 blklogwrites logs none: a write the guest asked to be durable by itself is
-durable here only under a flush, as the lost disk (replay.py) has it.
+durable here only under a flush, as the lost disk (replay.py) has it, and
+whether the guest asked so of the writes after the flush, neither the rig
+nor its log can say.
 
 `bodies` says, for the gone writes a failed check names (its `BAD` lines,
 the first 40, with EVENTS for a batch's documents), whether each one's text
@@ -199,6 +219,29 @@ def after(es, end, cut):
     return r
 
 
+def unflushed(es, end, cut, logged):
+    """The writes logged after the last flush, in the log's order, as (entry
+    index, log sector of its data, disk sector, sectors): the entry the log
+    ends inside last, as far as its data in the log's `logged` sectors goes."""
+    out = [(i, at + 1, sector, n) for i, (at, sector, n, flags) in enumerate(es[end:], end)
+           if not flags & (FLUSH | DISCARD) and n]
+    if cut and not cut[3] & (FLUSH | DISCARD) and min(cut[2], logged - cut[0] - 1) > 0:
+        out.append((len(es), cut[0] + 1, cut[1], min(cut[2], logged - cut[0] - 1)))
+    return out
+
+
+def beneath(extents, x):
+    """Whether the map has sector x where the overlay holds nothing: read
+    through to its backing (depth 1 or more), or allocated nowhere."""
+    i = bisect.bisect_right(extents, (x, float("inf"))) - 1
+    return i >= 0 and x < extents[i][1] and (extents[i][2] > 0 or not extents[i][3])
+
+
+def image(disk, sector, n):
+    """The image's sectors [sector, sector + n), in reads qemu-nbd takes."""
+    return b"".join(disk.read(a * S, min(n - a + sector, CHUNK // S) * S) for a in range(sector, sector + n, CHUNK // S))
+
+
 def nth(k):
     """1st, 2nd, 3rd, 4th, 11th, 21st."""
     return f"{k}{'th' if 10 <= k % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(k % 10, 'th')}"
@@ -249,11 +292,24 @@ def held(log, disk, base=None, mapped=None, out=print):
     if not flushes:
         out(f"VERIFY HELD: no flush in the log ({len(es)} entries whole): the image owes it nothing")
         return 0
+    extents, unmapped = None, None
+    if mapped:
+        try:
+            extents = depths(mapped)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            unmapped = f"MAP the image's map was not read ({type(e).__name__}): its depths are not given"
     pieces = owed(es, end)
     again = after(es, end, cut)
     owed_sectors = sum(p[1] for p in pieces)
     fd = os.open(log, os.O_RDONLY)
     try:
+        late = unflushed(es, end, cut, os.fstat(fd).st_size // S)
+        # Each sector the writes after the flush wrote: theirs, the latest
+        # first, as (entry, the log sector of its bytes there).
+        over = {}
+        for i, at, sector, n in reversed(late):
+            for x in range(n):
+                over.setdefault(sector + x, []).append((i, at + x))
         differ, excused = [], 0
         k = 0
         while k < len(pieces):
@@ -271,14 +327,33 @@ def held(log, disk, base=None, mapped=None, out=print):
                 if want == have:
                     continue
                 for x in range(n):
-                    if want[x * S : (x + 1) * S] == have[x * S : (x + 1) * S]:
+                    mine = have[x * S : (x + 1) * S]
+                    if want[x * S : (x + 1) * S] == mine:
                         continue
-                    if again.covers(sector + x):
+                    # Written again after the flush: it may hold that write
+                    # instead, or what the log has not of the entry it ends
+                    # inside. Holding neither -- what the disk held before
+                    # the boot, a flushed write's cluster gone -- it is read
+                    # as any other sector that differs.
+                    if again.covers(sector + x) and (
+                        sector + x not in over or any(os.pread(fd, S, d * S) == mine for _, d in over[sector + x])
+                    ):
                         excused += 1
                     else:
-                        differ.append((sector + x, i, have[x * S : (x + 1) * S]))
+                        differ.append((sector + x, i, mine))
             k = j + 1
         kinds = classify(differ, es, fd, base)
+        # What of each write after the flush the image holds, at the sectors
+        # it wrote last.
+        unheld = []
+        for i, at, sector, n in late:
+            last = [x for x in range(n) if over[sector + x][0][0] == i]
+            if not last:
+                continue
+            got, want = image(disk, sector, n), os.pread(fd, n * S, at * S)
+            off = [x for x in last if got[x * S : (x + 1) * S] != want[x * S : (x + 1) * S]]
+            under = sum(1 for x in off if extents is not None and beneath(extents, sector + x))
+            unheld.append((i, sector, n, len(last), len(last) - len(off), under))
     finally:
         os.close(fd)
     # How many flushes follow entry i, and how many writes: what a reader
@@ -287,7 +362,11 @@ def held(log, disk, base=None, mapped=None, out=print):
     writes_after = lambda i: len(writes) - bisect.bisect_right(writes, i)
     listed = runs([(x, i) for x, i, _ in differ])
     newer = lambda r: any(kinds[r[0] + x] in ("zeros", "other") for x in range(r[1]))
-    missing = [r for r in listed if not newer(r)]
+    # A sector the overlay does not hold had no write of this boot land on
+    # it, logged or in flight: its run is missing whatever else it holds.
+    holds_not = lambda r: sum(1 for x in range(r[1]) if extents is not None and beneath(extents, r[0] + x))
+    missing = {r for r in listed if not newer(r) or holds_not(r)}
+    gone_under = len([r for r in missing if newer(r)])
     tally = {}
     for k in kinds.values():
         tally[k] = tally.get(k, 0) + 1
@@ -302,32 +381,33 @@ def held(log, disk, base=None, mapped=None, out=print):
         head += (
             f"; {len(differ)} differ ({by}) in {len(listed)} runs, last written by the {nth(min(firsts))} to {nth(max(firsts))} write from the "
             f"log's end, {min(fl)} to {max(fl)} flushes after them: {len(listed) - len(missing)} runs hold bytes newer than "
-            f"the log, a write in flight at the kill, and {len(missing)} only older ones, a flushed write missing"
+            f"the log, a write in flight at the kill, and {len(missing) - gone_under} only older ones, a flushed write missing"
         )
+        if gone_under:
+            head += f", and {gone_under} newer in part over sectors the overlay does not hold, missing all the same"
     else:
         head += "; every one is there"
-    head += f"; {excused} sectors written again after the flush differ, as they may"
+    head += f"; {excused} sectors written again after the flush differ, as they may, holding a write logged after it"
     if holes:
         head += f"; places never written in the log: {len(holes)}"
     if cut:
         head += "; the log ends inside its last entry"
     out(f"VERIFY {'MISSING' if missing else 'HELD'}: {head}")
-    extents = None
-    if mapped:
-        try:
-            extents = depths(mapped)
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            # The map is a reading beside the verdict, never its condition.
-            out(f"MAP the image's map was not read ({type(e).__name__}): its depths are not given")
+    if unmapped:
+        # The map is a reading beside the verdict: without it, only the
+        # bytes a sector holds say what it is.
+        out(unmapped)
     # The most recently written first: a loss shows as a run of the last
     # writes before the cut.
     listed.sort(key=lambda r: (-r[2], r[0]))
     for a, n, i in listed[:LISTED]:
         what = sorted({kinds[a + x] for x in range(n)})
+        verdict = "missing" if (a, n, i) in missing else "newer than the log"
+        if newer((a, n, i)) and holds_not((a, n, i)):
+            verdict += f", {holds_not((a, n, i))} of its sectors where the overlay holds nothing"
         line = (
             f"DIFFER disk sector {a} +{n}: last written by entry {i + 1} (the {nth(writes_after(i) + 1)} write from the "
-            f"log's end, {flushes_after(i)} flushes after it); the image holds {' and '.join(what)}: "
-            f"{'newer than the log' if newer((a, n, i)) else 'missing'}"
+            f"log's end, {flushes_after(i)} flushes after it); the image holds {' and '.join(what)}: {verdict}"
         )
         # Bytes newer than the log's are a write in flight at the kill,
         # never logged: one of a stream the log goes on with after its
@@ -341,6 +421,27 @@ def held(log, disk, base=None, mapped=None, out=print):
         out(line)
     if len(listed) > LISTED:
         out(f"DIFFER {len(listed) - LISTED} more runs, not listed")
+    # What a kill left of the writes after the flush (the module's head):
+    # no condition of the verdict, and what tells one disk a volatile cache
+    # may leave from another.
+    whole = sum(1 for u in unheld if u[4] == u[3])
+    none = sum(1 for u in unheld if not u[4])
+    line = (
+        f"UNFLUSHED {len(unheld)} writes logged after the last flush: {whole} on the image whole, "
+        f"{len(unheld) - whole - none} in part, {none} not at all"
+    )
+    if extents is not None:
+        line += f"; {sum(u[5] for u in unheld)} of their sectors not on it where the overlay holds nothing"
+    out(line)
+    shown = [u for u in unheld if u[4] < u[3]]
+    for i, sector, n, last, on, under in sorted(shown, key=lambda u: -u[0])[:LISTED]:
+        which = "the entry the log ends inside" if i == len(es) else f"entry {i + 1}, the {nth(writes_after(i) + 1)} write from the log's end"
+        line = f"UNFLUSHED disk sector {sector} +{n}: {which}: {on} of the {last} sectors it wrote last on the image"
+        if extents is not None:
+            line += f", {under} of the rest where the overlay holds nothing"
+        out(line)
+    if len(shown) > LISTED:
+        out(f"UNFLUSHED {len(shown) - LISTED} more writes not whole on the image, not listed")
     return 1 if missing else 0
 
 
