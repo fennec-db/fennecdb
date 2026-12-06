@@ -5,13 +5,16 @@
 The module is built once with its function names kept (target/size-report/).
 As served it is those bytes with the custom sections dropped -- identical to
 the stripped build, to the byte -- so one build gives both the sizes and the
-names. Each function is attributed to where it is written: a method to its
-impl block's module, a closure to its function's, and an adapter of the
-standard library that runs a closure -- a `fold`, an `extend`, a `call_once`
--- to that closure's, since it holds the closure inlined. The rest of the
-standard library is split by what it is for: float formatting, the rest of
-`core::fmt`, Unicode tables, the sort, `HashMap`, drop glue, the allocator,
-panics.
+names. The names are kept by a flag after the profile's own, never by another
+profile, which lays the functions out in another order (`build`); `--all`
+builds the head's module once more as `make wasm` does and fails unless the
+two are one file (`as_shipped`). Each function is attributed to where it is
+written: a method to its impl block's module, a closure to its function's,
+and an adapter of the standard library that runs a closure -- a `fold`, an
+`extend`, a `call_once` -- to that closure's, since it holds the closure
+inlined. The rest of the standard library is split by what it is for: float
+formatting, the rest of `core::fmt`, Unicode tables, the sort, `HashMap`,
+drop glue, the allocator, panics.
 
 The test build without the indexes (`make wasm-lite`) is built too, and
 the module with no feature at all, and their sizes listed after, against
@@ -37,24 +40,43 @@ the report says so. Its names are read as the head's across the rename of
 `fenec` to `fennec`. The report adds what moved by crate -- the new and
 the gone named -- by module within the crates that moved most, and by
 function: docs/design/crates.md#where-the-binaries-bytes-went is that
-report from v0.1.12 on.
+report from v0.1.12 on. `--target` builds them for another triple
+(`TARGET=x86_64-unknown-linux-musl`, the release's Linux tarball).
+
+`--all` is what a pull request is weighed by, CI's size job: one table of
+six artifacts in bytes, against the base's and with the difference -- the
+module, `fennec` and `fennec-server` (for `--target`), the native library
+for this machine, what `npm pack` says @fennecdb/web unpacks to and
+studio's first load -- and under it the module's report and each native
+build's, as above. Each side is built by its own rust-toolchain.toml, the
+native builds too: a pull request moving the pin is weighed with the
+compiler it brings. `--jobs N` runs N cargo builds at once, a profile of a
+side each (CI: the runner's cores; one at a time unless told).
 
     make size-report                 # the module as it stands
     make size-report BASE=main       # and against main, built in a worktree
     make size-report WHY=flt2dec     # which of fennec's functions pull that in
     make size-report BIN=fennec-server    # a native binary's code by crate
     make size-report BIN="fennec-server fennec" BASE=v0.1.12   # and since then
+    make size-report ALL=1 BASE=main      # the six artifacts in one table
 """
 
 import collections
+import concurrent.futures
+import contextlib
+import functools
+import glob
 import gzip
 import hashlib
+import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 HOME_CARGO = os.path.expanduser("~/.cargo/bin/cargo")
@@ -351,18 +373,56 @@ def rustc(root):
         return "an unknown rustc"
 
 
-def build(root, target, features=None):
+# What keeps a module's names: rustc's last `-C strip` is the one it links
+# by, and Cargo writes a target's flags after the profile's.
+NAMES = "-Cstrip=debuginfo"
+
+
+def build(root, target, features=None, names=True):
     """The module built with its names, as bytes: its debug information
     stripped, which the link's `--compress-relocations` refuses, and its
-    symbols kept. With `features`, built without the default ones."""
-    env = dict(os.environ, CARGO_TARGET_DIR=target, CARGO_PROFILE_WASM_STRIP="debuginfo")
+    symbols kept. With `features`, built without the default ones; without
+    `names`, as `make wasm` builds it.
+
+    The names are kept by a flag and never by the profile
+    (`CARGO_PROFILE_WASM_STRIP`): Cargo hashes a profile into the name of
+    every crate's symbols and a target's flags not, rustc orders a build's
+    functions by those names, and the module of another profile was the
+    shipped one's length with 116 408 of its 872 411 bytes elsewhere -- its
+    gzip 69 bytes off the docs' and its brotli 37 (#766). Cargo reads
+    RUSTFLAGS in place of the tree's .cargo/config.toml, so where the
+    caller's environment has one the flag goes after its own."""
+    env = dict(os.environ, CARGO_TARGET_DIR=target)
+    keep = []
+    if names:
+        told = next((v for v in ("CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS") if v in env), None)
+        if told:
+            env[told] = ("\x1f" if told.startswith("CARGO") else " ").join(filter(None, [env[told], NAMES]))
+        else:
+            keep = ["--config", f"target.wasm32-unknown-unknown.rustflags=['{NAMES}']"]
     pick = [] if features is None else ["--no-default-features", "--features", ",".join(features)]
     subprocess.run(
-        [CARGO, "build", "-q", "-p", "fennec-wasm", "--target", "wasm32-unknown-unknown", "--profile", "wasm"] + pick,
-        check=True, cwd=root, env=env,
+        [CARGO, "build", "-q", "-p", "fennec-wasm", "--target", "wasm32-unknown-unknown", "--profile", "wasm"]
+        + pick + keep, check=True, cwd=root, env=env,
     )
     with open(os.path.join(target, WASM), "rb") as f:
         return f.read()
+
+
+def as_shipped(root, target, served):
+    """Raises unless `served` -- a build with its names, its custom
+    sections dropped -- is the module `make wasm` builds, byte for byte: one
+    more build, by the profile alone. It is what makes the report's gzip
+    and brotli the test job's and the docs', and what finds a Cargo that
+    names a crate's symbols by its flags too, in the pull request that
+    brings it."""
+    shipped = build(root, target, names=False)
+    if shipped != served:
+        differ = sum(a != b for a, b in zip(shipped, served)) + abs(len(shipped) - len(served))
+        raise SystemExit(f"size_report.py: the module built with its names is not the one `make wasm` builds: "
+                         f"{differ} of its {len(shipped)} bytes differ once the custom sections are dropped, so "
+                         "its gzip and brotli are another layout's. What keeps the names (`build`) must leave "
+                         "every crate's symbols named as the profile alone names them.")
 
 
 def uleb(b, p):
@@ -645,6 +705,7 @@ def measure(root, target, features=None):
         copies[erased] += 1
         parts[part_of(home)] += size
     return {
+        "served": served,
         "sha": hashlib.sha256(served).hexdigest(),
         "raw": len(served),
         "gzip": len(gzip.compress(served, 9, mtime=0)),
@@ -787,10 +848,11 @@ NOT_RUST = "(unmangled)"
 MOVERS = 5
 
 
-def artifact(root, name):
+def artifact(root, name, triple=None):
     """`(package, profile, file)`: what a build in `root` names `name`'s
     package and the file it writes under target/<profile>/ -- by the names
-    before the rename in a tree from before it."""
+    before the rename in a tree from before it, a shared library's by the
+    triple it is built for."""
     package, profile = BINARIES[name]
     if (not os.path.isdir(os.path.join(root, "crates", package))
             and os.path.isdir(os.path.join(root, "crates", package.replace("fennec", "fenec")))):
@@ -798,8 +860,24 @@ def artifact(root, name):
     else:
         file = name
     if name in LIBRARIES:
-        file = "lib" + file.replace("-", "_") + (".dylib" if sys.platform == "darwin" else ".so")
+        apple = "apple" in triple if triple else sys.platform == "darwin"
+        file = "lib" + file.replace("-", "_") + (".dylib" if apple else ".so")
     return package, profile, file
+
+
+def jni(root, package, triple=None):
+    """Whether the shared library takes the `jni` feature where none is
+    named: on Linux and Android, as integrations/ffi-sizes.sh builds it
+    there -- the functions the Kotlin library calls, in the file the docs
+    quote (integrations/ffi-sizes.md) -- and in a tree whose package
+    declares it."""
+    if not ("linux" in triple or "android" in triple if triple else sys.platform.startswith("linux")):
+        return False
+    try:
+        with open(os.path.join(root, "crates", package, "Cargo.toml"), encoding="utf-8") as f:
+            return re.search(r"^jni\s*=", f.read(), re.M) is not None
+    except OSError:
+        return False
 
 
 def pinned(root):
@@ -837,33 +915,38 @@ def compiler(root, toolchain, run=subprocess.run):
         return "an unknown rustc"
 
 
-def build_native(root, target, name, toolchain=None, run=subprocess.run, features=None):
+def build_native(root, target, name, toolchain=None, run=subprocess.run, features=None, triple=None):
     """The path of `name` built in `root` with its symbols kept, by the
-    toolchain named or else the tree's own (`toolchain_env`), and with
-    `features` alone where they are given."""
-    package, profile, file = artifact(root, name)
+    toolchain named or else the tree's own (`toolchain_env`), with
+    `features` alone where they are given, and for `triple` where one is
+    (this machine's otherwise)."""
+    package, profile, file = artifact(root, name, triple)
     env = toolchain_env(toolchain, CARGO_TARGET_DIR=target, **{f"CARGO_PROFILE_{profile.upper()}_STRIP": "false"})
     how = (["rustc", "-q", "-p", package, "--lib", "--profile", profile, "--crate-type", "cdylib"]
            if name in LIBRARIES else ["build", "-q", "-p", package, "--profile", profile])
+    if triple:
+        how += ["--target", triple]
     if features is not None:
         how += ["--no-default-features"] + (["--features", ",".join(features)] if features else [])
+    elif name in LIBRARIES and jni(root, package, triple):
+        how += ["--features", "jni"]
     run([CARGO] + how, check=True, cwd=root, env=env)
-    return os.path.join(target, profile, file)
+    return os.path.join(target, triple or "", profile, file)
 
 
-def build_base(tree, target, names, toolchain, run=subprocess.run, features=None):
+def build_base(tree, target, names, toolchain, run=subprocess.run, features=None, triple=None):
     """`({name: path}, how)`: the base's builds, by the head's release where
     they build with it, else by the base's own toolchain file -- and the
     words that say which compiler built them."""
     failed = None
     if toolchain:
         try:
-            paths = {n: build_native(tree, target, n, toolchain, run, features) for n in names}
+            paths = {n: build_native(tree, target, n, toolchain, run, features, triple) for n in names}
             return paths, (f"by `{compiler(tree, toolchain, run)}` too, the head's release named for it: "
                            "one compiler built both sides")
         except subprocess.CalledProcessError:
             failed = compiler(tree, toolchain, run)
-    paths = {n: build_native(tree, target, n, None, run, features) for n in names}
+    paths = {n: build_native(tree, target, n, None, run, features, triple) for n in names}
     own = compiler(tree, None, run)
     if failed:
         return paths, (f"by its own toolchain file's `{own}`, since it does not build with "
@@ -1131,32 +1214,42 @@ def host():
         return "this machine"
 
 
-def natives(names, base_ref=None, called=None, features=None, run=subprocess.run):
+@contextlib.contextmanager
+def worktree(base_ref, run=subprocess.run):
+    """The base's tree, checked out for as long as it is read. Outside the
+    repository: Cargo reads the `.cargo/config.toml` of every directory
+    above the build, and joins their `rustflags` -- a worktree under
+    target/ was built with the head's flags as well."""
+    tree = os.path.join(tempfile.mkdtemp(prefix="fennec-size-base-"), "tree")
+    run(["git", "worktree", "add", "--detach", "-f", tree, base_ref], check=True, cwd=ROOT,
+        stdout=subprocess.DEVNULL)
+    try:
+        yield tree
+    finally:
+        run(["git", "worktree", "remove", "--force", tree], cwd=ROOT)
+        shutil.rmtree(os.path.dirname(tree), ignore_errors=True)
+
+
+def natives(names, base_ref=None, called=None, features=None, run=subprocess.run, triple=None):
     """Markdown: each native build named, against the base's if one is
     given. The base is built in a worktree outside the repository, by the
     head's pinned release where it builds with it, every build of one
     report in one target directory; with `features`, each built with those
-    alone. The head's compiler is named by the rule its build runs by."""
+    alone, and for `triple` where one is given. The head's compiler is
+    named by the rule its build runs by."""
     out = os.path.join(ROOT, "target", "size-report")
-    head = {n: measure_native(build_native(ROOT, os.path.join(out, "native"), n, run=run, features=features),
-                              ROOT)
+    head = {n: measure_native(build_native(ROOT, os.path.join(out, "native"), n, run=run, features=features,
+                                           triple=triple), ROOT)
             for n in names}
     toolchain = pinned(ROOT)
-    note = f"Built for `{host()}`: the head by `{compiler(ROOT, None, run)}`"
+    note = f"Built for `{triple or host()}`: the head by `{compiler(ROOT, None, run)}`"
     base = {}
     if base_ref:
-        # Outside the repository, as the module's base is (module_report).
-        tree = os.path.join(tempfile.mkdtemp(prefix="fennec-size-base-"), "tree")
-        run(["git", "worktree", "add", "--detach", "-f", tree, base_ref], check=True, cwd=ROOT,
-            stdout=subprocess.DEVNULL)
-        try:
+        with worktree(base_ref, run) as tree:
             paths, how = build_base(tree, os.path.join(out, "native-base"), names, toolchain, run,
-                                    features=features)
+                                    features=features, triple=triple)
             base = {n: measure_native(p, tree) for n, p in paths.items()}
             note += f", `{called}` {how}"
-        finally:
-            run(["git", "worktree", "remove", "--force", tree], cwd=ROOT)
-            shutil.rmtree(os.path.dirname(tree), ignore_errors=True)
     parts = []
     for n in names:
         _, profile = BINARIES[n]
@@ -1167,11 +1260,246 @@ def natives(names, base_ref=None, called=None, features=None, run=subprocess.run
     return "\n".join(parts)
 
 
+# What a pull request is weighed by beside the module, the package and the
+# studio (`--all`): the two programs of the release's Linux tarball and the
+# native library an app links. No two share a profile, so each is a build
+# of its own beside the others (`lanes`).
+ALL = ("fennec", "fennec-server", "fennec-ffi")
+
+# What `make wasm` leaves in web/ beside the module for the package's
+# `files` to take, as (the files, the directory under web/): the Makefile's
+# recipe, which test_size_report.py holds this list to.
+BESIDE = [("crates/fennec-core/src/collate/*.bin", "collate"),
+          ("crates/fennec-core/src/tz/zones.bin", "collate")]
+
+
+def packed(root, served, run=subprocess.run):
+    """`(bytes, files)`: what `npm pack` says the web package of the tree
+    in `root` unpacks to (`unpackedSize`) and how many files it holds, the
+    module `served` its fennec.wasm. Packed dry, in a copy of web/ laid out
+    as `make wasm` leaves it: neither tree is written to, and a module
+    another build left in web/ is not the one counted. None without npm,
+    or in a tree with no package."""
+    src = os.path.join(root, "web")
+    if not shutil.which("npm") or not os.path.isfile(os.path.join(src, "package.json")):
+        return None
+    with tempfile.TemporaryDirectory(prefix="fennec-size-web-") as tmp:
+        web = os.path.join(tmp, "web")
+        built = lambda at, names: [n for n in names if n == "node_modules"
+                                   or (at == src and (n == "collate" or n.endswith(".wasm")))]
+        shutil.copytree(src, web, ignore=built)
+        with open(os.path.join(web, "fennec.wasm"), "wb") as f:
+            f.write(served)
+        for files, to in BESIDE:
+            os.makedirs(os.path.join(web, to), exist_ok=True)
+            for path in sorted(glob.glob(os.path.join(root, files))):
+                shutil.copy(path, os.path.join(web, to))
+        listing = run(["npm", "pack", "--dry-run", "--json", "--ignore-scripts"], cwd=web,
+                      capture_output=True, text=True, check=True).stdout
+    pack = json.loads(listing)[0]
+    return pack["unpackedSize"], pack["entryCount"]
+
+
+@functools.cache
+def site_build():
+    """site/build.py of this tree, as a module: it holds the docs' figure
+    for studio's first load, and the budget's, to one count of it."""
+    site = os.path.join(ROOT, "site")
+    sys.path.insert(0, site)  # it imports the modules beside it
+    try:
+        spec = importlib.util.spec_from_file_location("fennec_site_build", os.path.join(site, "build.py"))
+        module = importlib.util.module_from_spec(spec)
+        # It reads the site's marks as it loads and leaves the files to the
+        # collector: under a test's warnings that is a line a file.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(site)
+    return module
+
+
+def first_load(root):
+    """fennec studio's first load in the tree in `root`, in bytes: its page
+    and each stylesheet and module the page names, each gzipped
+    (`studio_gz_bytes`). Counted by the head's rule over either tree, so a
+    pull request changing the rule is not read as one changing the studio.
+    None for a tree with no studio."""
+    if not os.path.isfile(os.path.join(root, "studio", "index.html")):
+        return None
+    return site_build().studio_gz_bytes(root)
+
+
+def spaced(n):
+    return "--" if n is None else f"{n:,}".replace(",", " ")
+
+
+def weighed(head, base, called, where):
+    """Markdown: one row an artifact's figure -- its bytes, the base's and
+    the difference -- for the module in each compression the docs quote,
+    each native build's stripped file (`where` names what it was built
+    for), the package and the studio. A compressed size's difference
+    inside NOISE is marked as noise; a count of bytes as they are -- the
+    module's raw, a file's, the package's -- never is, since nothing moves
+    one but a change. A file is laid out a page at a time, so the row of a
+    native build says what its code moved by: a change of a few hundred
+    bytes is read there, the file's difference 0 or a page."""
+    rows = []  # (artifact, bytes, the base's, noise, what else)
+    side = lambda m, *keys: functools.reduce(lambda v, k: None if v is None else v.get(k), keys, m)
+    for kind, label in (("raw", "raw"), ("gzip", "`gzip -9`"), ("brotli", "`brotli -q 11`")):
+        rows.append((f"the browser module (`fennec.wasm`), {label}", side(head, "module", kind),
+                     side(base, "module", kind), NOISE if kind != "raw" else 0, ""))
+    for name, m in head["natives"].items():
+        _, _, file = artifact(ROOT, name, where[name])
+        was = side(base, "natives", name)
+        code = "" if was is None else signed(m["code"] - was["code"])
+        rows.append(((f"the native library (`{file}`)" if name in LIBRARIES else f"`{name}`")
+                     + f", `{where[name]}`, stripped", m["stripped"], side(was, "stripped"), 0,
+                     f"its code {code}" if code else ""))
+    package, was = head["package"], side(base, "package")
+    rows.append(("`@fennecdb/web`, unpacked (`npm pack`)", package and package[0], was and was[0], 0,
+                 f"{package[1]} files" if package else "no npm here"))
+    rows.append(("studio's first load, each file gzipped", head["studio"], side(base, "studio"), NOISE, ""))
+    out = ["| artifact | bytes |" + (f" `{called}` | difference | |" if base else ""),
+           "| --- | ---: |" + (" ---: | ---: | --- |" if base else "")]
+    for label, v, was, noise, more in rows:
+        line = f"| {label} | {spaced(v)} |"
+        if base:
+            line += (f" {spaced(was)} | {signed(None if v is None or was is None else v - was, noise) or '0'} "
+                     f"| {more} |")
+        out.append(line)
+    return "\n".join(out)
+
+
+def lanes(names):
+    """`{profile: names}`: the native builds that can run at once. Cargo
+    locks a target directory by profile, so two builds on one profile wait
+    on each other, and builds on two do not: each profile is a lane, its
+    builds one after another."""
+    out = {}
+    for n in names:
+        out.setdefault(BINARIES[n][1], []).append(n)
+    return out
+
+
+def together(tasks, jobs=1):
+    """`{key: result}` of each call of `tasks` (`{key: call}`), `jobs` of
+    them at a time, begun in the order given; one at a time, each ends
+    before the next begins. A failure is raised once the calls then running
+    have ended, those not begun never run."""
+    if jobs <= 1:
+        return {key: call() for key, call in tasks.items()}
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        waiting = {key: pool.submit(call) for key, call in tasks.items()}
+        try:
+            return {key: w.result() for key, w in waiting.items()}
+        except BaseException:
+            for w in waiting.values():
+                w.cancel()
+            raise
+
+
+def details(summary, text):
+    """Markdown a summary page folds away under `summary`."""
+    return f"<details><summary>{summary}</summary>\n\n{text}\n\n</details>\n"
+
+
+def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.run):
+    """Markdown: the six artifacts in one table (`weighed`), against the
+    base's if one is given, and under it the module's report and each
+    native build's. The programs are built for `triple` where one is
+    given, the library for this machine; each side by its own
+    rust-toolchain.toml, in the target directories `make size-report` and
+    its `BIN=` use; `jobs` builds at a time, a lane each (`lanes`), a
+    side's module builds one more. The head's module is held to the one
+    `make wasm` builds (`as_shipped`), the thirteenth build."""
+    out = os.path.join(ROOT, "target", "size-report")
+    here = host()
+    where = {n: here if n in LIBRARIES else triple or here for n in ALL}
+
+    def native_side(root, target, names):
+        return {n: measure_native(build_native(root, target, n, None, run,
+                                               triple=None if n in LIBRARIES else triple), root)
+                for n in names}
+
+    def module_side(root, target, held):
+        module = measure(root, target)
+        if held:
+            as_shipped(root, target, module["served"])
+        return module, others(root, target)
+
+    with contextlib.ExitStack() as stack:
+        sides = [("head", ROOT, "head", "native")]
+        if base_ref:
+            sides.append(("base", stack.enter_context(worktree(base_ref, run)), "base", "native-base"))
+        # The native builds first: each ends in one fat LTO, the longest of
+        # the run, and the module's three are done beside the last of them.
+        tasks = {(side, profile): functools.partial(native_side, root, os.path.join(out, native), names)
+                 for side, root, _, native in sides for profile, names in lanes(ALL).items()}
+        tasks.update({(side, "module"): functools.partial(module_side, root, os.path.join(out, wasm), side == "head")
+                      for side, root, wasm, _ in sides})
+        done = together(tasks, jobs)
+        measured, compilers = {}, []
+        for side, root, _, _ in sides:
+            module, other = done[side, "module"]
+            built = {n: m for profile in lanes(ALL) for n, m in done[side, profile].items()}
+            measured[side] = {"module": module, "others": other, "natives": {n: built[n] for n in ALL},
+                              "package": packed(root, module["served"]), "studio": first_load(root)}
+            compilers.append(compiler(root, None, run))
+    head, base = measured["head"], measured.get("base")
+    with_jni = jni(ROOT, BINARIES["fennec-ffi"][0])
+    note = f"Built by `{compilers[0]}`"
+    if base:
+        note += f", `{called}` by `{compilers[1]}`"
+        if compilers[1] != compilers[0]:
+            note += ": the difference is the compiler's as well as the code's"
+    text = "## Six artifacts, in bytes" + (f", against `{called}`" if base else "") + "\n\n" + note + ".\n\n"
+    text += weighed(head, base, called, where) + "\n\n"
+    # Not the bytes a budget holds: those are the release's runner's and
+    # the profile's own strip, 8 bytes and 12 KB from these on one commit
+    # (docs/design/benchmarks.md#a-pull-requests-bytes).
+    text += ("A native build's file is stripped by `strip " + ("-x" if sys.platform == "darwin" else "--strip-all")
+             + "` from the build that keeps its symbols, on this machine: "
+             + ("read its bytes against the base's beside them, a budget's in the build job's summary. It is "
+                "laid out a page at a time, so what its code moved by is beside it. " if base else
+                "a budget's bytes are the build job's. ")
+             + ("The native library is built with `jni`, as `integrations/ffi-sizes.sh` builds the file the "
+                "docs quote. " if with_jni else "")
+             + ("A compressed size moves by up to 0.3 KB with the layout of the bytes alone, and a difference "
+                "inside that is marked as noise. " if base else "")
+             + "Nothing here fails: the budgets are the build job's and the test job's "
+             "(`tools/size-budgets.json`).\n\n")
+    against = f", against `{called}`" if base else ""
+    text += details("The browser module: its code by where it is written" + (", and what moved" if base else ""),
+                    f"### The browser module{against}\n\n" + report(head["module"], base and base["module"])
+                    + f"\n\n### Without the indexes (`make wasm-lite`), and without any feature{against}\n\n"
+                    + others_report(head["others"], base and base["others"]))
+    for n in ALL:
+        summary = f"<code>{n}</code>: its sections and its code by crate" + (", and what moved" if base else "")
+        text += "\n" + details(summary, f"### `{n}`, `--profile {BINARIES[n][1]}`, for `{where[n]}`{against}\n\n"
+                               + native_report(n, head["natives"][n], base and base["natives"][n]))
+    return text
+
+
 def options(args):
-    """`(base, called, why, features, bins)` from the command line."""
+    """`(base, called, why, features, bins, all, triple, jobs)` from the
+    command line."""
     args = list(args)
-    pattern = features = None
-    bins = []
+    pattern = features = triple = None
+    bins, jobs = [], 1
+    everything = "--all" in args
+    if everything:
+        args.remove("--all")
+    if "--target" in args:
+        at = args.index("--target")
+        triple = args[at + 1] or None
+        del args[at:at + 2]
+    if "--jobs" in args:
+        at = args.index("--jobs")
+        if not args[at + 1].isdigit() or int(args[at + 1]) < 1:
+            raise SystemExit(f"size_report.py: --jobs takes a count of builds, 1 or more, not {args[at + 1]!r}")
+        jobs = int(args[at + 1])
+        del args[at:at + 2]
     if "--why" in args:
         at = args.index("--why")
         pattern = args[at + 1]
@@ -1188,18 +1516,30 @@ def options(args):
         if unknown:
             raise SystemExit(f"size_report.py: no native build named {', '.join(unknown)}; "
                              f"one of {', '.join(BINARIES)}")
+    if everything and (bins or pattern or features is not None):
+        raise SystemExit("size_report.py: --all is the six artifacts as they ship; "
+                         "it takes no --bin, --why or --features")
+    if triple and not (everything or bins):
+        raise SystemExit("size_report.py: --target is a native build's, with --bin or --all")
     base_ref = args[0] if args and args[0] else None
     called = args[1] if len(args) > 1 and args[1] else base_ref
-    return base_ref, called, pattern, features, bins
+    return base_ref, called, pattern, features, bins, everything, triple, jobs
 
 
 def main():
-    """`size_report.py [base] [what to call it] [--why pattern] [--bin names]`:
-    CI passes the merge's first parent and the name of the branch it is."""
-    base_ref, called, pattern, features, bins = options(sys.argv[1:])
+    """`size_report.py [base] [what to call it] [--all] [--why pattern]
+    [--bin names] [--target triple] [--jobs n]`: CI passes the merge's
+    first parent, the name of the branch it is and `--all`."""
+    base_ref, called, pattern, features, bins, everything, triple, jobs = options(sys.argv[1:])
     out = os.path.join(ROOT, "target", "size-report")
-    if bins:
-        text = natives(bins, base_ref, called, features)
+    if everything:
+        # Each side by its own rust-toolchain.toml, the module's builds as
+        # the native ones (`toolchain_env`): not by a toolchain the caller's
+        # shell exports, or rustup sets for a `make` run under its proxy.
+        os.environ.pop("RUSTUP_TOOLCHAIN", None)
+        text = all_report(base_ref, called, triple, jobs)
+    elif bins:
+        text = natives(bins, base_ref, called, features, triple=triple)
     elif pattern:
         print(why(ROOT, os.path.join(out, "why"), pattern))
         return
@@ -1219,19 +1559,10 @@ def module_report(out, base_ref, called, features):
     compilers = f"Built by `{rustc(ROOT)}`"
     base = base_others = None
     if base_ref:
-        # Outside the repository: Cargo reads the `.cargo/config.toml` of
-        # every directory above the build, and joins their `rustflags` -- a
-        # worktree under target/ was built with the head's flags as well.
-        tree = os.path.join(tempfile.mkdtemp(prefix="fennec-size-base-"), "tree")
-        subprocess.run(["git", "worktree", "add", "--detach", "-f", tree, base_ref], check=True,
-                       cwd=ROOT, stdout=subprocess.DEVNULL)
-        try:
+        with worktree(base_ref) as tree:
             base = measure(tree, os.path.join(out, "base"), features)
             base_others = others(tree, os.path.join(out, "base"))
             compilers += f", `{called}` by `{rustc(tree)}`"
-        finally:
-            subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=ROOT)
-            shutil.rmtree(os.path.dirname(tree), ignore_errors=True)
     title = "## The browser module" + ("" if features is None else
                                        f" with {', '.join(f'`{f}`' for f in features) or 'no feature'}")
     title += f", against `{called}`" if base_ref else ""

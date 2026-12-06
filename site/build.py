@@ -1540,17 +1540,21 @@ def app_bundle(entry):
     return run.stdout.encode("utf-8")
 
 
-def studio_gz_bytes():
+def studio_gz_bytes(repo=REPO):
     """fennec studio's first load, in bytes: its page, and each stylesheet
     and module the page names (`client.js`, `builder.js` and `http.js` are
     web/'s, which the server serves beside the studio's own), each gzipped
-    as a proxy in front would send it."""
-    page = open(os.path.join(REPO, "studio", "index.html"), encoding="utf-8").read()
+    as a proxy in front would send it. `repo` is the tree counted: the size
+    report (crates/fennec-wasm/size_report.py) counts a pull request's base
+    by this one rule too."""
+    with open(os.path.join(repo, "studio", "index.html"), encoding="utf-8") as f:
+        page = f.read()
     names = re.findall(r'<link rel="(?:stylesheet|modulepreload)" href="([^"]+)"', page)
     total = len(gziplib.compress(page.encode("utf-8"), 9, mtime=0))
     for name in names:
         where = "web" if name in CLIENT_MODULES else "studio"
-        total += len(gziplib.compress(open(os.path.join(REPO, where, name), "rb").read(), 9, mtime=0))
+        with open(os.path.join(repo, where, name), "rb") as f:
+            total += len(gziplib.compress(f.read(), 9, mtime=0))
     return total
 
 
