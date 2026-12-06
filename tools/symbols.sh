@@ -87,6 +87,9 @@ esac
 
 # The build, each binary in a cargo run of its own as a release builds it:
 # one run unifies its packages' features, which would change the bytes.
+# The two at once, each profile holding a lock of its own: one after the
+# other they were 3 min 52 s of CI's build job, which waited on them alone
+# (2 min 15 s and 1 min 37 s, beside three other builds on four cores).
 build() {
     if [ $family = windows ]; then
         cargo build --profile "$1" --target "$target" -p "$2"
@@ -97,8 +100,15 @@ build() {
             --config "target.$target.rustflags=['-C', 'strip=none']"
     fi
 }
-build cli fennec-cli
-build release fennec-server
+build cli fennec-cli >"$work/fennec.log" 2>&1 &
+cli=$!
+build release fennec-server >"$work/fennec-server.log" 2>&1 &
+server=$!
+failed=
+wait $cli || failed="$failed fennec"
+wait $server || failed="$failed fennec-server"
+cat "$work/fennec.log" "$work/fennec-server.log"
+[ -z "$failed" ] || { echo "symbols: did not build:$failed" >&2; exit 1; }
 
 case $family in
     windows)
