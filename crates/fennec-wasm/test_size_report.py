@@ -738,6 +738,30 @@ class Studio(unittest.TestCase):
         # The stand-ins are the count's own folder's, never the tree's.
         self.assertEqual(walk(), before)
 
+    @unittest.skipUnless(RUSTC, "no rustc here")
+    def test_a_count_begun_beside_another_takes_nothing_of_it(self):
+        # site/build.py, this file and `--all` count in one checkout: the
+        # second count here begins when the first has built its script and
+        # laid out its tree, and ends before the first runs it.
+        small, large = (self.studio(**{"studio/app.js": f"export const app = {n};\n".encode() * n}) for n in (10, 500))
+        run, counted = self.site.subprocess.run, {}
+
+        def beside(cmd, **kw):
+            if os.path.basename(cmd[0]) == "build-script" and not counted:
+                counted[small] = None
+                counted[large] = self.site.studio_sent(large)
+            return run(cmd, **kw)
+        with mock.patch.object(self.site.subprocess, "run", beside):
+            counted[small] = self.site.studio_sent(small)
+        self.assertEqual(set(counted[small]), set(self.site.studio_listed()[0]))
+        self.assertEqual(set(counted[large]), set(counted[small]))
+        self.assertEqual({name for name in counted[small] if counted[small][name] != counted[large][name]},
+                         {"app.js"})
+        self.assertLess(counted[small]["app.js"], counted[large]["app.js"])
+        # Neither left its folder behind.
+        target = os.path.join(size.ROOT, "target")
+        self.assertEqual([name for name in os.listdir(target) if name.startswith("site-studio")], [])
+
     def test_a_tree_whose_page_names_a_file_the_script_does_not_list_is_said_and_has_no_figure(self):
         # A base whose module the pull request took out of the studio.
         with open(os.path.join(size.ROOT, "studio", "index.html"), "rb") as f:

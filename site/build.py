@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 
 import builder_tabs
@@ -1579,9 +1580,9 @@ def studio_sent(repo=REPO):
 
     The script is this tree's whatever tree is counted, the size report's
     base too, which may be from before there was one: it runs in a folder
-    of this build's laid out as a repository, its own sources this tree's
-    and the files it lists copies of `repo`'s, so nothing is written into
-    the tree counted.
+    of this count's alone, laid out as a repository, its own sources this
+    tree's and the files it lists copies of `repo`'s, so nothing is written
+    into the tree counted and a count beside it takes nothing of it.
 
     A file it lists that another tree lacks is no entry of the answer: the
     base of a pull request adding a file to the studio is counted by what
@@ -1601,35 +1602,39 @@ def studio_sent(repo=REPO):
     rustc = home if os.path.exists(home) else shutil.which("rustc")
     sent = None
     if rustc:
-        work = os.path.join(REPO, "target", "site-studio")
-        shutil.rmtree(work, ignore_errors=True)
-        os.makedirs(work)
-        exe = os.path.join(work, "build-script")
-        built = subprocess.run([rustc, "--edition", "2021", "-O", "-o", exe, os.path.join(STUDIO_CRATE, "build.rs")],
-                               cwd=REPO, capture_output=True, text=True)
-        if built.returncode != 0:
-            raise SystemExit(f"rustc failed on crates/fennec-http/build.rs:\n{built.stderr}")
-        tree = os.path.join(work, "tree")
-        crate = os.path.join(tree, "crates", "fennec-http")
-        copies = [(os.path.join(STUDIO_CRATE, source), os.path.join(crate, source)) for source in sources]
-        copies += [(None if name in lacks else os.path.join(repo, file), os.path.join(tree, file))
-                   for name, file in listed.items()]
-        for held, to in copies:
-            os.makedirs(os.path.dirname(to), exist_ok=True)
-            if held:
-                shutil.copyfile(held, to)
-            else:
-                # The script reads every file it lists: an empty one where
-                # the tree has none, left out of the answer below.
-                open(to, "wb").close()
-        out = os.path.join(work, "out")
-        env = {**os.environ, "OUT_DIR": out, "CARGO_FEATURE_STUDIO": "1", "CARGO_MANIFEST_DIR": crate}
-        ran = subprocess.run([exe], cwd=crate, env=env, capture_output=True, text=True)
-        if ran.returncode != 0:
-            raise SystemExit(f"crates/fennec-http/build.rs failed over {repo}:\n{ran.stderr}")
-        files = os.path.join(out, "studio")
-        sent = {name: os.path.getsize(os.path.join(files, name)) for name in os.listdir(files)}
-        shutil.rmtree(work, ignore_errors=True)
+        # A folder of this count's alone, gone with it however it ends: the
+        # site's build, the size report and its test count in one checkout,
+        # and with one folder for all, a count beginning took it from under
+        # the one running.
+        target = os.path.join(REPO, "target")
+        os.makedirs(target, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="site-studio-", dir=target) as work:
+            exe = os.path.join(work, "build-script")
+            script = os.path.join(STUDIO_CRATE, "build.rs")
+            built = subprocess.run([rustc, "--edition", "2021", "-O", "-o", exe, script],
+                                   cwd=REPO, capture_output=True, text=True)
+            if built.returncode != 0:
+                raise SystemExit(f"rustc failed on crates/fennec-http/build.rs:\n{built.stderr}")
+            tree = os.path.join(work, "tree")
+            crate = os.path.join(tree, "crates", "fennec-http")
+            copies = [(os.path.join(STUDIO_CRATE, source), os.path.join(crate, source)) for source in sources]
+            copies += [(None if name in lacks else os.path.join(repo, file), os.path.join(tree, file))
+                       for name, file in listed.items()]
+            for held, to in copies:
+                os.makedirs(os.path.dirname(to), exist_ok=True)
+                if held:
+                    shutil.copyfile(held, to)
+                else:
+                    # The script reads every file it lists: an empty one where
+                    # the tree has none, left out of the answer below.
+                    open(to, "wb").close()
+            out = os.path.join(work, "out")
+            env = {**os.environ, "OUT_DIR": out, "CARGO_FEATURE_STUDIO": "1", "CARGO_MANIFEST_DIR": crate}
+            ran = subprocess.run([exe], cwd=crate, env=env, capture_output=True, text=True)
+            if ran.returncode != 0:
+                raise SystemExit(f"crates/fennec-http/build.rs failed over {repo}:\n{ran.stderr}")
+            files = os.path.join(out, "studio")
+            sent = {name: os.path.getsize(os.path.join(files, name)) for name in os.listdir(files)}
         if set(sent) != set(listed):
             raise SystemExit("crates/fennec-http/build.rs embeds other files than site/build.py reads from its list: "
                              + ", ".join(sorted(set(sent) ^ set(listed))))
