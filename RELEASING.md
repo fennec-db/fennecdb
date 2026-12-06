@@ -340,22 +340,31 @@ nothing reaches a registry before the notes have had a read.
      (docs/design/integrations.md#asset-ceilings). An archive past its
      ceiling that lists only what it should is the next case.
    - *The bytes are meant* (a new file in the archive, a library added):
-     the pull request that added them met no ceiling. CI packs seven of
-     the sixteen on every change as a release packs them -- the two
-     Windows zips, the C library's two tarballs, the XCFramework's two
-     zips and the AAR, their bytes in the jobs' logs -- and holds none of
-     them to its ceiling there; the other nine are packed at a release
-     alone; and a file added to an archive moves no figure its ceiling is
-     scaled by. It is raised on `main` by a pull request that writes the
-     `"measured"` (and `"at"`) the failure printed and says in its body
-     what the bytes buy -- whoever grew the asset writes it, the owner
-     merges it -- and the release takes the next tag. Never by taking the
-     job out of the run or the file out of its group.
+     the pull request that added them met no ceiling, where the archive
+     is one of the nine packed at a release alone -- the four tarballs of
+     the binaries, the `.deb`s and `.rpm`s, the web bundle: a file added
+     to an archive moves no figure its ceiling is scaled by. The other
+     seven CI packs on every change as a release packs them, and holds
+     each in the job that packed it, its table in the job's summary
+     (`windows (release zip)`'s two zips, `linux (C library)`'s two
+     tarballs, the mobile jobs' AAR and the XCFramework's two zips:
+     `size_check.py --of release --some`), so the pull request that grew
+     one of those met its ceiling and wrote it again there, and a tag's
+     run meets nothing of theirs CI did not. A ceiling is raised on
+     `main` by a pull request that writes the `"measured"` (and `"at"`)
+     the failure printed and says in its body what the bytes buy --
+     whoever grew the asset writes it, the owner merges it -- and a
+     release stopped by one takes the next tag. Never by taking the job
+     out of the run, the step out of its job or the file out of its
+     group.
    - *A pattern with no file.* An asset is missing from what the builds
      handed over, or was renamed and is in the summary's unheld list: its
      pattern follows its name in the same pull request, as
      `tools/release-verify.sh`'s list does (`tools/test_size_check.py`
-     holds one to the other).
+     holds one to the other). A branch's dispatch for a tag takes the
+     group in part and does not stop on it: there the summary says, under
+     an unheld file, the patterns that hold no file, one of which it may
+     have been renamed from.
    - *An unheld file* stops nothing. Read the list at every release: a
      file there went out under no ceiling, and gets a pattern before the
      next one.
