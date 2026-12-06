@@ -329,7 +329,16 @@ would make it, "as a proxy in front would send it"; it now counts what the
 server sends: it compiles `build.rs` with the pinned `rustc` and runs it as
 cargo does, into a folder of its own (some 2 s), and adds up the page's and
 its files' embedded bytes. Without a `rustc` the figure is reported
-unverified, as a brotli figure is without `brotli`.
+unverified, as a brotli figure is without `brotli`. The size report counts
+a pull request's base by it too (`studio_sent(repo)`,
+[benchmarks.md](benchmarks.md#a-pull-requests-bytes)), and by the head's
+script, not the base's: the script runs in a folder laid out as a
+repository, its own sources the head's -- it reads them again as it runs,
+and a base from before it has none -- and the files it lists copies of the
+tree counted, so nothing is written into that tree. The list is read from
+`FILES` and held to what the script then embeds; a tree lacking a file of
+it, or whose page names a file it does not hold, is refused by the tree and
+the file before anything is compiled.
 
 **Rejected.** Compressing each answer on its way out: 1.8 ms of a request's
 deflate a first load, and the tag rule above. The gzip files committed to

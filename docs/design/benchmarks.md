@@ -5926,7 +5926,8 @@ its first parent -- and writes to the run's summary:
 - the native library's shared file for `x86_64-unknown-linux-gnu`, with
   `jni`, as `integrations/ffi-sizes.sh` builds the row the docs quote;
 - what `npm pack` says `@fennecdb/web` unpacks to (`unpackedSize`);
-- studio's first load, by `site/build.py`'s count (`studio_gz_bytes`).
+- studio's first load as `fennec-server` sends it, by `site/build.py`'s
+  count (`studio_gz_bytes`).
 
 Folded under the table is each build's own report: the module's code by
 where it is written, the functions that moved and the two test builds, and
@@ -5994,7 +5995,18 @@ How each figure is counted.
   Makefile's recipe.
 - Studio's first load is counted by the head's `site/build.py` over either
   tree: a pull request changing the rule is not read as one changing the
-  studio.
+  studio. The rule is what the server sends
+  ([http.md](http.md#the-studios-files-as-gzip)), so it is the head's build
+  script (`crates/fennec-http/build.rs`) run over each tree's files, the
+  base's too, whatever script or compressor the base has: the row is what
+  the change to the studio's files weighs, and a change of the compressor
+  reads `0` in it, both sides being the head's gzip -- that one moves
+  `fennec-server`'s row, and the test job holds the figure itself to its
+  budget. A base the head's script does not count -- one lacking a file it
+  lists, or whose page names one it does not, as a pull request moving a
+  module between `studio/` and `web/` or taking one out leaves it -- has no
+  figure: the log says which tree and which file, the row reads `--`, and
+  nothing fails. So it reads on a machine with no `rustc`.
 
 That a bigger binary shows. `test_size_report.py` holds the table over
 figures and no build: each artifact's row, the noise mark at 307 bytes and
@@ -6009,7 +6021,11 @@ shipped module's; `fennec` +33 024 and the library +33 024, two of Mach-O's
 16 KB pages; `fennec-server` 0, its padding taking the change, with `its
 code +8 512` beside it and its report naming `__TEXT,__const` +20 480 and
 `studio/app.js` +639 among the files it holds; the package +20 170;
-studio's first load +645.
+studio's first load +645. That run was before the studio's files went into
+the server as gzip (#767): the first load was then each file gzipped by
+Python, and `app.js` a file the server held whole. Since, the row is what
+the server sends, and the report finds of the studio only its two fonts
+among the files a build holds whole.
 
 What it costs. The job that measured the module alone took a median of 98 s
 over seven runs (2026-12-05 and 06, 84 to 105 s): six module builds one
