@@ -1075,8 +1075,10 @@ disk.join(60)
         """A qemu-nbd that left its socket and is gone: the replay ends at
         its first word to it, with nothing of its own to quote."""
         with open(os.path.join(self.bin, "qemu-nbd"), "w") as f:
-            f.write('#!/bin/sh\nexec python3 -c "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" '
-                    '"${1#--socket=}"\n')
+            # Its socket by its option wherever it stands: `held`'s calls
+            # put --read-only first, and a socket of that name in the cwd.
+            f.write('#!/bin/sh\nfor a; do case $a in --socket=*) s=${a#--socket=} ;; esac; done\n'
+                    'exec python3 -c "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" "$s"\n')
         done, said = self.lost(test_replay.write(8, 8, 1), test_replay.FLUSH, nr=2)
         self.assertEqual(done.returncode, 3, done.stdout)
         self.assertIn("RIG cut 2: replay.py failed before it read the log. Neither disk of this cut was checked.", said)
