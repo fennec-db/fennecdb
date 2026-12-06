@@ -188,15 +188,17 @@ fn answer(studio: &Studio, req: &Request) -> Response {
         let body = if gzip { asset.body } else { studio.identity(i) };
         let mut resp = Response::json(200, body.to_vec());
         resp.content_type = asset.content_type;
-        if gzip {
-            resp = resp.header("Content-Encoding", "gzip");
-        }
         resp
     };
-    resp = resp.header("Cache-Control", cache);
-    if asset.gzip {
-        resp = resp.header("Vary", "Accept-Encoding");
+    // Room for every header an answer of a file carries, `guarded`'s six
+    // with them: grown from nothing, the list was three allocations of its
+    // own where one does.
+    resp.extra.reserve_exact(9);
+    if gzip {
+        resp = resp.header("Content-Encoding", "gzip");
     }
+    resp = resp.header("Cache-Control", cache);
+    resp.vary_encoding = asset.gzip;
     if html {
         resp
     } else {

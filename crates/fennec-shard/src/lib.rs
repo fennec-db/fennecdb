@@ -4013,6 +4013,7 @@ impl Router {
             history: None,
             version: None,
             no_transform: false,
+            vary_encoding: false,
         }
     }
 

@@ -725,6 +725,12 @@ pub struct Response {
     /// body, and the tag of it, as sent. A flag in the padding after
     /// `status`, as `seq` is a field: an `extra` was two allocations.
     pub no_transform: bool,
+    /// `Vary: Accept-Encoding`, on an answer whose representation its
+    /// request's `Accept-Encoding` chose: a studio file's (`studio.rs`). A
+    /// flag in the padding as `no_transform` is: as an `extra`, its two
+    /// allocations took such a file's answer to a client taking no gzip 2%
+    /// under main's (docs/design/http.md#the-studios-files-as-gzip).
+    pub vary_encoding: bool,
 }
 
 impl Response {
@@ -738,6 +744,7 @@ impl Response {
             history: None,
             version: None,
             no_transform: false,
+            vary_encoding: false,
         }
     }
 
@@ -788,6 +795,7 @@ impl Response {
             history: None,
             version: None,
             no_transform: false,
+            vary_encoding: false,
         }
     }
 
@@ -849,6 +857,9 @@ impl Response {
         }
         if self.no_transform {
             head.push_str("Cache-Control: no-transform\r\n");
+        }
+        if self.vary_encoding {
+            head.push_str("Vary: Accept-Encoding\r\n");
         }
         crate::request_id::with(|id| {
             if !id.is_empty() {
