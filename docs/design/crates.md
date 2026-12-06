@@ -1626,7 +1626,13 @@ that ships, allowing an ELF's build id alone.
   back through the symbols. The symbols build beside the profile's took
   the job from 128 s (c0deb567's run) to 305 s, its build step from 97 s
   to 236 s, the two builds of tools/symbols.sh one after the other
-  (2 min 15 s and 1 min 37 s) the longest path; built at once since.
+  (2 min 15 s and 1 min 37 s) the longest path. Built at once, the job
+  took 206 s and the step 162 s (7d2df62a's run, 47691443985), the symbols
+  the same 1 279 940 bytes; the Windows zip's step, whose two builds ran
+  one after the other before this change too, went from 253 s to 139 s on
+  x86_64. A PDB is not the same bytes twice (its GUID and its times): the
+  x86_64 one packed to 1 017 180 bytes in one run and 1 011 964 in the
+  next.
 - **macOS.** At c0deb567, `aarch64-apple-darwin` on macOS 26: `fennec`
   3 918 320 bytes and `fennec-server` 7 157 792, byte for byte. ld's UUID
   does not read the symbol table. The one byte that differed at first was
