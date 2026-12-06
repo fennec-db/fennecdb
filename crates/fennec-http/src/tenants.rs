@@ -4541,9 +4541,12 @@ mod tests {
         let (held, free) = (&ts[0], &ts[1]);
         let request = a_request_holding(&reg, &held.name);
         reg.sync_every(every, no_stop).unwrap();
-        // The first tick: it found the held slot busy.
-        until("the free tenant's write on disk at the tick", &|| {
-            on_disk(free)
+        // The first tick: it found the held slot busy, then marked the free
+        // tenant before its fsync. Waiting for the fsync -- up to half a
+        // second on the rig's runner disk -- let go late, at the looks'
+        // longest waits, the bound left to the held tenant's own sync.
+        until("the tick", &|| {
+            free.syncing.load(Ordering::SeqCst) || on_disk(free)
         });
         assert!(!on_disk(held), "synced under a request's hold");
         let let_go = Instant::now();
@@ -4556,6 +4559,41 @@ mod tests {
         );
         assert_eq!(reg.shutdown(), ts.len());
         drop(ts);
+        drop(reg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A slot whose lock a request's panic poisoned still serves its tenant,
+    /// `with_slot` taking the lock as it stands, and every look takes it so
+    /// (`Slot::look`): passed over as busy, as main's tick passed it, its
+    /// tenant's writes were synced by no tick again, nor was it counted open.
+    #[test]
+    fn a_tenant_whose_slot_a_panic_poisoned_is_synced_at_the_tick() {
+        let dir = scratch("poisoned-slot");
+        let reg = Arc::new(synced_later(&dir));
+        let t = reg.create("poisoned-slot").unwrap();
+        run(&t, "create collection n (i int)");
+        reg.sync_dirty();
+        let r = Arc::clone(&reg);
+        let request = std::thread::spawn(move || {
+            r.with_slot("poisoned-slot", |_| {
+                panic!("a request's panic under its slot")
+            })
+        });
+        assert!(request.join().is_err(), "the request did not panic");
+        assert!(reg.all_slots().iter().all(|s| s.held.is_poisoned()));
+        let served = reg.get("poisoned-slot").unwrap();
+        assert!(Arc::ptr_eq(&served, &t), "a poisoned slot served another");
+        drop(served);
+        run(&t, "put n {i: 1}");
+        assert!(reg.sync_each().is_empty(), "a poisoned slot answered busy");
+        until("the poisoned slot's tenant on disk", &|| on_disk(&t));
+        assert_eq!(
+            reg.stats().open.len(),
+            1,
+            "a poisoned slot's tenant not open"
+        );
+        drop(t);
         drop(reg);
         let _ = std::fs::remove_dir_all(&dir);
     }
