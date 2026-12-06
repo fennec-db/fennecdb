@@ -24,8 +24,12 @@ write was unsynced either), and so does a standby far behind the node;
 one at its tip counts what a promotion at the cut would have lost. Under `--sync 250` a node's standby
 is held from when a write was on disk, the first page reaching it: one at
 the last sync, or a sync behind, passes, and one lacking what was on disk
-2 s before the cut fails. The standard library alone, as client.py:
-ci.yml's fmt job runs it.
+2 s before the cut fails. Under `--sync always` the `LOST` lines say when
+the gone writes were answered against what the cut kept and the compacts
+about them: gone from the last compact's answer on, gone while a compact
+ran with later ones kept, and nothing said of a cut that kept every
+acknowledged write. The standard library alone, as client.py: ci.yml's fmt
+job runs it.
 """
 
 import argparse
@@ -431,6 +435,80 @@ class MidWrite(unittest.TestCase):
         bad = c(c.check.describe_load)
         self.assertTrue(has(bad, "landed between writes"), bad)
         self.assertIn("AFTER single puts", c.out.getvalue())
+
+
+def always(gone_from, gone_to=None, compacts=((2.0, 2.4), (2.85, None))):
+    """A cut under `--sync always` 3 s into a lane of single puts, one
+    answered every 10 ms, and `compacts` sent and answered (None: in flight
+    at the cut) at their seconds into the load: the events, and the rows the
+    cut kept -- every acknowledged write but those answered from `gone_from`
+    s to `gone_to` (to the cut if None)."""
+    cut_at = T0 + 3.0
+    killed = cut_at + 0.002
+    ev = [{"ev": "start", "cut": CUT, "t": T0}]
+    rows = []
+    for n in range(1, 300):
+        i = CUT * client.BASE + n
+        t = n / 100 + 0.0003
+        ev.append({"ev": "send", "op": "s", "q": n, "id": i, "t": round(T0 + t - 0.0003, 4)})
+        ev.append({"ev": "ack", "op": "s", "q": n, "status": 200, "seq": None, "t": round(T0 + t, 4)})
+        if not (gone_from <= t and (gone_to is None or t < gone_to)):
+            rows.append({"id": i, "w": "s", "c": CUT, "p": client.text("s", i, n=client.SINGLE_LEN)})
+    n = 300
+    ev.append({"ev": "send", "op": "s", "q": n, "id": CUT * client.BASE + n, "t": round(cut_at + 0.001, 4)})
+    for k, (sent, done) in enumerate(compacts, 10_001):
+        ev.append({"ev": "send", "op": "k", "q": k, "n": k - 10_000, "t": T0 + sent})
+        if done is not None:
+            ev.append({"ev": "ack", "op": "k", "q": k, "status": 200, "seq": None, "t": T0 + done})
+    return ev, rows, cut_at, killed
+
+
+class Always(unittest.TestCase):
+    """Under `--sync always` every acknowledged write gone is a finding, and
+    the check says when the gone ones were answered against what the cut
+    kept and the compacts about them: the line run 45255618401's fourth cut
+    lacked to tell its two readings apart."""
+
+    def check(self, ev, rows, cut_at, killed):
+        c = Cut(self, ev, cut_at, killed, sync_ms=0)
+        c.check.s = Rows(rows)
+        bad = c(c.check.describe_load, c.check.docs, c.check.answered)
+        return bad, c.out.getvalue()
+
+    def test_writes_answered_after_a_compact_answered_gone(self):
+        # The first reading's shape: everything answered after the last
+        # compact's answer gone, everything before it there.
+        bad, out = self.check(*always(2.4))
+        self.assertEqual(sum("was acknowledged and is gone" in b for b in bad), 60, bad)
+        self.assertIn("LOAD the last compact answered before the cut, q=10001: sent 1.000 s and answered 0.600 s before it, 60 writes acknowledged after its answer", out)
+        self.assertIn("LOST 60 acknowledged writes gone, answered 600 to 10 ms before the cut", out)
+        self.assertIn("LOST no acknowledged write answered after the oldest gone one is there; the last there was answered 610 ms before the cut: docs 10000239", out)
+        self.assertIn("LOST compact q=10001 sent 1000 ms before the cut, answered 600 ms before it: 0 gone writes answered while it ran, 60 after its answer", out)
+        self.assertIn("LOST compact q=10002 sent 150 ms before the cut, never answered: 15 gone writes answered while it ran, 0 after its answer", out)
+
+    def test_writes_answered_while_a_compact_ran_gone_and_later_ones_kept(self):
+        # Gone while the compact in flight ran, and kept after it: not a
+        # prefix, which the lines say.
+        bad, out = self.check(*always(2.0, 2.4, compacts=((1.9, 2.5),)))
+        self.assertEqual(sum("was acknowledged and is gone" in b for b in bad), 40, bad)
+        self.assertIn("LOST 40 acknowledged writes gone, answered 1000 to 610 ms before the cut", out)
+        self.assertIn("LOST 60 acknowledged writes answered after the oldest gone one are there, the last answered 10 ms before the cut", out)
+        self.assertIn("LOST compact q=10001 sent 1100 ms before the cut, answered 500 ms before it: 40 gone writes answered while it ran, 0 after its answer", out)
+
+    def test_a_cut_that_kept_every_acknowledged_write_says_nothing_lost(self):
+        bad, out = self.check(*always(9.0))
+        self.assertEqual(bad, [])
+        self.assertNotIn("LOST", out)
+
+    def test_answered_is_asked_under_sync_always_only(self):
+        # `run` calls it where a write was gone and no window applies.
+        ev, rows, cut_at, killed = always(2.4)
+        c = Cut(self, ev, cut_at, killed, sync_ms=0)
+        c.check.s = Rows(rows)
+        c.check.probe = lambda: None
+        with contextlib.redirect_stdout(c.out), self.assertRaises(SystemExit):
+            c.check.run()
+        self.assertIn("LOST 60 acknowledged writes gone", c.out.getvalue())
 
 
 class Standby(unittest.TestCase):
