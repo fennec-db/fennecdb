@@ -1368,8 +1368,9 @@ Between v0.1.12 (2026-10-25) and v0.2.0 (2026-11-11) the x86_64 musl
 tarball's `fennec-server` grew from 5 168 544 bytes to 8 174 128 and
 `fennec` from 3 168 800 to 4 852 496; aarch64-apple-darwin's from 4 424 944
 to 6 891 744 and from 2 457 696 to 3 702 400. TLS came in between them, and
-no pull request measured the rest: the size job of every pull request reads
-the browser module alone, and the binaries' budgets
+no pull request measured the rest: the size job of every pull request read
+the browser module alone then (the binaries too since,
+[benchmarks.md](benchmarks.md#a-pull-requests-bytes)), and the binaries' budgets
 ([benchmarks.md](benchmarks.md#binary-sizes)) took the sizes of their day as
 their baseline. Here is that growth, and what came after it to this tree
 (train-h, #746, at `05e77fdb`), by crate: `make size-report
@@ -1562,8 +1563,9 @@ holds each entry's `rustc -V` to the file's release and, on Linux, to the
 `rustc -V` that resolves in the Dockerfile's rust image over the tag's tree,
 as the image job's build stage resolves it: a difference stops the release
 before its draft, whose notes open with the compiler. The size job's summary
-names the compiler each side was built by (`size_report.py`, the base by its
-own toolchain file; a native build's base by the head's release, [one
+names the compiler each side was built by (`size_report.py --all`, the base by
+its own toolchain file, its native builds too; `make size-report BIN=...
+BASE=...` builds a base by the head's release, [one
 compiler for both sides](#where-the-binaries-bytes-went)), `site/build.py` names the one beside the sizes it
 holds, in the test job, and the build job writes `rustc -V` before it
 builds what a release ships: three logs of one pull request's run, one

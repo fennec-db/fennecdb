@@ -1186,10 +1186,11 @@ first:
 4. In its body, against main:
    - `make wasm-sizes`, before and after: what each feature adds to the
      module and what leaving it out saves;
-   - the size report: CI's size job measures the module against the base,
-     each built by its own `rust-toolchain.toml` and named in the summary,
-     and `make size-report BIN=fennec-server` and `BIN=fennec`, run on main
-     and on the branch, the binaries' code by crate; a size the docs quote
+   - the size report: CI's size job measures the module, `fennec`,
+     `fennec-server` and the native library against the base, each side
+     built by its own `rust-toolchain.toml` and named in the summary, the
+     binaries' code by crate folded under its table (`make size-report
+     ALL=1 BASE=main` is the same report here); a size the docs quote
      that moved is written again, which `site/build.py` asks for under CI;
    - `make instr-compare`: the instructions a request costs, read over
      re-signed copies ([docs/design/benchmarks.md](docs/design/benchmarks.md#instruction-counts));

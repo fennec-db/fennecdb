@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs and their arm64 leg's, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py` and CI's build job too, the figures' rule `tools/bench_smoke.py` and `bench-smoke.yml`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
+The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs and their arm64 leg's, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py`, CI's build job and its size job (`crates/fennec-wasm/size_report.py`) too, the figures' rule `tools/bench_smoke.py` and `bench-smoke.yml`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
 
 ## Invariants
 
@@ -156,3 +156,10 @@ of it and studio's first load, in each compression the docs quote, by
 the test job's `site/build.py` with the figures it holds the docs to,
 never measured twice -- its room 0.75% either way of `measured`, never
 under a KB ([long form](../../docs/design/browser-module.md#the-modules-bytes-held)).
+What a pull request moves under a budget is read in its size job's
+summary (`size_report.py --all`): one table of the module, the two musl
+programs, the native library, the web package unpacked and studio's
+first load, each against the merge's first parent, both sides built in
+the run. It reports and fails nothing, writes no comment (its token only
+reads) and runs in no merge group
+([long form](../../docs/design/benchmarks.md#a-pull-requests-bytes)).
