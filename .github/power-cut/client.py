@@ -1088,7 +1088,14 @@ class Check:
                 f"the longest {g * 1000:.0f} ms {where}, of which one waited {waited * 1000:.0f} ms"
             )
         if a.name and longest[0] > bound:
-            self.node(longest)
+            # The line judges nothing, so nothing of another tenant's file
+            # ends this tenant's check: a load killed in the middle of a
+            # line leaves it torn, and the lines after this one are the
+            # cut's verdict.
+            try:
+                self.node(longest)
+            except (OSError, ValueError, KeyError) as e:
+                print(f"NODE cut {a.cut} {a.label} {a.prefix}: the other tenants' events not read ({type(e).__name__}: {e})")
         lost = sorted(self.lost, key=lambda x: x[0])
         span = cut - lost[0][0] if lost else 0.0
         when = f"{span * 1000:.0f} ms before it" if span >= 0 else f"{-span * 1000:.0f} ms after it was noted"

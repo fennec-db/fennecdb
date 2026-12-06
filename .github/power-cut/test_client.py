@@ -443,6 +443,20 @@ class Node(unittest.TestCase):
         self.assertIn("b 1700, c 1700, d 258 ms, 2 of 3 past 350 ms", out)
         self.assertIn(": b and c late with it", out)
 
+    def test_another_tenants_torn_events_end_no_check(self):
+        # `c`'s load was killed in the middle of a line. The line says what
+        # it could not read, and the check goes on to its verdict's lines.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 8.0, stall=(4.0, 5.2))
+        c = Cut(self, ev, cut_at, killed, name="a", others={"c": load(0.25, 0.008, 8.0)[0]})
+        with open(os.path.join(c.check.args.state, f"events-{CUT}-c.jsonl"), "a") as f:
+            f.write('{"ev": "durable", "sent": 17')
+        bad = c.window(rows)
+        out = c.out.getvalue()
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("NODE cut 1 plain /t/a: the other tenants' events not read (JSONDecodeError", out)
+        self.assertIn("WINDOW cut 1 plain /t/a", out)
+
     def test_no_node_line_within_the_bound_nor_for_a_file(self):
         # Its syncs on time, whatever the others met; a file's check reads
         # no other events, a stall of its own or not.
