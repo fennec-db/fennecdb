@@ -99,9 +99,17 @@ qemu_kill() {
 # write and each flush to $2 as it completes (block/blklogwrites.c). Its log
 # needs no flush of its own -- kill -9 leaves the host's page cache whole.
 start_vm() {
-    local disk=$1 log=$2
+    local disk=$1 log=$2 qlog dflags
     shift 2
     rm -f "$VM/qemu.pid" "$VM/qmp.sock"
+    # hunt-windows-torn: a logged boot's AHCI commands traced with their FUA
+    # bits (fua.py) where TRACE is set; QEMU's log, then, is the trace file.
+    qlog=$VM/qemu.log
+    dflags=(-d guest_errors)
+    if [ -n "${TRACE:-}" ] && [ -n "$log" ]; then
+        qlog=${log%.bin}.trace
+        dflags=(-msg timestamp=on -d "guest_errors,trace:process_ncq_command,trace:process_ncq_command_fua,trace:ncq_finish,trace:ide_bus_exec_cmd,trace:ahci_cmd_done")
+    fi
     # QEMU's own stderr, which -daemonize sends to /dev/null unless a log is
     # asked for (-D, with any -d): what KVM says when it stops a guest, an
     # assertion before an exit. One file a boot, the boots before it kept.
@@ -124,7 +132,7 @@ start_vm() {
         -chardev file,id=com1,path="$VM/serial.log",append=on -serial chardev:com1 \
         -display none -vga std -rtc base=utc \
         -qmp unix:"$VM/qmp.sock",server=on,wait=off \
-        -D "$VM/qemu.log" -d guest_errors \
+        -D "$qlog" "${dflags[@]}" \
         -pidfile "$VM/qemu.pid" -daemonize
     echo "qemu pid $(cat "$VM/qemu.pid"): $(basename "$disk")${log:+, its writes logged to $(basename "$log")}"
 }
@@ -623,9 +631,12 @@ power_cut() {
     imaged "$n" "$cur"
     # lost: empty while that disk is unchecked, then 0 or 1 as its check went.
     local logged= verify=0 plain=0 lost=
+    modeled=
     if [ -f "$VM/log-$n.bin" ]; then
         logged=1
         held "$n" "$cur" || verify=$?
+        torn "$n" "$cur"
+        fua "$n"
     fi
     if [ "$mode" = lost ]; then
         lost_disk "$n"
@@ -665,6 +676,13 @@ power_cut() {
     if [ "$plain" = 1 ] || [ "$lost" = 1 ] || [ "$verify" != 0 ]; then
         placed "$n"
     fi
+    # hunt-windows-torn (a): the plain disk as the log and the map make it,
+    # booted wherever the plain disk failed: it must fail the same way.
+    if [ "$plain" = 1 ] && [ -n "${modeled:-}" ]; then
+        qemu_kill || true
+        torn_boot "$n" model "$VM/torn-$n-model.qcow2"
+    fi
+    rm -f "$VM"/torn-"$n"-*.qcow2
     # Gigabytes, and of no use once held, replayed and placed.
     rm -f "$VM/log-$n.bin"
     if [ "$verify" = 1 ]; then
@@ -682,6 +700,135 @@ power_cut() {
     [ "$verify" = 0 ] || exit 3
 }
 
+# hunt-windows-torn (never a pull request): at every logged cut, before
+# anything boots its plain disk (`torn` names the disk the kill left):
+# (a) the plain disk as the log and the map make it -- the disk as of the
+# last flush with each write logged after it only where the overlay's map
+# holds it (depth 0) -- compared with the image over every sector the log
+# wrote after the flush; (b) the disk as of the flush with every write
+# logged after it but a part of one write of NTFS's log (`RCRD` pages) with
+# a later write after it -- its sectors past its first cluster boundary
+# (the shape qcow2 made at runs 47693121692 and 47695812371), all of it, its
+# first part -- and every write (the control), each booted and checked as
+# the cut's own disks are, NTFS's record taken. At most TORN_DISKS disks a
+# cut, none begun past TORN_SECONDS.
+torn() {
+    modeled=
+    local n=$1 plain=$2 base flush np bp mp t0 spec e b first=1 specs=() disks=0
+    t0=$(now)
+    mkdir -p "$VM/torn"
+    base=$(cat "$VM/base-$n")
+    flush=$VM/torn-$n-flush.qcow2
+    qemu-img create -q -f qcow2 -b "$base" -F qcow2 "$flush"
+    rm -f "$VM/torn.sock"
+    qemu-nbd --socket="$VM/torn.sock" --format=qcow2 --cache=writeback "$flush" &
+    np=$!
+    for _ in $(seq 1 100); do [ -S "$VM/torn.sock" ] && break; sleep 0.1; done
+    if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/torn.sock" > "$VM/torn/replay-$n.log" 2>&1; then
+        kill "$np" 2>/dev/null || true
+        wait "$np" 2>/dev/null || true
+        say "TORN cut $n: no disk as of the flush was built ($(grep -m 1 '^REPLAY' "$VM/torn/replay-$n.log" || echo 'replay.py failed')), no torn disk"
+        rm -f "$flush"
+        return 0
+    fi
+    wait "$np" 2>/dev/null || true
+    # (a) the model, and the image it should be over the writes after the flush.
+    torn_build "$n" model
+    modeled=1
+    rm -f "$VM/model.sock" "$VM/plainr.sock" "$VM/baser.sock"
+    qemu-nbd --read-only --socket="$VM/model.sock" --format=qcow2 "$VM/torn-$n-model.qcow2" &
+    mp=$!
+    qemu-nbd --read-only --socket="$VM/plainr.sock" --format=qcow2 "$plain" &
+    np=$!
+    qemu-nbd --read-only --socket="$VM/baser.sock" --format=qcow2 "$base" &
+    bp=$!
+    for _ in $(seq 1 100); do [ -S "$VM/model.sock" ] && [ -S "$VM/plainr.sock" ] && [ -S "$VM/baser.sock" ] && break; sleep 0.1; done
+    python3 "$SHARED/torn.py" compare "$VM/log-$n.bin" "$VM/model.sock" "$VM/plainr.sock" \
+        --map "$VM/held/map-$n.json" --base "$VM/baser.sock" > "$VM/torn/compare-$n.log" 2>&1 || true
+    kill "$mp" "$np" "$bp" 2>/dev/null || true
+    wait "$mp" "$np" "$bp" 2>/dev/null || true
+    grep -m 1 '^COMPARE' "$VM/torn/compare-$n.log" | sed "s/^COMPARE/COMPARE cut $n:/" >> "$VM/summary.txt" || true
+    grep '^COMPARE disk' "$VM/torn/compare-$n.log" | head -n 8 | sed "s/^COMPARE/COMPARE cut $n:/" >> "$VM/summary.txt" || true
+    head -n 12 "$VM/torn/compare-$n.log"
+    # (b) the torn disks.
+    python3 "$SHARED/torn.py" pick "$VM/log-$n.bin" --map "$VM/held/map-$n.json" > "$VM/torn/pick-$n.log" 2>&1 || true
+    grep -E '^TORN [0-9]' "$VM/torn/pick-$n.log" | sed "s/^TORN/TORN cut $n:/" >> "$VM/summary.txt" || true
+    grep -E '^TORN write' "$VM/torn/pick-$n.log" | grep -E 'RCRD|RSTR' | head -n 12 | sed "s/^TORN/TORN cut $n:/" >> "$VM/summary.txt" || true
+    grep -E '^(TORN [0-9]|PICK)' "$VM/torn/pick-$n.log" || true
+    specs=(complete)
+    while read -r _ e _ _ b; do
+        if [ "$b" != 0 ]; then
+            specs+=("tail:$e" "whole:$e")
+            [ -z "$first" ] || specs+=("head:$e")
+        else
+            specs+=("whole:$e")
+        fi
+        first=
+    done < <(grep '^PICK' "$VM/torn/pick-$n.log" || true)
+    for spec in "${specs[@]}"; do
+        if [ "$disks" -ge "${TORN_DISKS:-6}" ] || [ $(( $(now) - t0 )) -ge "${TORN_SECONDS:-600}" ]; then
+            say "TORN cut $n: $spec not built, the cut's bound reached ($disks disks, $(( $(now) - t0 ))s)"
+            continue
+        fi
+        disks=$((disks + 1))
+        torn_build "$n" "$spec"
+        torn_boot "$n" "${spec/:/-}" "$VM/torn-$n-${spec/:/-}.qcow2"
+        rm -f "$VM/torn-$n-${spec/:/-}.qcow2"
+    done
+    say "TIMING cut${n}_torn=$(( $(now) - t0 ))s disks=$disks"
+}
+
+# An overlay on cut N's disk as of the flush with SPEC's writes (torn.py).
+torn_build() {
+    local n=$1 spec=$2 disk np
+    disk=$VM/torn-$n-${spec/:/-}.qcow2
+    qemu-img create -q -f qcow2 -b "$VM/torn-$n-flush.qcow2" -F qcow2 "$disk"
+    rm -f "$VM/torn.sock"
+    qemu-nbd --socket="$VM/torn.sock" --format=qcow2 --cache=writeback "$disk" &
+    np=$!
+    for _ in $(seq 1 100); do [ -S "$VM/torn.sock" ] && break; sleep 0.1; done
+    python3 "$SHARED/torn.py" build "$VM/log-$n.bin" "$VM/torn.sock" "$spec" --map "$VM/held/map-$n.json" \
+        2>&1 | sed "s/^BUILT/BUILT cut $n:/" | tee -a "$VM/summary.txt" || true
+    kill "$np" 2>/dev/null || true
+    wait "$np" 2>/dev/null || true
+}
+
+# Boot a torn disk, check it as the cut's own, and say what NTFS made of it.
+torn_boot() {
+    local n=$1 label=torn-$2 disk=$3 ntfs
+    boot_check "$n" "$label" "$disk" "" || true
+    qemu_kill || true
+    ntfs=$VM/evidence/ntfs-$n-$label.txt
+    say "TORN cut $n $2: $(grep -m 1 '^VERDICT' "$VM/check-$n-$label.log" 2>/dev/null || echo 'no verdict (the guest or the server did not come up)')$(grep -m 1 '^LOST' "$VM/check-$n-$label.log" 2>/dev/null | sed 's/^/; /'); $(grep -E '^FILE t\.fennec(\.beside)? ' "$ntfs" 2>/dev/null | sed -E 's/, created [^,]*//; s/, written [^,]*//' | tr '\n' ' '); $(grep -c '^USN ' "$ntfs" 2>/dev/null || echo 0) journal records name t.fennec*"
+    # The files, gigabytes over a run: what NTFS says of them is kept.
+    rm -f "$VM/evidence/files-$n-$label.tar.gz"
+}
+
+# What the guest asked of its disk at cut N, where its boot was traced.
+fua() {
+    local n=$1 t0
+    [ -s "$VM/log-$n.trace" ] || return 0
+    t0=$(now)
+    python3 "$SHARED/fua.py" "$VM/log-$n.trace" "$VM/log-$n.bin" --excerpt "$VM/torn/trace-$n-tail.txt" \
+        > "$VM/torn/fua-$n.log" 2>&1 || true
+    grep -E '^FUA (the|after)' "$VM/torn/fua-$n.log" | sed "s/^FUA/FUA cut $n:/" >> "$VM/summary.txt" || true
+    grep -E '^FUA write' "$VM/torn/fua-$n.log" | grep -E 'RCRD|RSTR|FUA,' | head -n 16 | sed "s/^FUA/FUA cut $n:/" >> "$VM/summary.txt" || true
+    head -n 40 "$VM/torn/fua-$n.log"
+    gzip -f -1 "$VM/torn/trace-$n-tail.txt" || true
+    gzip -c -1 "$VM/log-$n.trace" > "$VM/torn/trace-$n.txt.gz" || true
+    rm -f "$VM/log-$n.trace"
+    say "TIMING cut${n}_fua=$(( $(now) - t0 ))s"
+}
+
+# What Windows believes of its disk (disk.ps1), once a run.
+diskinfo() {
+    mkdir -p "$VM/torn"
+    { gscp "$HERE/disk.ps1" Administrator@127.0.0.1:disk.ps1 &&
+        gssh 'powershell -NoProfile -ExecutionPolicy Bypass -File disk.ps1' | tr -d '\r'; } > "$VM/torn/disk.txt" 2>&1 || true
+    grep -E '^(OS|CONTROLLER|ADVANCED|WRITECACHE|CACHESETTING|CACHEINFO|IDENTIFY|REGISTRY|PARTITION|LOGFILE)' "$VM/torn/disk.txt" | sed 's/^/DISK /' | tee -a "$VM/summary.txt" || true
+    grep -E 'failed:' "$VM/torn/disk.txt" | sed 's/^/DISK /' | tee -a "$VM/summary.txt" || true
+}
+
 # hunt (never a pull request): the boot cut 1's load runs on, its writes
 # logged as every cut's are here, so that cut 1's plain disk is held to its
 # log too. A clean power-off, then the same disk under an overlay.
@@ -697,43 +844,8 @@ relog() {
     start_vm "$VM/run-1.qcow2" "$VM/log-1.bin"
     wait_ssh 600 10 relog 240 60
     serve 0b
+    diskinfo
     say "TIMING relog=$(( $(now) - t0 ))s"
-}
-
-# hunt: a plain disk that failed, held to its log, beside a disk as of the
-# last flush that passed -- what lay after the flush is what told them
-# apart. The disk as of the flush with the first k whole writes after it,
-# k = 1, 2, ..., each booted and checked (`AFTER`).
-after_flush() {
-    local n=$1 k total np disk
-    total=$(python3 - "$VM/log-$n.bin" "$SHARED" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[2])
-import replay
-_, es, _, _, end = replay.plan(sys.argv[1], None, "flush")
-print(sum(1 for e in es[end:] if not e[3] & (replay.FLUSH | replay.DISCARD) and e[2]))
-PY
-)
-    say "AFTER cut $n: $total whole writes after the log's last flush; the disk as of it with the first k of them, each checked"
-    total=${total:-0}
-    k=0
-    # Not seq: BSD's counts down from 1 to 0.
-    while [ "$k" -lt "$total" ] && [ "$k" -lt 6 ]; do
-        k=$((k + 1))
-        qemu_kill || true
-        disk=$VM/after-$n-$k.qcow2
-        qemu-img create -q -f qcow2 -b "$(cat "$VM/base-$n")" -F qcow2 "$disk"
-        rm -f "$VM/after.sock"
-        qemu-nbd --socket="$VM/after.sock" --format=qcow2 --cache=writeback "$disk" &
-        np=$!
-        for _ in $(seq 1 100); do [ -S "$VM/after.sock" ] && break; sleep 0.1; done
-        python3 "$SHARED/after.py" "$VM/log-$n.bin" "$VM/after.sock" "$k" | sed "s/^AFTER/AFTER cut $n:/" | tee -a "$VM/summary.txt" || true
-        kill "$np" 2>/dev/null || true
-        wait "$np" || true
-        boot_check "$n" "after$k" "$disk" "" || true
-        say "AFTER cut $n k=$k: $(grep -m 1 '^VERDICT' "$VM/check-$n-after$k.log" || echo 'no verdict')"
-    done
-    qemu_kill || true
 }
 
 # The report a guest that did not arrive is read from, made of this one once

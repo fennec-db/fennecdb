@@ -922,7 +922,7 @@ disk.join(60)
         (test_replay.image's), or what the log's writes up to its last flush
         leave, over a disk the boot began from of `BLANK`. `verify`: the
         text of a verify.py in place of the one there is."""
-        for script in ("replay.py", "verify.py"):
+        for script in ("replay.py", "verify.py", "torn.py", "fua.py"):
             shutil.copy(os.path.join(SHARED, script), os.path.join(self.vm, "rig", "power-cut"))
         if verify is not None:
             with open(os.path.join(self.vm, "rig", "power-cut", "verify.py"), "w") as f:
