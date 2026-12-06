@@ -82,7 +82,11 @@ CHECKSUMS = ("SHA256SUMS", "*.checksum")
 # which is how its figure's bytes compress: the eight archives of the
 # binaries 0.1.12 attached, scaled by the binaries' growth to 0.2.0 (+56%),
 # came out 1.0% to 1.6% under what 0.2.0 attached
-# (docs/design/integrations.md#asset-ceilings).
+# (docs/design/integrations.md#asset-ceilings). It can err the other way:
+# the studio's files embedded as gzip took 1.4% off the binaries and left
+# their archives 0.3% larger, the three measured 1.5% to 2.2% over what
+# the scaling gives and 7.1% to 7.7% under their ceilings (the same
+# section).
 ROOM = Fraction(1, 10)
 # Never under this: a tenth of the React package's 3.5 KB is 346 bytes, one
 # hook's worth, and a package of sources that gained a file would stop a

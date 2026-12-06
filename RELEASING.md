@@ -327,11 +327,18 @@ nothing reaches a registry before the notes have had a read.
    safe to look at for as long as it takes.
    - *A file past its ceiling.* Read what it holds before the ceiling:
      download the job's artifact (`gh run download <run> -n dist-<job>`)
-     and list it (`tar -tzvf`, `unzip -l`). An archive of the binaries
-     moves with the budgets CI holds them to, so one a tenth past its
-     scaled measurement holds something it did not: debug info, a file
-     twice, a directory too many. That is a fix on `main` and the next tag
-     (the next candidate, or the next patch number): a tag is never moved.
+     and list it (`tar -tzvf`, `unzip -l`). An archive's ceiling moves
+     with the budgets CI holds its binaries to, and the archive by what
+     they pack to, so one past its ceiling most often holds something it
+     did not: debug info, a file twice, a directory too many. That is a
+     fix on `main` and the next tag (the next candidate, or the next patch
+     number): a tag is never moved. The room is not always the tenth:
+     bytes the binaries come to hold packed already move an archive and
+     its ceiling apart, and since the studio's files went into
+     `fennec-server` as gzip the archives measured are 7.1% to 7.7% under
+     theirs, where they were 8.6% to 9.2%
+     (docs/design/integrations.md#asset-ceilings). An archive past its
+     ceiling that lists only what it should is the next case.
    - *The bytes are meant* (a new file in the archive, a library added):
      the pull request that added them met no ceiling. CI packs seven of
      the sixteen on every change as a release packs them -- the two
