@@ -159,6 +159,18 @@
         "with": "binaries",
         "at": 13026624
       },
+      "fennec-v*-aarch64-unknown-linux-musl-symbols.tar.xz": {
+        "of": "the symbols of fennec and fennec-server for aarch64 Linux, the two files objcopy --only-keep-debug writes (tools/symbols.sh); built at c0deb567 in rust:1.100.0-alpine (binutils 2.45.1), not the release runner",
+        "measured": 1171388,
+        "with": "binaries",
+        "at": 13666080
+      },
+      "fennec-v*-aarch64-apple-darwin-symbols.tar.xz": {
+        "of": "the same for macOS on Apple silicon, the two .dSYM bundles dsymutil makes; built at c0deb567 on macOS 26 arm64",
+        "measured": 254324,
+        "with": "binaries",
+        "at": 13666080
+      },
       "fennecdb_*_amd64.deb": {
         "of": "the .deb made from the x86_64 Linux tarball (tools/linux-packages.sh); 0.2.0's",
         "measured": 6534736,

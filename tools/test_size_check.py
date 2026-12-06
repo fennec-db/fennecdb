@@ -289,7 +289,7 @@ class Files(unittest.TestCase):
         groups, figs = check.load()
         for tag in ("v1.2.3", "v1.0.0-rc.2"):
             dist = self.release(tag)
-            self.assertEqual(len(os.listdir(dist)), 17, tag)
+            self.assertEqual(len(os.listdir(dist)), 23, tag)
             code, out, err = self.sizes(True, dist)
             self.assertEqual((code, err), (0, ""), tag)
             self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), len(groups["release"]), tag)
@@ -313,10 +313,10 @@ class Files(unittest.TestCase):
         # of a dispatch for it, and is one of the tag's own run, whose
         # patterns are its own tree's names.
         dist = self.release("v1.2.3", but="fennec-ffi-v*")
-        self.assertEqual(len(os.listdir(dist)), 15)
+        self.assertEqual(len(os.listdir(dist)), 21)
         code, out, err = self.sizes(False, dist)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), 14)
+        self.assertEqual(sum(line.startswith("| `") for line in out.splitlines()), 20)
         code, _, err = self.sizes(True, dist)
         self.assertEqual(code, 1)
         self.assertEqual(err.splitlines(), [
