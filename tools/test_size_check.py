@@ -8,7 +8,7 @@ both; an empty directory refused either way; a ceiling moving with the
 figure its entry names; the two runs release.yml's `sizes` makes, as it
 spells them, over a release's files: the tag's own, whole and by
 `release`'s patterns alone, and a branch's dispatch, of a tag's fewer; the
-four lines ci.yml's packing jobs run, as it spells them, over the nine
+six lines ci.yml's packing jobs run, as it spells them, over the twelve
 archives they pack, by the names a release gives them; then the
 repository's own file: its patterns held to the assets
 `tools/release-verify.sh --assets` lists and to the ten packages' files as
@@ -51,17 +51,18 @@ GROUPS = {
 }
 TARBALL, WEB = "fennec-v1.2.3-x86_64-unknown-linux-musl.tar.gz", "fennec-web-v1.2.3.tar.gz"
 
-# What ci.yml's four packing jobs leave where their step looks, in the
+# What ci.yml's six packing jobs leave where their step looks, in the
 # workflow's order: the paths the step is given, and the files there for
 # each leg of the job's matrix, as a folder lists them. The names are the
 # ones tools/windows-zip.sh, tools/linux-ffi.sh,
 # integrations/kotlin/build-aar.sh and
 # integrations/swift/build-xcframework.sh gave in main's CI at 74d01f66 (run
 # 47655044432: `dist/fennec-v0.2.0-x86_64-pc-windows-msvc.zip` and on), and
-# the symbols tools/windows-zip.sh has packed beside its zip since
-# (tools/symbols.sh; run 47702747611 at b997d143:
-# `fennec-v0.2.0-x86_64-pc-windows-msvc-symbols.tar.xz`), a release's
-# version in the workspace's place.
+# the ones tools/symbols.sh has given the symbols since -- beside the zip in
+# the Windows job, alone in the build job's folder, both Macs' in `symbols
+# (macOS)`'s (run 47702747611 at b997d143:
+# `fennec-v0.2.0-x86_64-pc-windows-msvc-symbols.tar.xz` and on) -- a
+# release's version in the workspace's place.
 SWIFT = "integrations/swift/build/"
 CI_PACKS = [
     (["dist"], [["dist/fennec-v1.2.3-x86_64-pc-windows-msvc-symbols.tar.xz",
@@ -70,6 +71,9 @@ CI_PACKS = [
                  "dist/fennec-v1.2.3-aarch64-pc-windows-msvc.zip"]]),
     (["dist"], [["dist/fennec-ffi-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"],
                 ["dist/fennec-ffi-v1.2.3-aarch64-unknown-linux-gnu.tar.gz"]]),
+    (["$RUNNER_TEMP/dist"], [["$RUNNER_TEMP/dist/fennec-v1.2.3-x86_64-unknown-linux-musl-symbols.tar.xz"]]),
+    (["dist"], [["dist/fennec-v1.2.3-aarch64-apple-darwin-symbols.tar.xz",
+                 "dist/fennec-v1.2.3-x86_64-apple-darwin-symbols.tar.xz"]]),
     (["dist-mobile"], [["dist-mobile/fennecdb-android-1.2.3.aar"]]),
     ([SWIFT + "FennecFFI.xcframework.zip", SWIFT + "FennecFFIDynamic.xcframework.zip"],
      [[SWIFT + "FennecFFI.xcframework.zip", SWIFT + "FennecFFI.xcframework.zip.checksum",
@@ -437,7 +441,7 @@ class Files(unittest.TestCase):
         put = {"$GITHUB_STEP_SUMMARY": os.path.join(root, "summary.md"), **{p: os.path.join(root, p) for p in paths}}
         return [put.get(arg, arg) for arg in lines[job]], root
 
-    def test_ci_holds_the_nine_archives_it_packs_each_in_the_job_that_packed_it(self):
+    def test_ci_holds_the_twelve_archives_it_packs_each_in_the_job_that_packed_it(self):
         groups, figs = check.load()
         release, held = listed("v1.2.3"), []
         for job, (_, legs) in enumerate(CI_PACKS):
@@ -470,8 +474,8 @@ class Files(unittest.TestCase):
                     self.assertEqual(len(err.splitlines()), 1, err)
                     with open(path, "wb") as f:
                         f.truncate(1)
-        self.assertEqual(len(held), 9)
-        self.assertEqual(len(set(held)), 9)
+        self.assertEqual(len(held), 12)
+        self.assertEqual(len(set(held)), 12)
 
     def test_an_archive_ci_packs_under_another_name_stops_its_job(self):
         # In a folder the step is given, the one archive its job packs:
@@ -488,7 +492,7 @@ class Files(unittest.TestCase):
         self.assertIn("- `release`: 1 file given, none held by ", out)
         self.assertIn(", `fennec-ffi-v*-x86_64-unknown-linux-gnu.tar.gz`, ", out)
         # By its name, as the XCFramework's zips are given: the name is not there.
-        line, root = self.packed(3, 0)
+        line, root = self.packed(5, 0)
         gone = os.path.join(root, SWIFT + "FennecFFIDynamic.xcframework.zip")
         os.rename(gone, os.path.join(root, SWIFT + "FennecFFI-dynamic.xcframework.zip"))
         code, out, err = self.run_main(*line)

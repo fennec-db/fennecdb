@@ -1326,12 +1326,13 @@ jobs:
       - name: The zip, as release.yml makes it
         run: tools/windows-zip.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ${{ matrix.target }} dist
 
-      # docs/design/integrations.md#asset-ceilings: the zip under the ceiling
+      # docs/design/integrations.md#asset-ceilings: the zip, and the symbols
+      # tools/windows-zip.sh packed beside it, each under the ceiling
       # tools/size-budgets.json's `assets` gives it, as release.yml's `sizes`
-      # holds it at a tag -- where a file added to the archive was first
-      # met, and cost a candidate's number. `--some`: one archive of the
-      # release's sixteen. Windows' runners name their Python `python`.
-      - name: The zip under its ceiling
+      # holds them at a tag -- where a file added to an archive was first
+      # met, and cost a candidate's number. `--some`: two archives of the
+      # release's twenty-two. Windows' runners name their Python `python`.
+      - name: The zip and its symbols under their ceilings
         run: python tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" dist
 
       - name: Installed through install.ps1 and run, as release.yml checks it before keeping it
@@ -2944,6 +2945,13 @@ jobs:
           python3 tools/strip_check.py --same target/x86_64-unknown-linux-musl/release/fennec-server "$RUNNER_TEMP/ship/fennec-server"
           python3 tools/strip_check.py target/x86_64-unknown-linux-musl/cli/fennec target/x86_64-unknown-linux-musl/release/fennec-server
 
+      # The symbols' archive as a release attaches it, the one file
+      # tools/symbols.sh packed there, under its ceiling on the change that
+      # grows it and not first at a tag, as the archives the packing jobs
+      # make are (docs/design/integrations.md#asset-ceilings).
+      - name: The symbols under their ceiling
+        run: python3 tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/dist"
+
       # The symbols beside the binaries they are tied to, for a person to
       # fetch and read a backtrace against; nothing downloads them.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2998,6 +3006,11 @@ jobs:
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             sh tools/symbols.sh "$version" "$t" "$RUNNER_TEMP/ship/$t" dist
           done
+
+      # Both targets' archives under their ceilings, as the build job holds
+      # x86_64 Linux's (docs/design/integrations.md#asset-ceilings).
+      - name: The symbols under their ceilings
+        run: python3 tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" dist
 
       # For a person to fetch; nothing downloads them.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

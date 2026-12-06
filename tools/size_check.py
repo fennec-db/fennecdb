@@ -18,10 +18,13 @@ is held where it is in hand, before the step that publishes it:
               `publish` drafts the release or `image-push` pushes an image
               (`--release DIR`; with `--some` where the run is a branch's
               dispatch for a tag, whose tree may build fewer); and the
-              seven of its archives CI packs on every change as a release
-              does, each in the job that packed it (`--some`): ci.yml's
-              `windows (release zip)` and `linux (C library)`, two each,
-              and the mobile jobs' AAR and two XCFramework zips
+              twelve of its archives CI packs on every change as a
+              release does, each in the job that packed it (`--some`):
+              ci.yml's `windows (release zip)`, a zip and its symbols a
+              leg, `linux (C library)`'s two tarballs, the symbols
+              `build` packs for x86_64 Linux and `symbols (macOS)` for
+              the two Macs, and the mobile jobs' AAR and two XCFramework
+              zips
     desktop   desktop.yml's build jobs, each over the download it made,
               before it is kept for the attach jobs (`--some`)
     pypi npm  integrations/packages.sh, over what it packed: CI's
