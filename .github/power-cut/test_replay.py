@@ -592,9 +592,10 @@ class Held(unittest.TestCase):
         self.assertTrue(lines[0].startswith("VERIFY MISSING: 2 writes up to the log's last flush (entry 4 of 4 whole, "
                                             "2 flushes) leave 8 sectors"), lines[0])
         self.assertIn("; 8 differ (8 earlier) in 1 runs, last written by the 1st to 1st write from the log's end, 1 to "
-                      "1 flushes after them;", lines[0])
+                      "1 flushes after them: 0 runs hold bytes newer than the log, a write in flight at the kill, and 1 "
+                      "only older ones, a flushed write missing;", lines[0])
         self.assertEqual(lines[1:], ["DIFFER disk sector 8 +8: last written by entry 3 (the 1st write from the log's "
-                                     "end, 1 flushes after it); the image holds earlier"])
+                                     "end, 1 flushes after it); the image holds earlier: missing"])
 
     def test_a_write_after_the_last_flush_may_be_there_or_not(self):
         path = self.log(write(8, 8, 1), FLUSH, write(8, 4, 2))
@@ -648,7 +649,7 @@ class Held(unittest.TestCase):
         out, status = self.held(path, image((20, 1, 2), (30, 1, 3)), base=image(), mapped=mapped)
         self.assertEqual(status, 1, out)
         self.assertIn("DIFFER disk sector 8 +1: last written by entry 1 (the 3rd write from the log's end, 3 flushes "
-                      "after it); the image holds before; the map's depth there 1", out)
+                      "after it); the image holds before: missing; the map's depth there 1", out)
 
     def test_bytes_newer_than_the_log_beside_the_writes_after_its_flush(self):
         """What a write in flight at the kill leaves, returned from the
@@ -660,7 +661,30 @@ class Held(unittest.TestCase):
         self.assertEqual(status, 0, out)
         self.assertIn("8 differ (8 other) in 1 runs", out)
         self.assertIn("DIFFER disk sector 8 +8: last written by entry 1 (the 2nd write from the log's end, 1 flushes "
-                      "after it); the image holds other; 4 sectors from the nearest write after the flush", out)
+                      "after it); the image holds other: newer than the log; 4 sectors from the nearest write after the "
+                      "flush", out)
+
+    def test_a_run_newer_than_the_log_anywhere_is_read_whole(self):
+        """A write in flight at the kill over the sectors one write owes,
+        some of them what the disk held before: run 47681556205's third
+        cut, 6 sectors `before` amid 3 167 `other`. Held."""
+        path = self.log(write(8, 8, 1), FLUSH, write(30, 4, 2))
+        out, status = self.held(path, image((12, 4, 9)), base=image())
+        self.assertEqual(status, 0, out)
+        self.assertIn("8 differ (4 before, 4 other) in 1 runs", out)
+        self.assertIn("1 runs hold bytes newer than the log, a write in flight at the kill, and 0 only older ones", out)
+        self.assertIn("the image holds before and other: newer than the log", out)
+
+    def test_an_older_run_beside_a_newer_one_is_missing(self):
+        """Each write's run is read alone: a write lost beside one a later
+        write landed over is not hidden by it."""
+        path = self.log(write(8, 8, 1), write(16, 8, 2), FLUSH)
+        out, status = self.held(path, image((16, 8, 9)), base=image())
+        self.assertEqual(status, 1, out)
+        self.assertIn("DIFFER disk sector 8 +8: last written by entry 1 (the 2nd write from the log's end, 1 flushes "
+                      "after it); the image holds before: missing", out)
+        self.assertIn("DIFFER disk sector 16 +8: last written by entry 2 (the 1st write from the log's end, 1 flushes "
+                      "after it); the image holds other: newer than the log", out)
 
     def test_the_latest_runs_first(self):
         path = self.log(write(8, 1, 1), FLUSH, write(20, 1, 2), FLUSH)
