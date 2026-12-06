@@ -28,8 +28,10 @@ ci.yml's fmt job runs it.
 
 import contextlib
 import io
+import json
 import os
 import random
+import shutil
 import socket
 import struct
 import sys
@@ -39,6 +41,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import replay  # noqa: E402
+import verify  # noqa: E402
 
 S = replay.SECTOR
 DISK = 4096  # sectors
@@ -107,11 +110,12 @@ def old_line(nr, es, end):
 
 
 class Disk(threading.Thread):
-    """qemu-nbd as replay.py speaks to it, over a disk of `BLANK`."""
+    """qemu-nbd as replay.py and verify.py speak to it, over a disk of
+    `BLANK`, or of `image` where one is given."""
 
-    def __init__(self, path):
+    def __init__(self, path, image=None):
         super().__init__(daemon=True)
-        self.disk = bytearray([BLANK]) * (DISK * S)
+        self.disk = bytearray(image) if image is not None else bytearray([BLANK]) * (DISK * S)
         self.flushed = False
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(path)
@@ -144,7 +148,10 @@ class Disk(threading.Thread):
                     self.disk[offset : offset + length] = recv(length)
                 if kind == replay.NBD_CMD_FLUSH:
                     self.flushed = True
-                c.sendall(struct.pack(">IIQ", replay.NBD_REPLY, 0, handle))
+                reply = struct.pack(">IIQ", replay.NBD_REPLY, 0, handle)
+                if kind == verify.NBD_CMD_READ:
+                    reply += bytes(self.disk[offset : offset + length])
+                c.sendall(reply)
         except ConnectionError:
             pass
         c.close()
@@ -509,6 +516,275 @@ class Replay(unittest.TestCase):
             self.assertEqual(status, 0, out)
             self.assertEqual(out.splitlines()[0], old_line(nr, old, old_end))
             self.assertEqual(disk, bytes(model))
+
+
+def image(*writes, under=None):
+    """A disk of `BLANK`, or `under`, with `(sector, sectors, tag)` written."""
+    disk = bytearray(under) if under is not None else bytearray([BLANK]) * (DISK * S)
+    for sector, n, tag in writes:
+        disk[sector * S : (sector + n) * S] = data(tag, n) if tag else bytes(n * S)
+    return bytes(disk)
+
+
+class Held(unittest.TestCase):
+    """verify.py's `held` over logs written here and a disk served as
+    qemu-nbd serves the image a kill left: every sector the log wrote before
+    its last flush holds the last such write, unless a write after the
+    flush covers it; and what a sector that differs holds."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.n = 0
+
+    def log(self, *parts):
+        self.n += 1
+        path = os.path.join(self.dir.name, f"log-{self.n}.bin")
+        with open(path, "wb") as f:
+            f.write(superblock(len(parts)) + b"".join(parts))
+        return path
+
+    def held(self, path, disk, base=None, mapped=None):
+        """verify.py held over `path` and the image `disk`: (its output, its
+        status)."""
+        self.n += 1
+        sock = os.path.join(self.dir.name, f"image-{self.n}.sock")
+        servers = [Disk(sock, disk)]
+        argv = ["held", path, sock]
+        if base is not None:
+            bsock = os.path.join(self.dir.name, f"base-{self.n}.sock")
+            servers.append(Disk(bsock, base))
+            argv += ["--base", bsock]
+        if mapped is not None:
+            mpath = os.path.join(self.dir.name, f"map-{self.n}.json")
+            with open(mpath, "w") as f:
+                json.dump(mapped, f)
+            argv += ["--map", mpath]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = verify.main(argv)
+        for d in servers:
+            d.join(10)
+        return out.getvalue(), status
+
+    def test_every_write_before_the_last_flush_is_held(self):
+        path = self.log(write(8, 8, 1), write(100, 4, 2), FLUSH, write(200, 2, 3))
+        out, status = self.held(path, image((8, 8, 1), (100, 4, 2)))
+        self.assertEqual(status, 0, out)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "VERIFY HELD: 2 writes up to the log's last flush (entry 3 of 4 whole, 1 flushes) leave 12 sectors "
+                "(0.0 MB) the image must hold; every one is there; 0 sectors written again after the flush differ, "
+                "as they may"
+            ],
+        )
+
+    def test_a_sector_written_twice_owes_the_second(self):
+        path = self.log(write(8, 8, 1), FLUSH, write(8, 8, 2), FLUSH)
+        out, status = self.held(path, image((8, 8, 2)))
+        self.assertEqual(status, 0, out)
+        out, status = self.held(path, image((8, 8, 1)))
+        self.assertEqual(status, 1, out)
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("VERIFY MISSING: 2 writes up to the log's last flush (entry 4 of 4 whole, "
+                                            "2 flushes) leave 8 sectors"), lines[0])
+        self.assertIn("; 8 differ (8 earlier), last written by the 1st to 1st write from the log's end, 1 to 1 flushes "
+                      "after them;", lines[0])
+        self.assertEqual(lines[1:], ["DIFFER disk sector 8 +8: last written by entry 3 (the 1st write from the log's "
+                                     "end, 1 flushes after it); the image holds earlier"])
+
+    def test_a_write_after_the_last_flush_may_be_there_or_not(self):
+        path = self.log(write(8, 8, 1), FLUSH, write(8, 4, 2))
+        for disk, excused in ((image((8, 8, 1), (8, 4, 2)), 4), (image((8, 8, 1)), 0)):
+            out, status = self.held(path, disk)
+            self.assertEqual(status, 0, out)
+            self.assertIn(f"every one is there; {excused} sectors written again after the flush differ, as they may",
+                          out)
+
+    def test_a_write_over_part_of_another_owes_each_its_part(self):
+        path = self.log(write(8, 8, 1), write(12, 8, 2), FLUSH)
+        out, status = self.held(path, image((8, 8, 1), (12, 8, 2)))
+        self.assertEqual(status, 0, out)
+        self.assertIn("leave 12 sectors", out)
+        out, status = self.held(path, image((12, 8, 2), (8, 8, 1)))
+        self.assertEqual(status, 1, out)
+        self.assertIn("DIFFER disk sector 12 +4: last written by entry 2 (the 1st write from the log's end, "
+                      "1 flushes after it); the image holds earlier", out)
+
+    def test_a_flush_with_nothing_after_it_and_the_disk_as_it_was(self):
+        """The write is not there and the image holds what the disk the
+        boot began from holds: `before`, missing. Without that disk to read,
+        the same bytes are `other`, said and not counted."""
+        path = self.log(write(8, 2, 1), FLUSH)
+        out, status = self.held(path, image(), base=image())
+        self.assertEqual(status, 1, out)
+        self.assertIn("2 differ (2 before)", out)
+        self.assertIn("the image holds before", out)
+        out, status = self.held(path, image())
+        self.assertEqual(status, 0, out)
+        self.assertTrue(out.startswith("VERIFY HELD: "), out)
+        self.assertIn("2 differ (2 other)", out)
+        out, status = self.held(path, image((8, 2, 0)))
+        self.assertEqual(status, 0, out)
+        self.assertIn("2 differ (2 zeros)", out)
+
+    def test_a_log_that_ends_inside_its_last_entry(self):
+        """The entry the kill cut short covers its sectors as a write after
+        the flush does: what it holds there may be either."""
+        path = self.log(write(8, 8, 1), FLUSH, head(8, 8, 0) + data(2, 3))
+        out, status = self.held(path, image((8, 8, 1), (8, 3, 2)))
+        self.assertEqual(status, 0, out)
+        self.assertIn("3 sectors written again after the flush differ, as they may; the log ends inside its last "
+                      "entry", out)
+
+    def test_how_far_back_a_missing_write_was_flushed(self):
+        """Three flushes after it: no order the guest asked in explains it."""
+        path = self.log(write(8, 1, 1), FLUSH, write(20, 1, 2), FLUSH, write(30, 1, 3), FLUSH)
+        mapped = [{"start": 0, "length": 16 * S, "depth": 1, "present": True},
+                  {"start": 16 * S, "length": (DISK - 16) * S, "depth": 0, "present": True}]
+        out, status = self.held(path, image((20, 1, 2), (30, 1, 3)), base=image(), mapped=mapped)
+        self.assertEqual(status, 1, out)
+        self.assertIn("DIFFER disk sector 8 +1: last written by entry 1 (the 3rd write from the log's end, 3 flushes "
+                      "after it); the image holds before; the map's depth there 1", out)
+
+    def test_the_latest_runs_first(self):
+        path = self.log(write(8, 1, 1), FLUSH, write(20, 1, 2), FLUSH)
+        out, status = self.held(path, image(), base=image())
+        self.assertEqual(status, 1, out)
+        lines = [l for l in out.splitlines() if l.startswith("DIFFER")]
+        self.assertEqual([l.split(":")[0] for l in lines], ["DIFFER disk sector 20 +1", "DIFFER disk sector 8 +1"])
+
+    def test_no_flush_owes_nothing(self):
+        with open(os.path.join(self.dir.name, "empty.bin"), "wb") as f:
+            f.write(write(8, 1, 1))
+        out, status = self.held(os.path.join(self.dir.name, "empty.bin"), image())
+        self.assertEqual(status, 0, out)
+        self.assertIn("VERIFY HELD: no flush in the log", out)
+
+    def test_a_log_it_cannot_walk_is_the_rigs(self):
+        path = self.log(write(8, 1, 1), FLUSH, data(7, 1))
+        out, status = self.held(path, image((8, 1, 1)))
+        self.assertEqual(status, 2, out)
+        self.assertIn("VERIFY could not hold the disk to its log: sector 4 of the log", out)
+        self.assertIn("the rig's failure, not the server's", out)
+
+    def test_a_disk_that_cannot_be_read_is_the_rigs(self):
+        sock = os.path.join(self.dir.name, "nothing.sock")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = verify.main(["held", self.log(write(8, 1, 1), FLUSH), sock])
+        self.assertEqual(status, 2, out.getvalue())
+        self.assertIn("VERIFY could not hold the disk to its log", out.getvalue())
+
+    def test_random_logs_on_their_own_disks_are_held(self):
+        """The image a log's writes as of its last flush make, with the
+        writes after it there or not: held, whatever their order."""
+        rng = random.Random(47655139461)
+        for _ in range(30):
+            parts, model, writes = [], bytearray([BLANK]) * (DISK * S), []
+            for _ in range(rng.randrange(1, 40)):
+                if rng.random() < 0.25:
+                    parts.append(FLUSH)
+                    writes.append(None)
+                else:
+                    w = (rng.randrange(DISK - 64), rng.randrange(1, 64), rng.randrange(1, 200))
+                    parts.append(write(*w))
+                    writes.append(w)
+            last = max((k for k, w in enumerate(writes) if w is None), default=-1)
+            for k, w in enumerate(writes):
+                if w and (k < last or rng.random() < 0.5):
+                    model[w[0] * S : (w[0] + w[1]) * S] = data(w[2], w[1])
+            out, status = self.held(self.log(*parts), bytes(model))
+            self.assertEqual(status, 0, out)
+            self.assertNotIn("DIFFER", out)
+
+
+class Bodies(unittest.TestCase):
+    """verify.py's `bodies`: where the texts of the writes a check names
+    gone lie in the log."""
+
+    def test_ahead_after_and_nowhere(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import client
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+
+        def carrying(*texts):
+            b = b"".join(t.encode() for t in texts)
+            return b + bytes(-len(b) % S)
+
+        first = carrying(client.text("s", 40000001, n=300), client.text("b", 45000008, n=600))
+        second = carrying(client.text("c", 7, 40000003, n=2048))
+        log = os.path.join(d, "log.bin")
+        with open(log, "wb") as f:
+            f.write(superblock(4) + head(8, len(first) // S, 0) + first + FLUSH + head(40, len(second) // S, 0)
+                    + second + FLUSH + head(80, 1, 0) + carrying(client.text("s", 40000002, n=300))[:S])
+        check = os.path.join(d, "check.log")
+        with open(check, "w") as f:
+            f.write("BAD docs 40000001 was acknowledged and is gone\n"
+                    "BAD docs 40000002 was acknowledged and is gone\n"
+                    "BAD docs 40000009 was acknowledged and is gone\n"
+                    "BAD batch 40000001 was acknowledged and is gone\n"
+                    "BAD churn 7 holds version None, and only ['40000003'] may be there\n"
+                    "VERDICT cut 4 plain FAIL: 5 violations\n")
+        events = os.path.join(d, "events.jsonl")
+        with open(events, "w") as f:
+            f.write(json.dumps({"ev": "send", "op": "b", "q": 5, "b": 40000001, "ids": [45000008, 45000009]}) + "\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = verify.main(["bodies", log, check, events])
+        self.assertEqual(status, 0, out.getvalue())
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines, [
+            "BODY docs 40000001: in 1 entries before the log's last flush, the last entry 1 (2 flushes after it)",
+            "BODY docs 40000002: after the log's last flush only, in 1 entries from entry 5",
+            "BODY docs 40000009: in no entry of the log",
+            "BODY batch 40000001: in 1 entries before the log's last flush, the last entry 1 (2 flushes after it)",
+            "BODY churn 7 version 40000003: in 1 entries before the log's last flush, the last entry 3 (1 flushes after it)",
+            "BODIES of the 5 gone writes the check names: 3 in the log ahead of its last flush, 1 after it only, 1 in no entry",
+        ])
+
+
+    def test_a_digest_is_the_head_of_the_loads_text(self):
+        """verify.py makes the load's texts' digest itself, client.py's
+        `text` being the load's own: the two held together here."""
+        import client
+
+        for seed, n in ((("s", 40000001), client.SINGLE_LEN), (("b", 45000008), client.BATCH_LEN),
+                        (("c", 7, 40000003), client.CHURN_LEN), (("x", 1, 40000023), client.SPILL_LEN)):
+            self.assertGreaterEqual(n, 300)
+            self.assertEqual(verify.digest(seed), client.text(*seed, n=64).encode())
+
+
+class Tail(unittest.TestCase):
+    """verify.py's `tail`: the log's last entries, a log of their own."""
+
+    def test_the_last_entries_or_the_last_bytes_whichever_is_more(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log = os.path.join(d, "log.bin")
+        parts = [write(8, 4, 1), FLUSH, write(16, 2, 2), write(20, 1, 3), FLUSH, write(30, 1, 4)]
+        with open(log, "wb") as f:
+            f.write(superblock(len(parts)) + b"".join(parts) + head(40, 8, 0) + data(5, 2))
+        _, es, _, _ = replay.scan(log)
+        for entries, nbytes, kept in ((3, S, 3), (3, 7 * S, 4), (100, S, 7)):
+            dest = os.path.join(d, f"tail-{entries}-{nbytes}.bin")
+            old = verify.TAIL_ENTRIES, verify.TAIL_BYTES
+            verify.TAIL_ENTRIES, verify.TAIL_BYTES = entries, nbytes
+            try:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(verify.main(["tail", log, dest]), 0)
+            finally:
+                verify.TAIL_ENTRIES, verify.TAIL_BYTES = old
+            nr, tes, holes, cut = replay.scan(dest)
+            self.assertEqual(nr, len(parts))
+            # The entries kept, and the one the log ends inside, as they lay.
+            self.assertEqual([e[1:] for e in tes], [e[1:] for e in es[len(es) - kept + 1 :]], out.getvalue())
+            self.assertEqual(cut[1:], (40, 8, 0))
+            self.assertIn(f"from entry {len(es) + 2 - kept} of the log's {len(es) + 1} places", out.getvalue())
 
 
 if __name__ == "__main__":

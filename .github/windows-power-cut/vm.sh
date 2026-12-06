@@ -20,6 +20,9 @@
 #                        that, then the disk as of its last flush, which the
 #                        next cuts go on from. NEXT log: the boot after this
 #                        cut logs its disk's writes, for a lost cut next.
+#                        A cut whose boot logged them holds its plain disk
+#                        to the log first (`held`), and checks its disk as
+#                        of the last flush after a plain disk that failed.
 #   vm.sh drill          the report a stuck guest leaves, made of the healthy
 #                        one the cuts are done with, its NMI too (watch.py)
 #   vm.sh state          what a guest a failed step left was doing, for the
@@ -30,9 +33,11 @@
 # after the install that failed. Exit 3 is the rig's own: an install that
 # never got the guest as far as fennec (`NOT A CUT` in the summary), a cut
 # whose check passed and whose files did not come out of the guest, a `lost`
-# cut whose write log replay.py refused to rebuild a disk from, or a drill
-# whose report the monitor left a part of unanswered -- the rig's or the
-# runner's failure, said so (`RIG`) and never to be read as lost writes.
+# cut whose write log replay.py refused to rebuild a disk from, a plain disk
+# that lacks a write its guest flushed or could not be held to its log
+# (`held`), or a drill whose report the monitor left a part of unanswered --
+# the rig's or the runner's failure, said so (`RIG`) and never to be read as
+# lost writes.
 set -euo pipefail
 VM=${VM:?}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -430,8 +435,79 @@ lost_disk() {
     wait "$np"
     say "$(grep '^REPLAY [0-9]' "$VM/replay-$n.log" | sed "s/^REPLAY/REPLAY cut $n:/")"
     say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %s "$VM/log-$n.bin") >> 20 ))MiB"
-    # Gigabytes, and of no use once replayed.
-    rm -f "$VM/log-$n.bin"
+}
+
+# What the image cut N left is, before anything boots it: `qemu-img check`
+# and its map (`qemu-img map --output=json`), kept if a check of the cut
+# fails. Run 47655139461's plain disk failed and nothing said what it was;
+# booted, its overlay is no longer what the kill left.
+imaged() {
+    local n=$1 disk=$2 code=0
+    mkdir -p "$VM/held"
+    qemu-img check "$disk" > "$VM/held/qcow-$n.txt" 2>&1 || code=$?
+    # 3 is leaked clusters, what a kill leaves of allocations it cut short.
+    echo "qemu-img check exited $code" >> "$VM/held/qcow-$n.txt"
+    qemu-img map --output=json "$disk" > "$VM/held/map-$n.json" 2> "$VM/held/map-$n.err" || true
+}
+
+# The plain disk of cut N as the kill left it, held to the log its boot kept
+# (verify.py): the last write logged before the log's last flush, at each
+# sector, is what the image holds, unless a write after the flush covers
+# it. The disk every check of this cut reads is held so, before anything
+# boots it: run 47655139461's plain disk lost writes its guest had flushed,
+# and whether QEMU's image held them -- the rig's disk, then, and no
+# server's -- nothing kept could say. Its exit is verify.py's: 0 held, 1 a
+# flushed write missing, 2 not held for a log or a disk it could not read.
+held() {
+    local n=$1 disk=$2 base np bp t0 code=0
+    base=$(cat "$VM/base-$n")
+    t0=$(now)
+    rm -f "$VM/held.sock" "$VM/base.sock"
+    qemu-nbd --read-only --socket="$VM/held.sock" --format=qcow2 "$disk" &
+    np=$!
+    qemu-nbd --read-only --socket="$VM/base.sock" --format=qcow2 "$base" &
+    bp=$!
+    for _ in $(seq 1 100); do [ -S "$VM/held.sock" ] && [ -S "$VM/base.sock" ] && break; sleep 0.1; done
+    python3 "$SHARED/verify.py" held "$VM/log-$n.bin" "$VM/held.sock" --base "$VM/base.sock" \
+        --map "$VM/held/map-$n.json" > "$VM/held/verify-$n.log" 2>&1 || code=$?
+    # Each ends with its one client; one never reached is ended here.
+    kill "$np" "$bp" 2>/dev/null || true
+    wait "$np" "$bp" 2>/dev/null || true
+    cat "$VM/held/verify-$n.log"
+    say "$(grep -m 1 '^VERIFY' "$VM/held/verify-$n.log" | sed "s/^VERIFY/VERIFY cut $n:/" | grep . || echo "VERIFY cut $n: verify.py said nothing, exit $code")"
+    grep '^DIFFER' "$VM/held/verify-$n.log" | head -n 8 | sed "s/^DIFFER/DIFFER cut $n:/" >> "$VM/summary.txt" || true
+    say "TIMING cut${n}_verify=$(( $(now) - t0 ))s"
+    return "$code"
+}
+
+# What places a failed cut's loss, kept before its log goes: the plain
+# image's check and map, verify.py's whole output, the log's last entries,
+# and where in the log the texts of the writes each failed check names gone
+# lie -- before the last flush, after it, or nowhere. Each tells one layer
+# from another: a write in the log the image lacks (QEMU's), in the image
+# and gone from the volume (NTFS's), or never handed the disk before the
+# flush that answered it (the guest's flush).
+placed() {
+    local n=$1 c t0
+    t0=$(now)
+    mkdir -p "$VM/evidence"
+    cp "$VM/held/qcow-$n.txt" "$VM/evidence/" 2>/dev/null || true
+    gzip -c "$VM/held/map-$n.json" > "$VM/evidence/map-$n.json.gz" 2>/dev/null || true
+    [ -f "$VM/log-$n.bin" ] || { say "KEPT what places cut $n's loss: its plain image's check and map (no write log)"; return 0; }
+    cp "$VM/held/verify-$n.log" "$VM/evidence/" 2>/dev/null || true
+    python3 "$SHARED/verify.py" tail "$VM/log-$n.bin" "$VM/evidence/log-tail-$n.bin" | sed "s/^TAIL/TAIL cut $n:/" | tee -a "$VM/summary.txt" || true
+    gzip -f -1 "$VM/evidence/log-tail-$n.bin" || true
+    for c in "$VM"/check-"$n"-*.log; do
+        grep -q '^BAD' "$c" 2>/dev/null || continue
+        c=${c##*/check-}
+        c=${c%.log}
+        python3 "$SHARED/verify.py" bodies "$VM/log-$n.bin" "$VM/check-$c.log" "$VM/state/events-$n.jsonl" \
+            > "$VM/evidence/bodies-$c.txt" 2>&1 || true
+        cat "$VM/evidence/bodies-$c.txt"
+        say "$(tail -n 1 "$VM/evidence/bodies-$c.txt" | sed "s/^/$c: /")"
+    done
+    say "KEPT what places cut $n's loss: evidence/verify-$n.log, log-tail-$n.bin.gz, qcow-$n.txt, map-$n.json.gz, bodies-$n-*.txt"
+    say "TIMING cut${n}_placed=$(( $(now) - t0 ))s"
 }
 
 # Boot $3 (logging to $4 when given), the server on the same file, the
@@ -524,13 +600,21 @@ power_cut() {
     for _ in $(seq 1 120); do kill -0 "$lp" 2>/dev/null || break; sleep 0.5; done
     kill -9 "$lp" 2>/dev/null || true
     wait "$lp" 2>/dev/null || true
-    local plain_failed=
+    imaged "$n" "$cur"
+    # lost: empty while that disk is unchecked, then 0 or 1 as its check went.
+    local logged= verify=0 plain=0 lost=
+    if [ -f "$VM/log-$n.bin" ]; then
+        logged=1
+        held "$n" "$cur" || verify=$?
+    fi
     if [ "$mode" = lost ]; then
         lost_disk "$n"
-        boot_check "$n" plain "$cur" "" || plain_failed=1
+        # Its verdict said, the disk as of the last flush is checked all the
+        # same: the two together place a loss (`placed`). As it was, a plain
+        # disk that failed ended the step, and run 47655139461's lost disk
+        # went unchecked.
+        boot_check "$n" plain "$cur" "" || plain=1
         qemu_kill
-        # hunt: what the plain disk is, beside what it held.
-        qemu-img check "$cur" 2>&1 | sed "s/^/QCOW cut $n plain: /" | tail -n 4 || true
         cur=$VM/lost-$n.qcow2
     fi
     log=
@@ -542,12 +626,95 @@ power_cut() {
         log=$VM/log-$((n + 1)).bin
     fi
     echo "$cur" > "$VM/cur"
-    boot_check "$n" "$mode" "$cur" "$log" --commit
-    if [ -n "$plain_failed" ]; then
-        say "HUNT cut $n: the plain disk failed its check, above, and the disk as of the last flush was checked after it"
-        exit 1
+    if [ "$mode" = lost ]; then
+        lost=0
+        boot_check "$n" lost "$cur" "$log" --commit || lost=1
+    else
+        boot_check "$n" plain "$cur" "$log" --commit || plain=1
+        if [ "$plain" = 1 ] && [ -n "$logged" ]; then
+            # A plain cut whose boot logged its writes and whose disk failed:
+            # its disk as of the last flush too. No cut follows a failed one.
+            qemu_kill
+            lost_disk "$n"
+            lost=0
+            boot_check "$n" lost "$VM/lost-$n.qcow2" "" || lost=1
+        fi
+    fi
+    if [ "$plain" = 1 ] || [ "$lost" = 1 ] || [ "$verify" != 0 ]; then
+        placed "$n"
+    fi
+    if [ "$plain" = 1 ] && [ "$verify" = 0 ] && [ "$lost" = 0 ]; then
+        after_flush "$n"
+    fi
+    # Gigabytes, and of no use once held, replayed and placed.
+    rm -f "$VM/log-$n.bin"
+    if [ "$verify" = 1 ]; then
+        case $lost in 1) lost="failed its check, above" ;; 0) lost="passed its check" ;; *) lost="was not checked" ;; esac
+        say "RIG cut $n: the disk QEMU left lacks writes its guest flushed (VERIFY, above), so the plain disk's verdict says nothing of fennec-server; the disk as of the last flush, rebuilt from the log, $lost."
+        # The disk rebuilt from the log is sound where QEMU's image is not.
+        [ "$lost" = "failed its check, above" ] && exit 1
+        exit 3
+    fi
+    [ "$plain" = 0 ] && [ "$lost" != 1 ] || exit 1
+    if [ "$verify" != 0 ]; then
+        say "RIG cut $n passed its checks, above, and its plain disk was not held to its write log (VERIFY, above): the verdicts stand. This failure is the rig's own, and says nothing of fennec-server."
     fi
     untaken "$n"
+    [ "$verify" = 0 ] || exit 3
+}
+
+# hunt (never a pull request): the boot cut 1's load runs on, its writes
+# logged as every cut's are here, so that cut 1's plain disk is held to its
+# log too. A clean power-off, then the same disk under an overlay.
+relog() {
+    local t0
+    t0=$(now)
+    gssh 'shutdown /s /t 0' >/dev/null 2>&1 || true
+    for _ in $(seq 1 180); do qemu_alive || break; sleep 1; done
+    if qemu_alive; then echo "the guest did not power off in 180 s"; return 1; fi
+    cat "$VM/cur" > "$VM/base-1"
+    qemu-img create -q -f qcow2 -b "$(cat "$VM/base-1")" -F qcow2 "$VM/run-1.qcow2"
+    echo "$VM/run-1.qcow2" > "$VM/cur"
+    start_vm "$VM/run-1.qcow2" "$VM/log-1.bin"
+    wait_ssh 600 10 relog 240 60
+    serve 0b
+    say "TIMING relog=$(( $(now) - t0 ))s"
+}
+
+# hunt: a plain disk that failed, held to its log, beside a disk as of the
+# last flush that passed -- what lay after the flush is what told them
+# apart. The disk as of the flush with the first k whole writes after it,
+# k = 1, 2, ..., each booted and checked (`AFTER`).
+after_flush() {
+    local n=$1 k total np disk
+    total=$(python3 - "$VM/log-$n.bin" "$SHARED" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+import replay
+_, es, _, _, end = replay.plan(sys.argv[1], None, "flush")
+print(sum(1 for e in es[end:] if not e[3] & (replay.FLUSH | replay.DISCARD) and e[2]))
+PY
+)
+    say "AFTER cut $n: $total whole writes after the log's last flush; the disk as of it with the first k of them, each checked"
+    total=${total:-0}
+    k=0
+    # Not seq: BSD's counts down from 1 to 0.
+    while [ "$k" -lt "$total" ] && [ "$k" -lt 6 ]; do
+        k=$((k + 1))
+        qemu_kill || true
+        disk=$VM/after-$n-$k.qcow2
+        qemu-img create -q -f qcow2 -b "$(cat "$VM/base-$n")" -F qcow2 "$disk"
+        rm -f "$VM/after.sock"
+        qemu-nbd --socket="$VM/after.sock" --format=qcow2 --cache=writeback "$disk" &
+        np=$!
+        for _ in $(seq 1 100); do [ -S "$VM/after.sock" ] && break; sleep 0.1; done
+        python3 "$SHARED/after.py" "$VM/log-$n.bin" "$VM/after.sock" "$k" | sed "s/^AFTER/AFTER cut $n:/" | tee -a "$VM/summary.txt" || true
+        kill "$np" 2>/dev/null || true
+        wait "$np" || true
+        boot_check "$n" "after$k" "$disk" "" || true
+        say "AFTER cut $n k=$k: $(grep -m 1 '^VERDICT' "$VM/check-$n-after$k.log" || echo 'no verdict')"
+    done
+    qemu_kill || true
 }
 
 # The report a guest that did not arrive is read from, made of this one once
@@ -617,7 +784,7 @@ summary() {
 }
 
 case ${1:-} in
-    install | fennec | drill | state | summary) "$1" ;;
+    install | fennec | relog | drill | state | summary) "$1" ;;
     cut) shift; power_cut "$@" ;;
     *) echo "usage: vm.sh install | fennec | cut N plain|lost plain|log | drill | state | summary" >&2; exit 2 ;;
 esac
