@@ -51,15 +51,15 @@ time of the cut -- a write answered just after a sync took its writes waits
 out the rest of that sync, the sleep and the next sync (`loss_bound`); no
 acknowledged write may wait for a page more than 250 ms and one sync's own
 time past the one before it -- a page comes a sleep and a sync after the
-one before (`ceiling`) -- nor at the cut past the last, an idle stretch,
-with no write to sync, being no late sync: both from one fixed number, a
-sync's own time, which is the disk's under the guest as much as the
-server's, so the rig gives its own (`--sync-own-ms`, `SYNC_OWN` unless
+one before (`ceiling`), a stall of the host's reader that the page waited
+out on disk not counted (`stall`) -- nor at the cut past the last, an idle
+stretch, with no write to sync, being no late sync: both from one fixed
+number, a sync's own time, which is the disk's under the guest as much as
+the server's, so the rig gives its own (`--sync-own-ms`, `SYNC_OWN` unless
 given); and the pages a write waited for whole must come every 250 ms and
-a median
-sync's own time (`SYNC_MEDIAN`) at the median (`Check.window`). None of
-these numbers is read from the pages being judged. What the cut kept is a
-prefix of the writes, by the change each was answered as.
+a median sync's own time (`SYNC_MEDIAN`) at the median (`Check.window`).
+None of these numbers is read from the pages being judged. What the cut
+kept is a prefix of the writes, by the change each was answered as.
 The load leaves out the spills and the compacts there: its durability is
 the syncer's, not a compact's, and a 20 MiB page would hold the reader up
 past the next sync.
@@ -134,11 +134,13 @@ CHANGES_LIMIT = 10_000
 # A sync's own time, `SYNC_OWN`: from the syncer's wake after its sleep to
 # its page in the reader's hands -- the writes taken under the write lock,
 # the fsync after it (`run_syncer`), the page's way to the reader and the
-# reader's turn -- read on the host as a page's arrival less the newest
-# answer among its writes. It is the one number both bounds come from: a
-# page comes a sleep and a sync after the one before (`ceiling`), and a
-# write answered just after a sync took its writes waits out the rest of
-# that sync, the sleep and the next (`loss_bound`). It is the disk's under
+# reader's turn as long as a turn takes (`READER_TURN`: a stall of the
+# host's past it is not the server's, `stall`) -- read on the host as a
+# page's arrival less the newest answer among its writes. It is the one
+# number both bounds come from: a page comes a sleep and a sync after the
+# one before (`ceiling`), and a write answered just after a sync took its
+# writes waits out the rest of that sync, the sleep and the next
+# (`loss_bound`). It is the disk's under
 # the guest as much as the server's -- a guest's fdatasync took up to
 # 669 ms with its image on the runner's disk and 37 ms at most with it in
 # the host's memory, the same server (docs/design/durability.md, *Whose
@@ -191,7 +193,8 @@ SYNC_MEDIAN = 0.1
 # stalling the reader, not the server: main's first run with these bounds,
 # 47713217506, stalled the node's four readers 391 to 400 ms at one instant
 # of its fifth cut, their pages coming 401 to 406 ms after the ones before,
-# 44 ms under the ceiling (its other cuts' turns 28 to 250 ms at most).
+# 44 ms under the ceiling (the node's other cuts' turns 28 to 250 ms at
+# most, the file's 24 to 27).
 # 100 ms: twice the fixed node's longest turn. Past it, a stall is taken off
 # the wait it lies in (`stall`) where the page after it came within
 # `PAGE_AT_ONCE` of its request -- on disk when asked for, kept waiting by
@@ -1220,7 +1223,12 @@ class Check:
         nor at the cut past the last page, or a sync came late; and at the
         median the pages came `ms` and `SYNC_MEDIAN` apart at most, over the
         gaps an acknowledged write waited through whole, or the syncer was
-        slowed. A server with nothing to sync hands no page over, so a gap
+        slowed. A stretch leaves out a stall of the host's reader in it,
+        the part of its turn past `READER_TURN` where the page after it was
+        on disk when it asked (`stall`): the server cannot have been late
+        while its page waited for the reader, though it may have been late
+        before -- the check reads the clock from below there. A server with
+        nothing to sync hands no page over, so a gap
         counts only from the first acknowledged write the page before it had
         not handed over: an idle stretch is no late sync, nor part of the
         median, and a cut none of whose answers carried its change
