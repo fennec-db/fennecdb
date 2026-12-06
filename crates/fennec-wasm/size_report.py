@@ -5,13 +5,16 @@
 The module is built once with its function names kept (target/size-report/).
 As served it is those bytes with the custom sections dropped -- identical to
 the stripped build, to the byte -- so one build gives both the sizes and the
-names. Each function is attributed to where it is written: a method to its
-impl block's module, a closure to its function's, and an adapter of the
-standard library that runs a closure -- a `fold`, an `extend`, a `call_once`
--- to that closure's, since it holds the closure inlined. The rest of the
-standard library is split by what it is for: float formatting, the rest of
-`core::fmt`, Unicode tables, the sort, `HashMap`, drop glue, the allocator,
-panics.
+names. The names are kept by a flag after the profile's own, never by another
+profile, which lays the functions out in another order (`build`); `--all`
+builds the head's module once more as `make wasm` does and fails unless the
+two are one file (`as_shipped`). Each function is attributed to where it is
+written: a method to its impl block's module, a closure to its function's,
+and an adapter of the standard library that runs a closure -- a `fold`, an
+`extend`, a `call_once` -- to that closure's, since it holds the closure
+inlined. The rest of the standard library is split by what it is for: float
+formatting, the rest of `core::fmt`, Unicode tables, the sort, `HashMap`,
+drop glue, the allocator, panics.
 
 The test build without the indexes (`make wasm-lite`) is built too, and
 the module with no feature at all, and their sizes listed after, against
@@ -370,18 +373,56 @@ def rustc(root):
         return "an unknown rustc"
 
 
-def build(root, target, features=None):
+# What keeps a module's names: rustc's last `-C strip` is the one it links
+# by, and Cargo writes a target's flags after the profile's.
+NAMES = "-Cstrip=debuginfo"
+
+
+def build(root, target, features=None, names=True):
     """The module built with its names, as bytes: its debug information
     stripped, which the link's `--compress-relocations` refuses, and its
-    symbols kept. With `features`, built without the default ones."""
-    env = dict(os.environ, CARGO_TARGET_DIR=target, CARGO_PROFILE_WASM_STRIP="debuginfo")
+    symbols kept. With `features`, built without the default ones; without
+    `names`, as `make wasm` builds it.
+
+    The names are kept by a flag and never by the profile
+    (`CARGO_PROFILE_WASM_STRIP`): Cargo hashes a profile into the name of
+    every crate's symbols and a target's flags not, rustc orders a build's
+    functions by those names, and the module of another profile was the
+    shipped one's length with 116 408 of its 872 411 bytes elsewhere -- its
+    gzip 69 bytes off the docs' and its brotli 37 (#766). Cargo reads
+    RUSTFLAGS in place of the tree's .cargo/config.toml, so where the
+    caller's environment has one the flag goes after its own."""
+    env = dict(os.environ, CARGO_TARGET_DIR=target)
+    keep = []
+    if names:
+        told = next((v for v in ("CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS") if v in env), None)
+        if told:
+            env[told] = ("\x1f" if told.startswith("CARGO") else " ").join(filter(None, [env[told], NAMES]))
+        else:
+            keep = ["--config", f"target.wasm32-unknown-unknown.rustflags=['{NAMES}']"]
     pick = [] if features is None else ["--no-default-features", "--features", ",".join(features)]
     subprocess.run(
-        [CARGO, "build", "-q", "-p", "fennec-wasm", "--target", "wasm32-unknown-unknown", "--profile", "wasm"] + pick,
-        check=True, cwd=root, env=env,
+        [CARGO, "build", "-q", "-p", "fennec-wasm", "--target", "wasm32-unknown-unknown", "--profile", "wasm"]
+        + pick + keep, check=True, cwd=root, env=env,
     )
     with open(os.path.join(target, WASM), "rb") as f:
         return f.read()
+
+
+def as_shipped(root, target, served):
+    """Raises unless `served` -- a build with its names, its custom
+    sections dropped -- is the module `make wasm` builds, byte for byte: one
+    more build, by the profile alone. It is what makes the report's gzip
+    and brotli the test job's and the docs', and what finds a Cargo that
+    names a crate's symbols by its flags too, in the pull request that
+    brings it."""
+    shipped = build(root, target, names=False)
+    if shipped != served:
+        differ = sum(a != b for a, b in zip(shipped, served)) + abs(len(shipped) - len(served))
+        raise SystemExit(f"size_report.py: the module built with its names is not the one `make wasm` builds: "
+                         f"{differ} of its {len(shipped)} bytes differ once the custom sections are dropped, so "
+                         "its gzip and brotli are another layout's. What keeps the names (`build`) must leave "
+                         "every crate's symbols named as the profile alone names them.")
 
 
 def uleb(b, p):
@@ -1370,7 +1411,8 @@ def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.r
     given, the library for this machine; each side by its own
     rust-toolchain.toml, in the target directories `make size-report` and
     its `BIN=` use; `jobs` builds at a time, a lane each (`lanes`), a
-    side's module builds one more."""
+    side's module builds one more. The head's module is held to the one
+    `make wasm` builds (`as_shipped`), the thirteenth build."""
     out = os.path.join(ROOT, "target", "size-report")
     here = host()
     where = {n: here if n in LIBRARIES else triple or here for n in ALL}
@@ -1380,8 +1422,11 @@ def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.r
                                                triple=None if n in LIBRARIES else triple), root)
                 for n in names}
 
-    def module_side(root, target):
-        return measure(root, target), others(root, target)
+    def module_side(root, target, held):
+        module = measure(root, target)
+        if held:
+            as_shipped(root, target, module["served"])
+        return module, others(root, target)
 
     with contextlib.ExitStack() as stack:
         sides = [("head", ROOT, "head", "native")]
@@ -1391,7 +1436,7 @@ def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.r
         # the run, and the module's three are done beside the last of them.
         tasks = {(side, profile): functools.partial(native_side, root, os.path.join(out, native), names)
                  for side, root, _, native in sides for profile, names in lanes(ALL).items()}
-        tasks.update({(side, "module"): functools.partial(module_side, root, os.path.join(out, wasm))
+        tasks.update({(side, "module"): functools.partial(module_side, root, os.path.join(out, wasm), side == "head")
                       for side, root, wasm, _ in sides})
         done = together(tasks, jobs)
         measured, compilers = {}, []

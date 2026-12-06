@@ -17,19 +17,24 @@ code beside its file; a build for a triple, the library with `jni` where
 ffi-sizes.sh gives it; the package packed in a copy of web/ laid out as the
 Makefile's `wasm` leaves it; the studio counted by site/build.py's rule
 over either tree; both sides built by their own toolchain file, a lane a
-profile, as many at once as asked.
+profile, as many at once as asked; the module's names kept by a flag and
+never by a profile, and the head's module held to the one `make wasm`
+builds; the job named in every text as ci.yml names it.
 
     python3 crates/fennec-wasm/test_size_report.py
 """
 
 import collections
+import contextlib
 import gzip
 import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import types
@@ -641,7 +646,7 @@ class All(unittest.TestCase):
     build's code is 100 bytes in the base's tree and `grown` in the
     head's."""
 
-    def report(self, base="HEAD^1", jobs=1, grown=1600, base_rustc=None, env=None):
+    def report(self, base="HEAD^1", jobs=1, grown=1600, base_rustc=None, env=None, shipped=None):
         """`(the report, the cargo calls, the module builds)`, each build in
         the order it began; `self.began` is both in one order."""
         calls, lock, self.began = [], threading.Lock(), []
@@ -661,7 +666,7 @@ class All(unittest.TestCase):
                 self.began.append(calls[-1][:2])
             return types.SimpleNamespace(stdout="")
         head = lambda root: root == size.ROOT
-        modules = []
+        modules, self.held = [], []
 
         def measure(root, target, features=None):
             with lock:
@@ -670,6 +675,8 @@ class All(unittest.TestCase):
             return module(872_281 + (2_000 if head(root) else 0), 361_721, 299_057, modules[-1][0])
         stand_ins = dict(
             measure=measure,
+            as_shipped=shipped or (lambda root, target, served: self.held.append(
+                ("head" if head(root) else "base", target, served))),
             others=lambda root, target: {"fennec-lite.wasm": (636_357, 266_215, 222_569)},
             measure_native=lambda path, root: measured((OPEN, grown if head(root) else 100)),
             packed=lambda root, served: (1_406_112 + (2_000 if head(root) else 0), 26),
@@ -732,6 +739,22 @@ class All(unittest.TestCase):
         self.assertEqual(four, one)
         self.assertEqual(sorted(beside), sorted(calls))
 
+    def test_the_head_s_module_is_held_to_the_one_make_wasm_builds(self):
+        # The table's gzip and brotli are the shipped module's by that, the
+        # base's read beside them from the same kind of build: one more
+        # build a run, not two.
+        for base in ("HEAD^1", None):
+            self.report(base=base)
+            self.assertEqual(self.held, [("head", os.path.join(size.ROOT, "target", "size-report", "head"),
+                                          b"\0asmhead")])
+
+    def test_a_module_that_is_not_the_shipped_one_is_no_report(self):
+        refused = SystemExit("size_report.py: the module built with its names is not the one `make wasm` builds")
+        for jobs in (1, 4):
+            with self.assertRaises(SystemExit) as raised:
+                self.report(jobs=jobs, shipped=mock.Mock(side_effect=refused))
+            self.assertIs(raised.exception, refused)
+
     def test_without_a_base_only_this_tree_is_built(self):
         text, calls, modules = self.report(base=None)
         self.assertEqual({c[0] for c in calls}, {"head"})
@@ -740,6 +763,97 @@ class All(unittest.TestCase):
         self.assertIn("## Six artifacts, in bytes\n\nBuilt by `rustc 1.100.0 (test)`.\n", text)
         self.assertIn("| artifact | bytes |\n", text)
         self.assertNotIn("noise", text)
+
+
+class Names(unittest.TestCase):
+    """The module's build over a stand-in for cargo, which leaves the file
+    a build would."""
+
+    FLAGS = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
+
+    def build(self, environment=None, **kw):
+        """`(cargo's arguments, the flags and profiles its environment
+        names)` of one `build`, in the caller's `environment`."""
+        target, seen = tree(self), {}
+
+        def cargo(cmd, cwd=None, env=None, check=None):
+            seen.update(cmd=cmd, cwd=cwd, check=check,
+                        env={k: v for k, v in env.items() if k in self.FLAGS or k.startswith("CARGO_PROFILE_")})
+            os.makedirs(os.path.dirname(os.path.join(env["CARGO_TARGET_DIR"], size.WASM)))
+            with open(os.path.join(env["CARGO_TARGET_DIR"], size.WASM), "wb") as f:
+                f.write(b"\0asm as built")
+        with mock.patch.dict(os.environ), mock.patch.object(size.subprocess, "run", cargo):
+            for name in [k for k in os.environ if k in self.FLAGS or k.startswith("CARGO_PROFILE_")]:
+                del os.environ[name]
+            os.environ.update(environment or {})
+            self.assertEqual(size.build("/a/tree", target, **kw), b"\0asm as built")
+        self.assertEqual((seen["cmd"][0], seen["cwd"], seen["check"]), (size.CARGO, "/a/tree", True))
+        return seen["cmd"][1:], seen["env"]
+
+    def makefile(self):
+        """The cargo build the Makefile's `wasm` runs, as arguments."""
+        with open(os.path.join(size.ROOT, "Makefile"), encoding="utf-8") as f:
+            recipe = re.search(r"^wasm:\n\t@\$\(CARGO\) (build .+?) \$\(WASM_FEATURES\)", f.read(), re.M)
+        return recipe.group(1).split()
+
+    def test_the_names_are_kept_by_a_flag_after_the_profile_s_and_never_by_a_profile(self):
+        # A profile is in the name of every crate's symbols, and a module
+        # built by another is laid out otherwise: the shipped one's length,
+        # not its gzip or its brotli.
+        args, env = self.build()
+        self.assertEqual(env, {})
+        kept = ["--config", "target.wasm32-unknown-unknown.rustflags=['-Cstrip=debuginfo']"]
+        self.assertEqual([a for a in args if a != "-q"], self.makefile() + kept)
+        # The list the flag joins is the tree's own, for the triple built.
+        with open(os.path.join(size.ROOT, ".cargo", "config.toml"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"(?m)^\[target\.wasm32-unknown-unknown\]\nrustflags = \[")
+        self.assertEqual(args[args.index("--target") + 1], "wasm32-unknown-unknown")
+
+    def test_features_are_built_without_the_defaults_names_and_all(self):
+        args, env = self.build(features=["text", "geo"])
+        self.assertEqual(args[-5:-2], ["--no-default-features", "--features", "text,geo"])
+        self.assertEqual((args[-2], env), ("--config", {}))
+        self.assertEqual(self.build(features=[])[0][-5:-2], ["--no-default-features", "--features", ""])
+
+    def test_flags_the_caller_s_environment_has_are_cargo_s_and_the_flag_goes_after_them(self):
+        # Cargo reads the environment's in place of every config's, the
+        # tree's and a `--config` alike: a flag given there alone would
+        # leave the report a module with no names.
+        args, env = self.build({"RUSTFLAGS": "-C target-feature=+simd128"})
+        self.assertEqual(env, {"RUSTFLAGS": "-C target-feature=+simd128 -Cstrip=debuginfo"})
+        self.assertNotIn("--config", args)
+        args, env = self.build({"RUSTFLAGS": ""})
+        self.assertEqual((env, "--config" in args), ({"RUSTFLAGS": "-Cstrip=debuginfo"}, False))
+        # The encoded ones are read before the plain, one flag a field.
+        args, env = self.build({"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+simd128", "RUSTFLAGS": "-g"})
+        self.assertEqual(env, {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+simd128\x1f-Cstrip=debuginfo",
+                               "RUSTFLAGS": "-g"})
+        self.assertNotIn("--config", args)
+        self.assertEqual(self.build({"CARGO_ENCODED_RUSTFLAGS": ""})[1],
+                         {"CARGO_ENCODED_RUSTFLAGS": "-Cstrip=debuginfo"})
+
+    def test_without_its_names_it_is_the_build_the_makefile_s_wasm_runs(self):
+        for environment in ({}, {"RUSTFLAGS": "-g"}, {"CARGO_ENCODED_RUSTFLAGS": "-g"}):
+            args, env = self.build(environment, names=False)
+            self.assertEqual([a for a in args if a != "-q"], self.makefile())
+            self.assertEqual(env, environment)
+
+    def test_a_build_with_its_names_that_is_not_the_shipped_module_is_refused(self):
+        built = []
+
+        def build(root, target, features=None, names=True):
+            built.append((root, target, features, names))
+            return b"\0asm the shipped module"
+        with mock.patch.object(size, "build", build):
+            self.assertIsNone(size.as_shipped("/a/tree", "/a/target", b"\0asm the shipped module"))
+            # Its length and other bytes: what another profile's build was.
+            with self.assertRaises(SystemExit) as otherwise:
+                size.as_shipped("/a/tree", "/a/target", b"\0asm the shipped eludom")
+            self.assertIn("6 of its 23 bytes differ", str(otherwise.exception))
+            with self.assertRaises(SystemExit) as longer:
+                size.as_shipped("/a/tree", "/a/target", b"\0asm the shipped module and more")
+            self.assertIn("9 of its 23 bytes differ", str(longer.exception))
+        self.assertEqual(built, [("/a/tree", "/a/target", None, False)] * 3)
 
 
 class Natives(unittest.TestCase):
@@ -760,6 +874,21 @@ class Natives(unittest.TestCase):
         self.assertIn("Built for `aarch64-apple-darwin`: the head by `rustc own (test)`, "
                       "`v0.2.0` by `rustc 1.100.0 (test)` too, the head's release named for it: "
                       "one compiler built both sides.", text)
+
+
+class Main(unittest.TestCase):
+    def test_all_is_built_by_no_toolchain_the_caller_s_shell_exports(self):
+        # The module's builds take the environment as it is, where a native
+        # one is handed its own: `main` takes the variable out before any.
+        seen = []
+        report = lambda *args, **kw: seen.append(os.environ.get("RUSTUP_TOOLCHAIN", "unset")) or "the report\n"
+        with mock.patch.dict(os.environ, {"RUSTUP_TOOLCHAIN": "nightly-2026-11-01"}), \
+                mock.patch.object(size, "all_report", report), \
+                mock.patch.object(sys, "argv", ["size_report.py", "HEAD^1", "main", "--all"]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            size.main()
+        self.assertEqual((seen, out.getvalue()), (["unset"], "the report\n\n"))
 
 
 class Options(unittest.TestCase):
