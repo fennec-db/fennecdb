@@ -144,9 +144,10 @@ ceilings](../docs/design/integrations.md#asset-ceilings)):
 `tools/size-budgets.json`'s `assets` -- its measurement, scaled by the
 figure CI holds that its bytes move with, and a tenth -- in `release.yml`'s
 `sizes`, which reads alone and which `publish` and `image-push` wait for,
-in the four `ci.yml` jobs that pack seven of a release's archives on every
-change (`windows-release`, `linux-ffi`, `mobile-android`, `mobile-apple`,
-a step after the packing), in `desktop.yml`'s build jobs, in
+in the six `ci.yml` jobs that pack twelve of a release's archives on every
+change (`windows-release`, `linux-ffi`, `build`, `symbols-macos`,
+`mobile-android`, `mobile-apple`, a step after the packing), in
+`desktop.yml`'s build jobs, in
 `integrations/packages.sh` and `integrations/dotnet/package.sh`, which CI
 runs on every change, and in `packages.yml`'s `maven` and `pub`. A file
 matching no pattern is printed as unheld and passes; a pattern matching no

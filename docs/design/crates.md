@@ -1718,6 +1718,9 @@ anywhere. `tools/symbols.sh` runs in CI's `build`
 (`x86_64-unknown-linux-musl`), `symbols (macOS)` (both Mac targets, a job
 nothing waits for) and `windows (release zip)` (both, through
 `tools/windows-zip.sh`), and in `release.yml`'s `binaries` and `windows`.
+The archive each of those CI jobs packs is held to its ceiling in a step
+of the same job, as `sizes` holds all six at a tag
+([integrations.md](integrations.md#asset-ceilings)).
 `tools/test_strip_check.py`, in the fmt job, holds each refusal on files
 made by hand, each tie, and each of those places to running it.
 

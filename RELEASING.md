@@ -333,7 +333,8 @@ nothing reaches a registry before the notes have had a read.
    safe to look at for as long as it takes.
    - *A file past its ceiling.* Read what it holds before the ceiling:
      download the job's artifact (`gh run download <run> -n dist-<job>`)
-     and list it (`tar -tzvf`, `unzip -l`). An archive's ceiling moves
+     and list it (`tar -tzvf`, `tar -tJvf` for the symbols' `.tar.xz`,
+     `unzip -l`). An archive's ceiling moves
      with the budgets CI holds its binaries to, and the archive by what
      they pack to, so one past its ceiling most often holds something it
      did not: debug info, a file twice, a directory too many. That is a
@@ -347,22 +348,25 @@ nothing reaches a registry before the notes have had a read.
      ceiling that lists only what it should is the next case.
    - *The bytes are meant* (a new file in the archive, a library added):
      the pull request that added them met no ceiling, where the archive
-     is one of the nine packed at a release alone -- the four tarballs of
-     the binaries, the `.deb`s and `.rpm`s, the web bundle: a file added
-     to an archive moves no figure its ceiling is scaled by. The other
-     seven CI packs on every change as a release packs them, and holds
-     each in the job that packed it, its table in the job's summary
-     (`windows (release zip)`'s two zips, `linux (C library)`'s two
-     tarballs, the mobile jobs' AAR and the XCFramework's two zips:
-     `size_check.py --of release --some`), so the pull request that grew
-     one of those met its ceiling and wrote it again there, and a tag's
-     run meets nothing of theirs CI did not. A ceiling is raised on
-     `main` by a pull request that writes the `"measured"` (and `"at"`)
-     the failure printed and says in its body what the bytes buy --
-     whoever grew the asset writes it, the owner merges it -- and a
-     release stopped by one takes the next tag. Never by taking the job
-     out of the run, the step out of its job or the file out of its
-     group.
+     is one of the ten packed at a release alone -- the four tarballs of
+     the binaries, the `.deb`s and `.rpm`s, the web bundle, aarch64
+     Linux's symbols: a file added to an archive moves no figure its
+     ceiling is scaled by. The other twelve CI packs on every change as a
+     release packs them, and holds each in the job that packed it, its
+     table in the job's summary (`windows (release zip)`'s two zips and
+     their symbols, `linux (C library)`'s two tarballs, x86_64 Linux's
+     symbols in `build` and the Macs' in `symbols (macOS)`, the mobile
+     jobs' AAR and the XCFramework's two zips: `size_check.py --of
+     release --some`), so the pull request that grew one of those met
+     its ceiling and wrote it again there, and a tag's run meets nothing
+     of theirs CI did not -- but the Macs' symbols, whose job nothing
+     waits for and a pull request can merge past red. A ceiling is
+     raised on `main` by a pull request that writes the `"measured"`
+     (and `"at"`) the failure printed and says in its body what the
+     bytes buy -- whoever grew the asset writes it, the owner merges it
+     -- and a release stopped by one takes the next tag. Never by taking
+     the job out of the run, the step out of its job or the file out of
+     its group.
    - *A pattern with no file.* An asset is missing from what the builds
      handed over, or was renamed and is in the summary's unheld list: its
      pattern follows its name in the same pull request, as
@@ -996,7 +1000,7 @@ every tag. A candidate goes through [A release](#a-release) as its steps
 say for one: drafted and published as a pre-release, never GitHub's
 Latest (step 4, where Maven Central's `<release>`, which a candidate
 becomes while it is the highest version, is said too), no app (step 5),
-and verified as 18 assets (step 6), its XCFramework built from `main`
+and verified as 24 assets (step 6), its XCFramework built from `main`
 (step 2), and no fixture set (step 7): a candidate's files carry no
 promise, a candidate being tried on copies, so a change to a file format
 between two candidates is named in the later candidate's notes, and the

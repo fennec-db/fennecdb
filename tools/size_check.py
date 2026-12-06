@@ -227,8 +227,9 @@ def lost(groups, rows, unheld):
     from: a line for each group naming its patterns that hold no file,
     and none where every file given is held. A line a group and not a
     pattern: a part of a group leaves most of its patterns without a file
-    (a desktop job four of five, a job of CI's fifteen of sixteen), and
-    they are read only beside a file that may be one of theirs."""
+    (a desktop job four of five, a job of CI's twenty or twenty-one of
+    twenty-two), and they are read only beside a file that may be one of
+    theirs."""
     if not unheld:
         return []
     holding = {(group, pattern) for _, _, _, group, pattern, _ in rows}
