@@ -702,6 +702,11 @@ judges by the client the router names, not the router. A subscription's
     (<a href="#conditional">Writing over the row you read</a>).</li>
   <li><b>Every answer that may be compressed says <code>Vary:
     Accept-Encoding</code></b>, so a cache keeps the two apart.</li>
+  <li><b>fennec studio's files</b> are compressed once, when the server is
+    built, and a browser is sent that gzip as it is, under a tag of its own,
+    whatever <code>--http-gzip</code> says; a client that takes no gzip is
+    sent each file as it is, under the file's tag
+    (<a href="studio.html">fennec studio</a>).</li>
   <li><b>A subscription</b> is one gzip stream, each event in it readable
     the moment it arrives; the server keeps nothing of the compression
     between events.</li>

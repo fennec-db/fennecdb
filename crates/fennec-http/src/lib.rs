@@ -1345,8 +1345,8 @@ fn serve_connection(
         // request it makes, which the rest of this loop answers as any
         // client's. Off, the path is a 404 like an unknown one.
         if studio::is_studio(&req) && !matches!(backend, Backend::Metrics { .. }) {
-            let resp = studio::handle(cfg.studio.as_deref(), &req);
-            if resp.write(&mut out, keep_alive, head_only).is_err() || !keep_alive {
+            let answer = studio::handle(cfg.studio.as_deref(), &req);
+            if answer.write(&mut out, keep_alive, head_only).is_err() || !keep_alive {
                 return;
             }
             continue;

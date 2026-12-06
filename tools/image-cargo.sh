@@ -53,11 +53,19 @@
 # fails the build, naming the files, and the outputs kept in /work are
 # emptied so that the next build starts clean.
 #
-# Not followed yet: what a build script reads when it runs, which cargo
-# tracks by mtime alone (its rerun-if-changed), and files a proc-macro opens
-# itself. No workspace crate has a build script, and one is refused below
-# until the check holds its runs too; a proc-macro's own compile is checked
-# as any. Three crates.io crates' build scripts are taken, each by name and
+# A workspace crate's build script -- fennec-http's, which gzips fennec
+# studio's files (crates/fennec-http/build.rs) -- is compiled and checked as
+# any unit, and what it reads when it runs, which cargo tracks by mtime
+# alone (its rerun-if-changed), is held too: the script leaves a copy of
+# every file it read under its OUT_DIR, in read/<path from the workspace's
+# root>, emptying read/ first (a run reruns into the OUT_DIR the run before
+# left, whose copy of a file no longer read would be held all the same),
+# and each run the build names (its build-script-executed message,
+# fresh or run now) is held to the context file by file. A run on other
+# bytes fails as a unit compiled from them does; a script that leaves no
+# copy, or a crate whose script compiled and never ran, is refused. Not
+# followed: files a proc-macro opens itself (its own compile is checked as
+# any). Three crates.io crates' build scripts are taken, each by name and
 # version (the list below) -- ring's, which compiles its C and assembly,
 # libc's and rustls's, which probe the compiler (TLS, fennec-tls,
 # docs/design/crates.md#zero-dependencies): each was read, and reads its
@@ -163,9 +171,31 @@ fail() {
 }
 checked=0
 bins=''
+scripts=''
+ran=''
 # One line a unit, fresh or compiled now: every one the binaries are made of.
 while IFS= read -r m; do
-    case $m in *'"reason":"compiler-artifact"'*) ;; *) continue ;; esac
+    case $m in
+    *'"reason":"build-script-executed"'*)
+        package=$(printf '%s\n' "$m" | sed -n 's/.*"package_id":"\([^"]*\)".*/\1/p')
+        # crates.io's read only their own files, which Cargo.lock fixes.
+        case $package in registry+*) continue ;; esac
+        dir=$(printf '%s\n' "$m" | sed -n 's/.*"out_dir":"\([^"]*\)".*/\1/p')
+        [ -d "$dir/read" ] || fail "$package's build script left no copy of what it read" \
+            "(OUT_DIR/read/<path>): what it reads when it runs cannot be held"
+        copies=$(cd "$dir/read" && find . -type f | sed 's|^\./||' | sort)
+        [ -n "$copies" ] || fail "$package's build script left no copy of what it read"
+        for f in $copies; do
+            cmp -s "$dir/read/$f" "$context/$f" ||
+                fail "$package's build script ran on other bytes than this build's: $f"
+        done
+        ran="$ran $package"
+        checked=$((checked + 1))
+        continue
+        ;;
+    *'"reason":"compiler-artifact"'*) ;;
+    *) continue ;;
+    esac
     exe=$(printf '%s\n' "$m" | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
     case $m in
     *'"kind":["custom-build"]'*)
@@ -188,12 +218,8 @@ while IFS= read -r m; do
             exit 1
             ;;
         *)
-            printf 'image-cargo: %s has a build script, which the check does not follow yet:\n' \
-                "$package" >&2
-            echo "image-cargo: what it reads when it runs, cargo tracks by mtime alone. Have" \
-                "tools/image-cargo.sh hold each run's inputs (cargo's build-script-executed" \
-                "messages name its out_dir, whose output lists them) before adding one." >&2
-            exit 1
+            # The workspace's: its run is held below, by what it read.
+            scripts="$scripts $package"
             ;;
         esac
         # Cargo names the script as it compiled it, in its unit's directory:
@@ -246,6 +272,12 @@ while IFS= read -r m; do
     checked=$((checked + 1))
 done < "$units"
 [ -n "$bins" ] || fail "cargo built no binary"
+for s in $scripts; do
+    case " $ran " in
+    *" $s "*) ;;
+    *) fail "the build script of $s compiled and its run was never held" ;;
+    esac
+done
 
 # shellcheck disable=SC2086 # one word a binary
 cp $bins "$out/"
