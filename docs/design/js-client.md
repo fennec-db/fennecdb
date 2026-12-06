@@ -787,11 +787,45 @@ which is more than this harness costs today.
 
 The short run took 5 s for both browsers (Chrome 158.0.8127.108, Firefox
 161.0.1) on the Apple M1 at a load of 5, three times, each ending the
-same: 30 cells, none failed. By its arithmetic -- the speed step about 4 s
-a run at the full size, the images about 60 ms a megabyte to build, a
-restore well under a second -- the full run is two to three minutes for
-both browsers. No figure is published from it yet: the first full run on
-a quiet machine lands the rows, and the pages' figures with them.
+same: 30 cells, none failed.
+
+**The full run**, 2026-12-05 (UTC), on `1f049dc1` (main), the M1 Air
+(`m1-air`, 8 GiB), started under the harness's one-minute load of 1.5:
+`make browser-speed`, 3 runs a
+cell, headless Chrome 158.0.8127.108 and Firefox 161.0.1 (`browser-m1-air`:
+90 rows, 30 cells of three runs, `results/browser.tsv`, sha256
+`89b11206db2b9bcdcdc405410e023370a084f6e99a2210aca032e764e2e0aade`, the
+file as the run wrote it). It took 64 s for both browsers (Chrome 33 s), the
+one-minute load 1.28 at its start and 1.28 to 2.55 at the browsers' ends;
+the estimate above, two to three minutes, was high. No cell failed, and
+both browsers kept and restored the 100 MB image (101.5 MB, 190 625 rows) in
+both stores: each reported a quota of 10.7 to 10.9 GB for the origin, 203 MB
+of it held after the two images. The medians, in ms:
+
+| operation | Chrome | Firefox |
+|---|---|---|
+| `filter` 20 000 rows | 1.675 | 2.18 |
+| `match` 20 000 rows | 0.775 | 0.78 |
+| `json` page of 200 x 768 | 8.51 | 12.94 |
+| `put` 1 000 x 128 | 17.02 | 16.08 |
+| `put_json` 1 000 x 128 | 17.14 | 15.86 |
+| `near` over 10 000 x 128 | 0.147 | 0.187 |
+| `build` 10 000 x 128 | 1 194.7 | 1 245.6 |
+| `restore_opfs` 32 / 100 MB | 17.7 / 46.9 | 16.2 / 43.8 |
+| `restore_idb` 32 / 100 MB | 25.5 / 69.9 | 112.5 / 362.4 |
+| `image_opfs` 32 / 100 MB | 52.3 / 172.4 | 59.2 / 248.6 |
+| `image_idb` 32 / 100 MB | 75.9 / 260.6 | 156.3 / 531.7 |
+
+What stands out, and no more than that: a restore from IndexedDB takes
+Firefox 4.4 to 5.2 times as long as Chrome, and from OPFS the two are
+within 10%; Chrome answers `json`, `filter` and `near` faster, Firefox puts
+a little faster, `match` is the same. Firefox's three `build` runs were
+1 238.6, 1 245.6 and 1 546.8 ms, its `image_opfs` of 100 MB 184.7, 248.6 and
+326.9: the medians are of runs that spread, which no page hides. Why a
+browser is faster where it is was not measured. The pages quote these
+(`benchmarks-size.html#in-a-browser`, `javascript.html#in-a-page`), each held
+by `site/figures.py`; Node's `make wasm-speed` writes no results, so no page
+sets its figures beside these, and Safari has no column.
 
 ## Durable Objects
 

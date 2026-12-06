@@ -1578,8 +1578,8 @@ ycsb:
 ## @hnsw, what --max-memory holds a node to and what closing tenants gives
 ## back; a 1 000 000-row sync seed's peak. Three runs into
 ## results/capacity.tsv under FENNEC_BENCH_MACHINE=<the hardware's label,
-## as m1-air>, which it asks for first: about five hours on a quiet
-## machine, after `make capacity-bench PREFLIGHT=1` where the network may
+## as m1-air>, which it asks for first: 69 minutes on a quiet M1 Air
+## (8 GiB, Docker Desktop's VM), after `make capacity-bench PREFLIGHT=1` where the network may
 ## be used
 ## (crates/fennec-bench/ycsb/run-capacity.sh,
 ## docs/design/benchmarks.md#capacity). CONNS, TENANTS, KINDS, SEED_ROWS,

@@ -3633,33 +3633,64 @@ script asks for first ([the machine's label](#ycsb)):
 It needs the disk the script prints, about 5 GB of the host's and as much
 of the VM's -- the tenants' copies at 10 000 the most of it, twice the
 181 KB the largest tenant file measured -- and the VM's 4 GiB free of
-other containers. The time is estimated from the reduced grid below, not
-measured at full size: the tools' build 3 to 8 minutes once, then a run
-about 5 minutes of connections, 90 of tenants (a 10 000-tenant cell some
-14, its copies installed and every tenant opened three times and closed
-once, a 5 000-tenant cell some 7, 13 cells a run as two are skipped) and
-2 of the seed; three runs about five hours. The 5 000 size and the
-closing pass the review added took it from three.
-After it, `./target/release/capacity report
+other containers. It was estimated at about five hours from the reduced
+grid below (the tools' build 3 to 8 minutes once, then a run about 5
+minutes of connections, 90 of tenants and 2 of the seed); **it took 69
+minutes** on the M1 Air ([the base run](#capacity-run)): the tools' build 3
+minutes, then a run 21 to 23 minutes, the connections 3 to 4 of them, the
+tenants 16 to 17, the seed 1. After it, `./target/release/capacity report
 crates/fennec-bench/results/capacity.tsv` prints the medians and each
 figure the pages quote, and the pages take them -- server.html's limits,
 of a connection, and sharding-reference.html's tenants, of a tenant by
-kind -- replacing the hand "about 50 KB", each held by `site/figures.py`
-to its slope's median:
+kind -- replacing the hand "about 50 KB", each held by `site/figures.py` to its
+median (`fig(file, pattern, "capacity", cell, metric, scale)`, its section
+beside the browser's): in server.html a connection idle, at a request a
+second and its kernel part, the p99 at 1 000 and 10 000 connections, and the
+1 000 000-row seed's bytes, parts and peaks; in sharding-reference.html a
+tenant by kind, its `kb_cg_held`, `kb_engine` and `kb_file`. A KB figure is
+rounded as the page writes it, never to a scale (`scale` 1); the seed's MiB
+are 1 024 of `kb_*`. The six cells of `capacity.rs`'s `QUOTED`, which the
+report prints, are the pages' main figures.
 
-    SR = "site/content/docs/sharding-reference.html"
-    SV = "site/content/docs/server.html"
-    fig(SR, r"each is about " + NUM + r" KB of memory", "capacity",
-        "connections:idle:slope:1000-10000", "kb_cg_held")
-    fig(SV, r"a connection holds about " + NUM + r" KB", "capacity",
-        "connections:idle:slope:1000-10000", "kb_cg_held")
-    for kind in ("empty", "hash", "sorted", "text", "hnsw"):
-        fig(SR, rf"<td>{kind}</td><td class=\"n\">{NUM} KB", "capacity",
-            f"tenants:{kind}:slope:1000-5000", "kb_cg_held")
+<a id="capacity-run"></a>
+**The base run**, 2026-12-06 02:38 to 03:47 Turkey time (the rows' dates,
+2026-12-05 and 06, are UTC), on `1f049dc1` (main), the M1 Air (`m1-air`)
+with Docker Desktop's VM (8 CPUs, 3 918 MiB), with `FENNEC_BENCH_MACHINE`
+`m1-air`. Three runs of the whole grid, `cap1` to `cap3`: 5 859 rows, 34
+cells, each in all three runs, appended to `results/capacity.tsv` (sha256
+`0e2af155a42e0689d10c2d71983bf51ef796644b6463163015fdbade6992a204`, the
+file as the run wrote it). Nothing failed: no cell is `failed` or
+`env_failed`, and the 10 000-connection cells, idle and at a request a
+second, connected and held all 10 000 with 0 `errors`, 0 `held_errors` and 0
+`connect_errors` in all three runs. Six rows are `skipped`, as designed:
+10 000 tenants under `@text` and under `@hnsw`, in each run. Every other
+tenants cell ran, 10 000 of empty, `@hash` and `@sorted` too. The VM's mode
+was `always` wherever `thp_mode` was read (2). The pages' main figures, the
+median of three runs' slopes of `kb_cg_held`:
 
-which would fail the build today: no run is behind them. A KB figure is
-rounded as the page writes it, never to a scale (`scale` 1). The cells
-they name are `capacity.rs`'s `QUOTED`, which the report prints.
+| cell | KB | the runs |
+|---|---|---|
+| `connections:idle:slope:1000-10000` | 71.1 | 70.9, 71.1, 84.6 |
+| `connections:rate:slope:1000-10000` | 71.3 | 70.2, 71.3, 84.2 |
+| `tenants:empty:slope:1000-5000` | 16.5 | 16.5, 16.5, 17.1 |
+| `tenants:hash:slope:1000-5000` | 241.2 | 240.7, 241.2, 241.7 |
+| `tenants:sorted:slope:1000-5000` | 51.3 | 51.3, 51.3, 51.8 |
+| `tenants:text:slope:1000-5000` | 433.0 | 432.5, 433.0, 434.0 |
+| `tenants:hnsw:slope:1000-5000` | 346.3 | 345.9, 346.3, 346.4 |
+
+A connection's first run (`cap1`) is the huge pages the section above describes
+(`kb_cg_anon_thp` 13.9 KB against 0 and 0.2): the median is the two runs
+without, and a page names the mode. The engine's own count of a tenant
+(`kb_engine`) is 0, 160, 31, 357 and 304 KB for the five kinds in the
+table's order. The empty, `@hash` and `@sorted` slopes between 5 000 and
+10 000 tenants read 17.7, 241.1 and 52.4 KB, within 1.2 KB of the 1 000-5 000
+slope. The seed of 1 000 000 rows is 60.6 MB in 58 parts, read to its last in
+about 0.4 s: `VmHWM` rose from 44.8 to 61.9 MiB, the anonymous memory peaking
+at 27.6 MiB beside 11.6 at rest, sampled six or seven times. The p99 of a
+request at a request a second a connection, the clients in the same VM: 3.7
+ms at 1 000 connections (the runs from 3.7 to 4.1) and 8.2 ms at 10 000,
+whose runs spread from 2.2 to 9.1 ms and whose p99.9 from 9.2 to 133.7 ms: a
+figure with its conditions, never a bare one.
 
 **Proven small**, 2026-12-05, on the M1 Air with other agents building
 beside it (a load of 3 to 8): what it shows is that every part runs whole,
@@ -4004,9 +4035,9 @@ CI holds of it is `ycsb`'s unit tests, a cell's lines among them, and the
 script's `--self-test`, in ci.yml's clippy job, and
 `tools/test_bench_smoke.py` reads the table's `make` targets alone, so
 nothing here fails when the script stops running), `make
-capacity-bench` ([above](#capacity): three runs about five hours on a
-machine doing nothing else, everything in Docker, and no page's figure
-behind it until that run; what CI holds of it is `capacity`'s unit tests
+capacity-bench` ([above](#capacity): three runs, 69 minutes on the M1 Air
+doing nothing else, everything in Docker, `results/capacity.tsv` behind the
+pages' figures; what CI holds of it is `capacity`'s unit tests
 and `ycsb/run-capacity.sh --self-test`, in ci.yml's clippy job) and `make
 pgvector-up` itself, which the `server` group runs before its first step
 needing PostgreSQL (and removes after, unless it was running already).
@@ -4048,7 +4079,7 @@ reads it from the environment (`FENNECBENCH_TRANSFERS` for `recon`,
 | `open-bench` | `OPEN_ROWS`, `OPEN_FILE` | printed | no | 5 000 rows, a file of the run's | in-process |
 | `ycsb/run-soak.sh` | its variables (`MINUTES`, `RECORDS`, ...) | `soak` lines of its own | its server image, a replica, the Linux tools | not run (above) | -- |
 | `ycsb/run-larger-than-memory.sh` | its variables (`RECORDS`, `MEMORY`, `RUNS`, `CELL_SECONDS`, ...) | `ycsb_larger` lines of its own | its server image, the Linux tools, each system under `--memory` | not run (above) | -- |
-| `capacity-bench` | its variables (`CONNS`, `TENANTS`, `KINDS`, `SEED_ROWS`, `RUNS`, ...) | `capacity` lines of its own | the server, its clients and the Linux tools, each in a container | not run (above) | -- |
+| `capacity-bench` | its variables (`CONNS`, `TENANTS`, `KINDS`, `SEED_ROWS`, `RUNS`, ...) | `capacity` lines of its own, into `results/capacity.tsv` (the base run: 2026-12-05 and 06, `m1-air`, 69 minutes) | the server, its clients and the Linux tools, each in a container | not run (above) | -- |
 
 **BEIR.** BEIR's corpora are other people's text, downloaded where they
 are measured, and the repository holds none of them, nor a slice of one.
