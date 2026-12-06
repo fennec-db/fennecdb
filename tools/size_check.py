@@ -15,14 +15,17 @@ packed twice, a directory too many -- is met by a user first. So each file
 is held where it is in hand, before the step that publishes it:
 
     release   release.yml's `sizes` job, over what its builds made, before
-              `publish` drafts the release (`--release DIR`)
+              `publish` drafts the release or `image-push` pushes an image
+              (`--release DIR`; with `--some` where the run is a branch's
+              dispatch for a tag, whose tree may build fewer)
     desktop   desktop.yml's build jobs, each over the download it made,
               before it is kept for the attach jobs (`--some`)
     pypi npm  integrations/packages.sh, over what it packed: CI's
               integrations job on every change, packages.yml's `build`
               before anything is published
     nuget     integrations/dotnet/package.sh, the same two
-    maven pub packages.yml's `maven` and `pub`, before their upload
+    maven pub packages.yml's `maven` and `pub`, before their upload, by
+              the ceilings of the workflow's own commit
 
 A PATH is a file, or a directory whose files are taken (none below it).
 Each file is held by its name to every pattern of the groups named that

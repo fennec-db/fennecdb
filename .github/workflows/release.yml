@@ -656,9 +656,13 @@ jobs:
   # v0.2.0's media types: should 24.04's Docker move to another store too,
   # the release stops here and says why, instead of shipping an image
   # twice the size in another format.
+  #
+  # After `sizes`: a release whose assets are not all built and under their
+  # ceilings pushes no image either, so a run stopped there has written
+  # nothing anywhere. `manifest` waits for `publish` in any case.
   image-push:
     name: image (push)
-    needs: image
+    needs: [image, sizes]
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -918,9 +922,15 @@ jobs:
   #
   # A job of its own, which reads alone: `publish` holds the repository's
   # write and runs only what tools/workflow_check.py lists, and this check
-  # needs no place there. The ceilings are the tag's own tree's, the tree
-  # that built the files; a tag from before them -- a dispatch for an older
-  # one -- holds none, and says so.
+  # needs no place there. `image-push` waits for it too, so that a release
+  # stopped here has published nothing, an image included.
+  #
+  # The check and its ceilings are this run's own commit's. In the tag's
+  # own run -- its push, or a dispatch at it -- that is the tree the files
+  # were built from, whose patterns are its own workflows' names, and each
+  # must find its file. A dispatch from a branch for a tag holds that tag's
+  # files to the branch's ceilings as far as they go: an older tag builds
+  # fewer (no C library before its scripts), which is no failure there.
   sizes:
     name: every asset under its ceiling
     needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages]
@@ -939,7 +949,6 @@ jobs:
       # them moves with: nothing else of the tree is read.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
           persist-credentials: false
           sparse-checkout: |
             tools/size_check.py
@@ -955,10 +964,11 @@ jobs:
 
       - name: Each file under the ceiling of its pattern
         run: |
-          if [ -f tools/size_check.py ]; then
+          if [ "$GITHUB_REF" = "refs/tags/$TAG" ]; then
             python3 tools/size_check.py --release dist --summary "$GITHUB_STEP_SUMMARY"
           else
-            echo "::notice::$TAG is from before the assets' ceilings (tools/size_check.py): none is held"
+            echo "::notice::this run is on $GITHUB_REF, not $TAG's own: its files are held to this ref's ceilings as far as they go"
+            python3 tools/size_check.py --release dist --some --summary "$GITHUB_STEP_SUMMARY"
           fi
 
   # The one job writing to the repository: the release and its assets, and
