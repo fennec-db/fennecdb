@@ -727,6 +727,7 @@ CLAIMS = [
     # which crates/fennec-server/tests/studio.rs holds to 80 000 bytes.
     ("site/content/docs/studio.html", r"first load is\s+(\d+) KB of JavaScript and CSS, gzipped", "kb_studio_gz", 0),
     ("site/content/download.html", r"Embedded in the binary, gzipped: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
+    ("README.md", r"embedded gzipped and sent so \(\[(\d+) KB at first load\]", "kb_studio_gz", 0),
     ("README.md", r"\*\*Runtime size\*\* \| (\d+) KB gzip wasm", "kb_gz", 0),
     ("README.md", r"gzip wasm \+ (\d+) KB gzip client", "kb_client_gz", 0),
     # A candidate's tag whole (`1.0.0-rc.1`, which tools/version.py writes

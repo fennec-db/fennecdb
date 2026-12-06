@@ -18,7 +18,7 @@
 //! embedded under the `studio` feature: fennec-server and fennec-shard turn
 //! it on, and the shell, which reaches this crate for `fennec backup`,
 //! carries none of it. `build.rs` lists them (`FILES`), gzips each with the
-//! crate's own deflate and embeds the gzip ([`ASSETS`]), so neither binary
+//! crate's own deflate and embeds the gzip (`ASSETS`), so neither binary
 //! carries a file twice or raw (studio/CLAUDE.md,
 //! docs/design/http.md#the-studios-files-as-gzip).
 //!
