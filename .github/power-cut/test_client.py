@@ -55,6 +55,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import client  # noqa: E402
@@ -353,6 +354,24 @@ class Window(unittest.TestCase):
         self.assertEqual(bad, [], c.out.getvalue())
         self.assertIn("the bound 250 + 2 x 750 (two syncs' own time) = 1750 ms", c.out.getvalue())
         self.assertIn("against a ceiling of 250 + 750 (a sleep and a sync) = 1000 ms", c.out.getvalue())
+
+    def check_args(self, *argv):
+        """The arguments `main` hands the check for `check` and `argv`."""
+        argv = ["client.py", "check", "--token-file", "t", "--state", "s", *argv]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(client, "Check") as check:
+            client.main()
+        return check.call_args.args[0]
+
+    def test_a_rig_that_gives_no_own_time_is_held_to_200_ms(self):
+        # vm.sh gives none where the images are in memory, so `main`'s
+        # default is the bound there: held as the number it is, not read
+        # from SYNC_OWN. A time given is taken, and none past 0 refused.
+        self.assertEqual(self.check_args("--sync-ms", "250").sync_own_ms, 200)
+        self.assertEqual(self.check_args("--sync-ms", "250", "--sync-own-ms", "750").sync_own_ms, 750)
+        for bad in ("0", "-200"):
+            with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
+                self.check_args("--sync-ms", "250", "--sync-own-ms", bad)
+            self.assertEqual(e.exception.code, 2)
 
     def two_slow_syncs(self, first, second, into, own=client.SYNC_OWN):
         """A sync of `first` s, the sleep, and the cut `into` s into the next,
