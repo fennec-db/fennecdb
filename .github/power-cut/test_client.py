@@ -8,8 +8,9 @@ that answers with the rows the cut left, and the verdict asked.
 `--sync 250`'s window, held to a sync's own time in memory (client.py's
 `SYNC_OWN`, 200 ms): a syncer that keeps its interval passes, and so does
 one whose disk is slow for two syncs, as run 43462058075's was, two syncs
-of 190 ms with the cut in the second, and the slowest #772's server was in
-memory (pages 314 ms apart, a write handed over 344 ms after its answer);
+of 190 ms with the cut in the second, and the slowest syncs of #772's
+server in memory (pages 314 ms apart, a write handed over 344 ms after its
+answer);
 one that stopped 3 s before the cut, one that syncs every second, one
 every half second, one every 400 ms, one stuck for a second and a half in
 the middle, and a node's tick that passed a tenant over, its pages 508 ms
