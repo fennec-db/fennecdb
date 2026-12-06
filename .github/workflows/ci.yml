@@ -1423,12 +1423,13 @@ jobs:
   # (fennec-server's), which no cache holds; the crates from outside it are
   # done 11 s into its 73, beside fennec-core, which takes longer than all
   # of them; and their cache would be saved by a run of this job on main,
-  # which there is none of.
+  # which there is none of. Its first run took 4 min 3 s (#766), the
+  # module alone 1.6 before it.
   size:
     name: size (against the base)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

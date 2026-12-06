@@ -1319,7 +1319,7 @@ def weighed(head, base, called, where):
     rows.append(("`@fennecdb/web`, unpacked (`npm pack`)", package and package[0], was and was[0], 0,
                  f"{package[1]} files" if package else "no npm here"))
     rows.append(("studio's first load, each file gzipped", head["studio"], side(base, "studio"), NOISE, ""))
-    out = [f"| artifact | bytes |" + (f" `{called}` | difference | |" if base else ""),
+    out = ["| artifact | bytes |" + (f" `{called}` | difference | |" if base else ""),
            "| --- | ---: |" + (" ---: | ---: | --- |" if base else "")]
     for label, v, was, noise, more in rows:
         line = f"| {label} | {spaced(v)} |"
@@ -1410,9 +1410,14 @@ def all_report(base_ref=None, called=None, triple=None, jobs=1, run=subprocess.r
             note += ": the difference is the compiler's as well as the code's"
     text = "## Six artifacts, in bytes" + (f", against `{called}`" if base else "") + "\n\n" + note + ".\n\n"
     text += weighed(head, base, called, where) + "\n\n"
+    # Not the bytes a budget holds: those are the release's runner's and
+    # the profile's own strip, 8 bytes and 12 KB from these on one commit
+    # (docs/design/benchmarks.md#a-pull-requests-bytes).
     text += ("A native build's file is stripped by `strip " + ("-x" if sys.platform == "darwin" else "--strip-all")
-             + "` from the build that keeps its symbols, within a fraction of a KB of the profile's own strip, "
-             "and is laid out a page at a time: what its code moved by is beside it. "
+             + "` from the build that keeps its symbols, on this machine: "
+             + ("read its bytes against the base's beside them, a budget's in the build job's summary. It is "
+                "laid out a page at a time, so what its code moved by is beside it. " if base else
+                "a budget's bytes are the build job's. ")
              + ("The native library is built with `jni`, as `integrations/ffi-sizes.sh` builds the file the "
                 "docs quote. " if with_jni else "")
              + ("A compressed size moves by up to 0.3 KB with the layout of the bytes alone, and a difference "

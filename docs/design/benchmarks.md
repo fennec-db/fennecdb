@@ -5995,7 +5995,17 @@ time, cold, they took 433 s on that M1. In CI a profile of a side is a
 build beside the others (`--jobs`, the runner's four cores): Cargo locks a
 target directory by profile, the three native builds are on three profiles,
 and each ends in one LTO of a core; the six native builds begin first, the
-module's three a side run beside the last of them.
+module's three a side run beside the last of them. The job's first run
+(47652658717, #766, nothing cached) took 4 min 3 s: 21 s to install the
+musl target and musl-tools, 3 min 36 s for the twelve builds and what is
+read off them -- 2.4 minutes a pull request's run more than before, of its
+about 170 job-minutes, and the bound is 10 minutes by the workflow's rule.
+On that merge commit the build job, on ubuntu-24.04 with the profile's own
+strip, measured `fennec` at 5 164 016 bytes and `fennec-server` at
+8 735 568; this job, on ubuntu-latest's 26.04, 5 164 008 and 8 747 848: 8
+bytes and 12 280 (0.14%) apart, another runner's C compiler and linker and
+another strip, which is why a native build's bytes are read here against
+the base's and a budget in the build job's summary.
 
 No cache. One cold `fennec-server` build, by crate (`cargo build --timings`,
 that M1): 73.5 s, of whose 112.6 compile seconds the crates from outside
