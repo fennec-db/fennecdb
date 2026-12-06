@@ -15,8 +15,8 @@
     },
     "fennec-server": {
       "build": "cargo build --release --target x86_64-unknown-linux-musl -p fennec-server",
-      "measured": 8702800,
-      "budget": 8747000
+      "measured": 8510288,
+      "budget": 8553000
     },
     "small": {
       "build": "make small TARGET=x86_64-unknown-linux-musl",
@@ -108,10 +108,10 @@
       }
     },
     "studio": {
-      "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, each gzipped",
+      "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, as fennec-server sends each to a browser -- the gzip crates/fennec-http/build.rs embeds (site/build.py's studio_sent)",
       "gzip": {
-        "measured": 76895,
-        "budget": 77919
+        "measured": 76955,
+        "budget": 77979
       }
     }
   },

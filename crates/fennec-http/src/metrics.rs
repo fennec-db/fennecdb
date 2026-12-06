@@ -492,6 +492,7 @@ pub(crate) fn handle(cfg: &Config, req: &Request, source: Source) -> Response {
         history: None,
         version: None,
         no_transform: false,
+        vary_encoding: false,
     }
 }
 

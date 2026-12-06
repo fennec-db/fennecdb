@@ -723,10 +723,11 @@ BENCH_YCSB = "site/content/docs/benchmarks-ycsb.html"
 BENCH_SIZE = "site/content/docs/benchmarks-size.html"
 BENCH_PAGE = BENCH
 CLAIMS = [
-    # fennec studio's first load, which studio/test/statements.test.mjs holds
-    # under 120 KB.
-    ("site/content/docs/studio.html", r"first load is (\d+) KB of JavaScript and CSS, gzipped", "kb_studio_gz", 0),
-    ("site/content/download.html", r"Embedded in the binary: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
+    # fennec studio's first load as fennec-server sends it (`studio_sent`),
+    # which crates/fennec-server/tests/studio.rs holds to 80 000 bytes.
+    ("site/content/docs/studio.html", r"first load is\s+(\d+) KB of JavaScript and CSS, gzipped", "kb_studio_gz", 0),
+    ("site/content/download.html", r"Embedded in the binary, gzipped: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
+    ("README.md", r"embedded gzipped and sent so \(\[(\d+) KB at first load\]", "kb_studio_gz", 0),
     ("README.md", r"\*\*Runtime size\*\* \| (\d+) KB gzip wasm", "kb_gz", 0),
     ("README.md", r"gzip wasm \+ (\d+) KB gzip client", "kb_client_gz", 0),
     # A candidate's tag whole (`1.0.0-rc.1`, which tools/version.py writes
@@ -1540,27 +1541,111 @@ def app_bundle(entry):
     return run.stdout.encode("utf-8")
 
 
+STUDIO_CRATE = os.path.join(REPO, "crates", "fennec-http")
+_STUDIO_SENT = {}
+
+
+class Uncounted(SystemExit):
+    """A tree whose first load this tree's build script does not count: it
+    lacks a file the script lists, or its page names one the script does
+    not. It ends a build of the site as any refusal does; the size report
+    (crates/fennec-wasm/size_report.py), counting a pull request's base by
+    the head's script, catches it, says it and counts that side as absent."""
+
+
+def studio_listed():
+    """`({path: file}, sources)` of this tree's crates/fennec-http/build.rs:
+    every file it embeds, by the path it is served at under `/_studio/` and
+    from the repository's root (its `FILES`), and what it reads of its own
+    crate as it runs, itself and each module it takes by `#[path]`.
+    [`studio_sent`] holds the first to what the script then embeds."""
+    with open(os.path.join(STUDIO_CRATE, "build.rs"), encoding="utf-8") as f:
+        script = f.read()
+    files = script[script.index("const FILES"):]
+    listed = dict(re.findall(r'\(\s*"([^"]+)",\s*"([^"]+)",', files[:files.index("\n];")]))
+    return listed, ["build.rs"] + re.findall(r'^#\[path = "([^"]+)"\]', script, re.M)
+
+
+def studio_sent(repo=REPO):
+    """`{path: bytes}`: what fennec-server sends a browser for each of
+    fennec studio's files in the tree in `repo` -- the gzip
+    crates/fennec-http/build.rs embeds, or the file where gzip does not
+    shrink it -- made by that build script itself, compiled with the pinned
+    rustc as `make wasm` takes it and run as cargo runs it (some 2 s, once
+    a tree). None without a rustc: the figures on it are then reported
+    unverified.
+
+    The script is this tree's whatever tree is counted, the size report's
+    base too, which may be from before there was one: it runs in a folder
+    of this build's laid out as a repository, its own sources this tree's
+    and the files it lists copies of `repo`'s, so nothing is written into
+    the tree counted. A tree lacking a file it lists is [`Uncounted`]."""
+    repo = os.path.realpath(repo)
+    if repo in _STUDIO_SENT:
+        return _STUDIO_SENT[repo]
+    listed, sources = studio_listed()
+    lacks = sorted(f for f in listed.values() if not os.path.isfile(os.path.join(repo, f)))
+    if lacks:
+        raise Uncounted(f"{repo} has no {', '.join(lacks)}, which this tree's crates/fennec-http/build.rs lists")
+    home = os.path.expanduser("~/.cargo/bin/rustc")
+    rustc = home if os.path.exists(home) else shutil.which("rustc")
+    sent = None
+    if rustc:
+        work = os.path.join(REPO, "target", "site-studio")
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work)
+        exe = os.path.join(work, "build-script")
+        built = subprocess.run([rustc, "--edition", "2021", "-O", "-o", exe, os.path.join(STUDIO_CRATE, "build.rs")],
+                               cwd=REPO, capture_output=True, text=True)
+        if built.returncode != 0:
+            raise SystemExit(f"rustc failed on crates/fennec-http/build.rs:\n{built.stderr}")
+        tree = os.path.join(work, "tree")
+        crate = os.path.join(tree, "crates", "fennec-http")
+        for held, names, to in ((STUDIO_CRATE, sources, crate), (repo, listed.values(), tree)):
+            for name in names:
+                os.makedirs(os.path.dirname(os.path.join(to, name)), exist_ok=True)
+                shutil.copyfile(os.path.join(held, name), os.path.join(to, name))
+        out = os.path.join(work, "out")
+        env = {**os.environ, "OUT_DIR": out, "CARGO_FEATURE_STUDIO": "1", "CARGO_MANIFEST_DIR": crate}
+        ran = subprocess.run([exe], cwd=crate, env=env, capture_output=True, text=True)
+        if ran.returncode != 0:
+            raise SystemExit(f"crates/fennec-http/build.rs failed over {repo}:\n{ran.stderr}")
+        files = os.path.join(out, "studio")
+        sent = {name: os.path.getsize(os.path.join(files, name)) for name in os.listdir(files)}
+        shutil.rmtree(work, ignore_errors=True)
+        if set(sent) != set(listed):
+            raise SystemExit("crates/fennec-http/build.rs embeds other files than site/build.py reads from its list: "
+                             + ", ".join(sorted(set(sent) ^ set(listed))))
+    _STUDIO_SENT[repo] = sent
+    return sent
+
+
 def studio_gz_bytes(repo=REPO):
     """fennec studio's first load, in bytes: its page, and each stylesheet
     and module the page names (`client.js`, `builder.js` and `http.js` are
-    web/'s, which the server serves beside the studio's own), each gzipped
-    as a proxy in front would send it. `repo` is the tree counted: the size
-    report (crates/fennec-wasm/size_report.py) counts a pull request's base
-    by this one rule too."""
+    web/'s, which the server serves beside the studio's own), each as
+    fennec-server sends it to a browser ([`studio_sent`]); None without a
+    rustc. `repo` is the tree counted: the size report counts a pull
+    request's base by this one rule too, this tree's build script over that
+    tree's files. A page naming a file the script does not list is
+    [`Uncounted`], as a tree lacking one it lists is."""
     with open(os.path.join(repo, "studio", "index.html"), encoding="utf-8") as f:
         page = f.read()
     names = re.findall(r'<link rel="(?:stylesheet|modulepreload)" href="([^"]+)"', page)
-    total = len(gziplib.compress(page.encode("utf-8"), 9, mtime=0))
-    for name in names:
-        where = "web" if name in CLIENT_MODULES else "studio"
-        with open(os.path.join(repo, where, name), "rb") as f:
-            total += len(gziplib.compress(f.read(), 9, mtime=0))
-    return total
+    unlisted = sorted(set(names) - set(studio_listed()[0]))
+    if unlisted:
+        raise Uncounted(f"studio/index.html of {os.path.realpath(repo)} names {', '.join(unlisted)}, "
+                        "which this tree's crates/fennec-http/build.rs does not list")
+    sent = studio_sent(repo)
+    if sent is None:
+        return None
+    return sent["index.html"] + sum(sent[name] for name in names)
 
 
 def studio_gz():
-    """[`studio_gz_bytes`] in KB."""
-    return studio_gz_bytes() / 1024
+    """[`studio_gz_bytes`] in KB, None without a rustc."""
+    total = studio_gz_bytes()
+    return None if total is None else total / 1024
 
 
 SYNC_SCENARIOS = os.path.join(REPO, "integrations", "sync-scenarios.json")
@@ -2020,7 +2105,9 @@ def claims_against(truth, unit, wanted):
             continue
         if truth.get(fact) is None:
             why = (
-                "an app's bundle and `esbuild` is not on PATH" if fact.startswith("kb_app")
+                "fennec studio's first load and no `rustc` builds crates/fennec-http/build.rs"
+                if fact == "kb_studio_gz"
+                else "an app's bundle and `esbuild` is not on PATH" if fact.startswith("kb_app")
                 else "a module `make wasm-min` did not build" if fact.startswith("kb_min") and fact not in truth
                 else "a module `make wasm-lite` did not build" if fact not in truth
                 else "a brotli size and `brotli` is not installed"

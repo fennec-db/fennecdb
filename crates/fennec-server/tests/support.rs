@@ -382,6 +382,8 @@ pub struct Answer {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    /// The body as it came: a gzip's, which `body` would mangle.
+    pub bytes: Vec<u8>,
 }
 
 impl Answer {
@@ -447,12 +449,14 @@ impl Http {
                 out.push((k.trim().to_string(), v.trim().to_string()));
             }
         }
-        let mut body = vec![0; len];
+        // A HEAD's length is its GET's, with no body after it.
+        let mut body = vec![0; if method == "HEAD" { 0 } else { len }];
         self.r.read_exact(&mut body).ok()?;
         Some(Answer {
             status,
             headers: out,
             body: String::from_utf8_lossy(&body).into_owned(),
+            bytes: body,
         })
     }
 
