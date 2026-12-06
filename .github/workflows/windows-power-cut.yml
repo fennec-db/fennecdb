@@ -40,7 +40,7 @@
 # after the flush left out, each booted and checked, and the control; with
 # `trace`, (c) QEMU's trace of the AHCI commands and their FUA bits.
 name: windows power cut
-run-name: windows power cut (hunt-windows-torn, seed ${{ inputs.seed || 'of the run id' }}${{ inputs.aim_hi && format(', aimed 0-{0} ms', inputs.aim_hi) || '' }}${{ inputs.trace && ', traced' || '' }})
+run-name: windows power cut (hunt-windows-torn, seed ${{ inputs.seed || 'of the run id' }}${{ inputs.aim_hi && format(', aimed 0-{0} ms', inputs.aim_hi) || '' }}${{ inputs.trace && ', traced' || '' }}${{ inputs.more && ', 12 cuts' || '' }})
 
 on:
   workflow_dispatch:
@@ -51,6 +51,10 @@ on:
         default: ''
       aim_hi:
         description: 'Aimed: each cut this many ms at most after the next compact answered past its drawn time; empty for the cut as drawn'
+        required: false
+        default: ''
+      more:
+        description: 'Non-empty: cuts 6 to 12 after cut 5, every one logged and held (hunt-windows-torn)'
         required: false
         default: ''
       trace:
@@ -197,7 +201,37 @@ jobs:
         run: .github/windows-power-cut/vm.sh cut 4 lost log
       - name: Cut 5, the disk as QEMU left it
         timeout-minutes: 70
-        run: .github/windows-power-cut/vm.sh cut 5 plain plain
+        run: .github/windows-power-cut/vm.sh cut 5 plain ${{ inputs.more != '' && 'log' || 'plain' }}
+      # hunt-windows-torn: seven cuts more a run where `more` is set, each
+      # another chance of a write of NTFS's log after the last flush.
+      - name: Cut 6, the disk as QEMU left it (hunt, with `more`)
+        if: ${{ inputs.more != '' }}
+        timeout-minutes: 70
+        run: .github/windows-power-cut/vm.sh cut 6 plain log
+      - name: Cut 7, the disk as QEMU left it (hunt, with `more`)
+        if: ${{ inputs.more != '' }}
+        timeout-minutes: 70
+        run: .github/windows-power-cut/vm.sh cut 7 plain log
+      - name: Cut 8, the disk as QEMU left it (hunt, with `more`)
+        if: ${{ inputs.more != '' }}
+        timeout-minutes: 70
+        run: .github/windows-power-cut/vm.sh cut 8 plain log
+      - name: Cut 9, the disk as QEMU left it (hunt, with `more`)
+        if: ${{ inputs.more != '' }}
+        timeout-minutes: 70
+        run: .github/windows-power-cut/vm.sh cut 9 plain log
+      - name: Cut 10, the disk as QEMU left it (hunt, with `more`)
+        if: ${{ inputs.more != '' }}
+        timeout-minutes: 70
+        run: .github/windows-power-cut/vm.sh cut 10 plain log
+      - name: Cut 11, the disk as QEMU left it (hunt, with `more`)
+        if: ${{ inputs.more != '' }}
+        timeout-minutes: 70
+        run: .github/windows-power-cut/vm.sh cut 11 plain log
+      - name: Cut 12, the disk as QEMU left it (hunt, with `more`)
+        if: ${{ inputs.more != '' }}
+        timeout-minutes: 70
+        run: .github/windows-power-cut/vm.sh cut 12 plain plain
       # The rig's own, the cuts done: the report a guest that did not arrive
       # is read from (watch.py), made of this healthy one at every run, its
       # NMI too, so a stall does not find the path broken and has a healthy
