@@ -237,7 +237,22 @@ against the bytes it saves, where this deflate was the build's and the
 identity would cost an inflate; on loopback the browser inflates the first
 load's 77 KB in well under a millisecond. A `HEAD` is answered with the head
 of the representation its `Accept-Encoding` selects, the gzip's length
-where gzip is taken.
+where gzip is taken. Measured in Docker (rust:1.100.0-alpine, arm64, an
+M-series Mac whose load average was 2.3 to 3.6 over the run): main's
+`fennec-server`, main's with an empty build script and this one, each
+serving `--studio` on loopback, a client of 2 keep-alive connections
+turning from one server to the next every 5 s, eight rounds, the order
+reversed each round, asking the first load's thirteen files in turn. The
+medians: a client taking gzip 38 734 requests a second against main's
+35 744 (+8.4%); a font, which goes as it is in both, 40 964 against
+40 684 (+0.7%); a client taking no gzip 36 176 against 36 678 (-1.4% by
+the medians, -0.1% by the mean of the rounds' pairs, whose spread is
+wider), the 23 bytes of `Vary` its answer carries and its client reads.
+That `Vary` was first an `extra`, two allocations, and with it the list's
+third growth: such a client was 2.0% under main, so it is a flag in the
+answer's padding (`Response::vary_encoding`), as `no_transform` is, and
+the studio sizes its list once. Main with an empty build script was within
+0.3% of main on all three: the build script moves nothing.
 
 **Tags.** Each representation has its own strong tag, both written by the
 build into the table, so `Studio::new` hashes nothing at a start: the
