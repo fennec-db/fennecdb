@@ -734,7 +734,7 @@ boot_check() {
             return 1
         fi
         cat "$checked"
-        grep -E '^(VERDICT|DOCS|CHURN|SPILL|IDEM|LOAD|BATCH|INFLIGHT|PROBE|WARM|SYNCS|WINDOW|LOST|REPLICA|STANDBY)' "$checked" >> "$VM/summary.txt"
+        grep -E '^(VERDICT|DOCS|CHURN|SPILL|IDEM|LOAD|BATCH|INFLIGHT|PROBE|WARM|SYNCS|IDLE|WINDOW|LOST|REPLICA|STANDBY)' "$checked" >> "$VM/summary.txt"
     done
     [ -n "$IS_NODE" ] && lock_held "$n-$label" "$NODE/${TENANTS[0]}.fennec"
     say "TIMING cut${n}_${label}_check=$(( $(now) - t0 ))s"
