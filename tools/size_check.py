@@ -17,7 +17,11 @@ is held where it is in hand, before the step that publishes it:
     release   release.yml's `sizes` job, over what its builds made, before
               `publish` drafts the release or `image-push` pushes an image
               (`--release DIR`; with `--some` where the run is a branch's
-              dispatch for a tag, whose tree may build fewer)
+              dispatch for a tag, whose tree may build fewer); and the
+              seven of its archives CI packs on every change as a release
+              does, each in the job that packed it (`--some`): ci.yml's
+              `windows (release zip)` and `linux (C library)`, two each,
+              and the mobile jobs' AAR and two XCFramework zips
     desktop   desktop.yml's build jobs, each over the download it made,
               before it is kept for the attach jobs (`--some`)
     pypi npm  integrations/packages.sh, over what it packed: CI's
@@ -46,6 +50,12 @@ no file means a file is missing from what is about to be published, or was
 renamed and is among the unheld: said only in a green run's log, its
 ceiling would be lost in silence. With `--some` a run that holds no file
 at all fails, for the same reason: the one file a job made was renamed.
+And wherever a file given is unheld, in that run too, the patterns holding
+no file are said under the unheld, a line a group (`lost`): that file may
+be one of them renamed -- an archive a branch names differently, in its
+dispatch for a tag -- and nothing else would name the ceiling it lost. A
+run whose files are all held says nothing of the patterns it has no file
+for: a desktop job's four.
 
 A ceiling is the entry's measurement and room over it (`ceiling_for`): a
 tenth, and never under 16 KiB. Where the entry names a figure CI holds on
@@ -209,14 +219,37 @@ def run(groups, files, figs, some=False):
     return rows, unheld, sums, problems
 
 
-def table(rows, unheld, sums):
-    """The run as Markdown: what was held, then what was not."""
+def lost(groups, rows, unheld):
+    """What an unheld file of a run with `--some` may have been renamed
+    from: a line for each group naming its patterns that hold no file,
+    and none where every file given is held. A line a group and not a
+    pattern: a part of a group leaves most of its patterns without a file
+    (a desktop job four of five, a job of CI's fifteen of sixteen), and
+    they are read only beside a file that may be one of theirs."""
+    if not unheld:
+        return []
+    holding = {(group, pattern) for _, _, _, group, pattern, _ in rows}
+    given = len({name for name, *_ in rows}) + len(unheld)
+    out = []
+    for group, entries in groups.items():
+        none = [f"`{pattern}`" for pattern in entries if (group, pattern) not in holding]
+        if none:
+            out.append(f"`{group}`: {given} file{'' if given == 1 else 's'} given, none held by {', '.join(none)}")
+    return out
+
+
+def table(rows, unheld, sums, losses=()):
+    """The run as Markdown: what was held, then what was not, and under
+    it what `lost` says the unheld may have been."""
     out = ["| file | bytes | ceiling | room left | held as |", "| --- | ---: | ---: | ---: | --- |"]
     for name, size, most, group, pattern, how in rows:
         out.append(f"| `{name}` | {size} | {most} | {most - size} | `{pattern}` ({group}): {how} |")
     if unheld:
         out += ["", "Unheld, matching no pattern of tools/size-budgets.json's `assets`:", ""]
         out += [f"- `{name}`, {size} bytes" for name, size in unheld]
+    if losses:
+        out += ["", "An unheld file that is an asset renamed has lost its ceiling, one of these:", ""]
+        out += [f"- {line}" for line in losses]
     if sums:
         out += ["", "Checksums, which carry no ceiling: " + ", ".join(f"`{name}` ({size} bytes)" for name, size in sums)]
     return "\n".join(out) + "\n"
@@ -270,8 +303,11 @@ def main(argv):
     if unknown:
         sys.exit(f"{', '.join(unknown)}: no such group of tools/size-budgets.json's `assets` ({', '.join(groups)})")
     files, problems = gather(paths)
-    rows, unheld, sums, more = run({n: groups[n] for n in names}, files, figs, some)
-    text = table(rows, unheld, sums)
+    named = {n: groups[n] for n in names}
+    rows, unheld, sums, more = run(named, files, figs, some)
+    # Where the group is whole, each pattern with no file has failed the
+    # run by its own line already.
+    text = table(rows, unheld, sums, lost(named, rows, unheld) if some else ())
     print(text, end="")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:

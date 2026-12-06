@@ -1311,6 +1311,14 @@ jobs:
       - name: The zip, as release.yml makes it
         run: tools/windows-zip.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ${{ matrix.target }} dist
 
+      # docs/design/integrations.md#asset-ceilings: the zip under the ceiling
+      # tools/size-budgets.json's `assets` gives it, as release.yml's `sizes`
+      # holds it at a tag -- where a file added to the archive was first
+      # met, and cost a candidate's number. `--some`: one archive of the
+      # release's sixteen. Windows' runners name their Python `python`.
+      - name: The zip under its ceiling
+        run: python tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" dist
+
       - name: Installed through install.ps1 and run, as release.yml checks it before keeping it
         shell: pwsh
         run: |
@@ -1380,6 +1388,11 @@ jobs:
 
       - name: The tarball, as release.yml makes it
         run: tools/linux-ffi.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ${{ matrix.target }} dist
+
+      # Under its ceiling on the change that grows it, as the Windows zip
+      # above is (docs/design/integrations.md#asset-ceilings).
+      - name: The tarball under its ceiling
+        run: python3 tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" dist
 
       - name: Linked into a C program and run, here and on glibc 2.34, as release.yml checks it before keeping it
         run: tools/linux-ffi-check.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ${{ matrix.target }} dist
@@ -3200,6 +3213,12 @@ jobs:
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           integrations/kotlin/build-aar.sh dist-mobile
 
+      # The AAR a release attaches and Maven Central is sent, under its
+      # ceiling on the change that grows it and not first at a tag
+      # (docs/design/integrations.md#asset-ceilings).
+      - name: The AAR under its ceiling
+        run: python3 tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" dist-mobile
+
       # The Notes example over a Gradle composite build of integrations/kotlin
       # (FENNEC_LOCAL): the JVM CLI's smoke against the library built above,
       # then the Compose app built as an APK.
@@ -3356,6 +3375,14 @@ jobs:
       # and CocoaPods embeds.
       - name: Dynamic XCFramework and macOS's dylib (the Flutter plugin's)
         run: integrations/swift/build-xcframework.sh --dynamic --zip
+
+      # The two zips a release attaches, under their ceilings on the change
+      # that grows them and not first at a tag
+      # (docs/design/integrations.md#asset-ceilings). By their names, so
+      # that one renamed is a path that is not there and stops the job:
+      # given the folder, the other would be held and the run pass.
+      - name: The XCFramework's zips under their ceilings
+        run: python3 tools/size_check.py --of release --some --summary "$GITHUB_STEP_SUMMARY" integrations/swift/build/FennecFFI.xcframework.zip integrations/swift/build/FennecFFIDynamic.xcframework.zip
 
       # Package.swift takes the XCFramework just built; the sync tests
       # start a fennec-server, kill it and start it again, and the

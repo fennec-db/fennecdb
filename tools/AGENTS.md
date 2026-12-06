@@ -124,15 +124,18 @@ ceilings](../docs/design/integrations.md#asset-ceilings)):
 `tools/size-budgets.json`'s `assets` -- its measurement, scaled by the
 figure CI holds that its bytes move with, and a tenth -- in `release.yml`'s
 `sizes`, which reads alone and which `publish` and `image-push` wait for,
-in `desktop.yml`'s build jobs, in `integrations/packages.sh` and
-`integrations/dotnet/package.sh`, which CI runs on every change, and in
-`packages.yml`'s `maven` and `pub`. A file matching no pattern is printed
-as unheld and passes; a pattern matching no file fails where its group is
-whole; an asset added or renamed gets its pattern in the same pull request
-(`tools/test_size_check.py` holds the patterns to `release-verify.sh
---assets`, one each). A ceiling is raised by a pull request that writes
-the measurement the failure prints and says what the bytes buy, never by
-taking the check out of a run.
+in the four `ci.yml` jobs that pack seven of a release's archives on every
+change (`windows-release`, `linux-ffi`, `mobile-android`, `mobile-apple`,
+a step after the packing), in `desktop.yml`'s build jobs, in
+`integrations/packages.sh` and `integrations/dotnet/package.sh`, which CI
+runs on every change, and in `packages.yml`'s `maven` and `pub`. A file
+matching no pattern is printed as unheld and passes; a pattern matching no
+file fails where its group is whole, and is named beside an unheld file
+where a run has it in part; an asset added or renamed gets its pattern in
+the same pull request (`tools/test_size_check.py` holds the patterns to
+`release-verify.sh --assets`, one each). A ceiling is raised by a pull
+request that writes the measurement the failure prints and says what the
+bytes buy, never by taking the check out of a run.
 
 **[A workflow runs actions pinned by commit, and a job that writes builds
 nothing.](../docs/design/integrations.md#workflows)** Every `uses:` names a
