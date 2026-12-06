@@ -6004,12 +6004,12 @@ How each figure is counted.
   `fennec-server`'s row, and the test job holds the figure itself to its
   budget. The summary says so under its table: the row's label, "as
   `fennec-server` sends it", is the head's column, and the base's is not
-  what the base's server sent. A file the script lists and the base lacks is the pull request's
-  own, the case the row is for: where the base's page does not name it, the
-  base is counted by what it has -- an empty file stands in the count's
-  folder for the script to read, and is no entry of what is added up -- so
-  a view fetched as it opens reads `0` and a module added to the first load
-  reads its bytes. A base the head's script does not count -- one whose
+  what the base's server sent. A file the script lists and the base lacks
+  is the pull request's own, the case the row is for: where the base's page
+  does not name it, the base is counted by what it has -- an empty file
+  stands in the count's folder for the script to read, and is no entry of
+  what is added up -- so a view fetched as it opens reads `0` and a module
+  added to the first load reads its bytes. A base the head's script does not count -- one whose
   page names a file the script does not list, or one the base does not
   hold where the script reads it, as a pull request taking a module out or
   moving one between `studio/` and `web/` leaves it -- has no figure: the
