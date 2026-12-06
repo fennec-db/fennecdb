@@ -8,7 +8,7 @@ both; an empty directory refused either way; a ceiling moving with the
 figure its entry names; the two runs release.yml's `sizes` makes, as it
 spells them, over a release's files: the tag's own, whole and by
 `release`'s patterns alone, and a branch's dispatch, of a tag's fewer; the
-four lines ci.yml's packing jobs run, as it spells them, over the seven
+four lines ci.yml's packing jobs run, as it spells them, over the nine
 archives they pack, by the names a release gives them; then the
 repository's own file: its patterns held to the assets
 `tools/release-verify.sh --assets` lists and to the ten packages' files as
@@ -53,14 +53,21 @@ TARBALL, WEB = "fennec-v1.2.3-x86_64-unknown-linux-musl.tar.gz", "fennec-web-v1.
 
 # What ci.yml's four packing jobs leave where their step looks, in the
 # workflow's order: the paths the step is given, and the files there for
-# each leg of the job's matrix. The names are the ones tools/windows-zip.sh,
-# tools/linux-ffi.sh, integrations/kotlin/build-aar.sh and
+# each leg of the job's matrix, as a folder lists them. The names are the
+# ones tools/windows-zip.sh, tools/linux-ffi.sh,
+# integrations/kotlin/build-aar.sh and
 # integrations/swift/build-xcframework.sh gave in main's CI at 74d01f66 (run
-# 47655044432: `dist/fennec-v0.2.0-x86_64-pc-windows-msvc.zip` and on), a
-# release's version in the workspace's place.
+# 47655044432: `dist/fennec-v0.2.0-x86_64-pc-windows-msvc.zip` and on), and
+# the symbols tools/windows-zip.sh has packed beside its zip since
+# (tools/symbols.sh; run 47702747611 at b997d143:
+# `fennec-v0.2.0-x86_64-pc-windows-msvc-symbols.tar.xz`), a release's
+# version in the workspace's place.
 SWIFT = "integrations/swift/build/"
 CI_PACKS = [
-    (["dist"], [["dist/fennec-v1.2.3-x86_64-pc-windows-msvc.zip"], ["dist/fennec-v1.2.3-aarch64-pc-windows-msvc.zip"]]),
+    (["dist"], [["dist/fennec-v1.2.3-x86_64-pc-windows-msvc-symbols.tar.xz",
+                 "dist/fennec-v1.2.3-x86_64-pc-windows-msvc.zip"],
+                ["dist/fennec-v1.2.3-aarch64-pc-windows-msvc-symbols.tar.xz",
+                 "dist/fennec-v1.2.3-aarch64-pc-windows-msvc.zip"]]),
     (["dist"], [["dist/fennec-ffi-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"],
                 ["dist/fennec-ffi-v1.2.3-aarch64-unknown-linux-gnu.tar.gz"]]),
     (["dist-mobile"], [["dist-mobile/fennecdb-android-1.2.3.aar"]]),
@@ -398,12 +405,12 @@ class Files(unittest.TestCase):
     def test_a_branchs_dispatch_says_the_ceiling_a_renamed_archive_lost_and_the_tags_own_run_fails_on_it(self):
         dist = self.release("v1.2.3", but="fennec-web-v*")
         self.file("fennec-browser-v1.2.3.tar.gz", 1, under="v1.2.3")
-        self.assertEqual(len(os.listdir(dist)), 17)
+        self.assertEqual(len(os.listdir(dist)), 23)
         code, out, err = self.sizes(False, dist)
         self.assertEqual((code, err), (0, ""))
         said = ("- `fennec-browser-v1.2.3.tar.gz`, 1 bytes\n\n"
                 "An unheld file that is an asset renamed has lost its ceiling, one of these:\n\n"
-                "- `release`: 16 files given, none held by `fennec-web-v*.tar.gz`\n")
+                "- `release`: 22 files given, none held by `fennec-web-v*.tar.gz`\n")
         self.assertIn(said, out)
         with open(os.path.join(self.dir.name, "summary.md"), encoding="utf-8") as f:
             self.assertIn(said, f.read())
@@ -430,7 +437,7 @@ class Files(unittest.TestCase):
         put = {"$GITHUB_STEP_SUMMARY": os.path.join(root, "summary.md"), **{p: os.path.join(root, p) for p in paths}}
         return [put.get(arg, arg) for arg in lines[job]], root
 
-    def test_ci_holds_the_seven_archives_it_packs_each_in_the_job_that_packed_it(self):
+    def test_ci_holds_the_nine_archives_it_packs_each_in_the_job_that_packed_it(self):
         groups, figs = check.load()
         release, held = listed("v1.2.3"), []
         for job, (_, legs) in enumerate(CI_PACKS):
@@ -463,22 +470,23 @@ class Files(unittest.TestCase):
                     self.assertEqual(len(err.splitlines()), 1, err)
                     with open(path, "wb") as f:
                         f.truncate(1)
-        self.assertEqual(len(held), 7)
-        self.assertEqual(len(set(held)), 7)
+        self.assertEqual(len(held), 9)
+        self.assertEqual(len(set(held)), 9)
 
     def test_an_archive_ci_packs_under_another_name_stops_its_job(self):
-        # In a folder the step is given: the file is unheld, nothing is
-        # held, and the pattern it left is among those said.
-        line, root = self.packed(0, 0)
-        os.rename(os.path.join(root, "dist", "fennec-v1.2.3-x86_64-pc-windows-msvc.zip"),
-                  os.path.join(root, "dist", "fennec-1.2.3-x86_64-pc-windows-msvc.zip"))
+        # In a folder the step is given, the one archive its job packs:
+        # the file is unheld, nothing is held, and the pattern it left is
+        # among those said.
+        line, root = self.packed(1, 0)
+        os.rename(os.path.join(root, "dist", "fennec-ffi-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"),
+                  os.path.join(root, "dist", "fennec-ffi-1.2.3-x86_64-unknown-linux-gnu.tar.gz"))
         code, out, err = self.run_main(*line)
         self.assertEqual(code, 1)
         self.assertEqual(err, "no file given is held by a pattern of release: the file this run made was renamed, "
                               "or was not made\n")
-        self.assertIn("- `fennec-1.2.3-x86_64-pc-windows-msvc.zip`, 1 bytes\n", out)
+        self.assertIn("- `fennec-ffi-1.2.3-x86_64-unknown-linux-gnu.tar.gz`, 1 bytes\n", out)
         self.assertIn("- `release`: 1 file given, none held by ", out)
-        self.assertIn(", `fennec-v*-x86_64-pc-windows-msvc.zip`, ", out)
+        self.assertIn(", `fennec-ffi-v*-x86_64-unknown-linux-gnu.tar.gz`, ", out)
         # By its name, as the XCFramework's zips are given: the name is not there.
         line, root = self.packed(3, 0)
         gone = os.path.join(root, SWIFT + "FennecFFIDynamic.xcframework.zip")
@@ -487,6 +495,27 @@ class Files(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(err, f"{gone}: no such file or directory\n")
         self.assertIn("| `FennecFFI.xcframework.zip` | 1 |", out)
+
+    def test_one_of_a_folders_two_archives_under_another_name_is_unheld_beside_the_other_and_said(self):
+        # The Windows job's folder holds two since its symbols are packed
+        # beside the zip: one renamed is unheld beside the other, held, so
+        # the step passes, and the line under the unheld names the pattern
+        # it left. What stops that pull request is the name itself, which
+        # tools/test_release_verify.py holds tools/windows-zip.sh and
+        # tools/symbols.sh to, and the tag's own run, its group whole.
+        for gone, kept in ((".zip", "-symbols.tar.xz"), ("-symbols.tar.xz", ".zip")):
+            line, root = self.packed(0, 0)
+            os.rename(os.path.join(root, "dist", "fennec-v1.2.3-x86_64-pc-windows-msvc" + gone),
+                      os.path.join(root, "dist", "fennec-1.2.3-x86_64-pc-windows-msvc" + gone))
+            code, out, err = self.run_main(*line)
+            self.assertEqual((code, err), (0, ""), gone)
+            self.assertIn(f"| `fennec-v1.2.3-x86_64-pc-windows-msvc{kept}` | 1 |", out)
+            self.assertIn(f"- `fennec-1.2.3-x86_64-pc-windows-msvc{gone}`, 1 bytes\n", out)
+            (said,) = [text for text in out.splitlines() if text.startswith("- `release`: ")]
+            self.assertTrue(said.startswith("- `release`: 2 files given, none held by "), said)
+            self.assertIn(f"`fennec-v*-x86_64-pc-windows-msvc{gone}`", said.split(", "))
+            self.assertNotIn(f"`fennec-v*-x86_64-pc-windows-msvc{kept}`", said.split(", "))
+            shutil.rmtree(root)
 
     def test_a_desktop_jobs_one_download_says_nothing_of_the_four_it_did_not_make(self):
         self.file("fennec-studio-windows-x64.zip", 4096)
