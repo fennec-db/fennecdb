@@ -389,6 +389,16 @@ gdb -e fennec-server -s "$SYMS/fennec-server.debug" -c core   # or a core file</
 -l LOAD_ADDRESS ADDRESS</code>, or lldb with the <code>.dSYM</code> beside
 the binary; on Windows, a debugger given the folder of the PDBs.</p>
 
+<p>The symbols are of the tarballs' and zips' binaries, which the
+<code>.deb</code>, the <code>.rpm</code>, Homebrew and the install scripts
+install as they are. <a href="#docker">The image's</a>
+<code>fennec-server</code> is a build of its own, and no asset holds its
+symbols: read against its addresses, a <code>.debug</code> names other
+functions without an error. A symbols file is of a binary only when their
+build ids are the same:</p>
+
+<pre data-lang="bash">readelf -n fennec-server "$SYMS/fennec-server.debug" | grep 'Build ID'</pre>
+
 <h2 id="next">Next</h2>
 
 <ul>

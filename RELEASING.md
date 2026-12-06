@@ -189,8 +189,8 @@ nothing reaches a registry before the notes have had a read.
    bundle, the Android AAR (`fennecdb-android-X.Y.Z.aar`, the native library
    for each ABI inside) and the multi-arch image on ghcr.io as
    `X.Y.Z` -- each architecture's run on the runner that built it before
-   it is pushed, its `--version` and its server healthy by its own
-   HEALTHCHECK (`tools/image-check.sh`), pushed from Docker's classic image
+   it is pushed, its `--version`, its server healthy by its own
+   HEALTHCHECK and its binary stripped (`tools/image-check.sh`), pushed from Docker's classic image
    store and read back, each tag and the list held to v0.2.0's Docker v2
    manifests and gzip layers; `latest` waits for step 4 -- takes the
    XCFramework zips step 2's run kept -- the static one held to the checksum the tag's

@@ -24,15 +24,20 @@ Every executable, library and module a release attaches or a registry is
 sent holds no debug information and no symbol table past its interface --
 an executable none, a shared library its exports, a static library each
 object's own -- and the module no custom section (`tools/strip_check.py`:
-CI's build, test, C library and mobile jobs, `release.yml`'s `sizes`
-before the draft, `packages.yml` before an upload). The binaries' symbols
-are a release's assets, `fennec-vX.Y.Z-<target>-symbols.tar.xz`, from the
-build that makes the binaries, kept by the target's flags (`-C
-strip=none`) -- never debug information, which moves the code, nor a
-profile, which renames it (`tools/symbols.sh`) -- each tied to its binary
-by build id, UUID or PDB GUID and age before its job ends. What ships is
-the profile's build, byte for byte but for a Linux binary's build id,
-which CI's build job holds on every change (`--same`).
+CI's build, test, C library, mobile and Flutter jobs, the image's binary
+through `tools/image-check.sh`, `release.yml`'s `image` and `sizes`
+before anything is pushed, each asset a PATH of its own, `packages.yml`
+and `swift-binary.yml` before an upload), nothing passed in silence: an
+archive it cannot read is refused, one holding no binary named. The
+binaries' symbols are a release's assets,
+`fennec-vX.Y.Z-<target>-symbols.tar.xz`, from the build that makes the
+binaries, kept by the target's flags (`-C strip=none`) -- never debug
+information, which moves the code, nor a profile, which renames it
+(`tools/symbols.sh`) -- each tied to its binary by build id, UUID or PDB
+GUID and age before its job ends; the image's `fennec-server`, another
+link, has none. What ships is the profile's build, byte for byte but for
+a Linux binary's build id, which CI's build job holds on every change
+(`--same`).
 
 ### Integrations and deploy
 
