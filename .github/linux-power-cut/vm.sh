@@ -729,12 +729,14 @@ boot_check() {
         if ! client "$t" check --cut "$n" --label "$label" --cut-time "$(tr '\n' ' ' < "$VM/cut-$n.time")" $commit "${rep[@]}" \
                 > "$checked" 2>&1; then
             cat "$checked"
-            grep -E '^(VERDICT|BAD|RIG)' "$checked" >> "$VM/summary.txt" || true
+            # A failed tenant's NODE line says whether the node's other
+            # tenants, unjudged after it, met its stall too (client.py).
+            grep -E '^(VERDICT|BAD|RIG|NODE)' "$checked" >> "$VM/summary.txt" || true
             keep "$n-$label"
             return 1
         fi
         cat "$checked"
-        grep -E '^(VERDICT|DOCS|CHURN|SPILL|IDEM|LOAD|BATCH|INFLIGHT|PROBE|WARM|SYNCS|IDLE|WINDOW|LOST|REPLICA|STANDBY)' "$checked" >> "$VM/summary.txt"
+        grep -E '^(VERDICT|DOCS|CHURN|SPILL|IDEM|LOAD|BATCH|INFLIGHT|PROBE|WARM|SYNCS|IDLE|NODE|WINDOW|LOST|REPLICA|STANDBY)' "$checked" >> "$VM/summary.txt"
     done
     [ -n "$IS_NODE" ] && lock_held "$n-$label" "$NODE/${TENANTS[0]}.fennec"
     say "TIMING cut${n}_${label}_check=$(( $(now) - t0 ))s"
