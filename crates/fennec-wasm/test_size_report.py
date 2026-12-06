@@ -9,16 +9,29 @@ file, said so, where it does not build with it; the head's compiler
 named by the rule its build runs by; a C library's static functions
 counted as its own; the files of the tree a build holds whole, and any
 held twice; every table's rows summing to its total, a crate or a section
-only the base has among them; and `--bin` taking a base.
+only the base has among them; and `--bin` taking a base. And `--all`, a
+pull request's one table, over figures and no build: each artifact a row of
+its bytes, the base's and the difference; a compressed size's difference
+inside 0.3 KB marked as noise and a count of bytes never; a native build's
+code beside its file; a build for a triple, the library with `jni` where
+ffi-sizes.sh gives it; the package packed in a copy of web/ laid out as the
+Makefile's `wasm` leaves it; the studio counted by site/build.py's rule
+over either tree; both sides built by their own toolchain file, a lane a
+profile, as many at once as asked.
 
     python3 crates/fennec-wasm/test_size_report.py
 """
 
 import collections
+import gzip
 import importlib.util
+import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -80,6 +93,54 @@ def runner(refuse):
             raise subprocess.CalledProcessError(101, cmd)
         return types.SimpleNamespace(stdout="")
     return run, calls
+
+
+MUSL = "x86_64-unknown-linux-musl"
+
+
+def tree(test, *crates, files=None):
+    """A directory, gone with the test, holding a directory a crate named
+    and each of `files` (`{path: text or bytes}`)."""
+    root = tempfile.mkdtemp()
+    test.addCleanup(lambda: shutil.rmtree(root))
+    for c in crates:
+        os.makedirs(os.path.join(root, "crates", c))
+    for path, body in (files or {}).items():
+        os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+        with open(os.path.join(root, path), "wb") as f:
+            f.write(body if isinstance(body, bytes) else body.encode("utf-8"))
+    return root
+
+
+def module(raw, gz, brotli, sha="head"):
+    """A module's figures, as `measure` gives them, its code one function."""
+    count = lambda: collections.Counter({"fennec_core::engine::open": raw // 2})
+    return {"served": b"\0asm" + sha.encode(), "sha": sha, "raw": raw, "gzip": gz, "brotli": brotli,
+            "code": raw // 2, "data": raw // 4, "parts": collections.Counter({"fennec_core": raw // 2}),
+            "fns": count(), "generics": count(), "copies": collections.Counter({"fennec_core::engine::open": 1})}
+
+
+def weighing(raw=872_281, gz=361_721, brotli=299_057, fennec=(5_155_792, 2_400_000),
+             server=(8_702_800, 4_100_000), library=(3_653_752, 2_000_000), package=(1_406_112, 26),
+             studio=76_895):
+    """One side of the table: each artifact's figures, a native build's
+    `(stripped, code)`."""
+    native = lambda pair: {"stripped": pair[0], "code": pair[1]}
+    return {"module": {"raw": raw, "gzip": gz, "brotli": brotli},
+            "natives": {"fennec": native(fennec), "fennec-server": native(server), "fennec-ffi": native(library)},
+            "package": package, "studio": studio}
+
+
+WHERE = {"fennec": MUSL, "fennec-server": MUSL, "fennec-ffi": "x86_64-unknown-linux-gnu"}
+
+
+def rows(text):
+    """`{artifact: its other cells}` of the one table in `text`."""
+    out = {}
+    for line in text.splitlines()[2:]:
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        out[cells[0]] = cells[1:]
+    return out
 
 
 def last_column(text, header):
@@ -280,11 +341,7 @@ class Report(unittest.TestCase):
 
 class Base(unittest.TestCase):
     def tree(self, *crates):
-        root = tempfile.mkdtemp()
-        self.addCleanup(lambda: __import__("shutil").rmtree(root))
-        for c in crates:
-            os.makedirs(os.path.join(root, "crates", c))
-        return root
+        return tree(self, *crates)
 
     def test_a_tree_before_the_rename_builds_its_fenec_names(self):
         old = self.tree("fenec-cli", "fenec-server", "fenec-ffi")
@@ -343,6 +400,339 @@ class Base(unittest.TestCase):
         self.assertEqual(calls, [("1.100.0", "rustc", {"CARGO_PROFILE_FFI_STRIP": "false"})])
 
 
+class Triple(unittest.TestCase):
+    def cargo(self):
+        seen = []
+        return (lambda cmd, env=None, **kw: seen.append(cmd) or types.SimpleNamespace(stdout="")), seen
+
+    def test_a_build_for_a_triple_names_it_and_is_read_from_its_directory(self):
+        root = tree(self, "fennec-cli", "fennec-server")
+        run, seen = self.cargo()
+        self.assertEqual(size.build_native(root, "/t", "fennec", run=run, triple=MUSL), f"/t/{MUSL}/cli/fennec")
+        self.assertEqual(seen[0][-2:], ["--target", MUSL])
+        self.assertEqual(size.build_native(root, "/t", "fennec", run=run), "/t/cli/fennec")
+        self.assertNotIn("--target", seen[1])
+        paths, _ = size.build_base(root, "/t", ["fennec-server"], "1.100.0", run, triple=MUSL)
+        self.assertEqual(paths, {"fennec-server": f"/t/{MUSL}/release/fennec-server"})
+        self.assertEqual(seen[2][-2:], ["--target", MUSL])
+
+    def test_the_library_takes_jni_where_ffi_sizes_sh_gives_it_and_its_tree_declares_it(self):
+        declared = "[features]\ndefault = []\njni = []\n"
+        root = tree(self, files={"crates/fennec-ffi/Cargo.toml": declared})
+        before = tree(self, files={"crates/fennec-ffi/Cargo.toml": "[features]\ndefault = []\n"})
+        gnu = "x86_64-unknown-linux-gnu"
+        self.assertTrue(size.jni(root, "fennec-ffi", gnu))
+        self.assertTrue(size.jni(root, "fennec-ffi", "aarch64-linux-android"))
+        self.assertFalse(size.jni(root, "fennec-ffi", "aarch64-apple-darwin"))
+        self.assertFalse(size.jni(before, "fennec-ffi", gnu))
+        self.assertFalse(size.jni(tree(self), "fennec-ffi", gnu))
+        with mock.patch.object(size.sys, "platform", "linux"):
+            self.assertTrue(size.jni(root, "fennec-ffi"))
+        with mock.patch.object(size.sys, "platform", "darwin"):
+            self.assertFalse(size.jni(root, "fennec-ffi"))
+
+        run, seen = self.cargo()
+        self.assertEqual(size.build_native(root, "/t", "fennec-ffi", run=run, triple=gnu),
+                         f"/t/{gnu}/ffi/libfennec_ffi.so")
+        self.assertEqual(seen[0][1], "rustc")
+        self.assertEqual(seen[0][-4:], ["--target", gnu, "--features", "jni"])
+        # Features named are the build's alone, `jni` among them or not.
+        size.build_native(root, "/t", "fennec-ffi", run=run, triple=gnu, features=[])
+        self.assertEqual(seen[1][-3:], ["--target", gnu, "--no-default-features"])
+        self.assertEqual(size.build_native(root, "/t", "fennec-ffi", run=run, triple="aarch64-apple-darwin"),
+                         "/t/aarch64-apple-darwin/ffi/libfennec_ffi.dylib")
+        self.assertNotIn("jni", seen[2])
+
+
+class Weighed(unittest.TestCase):
+    MODULE = "the browser module (`fennec.wasm`), "
+    LIBRARY = "the native library (`libfennec_ffi.so`), `x86_64-unknown-linux-gnu`, stripped"
+
+    def test_each_artifact_is_a_row_of_its_bytes_the_base_s_and_the_difference(self):
+        head = weighing(raw=873_281, gz=362_721, brotli=300_057, fennec=(5_159_888, 2_401_500),
+                        server=(8_711_000, 4_102_000), library=(3_657_848, 2_000_900),
+                        package=(1_407_112, 27), studio=77_895)
+        text = size.weighed(head, weighing(), "main", WHERE)
+        self.assertEqual(text.splitlines()[:2], ["| artifact | bytes | `main` | difference | |",
+                                                 "| --- | ---: | ---: | ---: | --- |"])
+        self.assertEqual(rows(text), {
+            self.MODULE + "raw": ["873 281", "872 281", "+1 000", ""],
+            self.MODULE + "`gzip -9`": ["362 721", "361 721", "+1 000", ""],
+            self.MODULE + "`brotli -q 11`": ["300 057", "299 057", "+1 000", ""],
+            f"`fennec`, `{MUSL}`, stripped": ["5 159 888", "5 155 792", "+4 096", "its code +1 500"],
+            f"`fennec-server`, `{MUSL}`, stripped": ["8 711 000", "8 702 800", "+8 200", "its code +2 000"],
+            self.LIBRARY: ["3 657 848", "3 653 752", "+4 096", "its code +900"],
+            "`@fennecdb/web`, unpacked (`npm pack`)": ["1 407 112", "1 406 112", "+1 000", "27 files"],
+            "studio's first load, each file gzipped": ["77 895", "76 895", "+1 000", ""],
+        })
+
+    def test_a_smaller_one_is_a_difference_below_zero_and_the_same_one_is_0(self):
+        got = rows(size.weighed(weighing(raw=870_281, server=(8_698_704, 4_098_000)), weighing(), "main", WHERE))
+        self.assertEqual(got[self.MODULE + "raw"][2], "-2 000")
+        self.assertEqual(got[f"`fennec-server`, `{MUSL}`, stripped"][2:], ["-4 096", "its code -2 000"])
+        self.assertEqual(got[f"`fennec`, `{MUSL}`, stripped"][2:], ["0", ""])
+        self.assertEqual(got["studio's first load, each file gzipped"][2], "0")
+
+    def test_a_compressed_size_inside_0_3_kb_is_noise_and_a_count_of_bytes_never_is(self):
+        # 0.3 KB is 307.2 bytes: 307 is inside it, 308 is not.
+        head = weighing(raw=872_281 + 46, gz=361_721 + 307, brotli=299_057 - 307,
+                        package=(1_406_112 + 46, 26), studio=76_895 + 120)
+        got = rows(size.weighed(head, weighing(), "main", WHERE))
+        self.assertEqual(got[self.MODULE + "`gzip -9`"][2], "+307, noise")
+        self.assertEqual(got[self.MODULE + "`brotli -q 11`"][2], "-307, noise")
+        self.assertEqual(got["studio's first load, each file gzipped"][2], "+120, noise")
+        self.assertEqual(got[self.MODULE + "raw"][2], "+46")
+        self.assertEqual(got["`@fennecdb/web`, unpacked (`npm pack`)"][2], "+46")
+        past = rows(size.weighed(weighing(gz=361_721 + 308, brotli=299_057 - 308, studio=76_895 + 308),
+                                 weighing(), "main", WHERE))
+        self.assertEqual([past[k][2] for k in (self.MODULE + "`gzip -9`", self.MODULE + "`brotli -q 11`",
+                                              "studio's first load, each file gzipped")],
+                         ["+308", "-308", "+308"])
+
+    def test_code_that_moved_under_a_page_is_read_beside_a_file_that_did_not(self):
+        got = rows(size.weighed(weighing(fennec=(5_155_792, 2_400_212)), weighing(), "main", WHERE))
+        self.assertEqual(got[f"`fennec`, `{MUSL}`, stripped"], ["5 155 792", "5 155 792", "0", "its code +212"])
+        # A file's bytes are counted, not compressed: 212 of them are no noise.
+        got = rows(size.weighed(weighing(fennec=(5_156_004, 2_400_212)), weighing(), "main", WHERE))
+        self.assertEqual(got[f"`fennec`, `{MUSL}`, stripped"][2:], ["+212", "its code +212"])
+
+    def test_a_figure_a_side_has_not_is_no_difference(self):
+        got = rows(size.weighed(weighing(package=None, brotli=None), weighing(studio=None), "main", WHERE))
+        self.assertEqual(got["`@fennecdb/web`, unpacked (`npm pack`)"], ["--", "1 406 112", "--", "no npm here"])
+        self.assertEqual(got[self.MODULE + "`brotli -q 11`"], ["--", "299 057", "--", ""])
+        self.assertEqual(got["studio's first load, each file gzipped"], ["76 895", "--", "--", ""])
+
+    def test_without_a_base_it_is_each_artifact_s_bytes(self):
+        text = size.weighed(weighing(), None, None, WHERE)
+        self.assertEqual(text.splitlines()[:2], ["| artifact | bytes |", "| --- | ---: |"])
+        got = rows(text)
+        self.assertEqual(len(got), 8)
+        self.assertEqual(got[f"`fennec-server`, `{MUSL}`, stripped"], ["8 702 800"])
+        self.assertEqual(got[self.LIBRARY], ["3 653 752"])
+
+
+class Together(unittest.TestCase):
+    def test_one_at_a_time_each_ends_before_the_next_begins(self):
+        log = []
+
+        def call(name):
+            def run():
+                log.append(name + " begins")
+                log.append(name + " ends")
+                return name.upper()
+            return run
+        self.assertEqual(size.together({"a": call("a"), "b": call("b"), "c": call("c")}),
+                         {"a": "A", "b": "B", "c": "C"})
+        self.assertEqual(log, ["a begins", "a ends", "b begins", "b ends", "c begins", "c ends"])
+
+    def test_as_many_as_asked_run_beside_each_other(self):
+        # Each call waits for the other to have begun: one at a time, neither would end.
+        met = threading.Barrier(2, timeout=30)
+        call = lambda name: lambda: (met.wait(), name)[1]
+        self.assertEqual(size.together({"a": call("a"), "b": call("b")}, jobs=2), {"a": "a", "b": "b"})
+
+    def test_a_failure_is_raised_and_what_had_not_begun_never_runs(self):
+        ran = []
+
+        def fails():
+            raise subprocess.CalledProcessError(101, ["cargo"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            size.together({"a": fails, "b": lambda: ran.append("b")})
+        self.assertEqual(ran, [])
+        # Beside it, a call that had begun ends before the failure is raised.
+        begun, go = threading.Event(), threading.Event()
+
+        def waits():
+            begun.set()
+            go.wait(30)
+            ran.append("b")
+
+        def fails_once_the_other_runs():
+            begun.wait(30)
+            go.set()
+            raise subprocess.CalledProcessError(101, ["cargo"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            size.together({"a": fails_once_the_other_runs, "b": waits}, jobs=2)
+        self.assertEqual(ran, ["b"])
+
+
+PACKAGE = json.dumps({"name": "web", "version": "1.0.0", "files": ["fennec.js", "fennec.wasm", "collate/"]})
+
+
+class Package(unittest.TestCase):
+    def web(self):
+        return tree(self, files={
+            "web/package.json": PACKAGE, "web/fennec.js": "export {}\n", "web/fennec.test.js": "// a test\n",
+            # What another build left: not this report's module, nor its tables.
+            "web/fennec.wasm": b"another build's", "web/fennec-lite.wasm": b"a test build",
+            "web/collate/gone.bin": b"x" * 300, "web/node_modules/dep/index.js": "x",
+            "web/browser/node_modules/dep/index.js": "x",
+            "crates/fennec-core/src/collate/latin.bin": b"l" * 100,
+            "crates/fennec-core/src/collate/tr.bin": b"t" * 50,
+            "crates/fennec-core/src/collate/layout.rs": "// no table\n",
+            "crates/fennec-core/src/tz/zones.bin": b"z" * 70})
+
+    def test_it_is_packed_in_a_copy_laid_out_as_make_wasm_leaves_web(self):
+        root, seen = self.web(), {}
+
+        def npm(cmd, cwd=None, **kw):
+            seen["cmd"] = cmd
+            for at, _, files in os.walk(cwd):
+                for f in files:
+                    with open(os.path.join(at, f), "rb") as body:
+                        seen[os.path.relpath(os.path.join(at, f), cwd)] = body.read()
+            return types.SimpleNamespace(stdout=json.dumps([{"unpackedSize": 1234, "entryCount": 6}]))
+        with mock.patch.object(size.shutil, "which", lambda tool: "/usr/bin/" + tool):
+            self.assertEqual(size.packed(root, b"\0asm the module", run=npm), (1234, 6))
+        self.assertEqual(seen.pop("cmd"), ["npm", "pack", "--dry-run", "--json", "--ignore-scripts"])
+        self.assertEqual(seen.pop("fennec.wasm"), b"\0asm the module")
+        self.assertEqual(sorted(seen), ["collate/latin.bin", "collate/tr.bin", "collate/zones.bin", "fennec.js",
+                                        "fennec.test.js", "package.json"])
+        # Neither the tree's module nor its tables were written over.
+        with open(os.path.join(root, "web", "fennec.wasm"), "rb") as f:
+            self.assertEqual(f.read(), b"another build's")
+        self.assertEqual(os.listdir(os.path.join(root, "web", "collate")), ["gone.bin"])
+
+    @unittest.skipUnless(shutil.which("npm"), "npm is not installed")
+    def test_npm_counts_the_module_given_and_the_tables_with_the_package_s_files(self):
+        served = b"\0asm" + b"m" * 996
+        unpacked = len(PACKAGE) + len("export {}\n") + len(served) + 100 + 50 + 70
+        self.assertEqual(size.packed(self.web(), served), (unpacked, 6))
+        self.assertEqual(size.packed(self.web(), served + b"m" * 4096), (unpacked + 4096, 6))
+
+    def test_a_tree_with_no_package_or_a_machine_with_no_npm_has_no_figure(self):
+        with mock.patch.object(size.shutil, "which", lambda tool: "/usr/bin/" + tool):
+            self.assertIsNone(size.packed(tree(self, files={"web/fennec.js": "x"}), b""))
+        with mock.patch.object(size.shutil, "which", lambda tool: None):
+            self.assertIsNone(size.packed(self.web(), b""))
+
+    def test_the_tables_copied_are_those_the_makefile_s_wasm_copies(self):
+        with open(os.path.join(size.ROOT, "Makefile"), encoding="utf-8") as f:
+            recipe = re.search(r"^wasm:.*\n((?:\t.*\n)+)", f.read(), re.M).group(1)
+        copied = set(re.findall(r"\bcp (\S+) web/([\w-]+)/", recipe))
+        self.assertEqual(copied, set(size.BESIDE))
+        self.assertIn("cp $(WASM_OUT) web/fennec.wasm", recipe)
+
+
+class Studio(unittest.TestCase):
+    PAGE = ('<link rel="stylesheet" href="studio.css">\n<link rel="modulepreload" href="app.js">\n'
+            '<link rel="modulepreload" href="client.js">\n<script type="module" src="app.js"></script>\n')
+
+    def test_it_is_site_build_py_s_count_over_the_tree_named(self):
+        files = {"studio/index.html": self.PAGE, "studio/studio.css": "body { margin: 0 }\n" * 40,
+                 "studio/app.js": "export const studio = 1;\n" * 90, "web/client.js": "export const c = 2;\n" * 30,
+                 "studio/unnamed.js": "export const unnamed = 3;\n" * 500}
+        root = tree(self, files=files)
+        counted = sum(len(gzip.compress(files[f].encode(), 9, mtime=0))
+                      for f in ("studio/index.html", "studio/studio.css", "studio/app.js", "web/client.js"))
+        self.assertEqual(size.first_load(root), counted)
+        # Another tree's, by the same rule: a base's is not the head's figure.
+        files["studio/app.js"] += "export const more = 4;\n" * 200
+        self.assertGreater(size.first_load(tree(self, files=files)), counted)
+        # And this tree's is the figure the docs and the budget hold.
+        self.assertEqual(size.first_load(size.ROOT), size.site_build().studio_gz_bytes())
+
+    def test_a_tree_with_no_studio_has_no_figure(self):
+        self.assertIsNone(size.first_load(tree(self, files={"web/client.js": "x"})))
+
+
+class All(unittest.TestCase):
+    """`--all` over stand-ins for every build and measurement: a native
+    build's code is 100 bytes in the base's tree and `grown` in the
+    head's."""
+
+    def report(self, base="HEAD^1", jobs=1, grown=1600, base_rustc=None, env=None):
+        calls, lock = [], threading.Lock()
+
+        def run(cmd, cwd=None, env=None, **kw):
+            if cmd[0] == "git":
+                self.tree = cmd[5] if cmd[1:3] == ["worktree", "add"] else self.tree
+                return types.SimpleNamespace(stdout="")
+            if cmd[-1] == "-V":
+                chain = (env or {}).get("RUSTUP_TOOLCHAIN") or (base_rustc if cwd != size.ROOT and base_rustc
+                                                               else "1.100.0")
+                return types.SimpleNamespace(stdout=f"rustc {chain} (test)\n")
+            with lock:
+                calls.append(("head" if cwd == size.ROOT else "base", cmd[cmd.index("-p") + 1],
+                              cmd[cmd.index("--target") + 1] if "--target" in cmd else None,
+                              env.get("RUSTUP_TOOLCHAIN"), env["CARGO_TARGET_DIR"]))
+            return types.SimpleNamespace(stdout="")
+        head = lambda root: root == size.ROOT
+        modules = []
+        stand_ins = dict(
+            measure=lambda root, target, features=None: (modules.append(("head" if head(root) else "base", target)),
+                                                         module(872_281 + (2_000 if head(root) else 0), 361_721, 299_057,
+                                                                "head" if head(root) else "base"))[1],
+            others=lambda root, target: {"fennec-lite.wasm": (636_357, 266_215, 222_569)},
+            measure_native=lambda path, root: measured((OPEN, grown if head(root) else 100)),
+            packed=lambda root, served: (1_406_112 + (2_000 if head(root) else 0), 26),
+            first_load=lambda root: 76_895,
+            host=lambda: "x86_64-unknown-linux-gnu")
+        with mock.patch.multiple(size, **stand_ins), mock.patch.dict(os.environ, env or {}):
+            text = size.all_report(base, base and "main", MUSL, jobs, run)
+        return text, calls, modules
+
+    def test_both_sides_are_built_by_their_own_toolchain_file_the_programs_for_the_triple(self):
+        # RUSTUP_TOOLCHAIN in the caller's environment is not the builds'.
+        text, calls, modules = self.report(env={"RUSTUP_TOOLCHAIN": "nightly-2026-11-01"})
+        out = os.path.join(size.ROOT, "target", "size-report")
+        self.assertEqual(sorted(calls), sorted(
+            (side, package, triple, None, os.path.join(out, target))
+            for side, target in (("head", "native"), ("base", "native-base"))
+            for package, triple in (("fennec-cli", MUSL), ("fennec-server", MUSL), ("fennec-ffi", None))))
+        self.assertEqual(sorted(modules), [("base", os.path.join(out, "base")), ("head", os.path.join(out, "head"))])
+        self.assertIn("## Six artifacts, in bytes, against `main`\n\n"
+                      "Built by `rustc 1.100.0 (test)`, `main` by `rustc 1.100.0 (test)`.\n", text)
+
+    def test_a_base_built_by_another_compiler_is_said(self):
+        text, _, _ = self.report(base_rustc="1.99.1")
+        self.assertIn("Built by `rustc 1.100.0 (test)`, `main` by `rustc 1.99.1 (test)`: the difference is "
+                      "the compiler's as well as the code's.\n", text)
+
+    def test_a_change_that_makes_a_binary_bigger_shows_in_its_row_and_in_its_report(self):
+        text, _, _ = self.report()
+        table = text[text.index("| artifact |"):].split("\n\n")[0]
+        got = rows(table)
+        self.assertEqual(got[f"`fennec`, `{MUSL}`, stripped"], ["11 600", "10 100", "+1 500", "its code +1 500"])
+        self.assertEqual(got[f"`fennec-server`, `{MUSL}`, stripped"][2], "+1 500")
+        self.assertEqual(got["the native library (`libfennec_ffi.so`), `x86_64-unknown-linux-gnu`, stripped"][2],
+                         "+1 500")
+        self.assertEqual(got["the browser module (`fennec.wasm`), raw"], ["874 281", "872 281", "+2 000", ""])
+        self.assertEqual(got["`@fennecdb/web`, unpacked (`npm pack`)"][2], "+2 000")
+        self.assertEqual(got["studio's first load, each file gzipped"][2], "0")
+        # Under the table, each build's own report says where: one folded section an artifact built.
+        self.assertEqual(text.count("<details><summary>"), 4)
+        self.assertEqual(text.count("</details>"), 4)
+        server = text[text.index(f"### `fennec-server`, `--profile release`, for `{MUSL}`, against `main`"):]
+        self.assertEqual(last_column(server, "| crate |"), {"fennec_core": 1500})
+        self.assertIn("### `fennec-ffi`, `--profile ffi`, for `x86_64-unknown-linux-gnu`, against `main`", text)
+        self.assertIn("### Without the indexes (`make wasm-lite`), and without any feature, against `main`", text)
+
+    def test_the_same_builds_are_no_difference(self):
+        text, _, _ = self.report(grown=100)
+        got = rows(text[text.index("| artifact |"):].split("\n\n")[0])
+        self.assertEqual(got[f"`fennec`, `{MUSL}`, stripped"], ["10 100", "10 100", "0", ""])
+
+    def test_builds_beside_each_other_give_the_report_one_at_a_time_gives(self):
+        one, calls, _ = self.report(jobs=1)
+        four, beside, _ = self.report(jobs=4)
+        self.assertEqual(four, one)
+        self.assertEqual(sorted(beside), sorted(calls))
+        # One at a time, the native builds come first, the head's before the base's.
+        self.assertEqual([c[:2] for c in calls],
+                         [(side, package) for side in ("head", "base")
+                          for package in ("fennec-cli", "fennec-server", "fennec-ffi")])
+
+    def test_without_a_base_only_this_tree_is_built(self):
+        text, calls, modules = self.report(base=None)
+        self.assertEqual({c[0] for c in calls}, {"head"})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([m[0] for m in modules], ["head"])
+        self.assertIn("## Six artifacts, in bytes\n\nBuilt by `rustc 1.100.0 (test)`.\n", text)
+        self.assertIn("| artifact | bytes |\n", text)
+        self.assertNotIn("noise", text)
+
+
 class Natives(unittest.TestCase):
     def test_the_head_s_compiler_is_named_by_the_rule_its_build_runs_by(self):
         # A RUSTUP_TOOLCHAIN the caller's shell exports, or rustup sets for a
@@ -366,7 +756,7 @@ class Natives(unittest.TestCase):
 class Options(unittest.TestCase):
     def test_a_binary_takes_the_base(self):
         self.assertEqual(size.options(["v0.1.12", "--bin", "fennec-server"]),
-                         ("v0.1.12", "v0.1.12", None, None, ["fennec-server"]))
+                         ("v0.1.12", "v0.1.12", None, None, ["fennec-server"], False, None, 1))
         self.assertEqual(size.options(["--bin", "fennec-server fennec-ffi", "main", "the branch"])[::4],
                          ("main", ["fennec-server", "fennec-ffi"]))
         self.assertEqual(size.options([])[4], [])
@@ -374,6 +764,19 @@ class Options(unittest.TestCase):
     def test_an_unknown_binary_is_refused(self):
         with self.assertRaises(SystemExit):
             size.options(["--bin", "fennec-cli"])
+
+    def test_all_takes_the_base_a_triple_and_a_count_of_builds(self):
+        self.assertEqual(size.options(["HEAD^1", "main", "--all", "--target", MUSL, "--jobs", "4"]),
+                         ("HEAD^1", "main", None, None, [], True, MUSL, 4))
+        self.assertEqual(size.options(["--all"]), (None, None, None, None, [], True, None, 1))
+        self.assertEqual(size.options(["--bin", "fennec", "--target", MUSL])[4:], (["fennec"], False, MUSL, 1))
+
+    def test_all_is_what_ships_and_a_triple_is_a_native_build_s(self):
+        for args in (["--all", "--bin", "fennec"], ["--all", "--why", "flt2dec"], ["--all", "--features", "text"],
+                     ["--all", "--features", ""], ["--target", MUSL], ["--all", "--jobs", "0"],
+                     ["--all", "--jobs", "many"]):
+            with self.assertRaises(SystemExit, msg=args):
+                size.options(args)
 
 
 if __name__ == "__main__":
