@@ -8,8 +8,9 @@ both; an empty directory refused either way; a ceiling moving with the
 figure its entry names; the two runs release.yml's `sizes` makes, as it
 spells them, over a release's files: the tag's own, whole and by
 `release`'s patterns alone, and a branch's dispatch, of a tag's fewer; the
-six lines ci.yml's packing jobs run, as it spells them, over the twelve
-archives they pack, by the names a release gives them; then the
+six lines ci.yml's packing jobs run, as it spells them, each a step of the
+job that packs its files which nothing skips or passes over, over the
+twelve archives they pack, by the names a release gives them; then the
 repository's own file: its patterns held to the assets
 `tools/release-verify.sh --assets` lists and to the ten packages' files as
 the workflows name them, one each, and every entry's measurement under its
@@ -40,6 +41,7 @@ def module(name, path):
 
 
 check = module("size_check", os.path.join(HERE, "size_check.py"))
+wc = module("workflow_check", os.path.join(HERE, "workflow_check.py"))
 
 # No figure of the tree's: a test's ceilings are its own.
 FIGS = {"binaries": lambda: 1_100_000}
@@ -52,9 +54,9 @@ GROUPS = {
 TARBALL, WEB = "fennec-v1.2.3-x86_64-unknown-linux-musl.tar.gz", "fennec-web-v1.2.3.tar.gz"
 
 # What ci.yml's six packing jobs leave where their step looks, in the
-# workflow's order: the paths the step is given, and the files there for
-# each leg of the job's matrix, as a folder lists them. The names are the
-# ones tools/windows-zip.sh, tools/linux-ffi.sh,
+# workflow's order: the job, the paths its step is given, and the files
+# there for each leg of the job's matrix, as a folder lists them. The names
+# are the ones tools/windows-zip.sh, tools/linux-ffi.sh,
 # integrations/kotlin/build-aar.sh and
 # integrations/swift/build-xcframework.sh gave in main's CI at 74d01f66 (run
 # 47655044432: `dist/fennec-v0.2.0-x86_64-pc-windows-msvc.zip` and on), and
@@ -65,17 +67,17 @@ TARBALL, WEB = "fennec-v1.2.3-x86_64-unknown-linux-musl.tar.gz", "fennec-web-v1.
 # release's version in the workspace's place.
 SWIFT = "integrations/swift/build/"
 CI_PACKS = [
-    (["dist"], [["dist/fennec-v1.2.3-x86_64-pc-windows-msvc-symbols.tar.xz",
-                 "dist/fennec-v1.2.3-x86_64-pc-windows-msvc.zip"],
-                ["dist/fennec-v1.2.3-aarch64-pc-windows-msvc-symbols.tar.xz",
-                 "dist/fennec-v1.2.3-aarch64-pc-windows-msvc.zip"]]),
-    (["dist"], [["dist/fennec-ffi-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"],
-                ["dist/fennec-ffi-v1.2.3-aarch64-unknown-linux-gnu.tar.gz"]]),
-    (["$RUNNER_TEMP/dist"], [["$RUNNER_TEMP/dist/fennec-v1.2.3-x86_64-unknown-linux-musl-symbols.tar.xz"]]),
-    (["dist"], [["dist/fennec-v1.2.3-aarch64-apple-darwin-symbols.tar.xz",
-                 "dist/fennec-v1.2.3-x86_64-apple-darwin-symbols.tar.xz"]]),
-    (["dist-mobile"], [["dist-mobile/fennecdb-android-1.2.3.aar"]]),
-    ([SWIFT + "FennecFFI.xcframework.zip", SWIFT + "FennecFFIDynamic.xcframework.zip"],
+    ("windows-release", ["dist"], [["dist/fennec-v1.2.3-x86_64-pc-windows-msvc-symbols.tar.xz",
+                                    "dist/fennec-v1.2.3-x86_64-pc-windows-msvc.zip"],
+                                   ["dist/fennec-v1.2.3-aarch64-pc-windows-msvc-symbols.tar.xz",
+                                    "dist/fennec-v1.2.3-aarch64-pc-windows-msvc.zip"]]),
+    ("linux-ffi", ["dist"], [["dist/fennec-ffi-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"],
+                             ["dist/fennec-ffi-v1.2.3-aarch64-unknown-linux-gnu.tar.gz"]]),
+    ("build", ["$RUNNER_TEMP/dist"], [["$RUNNER_TEMP/dist/fennec-v1.2.3-x86_64-unknown-linux-musl-symbols.tar.xz"]]),
+    ("symbols-macos", ["dist"], [["dist/fennec-v1.2.3-aarch64-apple-darwin-symbols.tar.xz",
+                                 "dist/fennec-v1.2.3-x86_64-apple-darwin-symbols.tar.xz"]]),
+    ("mobile-android", ["dist-mobile"], [["dist-mobile/fennecdb-android-1.2.3.aar"]]),
+    ("mobile-apple", [SWIFT + "FennecFFI.xcframework.zip", SWIFT + "FennecFFIDynamic.xcframework.zip"],
      [[SWIFT + "FennecFFI.xcframework.zip", SWIFT + "FennecFFI.xcframework.zip.checksum",
        SWIFT + "FennecFFIDynamic.xcframework.zip"]]),
 ]
@@ -96,6 +98,15 @@ def asked(workflow):
     with open(os.path.join(HERE, "..", ".github", "workflows", workflow), encoding="utf-8") as f:
         return [shlex.split(line.split("size_check.py ", 1)[1]) for line in f
                 if "size_check.py --" in line and not line.lstrip().startswith("#")]
+
+
+def stepped(workflow):
+    """`[(job, its mapping, step)]`: the steps of a workflow that run the
+    check, each by the job it is in, in the workflow's order."""
+    with open(os.path.join(HERE, "..", ".github", "workflows", workflow), encoding="utf-8") as f:
+        jobs = wc.read(f.read())["jobs"]
+    return [(name, job, step) for name, job in jobs.items() for step in wc.steps(job)
+            if "size_check.py --" in str(step.get("run", ""))]
 
 
 class Ceiling(unittest.TestCase):
@@ -433,8 +444,19 @@ class Files(unittest.TestCase):
         `leg` leaves there, a byte a file."""
         lines = asked("ci.yml")
         self.assertEqual(lines, [["--of", "release", "--some", "--summary", "$GITHUB_STEP_SUMMARY", *paths]
-                                 for paths, _ in CI_PACKS])
-        paths, legs = CI_PACKS[job]
+                                 for _, paths, _ in CI_PACKS])
+        # Each line in the job that packs what it is given, and the whole of
+        # a step that runs. The lines' text does not say so: three of the
+        # six are given `dist` and no more, so one moved to another job
+        # reads as it did, and a step or a job skipped (`if`) or passed
+        # over when it fails (`continue-on-error`) leaves its line as it
+        # was and holds nothing.
+        steps = stepped("ci.yml")
+        self.assertEqual([name for name, _, _ in steps], [name for name, _, _ in CI_PACKS])
+        self.assertEqual([shlex.split(str(step["run"]))[2:] for _, _, step in steps], lines)
+        self.assertEqual([(name, key) for name, its, step in steps for key in (*its, *step)
+                          if key in ("if", "continue-on-error")], [])
+        _, paths, legs = CI_PACKS[job]
         root = os.path.join(self.dir.name, f"job-{job}-{leg}")
         for rel in legs[leg]:
             self.file(os.path.basename(rel), 1, under=os.path.join(root, os.path.dirname(rel)))
@@ -444,7 +466,7 @@ class Files(unittest.TestCase):
     def test_ci_holds_the_twelve_archives_it_packs_each_in_the_job_that_packed_it(self):
         groups, figs = check.load()
         release, held = listed("v1.2.3"), []
-        for job, (_, legs) in enumerate(CI_PACKS):
+        for job, (_, _, legs) in enumerate(CI_PACKS):
             for leg, left in enumerate(legs):
                 line, root = self.packed(job, leg)
                 code, out, err = self.run_main(*line)
