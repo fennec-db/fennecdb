@@ -53,11 +53,17 @@ blklogwrites.c, block/io.c, hw/ide/ahci.c):
   differs is read by what it holds: `earlier`, what an earlier logged write
   of this boot put there; `before`, what the disk the boot began from holds
   there (`--base`); `zeros`; `other`, bytes no logged write left there.
-  `earlier` and `before` are what a write that was flushed and then lost
-  leaves: those are `MISSING`. `zeros` and `other` are what a write in flight
-  at the kill may leave, and are said, not counted missing. Read beside the
-  overlay's map: a run the overlay does not hold at all (`depth` 1 or more,
-  read through to its backing) lost its cluster's mapping too.
+  And a run of the sectors one write owes is read whole: one that holds
+  `zeros` or `other` anywhere holds bytes newer than the log, a write in
+  flight at the kill landed over it, and its other sectors are that write's
+  too, whatever they equal -- a compact rewriting the documents it read
+  writes what the disk held before, sector for sector (run 47681556205's
+  third cut: 6 sectors `before` amid 3 167 `other`, the stream of 128 KiB
+  writes the log goes on with after its flush, carried on past it). A run
+  that holds only `earlier` and `before` is what a write that was flushed
+  and then lost leaves: `MISSING`. Read beside the overlay's map: a run the
+  overlay does not hold at all (`depth` 1 or more, read through to its
+  backing) lost its cluster's mapping too.
 
 QEMU's AHCI takes no FUA (`process_ncq_command` traces it and goes on), and
 blklogwrites logs none: a write the guest asked to be durable by itself is
@@ -279,8 +285,9 @@ def held(log, disk, base=None, mapped=None, out=print):
     # tells a write that raced the last flush from one flushed long before.
     flushes_after = lambda i: len(flushes) - bisect.bisect_right(flushes, i)
     writes_after = lambda i: len(writes) - bisect.bisect_right(writes, i)
-    missing = sum(1 for k in kinds.values() if k in ("earlier", "before"))
     listed = runs([(x, i) for x, i, _ in differ])
+    newer = lambda r: any(kinds[r[0] + x] in ("zeros", "other") for x in range(r[1]))
+    missing = [r for r in listed if not newer(r)]
     tally = {}
     for k in kinds.values():
         tally[k] = tally.get(k, 0) + 1
@@ -294,7 +301,8 @@ def held(log, disk, base=None, mapped=None, out=print):
         fl = [flushes_after(i) for _, i, _ in differ]
         head += (
             f"; {len(differ)} differ ({by}) in {len(listed)} runs, last written by the {nth(min(firsts))} to {nth(max(firsts))} write from the "
-            f"log's end, {min(fl)} to {max(fl)} flushes after them"
+            f"log's end, {min(fl)} to {max(fl)} flushes after them: {len(listed) - len(missing)} runs hold bytes newer than "
+            f"the log, a write in flight at the kill, and {len(missing)} only older ones, a flushed write missing"
         )
     else:
         head += "; every one is there"
@@ -318,7 +326,8 @@ def held(log, disk, base=None, mapped=None, out=print):
         what = sorted({kinds[a + x] for x in range(n)})
         line = (
             f"DIFFER disk sector {a} +{n}: last written by entry {i + 1} (the {nth(writes_after(i) + 1)} write from the "
-            f"log's end, {flushes_after(i)} flushes after it); the image holds {' and '.join(what)}"
+            f"log's end, {flushes_after(i)} flushes after it); the image holds {' and '.join(what)}: "
+            f"{'newer than the log' if newer((a, n, i)) else 'missing'}"
         )
         # Bytes newer than the log's are a write in flight at the kill,
         # never logged: one of a stream the log goes on with after its
