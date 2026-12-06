@@ -125,6 +125,16 @@ failing tests; a passing iteration's log is dropped. `TIMEOUT=` (seconds,
 night, not a CI job; a test it fails is fixed in the test or the code,
 never retried.
 
+Its run on main at `61d82946` (2026-12-06, alone on an M1 MacBook Air with
+8 GiB; the defaults but the time, `TIMEOUT=43200`: the Rust suites and the
+JS tests, `--cpus=3` beside three busy loops, arm64 Linux in Docker) passed
+all 20 iterations, each taking 1 598 to 1 620 s, 8 hours 56 minutes in all
+-- the default 14 400 s would have ended it in its ninth. That is one machine
+and one night: it shows no test of those suites failing often under that
+load there, and excludes little else -- a test failing one run in twenty
+passes all twenty about one night in three, so a flake that rare or rarer
+may be there still, as may one that needs x86_64, Windows or a browser.
+
 `tools/ci_flakes.py -n 50` is the ledger: the failed jobs of the last 50
 completed `ci.yml` runs on main and in the merge queue, each with its failing
 step and whether a later commit fixed it (a pull request that passed again
