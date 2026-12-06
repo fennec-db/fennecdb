@@ -5,8 +5,8 @@ description: What the browser downloads, how large each build is, what each feat
 
 <h1>Size and memory benchmarks</h1>
 <p class="kicker">What the browser downloads, how large each build is, what each
-feature adds to the module, and how the memory fennecdb counts compares with what
-the process uses.</p>
+feature adds to the module, how fast it answers in Chrome and Firefox, and how
+the memory fennecdb counts compares with what the process uses.</p>
 
 <h2>Memory</h2>
 
@@ -37,6 +37,93 @@ container memory is a sensible <code>--max-memory</code>: it covers both this
 60–75% ratio and <code>compact</code>'s 3× peak. Details in
 <a href="limits.html#memory-and-scale">Limits</a>.</p>
 </details>
+
+<h2 id="in-a-browser">The module in a real browser</h2>
+
+<p>How fast the module answers in a page, and how long a page takes to get its
+database back. The same operations as <code>make wasm-speed</code> run in a
+dedicated worker, where a page keeps its database, in headless Chrome 158 and
+Firefox 161, on an Apple M1 MacBook Air (8 GiB, macOS). Each figure is the median of
+three runs; an operation is the best of its rounds, a <code>near</code> the
+mean of 200 queries.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>&nbsp;</th><th class="n">Chrome 158</th><th class="n">Firefox 161</th></tr></thead>
+<tbody>
+<tr><td>a filter and an order, 20 000 rows</td><td class="n">1.68 ms</td><td class="n">2.18 ms</td></tr>
+<tr><td>a <code>match</code>, 20 000 texts</td><td class="n">0.775 ms</td><td class="n">0.78 ms</td></tr>
+<tr><td>a page of 200 rows of 768 numbers, as JSON</td><td class="n">8.5 ms</td><td class="n">12.9 ms</td></tr>
+<tr><td>a <code>put</code> of 1 000 rows of 128 numbers</td><td class="n">17.0 ms</td><td class="n">16.1 ms</td></tr>
+<tr><td>the same, a <code>json</code> field beside</td><td class="n">17.1 ms</td><td class="n">15.9 ms</td></tr>
+<tr><td>a <code>near</code> over 10 000 vectors of 128</td><td class="n">0.147 ms</td><td class="n">0.187 ms</td></tr>
+<tr><td>the graph built over 10 000 vectors of 128</td><td class="n">1.19 s</td><td class="n">1.25 s</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>And a database of about 32 MB and one of about 100 MB (rows with a
+<code>vector&lt;128&gt;</code>), kept in the origin private file system (OPFS) by
+<code>openFile</code> and in IndexedDB by <code>persist</code>, then brought
+back in a page loaded afresh:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>&nbsp;</th><th class="n">Chrome 158</th><th class="n">Firefox 161</th></tr></thead>
+<tbody>
+<tr><td>restore 32 MB from OPFS</td><td class="n">17.7 ms</td><td class="n">16.2 ms</td></tr>
+<tr><td>restore 32 MB from IndexedDB</td><td class="n">25.5 ms</td><td class="n">112.5 ms</td></tr>
+<tr><td>restore 100 MB from OPFS</td><td class="n">46.9 ms</td><td class="n">43.8 ms</td></tr>
+<tr><td>restore 100 MB from IndexedDB</td><td class="n">70 ms</td><td class="n">362.4 ms</td></tr>
+<tr><td>the first 32 MB image into OPFS</td><td class="n">52.3 ms</td><td class="n">59.2 ms</td></tr>
+<tr><td>the first 32 MB image into IndexedDB</td><td class="n">75.9 ms</td><td class="n">156.3 ms</td></tr>
+<tr><td>the first 100 MB image into OPFS</td><td class="n">172.4 ms</td><td class="n">248.6 ms</td></tr>
+<tr><td>the first 100 MB image into IndexedDB</td><td class="n">260.6 ms</td><td class="n">531.7 ms</td></tr>
+</tbody>
+</table>
+</div>
+
+<ul>
+  <li><b>A restore from OPFS is as fast in both browsers; from IndexedDB,
+    Firefox takes several times as long as Chrome.</b> A restore of the 100 MB image
+    from IndexedDB took Chrome 70 ms and Firefox 362 ms.</li>
+  <li><b>Chrome answers a page of JSON, a filter and a <code>near</code>
+    faster than Firefox, and Firefox puts rows a little faster.</b> A
+    <code>match</code> reads the same in both. Why is not measured.</li>
+  <li>Both browsers kept and restored the 100 MB image in both stores, with
+    no error. The first 100 MB image into OPFS varied widely between
+    Firefox's three runs.</li>
+</ul>
+
+<details class="deep"><summary>What these figures are, and are not</summary>
+<p>They are <code>make browser-speed</code>'s, recorded on 2026-12-05 in
+<code>results/browser.tsv</code>. A restore's clock starts when the module is
+open and empty and <code>restore</code> or <code>openFile</code> is called, and
+stops when the first query has answered; its count is checked against the rows
+put. The module's own start is outside it: a visitor's cached module is not
+fetched or compiled, and the start does not grow with the image. Every step ran
+in a page of its own, loaded afresh, so none read what an earlier step left in
+memory; the operating system's page cache was warm, since the image had been
+written a second before, so a restore after the machine started cold also
+reads the disk. The browsers were headless, over a fresh profile, on an
+otherwise quiet laptop. Safari is not measured, and Node's figures from
+<code>make wasm-speed</code> are not set beside these: they are not in the
+results. The method is in the design notes (<code>docs/design/js-client.md</code>,
+&ldquo;Measured in real browsers&rdquo;).</p>
+</details>
+
+<h2 id="capacity">What a connection and a tenant cost the server</h2>
+
+<p>What <code>fennec-server</code> holds for a connection, for a tenant a
+<code>--dir</code> node has opened under each kind of index, and at the peak of
+a seed of a million rows is on <a href="server.html#connection-memory">Server</a>
+and <a href="sharding-reference.html#tenant-memory">Sharding reference</a>, each
+figure held to <code>results/capacity.tsv</code>. They were measured with
+<code>make capacity-bench</code> in a Linux VM of about 4 GB on an Apple M1
+MacBook Air, in three runs, on 2026-12-05 and 06. Not on a Linux
+server. A <code>--dir</code> node of 10 000 tenants under <code>@text</code> or
+<code>@hnsw</code> was skipped, never tried: its estimate was past four fifths of
+that VM's memory, so those two kinds were measured to 5 000 tenants.</p>
 
 <h2 id="binary-size">Binary size</h2>
 

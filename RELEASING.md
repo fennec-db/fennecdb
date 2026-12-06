@@ -131,9 +131,15 @@ nothing reaches a registry before the notes have had a read.
    -31.15% in the first and the last, -29.97% in the one between, under a
    guard since taken out (docs/design/benchmarks.md#the-gate, *Won
    back*). Those are the branch's runs, and the branch was cut before the
-   memory's read landed (#745), so none read an index's memory: until a
-   run dispatched on `main` is read, the count is green against v0.2.0 on
-   that branch's tree alone, and the memory's read has no run of the job.
+   memory's read landed (#745), so none read an index's memory. The run
+   dispatched on `main` is 47588563896 (2026-12-06, at 61d82946 with
+   `base=v0.2.0`), and it is green: each of the 25 workloads ok,
+   `file-open` 105,080,121 against the tag's 152,624,833, -31.15%, and
+   each of the nine indexes' `memory_bytes` the tag's to the byte, its
+   live bytes within 672 of the tag's. The first run to read an index's
+   memory was 47577046712, green as well, dispatched on #759's branch at
+   25eecb7a, the tree `main` took; a release still dispatches its own,
+   on the tree it tags.
    A failure is the release's own change over the bar, the sum of
    pull requests each under it: win the workload back in a pull request
    and run it again. A `PERF_ACCEPTED` entry added since the tag is the

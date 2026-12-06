@@ -7,7 +7,7 @@
 #   ITER=2 CRATE=fennec-core tools/stress-test.sh   # one crate's tests, no JS
 #
 # Variables: ITER (20), CRATE (empty: --workspace --exclude fennec-bench and
-# the JS tests), TIMEOUT (seconds for the whole run and for the build, 14400),
+# the JS tests), TIMEOUT (seconds for the whole run and for the build, 43200),
 # BUSY (busy loops, 3), CPUS (3), IMAGE (the rust image of rust-toolchain.toml's
 # release, by digest, as tools/toolchain_check.py holds every image),
 # LOGDIR (a new directory under /tmp).
@@ -38,7 +38,11 @@ set -u
 
 ITER="${ITER:-20}"
 CRATE="${CRATE:-}"
-TIMEOUT="${TIMEOUT:-14400}"
+# Twelve hours, which the defaults need: the workspace's 20 iterations took
+# 32 137 s on an M1 MacBook Air with 8 GiB (docs/design/conventions.md#reruns).
+# 14400, the default before that run, would have ended it in its ninth
+# iteration, exit 2 and no verdict.
+TIMEOUT="${TIMEOUT:-43200}"
 BUSY="${BUSY:-3}"
 CPUS="${CPUS:-3}"
 # rust:1.100.0-bookworm's multi-arch index digest; a bump goes with

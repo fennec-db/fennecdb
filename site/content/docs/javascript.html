@@ -505,7 +505,9 @@ avoid such names. A
 <code>persist</code> or
 <code>putState</code> past the quota is refused with
 <code>QuotaExceededError</code>, what was stored before standing. Over 32.4 MB (61 000 rows with a
-<code>vector&lt;128&gt;</code>), in a worker (<code>make file-bench</code>):</p>
+<code>vector&lt;128&gt;</code>), in a worker (<code>make file-bench</code>, an
+earlier harness than the figures under <a href="#in-a-page">How fast it is in a page</a>,
+so the two differ):</p>
 
 <div class="tbl">
 <table>
@@ -520,7 +522,7 @@ avoid such names. A
 
 <p>The file's row includes its statement, 0.03 ms in Chrome and 0.10 ms in
 Safari, its vector handed over as <code>f32</code>s, and its flush. Firefox
-was not measured.</p>
+is measured <a href="#in-a-page">below</a>, by a harness of its own.</p>
 </details>
 
 <h2 id="sealed">Sealed in IndexedDB</h2>
@@ -698,6 +700,32 @@ to.</p>
 optimistic insert by. It fills the field in for you. Without a key, the row
 shows up once the server has it, not at once.</p>
 </details>
+
+<h2 id="in-a-page">How fast it is in a page</h2>
+
+<p>Measured in headless Chrome 158 and Firefox 161, in a dedicated worker, on an
+Apple M1 MacBook Air (<code>make browser-speed</code>, the median of three
+runs). A query answers in the page, with no round trip:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>&nbsp;</th><th class="n">Chrome 158</th><th class="n">Firefox 161</th></tr></thead>
+<tbody>
+<tr><td>a filter and an order over 20 000 rows</td><td class="n">1.68 ms</td><td class="n">2.18 ms</td></tr>
+<tr><td>a <code>match</code> over 20 000 texts</td><td class="n">0.775 ms</td><td class="n">0.78 ms</td></tr>
+<tr><td>restore a 32 MB database from OPFS</td><td class="n">17.7 ms</td><td class="n">16.2 ms</td></tr>
+<tr><td>restore a 32 MB database from IndexedDB</td><td class="n">25.5 ms</td><td class="n">112.5 ms</td></tr>
+<tr><td>restore a 100 MB database from OPFS</td><td class="n">46.9 ms</td><td class="n">43.8 ms</td></tr>
+<tr><td>restore a 100 MB database from IndexedDB</td><td class="n">70 ms</td><td class="n">362.4 ms</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>A restore runs from an empty module to the first answer in a page loaded
+afresh, the module's own start left out. From OPFS the two browsers are as fast
+as each other; from IndexedDB, Firefox takes several times as long. Every operation,
+what each figure is and what it leaves out are in
+<a href="benchmarks-size.html#in-a-browser">Size and memory benchmarks</a>.</p>
 
 <h2 id="schema">Schema in code</h2>
 

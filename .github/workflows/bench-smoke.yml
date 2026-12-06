@@ -16,10 +16,13 @@ name: bench-smoke
 # by the tags their published recipes name -- ycsb printing the version
 # each met -- ycsb's `postgres:17`, `mongo:8` and `redis:7`, roundtrip's
 # `postgres:17` and its strace image's `alpine:3`; roundtrip's server image
-# is built from the tree. Each step runs in a process group of its own,
-# which a stop of the script, a cancel among them, stops whole, and the
-# containers ycsb and roundtrip start, which a bench killed leaves, are
-# removed by name after a step that did not end 0.
+# is built from the tree. Every server and container a step starts listens
+# on a port the system picks, never one a runner's other sockets may hold:
+# PostgreSQL's `make pgvector-up PG_PORT=0`, its port read back and handed
+# to each bench (docs/design/conventions.md#ports). Each step runs in a
+# process group of its own, which a stop of the script, a cancel among
+# them, stops whole, and the containers ycsb and roundtrip start, which a
+# bench killed leaves, are removed by name after a step that did not end 0.
 #
 # Run on a pull request that changes a bench or an example (or this smoke),
 # weekly for what comes with time (runner images, the pinned images), and by
