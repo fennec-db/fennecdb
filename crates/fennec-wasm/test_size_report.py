@@ -744,12 +744,13 @@ class Studio(unittest.TestCase):
         # second count here begins when the first has built its script and
         # laid out its tree, and ends before the first runs it.
         small, large = (self.studio(**{"studio/app.js": f"export const app = {n};\n".encode() * n}) for n in (10, 500))
-        run, counted = self.site.subprocess.run, {}
+        run, counted, folders = self.site.subprocess.run, {}, []
 
         def beside(cmd, **kw):
-            if os.path.basename(cmd[0]) == "build-script" and not counted:
-                counted[small] = None
-                counted[large] = self.site.studio_sent(large)
+            if os.path.basename(cmd[0]) == "build-script":
+                folders.append(os.path.dirname(cmd[0]))
+                if len(folders) == 1:
+                    counted[large] = self.site.studio_sent(large)
             return run(cmd, **kw)
         with mock.patch.object(self.site.subprocess, "run", beside):
             counted[small] = self.site.studio_sent(small)
@@ -758,9 +759,9 @@ class Studio(unittest.TestCase):
         self.assertEqual({name for name in counted[small] if counted[small][name] != counted[large][name]},
                          {"app.js"})
         self.assertLess(counted[small]["app.js"], counted[large]["app.js"])
-        # Neither left its folder behind.
-        target = os.path.join(size.ROOT, "target")
-        self.assertEqual([name for name in os.listdir(target) if name.startswith("site-studio")], [])
+        # Each in its own folder, and neither left behind.
+        self.assertEqual(len(set(folders)), 2)
+        self.assertEqual([folder for folder in folders if os.path.exists(folder)], [])
 
     def test_a_tree_whose_page_names_a_file_the_script_does_not_list_is_said_and_has_no_figure(self):
         # A base whose module the pull request took out of the studio.
