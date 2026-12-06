@@ -26,7 +26,13 @@ pass, and an idle gap is no part of the median; a syncer stuck at the
 load's start, after such an idle second, behind a late first page holding
 none of the writes, for two slow syncs back to back as run 45788961922's
 node met them, and after writes answered while a sync was under way each
-fail, and answers carrying no change fail as the rig's. A cut with no write
+fail, and answers carrying no change fail as the rig's. A stall of the
+host's reader past a reader's turn, its next page on disk when it asked, is
+taken off the wait it lies in and said: 400 ms as run 47713217506's fifth
+cut met it, 450 and 1 500 pass; a tick that passed a tenant over fails
+beside the turns of 90 ms that run's other cuts had, and while the reader
+stalled 300 ms and the server held its request, and passes only inside a
+stall that outlasted it, which the events cannot tell apart. A cut with no write
 in flight fails as the rig's (under `--sync 250` only if no acknowledged
 write was unsynced either), and so does a standby far behind the node;
 one at its tip counts what a promotion at the cut would have lost. Under
@@ -37,7 +43,8 @@ whose wait passed the window's ceiling names on its `NODE` line which other
 tenants' pages stalled over the same instant -- all of them, as at run
 47588473610's fourth cut, none, or some -- from their events alone, a
 tenant a tick passed over named by its own, its verdict as it was, one
-with no write waiting over it not stalled but idle; within the bound, and
+with no write waiting over it not stalled but idle, one whose reader
+stalled over it not late; within the bound, and
 for a file, there is no such line. Under `--sync always` the `LOST` lines
 say when the gone writes were answered against what the cut kept and the
 compacts about them: gone from the last compact's answer on, gone while a
@@ -157,6 +164,33 @@ def passed_over(at, until=8.0):
     ev, *_ = load(0.25, 0.008, until)
     take = min(e["at"] - 0.008 for e in ev if e["ev"] == "durable" and e["at"] - 0.008 >= T0 + at) - T0
     return (take - 0.001, take + 0.25)
+
+
+def reader(ev, cut_at, turn=0.002, stalls=(), way=0.006):
+    """`load`'s events as a reader would note them that takes `turn` after
+    each page to ask for the next, and `stalls`' (s into the load, how long)
+    after the first page from that instant on -- `load`'s pages are the
+    server's syncs as it finishes them, its own reader always asking: a sync
+    finished while the reader was not asking waits on disk, and comes `way`
+    after the request, with any other finished by then, in one page; one
+    not yet finished comes as it is."""
+    syncs = [e for e in ev if e["ev"] == "durable"]
+    out = [e for e in ev if e["ev"] != "durable"]
+    stalls = dict(stalls)
+    ask = T0 + 0.002
+    i = 0
+    while i < len(syncs):
+        got = [s for s in syncs[i:] if s["at"] <= ask] or syncs[i : i + 1]
+        at = ask + way if got[-1]["at"] <= ask else got[-1]["at"]
+        if at > cut_at:
+            break
+        i += len(got)
+        w = [x for s in got for x in s["w"]]
+        last = got[-1]
+        out.append({"ev": "durable", "sent": round(ask, 4), "at": round(at, 4), "next": last["next"], "seq": last["seq"], "w": w, "t": round(at, 4)})
+        due = [k for k in stalls if k <= at - T0]
+        ask = at + (stalls.pop(min(due)) if due else turn)
+    return out
 
 
 class Cut:
@@ -552,6 +586,77 @@ class Window(unittest.TestCase):
         self.assertTrue(has(bad, "handed over by /_changes as on disk and is gone"), bad)
 
 
+class Reader(unittest.TestCase):
+    """The reader's stall, the host's and not the server's: a turn past
+    `READER_TURN` whose next page was on disk when it asked is taken off
+    the wait it lies in, and said; a page whose request the server held is
+    the server's whole, the turn before it costing nothing."""
+
+    def cut(self, turn=0.002, stalls=(), stall=None):
+        ev, rows, cut_at, killed = load(0.25, 0.008, 8.0, stall=stall)
+        c = Cut(self, reader(ev, cut_at, turn=turn, stalls=stalls), cut_at, killed)
+        return c, c.window(rows), c.out.getvalue()
+
+    def test_a_stalled_readers_long_gap_passes_and_is_said(self):
+        # Run 47713217506's fifth cut: the node's four readers stalled 391
+        # to 400 ms at one instant, their pages 401 to 406 ms apart, 6 to
+        # 11 ms after they asked -- a sync done in the turn waiting on disk.
+        # Read less the turn past 100 ms, the stretch is 106 ms; 50 ms more
+        # of stall, and one of 1.5 s whose page holds five syncs' writes,
+        # read the same, where main's check failed them (456 and 1 506 ms).
+        for stall, gap in ((0.4, 406), (0.45, 456), (1.5, 1506)):
+            c, bad, out = self.cut(stalls=[(3.9, stall)])
+            self.assertEqual(bad, [], out)
+            self.assertIn(f"the reader's turn {stall * 1000:.0f} ms at most, 1 past 100 ms, 1 of them the reader's stall", out)
+            self.assertIn(
+                f"the reader's stall taken off 1 wait(s), at most {stall * 1000 - 100:.0f} ms of the {gap} "
+                "between pages 16 and 17 (its turn past 100 ms, the page on disk when it asked)",
+                out,
+            )
+            self.assertIn("the longest gap 258 ms, between pages", out)
+        self.assertEqual(round(len(c.check.pages[16]["w"]) / len(c.check.pages[15]["w"])), 5)
+
+    def test_a_tick_passed_over_beside_the_turns_main_met_fails(self):
+        # Main's first run's turns were 81 to 104 ms at most in its first
+        # and third cuts, the server holding each request for its sync: a
+        # tick that passed the tenant over reads 508 ms as before, nothing
+        # taken off. Taking a turn off whole would read 418.
+        c, bad, out = self.cut(turn=0.09, stall=passed_over(4.0))
+        self.assertEqual(bad, ["a late sync: 1 gap(s) past the ceiling of 450 ms, the longest 508 ms between pages 16 and 17"], out)
+        self.assertIn("the reader's turn 90 ms at most, none past 100 ms;", out)
+        self.assertIn("; no stall of the reader's taken off;", out)
+
+    def test_a_tick_passed_over_while_the_reader_stalled_fails(self):
+        # Both at once: the reader stalled 300 ms after page 16, and the
+        # server, the tick having passed the tenant over, held its request
+        # 208 ms more -- the page was not on disk when it asked, and the
+        # 508 ms are the server's. Taking the turn past 100 ms off whatever
+        # the server did would read 308 and pass.
+        c, bad, out = self.cut(stalls=[(3.9, 0.3)], stall=passed_over(4.0))
+        self.assertEqual(bad, ["a late sync: 1 gap(s) past the ceiling of 450 ms, the longest 508 ms between pages 16 and 17"], out)
+        self.assertIn("the reader's turn 300 ms at most, 1 past 100 ms, 0 of them the reader's stall", out)
+        self.assertIn("; no stall of the reader's taken off;", out)
+
+    def test_a_tick_passed_over_inside_a_longer_stall_reads_as_the_readers(self):
+        # What the events cannot tell apart: the late page done inside a
+        # stall of 600 ms that outlasted it, on disk when the reader asked.
+        # The check reads the clock from below, and the line says what it
+        # took off.
+        c, bad, out = self.cut(stalls=[(3.9, 0.6)], stall=passed_over(4.0))
+        self.assertEqual(bad, [], out)
+        self.assertIn("at most 500 ms of the 606 between pages 16 and 17", out)
+
+    def test_the_readers_turn_and_a_page_at_once_are_held_to_100_ms(self):
+        # A turn of 400 ms: the 300 past 100 are taken off where its page
+        # came 100 ms after it asked, and nothing where it came 102 ms after.
+        # The wait's own bounds clip it.
+        before = {"at": 0.0}
+        self.assertAlmostEqual(client.stall(before, {"sent": 0.4, "at": 0.5}, 0.0, 0.5), 0.3)
+        self.assertEqual(client.stall(before, {"sent": 0.4, "at": 0.502}, 0.0, 0.502), 0.0)
+        self.assertAlmostEqual(client.stall(before, {"sent": 0.4, "at": 0.5}, 0.3, 0.5), 0.1)
+        self.assertEqual((client.READER_TURN, client.PAGE_AT_ONCE), (0.1, 0.1))
+
+
 class Node(unittest.TestCase):
     """The NODE line, a node's tenant's: over the stretch it waited longest
     through, past the ceiling, each other tenant's longest wait for
@@ -592,6 +697,19 @@ class Node(unittest.TestCase):
         self.assertEqual(bad, ["a late sync: 1 gap(s) past the ceiling of 450 ms, the longest 508 ms between pages 16 and 17"], out)
         self.assertIn("NODE cut 1 plain /t/b: its longest wait 508 ms between pages 16 and 17", out)
         self.assertIn("a 258, c 258, d 258 ms, 0 of 3 past 350 ms (the interval and a median sync's own time): this tenant's alone", out)
+
+    def test_another_tenants_stalled_reader_is_not_late_with_it(self):
+        # A tick passed `a` over while `b`'s reader stalled 400 ms, its page
+        # on disk when it asked, as run 47713217506's four did at once: `b`'s
+        # waits are read as `a`'s are, less the stall, 110 ms at most over
+        # `a`'s, no late sync of `b`'s. Read whole, 406 ms would name it.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 8.0, stall=passed_over(4.0))
+        b = reader(load(0.25, 0.008, 8.0)[0], cut_at, stalls=[(3.9, 0.4)])
+        c = Cut(self, ev, cut_at, killed, name="a", others={"b": b, "c": load(0.25, 0.008, 8.0)[0]})
+        bad = c.window(rows)
+        out = c.out.getvalue()
+        self.assertEqual(bad, ["a late sync: 1 gap(s) past the ceiling of 450 ms, the longest 508 ms between pages 16 and 17"], out)
+        self.assertIn("b 110, c 258 ms, 0 of 2 past 350 ms (the interval and a median sync's own time): this tenant's alone", out)
 
     def test_another_tenant_stalled_over_it_is_named(self):
         c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": (6.0, 7.2), "c": (4.0, 5.2), "d": None})

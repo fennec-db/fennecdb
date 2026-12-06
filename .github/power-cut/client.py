@@ -179,6 +179,36 @@ SYNC_OWN = 0.2
 # 2.75 to 2.83 s into its load, would have read 396 ms with its idle gap of
 # 1 304 ms and 272 without (`Check.window`).
 SYNC_MEDIAN = 0.1
+# The reader's turn, `READER_TURN`: from a page's head to the reader's
+# request for the next, the page's body read and its writes noted. A sync
+# done in it waits on disk to be asked for, so the stretch between the two
+# pages counts it, and `SYNC_OWN` holds a turn as long as the kept loads
+# made them: over the 19 739 pages of hunt-sync-disk's eight runs and
+# hunt-node-tick's four in memory, 16 to 22 ms at the median, 50 at most on
+# #772's server and 37 on a file -- 123 at one instant before #772, the
+# server then holding the four tenants' requests 118 to 148 ms more for
+# their syncs, so that the turn cost nothing. A turn past it is the host
+# stalling the reader, not the server: main's first run with these bounds,
+# 47713217506, stalled the node's four readers 391 to 400 ms at one instant
+# of its fifth cut, their pages coming 401 to 406 ms after the ones before,
+# 44 ms under the ceiling (its other cuts' turns 28 to 250 ms at most).
+# 100 ms: twice the fixed node's longest turn. Past it, a stall is taken off
+# the wait it lies in (`stall`) where the page after it came within
+# `PAGE_AT_ONCE` of its request -- on disk when asked for, kept waiting by
+# the reader; a page whose request the server held came once its sync was
+# done, however late it was asked for, and the stretch is the server's whole:
+# a tick that passed a tenant over while its reader stalled 300 ms still
+# reads 508 ms (test_client.py). A sync late inside a stall that outlasted it
+# is what the events cannot show: the check reads the clock from below, and
+# takes the stall off.
+READER_TURN = 0.1
+# How soon a page already on disk comes on its request: 6 to 11 ms at run
+# 47713217506's stall (its SYNCS and WINDOW lines: a page of two syncs'
+# writes, the run's events not kept), where every page of the kept loads
+# came 125 ms after its request at the soonest, held for its sync. 100 ms:
+# room for a page at the reader's limit of 10 000 changes (`CHANGES_LIMIT`),
+# some 60 ms at that rate.
+PAGE_AT_ONCE = 0.1
 
 
 def ceiling(sync, own=SYNC_OWN):
@@ -620,6 +650,35 @@ def wait_in(stretch):
         return None
     lo, where = (w, after) if start is None or w > start else (start, whole)
     return (end - lo, where, lo, end)
+
+
+def stall(before, page, lo, hi):
+    """How much of a wait from `lo` to `hi` for `page` was the reader's
+    stall, not the server's: of its turn after the page `before`, from that
+    page's head to its request for this one, what passed `READER_TURN`, if
+    this page came within `PAGE_AT_ONCE` of the request -- on disk when
+    asked for. A page whose request the server held came once its sync was
+    done, and the turn before it cost nothing."""
+    if page["at"] - page["sent"] > PAGE_AT_ONCE:
+        return 0.0
+    return max(0.0, min(page["sent"], hi) - max(before["at"] + READER_TURN, lo))
+
+
+def waits(pages, ats, first, cut):
+    """Each stretch's wait an acknowledged write waited through (`wait_in`),
+    less the reader's stall in it (`stall`), as (how long, where, from, to,
+    the stall taken off): the wait `ceiling` bounds. A stall is read
+    between two pages alone: the first request goes out as the cursor comes
+    (0 to 6 ms after it in every kept load), and the one after the last page
+    has no time noted -- a stall there, past the ceiling only if it ran up
+    to the cut, counts whole."""
+    out = []
+    for i, stretch in enumerate(stretched(ats, first, cut)):
+        span = wait_in(stretch)
+        if span:
+            off = stall(pages[i - 1], pages[i], span[2], span[3]) if 0 < i < len(pages) else 0.0
+            out.append((span[0] - off, *span[1:], off))
+    return out
 
 
 def by_id(rows):
@@ -1185,24 +1244,22 @@ class Check:
         first = waiting(self.pages, self.sent, self.acked)
         if first[0] is None and any(self.sent[q]["op"] != "k" for q in self.acked):
             self.rig("no acknowledged write was answered with its change (`Fennec-Seq`): nothing to hold the syncs to")
-        # (how long, where, from, to): each stretch's wait and its instant.
+        # (how long, where, from, to, the reader's stall taken off): each
+        # stretch's wait and its instant.
         ceil = ceiling(self.sync, self.own)
         bound = loss_bound(self.sync, self.own)
-        spans = []
+        spans = waits(self.pages, ats, first, cut)
         idle = []
-        for stretch in stretched(ats, first, cut):
-            start, end, w, whole, _ = stretch
-            span = wait_in(stretch)
-            if span:
-                spans.append(span)
+        for start, end, w, whole, _ in stretched(ats, first, cut):
             if start is not None and end - start > ceil and (w is None or (w > start and end - w <= ceil)):
                 idle.append((end - start, end - w if w is not None and w < end else 0.0, whole))
-        longest = max(spans, default=(0.0, "no acknowledged write waited for a page", None, None))
+        longest = max(spans, default=(0.0, "no acknowledged write waited for a page", None, None, 0.0))
         late = [s for s in spans if s[0] > ceil]
         if late:
             self.fail(
                 f"a late sync: {len(late)} gap(s) past the ceiling of {ceil * 1000:.0f} ms, "
                 f"the longest {longest[0] * 1000:.0f} ms {longest[1]}"
+                + (f", less {longest[4] * 1000:.0f} ms of the reader's stall" if longest[4] else "")
             )
         # The median over the gaps a write waited through whole (`SYNC_MEDIAN`),
         # all of them where none was.
@@ -1217,13 +1274,22 @@ class Check:
         lags, unsynced = self.handover()
         lags.sort()
         # The reader's turn: from a page's head to its next request, what a
-        # sync done meanwhile waited to be seen.
+        # sync done meanwhile waited to be seen -- past `READER_TURN`, with
+        # the page after it on disk when it asked, the reader's stall.
         turns = [y["sent"] - x["at"] for x, y in zip(self.pages, self.pages[1:])]
+        long = [y for x, y in zip(self.pages, self.pages[1:]) if y["sent"] - x["at"] > READER_TURN]
+        on_disk = sum(1 for y in long if y["at"] - y["sent"] <= PAGE_AT_ONCE)
         if lags:
             print(
                 f"SYNCS {len(self.pages)} pages handed over, one every {med * 1000:.0f} ms (median), "
-                f"{max(gaps) * 1000:.0f} ms at most, the reader's turn {max(turns) * 1000:.0f} ms at most; "
-                f"an acknowledged write handed over {lags[len(lags) // 2] * 1000:.0f} ms after its answer (median), "
+                f"{max(gaps) * 1000:.0f} ms at most, the reader's turn {max(turns) * 1000:.0f} ms at most, "
+                + (
+                    f"{len(long)} past {READER_TURN * 1000:.0f} ms, {on_disk} of them the reader's stall (the next "
+                    "page on disk when it asked); "
+                    if long
+                    else f"none past {READER_TURN * 1000:.0f} ms; "
+                )
+                + f"an acknowledged write handed over {lags[len(lags) // 2] * 1000:.0f} ms after its answer (median), "
                 f"{lags[min(len(lags) - 1, len(lags) * 99 // 100)] * 1000:.0f} ms at p99, {lags[-1] * 1000:.0f} ms at most; "
                 f"{unsynced} acknowledged writes not handed over before the cut"
             )
@@ -1246,6 +1312,8 @@ class Check:
                 self.node(longest)
             except (OSError, ValueError, KeyError) as e:
                 print(f"NODE cut {a.cut} {a.label} {a.prefix}: the other tenants' events not read ({type(e).__name__}: {e})")
+        stalled = [s for s in spans if s[4]]
+        most = max(stalled, key=lambda s: s[4], default=None)
         when = f"{span * 1000:.0f} ms before it" if span >= 0 else f"{-span * 1000:.0f} ms after it was noted"
         print(
             f"WINDOW cut {a.cut} {a.label}{' ' + a.prefix if a.prefix else ''}: "
@@ -1257,6 +1325,13 @@ class Check:
             + f"; the bound {self.sync * 1000:.0f} + 2 x {self.own * 1000:.0f} (two syncs' own time) = {bound * 1000:.0f} ms"
             + f"; the longest gap {longest[0] * 1000:.0f} ms, {longest[1]}, against a ceiling of "
             + f"{self.sync * 1000:.0f} + {self.own * 1000:.0f} (a sleep and a sync) = {ceil * 1000:.0f} ms"
+            + (
+                f"; the reader's stall taken off {len(stalled)} wait(s), at most {most[4] * 1000:.0f} ms of the "
+                f"{(most[0] + most[4]) * 1000:.0f} {most[1]} (its turn past {READER_TURN * 1000:.0f} ms, the page "
+                "on disk when it asked)"
+                if stalled
+                else "; no stall of the reader's taken off"
+            )
             + f"; the median {med * 1000:.0f} ms, against {(self.sync + SYNC_MEDIAN) * 1000:.0f}"
         )
         if span > bound:
@@ -1294,7 +1369,7 @@ class Check:
         tenants unjudged at the cut that failed; this line is read from
         their events, and judges nothing."""
         a = self.args
-        _, where, lo, hi = longest
+        _, where, lo, hi, _ = longest
         mine = os.path.basename(named(a, "events", a.cut))
         others = {}
         for f in sorted(os.listdir(a.state)):
@@ -1307,7 +1382,7 @@ class Check:
             sent = {e["q"]: e for e in ev if e["ev"] == "send"}
             acked = {e["q"]: e for e in ev if e["ev"] == "ack"}
             ats = [min(p["at"], self.cut_at) for p in pages]
-            spans = filter(None, map(wait_in, stretched(ats, waiting(pages, sent, acked), self.cut_at)))
+            spans = waits(pages, ats, waiting(pages, sent, acked), self.cut_at)
             others[m[1]] = max((s[0] for s in spans if s[2] < hi and s[3] > lo), default=0.0)
         if not others:
             return
