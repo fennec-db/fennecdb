@@ -376,6 +376,78 @@ for kind, label, before, after in HEAP_KINDS:
     fig(YC, row + r'[\d.]+</td><td class="n">' + NUM + r"</td>", LM, f"server-docker:heap:{kind}", "cg_anon_bytes_row")
     fig(SV, before + NUM + after, LM, f"server-docker:heap:{kind}", "bytes_row")
 
+# ---- the browser module in real browsers (benchmarks-size.html#in-a-browser,
+# javascript.html#in-a-page): `make browser-speed`, a cell a browser. The
+# browser's version is part of the cell's name, so a newer browser's rows
+# leave these pages' figures unheld until the pages are rewritten.
+BS = "site/content/docs/benchmarks-size.html"
+JS = "site/content/docs/javascript.html"
+CHROME = "chrome_158.0.8127.108"
+FIREFOX = "firefox_161.0.1"
+
+
+def browser_row(file, label, operation, unit="ms", scale=1):
+    """A row of two columns, Chrome's then Firefox's, each the median of its
+    cell's `ms` (`scale` 1000 where the page writes seconds)."""
+    fig(file, rf'<td>{label}</td><td class="n">{NUM} {unit}</td>', "browser", f"{CHROME}:{operation}", "ms", scale)
+    fig(file, rf'<td>{label}</td><td class="n">[^<]*</td><td class="n">{NUM} {unit}</td>', "browser", f"{FIREFOX}:{operation}", "ms", scale)
+
+
+# what both pages say; the database's own operations first, vectors after
+for _file in (BS, JS):
+    browser_row(_file, r"a filter and an order[^<]*?20 000 rows", "filter:20000_rows")
+    browser_row(_file, r"a <code>match</code>[^<]*?20 000 texts", "match:20000_rows")
+    browser_row(_file, r"restore (?:a )?32 MB (?:database )?from OPFS", "restore_opfs:32_mb")
+    browser_row(_file, r"restore (?:a )?32 MB (?:database )?from IndexedDB", "restore_idb:32_mb")
+    browser_row(_file, r"restore (?:a )?100 MB (?:database )?from OPFS", "restore_opfs:100_mb")
+    browser_row(_file, r"restore (?:a )?100 MB (?:database )?from IndexedDB", "restore_idb:100_mb")
+# what the benchmarks page alone says
+browser_row(BS, r"a page of 200 rows of 768 numbers, as JSON", "json:200x768")
+browser_row(BS, r"a <code>put</code> of 1 000 rows of 128 numbers", "put:1000x128")
+browser_row(BS, r"the same, a <code>json</code> field beside", "put_json:1000x128")
+browser_row(BS, r"a <code>near</code> over 10 000 vectors of 128", "near:10000x128")
+browser_row(BS, r"the graph built over 10 000 vectors of 128", "build:10000x128", "s", 1000)
+browser_row(BS, r"the first 32 MB image into OPFS", "image_opfs:32_mb")
+browser_row(BS, r"the first 32 MB image into IndexedDB", "image_idb:32_mb")
+browser_row(BS, r"the first 100 MB image into OPFS", "image_opfs:100_mb")
+browser_row(BS, r"the first 100 MB image into IndexedDB", "image_idb:100_mb")
+
+# ---- what a connection, a tenant and a seed cost fennec-server
+# (server.html#connection-memory, sharding-reference.html#tenant-memory):
+# `make capacity-bench`, in a Linux VM on the M1 Air. A KB is the kernel's
+# (1 024 bytes), so a page's MiB is 1 024 of them. A figure is the median of
+# the runs' slopes -- a connection's between 1 000 and 10 000, a tenant's
+# between 1 000 and 5 000 -- of the cgroup's charge less its page cache
+# (`kb_cg_held`), docs/design/benchmarks.md#capacity.
+SV = "site/content/docs/server.html"
+SR = "site/content/docs/sharding-reference.html"
+CAP = "capacity"
+IDLE, RATE = "connections:idle:slope:1000-10000", "connections:rate:slope:1000-10000"
+fig(SV, r"connection took " + NUM + r" KB of its container's memory", CAP, IDLE, "kb_cg_held")
+fig(SV, r"and " + NUM + r" KB again while it sent", CAP, RATE, "kb_cg_held")
+fig(SV, NUM + r" KB of it is the kernel's", CAP, IDLE, "kb_cg_kernel")
+fig(SR, r"each is " + NUM + r" KB of memory, <a", CAP, IDLE, "kb_cg_held")
+# the 99th percentile of a request at a request a second a connection, 30 s
+fig(SV, r"was\s+" + NUM + r" ms at 1 000 connections", CAP, "connections:rate:1000", "p99_us", 1000)
+fig(SV, r"connections and " + NUM + r" ms at 10 000", CAP, "connections:rate:10000", "p99_us", 1000)
+# a seed of 1 000 000 rows
+SEED = "seed:1000000"
+fig(SV, r"\(" + NUM + r" MB, \d+ parts\)", CAP, SEED, "bytes", 1000000)
+fig(SV, r"MB, " + NUM + r" parts\)", CAP, SEED, "parts")
+fig(SV, r"went from\s+" + NUM + r" to [\d.]+ MiB", CAP, SEED, "base_hwm_kb", 1024)
+fig(SV, r"went from\s+[\d.]+ to " + NUM + r" MiB", CAP, SEED, "after_hwm_kb", 1024)
+fig(SV, r"peaking at " + NUM + r" MiB beside", CAP, SEED, "peak_anon_kb", 1024)
+fig(SV, r"MiB beside " + NUM + r" at\s+rest", CAP, SEED, "base_anon_kb", 1024)
+fig(SV, NUM + r" MiB of the high-water mark", CAP, SEED, "after_file_kb", 1024)
+# a tenant of 1 000 rows by what it indexes: the container's charge, the
+# engine's own count (what --max-memory reads), its file's mapped pages
+for _kind, _label in (("empty", "no collection"), ("hash", "<code>@hash</code>"), ("sorted", "<code>@sorted</code>"),
+                      ("text", "<code>@text</code>"), ("hnsw", "<code>@hnsw</code>, <code>vector&lt;32&gt;</code>")):
+    for _metric, _skip in (("kb_cg_held", 0), ("kb_engine", 1), ("kb_file", 2)):
+        fig(SR, rf'<td>{_label}</td>' + r'<td class="n">[\d.]+</td>' * _skip + rf'<td class="n">{NUM}</td>', CAP,
+            f"tenants:{_kind}:slope:1000-5000", _metric)
+
+
 # ---- ratios of two held figures, `(file, pattern, kind, over, under)`:
 # `lead_pct` how far the first fact is ahead of the second in percent,
 # `times` the first over the second (build.py's `ratio_facts`)

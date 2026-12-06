@@ -80,6 +80,52 @@ while its reads go on.</p>
     runs that wrote nothing are kept in <code>schedules.hint</code>.</li>
 </ul>
 
+<h3 id="tenant-memory">What an open tenant costs</h3>
+
+<p>A tenant opened costs its container the memory its indexes take, and two
+descriptors, no thread. Of 1 000 rows, in KB each, by what the tenant
+indexes:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Tenant of 1 000 rows</th><th class="n">held by the container</th><th class="n">counted by <code>--max-memory</code></th><th class="n">its file's pages, mapped</th></tr></thead>
+<tbody>
+<tr><td>no collection</td><td class="n">17</td><td class="n">0</td><td class="n">4</td></tr>
+<tr><td><code>@hash</code></td><td class="n">241</td><td class="n">160</td><td class="n">28</td></tr>
+<tr><td><code>@sorted</code></td><td class="n">51</td><td class="n">31</td><td class="n">16</td></tr>
+<tr><td><code>@text</code></td><td class="n">433</td><td class="n">357</td><td class="n">52</td></tr>
+<tr><td><code>@hnsw</code>, <code>vector&lt;32&gt;</code></td><td class="n">346</td><td class="n">304</td><td class="n">180</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>The container holds more than <code>--max-memory</code> counts, for every
+kind with an index, so the ceiling is a third of the container's memory, not
+its whole (<a href="limits.html#memory-and-scale">Limits</a>). The file's pages
+are read as they are used, and the kernel drops them under pressure: they are
+not in the first column.</p>
+
+<details class="deep"><summary>What these figures are, and are not</summary>
+<p>They are <code>make capacity-bench</code>'s, three runs and their median
+(<a href="benchmarks-size.html#capacity">Size and memory benchmarks</a>). The
+first column is the container's cgroup charge less its page cache, the memory
+a <code>--memory</code> limit is held to and the kernel cannot drop; the
+second the engine's own count of the open tenant, which is what
+<code>--max-memory</code> reads. Each is a slope: the reading at 5 000 open
+tenants less the reading at 1 000, over the 4 000 between them, never one
+size divided, which would count the node's own memory into every tenant. KB is
+the kernel's, 1 024 bytes. Opening a tenant is a read through each of its
+indexes; a tenant written to holds what its writes left.</p>
+
+<p>They were measured in a Linux VM of about 4 GB, Docker Desktop's, on an
+Apple M1 MacBook Air, not on a Linux server, over copies of one file a kind,
+1 000 rows each. <code>@text</code> and <code>@hnsw</code> were measured to
+5 000 tenants and no further: 10 000 of either would have passed four fifths
+of the VM's memory, so those two cells were skipped, and the slope between 1 000
+and 5 000 is the figure for every kind. The slope between 5 000 and 10 000,
+measured for the other kinds, is within about 1 KB of it.</p>
+</details>
+
 <p>The router drives the node through <code>/_admin/</code>, which answers only
 to <code>--admin-token</code> and is off (404) without it — a client allowed to
 read and write a tenant must not be able to delete it or take another tenant's
@@ -465,7 +511,8 @@ Fennec-Quota: rows
     each is a quarter of <code>--max-connections</code> -- 25 of a default
     node's 100 -- so no one tenant's dashboards and workers hold more than
     half; a node serving a fleet raises <code>--max-connections</code>
-    (each is about 50 KB of memory) and sets its plans' quotas.</li>
+    (each is 71 KB of memory, <a href="server.html#connection-memory">measured</a>)
+    and sets its plans' quotas.</li>
   <li><b>Deletes always land.</b> A write that only takes away — a
     <code>del</code>, a <code>drop</code> — is never refused, and neither is
     a <code>compact</code>, which gives bytes back. A tenant at its quota
