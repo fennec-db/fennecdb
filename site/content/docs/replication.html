@@ -314,14 +314,15 @@ counted as sent each write from the image's flush on, so one promoted
 before it has applied the image loses the writes answered meanwhile,
 <code>connected</code> false. With the default <code>--sync
 250</code>, a failover
-loses up to the last 250 ms of writes.</p>
+loses up to the writes of the last 250 ms and two syncs' own time.</p>
 
 <p>A power cut was measured on the primary, with no failover after it: no
-replica was promoted. Cut ten times on a Linux guest (ext4), in two runs, a
-primary under <code>--sync 250</code> lost 54 to 794 acknowledged writes a
-cut, none answered more than 316 ms before it — 250 ms plus the sync's own
-time — and kept every write its change feed had handed a reader, as a prefix
-of the writes. A <code>--dir</code> node under <code>--sync always</code> lost
+replica was promoted. Cut 40 times on a Linux guest (ext4) whose disk
+the host kept in memory, a primary under <code>--sync 250</code> lost
+18 to 756 acknowledged writes a cut, none answered more than 235 ms
+before it — within 250 ms and two syncs' own time, a sync's own time being
+mostly the disk's <code>fsync</code> — and kept every write its change feed
+had handed a reader, as a prefix of the writes. A <code>--dir</code> node under <code>--sync always</code> lost
 no acknowledged write at any cut. Its standby, read as each cut left it, held
 nothing the node came back without and was 0 to 51 changes behind it, a 20 MiB
 spill still unanswered at the cut among them. The second run counted

@@ -144,8 +144,9 @@ keep right: a write must reach it, or a read is answered from before it.</p>
     between them.</li>
   <li><b>Durable by <code>--sync</code>.</b> Under <code>--sync
     always</code> a write is answered once it is on disk; under the
-    default, <code>250</code>, a crash loses at most the last 250 ms of
-    writes (<a href="/docs/server#durability">Durability</a>).</li>
+    default, <code>250</code>, a crash loses at most the writes of the
+    last 250 ms and two syncs' own time, mostly the disk's
+    <code>fsync</code> (<a href="/docs/server#durability">Durability</a>).</li>
   <li><b>On a replica.</b> A replica is sent each write as the primary
     wrote it — a counter's new value, never <code>n + 1</code> — once it
     is on the primary's disk, in the primary's order. It refuses writes

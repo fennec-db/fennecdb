@@ -134,19 +134,24 @@ CHANGES_LIMIT = 10_000
 # 250 ms and two: 1 750 ms). Both stand against a syncer stopped or stuck,
 # which loses every write since its last page, more each second it stays;
 # a syncer slowed shows in the median (`SYNC_MEDIAN`), the sensitive rule.
-# Until #@PR@ the window allowed a sync 200 ms and the ceiling 750, and a
-# cut that fell where the ceiling passed failed the window: run
-# 47650231608's fifth, a sync of 210 ms then one of 395 ms or more, a
-# write gone 853 ms before the cut (test_client.py holds that load, passed
-# now). Measured where main runs the two `--sync 250` guests -- their data
-# disks in the host's memory (vm.sh's DISKS), the server's own time --
-# over @RUNS@ runs of hunt-sync-disk, @SYNCS@ syncs: a sync's own time
-# @OWN_MEM@; a write's wait for a page @WAIT_MEM@ ms at the longest, a
-# write handed over @HAND_MEM@ ms after its answer at the longest. The
-# ceiling has @ROOM_CEIL@ ms of room over the longest wait, the loss bound
-# @ROOM_LOSS@ over the longest handover. On the runner's disk a guest's
-# fsync took up to @DISK_MAX@ ms (docs/design/durability.md, *Whose time a
-# sync's is*): the disk's time, which these bounds are not set to.
+# Until these were made one, the window allowed a sync 200 ms and the
+# ceiling 750, and a cut that fell where the ceiling passed failed the
+# window: run 47650231608's fifth, a sync of 210 ms then one of 395 ms or
+# more, a write gone 853 ms before the cut (test_client.py holds that load,
+# passed now). Measured where main runs the two `--sync 250` guests --
+# their data disks in the host's memory (vm.sh's DISKS), a sync's own time
+# the server's and the guest's -- over eight runs of hunt-sync-disk: a
+# file's 2 811 syncs took 12 ms at the median and 23 at the longest, a
+# node's tenants' 11 605 took 44 and 94 (four readers on the host in
+# them); pages came at most 268 ms apart on the file and 784 on the node,
+# where a tenant was passed over at two ticks in a row (the server's,
+# docs/design/durability.md), and a write was handed over 286 and 829 ms
+# after its answer at the longest. The ceiling has 732 ms of room over the
+# file's longest gap and 216 over the node's, the loss bound
+# 1 464 and 921 ms over their longest handovers. On the runner's disk a
+# guest's fdatasync took up to 669 ms in those runs and 941 in a trial
+# (docs/design/durability.md, *Whose time a sync's is*): the disk's time,
+# which these bounds are not set to.
 SYNC_OWN = 0.75
 # The syncer's period at the median: 250 ms and the median sync's own time,
 # allowed 100 ms where ten cuts measured 7 to 9 (pages 257 to 259 ms apart).

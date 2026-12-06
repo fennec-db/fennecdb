@@ -179,7 +179,8 @@ kind of system from the rest, and the tables read with that in mind:</p>
     everysec</code>, the policy Redis suggests and its default once the file
     is on: a thread fsyncs once a second, and a crash loses up to a second
     of answered writes, two if the disk is slow, where fennec-server's
-    <code>--sync 250</code> loses 250 ms. <i>snapshot</i> is the image as it
+    <code>--sync 250</code> loses 250 ms and two syncs' own time, mostly
+    the disk's <code>fsync</code>. <i>snapshot</i> is the image as it
     comes: no append-only file, a snapshot of the data set after 3 600 s
     and a write, 300 s and 100 writes, or 60 s and 10 000, so a crash loses
     every write since the last one, minutes of them. Nothing else here is
