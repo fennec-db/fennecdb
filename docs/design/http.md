@@ -3033,18 +3033,44 @@ as soon as it is cut, a refusal (503) after its `Retry-After`, beside one
 client asking a row every 50 ms on a connection kept alive from the start.
 It fails on that client's failure or a p99 past a second, and on a
 trickler living past its bound or answered other than 408; its server and
-its loops end with it (`--exit-on-stdin-close`, the Makefile's trap). On
-macOS arm64, under a 1-minute load of 30 to 50 from other sessions'
-builds: the kept-alive client 5 298 requests, p50 0.3 ms, p99 9.0 ms, none
-failed; 625 heads and 569 bodies cut at 10.0 to 10.1 s, each 408; 50
-readers let go at 60.6 to 60.8 s, twice the write timeout; 15 257 refusals
-met. That run was the first version's; earning from the first byte moves
-a trickle's cut by milliseconds, a byte every half second earning 2 ms a
-second. A fresh connection every 5 s was refused 57 times of 59: a slot a
-cut
-frees goes to whoever asks first, mostly the trickler cut from it -- these
-bounds hold a connection to its request's time, not a client to its share
-of the slots.
+its loops end with it (`--exit-on-stdin-close`, the Makefile's trap). Two
+runs, both on macOS arm64. The first, written down on 2026-11-13, was the
+first version's -- before a request earned its time from its first byte,
+and before the bounds landed (#672, 2026-11-21) -- under a 1-minute load
+of 30 to 50 from other sessions' builds: the kept-alive client 5 298
+requests, p50 0.3 ms, p99 9.0 ms, none failed; 625 heads and 569 bodies
+cut at 10.0 to 10.1 s, each 408; 50 readers let go at 60.6 to 60.8 s,
+twice the write timeout; 15 257 refusals met, a fresh connection every 5 s
+refused 57 times of 59. The second (2026-12-06) is the landed code's, main
+at `61d82946`, the 1-minute load 1.9 at its end: the kept-alive client
+5 322 requests, p50 0.3 ms, p99 0.6 ms, 2.1 ms at most, none failed; 559
+heads cut at 10.5 s and 505 bodies at 10.5 to 10.6 s, each 408; 63 readers
+let go at 60.1 to 61.3 s; 15 290 refusals met, a fresh connection refused
+58 times of 59. The half second between the two runs' cuts is the
+earning's on a quiet machine, and by a narrow margin, though a byte every
+half second earns 2 ms a second. A request is cut where a read returns,
+which is at the next byte while the wait set cannot run past the bound by
+more than an eighth of `--header-timeout` (*Where the bound is kept*); the
+first version's ten seconds, by its cuts, ran out as a trickler's 21st
+byte came, the one its count puts at 10.0 s, and a head's bound is now
+10.07 s, ten seconds and what its 72 bytes earn. That byte leaves later
+than counted: a turn of the trickler's loop, a byte and a `recv` bounded
+at half a second, took 501.8 to 502.0 ms for four head tricklers against a
+release build of that code, each byte's time kept, the 1-minute load 2.0
+to 2.1, so the 21st left 10.04 s in, 30 to 34 ms inside the bound, and each
+was answered 408 as its 22nd came, at 10.54 s. A turn past some 503.5 ms
+-- 10.07 s over twenty -- puts the 21st byte past the bound and the cut
+back at 10.1 s: with the `recv` bounded at 0.503 s, a turn 504.8 to
+505.0 ms, the same build answered 408 at 10.10 s. So a later run of this
+code under load may read 10.1 s, as the first version's did, and is no
+regression: the two runs differ in their load as in their code. A probe
+sending as the check's tricklers do, six connections against a release
+build of that code, read the gaps so: a head a byte every half second
+answered 408 at 10.54 s, its bound at 10.07 s; a byte every 0.3 s, at
+10.27 s against 10.08; every 0.05 s, at 10.28 s against 10.24. A slot a
+cut frees goes to whoever asks first, mostly the trickler cut from it --
+these bounds hold a connection to its request's time, not a client to its
+share of the slots.
 
 Instruction counts, `make instr-compare` over `--bin` builds of
 `served.rs` (fennec-http) and `routed.rs` (fennec-shard: a tenant's row by

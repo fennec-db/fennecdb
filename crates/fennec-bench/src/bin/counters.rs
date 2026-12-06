@@ -163,9 +163,8 @@ fn over_http() {
         run(&mut db, "put hits {key: \"k0\", n: 0}", &[]);
         db.checkpoint().unwrap();
     }
-    let port = http::free_port();
-    let server = http::start_fennec(&file, port, "counters-bench", &[]);
-    let addr = format!("127.0.0.1:{port}");
+    let server = http::start_fennec(&file, "counters-bench", &[]);
+    let addr = server.addr().to_string();
     let at = Instant::now();
     let hs: Vec<_> = (0..THREADS)
         .map(|_| {
@@ -363,9 +362,8 @@ fn notification() {
         run(&mut db, "put jobs {key: \"k0\", state: \"new\"}", &[]);
         db.checkpoint().unwrap();
     }
-    let port = http::free_port();
-    let server = http::start_fennec(&file, port, "counters-bench", &[]);
-    let addr = format!("127.0.0.1:{port}");
+    let server = http::start_fennec(&file, "counters-bench", &[]);
+    let addr = server.addr().to_string();
     let mut stream = std::net::TcpStream::connect(&addr).unwrap();
     write!(
         stream,

@@ -54,6 +54,9 @@
 //! must agree to Redis's 0.1 mm of output, and from the points as written
 //! to what the cells move two points by, 0.67 m at most at the equator.
 
+#[path = "../http.rs"]
+mod http;
+
 use postgres::{Client, NoTls};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -61,8 +64,6 @@ use std::time::{Duration, Instant};
 
 use fennec_core::prelude::*;
 
-const PG: &str = "host=127.0.0.1 port=55434 user=postgres password=fennec dbname=geo";
-const REDIS: &str = "127.0.0.1:56379";
 const RADII: [f64; 4] = [100.0, 1_000.0, 10_000.0, 100_000.0];
 const NEAR_RADIUS: f64 = 50_000.0;
 
@@ -430,6 +431,10 @@ impl Container {
         assert!(st.success(), "docker run {args:?}");
         c
     }
+    /// The host port Docker published the container's `port` on.
+    fn published(&self, port: u16) -> u16 {
+        http::published(&self.0, port)
+    }
     fn remove(&self) {
         let _ = std::process::Command::new("docker")
             .args(["rm", "-f", "-v", &self.0])
@@ -448,7 +453,7 @@ impl Drop for Container {
 // --------------------------------------------------------------- postgis
 
 fn pg(out: &mut Out, dist: &str, data: &[(f64, f64)], qs: &[(f64, f64)]) {
-    let _c = Container::start(
+    let container = Container::start(
         "pg",
         &[
             "-e",
@@ -456,7 +461,7 @@ fn pg(out: &mut Out, dist: &str, data: &[(f64, f64)], qs: &[(f64, f64)]) {
             "-e",
             "POSTGRES_DB=geo",
             "-p",
-            "127.0.0.1:55434:5432",
+            "127.0.0.1::5432",
             "--memory=3g",
             "--shm-size=1g",
             "imresamu/postgis:17-3.5",
@@ -472,10 +477,14 @@ fn pg(out: &mut Out, dist: &str, data: &[(f64, f64)], qs: &[(f64, f64)]) {
             "synchronous_commit=off",
         ],
     );
+    let url = format!(
+        "host=127.0.0.1 port={} user=postgres password=fennec dbname=geo",
+        container.published(5432)
+    );
     let mut c = loop {
         // The image's entrypoint starts PostgreSQL, stops it and starts it
         // again once PostGIS is in: wait for the extension.
-        if let Ok(mut c) = Client::connect(PG, NoTls) {
+        if let Ok(mut c) = Client::connect(&url, NoTls) {
             if c.simple_query("CREATE EXTENSION IF NOT EXISTS postgis")
                 .is_ok()
             {
@@ -649,9 +658,9 @@ enum Reply {
 }
 
 impl Redis {
-    fn connect() -> Redis {
+    fn connect(addr: &str) -> Redis {
         for _ in 0..200 {
-            if let Ok(s) = TcpStream::connect(REDIS) {
+            if let Ok(s) = TcpStream::connect(addr) {
                 s.set_nodelay(true).unwrap();
                 let mut c = Redis {
                     r: BufReader::with_capacity(1 << 20, s.try_clone().unwrap()),
@@ -736,11 +745,11 @@ fn per_call(info: &str, cmd: &str) -> Option<f64> {
 }
 
 fn redis(out: &mut Out, dist: &str, data: &[(f64, f64)], qs: &[(f64, f64)]) {
-    let _c = Container::start(
+    let container = Container::start(
         "redis",
         &[
             "-p",
-            "127.0.0.1:56379:6379",
+            "127.0.0.1::6379",
             "--memory=3g",
             "redis:7",
             "redis-server",
@@ -750,7 +759,7 @@ fn redis(out: &mut Out, dist: &str, data: &[(f64, f64)], qs: &[(f64, f64)]) {
             "no",
         ],
     );
-    let mut r = Redis::connect();
+    let mut r = Redis::connect(&format!("127.0.0.1:{}", container.published(6379)));
     let used = |r: &mut Redis| -> f64 {
         let info = r.info("memory");
         info.lines()

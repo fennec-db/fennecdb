@@ -180,14 +180,12 @@ fn over_http() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("mcp.fennec");
     let _ = std::fs::remove_file(&file);
-    let port = http::free_port();
     let _server = http::start_fennec(
         &file,
-        port,
         "mcp-bench",
         &["--http-token", TOKEN, "--mcp", "--mcp-calls-per-sec", "0"],
     );
-    let addr = format!("127.0.0.1:{port}");
+    let addr = _server.addr().to_string();
     let mut c = http::Http::connect(&addr);
     let auth = format!("Authorization: Bearer {TOKEN}\r\n");
     for s in std::iter::once(SCHEMA.to_string()).chain(puts()) {

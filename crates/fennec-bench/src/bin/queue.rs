@@ -245,9 +245,8 @@ fn over_http(n: usize, three: bool) {
         queue(&mut db, n, "@sorted");
         db.checkpoint().unwrap();
     }
-    let port = http::free_port();
-    let server = http::start_fennec(&file, port, "queue-bench", &[]);
-    let addr = format!("127.0.0.1:{port}");
+    let server = http::start_fennec(&file, "queue-bench", &[]);
+    let addr = server.addr().to_string();
     let lost = Arc::new(AtomicUsize::new(0));
     let at = Instant::now();
     let hs: Vec<_> = (0..THREADS)
@@ -387,9 +386,8 @@ fn empty_queue(extra: &[&str]) -> (http::Server, String, std::path::PathBuf) {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("held.fennec");
     let _ = std::fs::remove_file(&file);
-    let port = http::free_port();
-    let server = http::start_fennec(&file, port, "queue-bench", extra);
-    let addr = format!("127.0.0.1:{port}");
+    let server = http::start_fennec(&file, "queue-bench", extra);
+    let addr = server.addr().to_string();
     http::Http::connect(&addr).query(
         "create collection jobs (kind text, sent int, run_at timestamp @sorted, owner text, \
          attempts int)",
@@ -691,9 +689,8 @@ fn busy(n: usize, header: bool, aside: usize) {
         run(&mut db, "alter collection jobs add field sent int");
         db.checkpoint().unwrap();
     }
-    let port = http::free_port();
-    let server = http::start_fennec(&file, port, "queue-bench", &[]);
-    let addr = format!("127.0.0.1:{port}");
+    let server = http::start_fennec(&file, "queue-bench", &[]);
+    let addr = server.addr().to_string();
     let idle = claimers(&addr, aside, (ASIDE, "none"), Wait::Held);
     std::thread::sleep(std::time::Duration::from_millis(300));
     let at = Instant::now();
