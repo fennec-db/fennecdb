@@ -20,11 +20,13 @@ to a server's.
 tag.](../docs/design/http.md#the-studios-files-as-gzip)** `build.rs` gzips
 each of its `FILES` with the crate's deflate (`compress_best`), inflates it
 back and fails unless it is the file, and embeds the gzip alone (a file it
-does not shrink as it is). A request taking gzip is sent those bytes as
-they are, `--http-gzip` and a local client aside, with `Content-Encoding`,
-`Vary` and the gzip's `ETag`; one taking none, the file, inflated once and
-kept, under the file's tag, never a 406. A tag names the bytes sent: a
-conditional request is judged by the representation its `Accept-Encoding`
-selects. fennec-server's `tests/studio.rs` holds it, and the first load to
-80 000 bytes. A new file goes in `FILES`; the script copies all it reads
-into `OUT_DIR/read/`, which `tools/image-cargo.sh` holds to the sources.
+does not shrink as it is). A request taking gzip is sent those bytes as they
+are, `--http-gzip` and a local client aside, with `Content-Encoding`, `Vary`
+and the gzip's `ETag`; one taking none, the file, inflated once and kept,
+under the file's tag, never a 406. Either is written from where it is kept
+(`studio::Answer`), never copied or inflated a request. A tag names the
+bytes sent: a conditional request is judged by the representation its
+`Accept-Encoding` selects. fennec-server's `tests/studio.rs` holds it, and
+the first load to 80 000 bytes. A new file goes in `FILES`; the script
+empties `OUT_DIR/read/` and copies there all it reads, which
+`tools/image-cargo.sh` holds to the sources.
