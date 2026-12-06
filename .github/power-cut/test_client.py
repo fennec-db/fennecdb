@@ -24,8 +24,12 @@ write was unsynced either), and so does a standby far behind the node;
 one at its tip counts what a promotion at the cut would have lost. Under `--sync 250` a node's standby
 is held from when a write was on disk, the first page reaching it: one at
 the last sync, or a sync behind, passes, and one lacking what was on disk
-2 s before the cut fails. The standard library alone, as client.py:
-ci.yml's fmt job runs it.
+2 s before the cut fails. A node's tenant whose wait passed the window's
+bound names on its `NODE` line which other tenants' pages stalled over the
+same instant -- all of them, as at run 47588473610's fourth cut, none, or
+some -- from their events alone, its verdict as it was; within the bound,
+and for a file, there is no such line. The standard library alone, as
+client.py: ci.yml's fmt job runs it.
 """
 
 import argparse
@@ -132,16 +136,21 @@ def early(ev, at=0.0255):
 class Cut:
     """A `Check` of one cut, its files in a directory of its own."""
 
-    def __init__(self, test, ev, cut_at, killed, sync_ms=250):
+    def __init__(self, test, ev, cut_at, killed, sync_ms=250, name="", others=None):
+        """`name` makes it a node's tenant's, and `others` the events of the
+        node's other tenants, by name, written beside its own as their loads
+        write them."""
         d = tempfile.mkdtemp(prefix="power-cut-test-")
         test.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "token"), "w") as f:
             f.write("t")
-        with open(os.path.join(d, "state.json"), "w") as f:
+        tag = f"-{name}" if name else ""
+        with open(os.path.join(d, f"state{tag}.json"), "w") as f:
             json.dump({"docs": {}, "churn": {}, "spill": None, "idem": []}, f)
-        with open(os.path.join(d, f"events-{CUT}.jsonl"), "w") as f:
-            for e in ev:
-                f.write(json.dumps(e) + "\n")
+        for n, events in [(tag, ev)] + [(f"-{n}", e) for n, e in (others or {}).items()]:
+            with open(os.path.join(d, f"events-{CUT}{n}.jsonl"), "w") as f:
+                for e in events:
+                    f.write(json.dumps(e) + "\n")
         args = argparse.Namespace(
             url="http://127.0.0.1:9",
             token_file=os.path.join(d, "token"),
@@ -151,8 +160,8 @@ class Cut:
             label="plain",
             cut_time=f"{cut_at} {killed}",
             commit=False,
-            prefix="",
-            name="",
+            prefix=f"/t/{name}" if name else "",
+            name=name,
             ops="",
             sync_ms=sync_ms,
             replica_url="",
@@ -370,6 +379,50 @@ class Window(unittest.TestCase):
         c = Cut(self, ev, cut_at, killed)
         bad = c.window(rows[:-1])
         self.assertTrue(has(bad, "handed over by /_changes as on disk and is gone"), bad)
+
+
+class Node(unittest.TestCase):
+    """The NODE line, a node's tenant's: over the stretch it waited longest
+    through, past the window's 650 ms, each other tenant's longest gap
+    between pages, read from the events beside its own. Run 47588473610's
+    fourth cut stalled all four tenants' syncs at one tick, pages 957 to
+    1 097 ms apart, and the check of `a` failed first, the others unjudged."""
+
+    def cut(self, stall=None, others=None, name="a"):
+        ev, rows, cut_at, killed = load(0.25, 0.008, 8.0, stall=stall)
+        c = Cut(self, ev, cut_at, killed, name=name, others={t: load(0.25, 0.008, 8.0, stall=s)[0] for t, s in (others or {}).items()})
+        return c, c.window(rows), c.out.getvalue()
+
+    def test_a_stall_every_tenant_met_at_once_is_the_nodes(self):
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": (4.0, 5.2), "c": (4.0, 5.2), "d": (4.0, 5.2)})
+        # It judges nothing: the late sync fails the cut as before.
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("NODE cut 1 plain /t/a: its longest wait 1230 ms between pages 16 and 17, 3.978 to 5.208 s into its load", out)
+        self.assertIn("3 of 3 past 350 ms", out)
+        self.assertIn("every tenant's syncs late at once", out)
+
+    def test_a_stall_this_tenant_met_alone_is_its_own(self):
+        # `b` stalls as long, but two seconds later: no gap of its over `a`'s.
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": (6.0, 7.2), "c": None, "d": None})
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertIn("b 258, c 258, d 258 ms, 0 of 3 past 350 ms", out)
+        self.assertIn("this tenant's alone", out)
+
+    def test_another_tenant_stalled_over_it_is_named(self):
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": (6.0, 7.2), "c": (4.0, 5.2), "d": None})
+        self.assertIn("1 of 3 past 350 ms", out)
+        self.assertIn(": c late with it", out)
+
+    def test_no_node_line_within_the_bound_nor_for_a_file(self):
+        # Its syncs on time, whatever the others met; a file's check reads
+        # no other events, a stall of its own or not.
+        c, bad, out = self.cut(others={"b": (4.0, 5.2), "c": (4.0, 5.2), "d": None})
+        self.assertEqual(bad, [], out)
+        self.assertNotIn("NODE", out)
+        c, bad, out = self.cut(stall=(4.0, 5.2), name="")
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertNotIn("NODE", out)
 
 
 class MidWrite(unittest.TestCase):

@@ -60,7 +60,14 @@ replica holds nothing the primary lost, and was near the tip when the
 primary went (`STANDBY_LAG`), the acknowledged writes it lacked counted:
 what a promotion at the cut would have lost -- then waits for the replica
 to reach the primary and finds the two the same. With `--sync-ms` too, a
-node under `--sync <ms>`: each tenant held to its window as a file is.
+node under `--sync <ms>`: each tenant held to its window as a file is. A
+tenant whose longest wait for a page passed the window's bound reads the
+other tenants' pages from their events beside its own: a `NODE` line gives
+each one's longest gap over the same instant, telling a stall every tenant
+met at once -- each has a file and a sync thread of its own, so what held
+them is beneath them -- from one tenant's own (`Check.node`). It judges
+nothing, and is there because a guest's check ends at its first failed
+verdict, the tenants after it unjudged.
 
     python3 test_client.py   # the check's own tests, Check.window's among them
 """
@@ -1005,14 +1012,16 @@ class Check:
             for i, (x, y) in enumerate(zip(ats, ats[1:]), 1)
         ]
         stretches.append((ats[-1], cut, first[-1], "from the last page to the cut", "from the first acknowledged write after the last page to the cut"))
+        # (how long, where, from, to): each stretch's wait and its instant.
         spans = []
         idle = []
         for start, end, w, whole, after in stretches:
             if w is not None and w < end:
-                spans.append((end - w, after) if start is None or w > start else (end - start, whole))
+                lo, where = (w, after) if start is None or w > start else (start, whole)
+                spans.append((end - lo, where, lo, end))
             if start is not None and end - start > GAP_CEILING and (w is None or (w > start and end - w <= GAP_CEILING)):
                 idle.append((end - start, end - w if w is not None and w < end else 0.0, whole))
-        longest = max(spans, default=(0.0, "no acknowledged write waited for a page"))
+        longest = max(spans, default=(0.0, "no acknowledged write waited for a page", None, None))
         late = [s for s in spans if s[0] > GAP_CEILING]
         if late:
             self.fail(
@@ -1049,6 +1058,8 @@ class Check:
                 f"IDLE {len(idle)} gap(s) past the ceiling that no acknowledged write waited through whole, "
                 f"the longest {g * 1000:.0f} ms {where}, of which one waited {waited * 1000:.0f} ms"
             )
+        if a.name and longest[0] > bound:
+            self.node(longest)
         lost = sorted(self.lost, key=lambda x: x[0])
         span = cut - lost[0][0] if lost else 0.0
         when = f"{span * 1000:.0f} ms before it" if span >= 0 else f"{-span * 1000:.0f} ms after it was noted"
@@ -1076,6 +1087,58 @@ class Check:
                 )
             else:
                 print(f"LOST a prefix kept: every acknowledged write gone landed after change {last[0]}, the last kept")
+
+    def node(self, longest):
+        """The NODE line: over `longest`, the stretch this tenant waited
+        longest through for a page -- (how long, where, from, to) on the
+        host's clock -- each other tenant of the node's longest gap between
+        its pages, from its load's start or to the cut, read from the events
+        its load wrote beside this one's. A gap past the interval and a
+        median sync's own time (`SYNC_MEDIAN`), longer than pages come at
+        the median, is a sync of that tenant's late over the same instant. Each tenant has a file and a sync thread of its
+        own, so a stall in every tenant at once was held beneath them -- the
+        guest's disk, its journal or the host -- and one in this tenant
+        alone in its own path. A guest's check ends at its first failed
+        verdict, which left run 47588473610's other tenants unjudged at the
+        cut that failed; this line is read from their events, and judges
+        nothing."""
+        a = self.args
+        _, where, lo, hi = longest
+        mine = os.path.basename(named(a, "events", a.cut))
+        head = f"events-{a.cut}-"
+        others = {}
+        for f in sorted(os.listdir(a.state)):
+            if f == mine or not (f.startswith(head) and f.endswith(".jsonl")):
+                continue
+            ats = []
+            with open(os.path.join(a.state, f)) as fh:
+                for line in fh:
+                    if '"durable"' in line or '"start"' in line:
+                        e = json.loads(line)
+                        if e["ev"] == "durable":
+                            ats.append(min(e["at"], self.cut_at))
+                        elif e["ev"] == "start":
+                            ats.append(e["t"])
+            ats = sorted(ats) + [self.cut_at]
+            over = [y - x for x, y in zip(ats, ats[1:]) if x < hi and y > lo]
+            others[f[len(head) : -len(".jsonl")]] = max(over, default=0.0)
+        if not others:
+            return
+        late = [n for n, g in others.items() if g > self.sync + SYNC_MEDIAN]
+        start = next((e["t"] for e in self.ev if e["ev"] == "start"), lo)
+        gaps = ", ".join(f"{n} {g * 1000:.0f}" for n, g in others.items())
+        if len(late) == len(others):
+            said = "every tenant's syncs late at once"
+        elif late:
+            said = f"{' and '.join(late)} late with it"
+        else:
+            said = "this tenant's alone"
+        print(
+            f"NODE cut {a.cut} {a.label} {a.prefix}: its longest wait {longest[0] * 1000:.0f} ms {where}, "
+            f"{lo - start:.3f} to {hi - start:.3f} s into its load; the other tenants' longest gaps between pages over it "
+            f"{gaps} ms, {len(late)} of {len(others)} past {(self.sync + SYNC_MEDIAN) * 1000:.0f} ms (the interval and a "
+            f"median sync's own time): {said}"
+        )
 
     def replica_before(self):
         """The replica as the cut left it (`replica`), held to the primary as
