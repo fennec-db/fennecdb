@@ -143,29 +143,30 @@ CHANGES_LIMIT = 10_000
 # 669 ms with its image on the runner's disk and 37 ms at most with it in
 # the host's memory, the same server (docs/design/durability.md, *Whose
 # time a sync's is*) -- so a rig gives its own where it calls the check
-# (`--sync-own-ms`, linux-power-cut/vm.sh), and this default is the one
-# main's rigs are measured for: the two Linux `--sync 250` guests, their
-# data disks in a tmpfs on the host. 200 ms: a ceiling of 450 ms and a
-# loss bound of 650. Over twelve runs of those guests (hunt-sync-disk's
-# eight and, for the node, hunt-node-tick's four on #772's server), a
-# file's pages came 268 ms apart at most and a node's tenant's 314 (283 at
-# p99), and a write was handed over 286 and 344 ms after its answer at the
-# longest: the ceiling has 182 and 136 ms of room over the gaps -- a sync
-# allowed 200 ms past the interval where the slowest page came 18 and
-# 64 ms past it, eleven and three times that -- and the loss bound 364 and
-# 306 over the handovers. Below the ceiling stands what it is there to
-# find: a tick that passes a node's tenant over puts its pages two
+# (`--sync-own-ms`), and this default is the one main's rigs are measured
+# for and given: the two Linux `--sync 250` guests, their data disks in a
+# tmpfs on the host, to which linux-power-cut/vm.sh passes no time of its
+# own (test_client.py holds the default to its number). 200 ms: a ceiling of
+# 450 ms and a loss bound of 650. Over twelve runs of those guests
+# (hunt-sync-disk's eight and, for the node, hunt-node-tick's four on #772's
+# server), a file's pages came 268 ms apart at most and a node's tenant's
+# 314 (283 at p99), and a write was handed over 286 and 344 ms after its
+# answer at the longest: the ceiling has 182 and 136 ms of room over the
+# gaps -- a sync allowed 200 ms past the interval where the slowest page
+# came 18 and 64 ms past it, eleven and three times that -- and the loss
+# bound 364 and 306 over the handovers. Below the ceiling stands what it is
+# there to find: a tick that passes a node's tenant over puts its pages two
 # intervals and a sync apart -- 486 to 542 ms at the 40 such ticks of the
-# eight runs before #772, 770 to 784 at the three double ones, every one
-# of the 43 past 450 -- and a syncer stopped or stuck, more each second it
+# eight runs before #772, 770 to 784 at the three double ones, every one of
+# the 43 past 450 -- and a syncer stopped or stuck, more each second it
 # stays. A passed-over tick after a sync 50 ms slower than the one after it
-# would read under 450 and pass; the fixed node's gaps, 187 to 314 ms, put
-# a swing that wide under one gap in a thousand, and a server that passes
-# ticks over did so five times a run. At 250 ms one of the 43 (486 ms)
-# would have passed, at 300 all but the three double ones. On the runner's
-# disk these bounds fail 8 of 45 single-file loads and 4 of 80 fixed-node
-# tenant loads, its fdatasyncs of 456 to 669 ms: a rig there gives the
-# disk's own, 750 ms (vm.sh).
+# would read under 450 and pass; the fixed node's gaps, 187 to 314 ms, put a
+# swing that wide under one gap in a thousand, and a server that passes
+# ticks over did so five times a run. At 250 ms one of the 43 (486 ms) would
+# have passed, at 300 all but the three double ones. On the runner's disk
+# these bounds fail 8 of 45 single-file loads and 4 of 80 fixed-node tenant
+# loads, its fdatasyncs of 456 to 669 ms: a rig there gives the disk's own,
+# 750 ms, which vm.sh refuses to run without (SYNC_OWN_MS).
 SYNC_OWN = 0.2
 # The syncer's period at the median: 250 ms and the median sync's own time,
 # allowed 100 ms where ten cuts measured 7 to 9 (pages 257 to 259 ms apart).

@@ -132,7 +132,8 @@ jobs:
         # *A node's syncs*). `disks: memory` keeps the data disk's images
         # and its write log in a tmpfs on the host (vm.sh's DISKS): a
         # `--sync 250` guest's window is held to the server's own time
-        # (vm.sh's `--sync-own-ms`, 200 ms in memory), where the runner's
+        # (client.py's SYNC_OWN, 200 ms in memory; vm.sh refuses such a
+        # guest elsewhere unless given SYNC_OWN_MS), where the runner's
         # disk held a guest's fsync for up to 941 ms
         # (docs/design/durability.md, *Whose time a sync's is*). No arm64
         # entry: a ubuntu-24.04-arm runner is a Hyper-V guest whose kernel

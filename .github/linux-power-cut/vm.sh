@@ -52,7 +52,7 @@
 # fdatasync for up to 669 ms in eight runs and 941 in a trial
 # (docs/design/durability.md, *Whose time a sync's is*), in memory a copy
 # of 37 ms at most. Those two guests' windows are held to the server's own
-# time then (`--sync-own-ms`, below). What they no longer meet is a disk
+# time then (client.py's SYNC_OWN, below). What they no longer meet is a disk
 # slow for a second under a sync in flight, writes landing beside it: the
 # `--sync always` guests meet it on the runner's disk, and the crates'
 # tests hold that seam on demand (fs.rs's
@@ -137,21 +137,29 @@ fi
 NODE=/d/n
 # The client's arguments for the mode: `--sync 250`'s window, held to a
 # sync's own time as the disk under the guest makes it (client.py's
-# SYNC_OWN). Its images in the host's memory: 200 ms, client.py's default,
-# measured there -- 0 of 120 loads red at it, the fixed node's pages 314 ms
-# apart at most. On the runner's disk: 750, what hunt-sync-disk's and
-# hunt-node-tick's disk arms need -- 0 of 305 loads red at it, pages up to
-# 920 ms apart, a guest's fdatasync up to 669 ms and 941 in a trial, where
-# 200 failed 8 of 45 single-file loads; no guest of linux-power-cut.yml
-# runs `--sync <ms>` there now (docs/design/durability.md, *Whose time a
-# sync's is*).
+# SYNC_OWN). Its images in the host's memory: none given, so client.py's
+# default holds, 200 ms measured there -- 0 of 120 loads red at it, the
+# fixed node's pages 314 ms apart at most -- and test_client.py holds that
+# default to its number, where a literal here was held by nothing. On any
+# other disk the guest is refused unless SYNC_OWN_MS gives that disk's own:
+# 750 for the runner's, what hunt-sync-disk's and hunt-node-tick's disk
+# arms need -- 0 of 305 loads red at it, pages up to 920 ms apart, a
+# guest's fdatasync up to 669 ms and 941 in a trial, where 200 failed 8 of
+# 45 single-file loads. No guest of linux-power-cut.yml runs `--sync <ms>`
+# there now, so one that lost its tmpfs, or a findmnt that read nothing,
+# fails here rather than passing at a ceiling of 1 000 ms, which none of
+# the 43 passed-over ticks before #772 reached (docs/design/durability.md,
+# *Whose time a sync's is*).
 MODE_ARGS=()
 if [ -n "$SYNC_MS" ]; then
-    case $(findmnt -no FSTYPE -T "$DISKS") in
-        tmpfs) SYNC_OWN_MS=200 ;;
-        *) SYNC_OWN_MS=750 ;;
-    esac
-    MODE_ARGS=(--sync-ms "$SYNC_MS" --sync-own-ms "$SYNC_OWN_MS")
+    if [ -n "${SYNC_OWN_MS:-}" ]; then
+        MODE_ARGS=(--sync-ms "$SYNC_MS" --sync-own-ms "$SYNC_OWN_MS")
+    elif [ "$(findmnt -no FSTYPE -T "$DISKS")" = tmpfs ]; then
+        MODE_ARGS=(--sync-ms "$SYNC_MS")
+    else
+        echo "--sync $SYNC_MS with the images in $DISKS, not a tmpfs: give SYNC_OWN_MS, that disk's own sync time" >&2
+        exit 2
+    fi
 fi
 # The data disk, by the serial QEMU gives it: /dev/vdb as long as the root
 # disk comes first, but named so it is never taken for another.

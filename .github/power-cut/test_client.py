@@ -348,8 +348,9 @@ class Window(unittest.TestCase):
 
     def test_a_rig_on_the_runners_disk_is_held_to_its_own(self):
         # The same cut where the rig gives the runner's disk's own time,
-        # 750 ms (vm.sh's `--sync-own-ms` on a disk not in memory): within
-        # its ceiling of a second and its loss bound of 1 750 ms.
+        # 750 ms (vm.sh's SYNC_OWN_MS, without which it runs no `--sync
+        # <ms>` guest on a disk not in memory): within its ceiling of a
+        # second and its loss bound of 1 750 ms.
         c, bad = self.run_47650231608_cut_5(own=0.75)
         self.assertEqual(bad, [], c.out.getvalue())
         self.assertIn("the bound 250 + 2 x 750 (two syncs' own time) = 1750 ms", c.out.getvalue())
