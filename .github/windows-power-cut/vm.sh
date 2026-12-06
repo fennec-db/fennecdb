@@ -33,9 +33,11 @@
 # after the install that failed. Exit 3 is the rig's own: an install that
 # never got the guest as far as fennec (`NOT A CUT` in the summary), a cut
 # whose check passed and whose files did not come out of the guest, a `lost`
-# cut whose write log replay.py refused to rebuild a disk from, a plain disk
-# that lacks a write its guest flushed or could not be held to its log
-# (`held`), or a drill whose report the monitor left a part of unanswered --
+# cut whose write log replay.py refused to rebuild a disk from (a logged
+# plain cut whose check failed first ends as that check and `held` say,
+# `UNPLACED`), a plain disk that lacks a write its guest flushed or could not
+# be held to its log (`held`), or a drill whose report the monitor left a
+# part of unanswered --
 # the rig's or the runner's failure, said so (`RIG`) and never to be read as
 # lost writes.
 set -euo pipefail
@@ -409,9 +411,11 @@ lock_held() {
 }
 
 # The disk as of the last flush cut N's log holds: an overlay on the image
-# the logged boot began from, the log replayed into it through qemu-nbd.
+# the logged boot began from, the log replayed into it through qemu-nbd;
+# `rebuilt` set once it is. With $2, after a plain disk that failed its check.
 lost_disk() {
-    local n=$1 base lost np t0
+    local n=$1 after=${2:-} base lost np t0 why
+    rebuilt=
     base=$(cat "$VM/base-$n")
     lost=$VM/lost-$n.qcow2
     qemu-img create -q -f qcow2 -b "$base" -F qcow2 "$lost"
@@ -426,13 +430,22 @@ lost_disk() {
     # cut ends here as the rig's own, in the summary's words and with exit
     # 3, neither disk checked: never a pass and never the server's failure.
     # As it was, the pipe's status ended the step with a check's exit 1 and
-    # no line in the summary.
+    # no line in the summary. After a plain disk that failed its check, the
+    # cut ends as that check and `held` say, as before any disk was rebuilt,
+    # and keeps what places it: as it was, it ended here as the rig's, saying
+    # neither disk was checked, and kept nothing of the log.
     if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" | tee "$VM/replay-$n.log"; then
         kill "$np" 2>/dev/null || true
-        say "RIG cut $n: $(grep '^REPLAY could not' "$VM/replay-$n.log" | sed 's/^REPLAY //' | grep . || echo 'replay.py failed before it read the log'). Neither disk of this cut was checked. This failure is the rig's own, and says nothing of fennec-server."
+        why=$(grep '^REPLAY could not' "$VM/replay-$n.log" | sed 's/^REPLAY //' | grep . || echo 'replay.py failed before it read the log')
+        if [ -n "$after" ]; then
+            say "UNPLACED cut $n: the disk as of the last flush was not rebuilt, and nothing holds its plain disk's failed check, above, to one: $why."
+            return 0
+        fi
+        say "RIG cut $n: $why. Neither disk of this cut was checked. This failure is the rig's own, and says nothing of fennec-server."
         exit 3
     fi
     wait "$np"
+    rebuilt=1
     say "$(grep '^REPLAY [0-9]' "$VM/replay-$n.log" | sed "s/^REPLAY/REPLAY cut $n:/")"
     say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %s "$VM/log-$n.bin") >> 20 ))MiB"
 }
@@ -459,7 +472,9 @@ imaged() {
 # boots it: run 47655139461's plain disk lost writes its guest had flushed,
 # and whether QEMU's image held them -- the rig's disk, then, and no
 # server's -- nothing kept could say. Its exit is verify.py's: 0 held, 1 a
-# flushed write missing, 2 not held for a log or a disk it could not read.
+# flushed write missing, 2 not held for a log or a disk it could not read --
+# and 1 only beside the line that says a write is missing: a verify.py that
+# dies exits 1 too, and is a disk not held, never one found short.
 held() {
     local n=$1 disk=$2 base np bp t0 code=0
     base=$(cat "$VM/base-$n")
@@ -478,6 +493,8 @@ held() {
     cat "$VM/held/verify-$n.log"
     say "$(grep -m 1 '^VERIFY' "$VM/held/verify-$n.log" | sed "s/^VERIFY/VERIFY cut $n:/" | grep . || echo "VERIFY cut $n: verify.py said nothing, exit $code")"
     grep '^DIFFER' "$VM/held/verify-$n.log" | head -n 8 | sed "s/^DIFFER/DIFFER cut $n:/" >> "$VM/summary.txt" || true
+    grep '^UNFLUSHED' "$VM/held/verify-$n.log" | head -n 4 | sed "s/^UNFLUSHED/UNFLUSHED cut $n:/" >> "$VM/summary.txt" || true
+    if [ "$code" = 1 ] && ! grep -q '^VERIFY MISSING' "$VM/held/verify-$n.log"; then code=2; fi
     say "TIMING cut${n}_verify=$(( $(now) - t0 ))s"
     return "$code"
 }
@@ -494,7 +511,7 @@ placed() {
     t0=$(now)
     mkdir -p "$VM/evidence"
     cp "$VM/held/qcow-$n.txt" "$VM/evidence/" 2>/dev/null || true
-    gzip -c "$VM/held/map-$n.json" > "$VM/evidence/map-$n.json.gz" 2>/dev/null || true
+    if [ -s "$VM/held/map-$n.json" ]; then gzip -c "$VM/held/map-$n.json" > "$VM/evidence/map-$n.json.gz"; fi
     [ -f "$VM/log-$n.bin" ] || { say "KEPT what places cut $n's loss: its plain image's check and map (no write log)"; return 0; }
     cp "$VM/held/verify-$n.log" "$VM/evidence/" 2>/dev/null || true
     python3 "$SHARED/verify.py" tail "$VM/log-$n.bin" "$VM/evidence/log-tail-$n.bin" | sed "s/^TAIL/TAIL cut $n:/" | tee -a "$VM/summary.txt" || true
@@ -547,12 +564,13 @@ boot_check() {
         return 1
     fi
     t0=$(now)
-    # A failed check's verdict and findings reach the summary too: under
-    # `set -e` a `check | tee` ended the step before they were copied.
+    # A failed check's verdict, findings and when the writes it found gone
+    # were answered (`LOST`) reach the summary too: under `set -e` a
+    # `check | tee` ended the step before they were copied.
     if ! "${CLIENT[@]}" check --cut "$n" --label "$label" --cut-time "$(tr '\n' ' ' < "$VM/cut-$n.time")" $commit \
             > "$VM/check-$n-$label.log" 2>&1; then
         cat "$VM/check-$n-$label.log"
-        grep -E '^(VERDICT|BAD|RIG)' "$VM/check-$n-$label.log" >> "$VM/summary.txt" || true
+        grep -E '^(VERDICT|BAD|RIG|LOST|LOAD|INFLIGHT)' "$VM/check-$n-$label.log" >> "$VM/summary.txt" || true
         keep "$n-$label"
         return 1
     fi
@@ -637,16 +655,15 @@ power_cut() {
             # A plain cut whose boot logged its writes and whose disk failed:
             # its disk as of the last flush too. No cut follows a failed one.
             qemu_kill
-            lost_disk "$n"
-            lost=0
-            boot_check "$n" lost "$VM/lost-$n.qcow2" "" || lost=1
+            lost_disk "$n" after-plain
+            if [ -n "$rebuilt" ]; then
+                lost=0
+                boot_check "$n" lost "$VM/lost-$n.qcow2" "" || lost=1
+            fi
         fi
     fi
     if [ "$plain" = 1 ] || [ "$lost" = 1 ] || [ "$verify" != 0 ]; then
         placed "$n"
-    fi
-    if [ "$plain" = 1 ] && [ "$verify" = 0 ] && [ "$lost" = 0 ]; then
-        after_flush "$n"
     fi
     # Gigabytes, and of no use once held, replayed and placed.
     rm -f "$VM/log-$n.bin"

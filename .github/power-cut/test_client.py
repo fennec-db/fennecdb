@@ -24,12 +24,17 @@ write was unsynced either), and so does a standby far behind the node;
 one at its tip counts what a promotion at the cut would have lost. Under `--sync 250` a node's standby
 is held from when a write was on disk, the first page reaching it: one at
 the last sync, or a sync behind, passes, and one lacking what was on disk
-2 s before the cut fails. Under `--sync always` the `LOST` lines say when
-the gone writes were answered against what the cut kept and the compacts
-about them: gone from the last compact's answer on, gone while a compact
-ran with later ones kept, and nothing said of a cut that kept every
-acknowledged write. The standard library alone, as client.py: ci.yml's fmt
-job runs it.
+2 s before the cut fails. A node's tenant whose wait passed the window's
+bound names on its `NODE` line which other tenants' pages stalled over the
+same instant -- all of them, as at run 47588473610's fourth cut, none, or
+some -- from their events alone, its verdict as it was, one with no write
+waiting over it not stalled but idle; within the bound, and for a file,
+there is no such line. Under `--sync always` the `LOST` lines say when the
+gone writes were answered against what the cut kept and the compacts about
+them: gone from the last compact's answer on, gone while a compact ran with
+later ones kept, rewrites taken alone, a spill taken or kept, and nothing
+said of a cut that kept every acknowledged write. The standard library
+alone, as client.py: ci.yml's fmt job runs it.
 """
 
 import argparse
@@ -53,13 +58,14 @@ CUT = 1
 class Rows:
     """The server after the cut: the rows of each collection it kept."""
 
-    def __init__(self, docs):
+    def __init__(self, docs, **others):
         self.docs = docs
+        self.others = others
 
     def rows(self, q, params=()):
         if q == "get docs":
             return list(self.docs)
-        return []
+        return list(self.others.get(q.split()[-1], []))
 
 
 def load(interval, own, until, stop=None, stall=None, slow=None, every=0.004, begin=0.0, pause=None):
@@ -136,16 +142,21 @@ def early(ev, at=0.0255):
 class Cut:
     """A `Check` of one cut, its files in a directory of its own."""
 
-    def __init__(self, test, ev, cut_at, killed, sync_ms=250):
+    def __init__(self, test, ev, cut_at, killed, sync_ms=250, name="", others=None):
+        """`name` makes it a node's tenant's, and `others` the events of the
+        node's other tenants, by name, written beside its own as their loads
+        write them."""
         d = tempfile.mkdtemp(prefix="power-cut-test-")
         test.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "token"), "w") as f:
             f.write("t")
-        with open(os.path.join(d, "state.json"), "w") as f:
+        tag = f"-{name}" if name else ""
+        with open(os.path.join(d, f"state{tag}.json"), "w") as f:
             json.dump({"docs": {}, "churn": {}, "spill": None, "idem": []}, f)
-        with open(os.path.join(d, f"events-{CUT}.jsonl"), "w") as f:
-            for e in ev:
-                f.write(json.dumps(e) + "\n")
+        for n, events in [(tag, ev)] + [(f"-{n}", e) for n, e in (others or {}).items()]:
+            with open(os.path.join(d, f"events-{CUT}{n}.jsonl"), "w") as f:
+                for e in events:
+                    f.write(json.dumps(e) + "\n")
         args = argparse.Namespace(
             url="http://127.0.0.1:9",
             token_file=os.path.join(d, "token"),
@@ -155,8 +166,8 @@ class Cut:
             label="plain",
             cut_time=f"{cut_at} {killed}",
             commit=False,
-            prefix="",
-            name="",
+            prefix=f"/t/{name}" if name else "",
+            name=name,
             ops="",
             sync_ms=sync_ms,
             replica_url="",
@@ -376,6 +387,92 @@ class Window(unittest.TestCase):
         self.assertTrue(has(bad, "handed over by /_changes as on disk and is gone"), bad)
 
 
+class Node(unittest.TestCase):
+    """The NODE line, a node's tenant's: over the stretch it waited longest
+    through, past the window's 650 ms, each other tenant's longest wait for
+    a page, read from the events beside its own by the rule its own are
+    read by. Run 47588473610's fourth cut stalled all four tenants' syncs at
+    one tick, pages 957 to 1 097 ms apart, and the check of `a` failed
+    first, the others unjudged."""
+
+    def cut(self, stall=None, others=None, name="a", stop=None):
+        """`others`: each other tenant's stall, or its load's arguments."""
+        ev, rows, cut_at, killed = load(0.25, 0.008, 8.0, stall=stall, stop=stop)
+        kw = {t: s if isinstance(s, dict) else {"stall": s} for t, s in (others or {}).items()}
+        c = Cut(self, ev, cut_at, killed, name=name, others={t: load(0.25, 0.008, 8.0, **k)[0] for t, k in kw.items()})
+        return c, c.window(rows), c.out.getvalue()
+
+    def test_a_stall_every_tenant_met_at_once_is_the_nodes(self):
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": (4.0, 5.2), "c": (4.0, 5.2), "d": (4.0, 5.2)})
+        # It judges nothing: the late sync fails the cut as before.
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("NODE cut 1 plain /t/a: its longest wait 1230 ms between pages 16 and 17, 3.978 to 5.208 s into its load", out)
+        self.assertIn("3 of 3 past 350 ms", out)
+        self.assertIn("every tenant's syncs late at once", out)
+
+    def test_a_stall_this_tenant_met_alone_is_its_own(self):
+        # `b` stalls as long, but two seconds later: no gap of its over `a`'s.
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": (6.0, 7.2), "c": None, "d": None})
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertIn("b 258, c 258, d 258 ms, 0 of 3 past 350 ms", out)
+        self.assertIn("this tenant's alone", out)
+
+    def test_another_tenant_stalled_over_it_is_named(self):
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": (6.0, 7.2), "c": (4.0, 5.2), "d": None})
+        self.assertIn("1 of 3 past 350 ms", out)
+        self.assertIn(": c late with it", out)
+
+    def test_another_tenant_with_no_write_waiting_is_not_late(self):
+        # `b` wrote nothing over `a`'s stall and `c` began again inside it,
+        # their syncers on time: the gaps between their pages, 1.5 and 1.0 s,
+        # are idle, as a tenant's own are (`GAP_CEILING`), and only `d`'s
+        # stalled sync is late with `a`'s.
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": {"pause": (3.75, 5.5)}, "c": {"pause": (3.75, 4.9)}, "d": (4.0, 5.2)})
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("b 0, c 258, d 1230 ms, 1 of 3 past 350 ms", out)
+        self.assertIn(": d late with it", out)
+
+    def test_a_wait_past_the_interval_and_a_median_sync_is_late(self):
+        # One sync of `b`'s 150 ms slower than its own: within the window's
+        # 650 ms and the ceiling, and a sync late over the same instant.
+        c, bad, out = self.cut(stall=(4.0, 5.2), others={"b": {"slow": {4.5: 0.158}}, "c": None, "d": None})
+        self.assertIn("b 408, c 258, d 258 ms, 1 of 3 past 350 ms", out)
+        self.assertIn(": b late with it", out)
+
+    def test_a_wait_to_the_cut_is_read_too(self):
+        # `a`'s syncer and `b`'s and `c`'s stopped 1.5 s before the cut.
+        c, bad, out = self.cut(stop=6.5, others={"b": {"stop": 6.5}, "c": {"stop": 6.5}, "d": None})
+        self.assertIn("its longest wait 1700 ms from the last page to the cut", out)
+        self.assertIn("b 1700, c 1700, d 258 ms, 2 of 3 past 350 ms", out)
+        self.assertIn(": b and c late with it", out)
+
+    def test_another_tenants_torn_events_end_no_check(self):
+        # `c`'s load was killed in the middle of a line. The line says what
+        # it could not read, and the check goes on to its verdict's lines.
+        ev, rows, cut_at, killed = load(0.25, 0.008, 8.0, stall=(4.0, 5.2))
+        c = Cut(self, ev, cut_at, killed, name="a", others={"c": load(0.25, 0.008, 8.0)[0]})
+        with open(os.path.join(c.check.args.state, f"events-{CUT}-c.jsonl"), "a") as f:
+            f.write('{"ev": "durable", "sent": 17')
+        bad = c.window(rows)
+        out = c.out.getvalue()
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("NODE cut 1 plain /t/a: the other tenants' events not read (JSONDecodeError", out)
+        self.assertIn("WINDOW cut 1 plain /t/a", out)
+
+    def test_no_node_line_within_the_bound_nor_for_a_file(self):
+        # Its syncs on time, whatever the others met; a file's check reads
+        # no other events, a stall of its own or not.
+        c, bad, out = self.cut(others={"b": (4.0, 5.2), "c": (4.0, 5.2), "d": None})
+        self.assertEqual(bad, [], out)
+        self.assertNotIn("NODE", out)
+        c, bad, out = self.cut(stall=(4.0, 5.2), name="")
+        self.assertTrue(has(bad, "a late sync: 1 gap(s)"), bad)
+        self.assertNotIn("NODE", out)
+
+
 class MidWrite(unittest.TestCase):
     def test_a_cut_with_a_write_in_flight_passes(self):
         ev, _, cut_at, killed = load(0.25, 0.008, 3.0)
@@ -494,6 +591,61 @@ class Always(unittest.TestCase):
         self.assertIn("LOST 40 acknowledged writes gone, answered 1000 to 610 ms before the cut", out)
         self.assertIn("LOST 60 acknowledged writes answered after the oldest gone one are there, the last answered 10 ms before the cut", out)
         self.assertIn("LOST compact q=10001 sent 1100 ms before the cut, answered 500 ms before it: 40 gone writes answered while it ran, 0 after its answer", out)
+
+    def test_rewrites_taken_alone_are_said(self):
+        # One churn document rewritten every 10 ms, the cut keeping the
+        # version answered with the compact: its 59 later rewrites are gone,
+        # a finding on the version it holds, where `gone` is never reached;
+        # the version it holds was answered before them.
+        cut_at, base = T0 + 3.0, CUT * client.BASE
+        ev = [{"ev": "start", "cut": CUT, "t": T0}]
+        for n in range(1, 300):
+            ev.append({"ev": "send", "op": "c", "q": n, "id": 7, "v": base + n, "t": T0 + n / 100 - 0.0003})
+            ev.append({"ev": "ack", "op": "c", "q": n, "status": 200, "seq": None, "t": T0 + n / 100})
+        ev.append({"ev": "send", "op": "c", "q": 300, "id": 7, "v": base + 300, "t": cut_at + 0.001})
+        ev.append({"ev": "send", "op": "k", "q": 10_001, "n": 1, "t": T0 + 2.0})
+        ev.append({"ev": "ack", "op": "k", "q": 10_001, "status": 200, "seq": None, "t": T0 + 2.4})
+        c = Cut(self, ev, cut_at, cut_at + 0.002, sync_ms=0)
+        c.check.s = Rows([], churn=[{"id": 7, "v": base + 240, "p": client.text("c", 7, base + 240, n=client.CHURN_LEN)}])
+        bad = c(c.check.describe_load, c.check.docs, c.check.churn, c.check.answered)
+        out = c.out.getvalue()
+        self.assertEqual(bad, [f"churn 7 holds version {base + 240}, and only ['{base + 299}', '{base + 300}'] may be there"])
+        self.assertIn(f"LOST 59 acknowledged writes gone, answered 590 to 10 ms before the cut: the oldest churn 7 version {base + 241} (q=241)", out)
+        self.assertIn(f"LOST no acknowledged write answered after the oldest gone one is there; the last there was answered 600 ms before the cut: churn 7 version {base + 240} (q=240)", out)
+        self.assertIn("LOST compact q=10001 sent 1000 ms before the cut, answered 600 ms before it: 0 gone writes answered while it ran, 59 after its answer", out)
+
+    def spills(self, ev, held, *spills):
+        """`spills` sent and answered (None: in flight) at their seconds into
+        the load, after `ev`'s; the spill's 40 documents at the `held`th."""
+        base = CUT * client.BASE
+        for n, (sent, done) in enumerate(spills, 1):
+            ev.append({"ev": "send", "op": "x", "q": 20_000 + n, "v": base + n, "t": T0 + sent})
+            if done is not None:
+                ev.append({"ev": "ack", "op": "x", "q": 20_000 + n, "status": 200, "seq": None, "t": T0 + done})
+        v = base + held
+        return [{"id": i, "v": v, "p": client.text("x", i, v, n=client.SPILL_LEN)} for i in range(1, client.SPILL_DOCS + 1)]
+
+    def test_a_spill_taken_is_said(self):
+        ev, rows, cut_at, killed = always(2.4, compacts=())
+        spill = self.spills(ev, 1, (1.0, 1.5), (2.0, 2.5), (2.8, None))
+        c = Cut(self, ev, cut_at, killed, sync_ms=0)
+        c.check.s = Rows(rows, spill=spill)
+        bad = c(c.check.describe_load, c.check.docs, c.check.spill, c.check.answered)
+        out = c.out.getvalue()
+        self.assertTrue(has(bad, "the spill holds version 10000001, and only ['10000002', '10000003'] may be there"), bad)
+        self.assertIn("LOST 61 acknowledged writes gone, answered 600 to 10 ms before the cut", out)
+        self.assertIn("LOST spill q=20002 sent 1000 ms before the cut, answered 500 ms before it: 11 gone writes answered while it ran, 50 after its answer", out)
+
+    def test_a_spill_kept_after_writes_gone_is_said(self):
+        # Not a prefix: the spill answered after the oldest gone write is
+        # there.
+        ev, rows, cut_at, killed = always(2.4, compacts=())
+        spill = self.spills(ev, 2, (1.0, 1.5), (2.0, 2.5), (2.8, None))
+        c = Cut(self, ev, cut_at, killed, sync_ms=0)
+        c.check.s = Rows(rows, spill=spill)
+        c(c.check.describe_load, c.check.docs, c.check.spill, c.check.answered)
+        self.assertIn("LOST 1 acknowledged writes answered after the oldest gone one are there, the last answered 500 ms "
+                      "before the cut: spill version 10000002 (q=20002)", c.out.getvalue())
 
     def test_a_cut_that_kept_every_acknowledged_write_says_nothing_lost(self):
         bad, out = self.check(*always(9.0))

@@ -66,7 +66,15 @@ replica holds nothing the primary lost, and was near the tip when the
 primary went (`STANDBY_LAG`), the acknowledged writes it lacked counted:
 what a promotion at the cut would have lost -- then waits for the replica
 to reach the primary and finds the two the same. With `--sync-ms` too, a
-node under `--sync <ms>`: each tenant held to its window as a file is.
+node under `--sync <ms>`: each tenant held to its window as a file is. A
+tenant whose longest wait for a page passed the window's bound reads the
+other tenants' pages and answers from their events beside its own: a
+`NODE` line gives each one's longest wait for a page over the same instant,
+by the rule its own are read by, telling a stall every tenant met at once
+-- each has a file and a sync thread of its own, so what held them is
+beneath them -- from one tenant's own (`Check.node`). It judges
+nothing, and is there because a guest's check ends at its first failed
+verdict, the tenants after it unjudged.
 
     python3 test_client.py   # the check's own tests, Check.window's among them
 """
@@ -78,6 +86,7 @@ import http.client
 import json
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -516,6 +525,63 @@ def events(args, cut):
     return out
 
 
+def placed(pages, sent, acked):
+    """Each acknowledged write's answer and the page that handed it
+    over: (the index of the first page reaching the change it landed as,
+    or the number of pages if none did, the time of its answer)."""
+    nexts = [p["next"] for p in pages]
+    for q, e in acked.items():
+        seq = e.get("seq")
+        if seq is None or sent[q]["op"] == "k":
+            continue
+        yield bisect.bisect_left(nexts, seq), e["t"]
+
+
+def waiting(pages, sent, acked):
+    """When an acknowledged write began to wait for each page: for page
+    k, the earliest answer of a write it or a later page handed over --
+    one the page before it had not -- and last, of a write no page had
+    handed over at the cut; None where no such write was answered."""
+    first = [None] * (len(pages) + 1)
+    for k, t in placed(pages, sent, acked):
+        if first[k] is None or t < first[k]:
+            first[k] = t
+    for k in range(len(pages) - 1, -1, -1):
+        if first[k + 1] is not None and (first[k] is None or first[k + 1] < first[k]):
+            first[k] = first[k + 1]
+    return first
+
+
+def stretched(ats, first, cut):
+    """Each stretch a write may wait through for a page -- to the first,
+    between two, from the last to the cut, the pages' times `ats` -- as
+    (its start, or None for the first; its end; when the first acknowledged
+    write that waited through it was answered, from `waiting`; where it
+    is; where it is from that write)."""
+    if not ats:
+        return [(None, cut, first[0], None, "from the first acknowledged write to the cut")]
+    out = [(None, ats[0], first[0], None, "from the first acknowledged write to the first page")]
+    out += [
+        (x, y, first[i], f"between pages {i} and {i + 1}", f"between pages {i} and {i + 1}, from the first acknowledged write after page {i}")
+        for i, (x, y) in enumerate(zip(ats, ats[1:]), 1)
+    ]
+    out.append((ats[-1], cut, first[-1], "from the last page to the cut", "from the first acknowledged write after the last page to the cut"))
+    return out
+
+
+def wait_in(stretch):
+    """How long an acknowledged write waited through a stretch for its page,
+    from the later of the stretch's start and the first such write's answer
+    -- a server with nothing to sync hands no page over -- as (how long,
+    where, from, to), or None where no acknowledged write waited through it:
+    the wait `GAP_CEILING` bounds."""
+    start, end, w, whole, after = stretch
+    if w is None or w >= end:
+        return None
+    lo, where = (w, after) if start is None or w > start else (start, whole)
+    return (end - lo, where, lo, end)
+
+
 def by_id(rows):
     return {r["id"]: r for r in rows}
 
@@ -578,9 +644,11 @@ class Check:
         self.lost = []
         # Acknowledged writes the cut kept: (the change it landed as, what).
         self.kept = []
-        # Under `--sync always`, the acknowledged writes the cut took, each a
-        # finding, and those it kept: (when its answer came, q, what), for
-        # `answered` to set against the compacts and spills around the cut.
+        # Under `--sync always`, the acknowledged writes the cut took -- each
+        # a finding, or a rewrite or a spill after the version a finding
+        # refused (`took`) -- and those it kept: (when its answer came, q,
+        # what), for `answered` to set against the compacts and spills
+        # around the cut.
         self.gone_acked = []
         self.kept_acked = []
 
@@ -719,43 +787,18 @@ class Check:
         any write in flight (`window` checks them against its bound)."""
         return self.handover()[1]
 
-    def placed(self):
-        """Each acknowledged write's answer and the page that handed it
-        over: (the index of the first page reaching the change it landed as,
-        or the number of pages if none did, the time of its answer)."""
-        nexts = [p["next"] for p in self.pages]
-        for q, e in self.acked.items():
-            seq = e.get("seq")
-            if seq is None or self.sent[q]["op"] == "k":
-                continue
-            yield bisect.bisect_left(nexts, seq), e["t"]
-
     def handover(self):
         """How long each acknowledged write took to reach the disk, from its
         answer to the first page reaching the change it landed as (unsorted),
         and how many no page had reached when the cut came."""
         lags = []
         unsynced = 0
-        for k, t in self.placed():
+        for k, t in placed(self.pages, self.sent, self.acked):
             if k == len(self.pages):
                 unsynced += 1
             else:
                 lags.append(max(0.0, self.pages[k]["at"] - t))
         return lags, unsynced
-
-    def waiting(self):
-        """When an acknowledged write began to wait for each page: for page
-        k, the earliest answer of a write it or a later page handed over --
-        one the page before it had not -- and last, of a write no page had
-        handed over at the cut; None where no such write was answered."""
-        first = [None] * (len(self.pages) + 1)
-        for k, t in self.placed():
-            if first[k] is None or t < first[k]:
-                first[k] = t
-        for k in range(len(self.pages) - 1, -1, -1):
-            if first[k + 1] is not None and (first[k] is None or first[k + 1] < first[k]):
-                first[k] = first[k + 1]
-        return first
 
     def in_flight(self):
         """The writes in flight at the cut: sent no later than the host's
@@ -870,6 +913,7 @@ class Check:
             allowed = versions[floor:]
             if v not in allowed:
                 self.fail(f"churn {i} holds version {v}, and only {sorted(map(str, allowed))} may be there")
+                self.took(mine, versions, v, f"churn {i}")
                 continue
             at = versions.index(v, floor)
             for e in mine[at:]:
@@ -903,6 +947,7 @@ class Check:
         v = rows[0].get("v") if rows else None
         if v not in allowed:
             self.fail(f"the spill holds version {v}, and only {sorted(map(str, allowed))} may be there")
+            self.took(mine, versions, v, "spill")
         else:
             at = versions.index(v, floor)
             for e in mine[at:]:
@@ -914,6 +959,24 @@ class Check:
                 self.fail(f"spill {r['id']} version {r.get('v')} is not whole")
         print(f"SPILL version {v}, all {len(rows)} documents of {SPILL_LEN >> 10} KiB whole; may be {sorted(map(str, allowed))}")
         return v
+
+    def took(self, mine, versions, v, what):
+        """One writer's versions of a document -- a churn document, the
+        spill -- held at one older than the last acknowledged: one finding,
+        the version refused, and `gone` never reached. Under `--sync always`
+        each acknowledged write after the version it holds is one the cut
+        took, and the one it holds one it kept, for the `LOST` lines
+        (`answered`): run 47655139461's fourth cut took 19 rewrites among
+        its 74 writes, and its lines counted 55. A version none of these
+        wrote places nothing; none there, the cut took every write."""
+        if self.sync or (v is not None and v not in versions):
+            return
+        at = versions.index(v) if v in versions else 0
+        for e in mine[at:]:
+            if e["q"] in self.acked:
+                self.gone_acked.append((self.acked[e["q"]]["t"], e["q"], f"{what} version {e['v']}"))
+        if at > 0:
+            self.kept_ack(mine[at - 1], f"{what} version {v}")
 
     def idem(self):
         committed = set(self.state["idem"])
@@ -1075,23 +1138,20 @@ class Check:
         # Each stretch a write may wait through -- to the first page, between
         # two, from the last to the cut -- counted from the later of its start
         # and the first acknowledged write that waited through it, if any did.
-        first = self.waiting()
+        first = waiting(self.pages, self.sent, self.acked)
         if first[0] is None and any(self.sent[q]["op"] != "k" for q in self.acked):
             self.rig("no acknowledged write was answered with its change (`Fennec-Seq`): nothing to hold the syncs to")
-        stretches = [(None, ats[0], first[0], None, "from the first acknowledged write to the first page")]
-        stretches += [
-            (x, y, first[i], f"between pages {i} and {i + 1}", f"between pages {i} and {i + 1}, from the first acknowledged write after page {i}")
-            for i, (x, y) in enumerate(zip(ats, ats[1:]), 1)
-        ]
-        stretches.append((ats[-1], cut, first[-1], "from the last page to the cut", "from the first acknowledged write after the last page to the cut"))
+        # (how long, where, from, to): each stretch's wait and its instant.
         spans = []
         idle = []
-        for start, end, w, whole, after in stretches:
-            if w is not None and w < end:
-                spans.append((end - w, after) if start is None or w > start else (end - start, whole))
+        for stretch in stretched(ats, first, cut):
+            start, end, w, whole, _ = stretch
+            span = wait_in(stretch)
+            if span:
+                spans.append(span)
             if start is not None and end - start > GAP_CEILING and (w is None or (w > start and end - w <= GAP_CEILING)):
                 idle.append((end - start, end - w if w is not None and w < end else 0.0, whole))
-        longest = max(spans, default=(0.0, "no acknowledged write waited for a page"))
+        longest = max(spans, default=(0.0, "no acknowledged write waited for a page", None, None))
         late = [s for s in spans if s[0] > GAP_CEILING]
         if late:
             self.fail(
@@ -1128,6 +1188,15 @@ class Check:
                 f"IDLE {len(idle)} gap(s) past the ceiling that no acknowledged write waited through whole, "
                 f"the longest {g * 1000:.0f} ms {where}, of which one waited {waited * 1000:.0f} ms"
             )
+        if a.name and longest[0] > bound:
+            # The line judges nothing, so nothing of another tenant's file
+            # ends this tenant's check: a load killed in the middle of a
+            # line leaves it torn, and the lines after this one are the
+            # cut's verdict.
+            try:
+                self.node(longest)
+            except (OSError, ValueError, KeyError) as e:
+                print(f"NODE cut {a.cut} {a.label} {a.prefix}: the other tenants' events not read ({type(e).__name__}: {e})")
         lost = sorted(self.lost, key=lambda x: x[0])
         span = cut - lost[0][0] if lost else 0.0
         when = f"{span * 1000:.0f} ms before it" if span >= 0 else f"{-span * 1000:.0f} ms after it was noted"
@@ -1155,6 +1224,60 @@ class Check:
                 )
             else:
                 print(f"LOST a prefix kept: every acknowledged write gone landed after change {last[0]}, the last kept")
+
+    def node(self, longest):
+        """The NODE line: over `longest`, the stretch this tenant waited
+        longest through for a page -- (how long, where, from, to) on the
+        host's clock -- each other tenant of the node's longest wait for a
+        page over it, read from the events its load wrote beside this one's
+        by the rule this tenant's own are read by (`wait_in`): from the later
+        of the page before and the first acknowledged write that page had
+        not handed over. A tenant with no write waiting hands no page over,
+        so a raw gap between its pages would read its idle stretch as a
+        stalled sync -- run 47567460066's tenant `d`, its first two pages
+        1 304 ms apart and its first write answered a second into its load.
+        A wait past the interval and a median sync's own time
+        (`SYNC_MEDIAN`), longer than pages come at the median, is a sync of
+        that tenant's late over the same instant. Each tenant has a file and
+        a sync thread of its own, so a stall in every tenant at once was
+        held beneath them -- the guest's disk, its journal or the host --
+        and one in this tenant alone in its own path. A guest's check ends
+        at its first failed verdict, which left run 47588473610's other
+        tenants unjudged at the cut that failed; this line is read from
+        their events, and judges nothing."""
+        a = self.args
+        _, where, lo, hi = longest
+        mine = os.path.basename(named(a, "events", a.cut))
+        others = {}
+        for f in sorted(os.listdir(a.state)):
+            m = re.fullmatch(rf"events-{a.cut}-(\w+)\.jsonl", f)
+            if not m or f == mine:
+                continue
+            with open(os.path.join(a.state, f)) as fh:
+                ev = [json.loads(line) for line in fh if line.strip()]
+            pages = sorted((e for e in ev if e["ev"] == "durable"), key=lambda e: e["at"])
+            sent = {e["q"]: e for e in ev if e["ev"] == "send"}
+            acked = {e["q"]: e for e in ev if e["ev"] == "ack"}
+            ats = [min(p["at"], self.cut_at) for p in pages]
+            spans = filter(None, map(wait_in, stretched(ats, waiting(pages, sent, acked), self.cut_at)))
+            others[m[1]] = max((s[0] for s in spans if s[2] < hi and s[3] > lo), default=0.0)
+        if not others:
+            return
+        late = [n for n, g in others.items() if g > self.sync + SYNC_MEDIAN]
+        start = next((e["t"] for e in self.ev if e["ev"] == "start"), lo)
+        gaps = ", ".join(f"{n} {g * 1000:.0f}" for n, g in others.items())
+        if len(late) == len(others):
+            said = "every tenant's syncs late at once"
+        elif late:
+            said = f"{' and '.join(late)} late with it"
+        else:
+            said = "this tenant's alone"
+        print(
+            f"NODE cut {a.cut} {a.label} {a.prefix}: its longest wait {longest[0] * 1000:.0f} ms {where}, "
+            f"{lo - start:.3f} to {hi - start:.3f} s into its load; the other tenants' longest waits for a page over it "
+            f"{gaps} ms, {len(late)} of {len(others)} past {(self.sync + SYNC_MEDIAN) * 1000:.0f} ms (the interval and a "
+            f"median sync's own time): {said}"
+        )
 
     def replica_before(self):
         """The replica as the cut left it (`replica`), held to the primary as

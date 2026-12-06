@@ -578,7 +578,10 @@ class Held(unittest.TestCase):
             [
                 "VERIFY HELD: 2 writes up to the log's last flush (entry 3 of 4 whole, 1 flushes) leave 12 sectors "
                 "(0.0 MB) the image must hold; every one is there; 0 sectors written again after the flush differ, "
-                "as they may"
+                "as they may, holding a write logged after it",
+                "UNFLUSHED 1 writes logged after the last flush: 0 on the image whole, 0 in part, 1 not at all",
+                "UNFLUSHED disk sector 200 +2: entry 4, the 1st write from the log's end: 0 of the 2 sectors it "
+                "wrote last on the image",
             ],
         )
 
@@ -595,7 +598,9 @@ class Held(unittest.TestCase):
                       "1 flushes after them: 0 runs hold bytes newer than the log, a write in flight at the kill, and 1 "
                       "only older ones, a flushed write missing;", lines[0])
         self.assertEqual(lines[1:], ["DIFFER disk sector 8 +8: last written by entry 3 (the 1st write from the log's "
-                                     "end, 1 flushes after it); the image holds earlier: missing"])
+                                     "end, 1 flushes after it); the image holds earlier: missing",
+                                     "UNFLUSHED 0 writes logged after the last flush: 0 on the image whole, 0 in part, "
+                                     "0 not at all"])
 
     def test_a_write_after_the_last_flush_may_be_there_or_not(self):
         path = self.log(write(8, 8, 1), FLUSH, write(8, 4, 2))
@@ -631,6 +636,7 @@ class Held(unittest.TestCase):
         out, status = self.held(path, image((8, 2, 0)))
         self.assertEqual(status, 0, out)
         self.assertIn("2 differ (2 zeros)", out)
+        self.assertIn("2 differ (2 before)", self.held(path, image((8, 2, 0)), base=image((8, 2, 0)))[0])
 
     def test_a_log_that_ends_inside_its_last_entry(self):
         """The entry the kill cut short covers its sectors as a write after
@@ -638,8 +644,17 @@ class Held(unittest.TestCase):
         path = self.log(write(8, 8, 1), FLUSH, head(8, 8, 0) + data(2, 3))
         out, status = self.held(path, image((8, 8, 1), (8, 3, 2)))
         self.assertEqual(status, 0, out)
-        self.assertIn("3 sectors written again after the flush differ, as they may; the log ends inside its last "
-                      "entry", out)
+        self.assertIn("3 sectors written again after the flush differ, as they may, holding a write logged after it; "
+                      "the log ends inside its last entry", out)
+        self.assertIn("UNFLUSHED 1 writes logged after the last flush: 1 on the image whole, 0 in part, 0 not at all",
+                      out)
+        # Past its data in the log, what the entry wrote is not known: any
+        # bytes there may be it.
+        out, status = self.held(path, image((8, 8, 1), (8, 2, 2), (11, 5, 7)))
+        self.assertEqual(status, 0, out)
+        self.assertIn("7 sectors written again after the flush differ, as they may", out)
+        self.assertIn("UNFLUSHED disk sector 8 +3: the entry the log ends inside: 2 of the 3 sectors it wrote last on "
+                      "the image", out)
 
     def test_how_far_back_a_missing_write_was_flushed(self):
         """Three flushes after it: no order the guest asked in explains it."""
@@ -685,6 +700,71 @@ class Held(unittest.TestCase):
                       "after it); the image holds before: missing", out)
         self.assertIn("DIFFER disk sector 16 +8: last written by entry 2 (the 1st write from the log's end, 1 flushes "
                       "after it); the image holds other: newer than the log", out)
+
+    def test_a_sector_written_again_holds_one_of_its_writes(self):
+        """Written before the flush and again after it, a sector may hold
+        either write, or bytes newer than the log; what the disk held before
+        the boot is the flushed write gone. As it was, any bytes there were
+        excused unread."""
+        path = self.log(write(100, 8, 1), FLUSH, write(100, 8, 2))
+        for disk in (image((100, 8, 1)), image((100, 8, 2)), image((100, 8, 9))):
+            out, status = self.held(path, disk, base=image())
+            self.assertEqual(status, 0, out)
+        out, status = self.held(path, image(), base=image())
+        self.assertEqual(status, 1, out)
+        self.assertIn("8 differ (8 before) in 1 runs", out)
+        self.assertIn("0 sectors written again after the flush differ, as they may", out)
+        self.assertIn("DIFFER disk sector 100 +8: last written by entry 1 (the 2nd write from the log's end, 1 flushes "
+                      "after it); the image holds before: missing", out)
+
+    def test_a_sector_the_overlay_does_not_hold_is_missing_beside_newer_ones(self):
+        """No write of the boot, logged or in flight, landed where the
+        overlay holds nothing: a run with one such sector is missing,
+        whatever its others hold. Without the map, the run reads newer."""
+        path = self.log(write(8, 16, 1), FLUSH, write(40, 4, 2))
+        for top in ({"depth": 1, "present": True}, {"depth": 0, "present": False}):
+            mapped = [dict(top, start=0, length=16 * S),
+                      {"start": 16 * S, "length": (DISK - 16) * S, "depth": 0, "present": True}]
+            out, status = self.held(path, image((16, 8, 9)), base=image(), mapped=mapped)
+            self.assertEqual(status, 1, out)
+            self.assertIn("16 differ (8 before, 8 other) in 1 runs", out)
+            self.assertIn("0 runs hold bytes newer than the log, a write in flight at the kill, and 0 only older ones, "
+                          "a flushed write missing, and 1 newer in part over sectors the overlay does not hold, missing "
+                          "all the same", out)
+            self.assertIn("DIFFER disk sector 8 +16: last written by entry 1 (the 2nd write from the log's end, 1 "
+                          "flushes after it); the image holds before and other: missing, 8 of its sectors where the "
+                          "overlay holds nothing; 16 sectors from the nearest write after the flush; the map's depth "
+                          "there ", out)
+            # One sector of sixteen beneath the overlay: missing all the same.
+            out, status = self.held(path, image((9, 15, 9)), base=image(), mapped=mapped)
+            self.assertEqual(status, 1, out)
+        out, status = self.held(path, image((16, 8, 9)), base=image())
+        self.assertEqual(status, 0, out)
+
+    def test_what_a_kill_left_of_the_writes_after_the_flush(self):
+        """Runs 47693121692 and 47695812371: a write of NTFS's log after the
+        flush, its last sectors in a cluster the overlay did not hold, beside
+        writes after it on the image -- no disk replay.py rebuilds. Each
+        write by the sectors it wrote last; a reading, not the verdict."""
+        path = self.log(write(8, 8, 1), FLUSH, write(100, 16, 2), write(100, 2, 3), write(300, 4, 4))
+        mapped = [{"start": 0, "length": 105 * S, "depth": 0, "present": True},
+                  {"start": 105 * S, "length": 23 * S, "depth": 5, "present": True},
+                  {"start": 128 * S, "length": (DISK - 128) * S, "depth": 0, "present": True}]
+        disk = image((8, 8, 1), (100, 2, 3), (102, 3, 2), (300, 4, 9))
+        out, status = self.held(path, disk, base=image(), mapped=mapped)
+        self.assertEqual(status, 0, out)
+        self.assertIn("\nUNFLUSHED 3 writes logged after the last flush: 1 on the image whole, 1 in part, 1 not at all; "
+                      "11 of their sectors not on it where the overlay holds nothing\n", out)
+        lines = [line for line in out.splitlines() if line.startswith("UNFLUSHED disk")]
+        self.assertEqual(lines, [
+            "UNFLUSHED disk sector 300 +4: entry 5, the 1st write from the log's end: 0 of the 4 sectors it wrote last "
+            "on the image, 0 of the rest where the overlay holds nothing",
+            "UNFLUSHED disk sector 100 +16: entry 3, the 3rd write from the log's end: 3 of the 14 sectors it wrote "
+            "last on the image, 11 of the rest where the overlay holds nothing",
+        ])
+        out, status = self.held(path, disk, base=image())
+        self.assertIn("\nUNFLUSHED 3 writes logged after the last flush: 1 on the image whole, 1 in part, 1 not at "
+                      "all\n", out)
 
     def test_the_latest_runs_first(self):
         path = self.log(write(8, 1, 1), FLUSH, write(20, 1, 2), FLUSH)
