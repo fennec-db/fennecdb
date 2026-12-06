@@ -565,6 +565,8 @@ class Held(unittest.TestCase):
             status = verify.main(argv)
         for d in servers:
             d.join(10)
+            # Each export let go of: qemu-nbd ends with its one client.
+            self.assertFalse(d.is_alive(), "verify.py left an export connected")
         return out.getvalue(), status
 
     def test_every_write_before_the_last_flush_is_held(self):
@@ -672,7 +674,14 @@ class Held(unittest.TestCase):
             f.write(write(8, 1, 1))
         out, status = self.held(os.path.join(self.dir.name, "empty.bin"), image())
         self.assertEqual(status, 0, out)
-        self.assertIn("VERIFY HELD: no flush in the log", out)
+        self.assertEqual(out.splitlines(), ["VERIFY HELD: no flush in the log (0 entries whole): the image owes it nothing"])
+
+    def test_what_the_image_owes_lies_in_disk_order(self):
+        """Each piece the part of a write no later write before the flush
+        covers, its data where that part lies in the log: read in the
+        image's order, one read for pieces end to end."""
+        _, es, _, _, end = replay.plan(self.log(write(12, 8, 2), write(8, 8, 1), write(10, 2, 3), FLUSH), DISK)
+        self.assertEqual(verify.owed(es, end), [(8, 2, 1, 11), (10, 2, 2, 20), (12, 4, 1, 15), (16, 4, 0, 6)])
 
     def test_a_log_it_cannot_walk_is_the_rigs(self):
         path = self.log(write(8, 1, 1), FLUSH, data(7, 1))
@@ -740,6 +749,8 @@ class Bodies(unittest.TestCase):
                     "BAD docs 40000009 was acknowledged and is gone\n"
                     "BAD batch 40000001 was acknowledged and is gone\n"
                     "BAD churn 7 holds version None, and only ['40000003'] may be there\n"
+                    "BAD churn 9 version 40000004 was acknowledged and is gone\n"
+                    "BAD batch 40000002 was acknowledged and is gone\n"
                     "VERDICT cut 4 plain FAIL: 5 violations\n")
         events = os.path.join(d, "events.jsonl")
         with open(events, "w") as f:
@@ -755,7 +766,9 @@ class Bodies(unittest.TestCase):
             "BODY docs 40000009: in no entry of the log",
             "BODY batch 40000001: in 1 entries before the log's last flush, the last entry 1 (2 flushes after it)",
             "BODY churn 7 version 40000003: in 1 entries before the log's last flush, the last entry 3 (1 flushes after it)",
-            "BODIES of the 5 gone writes the check names: 3 in the log ahead of its last flush, 1 after it only, 1 in no entry",
+            "BODY churn 9 version 40000004: in no entry of the log",
+            "BODY batch 40000002: its documents are not in the load's events",
+            "BODIES of the 7 gone writes the check names: 3 in the log ahead of its last flush, 1 after it only, 2 in no entry",
         ])
 
 
@@ -797,6 +810,24 @@ class Tail(unittest.TestCase):
             self.assertEqual([e[1:] for e in tes], [e[1:] for e in es[len(es) - kept + 1 :]], out.getvalue())
             self.assertEqual(cut[1:], (40, 8, 0))
             self.assertIn(f"from entry {len(es) + 2 - kept} of the log's {len(es) + 1} places", out.getvalue())
+
+    def test_a_log_whose_entries_cannot_be_walked_keeps_its_last_bytes(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log, dest = os.path.join(d, "log.bin"), os.path.join(d, "tail.bin")
+        with open(log, "wb") as f:
+            f.write(superblock(2) + write(8, 2, 1) + data(7, 6))
+        old = verify.TAIL_BYTES
+        verify.TAIL_BYTES = 4 * S
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(verify.main(["tail", log, dest]), 0)
+        finally:
+            verify.TAIL_BYTES = old
+        self.assertIn("its last 64 MiB as they lie: its entries could not be walked", out.getvalue())
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), superblock(2) + data(7, 4))
 
 
 if __name__ == "__main__":
