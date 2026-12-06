@@ -21,9 +21,10 @@ use crate::http::{Request, Response};
 use std::net::IpAddr;
 
 mod deflate;
-// The studio's identity bytes, for a client taking no gzip: the binaries
-// serving it carry an inflater, the shell none.
-#[cfg(any(feature = "studio", test))]
+// The studio's identity bytes, for a client taking no gzip
+// (`studio::Studio::identity`): compiled without the `studio` feature too,
+// as `studio.rs` is, and linked only into the binaries that serve one -- the
+// shell, which builds no `Studio`, carries none of it.
 pub(crate) mod inflate;
 
 pub use deflate::{compress, crc32, Stream};
