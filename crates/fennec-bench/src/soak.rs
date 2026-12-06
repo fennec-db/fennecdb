@@ -93,12 +93,15 @@ use std::time::{Duration, Instant};
 /// time, the interval, and the next one's lock and `write`. So it is in
 /// the kernel within the interval and two syncs' own time -- the window the
 /// power-cut rig holds a cut to (`.github/power-cut/client.py`: 250 ms and
-/// two syncs' own time, `SYNC_OWN` 200 ms, 650 ms), which also covers the
-/// second sync's fsync a kill does not need. A write answered earlier than
-/// that before a kill must be there after it.
+/// two syncs' own time, `SYNC_OWN` 200 ms with the guest's disk in the
+/// host's memory, 650 ms), which also covers the second sync's fsync a kill
+/// does not need. A write answered earlier than that before a kill must be
+/// there after it.
 ///
-/// The rig measured `SYNC_OWN` on a GitHub runner with no compact running;
-/// the soak kills on Docker Desktop's disk, every third kill in a compact,
+/// The rig measured `SYNC_OWN` with its guest's disk in a GitHub runner's
+/// memory and no compact running -- on the runner's own disk it gives a
+/// sync 750 ms (docs/design/durability.md, *Whose time a sync's is*); the
+/// soak kills on Docker Desktop's disk, every third kill in a compact,
 /// and a write behind is passed over while an fsync holds the disk. So the
 /// bound is a parameter (`--loss-ms`, this its default), and every read
 /// after a kill that shows a write gone names how long before the kill it

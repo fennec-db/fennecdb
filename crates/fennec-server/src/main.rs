@@ -1818,7 +1818,8 @@ fn serve_dir(
         // interval. Synced in turn on this thread, a tenant's sync waited
         // for every one before it and the next for the slowest: two
         // tenants on the power-cut rig handed a write over 772 ms after its
-        // answer, past the 650 ms a file's window holds (run 43696612848).
+        // answer, past the 650 ms the rig's window held them to (run
+        // 43696612848).
         if matches!(sync, SyncPolicy::Interval(_)) {
             tenants.sync_every(sync.tick(), durability::stop_failed)?;
         }
