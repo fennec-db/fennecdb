@@ -118,13 +118,22 @@ const LOAD_BATCH: usize = 1_000;
 /// to one digest).
 const ALPINE: &str =
     "alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf";
+/// The rivals' addresses, on the ports their containers are published on:
+/// PostgreSQL's and MongoDB's Docker picks and are read back
+/// ([`http::published`]), Redis's a port held until its container starts
+/// ([`http::Held`]), since a load restarts it inside the load's time.
 #[cfg(feature = "rivals")]
-const PG_URL: &str = "host=127.0.0.1 port=55433 user=postgres password=fennec dbname=ycsb";
+fn pg_url(port: u16) -> String {
+    format!("host=127.0.0.1 port={port} user=postgres password=fennec dbname=ycsb")
+}
 #[cfg(feature = "rivals")]
-const MONGO_URL: &str = "mongodb://127.0.0.1:27018/?maxPoolSize=64";
-// Apart from `make geo-bench`'s Redis (56379), so the two never meet.
+fn mongo_url(port: u16) -> String {
+    format!("mongodb://127.0.0.1:{port}/?maxPoolSize=64")
+}
 #[cfg(feature = "rivals")]
-const REDIS_URL: &str = "redis://127.0.0.1:56380/";
+fn redis_url(port: u16) -> String {
+    format!("redis://127.0.0.1:{port}/")
+}
 
 // ------------------------------------------------------------ randomness
 
@@ -1224,7 +1233,14 @@ struct Server {
     /// Native: the file the server is started over; in Docker the volume.
     dir: PathBuf,
     docker: bool,
+    /// The port of the server started last: natively one the system picks,
+    /// said on the server's stderr; in Docker `held`'s.
     port: u16,
+    /// In Docker, a port held from before the first start, published at
+    /// each: a load restarts the server inside the load's time, where a
+    /// `docker port` read back would be timed with it. Held again between
+    /// a stop and the next start.
+    held: Option<http::Held>,
     proc: Option<http::Server>,
     image: String,
     /// `--auto-compact off` when the run says so; the server's default
@@ -1248,9 +1264,12 @@ impl Server {
             if !self.auto_compact {
                 args.extend(["--auto-compact", "off"]);
             }
-            self.proc = Some(http::start_fennec(&file, self.port, "ycsb", &args));
+            let server = http::start_fennec(&file, "ycsb", &args);
+            self.port = server.port();
+            self.proc = Some(server);
             return;
         }
+        self.port = self.held.as_mut().unwrap().take();
         let mut run = std::process::Command::new("docker");
         run.args(["run", "-d", "--pull", "never", "--name", &self.container()])
             .args(["-p", &format!("127.0.0.1:{}:8080", self.port)])
@@ -1323,6 +1342,9 @@ impl Server {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
+            if let Some(held) = &mut self.held {
+                held.hold();
+            }
         }
     }
     fn addr(&self) -> String {
@@ -1618,8 +1640,6 @@ const PG_RUN: &[&str] = &[
     "POSTGRES_PASSWORD=fennec",
     "-e",
     "POSTGRES_DB=ycsb",
-    "-p",
-    "127.0.0.1:55433:5432",
     "--shm-size=1g",
     "-v",
     "fennecycsb-pg:/var/lib/postgresql/data",
@@ -1636,13 +1656,7 @@ const PG_RUN: &[&str] = &[
 
 /// MongoDB 8 as it comes: WiredTiger's cache is half the memory less 1 GB.
 #[cfg(feature = "rivals")]
-const MONGO_RUN: &[&str] = &[
-    "-p",
-    "127.0.0.1:27018:27017",
-    "-v",
-    "fennecycsb-mongo:/data/db",
-    "mongo:8",
-];
+const MONGO_RUN: &[&str] = &["-v", "fennecycsb-mongo:/data/db", "mongo:8"];
 
 /// A container started for a system's turn, removed with its volume after,
 /// so that one system's memory is not in the VM beside another's.
@@ -1651,17 +1665,23 @@ struct Container(String);
 
 #[cfg(feature = "rivals")]
 impl Container {
-    fn start(name: &str, args: &[&str]) -> Container {
+    /// The container `fennecycsb-<name>`, its port published as `publish`
+    /// says (`-p`), started from `args`.
+    fn start(name: &str, publish: &str, args: &[&str]) -> Container {
         let c = Container(format!("fennecycsb-{name}"));
         c.remove();
         let st = std::process::Command::new("docker")
-            .args(["run", "-d", "--name", &c.0])
+            .args(["run", "-d", "--name", &c.0, "-p", publish])
             .args(args)
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap();
         assert!(st.success(), "docker run {args:?}");
         c
+    }
+    /// The host port Docker published the container's `port` on.
+    fn published(&self, port: u16) -> u16 {
+        http::published(&self.0, port)
     }
     fn remove(&self) {
         let quiet = |args: &[&str]| {
@@ -2010,11 +2030,10 @@ impl Client for MongoClient {
 /// "a degree of data safety comparable to what PostgreSQL can provide".
 /// It loads with the append-only file fsynced once a second, as
 /// fennec-server loads under `--sync 250`, and `set_mode` sets the mode
-/// over it. Its data in a volume, as PostgreSQL's and MongoDB's are.
+/// over it. Its data in a volume, as PostgreSQL's and MongoDB's are; its
+/// port, `-p`, [`Redis::start`]'s.
 #[cfg(feature = "rivals")]
 const REDIS_RUN: &[&str] = &[
-    "-p",
-    "127.0.0.1:56380:6379",
     "-v",
     "fennecycsb-redis:/data",
     "redis:7",
@@ -2056,6 +2075,10 @@ struct Redis {
     /// the reader's own (`FENNECBENCH_YCSB_REDIS`), which a load empties.
     container: Option<Container>,
     own: bool,
+    /// Its own container's port, held from before the first start and
+    /// the same at every start, each load's inside the load's time:
+    /// published there, never read back from Docker in that time.
+    port: Option<http::Held>,
 }
 
 /// A connection with `TCP_NODELAY`, which redis-rs leaves off unless told:
@@ -2136,6 +2159,14 @@ impl Redis {
     fn connect(&self) -> redis::Connection {
         redis_connect(&self.url)
     }
+    /// Its own container, the last one's removed first.
+    fn start(&mut self) {
+        if let Some(port) = &mut self.port {
+            self.container = None;
+            let publish = format!("127.0.0.1:{}:6379", port.take());
+            self.container = Some(Container::start("redis", &publish, REDIS_RUN));
+        }
+    }
 }
 
 #[cfg(feature = "rivals")]
@@ -2187,8 +2218,7 @@ impl System for Redis {
             // The last load's container and volume go first. The second
             // the new one takes to start is in the load's time, which is
             // tens of seconds at a million records.
-            self.container = None;
-            self.container = Some(Container::start("redis", REDIS_RUN));
+            self.start();
         }
         let mut c = self.connect();
         if !self.own {
@@ -3275,7 +3305,8 @@ fn make_system(name: &str, dir: &Path, cfg: &Config) -> Box<dyn System> {
         "server" | "server-docker" => Box::new(Server {
             dir: dir.to_path_buf(),
             docker: name == "server-docker",
-            port: http::free_port(),
+            port: 0,
+            held: (name == "server-docker").then(http::Held::pick),
             proc: None,
             image: cfg.image.clone(),
             auto_compact: cfg.auto_compact,
@@ -3305,7 +3336,10 @@ fn rival(name: &str, dir: &Path) -> Box<dyn System> {
             // started here and removed with its volume after.
             let (url, container) = match std::env::var("FENNECBENCH_YCSB_PG") {
                 Ok(url) => (url, None),
-                Err(_) => (PG_URL.to_string(), Some(Container::start("pg", PG_RUN))),
+                Err(_) => {
+                    let c = Container::start("pg", "127.0.0.1::5432", PG_RUN);
+                    (pg_url(c.published(5432)), Some(c))
+                }
             };
             let until = Instant::now() + Duration::from_secs(120);
             let mut c = loop {
@@ -3329,10 +3363,10 @@ fn rival(name: &str, dir: &Path) -> Box<dyn System> {
         "mongo" => {
             let (url, container) = match std::env::var("FENNECBENCH_YCSB_MONGO") {
                 Ok(url) => (url, None),
-                Err(_) => (
-                    MONGO_URL.to_string(),
-                    Some(Container::start("mongo", MONGO_RUN)),
-                ),
+                Err(_) => {
+                    let c = Container::start("mongo", "127.0.0.1::27017", MONGO_RUN);
+                    (mongo_url(c.published(27017)), Some(c))
+                }
             };
             let client = mongodb::sync::Client::with_uri_str(url).unwrap();
             let until = Instant::now() + Duration::from_secs(120);
@@ -3357,23 +3391,29 @@ fn rival(name: &str, dir: &Path) -> Box<dyn System> {
             })
         }
         "redis" => {
-            let (url, own) = match std::env::var("FENNECBENCH_YCSB_REDIS") {
-                Ok(url) => (url, false),
-                Err(_) => (REDIS_URL.to_string(), true),
+            let (url, port) = match std::env::var("FENNECBENCH_YCSB_REDIS") {
+                Ok(url) => (url, None),
+                Err(_) => {
+                    let port = http::Held::pick();
+                    (redis_url(port.port()), Some(port))
+                }
             };
+            let own = port.is_some();
             // Started now to say which Redis it is, and again by each load.
-            let container = own.then(|| Container::start("redis", REDIS_RUN));
-            let mut c = redis_connect(&url);
+            let mut r = Redis {
+                url,
+                container: None,
+                own,
+                port,
+            };
+            r.start();
+            let mut c = r.connect();
             eprintln!(
                 "redis: Redis {}, {}",
                 redis_info(&mut c, "server", "redis_version"),
                 redis_info(&mut c, "memory", "mem_allocator")
             );
-            Box::new(Redis {
-                url,
-                container,
-                own,
-            })
+            Box::new(r)
         }
         other => {
             panic!("no system `{other}`: fennec, sqlite, server, server-docker, pg, mongo, redis")
@@ -4351,7 +4391,8 @@ fn heap(cfg: &Config, dim: usize, vectors: u64) {
     let mut srv = Server {
         dir: dir.clone(),
         docker: true,
-        port: http::free_port(),
+        port: 0,
+        held: Some(http::Held::pick()),
         proc: None,
         image: cfg.image.clone(),
         auto_compact: cfg.auto_compact,
@@ -4412,6 +4453,8 @@ fn heap(cfg: &Config, dim: usize, vectors: u64) {
         // leave to the first rows alone.
         let count = if field == "v" { vectors } else { rows };
         srv.start("250");
+        // The port held across the stop, or another where it was taken.
+        let addr = srv.addr();
         let look = container_cgroup(&srv.container());
         let page = metrics_page(&addr).unwrap_or_default();
         let before = metric_sum(page.as_bytes(), "fennec_memory_bytes");

@@ -7302,7 +7302,7 @@ impl Side {
     fn read_restored(&self, id: u64, s: u64, e: u64) -> (Option<u64>, usize) {
         let sh = &self.sh;
         let kit = &self.kit;
-        let port = http::free_port();
+        let restored = format!("{}-restored", kit.name);
         // The run's token, as the requests of this process carry it.
         let (ok, out) = docker_env(
             Duration::from_secs(120),
@@ -7313,11 +7313,11 @@ impl Side {
                 "--pull",
                 "never",
                 "--name",
-                &format!("{}-restored", kit.name),
+                &restored,
                 "--network",
                 &kit.net(),
                 "-p",
-                &format!("127.0.0.1:{port}:8080"),
+                "127.0.0.1::8080",
                 "-v",
                 &format!("{}:/data", kit.volume("backup-data")),
                 "--memory",
@@ -7337,9 +7337,19 @@ impl Side {
             ],
         );
         let mut got = (None, 0);
-        if !ok {
-            sh.note(format!("the restored file's server did not start: {out}"));
-        } else if kit.wait_health(port, Duration::from_secs(300)) {
+        // On a port Docker picks, read back: no figure times it, the
+        // backup's span having ended before (only its log line's seconds
+        // take it in).
+        let port = match ok {
+            true => http::try_published(&restored, 8080, Duration::from_secs(60)),
+            false => Err(out),
+        };
+        if let Err(why) = &port {
+            sh.note(format!("the restored file's server did not start: {why}"));
+        } else if let Some(port) = port
+            .ok()
+            .filter(|&p| kit.wait_health(p, Duration::from_secs(300)))
+        {
             let addr = format!("127.0.0.1:{port}");
             let seq = super::metrics_page(&addr)
                 .map(|p| metric_sum(p.as_bytes(), "fennec_change_sequence"));
@@ -7387,7 +7397,7 @@ impl Side {
         } else {
             sh.note("the restored file's server did not answer within 300 s".into());
         }
-        docker(&["rm", "-f", &format!("{}-restored", kit.name)]);
+        docker(&["rm", "-f", &restored]);
         got
     }
 
@@ -10276,6 +10286,13 @@ fn run(o: &Opts) {
     let http_token = secret();
     // Every request this process sends carries it, the load's first.
     http::bearer(&http_token);
+    // The servers' ports, each held by a listener of this process's until
+    // its container starts (docs/design/conventions.md#ports): a server
+    // killed is started again by `docker start`, inside the restart this
+    // soak times, under clients that keep its address -- and Docker picks
+    // another port at every start of a container that asked it for one.
+    let mut port = http::Held::pick();
+    let mut replica_port = http::Held::pick();
     let bench = Bench(Kit {
         name: o.name.clone(),
         image: o.image.clone(),
@@ -10285,8 +10302,8 @@ fn run(o: &Opts) {
         token: secret(),
         http_token,
         replication_buffer: o.replication_buffer,
-        port: http::free_port(),
-        replica_port: http::free_port(),
+        port: port.port(),
+        replica_port: replica_port.port(),
         keep: Arc::new(AtomicBool::new(false)),
         kept: o.kept.clone(),
         logs: o.logs.clone(),
@@ -10297,6 +10314,7 @@ fn run(o: &Opts) {
     bench.clean();
     let (ok, out) = docker(&["network", "create", &bench.net()]);
     assert!(ok, "docker network create: {out}");
+    port.take();
     bench.start_primary();
     say(format!("{} started", bench.server()));
     assert!(
@@ -10306,6 +10324,7 @@ fn run(o: &Opts) {
     );
     let addr = format!("127.0.0.1:{}", bench.port);
     load(&addr, o);
+    replica_port.take();
     bench.start_replica();
     say(format!("{} started", bench.replica()));
     assert!(

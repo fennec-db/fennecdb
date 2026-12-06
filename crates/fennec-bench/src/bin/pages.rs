@@ -153,9 +153,8 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("pages.fennec");
     fennec_file(&file);
-    let port = http::free_port();
-    let _server = http::start_fennec(&file, port, "pages-bench", &[]);
-    let addr = format!("127.0.0.1:{port}");
+    let _server = http::start_fennec(&file, "pages-bench", &[]);
+    let addr = _server.addr().to_string();
     let mut admin = http::Http::connect(&addr);
     let texts: usize = SIZES.iter().map(|s| ROWS / s).sum();
     println!(
