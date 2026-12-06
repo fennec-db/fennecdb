@@ -180,9 +180,8 @@ fn main() {
         seed(&mut db, orders);
         db.checkpoint().unwrap();
     }
-    let port = http::free_port();
-    let server = http::start_fennec(&file, port, "nearest-bench", &[]);
-    let addr = format!("127.0.0.1:{port}");
+    let server = http::start_fennec(&file, "nearest-bench", &[]);
+    let addr = server.addr().to_string();
     println!("{orders} ready orders over a 20 km city, each claimer {claims} claims within 3 km:");
     // Each round in turns, a fresh seed of points: the orders claimed
     // before stay leased, and the rounds take their nearest from what is

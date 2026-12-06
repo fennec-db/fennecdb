@@ -10,6 +10,9 @@ JAVA=$J/jdk-17.0.20.1+1-jre/Contents/Home/bin/java
 OUT=$S/calib
 mkdir -p $OUT
 idle() { echo "$(date +%T) idle $1 s"; sleep $1; }
+# The host port Docker published a container's port on: each container is
+# published on one Docker picks (docs/design/conventions.md#ports).
+published() { docker port $1 $2/tcp | sed -n '1s/.*://p'; }
 ycsb() { # binding-dir db-class workload threads phase extra...
   local dir=$1 db=$2 wl=$3 t=$4 phase=$5; shift 5
   $JAVA -cp "$J/$dir/lib/*:$J/postgresql.jar" site.ycsb.Client $phase -db $db -P $J/$dir/workloads/$wl \
@@ -18,19 +21,21 @@ ycsb() { # binding-dir db-class workload threads phase extra...
 for sys in pg mongo; do
   docker rm -f -v fennecycsb-$sys >/dev/null 2>&1; docker volume rm -f fennecycsb-$sys >/dev/null 2>&1
   if [[ $sys == pg ]]; then
-    docker run -d --name fennecycsb-pg -e POSTGRES_PASSWORD=fennec -e POSTGRES_DB=ycsb -p 127.0.0.1:55433:5432 --shm-size=1g \
+    docker run -d --name fennecycsb-pg -e POSTGRES_PASSWORD=fennec -e POSTGRES_DB=ycsb -p 127.0.0.1::5432 --shm-size=1g \
       -v fennecycsb-pg:/var/lib/postgresql/data postgres:17 -c shared_buffers=1GB -c effective_cache_size=2GB \
       -c max_wal_size=4GB -c max_connections=200 >/dev/null
     until docker exec fennecycsb-pg psql -U postgres -d ycsb -c 'select 1' >/dev/null 2>&1; do sleep 1; done
-    export FENNECBENCH_YCSB_PG="host=127.0.0.1 port=55433 user=postgres password=fennec dbname=ycsb"
+    P=$(published fennecycsb-pg 5432)
+    export FENNECBENCH_YCSB_PG="host=127.0.0.1 port=$P user=postgres password=fennec dbname=ycsb"
     DIR=ycsb-jdbc-binding-0.17.0; DB=site.ycsb.db.JdbcDBClient
-    PROPS=(-p db.driver=org.postgresql.Driver -p db.url=jdbc:postgresql://127.0.0.1:55433/ycsb -p db.user=postgres -p db.passwd=fennec)
+    PROPS=(-p db.driver=org.postgresql.Driver -p db.url=jdbc:postgresql://127.0.0.1:$P/ycsb -p db.user=postgres -p db.passwd=fennec)
   else
-    docker run -d --name fennecycsb-mongo -p 127.0.0.1:27018:27017 -v fennecycsb-mongo:/data/db mongo:8 >/dev/null
+    docker run -d --name fennecycsb-mongo -p 127.0.0.1::27017 -v fennecycsb-mongo:/data/db mongo:8 >/dev/null
     until docker exec fennecycsb-mongo mongosh --quiet --eval 'db.runCommand({ping:1})' >/dev/null 2>&1; do sleep 1; done
-    export FENNECBENCH_YCSB_MONGO="mongodb://127.0.0.1:27018/?maxPoolSize=64"
+    P=$(published fennecycsb-mongo 27017)
+    export FENNECBENCH_YCSB_MONGO="mongodb://127.0.0.1:$P/?maxPoolSize=64"
     DIR=ycsb-mongodb-binding-0.17.0; DB=site.ycsb.db.MongoDbClient
-    PROPS=(-p 'mongodb.url=mongodb://127.0.0.1:27018/ycsb?w=1&journal=true')
+    PROPS=(-p "mongodb.url=mongodb://127.0.0.1:$P/ycsb?w=1&journal=true")
   fi
   idle 120
   # Ours: the same cells, durable, 100 000 records.

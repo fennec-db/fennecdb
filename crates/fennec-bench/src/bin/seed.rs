@@ -23,7 +23,7 @@
 mod http;
 
 use fennec_core::prelude::*;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,7 +73,7 @@ fn items_file(path: &Path, rows: usize) {
 }
 
 /// fennec-server over `file` on a port the system picks, and the address
-/// its `listening on` line names; its stderr read off after it.
+/// its `listening on` line names.
 fn start(file: &Path) -> (http::Server, String) {
     let bin = std::env::var("FENNEC_SERVER").unwrap_or_else(|_| {
         concat!(
@@ -82,25 +82,13 @@ fn start(file: &Path) -> (http::Server, String) {
         )
         .into()
     });
-    let mut child = std::process::Command::new(&bin)
-        .args(["--http", "127.0.0.1:0"])
-        .args(["--file", file.to_str().unwrap(), "--no-checkpoint"])
-        .args(["--sync", "250"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("{bin}: {e} -- make seed-bench builds it"));
-    let mut err = BufReader::new(child.stderr.take().unwrap());
-    let server = http::Server::from_child(child);
-    let mut line = String::new();
-    let addr = loop {
-        line.clear();
-        assert!(err.read_line(&mut line).unwrap() > 0, "fennec-server ended");
-        if let Some((_, rest)) = line.split_once("listening on: http://") {
-            break rest.split_whitespace().next().unwrap().to_string();
-        }
-    };
-    std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::sink()));
+    let server = http::start_at(
+        Path::new(&bin),
+        file,
+        "make seed-bench builds it",
+        &["--sync", "250"],
+    );
+    let addr = server.addr().to_string();
     (server, addr)
 }
 

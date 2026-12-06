@@ -1358,6 +1358,10 @@ and for `fennec mcp`, waiting on a model (16.3 KB of the released binary,
 measured before `mcp`). Not the importer, whose SQLite import of
 200 000 rows took 285 ms against 251 for 32.6 KB, nor the root crate, which
 built for size made the binary 129 KB larger (`make size-report BIN=fennec`).
+In `ffi` no crate is: the parser and fennec-abi, built for size, took 128
+and 96 KB off the native library and cost a put 16-21% and a replica's
+change of one row 17-29%
+([native-and-sync.md](native-and-sync.md#where-the-librarys-bytes-went)).
 Both binaries hold 72 KB of the standard library's backtrace symbolizer
 (`gimli`, `addr2line`, `rustc_demangle`, `object`), which only a nightly
 `build-std` leaves out.
@@ -1474,8 +1478,9 @@ stubs (+1 456). The files the shell embeds -- the collation tables and the
 zones, 185.2 KB -- did not change.
 
 `BIN=fennec-ffi` reads the native library the same way, the cdylib an app
-links (2 527.0 KB stripped at v0.1.12, 3 109.2 at this tree, fennec_core
-+338 KB of it); its attribution is plan item B10's.
+links: [native-and-sync.md](native-and-sync.md#where-the-librarys-bytes-went)
+attributes its growth from v0.1.8, whose size the docs quoted until
+2026-11-13, 1 759 704 bytes to 3 183 848 at train-i (#754).
 
 What could come out, from these tables -- candidates, none taken: a cut is a
 pull request of its own, with its measurement.

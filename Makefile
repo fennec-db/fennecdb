@@ -901,7 +901,7 @@ recon-bench:
 ## results/requests.tsv.
 requests-bench:
 	$(CARGO) build --release -p fennec-server
-	$(RECORDED)$(CARGO) run --release -p fennec-bench --bin requests
+	$(BENCH_PG) $(RECORDED)$(CARGO) run --release -p fennec-bench --bin requests
 
 ## An MCP tool call against the /query it runs: in process, and one client's
 ## round trip to a release fennec-server --mcp
@@ -943,7 +943,7 @@ roundtrip-bench:
 ## first, skipped without it). FENNECBENCH_ROWS=2000 loads fewer.
 load-bench:
 	$(CARGO) build --release -p fennec-server
-	$(CARGO) run --release -p fennec-bench --bin load
+	$(BENCH_PG) $(CARGO) run --release -p fennec-bench --bin load
 
 ## When size comes first: no import, abort instead of panic unwinding.
 ## TARGET=x86_64-unknown-linux-musl builds it as CI's build job does, which
@@ -965,7 +965,7 @@ bench:
 COMPARE_ROWS ?= 100000
 COMPARE_DIM ?= 128
 compare:
-	$(CARGO) run --release -p fennec-bench -- $(COMPARE_ROWS) $(COMPARE_DIM)
+	$(BENCH_PG) $(CARGO) run --release -p fennec-bench -- $(COMPARE_ROWS) $(COMPARE_DIM)
 
 ## Retrieval quality on BEIR, nDCG@10 for every way of ranking ten documents:
 ##   make beir BEIR=path/to/scifact
@@ -1120,7 +1120,7 @@ entry-bench:
 ## What `order ... collate tr` costs over a million Turkish names, in fennecdb
 ## and (after `make pgvector-up`) in PostgreSQL under ICU's tr-x-icu
 collate-bench:
-	$(CARGO) run --release -p fennec-bench --bin collate
+	$(BENCH_PG) $(CARGO) run --release -p fennec-bench --bin collate
 
 ## Verifies the import's PostgreSQL arm and `--follow` against a live server,
 ## TLS on in it: every `#[ignore]`d test of fennec-import's tests/pg.rs and
@@ -1139,16 +1139,18 @@ import-test: pgvector-up
 
 ## `fennec import --follow` against a live server: commit-to-visible latency,
 ## how fast a burst drains, how long a cut stream takes to come back.
-## Needs `make pgvector-up` first.
+## Needs `make pgvector-up` first, whose address, read back from Docker, it
+## is handed as FENNEC_TEST_PG_URL where the caller set none.
 follow-bench:
-	$(CARGO) run --release -p fennec-import --example follow -- 10000 384
+	FENNEC_TEST_PG_URL="$${FENNEC_TEST_PG_URL:-$(PG_URL)}" $(CARGO) run --release -p fennec-import --example follow -- 10000 384
 
 ## `fennec-server --follow` serving what it follows: commit to a subscriber of
 ## the collection, and a server killed while the table is written to,
-## started again. Needs `make pgvector-up` first.
+## started again. Needs `make pgvector-up` first, handed on as for
+## follow-bench.
 mirror-bench:
 	$(CARGO) build --release -p fennec-server
-	$(CARGO) run --release -p fennec-server --example mirror -- 10000
+	FENNEC_TEST_PG_URL="$${FENNEC_TEST_PG_URL:-$(PG_URL)}" $(CARGO) run --release -p fennec-server --example mirror -- 10000
 
 ## PostgreSQL 17 with pgvector 0.8.7, by the digest of the tag's index
 ## (linux/amd64 and linux/arm64): ci.yml's `postgres` service names it too,
@@ -1159,12 +1161,11 @@ PG_IMAGE ?= pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c7
 
 ## The host port `pgvector-up` publishes its server on: 55432, which the
 ## tests, the examples and the benchmarks dial unless told another
-## (FENNEC_TEST_PG_URL; FENNECBENCH_PG, which scale-bench does not read), or
-## 0 for one Docker picks. A fixed one is a developer's machine's alone:
-## 55432 lies in the range Linux gives outgoing connections (32768 to
-## 60999), and a CI runner found it taken (ci.yml's `postgres` job, whose
-## service takes a port Docker picks; bench-smoke.yml's `server` job still
-## starts this target on 55432, the move its benches owe:
+## (FENNEC_TEST_PG_URL; FENNECBENCH_PG), or 0 for one Docker picks. A fixed
+## one is a developer's machine's alone: 55432 lies in the range Linux gives
+## outgoing connections (32768 to 60999), and a CI runner found it taken
+## (ci.yml's `postgres` job, whose service takes a port Docker picks, as
+## the bench smoke's `make pgvector-up PG_PORT=0` does:
 ## docs/design/conventions.md, Ports). PG_URL is the server's address as
 ## Docker published it, read back in a recipe's shell. PG_PORT is make's
 ## command line's alone (`make import-test PG_PORT=0`), not `?=`: it is a
@@ -1172,6 +1173,15 @@ PG_IMAGE ?= pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c7
 ## is a benchmark's PostgreSQL arm skipped.
 PG_PORT = 55432
 PG_URL = postgres://postgres:fennec@127.0.0.1:$$(docker port fennecbench-pg 5432/tcp | sed -n '1s/.*://p')/fennecbench
+
+## A recipe line's prefix for a bench that compares against `pgvector-up`'s
+## server: FENNECBENCH_PG as the caller set it, else the address Docker
+## published that server on, read back before the bench starts -- 55432 as
+## a person starts it, the port Docker picked under `PG_PORT=0` -- and
+## unset where none runs, the bench then dialling its default and skipping
+## its PostgreSQL arm when nothing answers.
+BENCH_PG = [ -n "$${FENNECBENCH_PG:-}" ] || { p=$$(docker port fennecbench-pg 5432/tcp 2>/dev/null | sed -n '1s/.*://p'); \
+  [ -z "$$p" ] || export FENNECBENCH_PG="postgres://postgres:fennec@127.0.0.1:$$p/fennecbench"; };
 
 ## Starts PostgreSQL with pgvector for the comparison. `wal_level=logical`
 ## is for `fennec import --follow` and its tests; it changes what is logged
@@ -1554,7 +1564,7 @@ SCALE_ROWS ?= 1000000
 SCALE_DIM ?= 128
 scale-bench:
 	$(CARGO) build --release -p fennec-server -p fennec-bench --bin fennec-server --bin scale
-	$(RECORDED)./target/release/scale $(SCALE_ROWS) $(SCALE_DIM) $(SCALE_ARGS)
+	$(BENCH_PG) $(RECORDED)./target/release/scale $(SCALE_ROWS) $(SCALE_DIM) $(SCALE_ARGS)
 
 ## YCSB's core workloads A-F (crates/fennec-bench/src/bin/ycsb.rs): fennecdb in
 ## process against SQLite, fennec-server over HTTP against PostgreSQL 17,
@@ -1719,7 +1729,7 @@ clean:
 ## The Rust and JS suites ITER (20) times in `docker run --cpus=3` beside BUSY
 ## (3) busy loops, GitHub's three-core runner, the way a flake reproduces
 ## (docs/design/conventions.md#reruns). CRATE=fennec-ql: that crate's tests
-## alone; TIMEOUT seconds (14400), CPUS, IMAGE (the pinned rust image) and
+## alone; TIMEOUT seconds (43200), CPUS, IMAGE (the pinned rust image) and
 ## LOGDIR (under /tmp) as tools/stress-test.sh says. Needs Docker.
 stress-test:
 	ITER="$(ITER)" CRATE="$(CRATE)" TIMEOUT="$(TIMEOUT)" BUSY="$(BUSY)" CPUS="$(CPUS)" IMAGE="$(IMAGE)" LOGDIR="$(LOGDIR)" ./tools/stress-test.sh

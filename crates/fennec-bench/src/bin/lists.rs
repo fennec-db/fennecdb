@@ -254,9 +254,8 @@ fn main() {
     fill(&mut db);
     db.checkpoint().unwrap();
     drop(db);
-    let port = http::free_port();
-    let _server = http::start_fennec(&file, port, "lists-bench", &[]);
-    let addr = format!("127.0.0.1:{port}");
+    let _server = http::start_fennec(&file, "lists-bench", &[]);
+    let addr = _server.addr().to_string();
     println!(
         "over HTTP: one client, round trip p50 / p99 in ms; {CLIENTS} clients, requests a second"
     );
