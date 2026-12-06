@@ -353,7 +353,9 @@ impl Tenants {
 
     /// A slot as a sync finds it: [`Slot::look`], and where its lock is
     /// taken, the tenant its holder lends while it waits ([`Self::lend`]).
-    /// The loan's lock is taken with no slot's held.
+    /// The loan's lock is taken with no slot's held. Out of line: inlined
+    /// into its three callers, it was 576 bytes more of the server.
+    #[inline(never)]
     fn look_at(&self, slot: &Arc<Slot>) -> Look {
         match slot.look() {
             Look::Busy => loans(&self.syncs.lent)
