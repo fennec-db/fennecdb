@@ -817,9 +817,14 @@ class Cut(Rig):
 
     STAND_INS = {
         # QEMU: a process, its pid in the file vm.sh reads it from.
-        "qemu-system-x86_64": 'while [ $# -gt 1 ]; do if [ "$1" = -pidfile ]; then pidfile=$2; fi; shift; done\n'
+        # One at a time, as the host's ports allow: a QEMU started beside a
+        # live one fails, as its port forwards would.
+        "qemu-system-x86_64": 'for p in $(cat "$VM/qemus" 2>/dev/null); do\n'
+                              '    kill -0 "$p" 2>/dev/null && { echo "QEMU started beside a live one" >&2; exit 1; }\n'
+                              'done\n'
+                              'while [ $# -gt 1 ]; do if [ "$1" = -pidfile ]; then pidfile=$2; fi; shift; done\n'
                               'sleep 120 > /dev/null 2>&1 < /dev/null &\n'
-                              'echo $! > "$pidfile"; echo $! >> "$VM/pids"',
+                              'echo $! > "$pidfile"; echo $! >> "$VM/pids"; echo $! >> "$VM/qemus"',
         # qemu-img create, and what check and map say of an image.
         "qemu-img": 'case $1 in check) echo "No errors were found on the image." ;; map) echo "[]" ;; esac',
         # qemu-nbd --socket=S ... FILE: a disk on S for replay.py and
@@ -941,6 +946,9 @@ disk.join(60)
         with open(os.path.join(self.vm, f"base-{n}"), "w") as f:
             f.write(os.path.join(self.vm, "base.qcow2") + "\n")
         done = self.vm_sh("cut", str(n), mode, "plain", SEED="1", WINDOW_LO="0", WINDOW_HI="0", **env)
+        # Every boot after a QEMU killed first: a step under `||` goes on
+        # past a QEMU that failed to start, and checks the guest before it.
+        self.assertNotIn("QEMU started beside a live one", done.stdout)
         return done, self.read("summary.txt")
 
     def kept(self):
@@ -980,6 +988,7 @@ disk.join(60)
     def test_a_cut_that_passes_keeps_no_file(self):
         done, said = self.cut()
         self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("TIMING cut3_imaged=", said)
         self.assertIn("FILES cut 3 plain: t.fennec t.fennec.lock", said)
         self.assertIn("TIMING cut3_plain_files_out=", said)
         self.assertIn("VERDICT cut 3 plain PASS", said)
@@ -1099,6 +1108,10 @@ disk.join(60)
                       "disk's verdict says nothing of fennec-server; the disk as of the last flush, rebuilt from the "
                       "log, passed its check.", said)
         self.assertIn("TAIL cut 2: kept 0 MiB of the log's 0 MiB, from entry 1 of the log's 3 places", said)
+        self.assertIn("TIMING cut2_placed=", said)
+        self.assertNotIn("was not held to its write log", said)
+        # verify.py's whole output in the step's log, the summary's first lines.
+        self.assertIn("\nDIFFER disk sector 8 +8: last written by entry 1", done.stdout)
         self.assertEqual(self.kept(), ["log-tail-2.bin.gz", "map-2.json.gz", "qcow-2.txt", "verify-2.log"])
         self.assertFalse(os.path.exists(os.path.join(self.vm, "log-2.bin")))
 
@@ -1131,6 +1144,16 @@ disk.join(60)
         self.assertLess(said.index("VERDICT cut 3 plain FAIL"), said.index("REPLAY cut 3:"))
         self.assertLess(said.index("REPLAY cut 3:"), said.index("VERDICT cut 3 lost PASS"))
         self.assertIn("3-plain: BODIES of the 1 gone writes", said)
+        self.assertIn("\nBODY docs 40001229: in no entry of the log", done.stdout)
+
+    def test_a_plain_cut_missing_a_write_whose_check_fails_checks_its_disk_as_of_the_flush(self):
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, nr=2, n=3, mode="plain", disk=r.image(), CHECK="fail-plain")
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("VERIFY cut 3: MISSING", said)
+        self.assertIn("RIG cut 3: the disk QEMU left lacks writes its guest flushed (VERIFY, above), so the plain "
+                      "disk's verdict says nothing of fennec-server; the disk as of the last flush, rebuilt from the "
+                      "log, passed its check.", said)
 
     def test_a_log_verify_cannot_read_is_the_rigs_after_a_pass(self):
         r = test_replay

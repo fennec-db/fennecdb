@@ -442,12 +442,14 @@ lost_disk() {
 # fails. Run 47655139461's plain disk failed and nothing said what it was;
 # booted, its overlay is no longer what the kill left.
 imaged() {
-    local n=$1 disk=$2 code=0
+    local n=$1 disk=$2 code=0 t0
+    t0=$(now)
     mkdir -p "$VM/held"
     qemu-img check "$disk" > "$VM/held/qcow-$n.txt" 2>&1 || code=$?
     # 3 is leaked clusters, what a kill leaves of allocations it cut short.
     echo "qemu-img check exited $code" >> "$VM/held/qcow-$n.txt"
     qemu-img map --output=json "$disk" > "$VM/held/map-$n.json" 2> "$VM/held/map-$n.err" || true
+    say "TIMING cut${n}_imaged=$(( $(now) - t0 ))s map=$(( $(stat -c %s "$VM/held/map-$n.json") >> 10 ))KiB"
 }
 
 # The plain disk of cut N as the kill left it, held to the log its boot kept
@@ -492,7 +494,7 @@ placed() {
     t0=$(now)
     mkdir -p "$VM/evidence"
     cp "$VM/held/qcow-$n.txt" "$VM/evidence/" 2>/dev/null || true
-    gzip -c "$VM/held/map-$n.json" > "$VM/evidence/map-$n.json.gz" 2>/dev/null || true
+    if [ -s "$VM/held/map-$n.json" ]; then gzip -c "$VM/held/map-$n.json" > "$VM/evidence/map-$n.json.gz"; fi
     [ -f "$VM/log-$n.bin" ] || { say "KEPT what places cut $n's loss: its plain image's check and map (no write log)"; return 0; }
     cp "$VM/held/verify-$n.log" "$VM/evidence/" 2>/dev/null || true
     python3 "$SHARED/verify.py" tail "$VM/log-$n.bin" "$VM/evidence/log-tail-$n.bin" | sed "s/^TAIL/TAIL cut $n:/" | tee -a "$VM/summary.txt" || true
