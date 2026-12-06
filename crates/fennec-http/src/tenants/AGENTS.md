@@ -15,10 +15,15 @@ tenant's window is a file's whatever the others' syncs or locks take.
 Never sync them in turn on one thread, nor look at one under a lock a
 writer may hold (`try_read`); one still syncing is passed over, a slot a
 request held as the tick looked is looked at again within the interval,
-never waited for (`look_again`), and a sync's panic stops the node through
-its one shutdown. The pass in turn (`sync_dirty`) is for a caller that
-must see the writes down first: Windows' shutdown. Nothing waits on a lock
-the shutdown keeps: it ends the syncs first (`Syncs::close`, one under way
-waited for) and marks each database before its lock, which the threads
-beside the queries pass over (`held::beside`); a tenant dropped after it
-syncs nothing (`kept_to_exit`), its registry's drop saying so once.
+never waited for (`look_again`), and a holder that waits under a slot -- a
+release, up to 5 s, for a request still running -- lends its tenant to the
+syncs meanwhile (`Tenants::lend`, `look_at`), dropping the loan before it
+last counts the tenant's holders: no wait under a slot keeps a tenant's
+acknowledged writes from the next tick. A sync's panic stops the node
+through its one shutdown. The pass in turn (`sync_dirty`), looking again
+and taking a loan as a tick does, is for a caller that must see the writes
+down first: Windows' shutdown. Nothing waits on a lock the shutdown keeps:
+it ends the syncs first (`Syncs::close`, one under way waited for) and
+marks each database before its lock, which the threads beside the queries
+pass over (`held::beside`); a tenant dropped after it syncs nothing
+(`kept_to_exit`), its registry's drop saying so once.
