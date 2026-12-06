@@ -1,6 +1,6 @@
 # The HTTP server
 
-The long form of the invariants [crates/fennec-http/CLAUDE.md](../../crates/fennec-http/CLAUDE.md), [crates/fennec-http/src/mcp/CLAUDE.md](../../crates/fennec-http/src/mcp/CLAUDE.md) (MCP's, moved there to make room), [crates/fennec-http/src/conn/CLAUDE.md](../../crates/fennec-http/src/conn/CLAUDE.md) (a connection's, moved there for the same reason, beside `conn.rs` and `conn/`) and [studio/CLAUDE.md](../../studio/CLAUDE.md) list under *The HTTP server*: the studio, MCP, idempotency keys, the audit log, request ids, traces, metrics, statement counts, the parse cache, JSON written from stored rows, connections no thread is made for, a body's ceiling, chunked bodies and slow clients (each added after the move), the OpenAPI document and the compatibility it is held to, and compressed answers (added after it too) -- and the open server's rule its CLAUDE.md lists under *Access* (added after the move as well), beside MCP's guard it grew from. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [crates/fennec-http/CLAUDE.md](../../crates/fennec-http/CLAUDE.md), [crates/fennec-http/src/mcp/CLAUDE.md](../../crates/fennec-http/src/mcp/CLAUDE.md) (MCP's, moved there to make room), [crates/fennec-http/src/conn/CLAUDE.md](../../crates/fennec-http/src/conn/CLAUDE.md) (a connection's, moved there for the same reason, beside `conn.rs` and `conn/`) and [studio/CLAUDE.md](../../studio/CLAUDE.md) list under *The HTTP server*: the studio, MCP, idempotency keys, the audit log, request ids, traces, metrics, statement counts, the parse cache, JSON written from stored rows, connections no thread is made for, a body's ceiling, chunked bodies and slow clients (each added after the move), the OpenAPI document and the compatibility it is held to, compressed answers and the studio's files as gzip (each added after it too) -- and the open server's rule its CLAUDE.md lists under *Access* (added after the move as well), beside MCP's guard it grew from. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## Studio
 
@@ -11,11 +11,13 @@ no build step, importing `web/client.js` as any page would; the files are
 embedded by `include_bytes!` under fennec-http's `studio` feature, which the
 two binaries turn on and the shell does not: +210 KB of each release binary
 on aarch64-apple-darwin, the files 193 KB of it, and the later views 116
-KB more of `fennec-server` and 99 of `fennec-shard`, their files 106 KB.
+KB more of `fennec-server` and 99 of `fennec-shard`, their files 106 KB
+-- raw, until each file was embedded as the gzip the build makes, a
+quarter of a megabyte off each binary ([below](#the-studios-files-as-gzip)).
 They are served before any token is asked, with a strict CSP (`script-src 'self'`, no inline script,
 `connect-src 'self'` and the one `--studio-connect` origin, which is
 checked to be an origin since it is written into a header), `DENY` framing,
-the page `no-store` and the rest revalidated by an `ETag` of their bytes;
+the page `no-store` and the rest revalidated by an `ETag` of the bytes sent;
 the names are not hashed, since the modules import each other by name. The
 token is pasted into the page, kept in its tab's `sessionStorage` and sent
 as a client sends it, so the server's scope rewrite holds the grid, the
@@ -32,7 +34,8 @@ rules that apply to it, the filter as the policy writes it
 one in id order by `id > $last`, a jump or an order by offset, and draws
 only the rows in view: a scroll down 100 000 rows and back took no long task,
 the longest frame 18.7 ms in headless Chrome. Its first load is 71 KB of JS
-and CSS gzipped (`site/build.py` holds the docs to it), served uncompressed.
+and CSS gzipped (`site/build.py` holds the docs to it), served uncompressed
+until the build gzipped the files: 76 955 bytes sent of 238 740 since.
 The query editor, the schema, the live rows and the admin view are modules
 fetched the first time each opens (`app.js`'s `LOAD`, their stylesheet
 `views.css`): 23, 25, 18 and 20 KB gzipped with what they share, none of
@@ -174,6 +177,146 @@ binds with SO_REUSEADDR, under which macOS let a second server bind
 127.0.0.1 with the token. `fennec restore` wrote over the file at its output
 while a server served it (exit 0), so the app restores into a name of its own
 and puts the result in place with `link`, which refuses a name that is taken.
+
+### The studio's files as gzip
+
+**A studio file goes as its build's gzip, under that gzip's own tag**
+([studio/CLAUDE.md](../../studio/CLAUDE.md); `crates/fennec-http/build.rs`,
+`studio.rs`, `gzip/deflate.rs`'s `compress_best`, `gzip/inflate.rs`). Every
+file was embedded raw -- 389 377 bytes, two fonts among them -- and every
+answer but the page's carried an `ETag`, which [the rule
+above](#compressed-answers) keeps from gzip: a first load sent 238 740 bytes
+(the page, its stylesheet and the twelve modules it preloads) to a browser
+that takes gzip on every request, and both binaries carried every byte.
+
+`build.rs`, the workspace's first build script, lists the files (`FILES`,
+moved there from `studio.rs`'s table), gzips each with the crate's own
+deflate taken by `#[path]` (no crate, by the zero-dependencies rule; the
+compressor moved to `gzip/deflate.rs` so that it names nothing of the
+crate), inflates each member back with the crate's own inflater and fails
+the build unless it is the file, and embeds the gzip alone with the two
+tags and the file's length (`OUT_DIR/studio.rs`, which `studio.rs`
+includes). A file gzip does not shrink -- the two woff2 fonts, compressed
+already -- is embedded and sent as it is, to everyone, under one tag and no
+`Vary`. Without the `studio` feature the script embeds nothing: the shell
+carries no file and no inflater.
+
+**The build's search.** A request's compressor (greedy, a chain of 8, a
+match of 32 taken at once) gave the first load 83 221 bytes, past the
+80 000 it was to come under. `compress_best` is zlib level 9's search on
+the same blocks and codes: lazy matching (`deflate_slow`'s: a match is
+written only once the next position has found none longer), a chain of
+4 096 candidates (1 024 past a match of 32), a match taken at once only at
+258, every position hashed and no step over a run of misses. Over the 23
+files it shrinks: 119 189 bytes, against `gzip -9`'s 119 144 (Python's
+zlib) and the request compressor's 128 515; the first load 76 955 against
+76 895 and 83 221. It took 5.5 ms for the first load's 238 740 bytes on an
+M-series core (the request's compressor 1.8 ms; load average 5.4, an
+emulated build beside it), some 11 ms for every file, once a build.
+
+**The identity, inflated once and kept.** A client whose `Accept-Encoding`
+takes no gzip -- none sent, `gzip;q=0`, `identity` alone -- is sent the
+file, never a 406: RFC 9110 lets identity always be sent, and a 406 would
+have given a `curl` without `--compressed`, a script or a proxy that strips
+the header no file at all. The inflater (`gzip/inflate.rs`, RFC 1951 and
+1952, one table a code as deep as its longest length) ran 327 MB/s over the
+studio's files on an M-series core: `builder.js`, 74 667 bytes, in 263 to
+272 us, against 1.2 us for the copy every answer makes of a file's bytes. An
+inflate a request would have made such a client's request some 200 times
+the work main's copy was, so each file's identity is inflated the first
+time a client taking no gzip asks for it and kept (`Studio::identity`, a
+`OnceLock` a file): every later answer is main's copy. It costs at most the
+files' own 369 265 bytes of heap, file by file, and only in a process such
+a client has asked; a browser never does, every one sending `gzip`.
+
+**What a request pays.** A request taking gzip is answered from the
+embedded bytes as they are: no deflate and no inflate, the copy into the
+answer a third of main's (each file's gzip against its bytes). Nor does
+it depend on `--http-gzip` or on `gzip::local`: both weigh a deflate's time
+against the bytes it saves, where this deflate was the build's and the
+identity would cost an inflate; on loopback the browser inflates the first
+load's 77 KB in well under a millisecond. A `HEAD` is answered with the head
+of the representation its `Accept-Encoding` selects, the gzip's length
+where gzip is taken.
+
+**Tags.** Each representation has its own strong tag, both written by the
+build into the table, so `Studio::new` hashes nothing at a start: the
+identity's is the FNV-1a of the file, the tag main sent, so a cache keeping
+the identity keeps it; the gzip's, the FNV-1a of the gzip's own bytes. A
+conditional request is answered by the tag of the representation its
+`Accept-Encoding` selects: the gzip's tag sent by a client taking gzip is a
+304, the identity's sent by it a 200 with the gzip (another representation
+was cached), and so the other way. Every answer of a gzipped file, a 304's
+too, says `Vary: Accept-Encoding`, so a cache between never hands the gzip
+to a client that took none. Rejected: Apache's `"<tag>-gzip"`, the
+identity's tag with a suffix (its bug 45023, [Tags stay with their
+bodies](#tags-stay-with-their-bodies)): it would name the gzip by the file,
+so a change of the compressor -- other gzip bytes of the same file -- would
+leave the old tag on new bytes.
+
+**The frozen surface.** The studio's files are not frozen
+([compatibility.md](compatibility.md#not-frozen)), and this change only
+grows what a client meets all the same: a client that sends no
+`Accept-Encoding`, or takes no gzip, is sent each file's bytes as before,
+under the tag main sent; one that takes gzip is sent the gzip it asked for.
+`crates/fennec-server/tests/studio.rs`'s
+`the_studio_sends_each_file_as_its_gzip_or_itself` holds it for every file,
+under the default `--http-gzip` and `off`: the identity answer the file, the
+gzip answer the embedded bytes, inflated by Python's zlib to the file (an
+inflater not ours, as a browser's is), each tag its own representation's,
+the four conditional requests, `HEAD`, `Vary`, and the first load at most
+80 000 bytes; `the_studio_is_served_with_its_headers` holds the identity
+answers as main sent them.
+
+**The inflater's input.** It reads only the members `build.rs` made in the
+same build, each inflated with it there and held to its file before it is
+embedded: bytes this crate made, not untrusted ones, so no fuzz target is
+owed ([crates/CLAUDE.md](../../crates/CLAUDE.md), *Every parser of untrusted
+bytes is fuzzed*). It refuses rather than panics all the same, every read
+bounded: `inflate.rs`'s tests hand it every cut of a member and a flipped
+bit at every byte of it, and members Python's zlib wrote with every kind of
+block -- stored, fixed codes, Huffman alone, run-length, levels 1 and 9 --
+and a header with a name, a comment, an extra field and its CRC.
+
+**The image's build.** `tools/image-cargo.sh` refused a workspace crate's
+build script until it held what one reads when it runs, which cargo tracks
+by mtime alone ([windows.md](windows.md) met it first). The script leaves a
+copy of every file it read in `OUT_DIR/read/<path from the workspace's
+root>`, its own sources on every run, and the check holds each run a build
+names to the build context file by file: a run cargo kept from other bytes
+fails naming the file, a script leaving no copy is refused
+(`deploy/test/image_cargo.py`; with the comparison taken out, the stale run
+built and passed).
+
+**Counted as sent.** `site/build.py` counted the first load as `gzip -9`
+would make it, "as a proxy in front would send it"; it now counts what the
+server sends: it compiles `build.rs` with the pinned `rustc` and runs it as
+cargo does, into a folder of its own (some 2 s), and adds up the page's and
+its files' embedded bytes. Without a `rustc` the figure is reported
+unverified, as a brotli figure is without `brotli`.
+
+**Rejected.** Compressing each answer on its way out: 1.8 ms of a request's
+deflate a first load, and the tag rule above. The gzip files committed to
+the repository: a binary diff and a regeneration through cargo at every
+edit of the studio, which is plain files with no build step. Compressing in
+a `const` (no heap, and an interpreter some thousand times slower than the
+build script) or a proc-macro (a crate of its own, whose reads the image's
+check does not follow). Brotli: no compressor of ours, and every client
+takes gzip.
+
+**The sizes.** Built as CI's build job builds a release's binaries --
+x86_64-unknown-linux-musl, `cargo build --release` of each package alone,
+in an ubuntu:24.04 container with rustup's 1.100.0 and apt's musl-tools,
+which gave main's `fennec-server` the 8 735 568 bytes CI's job measured to
+the byte -- `fennec-server` went from 8 735 568 to 8 510 288 bytes
+(-225 280, -2.6%) and `fennec-shard` from 7 434 128 to 7 221 136
+(-212 992, -2.9%; no CI job builds it for musl). The files went from
+389 377 bytes embedded to 139 301 (-250 076); the rest is what was added:
+the inflater some 11.4 KB of code (`Table::new` 1 050 bytes, `symbols`
+3 144, and the `OnceLock`'s first fill, into which the member's header,
+the blocks and the trailer are inlined, 7 159), the table's paths and
+tags, and the segments' alignment, which moves these binaries in 4 KB
+steps.
 
 ## MCP
 
@@ -1409,13 +1552,15 @@ compressed after the books -- its time in `/_metrics` and the statement
 counts is its statement's, as the `writev`'s is -- and goes out in the one
 `writev` every answer does, its `Content-Length` the compressed one. An
 answer carrying an `ETag` -- a row's, with its `no-transform`, a read's
-poll, a studio file's -- goes as it is, as does a `HEAD` (its length is
+poll -- goes as it is, as does a `HEAD` (its length is
 the identity's) and an archive's or a backup's pages
 (`application/octet-stream`). A subscription's stream is one gzip member,
 each event deflated alone and ended with a sync flush, so its client reads
 it whole as it arrives and the stream keeps nothing between events but
 the member's CRC and length. The deflate is fennecdb's own (RFC 1951): no
-crate, not even a test's. The global entry (a Cloudflare Worker) passes
+crate, not even a test's. A studio file is no answer of this rule's: it is
+the gzip the build made, under that gzip's own tag, whatever `--http-gzip`
+says ([The studio's files as gzip](#the-studios-files-as-gzip)). The global entry (a Cloudflare Worker) passes
 such an answer on with its `Content-Encoding` and `Content-Length` as the
 router wrote them: checked under a real workerd, whose `fetch()` decodes the
 body for the Worker and re-encodes it for a client taking gzip, so the
@@ -1485,7 +1630,11 @@ answer is never compressed rather than given a tag of its own per coding
 -- Apache's `"<tag>-gzip"`, which then failed every `If-None-Match` that
 sent it back until the server learned to strip it (its bug 45023): a row
 by id is one row, mostly under the bytes anyway, and a poll's 304 has no
-body to compress.
+body to compress. A representation stored encoded is the other case, not an
+exception: a studio file's gzip is made once, at the build, and its tag is
+its own bytes' hash, so the tag still names the body sent
+([The studio's files as gzip](#the-studios-files-as-gzip)); the rule above
+is unchanged for every answer compressed on its way out.
 
 ### A stream
 
