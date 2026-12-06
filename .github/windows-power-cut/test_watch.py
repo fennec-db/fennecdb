@@ -914,15 +914,19 @@ disk.join(60)
         done = self.vm_sh("cut", "3", "plain", "plain", SEED="1", WINDOW_LO="0", WINDOW_HI="0", **env)
         return done, self.read("summary.txt")
 
-    def lost(self, *parts, nr, n=2, mode="lost", disk=None, **env):
+    def lost(self, *parts, nr, n=2, mode="lost", disk=None, verify=None, **env):
         """Cut 2, which loses the disk's cache too: replay.py as it is, over
         a write log of `parts` whose superblock counts `nr` entries, the
         file QEMU's blklogwrites left of the boot before; verify.py as it
         is, over that log and the image QEMU left, which holds `disk`
         (test_replay.image's), or what the log's writes up to its last flush
-        leave, over a disk the boot began from of `BLANK`."""
+        leave, over a disk the boot began from of `BLANK`. `verify`: the
+        text of a verify.py in place of the one there is."""
         for script in ("replay.py", "verify.py"):
             shutil.copy(os.path.join(SHARED, script), os.path.join(self.vm, "rig", "power-cut"))
+        if verify is not None:
+            with open(os.path.join(self.vm, "rig", "power-cut", "verify.py"), "w") as f:
+                f.write(verify)
         with open(os.path.join(self.vm, "nbd.py"), "w") as f:
             f.write(self.NBD.format(shared=SHARED))
         with open(os.path.join(self.vm, f"log-{n}.bin"), "wb") as f:
@@ -1091,6 +1095,8 @@ disk.join(60)
         self.assertIn("VERIFY cut 2: HELD: 1 writes up to the log's last flush (entry 2 of 3 whole, 1 flushes) leave 8 "
                       "sectors (0.0 MB) the image must hold; every one is there", said)
         self.assertIn("TIMING cut2_verify=", said)
+        self.assertIn("UNFLUSHED cut 2: 1 writes logged after the last flush: 0 on the image whole, 0 in part, 1 not "
+                      "at all", said)
         self.assertLess(said.index("VERIFY cut 2: HELD"), said.index("FILES cut 2 plain"))
         self.assertNotIn("KEPT", said)
         self.assertEqual(self.kept(), [])
@@ -1123,6 +1129,30 @@ disk.join(60)
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("the disk as of the last flush, rebuilt from the log, failed its check, above.", said)
 
+    def test_a_disk_as_of_the_flush_that_fails_beside_a_plain_disk_held_is_the_checks(self):
+        """What a lost cut is for: the plain disk held to its log and
+        passing, the disk as of the flush failing."""
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, nr=2, CHECK="fail-lost")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("VERIFY cut 2: HELD", said)
+        self.assertLess(said.index("VERDICT cut 2 plain PASS"), said.index("VERDICT cut 2 lost FAIL"))
+        self.assertNotIn("RIG", said)
+
+    def test_a_verify_that_dies_finds_no_write_missing(self):
+        """Python ends a script that raises with exit 1, which is also
+        verify.py's word for a flushed write missing: only its `VERIFY
+        MISSING` line is read as one. As it was, a plain disk that failed
+        beside a lost one that passed -- both real losses' shape -- read as
+        the rig's, exit 3."""
+        r = test_replay
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, nr=2, CHECK="fail-plain",
+                               verify="raise SystemExit('Traceback: verify.py fell over')\n")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("VERIFY cut 2: verify.py said nothing, exit 1", said)
+        self.assertLess(said.index("VERDICT cut 2 plain FAIL"), said.index("VERDICT cut 2 lost PASS"))
+        self.assertNotIn("lacks writes its guest flushed", said)
+
     def test_a_lost_cut_whose_plain_disk_fails_checks_its_lost_disk_too(self):
         """As it was, the plain disk's failure ended the step: run
         47655139461's disk as of its last flush was never checked."""
@@ -1147,6 +1177,27 @@ disk.join(60)
         self.assertLess(said.index("REPLAY cut 3:"), said.index("VERDICT cut 3 lost PASS"))
         self.assertIn("3-plain: BODIES of the 1 gone writes", said)
         self.assertIn("\nBODY docs 40001229: in no entry of the log", done.stdout)
+
+    def test_a_logged_plain_cut_that_fails_and_whose_log_the_replay_refuses_is_the_checks(self):
+        """The plain disk was checked, and failed: a log replay.py refuses
+        leaves that failure unplaced, never the rig's, and what places it is
+        kept all the same. As it was, the cut ended as the rig's, exit 3,
+        saying neither disk was checked, and kept only the files."""
+        r = test_replay
+        torn = r.head(500, 2048, 0) + r.data(6, 256) + bytes(1792 * r.S)
+        done, said = self.lost(r.write(8, 8, 1), r.FLUSH, r.never(1 + 2048), torn, r.write(300, 4, 3), r.FLUSH, nr=6,
+                               n=3, mode="plain", disk=r.image((8, 8, 1), (500, 256, 6), (756, 1792, 0), (300, 4, 3)),
+                               CHECK="fail-plain")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("VERDICT cut 3 plain FAIL", said)
+        self.assertIn("UNPLACED cut 3: the disk as of the last flush was not rebuilt, and nothing holds its plain "
+                      "disk's failed check, above, to one: could not rebuild the disk as of its last flush", said)
+        self.assertNotIn("Neither disk", said)
+        self.assertNotIn("RIG", said)
+        self.assertNotIn("VERDICT cut 3 lost", said)
+        self.assertIn("KEPT what places cut 3's loss", said)
+        self.assertIn("verify-3.log", self.kept())
+        self.assertFalse(os.path.exists(os.path.join(self.vm, "log-3.bin")))
 
     def test_a_plain_cut_missing_a_write_whose_check_fails_checks_its_disk_as_of_the_flush(self):
         r = test_replay
