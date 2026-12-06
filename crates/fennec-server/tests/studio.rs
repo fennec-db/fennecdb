@@ -199,6 +199,11 @@ fn the_studio_sends_each_file_as_its_gzip_or_itself() {
             assert_eq!((same.status, same.bytes.len()), (304, 0), "{target}");
             assert_eq!(same.header("etag"), Some(zipped));
             assert_eq!(same.header("vary"), a.gzip.then_some("Accept-Encoding"));
+            assert_eq!(
+                same.header("content-encoding"),
+                None,
+                "{target}: a 304 names no coding"
+            );
             let same = ask(&mut http, own, false);
             assert_eq!(
                 (same.status, same.header("etag")),

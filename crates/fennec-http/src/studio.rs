@@ -27,6 +27,8 @@
 //! identity, inflated by the crate's inflater the first time a client taking
 //! no gzip asks for it and kept -- never a 406. A conditional request is
 //! answered by the tag of the representation its `Accept-Encoding` selects.
+//! Either is written from where it is kept, never copied into the answer
+//! ([`Answer`]).
 
 use crate::http::{Method, Request, Response};
 use std::sync::OnceLock;
@@ -59,8 +61,8 @@ pub struct Asset {
 pub struct Studio {
     assets: &'static [Asset],
     /// Each gzipped file's identity, inflated the first time a client
-    /// taking no gzip asks for it and kept: the next is the copy main's
-    /// answers made, never an inflate a request
+    /// taking no gzip asks for it and kept: the next is written from here,
+    /// never an inflate a request
     /// (docs/design/http.md#the-studios-files-as-gzip).
     identity: Box<[OnceLock<Box<[u8]>>]>,
     csp: String,
@@ -144,31 +146,63 @@ pub fn is_studio(req: &Request) -> bool {
     req.segments().first() == Some(&"_studio")
 }
 
+/// An answer of the studio's: its head, and the file it sends, written
+/// from where the server keeps it -- the embedded gzip, or the identity
+/// [`Studio`] inflated once -- rather than copied into `resp`'s body. A
+/// copy a request was a large allocation, which musl's malloc mapped and
+/// unmapped for some files every time, and more often once the identities
+/// it kept shared their sizes: a client taking no gzip was 2% under main
+/// (docs/design/http.md#the-studios-files-as-gzip).
+pub struct Answer<'a> {
+    pub resp: Response,
+    /// The file, where the answer sends one; `resp`'s own body otherwise
+    /// (an error's, a 304's none).
+    pub file: Option<&'a [u8]>,
+}
+
+impl Answer<'_> {
+    /// [`Response::write`], the file in place of `resp`'s body.
+    pub fn write(
+        &self,
+        out: &mut impl std::io::Write,
+        keep_alive: bool,
+        head_only: bool,
+    ) -> std::io::Result<()> {
+        match self.file {
+            Some(file) => self.resp.write_body(out, keep_alive, head_only, file),
+            None => self.resp.write(out, keep_alive, head_only),
+        }
+    }
+}
+
 /// The answer to a request under `/_studio`: 404 when the server was not
 /// started with `--studio`, so the path says nothing more than an unknown
 /// one would.
-pub fn handle(studio: Option<&Studio>, req: &Request) -> Response {
+pub fn handle<'a>(studio: Option<&'a Studio>, req: &Request) -> Answer<'a> {
     let Some(studio) = studio else {
-        return Response::error(404, "the studio is off: start fennec-server with --studio");
+        let resp = Response::error(404, "the studio is off: start fennec-server with --studio");
+        return Answer { resp, file: None };
     };
-    let resp = answer(studio, req);
-    guarded(resp, studio)
+    let (resp, file) = answer(studio, req);
+    let resp = guarded(resp, studio);
+    Answer { resp, file }
 }
 
-fn answer(studio: &Studio, req: &Request) -> Response {
+fn answer<'a>(studio: &'a Studio, req: &Request) -> (Response, Option<&'a [u8]>) {
     if !matches!(req.method, Method::Get | Method::Head) {
-        return Response::error(405, "the studio's files are read with GET")
+        let resp = Response::error(405, "the studio's files are read with GET")
             .header("Allow", "GET, HEAD");
+        return (resp, None);
     }
     // `/_studio` itself: the pages' relative imports resolve against the
     // directory, so the address a person types is sent to it.
     if req.path == "/_studio" {
-        return Response::empty(308).header("Location", "/_studio/");
+        return (Response::empty(308).header("Location", "/_studio/"), None);
     }
     let rest = &req.path["/_studio/".len().min(req.path.len())..];
     let name = if rest.is_empty() { "index.html" } else { rest };
     let Some(i) = studio.assets.iter().position(|a| a.path == name) else {
-        return Response::error(404, "no such file in the studio");
+        return (Response::error(404, "no such file in the studio"), None);
     };
     let asset = &studio.assets[i];
     // The representation `Accept-Encoding` selects: the embedded gzip as it
@@ -182,28 +216,29 @@ fn answer(studio: &Studio, req: &Request) -> Response {
     // matches. The rest is kept and asked about again (`no-cache`), a 304
     // while its bytes are the same.
     let cache = if html { "no-store" } else { "no-cache" };
-    let mut resp = if !html && req.header("if-none-match") == Some(tag) {
-        Response::empty(304)
+    let (mut resp, file) = if !html && req.header("if-none-match") == Some(tag) {
+        (Response::empty(304), None)
     } else {
-        let body = if gzip { asset.body } else { studio.identity(i) };
-        let mut resp = Response::json(200, body.to_vec());
+        let mut resp = Response::empty(200);
         resp.content_type = asset.content_type;
-        resp
+        let file = if gzip { asset.body } else { studio.identity(i) };
+        (resp, Some(file))
     };
     // Room for every header an answer of a file carries, `guarded`'s six
     // with them: grown from nothing, the list was three allocations of its
     // own where one does.
     resp.extra.reserve_exact(9);
-    if gzip {
+    // A 304 says no coding: it is no representation's metadata, the tag
+    // and `Vary` alone (RFC 9110 15.4.5).
+    if gzip && file.is_some() {
         resp = resp.header("Content-Encoding", "gzip");
     }
     resp = resp.header("Cache-Control", cache);
     resp.vary_encoding = asset.gzip;
-    if html {
-        resp
-    } else {
-        resp.header("ETag", tag)
+    if !html {
+        resp = resp.header("ETag", tag);
     }
+    (resp, file)
 }
 
 /// The headers every studio answer carries, an error's too.
@@ -238,6 +273,48 @@ mod tests {
             "https://a.example 'unsafe-inline'",
         ] {
             assert!(check_origin(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// `build.rs` left under its OUT_DIR a copy of each file it read and
+    /// nothing else, each the repository's bytes: tools/image-cargo.sh
+    /// holds every file there to the image's tree, and a copy a run before
+    /// kept of a file the script no longer reads failed that build, naming
+    /// a file nothing read (the script empties `read/` first).
+    #[cfg(feature = "studio")]
+    #[test]
+    fn the_build_kept_a_copy_of_what_it_read_and_nothing_else() {
+        fn walk(dir: &std::path::Path, rel: &str, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                let rel = if rel.is_empty() {
+                    name
+                } else {
+                    format!("{rel}/{name}")
+                };
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&entry.path(), &rel, found);
+                } else {
+                    found.push(rel);
+                }
+            }
+        }
+        let read = std::path::Path::new(env!("OUT_DIR")).join("read");
+        let mut found = Vec::new();
+        walk(&read, "", &mut found);
+        found.sort();
+        let mut want: Vec<String> = ["build.rs", "src/gzip/deflate.rs", "src/gzip/inflate.rs"]
+            .iter()
+            .map(|own| format!("crates/fennec-http/{own}"))
+            .chain(ASSETS.iter().map(|a| a.from.to_string()))
+            .collect();
+        want.sort();
+        assert_eq!(found, want);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for f in &found {
+            let copy = std::fs::read(read.join(f)).unwrap();
+            assert!(copy == std::fs::read(repo.join(f)).unwrap(), "{f}");
         }
     }
 }

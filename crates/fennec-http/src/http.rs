@@ -727,9 +727,8 @@ pub struct Response {
     pub no_transform: bool,
     /// `Vary: Accept-Encoding`, on an answer whose representation its
     /// request's `Accept-Encoding` chose: a studio file's (`studio.rs`). A
-    /// flag in the padding as `no_transform` is: as an `extra`, its two
-    /// allocations took such a file's answer to a client taking no gzip 2%
-    /// under main's (docs/design/http.md#the-studios-files-as-gzip).
+    /// flag in the padding as `no_transform` is: an `extra` was two
+    /// allocations an answer.
     pub vary_encoding: bool,
 }
 
@@ -814,11 +813,27 @@ impl Response {
     /// that sends at once (`TCP_NODELAY`), the head went in a packet of its
     /// own and each answer cost two sends, which took the time of all the
     /// rest of a row by id; and `format!` built the head for another eighth.
+    #[inline]
     pub fn write(
         &self,
         out: &mut impl Write,
         keep_alive: bool,
         head_only: bool,
+    ) -> std::io::Result<()> {
+        self.write_body(out, keep_alive, head_only, &self.body)
+    }
+
+    /// [`Response::write`] with `body` in place of the answer's own: bytes
+    /// the server keeps -- a studio file's (`studio::Answer`) -- written
+    /// from where they are kept, never copied into the answer. A copy of a
+    /// file a request was a large allocation, which musl's malloc maps and
+    /// unmaps (docs/design/http.md#the-studios-files-as-gzip).
+    pub fn write_body(
+        &self,
+        out: &mut impl Write,
+        keep_alive: bool,
+        head_only: bool,
+        body: &[u8],
     ) -> std::io::Result<()> {
         // Room for the id a client may send: past 160 bytes, a head with
         // one made here was a second allocation an answer.
@@ -830,7 +845,7 @@ impl Response {
         head.push_str("\r\nContent-Type: ");
         head.push_str(self.content_type);
         head.push_str("\r\nContent-Length: ");
-        push_number(&mut head, self.body.len() as u64);
+        push_number(&mut head, body.len() as u64);
         head.push_str("\r\nConnection: ");
         head.push_str(if keep_alive { "keep-alive" } else { "close" });
         head.push_str("\r\n");
@@ -870,7 +885,7 @@ impl Response {
         });
         crate::audit::push_verified(&mut head);
         head.push_str("\r\n");
-        let body: &[u8] = if head_only { &[] } else { &self.body };
+        let body: &[u8] = if head_only { &[] } else { body };
         write_parts(out, head.as_bytes(), body)
     }
 }

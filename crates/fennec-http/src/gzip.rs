@@ -110,7 +110,7 @@ pub fn wanted(req: &Request, cfg: &crate::Config) -> bool {
 /// bytes or more, of a type that compresses, says `Vary: Accept-Encoding`,
 /// and goes as gzip where [`wanted`] and the compressed body is the
 /// shorter. Never an answer carrying a tag -- a row's `ETag` and its
-/// `no-transform`, a read's poll, a studio file's -- which names one body,
+/// `no-transform`, a read's poll -- which names one body,
 /// compared strongly (RFC 9110 8.8.3: a tag is the representation's, its
 /// coding with it), nor a `HEAD`, whose length is the identity's. An answer
 /// under the bytes costs one compare.
