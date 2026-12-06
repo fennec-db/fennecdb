@@ -114,5 +114,193 @@
         "budget": 77919
       }
     }
+  },
+  "assets": {
+    "about": [
+      "What a release attaches and the registries are sent, each file held to a ceiling before it is published (tools/size_check.py, whose head says where each group is checked and what a file matching no pattern, or a pattern matching no file, does). A key is a pattern of a file's name (`fnmatch`), one asset or one package's file each; `release` and `desktop` are the release's assets as `tools/release-verify.sh --assets` lists them but for the two checksums, and the other groups the ten packages of packages.yml's registries, PyPI's in two files. docs/design/integrations.md#asset-ceilings says why this shape.",
+      "measured: the file's bytes, and `of` what it holds and where the figure is from. The ten archives of the binaries are 0.2.0's (`gh release download v0.2.0`), a release behind main. What main builds is taken from main itself where a run keeps it: the AAR, the C library's tarballs and the XCFramework's zips from CI's artifacts at 7477c513 (run 47645265065), the app's downloads from desktop.yml's at 61d82946 (run 47588473666), the Flutter plugin from that CI run's summary; the web bundle and the packages of PyPI, npm, NuGet and pub.dev's `fennecdb` were packed from 7477c513's tree on macOS arm64 by the commands their workflows run, nothing published. Maven Central's jar is 0.2.0's file there (328 961 bytes) scaled by `classes.jar` in the AAR, 329 718 bytes then and 337 059 at 7477c513.",
+      "with, at: a figure CI holds on every change that the file's bytes move with, and what that figure was when the file was measured -- `binaries`: `fennec` and `fennec-server` above, 13 026 624 bytes in 0.2.0's x86_64 musl tarball; `module`: fennec.wasm and the client above, gzip; `library`: integrations/ffi-sizes.md's nine rows. The measurement is scaled by how far the figure has moved since, so an archive of the binaries moves with them, the pull request that grows a binary rewrites no ceiling, and no ceiling is a release behind.",
+      "The ceiling is that and room: a tenth, and never under 16 KiB, rounded up to a thousand bytes (`python3 tools/size_check.py --ceilings` prints each). A file past its ceiling stops the run that would publish it, naming the file, its bytes and the ceiling: what it holds is read first, and where the bytes are meant, a pull request writes the measurement the failure prints and says what they buy. An entry with a `ceiling` of its own is held to another check's figure, named by `held`: the Flutter plugin's is tools/flutter_archive_check.py's LIMIT_PACKED, which CI holds the plugin to on every change."
+    ],
+    "release": {
+      "fennec-v*-x86_64-unknown-linux-musl.tar.gz": {
+        "of": "fennec and fennec-server for x86_64 Linux, with the LICENSE and two documents; 0.2.0's",
+        "measured": 6448843,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennec-v*-aarch64-unknown-linux-musl.tar.gz": {
+        "of": "the same for aarch64 Linux; 0.2.0's",
+        "measured": 5985383,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennec-v*-aarch64-apple-darwin.tar.gz": {
+        "of": "the same for macOS on Apple silicon; 0.2.0's",
+        "measured": 5669088,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennec-v*-x86_64-apple-darwin.tar.gz": {
+        "of": "the same for macOS on Intel; 0.2.0's",
+        "measured": 6128615,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennec-v*-x86_64-pc-windows-msvc.zip": {
+        "of": "fennec.exe and fennec-server.exe for x86_64 Windows, the C runtime linked in; 0.2.0's",
+        "measured": 6327888,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennec-v*-aarch64-pc-windows-msvc.zip": {
+        "of": "the same for Windows on Arm; 0.2.0's",
+        "measured": 5923895,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennecdb_*_amd64.deb": {
+        "of": "the .deb made from the x86_64 Linux tarball (tools/linux-packages.sh); 0.2.0's",
+        "measured": 6534736,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennecdb_*_arm64.deb": {
+        "of": "the .deb made from the aarch64 Linux tarball; 0.2.0's",
+        "measured": 6167040,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennecdb-*.x86_64.rpm": {
+        "of": "the .rpm made from the x86_64 Linux tarball; 0.2.0's",
+        "measured": 6711060,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennecdb-*.aarch64.rpm": {
+        "of": "the .rpm made from the aarch64 Linux tarball; 0.2.0's",
+        "measured": 6287021,
+        "with": "binaries",
+        "at": 13026624
+      },
+      "fennec-ffi-v*-x86_64-unknown-linux-gnu.tar.gz": {
+        "of": "the C library for x86_64 Linux, shared and static, fennec.h and the pkg-config files; CI's at 7477c513",
+        "measured": 4560170,
+        "with": "library",
+        "at": 29140856
+      },
+      "fennec-ffi-v*-aarch64-unknown-linux-gnu.tar.gz": {
+        "of": "the same for aarch64 Linux; CI's at 7477c513",
+        "measured": 4322890,
+        "with": "library",
+        "at": 29140856
+      },
+      "fennec-web-v*.tar.gz": {
+        "of": "the browser module, the client, the types and the collation data (release.yml's `wasm`); packed from 7477c513",
+        "measured": 578236,
+        "with": "module",
+        "at": 451984
+      },
+      "fennecdb-android-*.aar": {
+        "of": "the Android library, the native library of three ABIs inside; CI's at 7477c513",
+        "measured": 5331266,
+        "with": "library",
+        "at": 29140856
+      },
+      "FennecFFI.xcframework.zip": {
+        "of": "the static XCFramework SwiftPM fetches, three slices; CI's at 7477c513",
+        "measured": 16958766,
+        "with": "library",
+        "at": 29140856
+      },
+      "FennecFFIDynamic.xcframework.zip": {
+        "of": "the dynamic XCFramework and the Mac's library beside it, which the Flutter plugin takes; CI's at 7477c513",
+        "measured": 11843180,
+        "with": "library",
+        "at": 29140856
+      }
+    },
+    "desktop": {
+      "fennec-studio-*macos-arm64.dmg": {
+        "of": "fennec studio for the Mac, its server and shell inside; desktop.yml's at 61d82946",
+        "measured": 24570305
+      },
+      "fennec-studio-*windows-x64.zip": {
+        "of": "fennec studio for x64 Windows; desktop.yml's at 61d82946, 0.2.0's server inside",
+        "measured": 49403109
+      },
+      "fennec-studio-*windows-arm64.zip": {
+        "of": "the same for Windows on Arm",
+        "measured": 45173991
+      },
+      "fennec-studio-*linux-x64.tar.xz": {
+        "of": "the same for x64 Linux",
+        "measured": 36606580
+      },
+      "fennec-studio-*linux-arm64.tar.xz": {
+        "of": "the same for arm64 Linux",
+        "measured": 33532136
+      }
+    },
+    "pypi": {
+      "fennecdb-*-py3-none-any.whl": {
+        "of": "PyPI's fennecdb, the wheel; built from 7477c513",
+        "measured": 57246
+      },
+      "fennecdb-*.tar.gz": {
+        "of": "PyPI's fennecdb, the sdist; built from 7477c513",
+        "measured": 86123
+      }
+    },
+    "npm": {
+      "fennecdb-web-*.tgz": {
+        "of": "@fennecdb/web, the module inside; `npm pack` at 7477c513",
+        "measured": 581997,
+        "with": "module",
+        "at": 451984
+      },
+      "fennecdb-react-*.tgz": {
+        "of": "@fennecdb/react; `npm pack` at 7477c513",
+        "measured": 3457
+      },
+      "fennecdb-cloudflare-*.tgz": {
+        "of": "@fennecdb/cloudflare; `npm pack` at 7477c513",
+        "measured": 22245
+      },
+      "fennecdb-langchain-*.tgz": {
+        "of": "@fennecdb/langchain; `npm pack` at 7477c513",
+        "measured": 4631
+      }
+    },
+    "nuget": {
+      "FennecDb.*.nupkg": {
+        "of": "NuGet's FennecDb as it is pushed (nuget.org adds its signature after); `dotnet pack` at 7477c513",
+        "measured": 97310
+      }
+    },
+    "maven": {
+      "fennecdb-*.jar": {
+        "of": "com.fennecdb:fennecdb, the JVM library; Maven Central's 0.2.0 scaled by the AAR's classes.jar",
+        "measured": 336285
+      },
+      "fennecdb-android-*.aar": {
+        "of": "com.fennecdb:fennecdb-android, the release's AAR; CI's at 7477c513",
+        "measured": 5331266,
+        "with": "library",
+        "at": 29140856
+      }
+    },
+    "pub": {
+      "fennecdb.tar.gz": {
+        "of": "pub.dev's fennecdb, the archive `pub publish --to-archive` writes; packed from 7477c513",
+        "measured": 102807
+      },
+      "fennecdb_flutter.tar.gz": {
+        "of": "pub.dev's fennecdb_flutter, each platform's library inside once; CI's at 7477c513",
+        "measured": 13809812,
+        "ceiling": 14000000,
+        "held": "tools/flutter_archive_check.py's LIMIT_PACKED"
+      }
+    }
   }
 }

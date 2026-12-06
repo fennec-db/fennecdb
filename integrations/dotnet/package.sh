@@ -29,6 +29,9 @@ fi
 
 dotnet pack "$here/FennecDb" -c Release -o "$out" --nologo -v quiet >/dev/null
 [ -f "$out/FennecDb.$version.nupkg" ] || { echo "no FennecDb.$version.nupkg in $out" >&2; exit 1; }
+# Under its ceiling before it is used or kept for the push (tools/size-budgets.json's
+# `assets`, docs/design/integrations.md#asset-ceilings).
+python3 "$root/tools/size_check.py" --of nuget "$out/FennecDb.$version.nupkg"
 
 cargo=${CARGO:-cargo}
 [ -x "$HOME/.cargo/bin/cargo" ] && cargo="$HOME/.cargo/bin/cargo"

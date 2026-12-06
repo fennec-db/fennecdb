@@ -204,6 +204,15 @@ jobs:
       - name: tools/size_budgets.py refuses a binary or a page's download past its budget or off it, and the file's entries pass
         run: python3 tools/test_size_budgets.py
 
+      # docs/design/integrations.md#asset-ceilings: release.yml, desktop.yml
+      # and packages.yml hold what they are about to publish to the file's
+      # `assets`. What that check refuses -- a file past its ceiling, a
+      # pattern no file matches -- and the file's own patterns, one for each
+      # asset tools/release-verify.sh lists and each package's file, are
+      # held here.
+      - name: tools/size_check.py refuses an asset or a package past its ceiling, and each asset has its one pattern
+        run: python3 tools/test_size_check.py
+
       # docs/design/benchmarks.md#the-night: every way a bench's figures
       # reach a results file is the one schema, a failed bench recording
       # nothing; and the judge of a release's night on synthetic rows -- a
