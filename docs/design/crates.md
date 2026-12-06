@@ -127,16 +127,21 @@ same tree.
 **Build scripts.** Three crates of that tree run one: ring's compiles its
 C and assembly, libc's and rustls's probe the compiler.
 `tools/image-cargo.sh`, which builds the images' binaries and holds each
-to the bytes of the build context, refuses a workspace crate's build
-script (what it reads cargo tracks by mtime alone) and takes a crates.io
-one only by name and version -- `ring@0.17.14`, `rustls@0.23.46`,
+to the bytes of the build context, takes a workspace crate's build script
+-- fennec-http's, which gzips fennec studio's files -- only as it holds
+the script's runs too (what one reads cargo tracks by mtime alone): the
+script leaves a copy of every file it read in `OUT_DIR/read/`, and each run
+is held to the context file by file
+([http.md](http.md#the-studios-files-as-gzip)). It takes a crates.io one
+only by name and version -- `ring@0.17.14`, `rustls@0.23.46`,
 `libc@0.2.189` -- each read first and found to read only its own files,
 which Cargo.lock's checksum fixes, and the environment, which cargo tracks
 by value. Taking every registry crate's, as the first cut did, would run
 at the build whatever a new dependency or version brought, read by no one.
 Bumping one means reading its `build.rs` at the new version and writing
 the version there; `deploy/test/image_cargo.py` (`make deploy-check`)
-holds libc's taken at its version and refused at another.
+holds libc's taken at its version and refused at another, and a
+workspace script's run kept from other bytes refused.
 
 ## Limits
 
