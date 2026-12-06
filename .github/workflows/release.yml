@@ -16,7 +16,8 @@ on:
 # `attestations`, below). A job
 # that builds holds no write and its checkout keeps no token: the crates'
 # build scripts (ring, cc, ...), Gradle's plugins and the image's build run
-# there, and what they make reaches a job that writes only as an artifact.
+# there, and what they make reaches a job that writes only as an artifact,
+# each file under its ceiling first (`sizes`, which reads alone too).
 # tools/workflow_check.py holds every workflow to that, a job that writes
 # running only what it lists (docs/design/integrations.md#workflows).
 #
@@ -901,6 +902,65 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: workflow/tools/image-latest.sh "$IMAGE" "$TAG"
 
+  # What `publish` is about to attach, held to its ceilings before there is
+  # a release: every file the builds above made, gathered as `publish`
+  # gathers them, each under the ceiling tools/size-budgets.json's `assets`
+  # gives its name (tools/size_check.py;
+  # docs/design/integrations.md#asset-ceilings). The binaries are held to
+  # their budgets by CI as they are built; an asset is an archive of them
+  # made here, on release day, and one with debug info left in, a file
+  # packed twice or a directory too many would be met by a user first. A
+  # file past its ceiling stops the release before the draft, by its name,
+  # its bytes and the ceiling; one matching no pattern is printed as unheld
+  # and stops nothing, a new artifact being no error; a pattern with no
+  # file stops it, its asset missing or renamed. The app's five downloads
+  # are desktop.yml's, held by its build jobs.
+  #
+  # A job of its own, which reads alone: `publish` holds the repository's
+  # write and runs only what tools/workflow_check.py lists, and this check
+  # needs no place there. The ceilings are the tag's own tree's, the tree
+  # that built the files; a tag from before them -- a dispatch for an older
+  # one -- holds none, and says so.
+  sizes:
+    name: every asset under its ceiling
+    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: The tag is a release's
+        run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
+          [[ $TAG =~ $re ]] || { echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
+
+      # The check, its ceilings and the native library's sizes one group of
+      # them moves with: nothing else of the tree is read.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            tools/size_check.py
+            tools/size-budgets.json
+            integrations/ffi-sizes.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: Each file under the ceiling of its pattern
+        run: |
+          if [ -f tools/size_check.py ]; then
+            python3 tools/size_check.py --release dist --summary "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice::$TAG is from before the assets' ceilings (tools/size_check.py): none is held"
+          fi
+
   # The one job writing to the repository: the release and its assets, and
   # the Go module's tag, pushed with the checkout's token. It builds nothing:
   # what it attaches is the artifacts of the jobs above, which read alone.
@@ -909,7 +969,7 @@ jobs:
   # run's signing certificate, `attestations` stores what it signed.
   publish:
     name: publish the release
-    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages]
+    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages, sizes]
     runs-on: ubuntu-latest
     permissions:
       contents: write
