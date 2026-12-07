@@ -1970,22 +1970,33 @@ fn composite<'k>(c: &str, keys: impl Iterator<Item = &'k str>) -> String {
 /// Why `check` is refused, if it is: it reads the parameters, the claims
 /// and `now()` alone, before a call reads any row.
 pub fn check_refused(e: &Expr) -> Option<String> {
-    let mut why = None;
-    let mut walk = |e: &Expr| {
-        if why.is_some() {
-            return;
-        }
-        why = match e {
-            Expr::Field(f) => Some(format!(
-                "`check` reads the parameters, the claims and `now()`, and no field: `{f}`"
-            )),
-            Expr::InSelect(..) => Some("`check` reads no collection: no `in (get ...)`".into()),
-            e if e.aggregate_name().is_some() => Some("`check` folds no rows".into()),
-            e if e.asks_expired() => Some("`check` reads no row: no `expired()`".into()),
-            _ => None,
-        };
+    let own = |e: &Expr| match e {
+        Expr::Field(f) => Some(format!(
+            "`check` reads the parameters, the claims and `now()`, and no field: `{f}`"
+        )),
+        Expr::InSelect(..) => Some("`check` reads no collection: no `in (get ...)`".into()),
+        e if e.aggregate_name().is_some() => Some("`check` folds no rows".into()),
+        _ => None,
     };
-    each_expr(e, &mut walk);
+    // The root's own refusals, then `expired()` anywhere outside an inner
+    // `get`, asked of the root once: asked of every node in turn, each
+    // walked what was under it again, quadratic in the depth -- a `check`
+    // 30 688 levels deep took 7.4 s to read. A node under the root holds
+    // an `expired()` only where the root does, and an inner `get`'s are
+    // reached past its `in`, refused first; so the first refusal in the
+    // order of the walk is the one it was.
+    if let Some(why) = own(e) {
+        return Some(why);
+    }
+    if e.asks_expired() {
+        return Some("`check` reads no row: no `expired()`".into());
+    }
+    let mut why = None;
+    each_expr(e, &mut |e| {
+        if why.is_none() {
+            why = own(e);
+        }
+    });
     why
 }
 
@@ -2282,24 +2293,7 @@ fn each_expr<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
 /// Calls `f` on every expression of a `get` -- each clause's, each
 /// `lookup` level's, each inner `get`'s -- and on what is under each.
 fn select_exprs<'a>(s: &'a Select, f: &mut dyn FnMut(&'a Expr)) {
-    let mut top: Vec<&'a Expr> = Vec::new();
-    top.extend(&s.filter);
-    top.extend(&s.having);
-    top.extend(&s.group);
-    top.extend(s.aggregate.iter().chain(&s.computed).map(|c| &c.expr));
-    top.extend(s.order.iter().filter_map(|o| o.expr.as_ref()));
-    top.extend(s.near.as_ref().map(|n| &n.vector));
-    top.extend(s.matcher.as_ref().map(|m| &m.query));
-    top.extend(s.rerank.as_ref().map(|r| &r.vector));
-    top.extend(s.marks.iter().flat_map(|m| &m.args));
-    for l in s.lookup.iter().flat_map(Lookup::chain) {
-        top.extend(&l.filter);
-        top.extend(l.list_exprs());
-        top.extend(l.order.iter().filter_map(|o| o.expr.as_ref()));
-    }
-    for e in top {
-        each_expr(e, f);
-    }
+    s.each_tree(&mut |e| each_expr(e, f));
 }
 
 /// Calls `f` on every collection `s` names: its own, a `lookup` level's,

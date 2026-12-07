@@ -63,28 +63,10 @@ use fennec_core::schema::{
 };
 use fennec_core::value::{DataType, Value, VecPrec};
 
-/// The maximum nesting level of an expression.
-///
-/// Both the parser and the evaluator are recursive: depth is stack depth
-/// directly. Without a limit, `((((...))))` or a long `or` chain overflows
-/// the stack -- and a stack overflow is not a catchable panic but an
-/// `abort` of the process; in `fennec-server` a single query would take the whole
-/// server down.
-///
-/// The cost of the limit was measured (511 levels, worst shape = parentheses):
-///
-/// | build | stack required |
-/// |---|---|
-/// | release | ~750 KiB |
-/// | debug   | ~5 MiB   |
-///
-/// So `thread::spawn`'s 2 MiB default leaves ~2.7x headroom in release and
-/// is *not enough* in a debug build. 512 is therefore not safe on its own:
-/// whoever runs it sizes its stack explicitly (`SESSION_STACK` in `fennec-server`,
-/// 8 MiB in tests). The value stayed at 512 because generated `or` chains
-/// easily reach hundreds of terms; a lower ceiling would cut off legitimate
-/// queries.
-pub const MAX_EXPR_DEPTH: usize = 512;
+/// The deepest an expression tree is, held where every tree is made: here
+/// as the parser builds it ([`Parser::sink`]), and the stack its readers
+/// take with it, in its comment.
+pub use fennec_core::query::MAX_EXPR_DEPTH;
 
 /// What `explain` refuses whatever else follows it.
 const EXPLAINS: &str = "`explain` takes a `get` or `select`";
@@ -293,8 +275,15 @@ enum Around {
 pub struct Parser {
     toks: Vec<Token>,
     i: usize,
-    /// Stack depth of the expression currently being built.
+    /// The level a node built here stands at: the nodes above it, and a
+    /// level for each `(` -- what bounds the parser's own recursion, which
+    /// goes a few frames down a level.
     depth: usize,
+    /// The deepest level a node read in the current scope stands at
+    /// ([`Parser::scope`]), counted with the levels stacked over it since:
+    /// what bounds the tree, whose chains are read in a loop and stacked
+    /// over what was read before their operators ([`Parser::sink`]).
+    peak: usize,
     /// How many `in (get ...)` the parser is inside.
     subqueries: usize,
     /// Inside an object literal, whose lists keep their numbers as written
@@ -545,6 +534,7 @@ fn statements(
         toks,
         i: 0,
         depth: 0,
+        peak: 0,
         subqueries: 0,
         exact,
         cut: false,
@@ -744,6 +734,7 @@ pub fn reading(src: &str) -> Reading {
         toks,
         i: 0,
         depth: 0,
+        peak: 0,
         subqueries: 0,
         exact: false,
         cut: false,
@@ -1060,6 +1051,7 @@ pub fn parse_select_list(src: &str) -> Result<SelectList> {
         toks: tokenize(src)?,
         i: 0,
         depth: 0,
+        peak: 0,
         subqueries: 0,
         exact: false,
         cut: false,
@@ -1081,6 +1073,7 @@ pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
         toks: tokenize(src)?,
         i: 0,
         depth: 0,
+        peak: 0,
         subqueries: 0,
         exact: false,
         cut: false,
@@ -1102,6 +1095,7 @@ pub fn parse_facet_list(src: &str) -> Result<Vec<Facet>> {
         toks: tokenize(src)?,
         i: 0,
         depth: 0,
+        peak: 0,
         subqueries: 0,
         exact: false,
         cut: false,
@@ -1299,7 +1293,7 @@ impl Parser {
     /// refused in the words a parameter's value is (`count_refused`).
     fn count(&mut self, what: &str) -> Result<Count> {
         let mark = self.depth;
-        let e = self.operand();
+        let e = self.deepen().and_then(|_| self.operand());
         self.depth = mark;
         let v = match e? {
             Expr::Param(i) => return Ok(Count::Param(i)),
@@ -1343,15 +1337,18 @@ impl Parser {
             "explain" => {
                 self.skip();
                 // What `explain` takes is read by this function again, so
-                // an `explain` after it went a frame down a word: 2 047 of
-                // them, 16 KiB of text, overflowed the stack under ASan
-                // (fuzz-smoke on #778's corpus), and 3 000, 24 KiB, a
-                // connection's 8 MiB in a release build -- an abort of the
-                // process, as [`MAX_EXPR_DEPTH`] says of an expression's
-                // (docs/design/crates.md#limits). The second
-                // `explain` is refused before the call, in the words it was
-                // refused in after it, so a statement is at most one
-                // `explain` deep whatever the text.
+                // an `explain` after it went a frame down a word: 2 045 of
+                // them one after another, in the fuzzer's 16 KiB, overflowed
+                // the stack under ASan (fuzz-smoke on #778's corpus), and
+                // 3 000, 24 005 bytes, a connection's 8 MiB in a release
+                // build -- an abort of the process, as [`MAX_EXPR_DEPTH`]
+                // says of an expression's (docs/design/crates.md#limits).
+                // The second `explain` is refused before the call -- in the
+                // words the call refused it in, where what follows it reads
+                // as a statement -- so a statement is at most one `explain`
+                // deep whatever the text. A named statement's body is the
+                // other way back here, through `create`, and is one deep:
+                // `create_statement` refuses a definition inside a body.
                 if self.peek_kw("explain") {
                     return self.err(EXPLAINS);
                 }
@@ -3338,19 +3335,22 @@ impl Parser {
     fn using(&mut self, prev: &Table, name: &str, alias: &Option<String>) -> Result<Expr> {
         let at = |t: &Table| t.alias.clone().unwrap_or_else(|| t.collection.clone());
         let (a, b) = (at(prev), alias.clone().unwrap_or_else(|| name.to_string()));
-        let mut out: Option<Expr> = None;
+        // A chain of `and`s, an equality a name: its names are its levels,
+        // as written out they would be, held to the limit before a node
+        // past it is made -- 150 000 of them were dropped a frame a level.
+        let mut out = AndChain::new(MAX_EXPR_DEPTH);
         for k in self.names()? {
             let eq = Expr::Cmp(
                 CmpOp::Eq,
                 Box::new(Expr::Field(format!("{a}.{k}"))),
                 Box::new(Expr::Field(format!("{b}.{k}"))),
             );
-            out = Some(match out {
-                None => eq,
-                Some(e) => Expr::And(Box::new(e), Box::new(eq)),
-            });
+            if out.push(eq, 1).is_err() {
+                return self.err(TOO_DEEP);
+            }
         }
-        out.ok_or_else(|| self.error(&"`using` names the columns the tables share"))
+        out.done()
+            .ok_or_else(|| self.error(&"`using` names the columns the tables share"))
     }
 
     /// A table's alias after its name in SQL's `from`: `[as] <name>`,
@@ -3570,13 +3570,14 @@ impl Parser {
             return Ok(None);
         };
         let (first, after) = (at(0), at(2));
+        // A call, a node at an expression's top, its vector under it.
         let (field, vector) = match (first, after) {
             (Some(Tok::Ident(f)), _) => {
                 self.i += 2;
-                (f, self.arith()?)
+                (f, self.key_operand()?)
             }
             (_, Some(Tok::Ident(f))) => {
-                let v = self.arith()?;
+                let v = self.key_operand()?;
                 self.i += 2;
                 (f, v)
             }
@@ -3737,6 +3738,15 @@ impl Parser {
         Ok(out)
     }
 
+    /// The vector of a distance key, a level under its call at the top of
+    /// an expression.
+    fn key_operand(&mut self) -> Result<Expr> {
+        self.deepen()?;
+        let out = self.stand().and_then(|_| self.under(1, Self::arith));
+        self.depth -= 1;
+        out
+    }
+
     /// `[0, 2500, 5000]`: a facet's range bounds, numbers as written --
     /// literals and never parameters: a sidebar's buckets are its code's,
     /// one text every request, where a page's `limit` and `offset` -- and a
@@ -3746,7 +3756,9 @@ impl Parser {
     fn bounds(&mut self) -> Result<Vec<Value>> {
         // As written, as `in [..]`'s: not the `f32`s of a vector.
         let was = std::mem::replace(&mut self.exact, true);
-        let e = self.primary();
+        let mark = self.depth;
+        let e = self.deepen().and_then(|_| self.primary());
+        self.depth = mark;
         self.exact = was;
         match e? {
             Expr::Lit(Value::List(v)) => Ok(v),
@@ -5270,7 +5282,7 @@ impl Parser {
         if matches!(self.peek(), Tok::Eq) {
             self.skip();
             let (mark, at) = (self.depth, self.i);
-            let e = self.operand();
+            let e = self.deepen().and_then(|_| self.operand());
             self.depth = mark;
             default = match e? {
                 Expr::Lit(v) => Some(v),
@@ -5547,75 +5559,124 @@ impl Parser {
     // cmp     := arith ( op arith )?   (arith below)
     // primary := literal | ident | call | "(" expr ")" | list
 
-    /// Errors when the depth counter exceeds `MAX_EXPR_DEPTH`.
+    // How deep the tree is, known as it is built. A node stands at a
+    // level, `depth`, one under its parent's; a value, a field and a
+    // parameter stand at none. A node built over what was read before it
+    // -- `a or b`'s `or` over `a`, `n = 1`'s comparison over `n`, `x is
+    // not null`'s two over `x` -- is stacked over it ([`Parser::sink`]):
+    // every level what was read holds goes one down, `peak` with them, and
+    // what follows the operator is read under it ([`Parser::under`]). A
+    // `(` is a level, as a node is, for the parser's own frames. So `peak`
+    // is the tree's depth, and the limit refuses a node past it as it
+    // stands: the depth of a chain was given back where the chain ended,
+    // and parentheses around a chain around parentheses added their chains
+    // -- 511 + 510 + ... + 1 levels of `+` in 263 KB of text -- which every
+    // reader past the parser ended a connection's 8 MiB on.
+
+    /// One level down, for what an expression's `(`, a `not` or an
+    /// operand's `-` reads next: refused past the limit.
     fn deepen(&mut self) -> Result<()> {
         if self.depth >= MAX_EXPR_DEPTH {
-            return Err(Error::Query(format!(
-                "expression too deep: at most {MAX_EXPR_DEPTH} levels"
-            )));
+            return Err(self.error(&TOO_DEEP));
         }
         self.depth += 1;
         Ok(())
     }
 
+    /// A node stands here: the tree is at least as deep as its level.
+    fn stand(&mut self) -> Result<()> {
+        if self.depth > MAX_EXPR_DEPTH {
+            return Err(self.error(&TOO_DEEP));
+        }
+        self.peak = self.peak.max(self.depth);
+        Ok(())
+    }
+
+    /// `k` nodes are built here over what this scope read so far, the
+    /// operand before their operator, which goes `k` levels down: refused
+    /// where that takes the tree past the limit. Whatever a scope reads is
+    /// read from its start, so what it read is that operand alone.
+    fn sink(&mut self, k: usize) -> Result<()> {
+        let p = self.peak.max(self.depth.saturating_sub(1)) + k;
+        if p > MAX_EXPR_DEPTH {
+            return Err(self.error(&TOO_DEEP));
+        }
+        self.peak = p;
+        Ok(())
+    }
+
+    /// A scope of its own for what is read from here: the deepest level
+    /// found before it, for [`Parser::close`]. A scope begins where an
+    /// expression does and where an operand after its operator does: what
+    /// the next operator stacks a node over is what was read since.
+    fn scope(&mut self) -> usize {
+        std::mem::replace(&mut self.peak, self.depth.saturating_sub(1))
+    }
+
+    /// The scope begun with [`Parser::scope`] ends: the deepest level is
+    /// what it found or what was found before it.
+    fn close(&mut self, outer: usize) {
+        self.peak = self.peak.max(outer);
+    }
+
+    /// An operand `k` levels under here, read by `read` in a scope of its
+    /// own: what follows an operator whose `k` nodes [`Parser::sink`]
+    /// built over what came before it.
+    fn under(&mut self, k: usize, read: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
+        self.depth += k;
+        let outer = self.scope();
+        let out = read(self);
+        self.close(outer);
+        self.depth -= k;
+        out
+    }
+
     fn expr(&mut self) -> Result<Expr> {
         self.deepen()?;
+        let outer = self.scope();
         let out = self.or_expr();
+        // What the walk of a finished tree measures, and what `peak` says
+        // of it, are the same: a debug build asks of every expression a
+        // statement holds at its top.
+        #[cfg(debug_assertions)]
+        if let (1, Ok(e)) = (self.depth, &out) {
+            assert!(
+                e.depth() <= self.peak,
+                "a tree {} deep counted {}",
+                e.depth(),
+                self.peak
+            );
+        }
+        self.close(outer);
         self.depth -= 1;
         out
     }
 
-    // `a or b or c` leans left: `Or(Or(a, b), c)`. Because parsing is a loop
-    // the stack does not grow here, but the *tree* gets one level deeper on
-    // every turn, and evaluation recurses to that depth. Chain length is
-    // therefore counted as depth; the counter is given back once the
-    // expression ends, since sibling branches do not overlap.
+    // `a or b or c` leans left: `Or(Or(a, b), c)`. Read in a loop, each
+    // `or` stacked over what came before it.
     fn or_expr(&mut self) -> Result<Expr> {
         let mut left = self.and_expr()?;
-        let mut spine = 0;
         while self.eat_kw("or") {
-            if let Err(e) = self.deepen() {
-                self.depth -= spine;
-                return Err(e);
-            }
-            spine += 1;
-            let right = match self.and_expr() {
-                Ok(r) => r,
-                Err(e) => {
-                    self.depth -= spine;
-                    return Err(e);
-                }
-            };
+            self.sink(1)?;
+            let right = self.under(1, Self::and_expr)?;
             left = Expr::Or(Box::new(left), Box::new(right));
         }
-        self.depth -= spine;
         Ok(left)
     }
 
     fn and_expr(&mut self) -> Result<Expr> {
         let mut left = self.not_expr()?;
-        let mut spine = 0;
         while self.eat_kw("and") {
-            if let Err(e) = self.deepen() {
-                self.depth -= spine;
-                return Err(e);
-            }
-            spine += 1;
-            let right = match self.not_expr() {
-                Ok(r) => r,
-                Err(e) => {
-                    self.depth -= spine;
-                    return Err(e);
-                }
-            };
+            self.sink(1)?;
+            let right = self.under(1, Self::not_expr)?;
             left = Expr::And(Box::new(left), Box::new(right));
         }
-        self.depth -= spine;
         Ok(left)
     }
 
     fn not_expr(&mut self) -> Result<Expr> {
         if self.eat_kw("not") {
+            self.stand()?;
             self.deepen()?;
             let out = self.not_expr().map(|e| Expr::Not(Box::new(e)));
             self.depth -= 1;
@@ -5658,12 +5719,14 @@ impl Parser {
                     if lq {
                         return Err(self.quoted(at));
                     }
+                    self.sink(1 + all as usize)?;
                     let e = Expr::InParam(Box::new(left), i);
                     return Ok(if all { Expr::Not(Box::new(e)) } else { e });
                 }
             }
             let r = self.i;
-            let right = self.arith()?;
+            self.sink(1)?;
+            let right = self.under(1, Self::arith)?;
             if lq && fixed(&right) {
                 return Err(self.quoted(at));
             }
@@ -5674,7 +5737,8 @@ impl Parser {
         }
         if matches!(self.peek(), Tok::Tilde) {
             self.skip();
-            let right = self.arith()?;
+            self.sink(1)?;
+            let right = self.under(1, Self::arith)?;
             if lq && fixed(&right) {
                 return Err(self.quoted(at));
             }
@@ -5730,6 +5794,12 @@ impl Parser {
     #[inline(never)]
     fn scalar(&mut self, left: Option<Expr>) -> Result<Expr> {
         self.skip();
+        // The `in` it is stands here, over what was read before its `=`,
+        // and the query's expressions are read a level under it.
+        match left.is_some() {
+            true => self.sink(1)?,
+            false => self.stand()?,
+        }
         let sel = self.inner_get()?;
         self.expect(Tok::RParen)?;
         let one = (!sel.aggregate.is_empty() && sel.group.is_empty())
@@ -5744,7 +5814,7 @@ impl Parser {
             Some(l) => l,
             None => {
                 self.expect(Tok::Eq)?;
-                self.arith()?
+                self.under(1, Self::arith)?
             }
         };
         Ok(Expr::InSelect(Box::new(left), Box::new(sel)))
@@ -5846,8 +5916,14 @@ impl Parser {
             tables,
             joins: Vec::new(),
         };
-        match crate::join::correlate(&inner, &around, filter) {
-            Ok(e) => Ok(e),
+        // Its `where` laid out again as the list's query: as deep as it
+        // reads, held to the levels left under where it stands.
+        let room = (MAX_EXPR_DEPTH + 1).saturating_sub(self.depth);
+        match crate::join::correlate(&inner, &around, filter, room) {
+            Ok(e) => {
+                self.peak = self.peak.max(self.depth.saturating_sub(1) + e.depth());
+                Ok(e)
+            }
             Err(e) => self.err(e),
         }
     }
@@ -5878,14 +5954,22 @@ impl Parser {
         if open {
             return self.err("`not` after a value takes `in`, `like`, `ilike` or `between`");
         }
+        // The test stands here, a `not` before it over it: `left` goes
+        // under both, and what follows the word is read under them.
+        let neg = negated as usize;
         let e = if self.eat_kw("has") {
-            let right = self.arith()?;
+            self.sink(1)?;
+            let right = self.under(1, Self::arith)?;
             if lq && fixed(&right) {
                 return Err(self.quoted(at));
             }
             Expr::Has(Box::new(left), Box::new(right))
         } else if self.eat_kw("in") {
-            let e = self.in_list(left)?;
+            self.sink(1 + neg)?;
+            self.depth += neg;
+            let e = self.in_list(left);
+            self.depth -= neg;
+            let e = e?;
             let fixed_list = match &e {
                 Expr::In(_, items) => items.iter().all(fixed),
                 _ => true,
@@ -5902,9 +5986,10 @@ impl Parser {
                 Tok::Ident(w) => w.to_ascii_lowercase(),
                 _ => String::new(),
             };
-            let mut args = vec![left, self.arith()?];
+            self.sink(1 + neg)?;
+            let mut args = vec![left, self.under(1 + neg, Self::arith)?];
             if self.eat_kw("escape") {
-                args.push(self.arith()?);
+                args.push(self.under(1 + neg, Self::arith)?);
             }
             if lq && args[1..].iter().all(fixed) {
                 return Err(self.quoted(at));
@@ -5912,10 +5997,12 @@ impl Parser {
             Expr::Call(name, args)
         } else if self.eat_kw("between") {
             // SQL's bounds are both in: `>= low and <= high`, the `and`
-            // its own before the boolean's, an operand on each side.
-            let low = self.arith()?;
+            // its own before the boolean's, an operand on each side: two
+            // nodes over `left`, the `and` and a comparison.
+            self.sink(2 + neg)?;
+            let low = self.under(2 + neg, Self::arith)?;
             self.expect_kw("and")?;
-            let high = self.arith()?;
+            let high = self.under(2 + neg, Self::arith)?;
             if lq && fixed(&low) && fixed(&high) {
                 return Err(self.quoted(at));
             }
@@ -5945,14 +6032,17 @@ impl Parser {
             // a value, as those do.
             let e = if self.eat_kw("distinct") {
                 self.expect_kw("from")?;
-                let right = self.arith()?;
+                self.sink(1)?;
+                let right = self.under(1, Self::arith)?;
                 let op = if negated { CmpOp::Eq } else { CmpOp::Ne };
                 return Ok(Expr::Cmp(op, Box::new(left), Box::new(right)));
             } else if self.peek_kw("true") || self.peek_kw("false") {
+                self.sink(1 + negated as usize)?;
                 let right = self.primary()?;
                 Expr::Cmp(CmpOp::Eq, Box::new(left), Box::new(right))
             } else {
                 self.expect_kw("null")?;
+                self.sink(1 + negated as usize)?;
                 Expr::IsNull(Box::new(left))
             };
             return Ok(if negated { Expr::Not(Box::new(e)) } else { e });
@@ -6100,18 +6190,19 @@ impl Parser {
     //
     // One function for both levels (`arith_level`), a sum's frame calling a
     // product's, so a level of parentheses is two frames on its way to
-    // `primary`: depth is stack depth (see `MAX_EXPR_DEPTH`), and a frame
-    // more a level would be more stack for the same 512 levels. Every
-    // operator counts as a level, as `or` does, since evaluation recurses
-    // down the tree it makes.
+    // `primary`: a frame more a level would be more stack for the same 512
+    // levels. Every operator is a node, stacked over what came before it
+    // as `or` is ([`Parser::sink`]).
 
     /// `n + 1`, `price * (1 - $1)`: the operands a comparison takes, or a
     /// value in a `set`. Without an operator, the operand alone.
     fn arith(&mut self) -> Result<Expr> {
-        let mark = self.depth;
-        let out = self.arith_level(false);
-        self.depth = mark;
-        out
+        self.arith_level(false)
+    }
+
+    /// A product, read after a sum's operator.
+    fn product(&mut self) -> Result<Expr> {
+        self.arith_level(true)
     }
 
     /// A sum of products (`product` false), or a product of operands.
@@ -6129,10 +6220,10 @@ impl Parser {
                 _ => return Ok(left),
             };
             self.skip();
-            self.deepen()?;
+            self.sink(1)?;
             let right = match product {
-                true => self.operand()?,
-                false => self.arith_level(true)?,
+                true => self.under(1, Self::operand)?,
+                false => self.under(1, Self::product)?,
             };
             left = Expr::Arith(op, Box::new(left), Box::new(right));
         }
@@ -6143,23 +6234,37 @@ impl Parser {
     /// line, so that `primary` is in one place.
     #[inline(never)]
     fn operand(&mut self) -> Result<Expr> {
+        // Each `-` a level, the primary read under them all: a number's
+        // fold into it, any other's a node over it.
         let mut minus = 0;
         while matches!(self.peek(), Tok::Minus) {
             self.skip();
-            self.deepen()?;
+            if let Err(e) = self.deepen() {
+                self.depth -= minus;
+                return Err(e);
+            }
             minus += 1;
         }
-        let mut e = self.primary()?;
+        let e = self.primary();
+        self.depth -= minus;
+        let mut e = e?;
+        let mut nodes = 0;
         for _ in 0..minus {
             e = match e {
                 Expr::Lit(Value::Int(i)) if i != i64::MIN => Expr::Lit(Value::Int(-i)),
                 Expr::Lit(Value::Float(f)) => Expr::Lit(Value::Float(-f)),
-                e => Expr::Arith(
-                    ArithOp::Mul,
-                    Box::new(Expr::Lit(Value::Int(-1))),
-                    Box::new(e),
-                ),
+                e => {
+                    nodes += 1;
+                    Expr::Arith(
+                        ArithOp::Mul,
+                        Box::new(Expr::Lit(Value::Int(-1))),
+                        Box::new(e),
+                    )
+                }
             };
+        }
+        if nodes > 0 {
+            self.peak = self.peak.max(self.depth + nodes - 1);
         }
         Ok(e)
     }
@@ -6170,6 +6275,8 @@ impl Parser {
     /// whose duration is the text `15m`.
     #[inline(never)]
     fn call(&mut self, name: String) -> Result<Expr> {
+        // The call stands here, its arguments a level under it.
+        self.stand()?;
         // SQL's `exists (select ...)` and MySQL's `match (f) against (..)`.
         match name.as_str() {
             "exists" => return self.exists(),
@@ -6193,7 +6300,11 @@ impl Parser {
         {
             self.skip();
             let ti = self.i;
-            args.push(Expr::Call("distinct".into(), vec![self.expr()?]));
+            // `distinct` a node under the call, its argument under it.
+            self.depth += 1;
+            let e = self.stand().and_then(|_| self.expr());
+            self.depth -= 1;
+            args.push(Expr::Call("distinct".into(), vec![e?]));
             if self.alone(ti) {
                 return Err(self.quoted(ti));
             }
@@ -6240,7 +6351,13 @@ impl Parser {
         {
             self.i += 2;
             self.expect_kw("where")?;
-            let when = self.expr()?;
+            // The `case` stands between the call and its argument, and the
+            // condition is read beside the argument, under it.
+            let k = 1 + matches!(args.first(), Some(Expr::Call(d, _)) if d == "distinct") as usize;
+            self.depth += k;
+            let when = self.expr();
+            self.depth -= k;
+            let when = when?;
             self.expect(Tok::RParen)?;
             let case = |v| Expr::Call("case".into(), vec![when, v]);
             args = match args.pop() {
@@ -6251,6 +6368,16 @@ impl Parser {
                 }
                 Some(x) => vec![case(x)],
             };
+            // What was read under the call went a level down: the call
+            // measured whole, the one walk of a tree the parser makes, of a
+            // clause seldom written.
+            let e = Expr::Call(name, args);
+            let p = self.depth.saturating_sub(1) + e.depth();
+            if p > MAX_EXPR_DEPTH {
+                return Err(self.error(&TOO_DEEP));
+            }
+            self.peak = self.peak.max(p);
+            return Ok(e);
         }
         Ok(Expr::Call(name, args))
     }
@@ -6260,6 +6387,7 @@ impl Parser {
     /// which `eval` works out lazily.
     #[inline(never)]
     fn case(&mut self) -> Result<Expr> {
+        self.stand()?;
         let mut args = Vec::new();
         while self.eat_kw("when") {
             args.push(self.expr()?);
@@ -6960,6 +7088,7 @@ mod tests {
             toks: crate::lexer::tokenize(src)?,
             i: 0,
             depth: 0,
+            peak: 0,
             subqueries: 0,
             exact,
             cut: false,

@@ -39,6 +39,112 @@ impl ArithOp {
     }
 }
 
+/// The deepest an expression tree is: the nodes on its longest path from
+/// its root to a field, a value or a parameter, which count none -- an
+/// inner `get`'s expressions standing under its `in` ([`Expr::depth`]).
+///
+/// Every reader of a tree recurses down it -- the parser, `eval`, a
+/// filter's binding, `clone`, `Drop`, every walk -- and a stack overflow is
+/// no panic a connection unwinds from but the process's abort, a server
+/// gone on one request. So a tree is held to the limit however it is made,
+/// refused past it in [`too_deep`]'s words, never cut: FennecQL's parser
+/// counts a node's level as it builds it, a chain's operators stacked over
+/// what was read before them as they come and a `(` a level of its own
+/// (`fennec_ql`'s `Parser::sink`); the query string's `not.`s and pairs,
+/// `using`'s names, a join's terms laid out again and a scoped token's
+/// rules ANDed over a caller's filter are counted where they are joined.
+/// What the server ANDs over a tree it checked -- `@ttl`'s `alive`, a
+/// stream's window, a seed page's `id > $1` -- is a fixed term no caller
+/// grows, two levels at most, and the figures below are taken with it.
+/// The engine's layout of an `and` (`engine::Chain`) lays out at most this
+/// many terms and binds a longer one as written, where 65 536 of them, a
+/// balanced tree 33 levels deep in 786 KB of text, made a test chain that
+/// ended 8 MiB.
+///
+/// The deepest accepted tree's stack, release, macOS arm64 (the smallest
+/// thread it ends on, halved to 8 KiB; docs/design/crates.md#limits):
+///
+/// | reader | shape | stack |
+/// |---|---|---|
+/// | the parser | 511 `n between f(` | 1 908 KiB |
+/// | the parser | 511 `(` | 1 061 KiB |
+/// | the engine | 511 `n between coalesce(` | 1 014 KiB |
+/// | `Statement::clone` | the same | 1 652 KiB |
+/// | `Drop`, the walkers | any | under 100 KiB |
+///
+/// A connection's thread has 8 MiB (`CONNECTION_STACK`); a debug build
+/// needs about six times as much, and its tests run on threads sized for
+/// it. 512 stays because generated `or` chains reach hundreds of terms.
+pub const MAX_EXPR_DEPTH: usize = 512;
+
+/// The words a tree past [`MAX_EXPR_DEPTH`] is refused in, wherever it is
+/// made ([`too_deep`]).
+pub const TOO_DEEP: &str = "expression too deep: at most 512 levels";
+const _: () = assert!(MAX_EXPR_DEPTH == 512, "TOO_DEEP names the limit");
+
+/// The refusal of a tree past [`MAX_EXPR_DEPTH`].
+pub fn too_deep() -> Error {
+    Error::Query(TOO_DEEP.into())
+}
+
+/// An `and` chain made a term at a time, leaning left as a written one
+/// does, held to its room as it grows: refused before a node past it is
+/// made, so none is dropped a level a frame. What joins terms that were
+/// apart -- a query string's pairs, `using`'s names, a join's or a facet's
+/// terms laid out again -- joins them here: an `and` of 65 536 terms
+/// written as a tree is 33 levels, and laid out as a chain 65 536.
+#[derive(Default)]
+pub struct AndChain {
+    expr: Option<Expr>,
+    depth: usize,
+    room: usize,
+}
+
+impl AndChain {
+    /// An empty chain whose tree may be `room` levels deep:
+    /// [`MAX_EXPR_DEPTH`], less the levels it stands under.
+    pub fn new(room: usize) -> AndChain {
+        AndChain {
+            room,
+            ..AndChain::default()
+        }
+    }
+
+    /// `t`, `depth` levels deep ([`Expr::depth`]), ANDed on after what the
+    /// chain holds.
+    pub fn push(&mut self, t: Expr, depth: usize) -> Result<()> {
+        let d = match self.expr {
+            None => depth,
+            Some(_) => 1 + self.depth.max(depth),
+        };
+        if d > self.room {
+            return Err(too_deep());
+        }
+        self.depth = d;
+        self.expr = Some(match self.expr.take() {
+            None => t,
+            Some(e) => Expr::And(Box::new(e), Box::new(t)),
+        });
+        Ok(())
+    }
+
+    /// [`AndChain::push`] of a tree whose depth is not known.
+    pub fn measured(&mut self, t: Expr) -> Result<()> {
+        let d = t.depth_within(self.room + 1);
+        self.push(t, d)
+    }
+
+    /// How deep the chain is.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// The chain; `None` where no term was pushed.
+    pub fn done(self) -> Option<Expr> {
+        self.expr
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     /// Field reference. `id` specifically yields the document id.
@@ -81,6 +187,43 @@ impl Expr {
     #[inline(never)]
     pub fn duplicate(&self) -> Expr {
         self.clone()
+    }
+
+    /// How deep it is ([`MAX_EXPR_DEPTH`]): the nodes on its longest path
+    /// down, a field, a value and a parameter none, an inner `get`'s
+    /// expressions one under its `in`. Walked no further than one level
+    /// past the limit, so any tree is measured on a few frames a level, and
+    /// one past it reads as `MAX_EXPR_DEPTH + 1`.
+    pub fn depth(&self) -> usize {
+        self.depth_within(MAX_EXPR_DEPTH + 1)
+    }
+
+    /// [`Expr::depth`], or `room` where it is deeper: no node more than
+    /// `room` down is looked at.
+    pub fn depth_within(&self, room: usize) -> usize {
+        if room == 0 {
+            return 0;
+        }
+        let r = room - 1;
+        1 + match self {
+            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => return 0,
+            Expr::And(a, b)
+            | Expr::Or(a, b)
+            | Expr::Cmp(_, a, b)
+            | Expr::Like(a, b)
+            | Expr::Has(a, b)
+            | Expr::Arith(_, a, b) => a.depth_within(r).max(b.depth_within(r)),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) => a.depth_within(r),
+            Expr::In(a, items) => items
+                .iter()
+                .fold(a.depth_within(r), |d, i| d.max(i.depth_within(r))),
+            Expr::InSelect(a, sel) => {
+                let mut d = a.depth_within(r);
+                sel.each_tree(&mut |e| d = d.max(e.depth_within(r)));
+                d
+            }
+            Expr::Call(_, args) => args.iter().fold(0, |d, a| d.max(a.depth_within(r))),
+        }
     }
 
     /// Collects the field names used in the expression (for the planner).
@@ -1016,6 +1159,46 @@ fn listed_held(
 }
 
 impl Select {
+    /// Calls `f` on the root of each expression tree it holds -- each
+    /// clause's, a facet's filter, each `lookup` level's -- and not on what
+    /// is under them, an inner `get`'s among it: what [`Expr::depth`]
+    /// measures an inner `get` by, and `named`'s walk of a statement.
+    pub fn each_tree<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        self.filter.iter().for_each(&mut *f);
+        self.having.iter().for_each(&mut *f);
+        self.group.iter().for_each(&mut *f);
+        self.aggregate
+            .iter()
+            .chain(&self.computed)
+            .for_each(|c| f(&c.expr));
+        self.order
+            .iter()
+            .filter_map(|o| o.expr.as_ref())
+            .for_each(&mut *f);
+        if let Some(n) = &self.near {
+            f(&n.vector);
+        }
+        if let Some(m) = &self.matcher {
+            f(&m.query);
+        }
+        if let Some(r) = &self.rerank {
+            f(&r.vector);
+        }
+        self.marks.iter().flat_map(|m| &m.args).for_each(&mut *f);
+        self.facets
+            .iter()
+            .filter_map(|x| x.rest.as_ref().and_then(Option::as_ref))
+            .for_each(&mut *f);
+        for l in self.lookup.iter().flat_map(Lookup::chain) {
+            l.filter.iter().for_each(&mut *f);
+            l.list_exprs().for_each(&mut *f);
+            l.order
+                .iter()
+                .filter_map(|o| o.expr.as_ref())
+                .for_each(&mut *f);
+        }
+    }
+
     /// [`Expr::lists_held`] for every expression it evaluates over its
     /// rows, a `lookup` level's and a facet's filter among them. `near`'s,
     /// `match`'s and `rerank`'s, answered once whatever the rows, are left
@@ -3034,7 +3217,9 @@ impl Select {
                     e => terms.push(e),
                 }
             }
-            let mut rest: Option<Expr> = None;
+            // Laid out again, the terms lean as a chain, however few levels
+            // they were written in.
+            let mut rest = AndChain::new(MAX_EXPR_DEPTH);
             let mut names = Vec::new();
             let mut dropped = false;
             for t in terms {
@@ -3055,17 +3240,14 @@ impl Select {
                 if own {
                     dropped = true;
                 } else {
-                    rest = Some(match rest {
-                        None => t.clone(),
-                        Some(r) => Expr::And(Box::new(r), Box::new(t.clone())),
-                    });
+                    rest.measured(t.clone())?;
                 }
             }
             // A filter with no condition of the field's own is the query's:
             // counted as a plain facet, over the rows the query found, rather
             // than over the same rows found again.
             match dropped {
-                true => self.facets[i].rest = Some(rest),
+                true => self.facets[i].rest = Some(rest.done()),
                 false => self.facets[i].disjunctive = false,
             }
         }
@@ -4016,6 +4198,75 @@ pub fn projection_columns(schema: &Schema, project: &Option<Vec<String>>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn eq() -> Expr {
+        Expr::Cmp(
+            CmpOp::Eq,
+            Box::new(Expr::Field("n".into())),
+            Box::new(Expr::Lit(Value::Int(1))),
+        )
+    }
+
+    /// A tree's depth is its nodes down its longest path, a field, a value
+    /// and a parameter none, an inner `get`'s trees under its `in`; walked
+    /// no further than a level past the limit, so a tree far deeper is
+    /// measured on a few frames a level.
+    #[test]
+    fn a_trees_depth_is_its_nodes_down_its_longest_path() {
+        assert_eq!(Expr::Field("n".into()).depth(), 0);
+        assert_eq!(eq().depth(), 1);
+        assert_eq!(Expr::Call("now".into(), Vec::new()).depth(), 1);
+        let not = Expr::Not(Box::new(eq()));
+        assert_eq!(Expr::Or(Box::new(eq()), Box::new(not)).depth(), 3);
+        let inner = Select {
+            collection: "b".into(),
+            project: Some(vec!["n".into()]),
+            filter: Some(Expr::Not(Box::new(Expr::Not(Box::new(eq()))))),
+            ..Select::default()
+        };
+        let sub = Expr::InSelect(Box::new(Expr::Field("n".into())), Box::new(inner));
+        assert_eq!(sub.depth(), 4);
+        // 100 000 `not`s, made in a loop, measured as one past the limit.
+        let mut deep = eq();
+        for _ in 0..100_000 {
+            deep = Expr::Not(Box::new(deep));
+        }
+        assert_eq!(deep.depth(), MAX_EXPR_DEPTH + 1);
+        assert_eq!(deep.depth_within(3), 3);
+        // Taken apart in a loop: dropped whole, its frames a level.
+        while let Expr::Not(e) = deep {
+            deep = *e;
+        }
+    }
+
+    /// An `and` chain made a term at a time is as deep as its terms and
+    /// the `and`s over them, and refused before the term that takes it
+    /// past its room is ANDed on: a chain of 512 comparisons is 512 levels.
+    #[test]
+    fn an_and_chain_is_held_to_its_room_as_it_grows() {
+        let mut c = AndChain::new(MAX_EXPR_DEPTH);
+        for _ in 0..MAX_EXPR_DEPTH {
+            c.push(eq(), 1).unwrap();
+        }
+        assert_eq!(c.depth(), MAX_EXPR_DEPTH);
+        assert_eq!(
+            c.measured(eq()).unwrap_err().to_string(),
+            format!("query error: {TOO_DEEP}")
+        );
+        assert_eq!(c.depth(), MAX_EXPR_DEPTH);
+        assert_eq!(c.done().unwrap().depth(), MAX_EXPR_DEPTH);
+        // A deep first term leaves fewer `and`s room.
+        let mut c = AndChain::new(10);
+        c.push(eq(), 8).unwrap();
+        c.push(eq(), 1).unwrap();
+        c.push(eq(), 1).unwrap();
+        assert!(c.push(eq(), 1).is_err());
+        assert_eq!(too_deep().to_string(), format!("query error: {TOO_DEEP}"));
+        assert_eq!(
+            TOO_DEEP,
+            format!("expression too deep: at most {MAX_EXPR_DEPTH} levels")
+        );
+    }
 
     /// `like` by its definition, over characters: what the pattern's first
     /// piece takes, the rest matched against what is left, every split

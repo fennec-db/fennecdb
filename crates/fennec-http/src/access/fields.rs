@@ -76,7 +76,7 @@
 
 use super::{denied, order_of, Bound, Scope, READ};
 use fennec_core::prelude::*;
-use fennec_core::query::{eval, truthy, EvalCtx, Pick, RowAccess};
+use fennec_core::query::{eval, too_deep, truthy, EvalCtx, Pick, RowAccess, MAX_EXPR_DEPTH};
 use std::sync::OnceLock;
 
 /// What an answer must not show a token whose rules name fields: a level
@@ -152,6 +152,16 @@ fn and_terms<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
             and_terms(b, out);
         }
         e => out.push(e),
+    }
+}
+
+/// `e`, a caller's tree a withheld field's rules were ANDed into, held to
+/// [`MAX_EXPR_DEPTH`] as the text it came in was: each term reading such a
+/// field goes under its rules' terms, as many levels as they are.
+fn deep_held(e: Expr) -> Result<Expr> {
+    match e.depth() > MAX_EXPR_DEPTH {
+        true => Err(too_deep()),
+        false => Ok(e),
     }
 }
 
@@ -522,17 +532,17 @@ pub(super) fn hold(
         for c in &mut sel.computed {
             if let Some(show) = all_of(v.needed(&fields_of(&c.expr), &reach)?) {
                 let e = std::mem::replace(&mut c.expr, Expr::Lit(Value::Null));
-                c.expr = Expr::Call("case".into(), vec![show, e]);
+                c.expr = deep_held(Expr::Call("case".into(), vec![show, e]))?;
             }
             own.push(c.name.clone());
         }
         if let Some(f) = sel.filter.take() {
-            sel.filter = Some(v.guard(f, &reach)?);
+            sel.filter = Some(deep_held(v.guard(f, &reach)?)?);
         }
         for rest in sel.facets.iter_mut().filter_map(|f| f.rest.as_mut()) {
             if let Some(f) = rest.take() {
                 let r = Reach::of(Some(&f), params);
-                *rest = Some(v.guard(f, &r)?);
+                *rest = Some(deep_held(v.guard(f, &r)?)?);
             }
         }
         if inner {
@@ -541,10 +551,10 @@ pub(super) fn hold(
                 // The rule's half first, as every rule goes before the
                 // statement's own terms (`access::and`).
                 if let Some(show) = all_of(show) {
-                    sel.filter = Some(match sel.filter.take() {
+                    sel.filter = Some(deep_held(match sel.filter.take() {
                         Some(f) => Expr::And(Box::new(show), Box::new(f)),
                         None => show,
-                    });
+                    })?);
                 }
             }
         }
@@ -596,7 +606,7 @@ pub(super) fn hold(
                 Vec::new(),
             )?;
             if let Some(f) = l.filter.take() {
-                l.filter = Some(v.guard(f, &reach)?);
+                l.filter = Some(deep_held(v.guard(f, &reach)?)?);
             }
         }
         if !inner {
@@ -664,7 +674,7 @@ pub(super) fn write(
         }
     }
     if let Some(f) = filter.take() {
-        *filter = Some(v.guard(f, &reach)?);
+        *filter = Some(deep_held(v.guard(f, &reach)?)?);
     }
     let Some(Some(returning)) = pick.as_deref_mut().map(|p| &mut p.returning) else {
         return Ok(None);

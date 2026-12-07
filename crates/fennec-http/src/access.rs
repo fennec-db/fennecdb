@@ -190,7 +190,11 @@
 use crate::crypto::{b64url_decode, b64url_encode, ct_eq, hmac_sha256, P256Key, RsaKey};
 use fennec_core::named::Definition;
 use fennec_core::prelude::*;
-use fennec_core::query::{eval, truthy, CmpOp, EvalCtx, Pick, RowAccess, MAX_SUBQUERY_VALUES};
+#[cfg(test)]
+use fennec_core::query::TOO_DEEP;
+use fennec_core::query::{
+    eval, too_deep, truthy, CmpOp, EvalCtx, Pick, RowAccess, MAX_EXPR_DEPTH, MAX_SUBQUERY_VALUES,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -2475,6 +2479,21 @@ fn and(first: Option<Expr>, then: Option<Expr>) -> Option<Expr> {
     }
 }
 
+/// [`and`] where a caller's terms meet the rules, the tree they make held
+/// to [`MAX_EXPR_DEPTH`] as a text's is: a filter of 512 levels under a
+/// rule's `and` is 513, and a rule bound to a token's claims is deeper
+/// than it was written. Measured only where rules were ANDed in -- a token
+/// whose rules filter no rows walks nothing -- and refused in the limit's
+/// words past it.
+fn and_held(first: Option<Expr>, then: Option<Expr>) -> Result<Option<Expr>> {
+    let ruled = first.is_some();
+    let out = and(first, then);
+    match &out {
+        Some(e) if ruled && e.depth() > MAX_EXPR_DEPTH => Err(too_deep()),
+        _ => Ok(out),
+    }
+}
+
 /// `None`: no access. `Some(None)`: every row. `Some(Some(f))`: the rows
 /// `f` matches -- the filters of the `rules` granting `op` on `collection`,
 /// any of them, a transition's by what the row before can answer of it.
@@ -3367,7 +3386,7 @@ impl Scope {
         let f = self
             .filter(collection, READ)
             .ok_or_else(|| self.refused(collection, "read"))?;
-        Ok(and(f, filter))
+        and_held(f, filter)
     }
 
     /// A subscription's filter as its stream reads it: each inner `get` of
@@ -3454,7 +3473,7 @@ impl Scope {
             return Ok(filter);
         }
         match self.filter(collection, EXPIRED) {
-            Some(f) => Ok(and(f, filter)),
+            Some(f) => and_held(f, filter),
             None if !self.known(collection) => Err(self.refused(collection, "read")),
             None => Err(denied(format!(
                 "this token may not read the rows of `{collection}` past their time: \
@@ -3666,7 +3685,7 @@ impl Scope {
                 // row they keep from it ([`and`]).
                 let rules = self.returning(&collection, &pick, Some(&set), f);
                 Statement::Update {
-                    filter: and(rules, filter),
+                    filter: and_held(rules, filter)?,
                     collection,
                     set,
                     require,
@@ -3688,7 +3707,7 @@ impl Scope {
                 let filter = self.reaping(&collection, filter)?;
                 let rules = self.returning(&collection, &pick, None, f);
                 Statement::Delete {
-                    filter: and(rules, filter),
+                    filter: and_held(rules, filter)?,
                     collection,
                     require,
                     pick,
@@ -5081,6 +5100,43 @@ mod tests {
             "notes delete\n* append-only",
         ] {
             assert!(Access::new(SECRET, bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A token's rules ANDed over a caller's filter make a tree held to
+    /// the limit a text's is: a filter of 512 levels under a rule's `and`
+    /// is 513, refused in the limit's words wherever the two meet -- a
+    /// `get`'s levels, a `set`'s and a `del`'s -- and one of 511 taken.
+    #[test]
+    fn a_rule_over_a_callers_filter_is_held_to_the_expression_limit() {
+        let a = access("notes read,update,delete where owner = $jwt.sub\nlogs read\n");
+        let alice = a.scope(&a.mint(r#"{"sub":"alice"}"#).unwrap(), 0).unwrap();
+        // `n = 0 or ...`: a chain of `depth` levels.
+        let chain = |depth: usize| {
+            (0..depth)
+                .map(|i| format!("n = {i}"))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        };
+        let deep = MAX_EXPR_DEPTH;
+        for (statement, ruled) in [
+            ("get notes where", true),
+            ("set notes {n: 1} where", true),
+            ("del notes where", true),
+            ("get logs where", false),
+        ] {
+            let text = |d: usize| format!("{statement} {}", chain(d));
+            let stmt = fennec_ql::parse_one(&text(deep)).unwrap();
+            match alice.rewrite(stmt) {
+                // A collection the token reads whole ANDs nothing in.
+                Ok(_) => assert!(!ruled, "{statement}"),
+                Err(e) => {
+                    assert!(ruled, "{statement}: {e}");
+                    assert_eq!(e.to_string(), format!("query error: {TOO_DEEP}"));
+                }
+            }
+            let stmt = fennec_ql::parse_one(&text(deep - 1)).unwrap();
+            assert!(alice.rewrite(stmt).is_ok(), "{statement}");
         }
     }
 

@@ -18839,12 +18839,23 @@ impl Test<'_> {
 /// `or`s ahead of it, which come before it, then it and every term after.
 /// A list of the tests, laid out after, was 199 bytes more of the browser
 /// module, which the whole of it takes 595 of.
+///
+/// A chain is as long as the `and` has terms, however few levels it took
+/// to write them: `(a and b) and (c and d)` nested 16 deep is 65 536 terms
+/// in 786 KB of text, 33 levels, and their chain a test 65 536 deep, which
+/// `Filter::test` and `Drop` ended 8 MiB of a connection's stack on. So at
+/// most [`MAX_EXPR_DEPTH`] terms are laid out, and past them the filter
+/// is bound as written ([`Chain::past`]): its tests are its tree's, as deep
+/// as it is, in the same order, the layout's only the order of the tests
+/// that cannot fail.
 #[derive(Default)]
 struct Chain<'q> {
     first: Option<Test<'q>>,
     then: Option<Test<'q>>,
     /// A term that may fail was met.
     failing: bool,
+    /// The terms met, laid out up to [`MAX_EXPR_DEPTH`].
+    laid: usize,
 }
 
 impl<'q> Chain<'q> {
@@ -18861,6 +18872,10 @@ impl<'q> Chain<'q> {
         if let Expr::And(a, b) = e {
             self.place(c, a, ctx, positions, paths);
             self.place(c, b, ctx, positions, paths);
+            return;
+        }
+        self.laid += 1;
+        if self.past() {
             return;
         }
         let t = Filter::bind(c, e, ctx, positions, paths, None);
@@ -18903,6 +18918,12 @@ impl<'q> Chain<'q> {
             }
         }
         self.place(c, e, ctx, positions, paths);
+    }
+
+    /// Whether the `and` has more terms than are laid out, and is bound as
+    /// written.
+    fn past(&self) -> bool {
+        self.laid > MAX_EXPR_DEPTH
     }
 
     /// The `and` laid out; `f`, evaluated, where it held no term.
@@ -18981,7 +19002,10 @@ impl<'q> Filter<'q> {
             (None, Expr::And(..)) => {
                 let mut chain = Chain::default();
                 chain.place(c, f, ctx, &mut positions, &mut paths);
-                chain.tests(f)
+                match chain.past() {
+                    true => Filter::bind(c, f, ctx, &mut positions, &mut paths, None),
+                    false => chain.tests(f),
+                }
             }
             (taking, f) => Filter::bind(c, f, ctx, &mut positions, &mut paths, taking),
         };
@@ -19005,7 +19029,13 @@ impl<'q> Filter<'q> {
         let (mut positions, mut paths) = (Vec::new(), Vec::new());
         let mut chain = Chain::default();
         chain.place_but(c, f, ctx, &mut positions, &mut paths, &mut Some(held));
-        Filter::made(c, chain.tests(f), positions, paths)
+        // Bound as written, the term left out is asked again, of rows that
+        // all hold it.
+        let root = match chain.past() {
+            true => Filter::bind(c, f, ctx, &mut positions, &mut paths, None),
+            false => chain.tests(f),
+        };
+        Filter::made(c, root, positions, paths)
     }
 
     /// The filter of `root`, which reads the fields at `positions` and the
@@ -20478,6 +20508,91 @@ fn near_floats(v: Value) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::{wider, Places};
+
+    /// An `and` of more terms than [`MAX_EXPR_DEPTH`](super::MAX_EXPR_DEPTH)
+    /// is bound as written, its tests as deep as its tree: laid out as a
+    /// chain, 4 096 terms written as a tree 12 levels deep were a test
+    /// 4 096 deep, and 65 536 of them -- 786 KB of text -- ended a
+    /// connection's 8 MiB in `Filter::test`. Answered alike either way.
+    #[test]
+    fn an_and_past_the_limit_is_bound_as_written() {
+        use super::*;
+        use crate::schema::Field;
+        fn tree(k: u32, leaf: &dyn Fn() -> Expr) -> Expr {
+            match k {
+                0 => leaf(),
+                _ => Expr::And(Box::new(tree(k - 1, leaf)), Box::new(tree(k - 1, leaf))),
+            }
+        }
+        let eq = || {
+            Expr::Cmp(
+                CmpOp::Eq,
+                Box::new(Expr::Field("n".into())),
+                Box::new(Expr::Lit(Value::Int(1))),
+            )
+        };
+        // The depth of a test down its left side, walked in a loop.
+        fn spine(mut t: &Test) -> usize {
+            let mut d = 0;
+            while let Test::And(a, _) | Test::Or(a, _) = t {
+                (d, t) = (d + 1, a);
+            }
+            d
+        }
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || {
+                let mut db = Database::new();
+                let schema = Schema::new("t", vec![Field::new("n", DataType::Int)]).unwrap();
+                db.execute(&Statement::CreateCollection {
+                    schema,
+                    if_not_exists: false,
+                })
+                .unwrap();
+                let ctx = EvalCtx {
+                    params: &[],
+                    registry: &db.registry,
+                    clock: db.clock,
+                };
+                let c = db.collection("t").unwrap();
+                // 512 terms laid out, a chain; 513 as written.
+                let chain =
+                    (1..MAX_EXPR_DEPTH).fold(eq(), |a, _| Expr::And(Box::new(a), Box::new(eq())));
+                assert_eq!(
+                    spine(&Filter::new(c, &chain, &ctx).root),
+                    MAX_EXPR_DEPTH - 1
+                );
+                let written = tree(12, &eq);
+                assert_eq!(spine(&Filter::new(c, &written, &ctx).root), 12);
+                let get = |f: Expr| {
+                    Statement::Select(Select {
+                        collection: "t".into(),
+                        filter: Some(f),
+                        ..Select::default()
+                    })
+                };
+                db.execute(&Statement::Put {
+                    collection: "t".into(),
+                    docs: vec![vec![("n".into(), Expr::Lit(Value::Int(1)))]],
+                    docs_param: None,
+                    insert: true,
+                    if_absent: false,
+                    else_set: None,
+                    require: None,
+                    pick: None,
+                })
+                .unwrap();
+                for k in [12, 16] {
+                    let Ok(Response::Rows(rs)) = db.query(&get(tree(k, &eq)), &[]) else {
+                        panic!("rows")
+                    };
+                    assert_eq!(rs.rows.len(), 1, "{k}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     /// Places stay ascending and once each, in place up to four and in a
     /// `Vec` past them, and go back in place as a `retain` leaves four.

@@ -938,4 +938,259 @@ mod tests {
             }
         }
     }
+
+    /// `f` on a thread of a connection's 8 MiB (`CONNECTION_STACK`): a
+    /// tree past what a stack holds aborts the process, no panic.
+    fn on_stack(stack: usize, f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// `level(b) = "(" + level(b - 1) + ")" + op * b` from `from` to 511,
+    /// `level(from - 1) = "1"`: parentheses around a chain around
+    /// parentheses, as the reader of #780 built them.
+    fn staircase(from: usize, ops: &[&str]) -> String {
+        let mut s = String::from("1");
+        for b in from..=511 {
+            let mut n = format!("({s})");
+            for op in ops {
+                n.push_str(&op.repeat(b));
+            }
+            s = n;
+        }
+        s
+    }
+
+    /// The refusal of `text`, read as a server reads one.
+    fn refusal(text: &str) -> String {
+        match parse_one_listing(text) {
+            Ok(_) => panic!(
+                "read, {} bytes: {}",
+                text.len(),
+                &text[..text.len().min(80)]
+            ),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// A chain's operators are stacked over what was read before them,
+    /// whatever that held: the depth of a chain was given back where it
+    /// ended, so `(a + ...) + ...` counted its two chains apart, and
+    /// parentheses around a chain around parentheses made a tree of their
+    /// sum, 130 816 levels of `+`, which every reader past the parser
+    /// ended a connection's 8 MiB on. Refused at the operator that takes
+    /// the tree past the limit, where it stands.
+    #[test]
+    fn a_chain_stacks_over_what_came_before_it() {
+        on_stack(8 << 20, || {
+            // 300 `+`s in parentheses are 301 levels with them, so the
+            // 212th after them is the 513th.
+            let text = format!(
+                "get t where (1{}){} + 7{} = 1",
+                " + 1".repeat(300),
+                " + 1".repeat(211),
+                " + 1".repeat(10)
+            );
+            let at = text.find(" + 7").unwrap() + 3;
+            assert_eq!(
+                refusal(&text),
+                format!("query error: position {at}: {TOO_DEEP}")
+            );
+            // One fewer, and the comparison over it, is 512.
+            let text = format!(
+                "get t where (1{}){} = 1",
+                " + 1".repeat(300),
+                " + 1".repeat(210)
+            );
+            assert!(parse_one_listing(&text).is_ok());
+            // So for `or` over `and` in parentheses, and `not`s over a
+            // chain: each node a level wherever it was read.
+            for text in [
+                format!(
+                    "get t where ({}) or n = 1{}",
+                    vec!["n = 1"; 300].join(" and "),
+                    " or n = 1".repeat(212)
+                ),
+                format!(
+                    "get t where {}({})",
+                    "not ".repeat(212),
+                    vec!["n = 1"; 300].join(" or ")
+                ),
+                format!(
+                    "get t where n = {}{}",
+                    "f(".repeat(300),
+                    format!("1{}{}", " + 1".repeat(212), ")".repeat(300))
+                ),
+            ] {
+                assert!(refusal(&text).ends_with(TOO_DEEP), "{}", &text[..60]);
+            }
+        });
+    }
+
+    /// The texts #780's reader ended a release server's 8 MiB with, built
+    /// as it built them, each through the entry it went in by: refused in
+    /// the limit's words before a reader past the parser meets them.
+    #[test]
+    fn the_staircases_are_refused_where_they_are_read() {
+        on_stack(8 << 20, || {
+            let reads = [
+                // 27 933 bytes: read, and `Database::query` aborted.
+                format!("get a where {} = 1", staircase(484, &["+1"])),
+                // 16 187 bytes, an inner `get` beside it: the same.
+                format!(
+                    "get a where {} = 1 and n in (get a select n)",
+                    staircase(496, &["+1"])
+                ),
+                // 114 861 bytes: the parser aborted inside the `having`.
+                format!(
+                    "get a select n, count(*) group n having {} = 1",
+                    staircase(384, &["+1"])
+                ),
+                // 196 921 bytes: inside a join's `where`.
+                format!(
+                    "select x.n from a x join b y on x.id = y.id where x.n = {}",
+                    staircase(256, &["+1"])
+                ),
+                // 916 747 bytes: read, and its tree's drop aborted.
+                format!("get a where {}", staircase(1, &["+1", " or 1"])),
+                // 300 036 bytes: `using`'s chain, dropped as the refusal
+                // after it went out.
+                format!(
+                    "select * from a join b using ({}c) where",
+                    "c,".repeat(149_999)
+                ),
+            ];
+            for text in reads {
+                let e = refusal(&text);
+                assert!(
+                    e.starts_with("query error: position ") && e.ends_with(TOO_DEEP),
+                    "{e}"
+                );
+            }
+            // `using` is a level a name: 512 are a chain of 512 levels.
+            let using =
+                |n: usize| format!("select * from a join b using ({}c)", "c,".repeat(n - 1));
+            assert!(parse_one_listing(&using(512)).is_ok());
+            assert!(refusal(&using(513)).ends_with(TOO_DEEP));
+        });
+    }
+
+    /// A named statement holding a staircase is refused at its `create
+    /// statement`: its `check`, whose walk asked each node of all under it
+    /// (30 688 levels, 7.4 s), and its body, which was stored, and then
+    /// answered "statement `s` is broken" at every call.
+    #[cfg(feature = "statements")]
+    #[test]
+    fn a_named_statement_holding_a_staircase_is_never_stored() {
+        on_stack(8 << 20, || {
+            let mut db = fennec_core::engine::Database::new();
+            db.execute(&parse_one("create collection a (n int)").unwrap())
+                .unwrap();
+            // 3 000 levels from 505, then the 262 KB of 130 816.
+            for deep in [staircase(505, &["+1"]), staircase(1, &["+1"])] {
+                for text in [
+                    format!("create statement s($n int) check {deep} = 1 as get a select n"),
+                    format!("create statement s() as get a select n where {deep} = 1"),
+                ] {
+                    assert!(refusal(&text).ends_with(TOO_DEEP));
+                }
+            }
+            let Ok(Response::Rows(rs)) = db.query(&parse_one("statements").unwrap(), &[]) else {
+                panic!("rows")
+            };
+            assert!(rs.rows.is_empty());
+        });
+    }
+
+    /// The deepest tree of each shape the parser takes is read and
+    /// answered on half a connection's stack, one level more refused. In a
+    /// release build half is 4 MiB, the property; a debug build's frames
+    /// are about six times as large, and it is held to 16 MiB, so that a
+    /// frame grown a level is seen there too (`cargo test --release -p
+    /// fennec-ql deepest` holds the release's).
+    #[test]
+    fn the_deepest_trees_are_answered_on_half_a_connections_stack() {
+        const HALF: usize = if cfg!(debug_assertions) {
+            16 << 20
+        } else {
+            4 << 20
+        };
+        let shape = |open: &str, close: &str, n: usize, leaf: &str| {
+            format!("{}{leaf}{}", open.repeat(n), close.repeat(n))
+        };
+        let lookups: String = (1..=8).map(|i| format!(" lookup b{i} on k")).collect();
+        let deepest = vec![
+            format!("get a where {}", shape("(", ")", 511, "n = 1")),
+            format!("get a where {} = 1", shape("coalesce(", ")", 511, "1")),
+            format!(
+                "get a where n = {}",
+                shape("case when n = 1 then ", " end", 510, "1")
+            ),
+            format!("get a where {}", shape("n in (", ")", 511, "1")),
+            format!("get a where {}n = 1", "not ".repeat(511)),
+            format!(
+                "get a where {}",
+                shape("n between coalesce(", ") and 1", 170, "1")
+            ),
+            format!("put a {{j: {}}}", shape("{a: ", "}", 511, "1")),
+            format!(
+                "get a select n{lookups} where {}{} = 1{}",
+                "n in (get a select n where ".repeat(4),
+                shape("coalesce(", ")", 507, "1"),
+                ")".repeat(4)
+            ),
+        ];
+        // One level more, each refused.
+        let deeper = [
+            format!("get a where {}", shape("(", ")", 512, "n = 1")),
+            format!("get a where {} = 1", shape("coalesce(", ")", 512, "1")),
+            format!(
+                "get a where n = {}",
+                shape("case when n = 1 then ", " end", 511, "1")
+            ),
+            format!("get a where {}", shape("n in (", ")", 512, "1")),
+            format!("get a where {}n = 1", "not ".repeat(512)),
+            format!(
+                "get a where {}",
+                shape("n between coalesce(", ") and 1", 171, "1")
+            ),
+            format!(
+                "get a select n{lookups} where {}{} = 1{}",
+                "n in (get a select n where ".repeat(4),
+                shape("coalesce(", ")", 508, "1"),
+                ")".repeat(4)
+            ),
+        ];
+        let setup = "create collection a (n int @hash, j json, k int @hash); put a {n: 1, k: 1}"
+            .to_string()
+            + &(1..=8)
+                .map(|i| format!("; create collection b{i} (n int, k int @hash)"))
+                .collect::<String>();
+        on_stack(HALF, move || {
+            let mut db = fennec_core::engine::Database::new();
+            for s in parse(&setup).unwrap() {
+                db.execute(&s).unwrap();
+            }
+            for text in &deepest {
+                let (stmt, _) =
+                    parse_one_listing(text).unwrap_or_else(|e| panic!("{}: {e}", &text[..60]));
+                let out = match stmt.is_read_only() {
+                    true => db.query(&stmt, &[]).map(|_| ()),
+                    false => db.execute_with(&stmt, &[]).map(|_| ()),
+                };
+                // Answered, or refused for what it is, never for its depth.
+                if let Err(e) = out {
+                    assert!(!e.to_string().contains(TOO_DEEP), "{e}");
+                }
+                drop(stmt.clone());
+            }
+            for text in deeper {
+                assert!(refusal(&text).ends_with(TOO_DEEP), "{}", &text[..60]);
+            }
+        });
+    }
 }
