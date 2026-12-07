@@ -390,6 +390,10 @@ pub struct Swept {
     /// which no writer of ours makes beside a side file -- so a database a
     /// user named so, opened once to be written, served or not.
     pub kept: bool,
+    /// Renamed into the file's place, which no file had: a swap's image a
+    /// cut left beside the name, read whole, the swap finished
+    /// ([`finish_swap`]).
+    pub taken: bool,
 }
 
 impl Swept {
@@ -398,11 +402,15 @@ impl Swept {
     /// shell's stderr, so a search for one finds them all.
     pub fn said(&self, file: &dyn std::fmt::Display) -> String {
         let (side, bytes) = (self.path.display(), self.bytes);
-        match self.kept {
-            false => format!(
+        match (self.kept, self.taken) {
+            (_, true) => format!(
+                "{side}: renamed to {file}, which was not there: the swap a cut left half done, \
+                 finished with its image, {bytes} bytes read whole"
+            ),
+            (false, false) => format!(
                 "{side}: removed, {bytes} bytes a process writing {file} left beside it as it ended"
             ),
-            true => format!(
+            (true, false) => format!(
                 "{side}: kept: a lock file beside it, as a database of that name has; \
                  {bytes} bytes beside {file}, to delete with its lock if it is no database"
             ),
@@ -446,6 +454,7 @@ pub fn remove_left(side: &Path) -> Option<Swept> {
         path: side.to_path_buf(),
         bytes: meta.len(),
         kept,
+        taken: false,
     })
 }
 
@@ -1117,14 +1126,28 @@ impl FileSink {
         // renames over it, leaving the link a link.
         let path = resolved(path.as_ref());
         // An existing file is the database: never truncated, its mode kept.
-        let mut file = private(
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false),
-        )
-        .open(&path)?;
+        // Opened first as one -- the same one `open` as with `O_CREAT`, so
+        // an open finding its file pays nothing more (the perf gate's
+        // `file-open`) -- and made only where no file has the name and no
+        // swap a cut left half done stands beside it ([`finish_swap`],
+        // which finishes it or refuses). Made at once, an empty database
+        // stood where NTFS's replacing rename, half applied at a power cut,
+        // left the name gone and a compact's whole image beside it, and the
+        // sweep below removed the image: every write lost (the Windows
+        // power-cut rig, docs/design/windows.md#torn-ntfs-log).
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).truncate(false);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mut file, taken) = match options.open(&path) {
+            Ok(file) => (file, None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let taken = finish_swap(&path)?;
+                (private(options.create(true)).open(&path)?, taken)
+            }
+            Err(e) => return Err(e.into()),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let mut file = private(options.create(true)).open(&path)?;
         // What a process writing the file left beside it as it ended
         // ([`LEFT_BESIDE`]): an image its follower was taking, a rewrite's
         // `.compacting`, a compact's or an index's `.beside`, a `.save`'s
@@ -1140,9 +1163,17 @@ impl FileSink {
         // so -- stay ([`remove_left`]). Left to the follower as it
         // started, a copy started again as a primary kept its `.taking` for
         // good; left to the next compact, a crash in one doubled the disk
-        // the database took until a compact ran again.
+        // the database took until a compact ran again. A swap's image
+        // taken in above is said first; what else stood beside it -- a
+        // compact's `.sorting` -- goes after it as beside any file.
         #[cfg(not(target_arch = "wasm32"))]
-        let swept = sweep_beside(&path);
+        let swept = {
+            let mut swept = sweep_beside(&path);
+            if let Some(taken) = taken {
+                swept.insert(0, taken);
+            }
+            swept
+        };
         #[cfg(target_arch = "wasm32")]
         let swept = Vec::new();
         if file.metadata()?.len() == 0 {
@@ -3101,6 +3132,10 @@ pub fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod swapped;
+#[cfg(not(target_arch = "wasm32"))]
+pub use swapped::finish_swap;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, target_pointer_width = "64"))]

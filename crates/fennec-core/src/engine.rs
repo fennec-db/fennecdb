@@ -2756,6 +2756,94 @@ impl Window<'_> {
     }
 }
 
+/// Why a side file of `len` bytes, read through `read` as [`surveyed`]
+/// reads a file, is not an image whole, as a swap renames one into a
+/// database's place -- `None` where it is: the signature, the counter's
+/// head with its body's length patched in (an image's writer puts a zero
+/// there first, [`image_head`], and the length last, before its sync)
+/// within the file, and every record from the head to the file's last byte
+/// whole, of a kind this version knows, carrying a sum that holds. What
+/// an open finds where a cut left a swap's rename half done, the file gone
+/// and its image beside it (`fs::finish_swap`), to rename that image in
+/// only where it is whole. A side file a crash cut short fails it: its
+/// head never patched, its length past the bytes, or a record cut short,
+/// zeroed or stale. An image holding nothing fails too: it cannot be told
+/// from a head whose body a crash took. Read a window at a time, a
+/// record's sum over a mebibyte at most at once: nothing of a large image
+/// is held in memory.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn not_whole(
+    read: &mut dyn FnMut(&mut [u8], u64) -> std::io::Result<usize>,
+    len: usize,
+) -> Result<Option<String>> {
+    let mut w = Window {
+        read,
+        buf: Vec::new(),
+        at: 0,
+        len,
+    };
+    let head_end = MAGIC.len() + REC_SEQ_LEN;
+    let front = w.bytes(0, head_end)?;
+    if front.len() < head_end || front[..MAGIC.len()] != MAGIC[..] || front[MAGIC.len()] != REC_SEQ
+    {
+        return Ok(Some("it does not begin as an image".into()));
+    }
+    let mut v = [0u8; 8];
+    v.copy_from_slice(&front[MAGIC.len() + 9..head_end]);
+    match u64::from_le_bytes(v) {
+        0 => {
+            return Ok(Some(
+                "its head says no length, as a writer puts it first".into(),
+            ))
+        }
+        body if body > (len - head_end) as u64 => {
+            return Ok(Some(format!(
+                "its head says {body} bytes, and {} follow it",
+                len - head_end
+            )))
+        }
+        _ => {}
+    }
+    let mut pos = head_end;
+    while pos < len {
+        let head = w.bytes(pos, 1 + 2 * 10)?;
+        let byte = head[0];
+        let mut q = 1;
+        let (Ok(cid), Ok(blen)) = (get_uvarint(head, &mut q), get_uvarint(head, &mut q)) else {
+            return Ok(Some(format!("the record at byte {pos} is cut short")));
+        };
+        if !known(byte) || byte & CHECKED == 0 || cid >= u64::from(u32::MAX) {
+            return Ok(Some(format!(
+                "the record at byte {pos} is none this version writes with a sum"
+            )));
+        }
+        let trailer = (((byte & WIDTH) >> 5) + 1) as u64 + SUM as u64;
+        let start = pos + q;
+        if blen < trailer || blen > (len - start) as u64 {
+            return Ok(Some(format!("the record at byte {pos} is cut short")));
+        }
+        // The sum covers the head, the body and the claim, as `Rec::holds`
+        // reads it.
+        let sum_at = start + blen as usize - SUM;
+        let mut sum = 0;
+        let mut p = pos;
+        while p < sum_at {
+            let part = w.bytes(p, (sum_at - p).min(Window::STEP))?;
+            if part.is_empty() {
+                return Ok(Some(format!("the record at byte {pos} is cut short")));
+            }
+            sum = crc32c(sum, part);
+            p += part.len();
+        }
+        let s = w.bytes(sum_at, SUM)?;
+        if s.len() < SUM || u32::from_le_bytes([s[0], s[1], s[2], s[3]]) != sum {
+            return Ok(Some(format!("the record at byte {pos} fails its sum")));
+        }
+        pos = sum_at + SUM;
+    }
+    Ok(None)
+}
+
 /// A file of `len` bytes read through `read` -- its bytes at an offset, 0
 /// at its end -- never a mapping: its [`Survey`], and how far into it no
 /// open to write it cuts. What a reader that takes no lock may map of it

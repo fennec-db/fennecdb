@@ -296,11 +296,15 @@ const SWEPT: [&str; 6] = {
 /// (`fs::resolved`), as its open writes that one and its lock is taken
 /// there: looked for there, under the same lock. Looked for in the
 /// directory alone, as until the image review's second round, they stayed
-/// beside a linked tenant's file for good.
+/// beside a linked tenant's file for good. A tenant whose file is gone has
+/// what is beside it looked at first as its open looks at it ([`finished`]).
 fn sweep_left(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    // The tenants whose files stay gone, what is beside them kept: each
+    // refusal said once, however many side files it keeps.
+    let mut refused: Vec<PathBuf> = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(name) = name.to_str() else {
@@ -312,8 +316,10 @@ fn sweep_left(dir: &Path) {
                 let file = fennec_core::fs::resolved(&linked);
                 if file != linked {
                     if let Ok(_held) = fennec_abi::lock::hold(&linked) {
-                        for side in SWEPT {
-                            sweep_one(&fennec_core::fs::beside(&file, side), &linked);
+                        if finished(&file, &linked, &mut refused) {
+                            for side in SWEPT {
+                                sweep_one(&fennec_core::fs::beside(&file, side), &linked);
+                            }
                         }
                     }
                 }
@@ -329,8 +335,44 @@ fn sweep_left(dir: &Path) {
         if file.ends_with(".fennec") {
             let file = dir.join(file);
             if let Ok(_held) = fennec_abi::lock::hold(&file) {
-                sweep_one(&e.path(), &file);
+                if finished(&file, &file, &mut refused) {
+                    sweep_one(&e.path(), &file);
+                }
             }
+        }
+    }
+}
+
+/// Whether what is beside `file`, a tenant's -- `named` as the node names
+/// it -- may be swept, under the tenant's lock: its file is there; or it is
+/// gone, and an open of it would finish the swap a cut left half done --
+/// NTFS's rename over a file other handles hold open, logged in two steps
+/// -- whose whole image is beside it, which is renamed in here as that
+/// open renames it ([`fennec_core::fs::finish_swap`]) and said in its
+/// words, the tenant then listed by its file; or nothing a swap renames in
+/// is beside it, an install's `.importing` alone, which replaces no file
+/// and goes as before. Swept by name as until this, a compact's image
+/// beside a tenant whose name the cut took went with every write in it.
+/// Anything else beside a file gone stays, the refusal said: a person
+/// decides, as an open of the tenant then refuses too.
+fn finished(file: &Path, named: &Path, refused: &mut Vec<PathBuf>) -> bool {
+    if refused.iter().any(|r| r == file) {
+        return false;
+    }
+    if std::fs::symlink_metadata(file).is_ok() {
+        return true;
+    }
+    match fennec_core::fs::finish_swap(file) {
+        Ok(taken) => {
+            if let Some(s) = taken {
+                crate::log!("{}", s.said(&named.display()));
+            }
+            true
+        }
+        Err(e) => {
+            crate::log!("{e}");
+            refused.push(file.to_path_buf());
+            false
         }
     }
 }
