@@ -447,7 +447,23 @@ fennec restore /backups/archive before.fennec --to-change 41873
   <li>A <b>backup or a restore into a file</b> holds the file while it is
     written, as the shell does: one a running server has open is refused, its
     holder named, rather than renamed over under it. A file there already is
-    refused too (exit 2) unless <code>--force</code> says to replace it.</li>
+    refused too (exit 2) unless <code>--force</code> says to replace it, and
+    so is a name a power cut left half swapped — the file gone, side files
+    beside it: an image there that reads whole is the database, renamed
+    into place and said, then refused as a file there; anything else is
+    refused in the words the database's open uses (<a
+    href="shell.html#half-done">what each line says</a>), the side files
+    kept until you remove them or give <code>--force</code>.</li>
+  <li>A <b>restore writes its file beside the name</b>, as
+    <code>&lt;file&gt;.saving</code>, and renames it into place once it is
+    whole and synced. A power cut in that rename that leaves the name gone
+    leaves the restored file there, and the database's next open — the
+    shell's, a server's start — renames it into place and says so
+    (<code>out.fennec.saving: renamed to out.fennec, which was not there: …</code>);
+    cut while it was written, it is refused as part of an image, and
+    <code>fennec restore … --force</code> runs the restore again. A
+    backup's file is written as <code>&lt;stem&gt;.tmp</code> and renamed:
+    cut there, run the backup again, or rename the <code>.tmp</code>.</li>
   <li>On Linux and macOS a <b>backup, a restore and an archive</b> are their
     owner's alone: each file mode <code>0600</code>, an archive's directory
     <code>0700</code>, whatever the umask. A file replaced with
@@ -671,7 +687,10 @@ another node, is passed over, and so is one archived only after it; one
 whose moment <code>--keep</code> let go of is refused, and the restore exits
 1 — each line knows when it began, which the prune that lets its first
 image go writes down first (<code>began</code>). <code>--to-change</code> names one database's change, and is
-refused. <code>fennec verify --tenants</code> and <code>fennec prune
+refused. A tenant's file there already is refused (restore into an empty
+directory), and so is a tenant a power cut left half swapped there: an image
+that reads whole is the tenant there, renamed into place, and anything else
+is refused in the open's words. <code>fennec verify --tenants</code> and <code>fennec prune
 --tenants</code> run on every line, those moved aside too, and verify names a
 gap an image alone ends.</p>
 

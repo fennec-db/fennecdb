@@ -111,7 +111,7 @@ there beside a running server could leave the file unreadable.</p>
 <p id="left-beside">Opened to be written, a file loses what a crash left
 beside it — a compact's <code>.beside</code>, a checkpoint's
 <code>.compacting</code>, a replica's <code>.taking</code>, a
-<code>.save</code>'s <code>.saving</code>, each as large as the live data, a
+<code>.save</code>'s or a restore's <code>.saving</code>, each as large as the live data, a
 compact's <code>.sorting</code> on Windows — and
 the shell says so on stderr, a line each, in a server's words:
 <code>notes.fennec.beside: removed, 4096 bytes a process writing notes.fennec
@@ -122,20 +122,28 @@ its lock file are deleted by hand. <code>--read-only</code> removes nothing and
 says nothing (<a href="file-format.html#maintenance-operations">how a compact rewrites the
 file</a>).</p>
 
-<p id="half-done">Where the file itself is gone and one of those side files is
-there, the open judges it before it removes anything. A compact or a
-checkpoint renames its image over the file; on Windows a power cut in the
-middle of that rename can leave the file's name gone and the image beside it,
-every write that was answered in it. An image that reads whole, every record's
+<p id="half-done">Where the file itself is gone and side files are there, the
+open judges them before it removes anything. A compact, a checkpoint or a
+restore renames its image over the file; on Windows a power cut in the middle
+of that rename can leave the file's name gone and the image beside it, every
+write that was answered in it. The image that reads whole, every record's
 checksum holding, is renamed into place and the open goes on, a line on
 stderr: <code>notes.fennec.beside: renamed to notes.fennec, which was not
 there: the swap a cut left half done, finished with its image, 23481870 bytes
-read whole</code>; a compact's <code>.sorting</code> beside it then goes as
-beside any file. Anything else beside a name gone — part of an image, two of
-them, a <code>.sorting</code> alone — is refused: the open makes no file and
-removes nothing, and its error names each file. Rename the image to the file's
-name to open it as the database, or delete what is beside it to begin a new
-one.</p>
+read whole</code>; a compact's <code>.sorting</code>, and part of another image
+a compact or a replica was still writing as the power went, then go as beside
+any file, a line each. Anything else beside a name gone — no image that reads
+whole, two that do, a <code>.sorting</code> alone — is refused: the open makes
+no file and removes nothing, and its error names each file and says whether it
+reads whole (<code>notes.fennec.beside (23481870 bytes): reads whole;
+notes.fennec.compacting (23481870 bytes): reads whole. More than one reads
+whole, …</code>). Rename the image that is the database to the file's name to
+open it, or delete what is beside it to begin a new one. <code>fennec
+restore</code> and <code>fennec backup</code> into such a name meet it the same
+way: an image that reads whole is the database there, renamed into place and
+said, and refused as a file there; anything else is refused in the open's
+words, the side files kept, until you remove them or give
+<code>--force</code>, which replaces what is at the name.</p>
 
 <p>Inside the shell, a line that begins with a <code>.</code> is the shell's own:</p>
 
