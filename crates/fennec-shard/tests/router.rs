@@ -461,7 +461,10 @@ fn a_move_meets_a_target_a_cut_left_half_swapped() {
     c.call("POST", "/t/acme/notes", r#"{"title":"real"}"#, None);
     let image = c.nodes[0].tenants.export("acme").unwrap();
     let target = c.nodes[1].dir.join("acme.fennec");
-    let cases: [(&str, Vec<(&str, Vec<u8>)>, &str); 3] = [
+    // What is beside the name, each side file's name and bytes, and what
+    // the move's answer says.
+    type Case<'a> = (&'a str, Vec<(&'a str, Vec<u8>)>, &'a str);
+    let cases: [Case; 3] = [
         (
             "a part",
             vec![("beside", image[..image.len() / 2].to_vec())],

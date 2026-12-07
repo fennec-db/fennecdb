@@ -815,7 +815,10 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
     assert!(rows().contains("archived"));
 
     // What an open refuses, refused in its words and kept.
-    let cases: [(&str, Vec<(&str, Vec<u8>)>, &str); 2] = [
+    // What is beside the name, each side file's name and bytes, and what
+    // the refusal says.
+    type Case<'a> = (&'a str, Vec<(&'a str, Vec<u8>)>, &'a str);
+    let cases: [Case; 2] = [
         (
             "a part",
             vec![("saving", image[..image.len() / 2].to_vec())],
