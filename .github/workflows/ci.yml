@@ -2963,6 +2963,15 @@ jobs:
             ${{ runner.temp }}/dist/*-symbols.tar.xz
           if-no-files-found: error
 
+      # The deepest tree of each shape the parser takes is read, answered,
+      # cloned and dropped on half a connection's 8 MiB, in the profile the
+      # server ships: a debug build's frames are about five times a
+      # release's, so `make test` holds them to 16 MiB, and this is the one
+      # run that holds the release to its 4 (docs/design/crates.md#limits).
+      # After the binaries, as a test build of the host's of its own.
+      - name: The deepest trees answer on half a connection's stack, in release
+        run: cargo test --release -p fennec-ql --lib -- deepest joins_terms
+
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         shell: bash

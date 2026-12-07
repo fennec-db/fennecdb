@@ -32,7 +32,7 @@
 use crate::http::{Method, Request, Response};
 use fennec_core::json;
 use fennec_core::prelude::*;
-use fennec_core::query::Pick;
+use fennec_core::query::{too_deep, AndChain, Pick, MAX_EXPR_DEPTH};
 use std::sync::Arc;
 
 /// Query keys that are read as clauses rather than as filters. A field with
@@ -512,7 +512,7 @@ fn lookup_level(
         ..Default::default()
     };
     let (mut on, mut above) = (Vec::new(), Vec::new());
-    let mut parts: Vec<Expr> = Vec::new();
+    let mut parts = AndChain::new(MAX_EXPR_DEPTH);
     for (key, raw) in &req.query {
         let Some(k) = key.strip_prefix(&prefix) else {
             continue;
@@ -549,8 +549,11 @@ fn lookup_level(
             "limit" => l.limit = Some(Count::N(number(raw, "limit")?)),
             "offset" => l.offset = Count::N(number(raw, "offset")?),
             "required" => l.required = truthy(raw),
-            "where" => parts.push(parse_expr(child, raw)?),
-            other => parts.push(condition(child, other, raw)?),
+            "where" => parts.measured(parse_expr(child, raw)?)?,
+            other => {
+                let (e, depth) = condition(child, other, raw)?;
+                parts.push(e, depth)?
+            }
         }
     }
     if on.is_empty() {
@@ -564,9 +567,7 @@ fn lookup_level(
         above.push("id".to_string());
     }
     (l.on, l.parent) = (on, above);
-    l.filter = parts
-        .into_iter()
-        .reduce(|a, b| Expr::And(Box::new(a), Box::new(b)));
+    l.filter = parts.done();
     Ok(l)
 }
 
@@ -681,6 +682,35 @@ fn filter_from_query(schema: &Schema, req: &Request) -> Result<Option<Expr>> {
     filter_with(schema, req, &RESERVED, &[])
 }
 
+/// The query string's conditions, joined by `and` in the order they came:
+/// a chain a pair a level, held to [`MAX_EXPR_DEPTH`] as a text's is -- the
+/// pairs a request head holds, 20 000 `t`s in 40 KB, made a chain whose
+/// reading ended a connection's 8 MiB -- and refused in its words past it.
+/// No limit of its own: what a pair adds is the level its `and` makes, and
+/// its `not.`s theirs ([`condition`]).
+fn conditions(
+    schema: &Schema,
+    req: &Request,
+    reserved: &[&str],
+    skip: &[String],
+) -> Result<AndChain> {
+    let mut parts = AndChain::new(MAX_EXPR_DEPTH);
+    for (key, raw) in &req.query {
+        if skip.iter().any(|p| key.starts_with(p)) {
+            continue;
+        }
+        if reserved.contains(&key.as_str()) {
+            if key == "where" {
+                parts.measured(parse_expr(schema, raw)?)?;
+            }
+            continue;
+        }
+        let (e, depth) = condition(schema, key, raw)?;
+        parts.push(e, depth)?;
+    }
+    Ok(parts)
+}
+
 /// `skip` holds each `lookup` level's `<collection>.` prefix: those keys
 /// configure a child and must not be read as conditions on the parent.
 fn filter_with(
@@ -689,22 +719,7 @@ fn filter_with(
     reserved: &[&str],
     skip: &[String],
 ) -> Result<Option<Expr>> {
-    let mut parts: Vec<Expr> = Vec::new();
-    for (key, raw) in &req.query {
-        if skip.iter().any(|p| key.starts_with(p)) {
-            continue;
-        }
-        if reserved.contains(&key.as_str()) {
-            if key == "where" {
-                parts.push(parse_expr(schema, raw)?);
-            }
-            continue;
-        }
-        parts.push(condition(schema, key, raw)?);
-    }
-    Ok(parts
-        .into_iter()
-        .reduce(|a, b| Expr::And(Box::new(a), Box::new(b))))
+    Ok(conditions(schema, req, reserved, skip)?.done())
 }
 
 /// `where=` is a free FennecQL expression, so that conditions which do not fit
@@ -743,14 +758,30 @@ fn parse_expr(schema: &Schema, raw: &str) -> Result<Expr> {
 
 /// `field=op.value` -- when the op is not recognised the whole value counts
 /// as an equality. (Someone writing `?name=v1.2` is not looking for a `v1`
-/// operator.)
-fn condition(schema: &Schema, name: &str, raw: &str) -> Result<Expr> {
+/// operator.) With how deep its tree is: the test a level, and each
+/// `not.` before it a `not` over it, read in a loop -- read a call each,
+/// 14 000 of them in a request head under 64 KiB ended a connection's
+/// 8 MiB before its statement ran -- and held to [`MAX_EXPR_DEPTH`].
+fn condition(schema: &Schema, name: &str, raw: &str) -> Result<(Expr, usize)> {
     let ty = field(schema, name)?;
-    let (op, rest) = split_op(raw);
-    if op == "not" {
-        let inner = condition(schema, name, rest)?;
-        return Ok(Expr::Not(Box::new(inner)));
+    let (mut op, mut rest) = split_op(raw);
+    let mut nots = 0;
+    while op == "not" {
+        nots += 1;
+        if nots >= MAX_EXPR_DEPTH {
+            return Err(too_deep());
+        }
+        (op, rest) = split_op(rest);
     }
+    let mut e = test(name, ty, op, rest)?;
+    for _ in 0..nots {
+        e = Expr::Not(Box::new(e));
+    }
+    Ok((e, nots + 1))
+}
+
+/// The test `op.rest` of `field=op.rest`, its `not.`s read.
+fn test(name: &str, ty: &DataType, op: &str, rest: &str) -> Result<Expr> {
     let f = || Box::new(Expr::Field(name.to_string()));
 
     if op == "is" {
@@ -1092,15 +1123,11 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
     // The filter can come from two places: the `where` expression in the
     // body and the `?field=op.value` pairs in the query string. When both
     // are present they are `and`ed.
-    let mut filter = filter_from_query(schema, req)?;
+    let mut filter = conditions(schema, req, &RESERVED, &[])?;
     if let Some(Value::Text(expr)) = get("where") {
-        let parsed = parse_expr(schema, expr)?;
-        filter = Some(match filter {
-            Some(f) => Expr::And(Box::new(f), Box::new(parsed)),
-            None => parsed,
-        });
+        filter.measured(parse_expr(schema, expr)?)?;
     }
-    sel.filter = filter;
+    sel.filter = filter.done();
     Ok(sel)
 }
 
@@ -2225,7 +2252,69 @@ pub fn status_of(e: &Error) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fennec_core::query::TOO_DEEP;
     use std::sync::RwLock;
+
+    /// A request head as a connection reads it, routed: its statement, or
+    /// the refusal. On a thread of a connection's 8 MiB, its statement run.
+    fn routed(db: &Database, target: &str) -> std::result::Result<Statement, String> {
+        let head = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n");
+        let mut r = std::io::BufReader::new(head.as_bytes());
+        let Ok(Some(req)) = crate::http::read_request(&mut r, 1 << 20) else {
+            panic!("a request head of {} bytes", head.len())
+        };
+        route(db, &req)
+            .map(|r| r.statement)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The query string makes a tree as a text does, and is held to the
+    /// same limit, refused in its words: a `not.` is a `not` over the
+    /// test, read in a loop, and a pair an `and`. Read a call a `not.`,
+    /// 14 000 of them in a head under 64 KiB ended a connection's 8 MiB in
+    /// the routing; 11 000, and 20 000 pairs, in the statement's run.
+    #[test]
+    fn the_query_string_is_held_to_the_expression_limit() {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(|| {
+                let mut db = Database::new();
+                for s in fennec_ql::parse(
+                    "create collection a (n int, t text); put a {n: 1, t: 'x'}; \
+                     create collection b (n int @hash); put b {n: 1}",
+                )
+                .unwrap()
+                {
+                    db.execute(&s).unwrap();
+                }
+                let nots = |k: usize| format!("/a?n={}1", "not.".repeat(k));
+                let pairs = |k: usize, pair: &str| format!("/a?{}", vec![pair; k].join("&"));
+                // The test and 511 `not`s, 512 levels; 512 pairs, 511 `and`s
+                // over their tests.
+                for target in [nots(511), pairs(512, "n=1")] {
+                    let stmt = routed(&db, &target).unwrap();
+                    assert!(db.query(&stmt, &[]).is_ok(), "{}", &target[..20]);
+                }
+                for target in [
+                    nots(512),
+                    pairs(513, "n=1"),
+                    nots(11_000),
+                    nots(14_000),
+                    pairs(20_000, "t"),
+                    pairs(16_370, "n=1"),
+                    // A lookup level's conditions are its own chain.
+                    format!("/a?lookup=b&b.on=n&{}", vec!["b.n=1"; 513].join("&")),
+                ] {
+                    let Err(e) = routed(&db, &target) else {
+                        panic!("routed: {}", &target[..20])
+                    };
+                    assert_eq!(e, format!("query error: {TOO_DEEP}"), "{}", &target[..20]);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     /// A statement's request reads at once, as written, the parameters its
     /// last request read again -- a short text's hint on its parse-cache

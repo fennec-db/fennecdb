@@ -249,7 +249,7 @@ set, in a release whose notes name it. Nothing is deprecated today.</p>
 <table>
 <tbody>
 <tr><td><b>Operators</b></td><td><code>eq</code> <code>neq</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>like</code> <code>has</code> <code>in</code> <code>is</code></td></tr>
-<tr><td><b>Negation</b></td><td>the <code>not.</code> prefix — <code>?summary=not.is.null</code>, <code>?year=not.eq.1999</code></td></tr>
+<tr><td><b>Negation</b></td><td>the <code>not.</code> prefix — <code>?summary=not.is.null</code>, <code>?year=not.eq.1999</code>. Each <code>not.</code> is a level of the expression the conditions make, and each condition an <code>and</code>: past <a href="limits.html">512 levels</a> the request is refused, "expression too deep: at most 512 levels"</td></tr>
 <tr><td><b>Shorthand</b></td><td>an unrecognised prefix makes the whole value an equality: <code>?year=2024</code></td></tr>
 <tr><td><b>List</b></td><td><code>?year=in.(1999,2023)</code></td></tr>
 <tr><td><b>Paths</b></td><td>a path into a <code>json</code> field where a field goes: <code>?meta.lang=tr</code>, <code>?meta.source.rank=gte.2</code>, <code>?select=title,meta.source.site</code>, <code>?order=meta.source.rank.desc</code>; the value is read as JSON reads it — a number, <code>true</code>, <code>null</code>, a quoted string — and as the text it is otherwise. A body's object is a <code>json</code> field's value, every number in it as written, and <code>PATCH</code> with <code>{"meta.lang": "en"}</code> sets one key inside the field (<a href="fennecql-schema.html#json">Objects and paths</a>)</td></tr>
