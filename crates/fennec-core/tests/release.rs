@@ -63,16 +63,18 @@ fn key(path: &Path) -> (u64, u64) {
     (m.dev(), m.ino())
 }
 
-/// The length of the file `key` names as one of this process's descriptors
-/// sees it -- the releaser's, its name gone -- found through
-/// `/proc/self/fd`, which opens nothing.
-fn held_len(key: (u64, u64)) -> Option<u64> {
-    std::fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .flatten()
-        .filter_map(|e| std::fs::metadata(e.path()).ok())
-        .find(|m| m.is_file() && (m.dev(), m.ino()) == key)
-        .map(|m| m.len())
+/// This process's descriptors of the file `key` names -- the releaser's or
+/// its watch's, its name gone -- each its path under `/proc/self/fd` and
+/// the length it sees, found without opening it. Asked only while one of
+/// them holds the file: closed, its number is the next file's, and a
+/// descriptor of that file is found by it -- 6 runs in 60 of these tests,
+/// beside a test making files, read the old file as never closed.
+fn held(key: (u64, u64)) -> Vec<(PathBuf, u64)> {
+    let fds = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+    fds.filter_map(|e| Some((e.path(), std::fs::metadata(e.path()).ok()?)))
+        .filter(|(_, m)| m.is_file() && (m.dev(), m.ino()) == key)
+        .map(|(fd, m)| (fd, m.len()))
+        .collect()
 }
 
 /// A collection of a few megabytes, every row in the file.
@@ -96,7 +98,9 @@ fn seeded(db: &mut Database) {
 /// file system off the list the file is closed as it is. The looks waited
 /// on are the old file's: counted across every file, the looks at another
 /// test's could end the wait before any look at this one. Once let go of,
-/// its watch keeps it, a step at most.
+/// its watch keeps it, a step at most, and closes it as it goes: each asked
+/// while the file is held -- by the watch, then by a second open of it --
+/// for once it is closed its number is the next file's.
 #[test]
 fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     small_steps();
@@ -128,7 +132,9 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
         );
     }
     if steps {
-        assert_eq!(held_len(old), Some(len), "cut under a pin");
+        let under = held(old);
+        let whole = !under.is_empty() && under.iter().all(|h| h.1 == len);
+        assert!(whole, "cut under a pin: {under:?}");
     }
     let answered = pin.query(&read, &[]).expect("a read the pin holds");
     assert_eq!(
@@ -137,24 +143,30 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
         "the pin reads the old file whole"
     );
     drop(pin);
-    // The watch goes at the end of its block, and the file it kept with it.
-    let watched = if let Some(w) = watch {
+    // The watch goes as its closure ends, and the file it kept with it.
+    let ours = watch.map(|w| {
         until("the old file let go of", || w.released().is_some());
         let (stepped, mapped) = w.released().unwrap();
         assert!(
             (stepped > 4 && mapped > 0) || (!steps && (stepped, mapped) == (0, 0)),
             "{stepped} steps, {mapped} looks found it mapped"
         );
+        // Asked while the watch keeps the file, its number its own.
+        let kept = held(old);
+        assert_eq!(kept.len(), 1, "kept by its watch alone: {kept:?}");
         if steps {
-            assert!(held_len(old) <= Some(256 << 10), "cut to a step at most");
+            assert!(kept[0].1 <= 256 << 10, "cut to a step at most: {kept:?}");
         }
-        true
-    } else {
-        false
-    };
-    if watched {
-        assert_eq!(held_len(old), None, "closed once its watch went");
+        // A second open of it holds the number while the watch goes.
+        let ours = std::fs::File::open(&kept[0].0).unwrap();
+        let m = ours.metadata().unwrap();
+        assert_eq!((m.dev(), m.ino()), old, "the kept file opened");
+        ours
+    });
+    if ours.is_some() {
+        assert_eq!(held(old).len(), 1, "closed once its watch went");
     }
+    drop(ours);
     drop(db);
     let _ = std::fs::remove_dir_all(d);
 }
