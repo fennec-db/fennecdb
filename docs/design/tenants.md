@@ -76,7 +76,22 @@ refusal had kept "for a person to decide", and the tenant's next open
 removed it, an image among it (#778's edges). A promotion of a copy whose
 file is gone meets it too, where it answered 404: a whole image is the
 copy, finished and promoted; what an open refuses refuses the promotion,
-500 in the open's words. A router's move to such a target fails --
+500 in the open's words. It asks first with no lock, the six `lstat`s
+alone (`fs::anything_beside`), and takes the tenant's lock to look again
+only where something is beside the name. Taken at every 404, as #782 had
+it, the lock made `<t>.fennec.lock` beside each name a node was asked to
+promote and never held -- a failover onto a node its copy never reached,
+an admin's call naming the wrong node -- and kept it, as every lock file
+is kept ([engine.md](engine.md#single-writer): removed, a process that
+opened it before and locked it after would hold a lock no later opener
+sees). With nothing beside the name there is nothing to finish, and the
+answer is 404, as before #782, whoever holds the lock: one another process
+holds with no file there yet -- a shell's open the moment before it makes
+its file -- was 500 "open in another process" under #782's look.
+`a_promotion_of_a_name_never_held_leaves_no_lock_file` holds the node's
+directory byte for byte across promotions of a name never held, of a
+deleted tenant's (its lock file there) and of one whose lock is held. A
+router's move to such a target fails --
 "`n2` holds a file of `acme` this router did not leave there" where the
 install finished a swap, the node's refusal where it did not -- and the
 tenant stays on its source, answered; a failover onto it leaves the

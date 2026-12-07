@@ -167,6 +167,16 @@ pub fn restore_left_alone(path: &Path) -> Option<(PathBuf, u64)> {
     }
 }
 
+/// Whether anything [`finish_swap`] would meet is beside `path`, asked
+/// with no lock held: where nothing is, it answers `None`, and a caller
+/// that would take `<path>.lock` only to look (fennec-http's promotion of
+/// a name it has no file of) answers without it, leaving no lock file
+/// beside a name it never held -- a lock file is never removed. Where
+/// something is, the caller looks again under the lock.
+pub fn anything_beside(path: &Path) -> bool {
+    !left_beside(path).is_empty()
+}
+
 /// Whether nothing among `left` is a swap's image ([`SWAPPED_IN`]).
 fn no_image(left: &[(&str, PathBuf, u64)]) -> bool {
     left.iter().all(|(side, ..)| !SWAPPED_IN.contains(side))
@@ -882,6 +892,34 @@ mod tests {
             "an image beside a file there"
         );
         drop(db);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// [`anything_beside`] says whether [`finish_swap`] would meet
+    /// anything, with no lock and nothing made: nothing beside a name, or a
+    /// database a user named so beside it, is nothing -- `finish_swap`
+    /// answers `None` -- and each side name it looks at is something, a
+    /// part of no image included. Said nothing beside a side file there,
+    /// a promotion answered "no tenant" over a copy its look would have
+    /// finished.
+    #[test]
+    fn anything_beside_is_what_the_look_of_a_name_gone_meets() {
+        let d = dir("anything");
+        let path = d.join("db.fennec");
+        assert!(!anything_beside(&path), "nothing beside");
+        let named = beside(&path, "beside");
+        std::fs::write(&named, b"another database").unwrap();
+        std::fs::write(beside(&named, "lock"), b"").unwrap();
+        assert!(!anything_beside(&path), "a database a user named so");
+        assert!(finish_swap(&path).unwrap().is_none());
+        let path = d.join("parts.fennec");
+        for side in LEFT_BESIDE.into_iter().chain([RESTORING]) {
+            let at = beside(&path, side);
+            std::fs::write(&at, b"no image").unwrap();
+            assert!(anything_beside(&path), ".{side}");
+            std::fs::remove_file(&at).unwrap();
+        }
+        assert!(!path.exists() && !beside(&path, "lock").exists(), "made");
         let _ = std::fs::remove_dir_all(d);
     }
 
