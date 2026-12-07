@@ -4,6 +4,13 @@
 //! `SIGBUS` -- and the file is cut, a step at a time, once the pin goes. A
 //! replica's image adopted lets go of the file it replaced the same way.
 //! Linux and Android alone: elsewhere a file is closed as it always was.
+//!
+//! Each test asks after the file it replaced through a watch made while
+//! the file still had its name (`ReleaseWatch`), never by its inode number:
+//! closed, the number is the next file's, and a record kept by it was
+//! erased as that file was let go of. A build without debug assertions
+//! keeps no watch, and there what a test waits for through one is not
+//! asked: the pin still reads the old file whole.
 
 #![cfg(all(
     feature = "std-fs",
@@ -12,7 +19,7 @@
 ))]
 
 use fennec_core::engine::ImageOut;
-use fennec_core::fs::{release_in, release_steps_on, release_waited, released, SideFile};
+use fennec_core::fs::{release_in, release_steps_on, ReleaseWatch, SideFile};
 use fennec_core::prelude::*;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -88,7 +95,8 @@ fn seeded(db: &mut Database) {
 /// wait as a failure, or the pin's read was the test's end (`SIGBUS`). On a
 /// file system off the list the file is closed as it is. The looks waited
 /// on are the old file's: counted across every file, the looks at another
-/// test's could end the wait before any look at this one.
+/// test's could end the wait before any look at this one. Once let go of,
+/// its watch keeps it, a step at most.
 #[test]
 fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     small_steps();
@@ -104,17 +112,21 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
     exec(&mut db, "del c where x >= 1500");
     let old = key(&path);
     let len = std::fs::metadata(&path).unwrap().len();
+    let watch = ReleaseWatch::of(&std::fs::metadata(&path).unwrap());
     exec(&mut db, "compact");
     assert_ne!(key(&path), old, "a compact renames a new file over");
-    until(
-        "the releaser waiting on a mapped file, or its release",
-        || release_waited(old.1) >= Some(3) || released(old.1).is_some(),
-    );
-    assert_eq!(
-        released(old.1),
-        (!steps).then_some((0, 0)),
-        "let go of under a pin"
-    );
+    if let Some(w) = &watch {
+        assert!(w.handed(), "the swap handed the old file over");
+        until(
+            "the releaser waiting on a mapped file, or its release",
+            || w.waited() >= Some(3) || w.released().is_some(),
+        );
+        assert_eq!(
+            w.released(),
+            (!steps).then_some((0, 0)),
+            "let go of under a pin"
+        );
+    }
     if steps {
         assert_eq!(held_len(old), Some(len), "cut under a pin");
     }
@@ -125,13 +137,19 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
         "the pin reads the old file whole"
     );
     drop(pin);
-    until("the old file let go of", || released(old.1).is_some());
-    let (stepped, mapped) = released(old.1).unwrap();
-    assert!(
-        (stepped > 4 && mapped > 0) || (!steps && (stepped, mapped) == (0, 0)),
-        "{stepped} steps, {mapped} looks found it mapped"
-    );
-    assert_eq!(held_len(old), None, "closed once cut");
+    if let Some(w) = watch {
+        until("the old file let go of", || w.released().is_some());
+        let (stepped, mapped) = w.released().unwrap();
+        assert!(
+            (stepped > 4 && mapped > 0) || (!steps && (stepped, mapped) == (0, 0)),
+            "{stepped} steps, {mapped} looks found it mapped"
+        );
+        if steps {
+            assert!(held_len(old) <= Some(256 << 10), "cut to a step at most");
+        }
+        drop(w);
+        assert_eq!(held_len(old), None, "closed once its watch went");
+    }
     drop(db);
     let _ = std::fs::remove_dir_all(d);
 }
@@ -152,15 +170,19 @@ fn an_adopted_image_lets_go_of_the_file_it_replaced_in_steps() {
         p.snapshot()
     };
     let old = key(&path);
+    let watch = ReleaseWatch::of(&std::fs::metadata(&path).unwrap());
     let mut side = SideFile::create(&db.image_side().unwrap()).unwrap();
     ImageOut::write(&mut side, &image).unwrap();
     side.sync().unwrap();
     let fresh = Database::from_side(&mut side, db.is_mapped()).unwrap();
     db.adopt_side(fresh, side).unwrap();
     assert_ne!(key(&path), old);
-    until("the old file let go of", || released(old.1).is_some());
-    let (stepped, _) = released(old.1).unwrap();
-    assert!(stepped > 4 || !steps_in(&d), "{stepped} steps");
+    if let Some(w) = watch {
+        assert!(w.handed(), "the adoption handed the old file over");
+        until("the old file let go of", || w.released().is_some());
+        let (stepped, _) = w.released().unwrap();
+        assert!(stepped > 4 || !steps_in(&d), "{stepped} steps");
+    }
     drop(db);
     let _ = std::fs::remove_dir_all(d);
 }

@@ -95,7 +95,6 @@ static RELEASING: Mutex<Releasing> = Mutex::new(Releasing {
     files: Vec::new(),
     looking: 0,
     running: false,
-    done: Vec::new(),
 });
 
 /// A test's step and pace (0: [`STEP`], [`PACE`]): a file of a few
@@ -109,19 +108,6 @@ struct Releasing {
     /// meanwhile, and still held.
     looking: u64,
     running: bool,
-    /// The last files let go of -- their inode, the steps each took (0 for
-    /// one closed as it was) and the looks that found it mapped -- for
-    /// [`released`]; 64 at most.
-    done: Vec<(u64, u32, u32)>,
-}
-
-impl Releasing {
-    fn note(&mut self, ino: u64, steps: u32, mapped: u32) {
-        if self.done.len() == 64 {
-            self.done.remove(0);
-        }
-        self.done.push((ino, steps, mapped));
-    }
 }
 
 /// A file being let go of: its handle, the only one left in this process,
@@ -135,7 +121,9 @@ struct Old {
     /// The looks that found it mapped.
     mapped: u32,
     /// The looks that found it mapped or not yet alone: a test's event to
-    /// wait on, rather than a time ([`release_waited`]).
+    /// wait on, rather than a time ([`ReleaseWatch::waited`]), read by
+    /// nothing a release binary holds.
+    #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
     waited: u32,
     /// When it was first found unmapped, once it was; the paces to skip
     /// before the next look, and how many the last wait skipped.
@@ -356,26 +344,24 @@ fn said(what: &str, e: &std::io::Error) {
 /// a push, and once in a while the thread made.
 pub fn release(file: File) {
     let Ok(m) = file.metadata() else { return };
-    let large = m.is_file() && m.len() > step();
-    // Asked before the lock, and only of a file a step could cut.
-    let cut = large && m.nlink() == 0 && volume(&file).is_some_and(|v| counted(v.0));
-    let mut r = locked(&RELEASING);
-    // What an earlier file of this inode's number was let go of in is
-    // another file's: a freed inode's number is the next file's, and a
-    // test asking `released` read the last one's steps as its own.
-    r.done.retain(|d| d.0 != m.ino());
-    if !large {
-        // Closed after the lock is let go of.
-        drop(r);
+    // A test watching this file learns it was handed over.
+    #[cfg(any(test, debug_assertions))]
+    watch::handed(&m);
+    if !(m.is_file() && m.len() > step()) {
+        let_go(file, m.dev(), m.ino(), 0, 0);
         return;
     }
+    // Asked before the lock, and only of a file a step could cut.
+    let cut = m.nlink() == 0 && volume(&file).is_some_and(|v| counted(v.0));
+    let mut r = locked(&RELEASING);
     let held = r
         .files
         .iter()
         .fold(r.looking, |n, o| n.saturating_add(o.len));
     if !cut || (held > 0 && held.saturating_add(m.len()) > HELD_MOST) {
-        r.note(m.ino(), 0, 0);
+        // Closed after the lock is let go of.
         drop(r);
+        let_go(file, m.dev(), m.ino(), 0, 0);
         return;
     }
     r.files.push(Old {
@@ -415,7 +401,9 @@ pub fn release(file: File) {
             e => {
                 let old = r.files.pop();
                 drop(r);
-                drop(old);
+                if let Some(o) = old {
+                    o.let_go();
+                }
                 said("making its thread", &std::io::Error::from_raw_os_error(e));
             }
         }
@@ -469,12 +457,10 @@ extern "C" fn releasing(_: *mut u8) -> *mut u8 {
 }
 
 /// One look at `files`, each on the volume of `rooms` its index names: the
-/// files kept for the next, in their order. A file let go of is closed here,
-/// its record kept first -- a file given a closed one's inode number then
-/// forgets that record as it comes (`release`) -- and the next file on its
-/// volume asks the room again before it is judged. No lock held across a
-/// step: its fsync waits for the discards, and a swap's `release` under
-/// the write lock would wait for it.
+/// files kept for the next, in their order. A file let go of is closed here
+/// ([`let_go`]), and the next file on its volume asks the room again before
+/// it is judged. No lock held across a step: its fsync waits for the
+/// discards, and a swap's `release` under the write lock would wait for it.
 fn looked(files: Vec<(Old, usize)>, rooms: &mut [Room]) -> Vec<Old> {
     let mut stepped = false;
     let mut kept = Vec::new();
@@ -492,13 +478,32 @@ fn looked(files: Vec<(Old, usize)>, rooms: &mut [Room]) -> Vec<Old> {
         }
         room.held = room.held.saturating_sub(o.len);
         room.stale = true;
-        locked(&RELEASING).note(o.ino, o.steps, o.mapped);
-        drop(o);
+        o.let_go();
     }
     kept
 }
 
+/// Closes `file`, let go of in `steps` steps after `mapped` looks found it
+/// mapped -- `(0, 0)`: closed as it was -- unless a test watches it
+/// ([`ReleaseWatch`]), which then keeps it open, its inode number its own,
+/// until it lets the watch go. A release binary has no watch, and closes
+/// it here, as a drop would.
+fn let_go(file: File, dev: u64, ino: u64, steps: u32, mapped: u32) {
+    #[cfg(any(test, debug_assertions))]
+    let Some(file) = watch::kept(file, (dev, ino), (steps, mapped)) else {
+        return;
+    };
+    #[cfg(not(any(test, debug_assertions)))]
+    let _ = (dev, ino, steps, mapped);
+    drop(file);
+}
+
 impl Old {
+    /// Closed: its look let it go, or no thread could be made for it.
+    fn let_go(self) {
+        let_go(self.file, self.dev, self.ino, self.steps, self.mapped);
+    }
+
     /// One look: whether the file is kept for the next. A step at most
     /// across the files of a look (`stepped`).
     fn look(&mut self, room: &Room, stepped: &mut bool) -> bool {
@@ -567,28 +572,184 @@ pub fn release_in(step: Option<u64>, pace: Option<Duration>) {
     );
 }
 
-/// How many steps the file of inode `ino` was let go of in, once it was --
-/// 0 for one closed as it was, on a file system off the list or past what
-/// the queue may hold among them -- and how many looks found it mapped
-/// first; `None` while it is not (yet), or for a file no step could cut: a
-/// test's look, of the last 64. The record is the last file's of that
-/// number, which the file system gives the next file made once this one
-/// is closed: a test holds the inode until it has read it (`tests::held`).
-#[doc(hidden)]
-pub fn released(ino: u64) -> Option<(u32, u32)> {
-    let r = locked(&RELEASING);
-    r.done.iter().rev().find(|d| d.0 == ino).map(|d| (d.1, d.2))
+pub use watch::ReleaseWatch;
+
+/// A test's watch on one file's release: made while the file still has its
+/// name ([`ReleaseWatch::of`]) and asked whether the file was handed over,
+/// in how many steps it went and how many looks found it mapped -- the
+/// watch's own answers, never a record kept by inode number. Closed, a
+/// file's number is the next file's -- ext4 gave it to the very next file
+/// made in the directory -- and a record kept by number was erased as that
+/// file was let go of, or read as another's: a restore's test that waited
+/// on its file's record by number waited a minute and failed, the tests
+/// beside it in one process making and letting go of files. So a file let
+/// go of while watched is kept open rather than closed, a step's bytes at
+/// most by then, until the watch goes: its number is given to no other
+/// file, and no other file's release reaches its watch, which knows its
+/// file by device, inode and birth time. Built where tests run --
+/// `debug_assertions`, and fennec-core's own tests in any profile -- and
+/// nowhere else: a release binary holds none of it, and a watch asked for
+/// there is `None`.
+#[cfg(any(test, debug_assertions))]
+mod watch {
+    use super::{locked, RELEASING};
+    use std::fs::{File, Metadata};
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+
+    /// The watches standing, each until its [`ReleaseWatch`] goes.
+    static WATCHED: Mutex<Vec<Watched>> = Mutex::new(Vec::new());
+
+    struct Watched {
+        id: u64,
+        dev: u64,
+        ino: u64,
+        /// When its file was made, where its file system keeps it: a file
+        /// given the number of a watched one that was closed unhanded -- a
+        /// test's own failure -- is another file.
+        born: Option<SystemTime>,
+        /// Handed to [`super::release`]: from then until the watch goes,
+        /// its number is the file's alone, held by the queue and then by
+        /// `kept`.
+        handed: bool,
+        /// The steps it was let go of in and the looks that found it
+        /// mapped, once it was.
+        record: Option<(u32, u32)>,
+        kept: Option<File>,
+    }
+
+    /// A watch on a file's release: [`ReleaseWatch::of`].
+    #[doc(hidden)]
+    pub struct ReleaseWatch {
+        id: u64,
+    }
+
+    impl ReleaseWatch {
+        /// A watch on the file `m` was read of, made before the file is
+        /// handed over -- while it still has its name, and its inode number
+        /// is its own -- by a test that cannot hold its descriptor, the
+        /// rename or the removal opening it themselves. `None` in a build
+        /// that keeps no watch (no `debug_assertions`).
+        pub fn of(m: &Metadata) -> Option<ReleaseWatch> {
+            static IDS: AtomicU64 = AtomicU64::new(0);
+            let id = IDS.fetch_add(1, Ordering::Relaxed);
+            locked(&WATCHED).push(Watched {
+                id,
+                dev: m.dev(),
+                ino: m.ino(),
+                born: m.created().ok(),
+                handed: false,
+                record: None,
+                kept: None,
+            });
+            Some(ReleaseWatch { id })
+        }
+
+        fn with<T>(&self, f: impl FnOnce(&Watched) -> T) -> T {
+            let w = locked(&WATCHED);
+            let its = w.iter().find(|w| w.id == self.id);
+            f(its.expect("listed until it is dropped"))
+        }
+
+        /// Whether its file was handed over to be let go of: at once, as
+        /// the call that replaced or removed it returned.
+        pub fn handed(&self) -> bool {
+            self.with(|w| w.handed)
+        }
+
+        /// How many steps its file was let go of in, once it was -- `(0,
+        /// _)` for one closed as it was: a step's at most, off the list,
+        /// past what the queue may hold -- and how many looks found it
+        /// mapped first; `None` until then.
+        pub fn released(&self) -> Option<(u32, u32)> {
+            self.with(|w| w.record)
+        }
+
+        /// How many looks found its file still mapped, or not yet alone,
+        /// while it waits to be let go of; `None` before it is queued, once
+        /// it is let go of, and while a look has it. Its own file's: counted
+        /// across every file, the looks at the files of the tests beside
+        /// one could end its wait before any look at its own.
+        pub fn waited(&self) -> Option<u32> {
+            let key = self.with(|w| w.handed.then_some((w.dev, w.ino)))?;
+            let r = locked(&RELEASING);
+            let mut files = r.files.iter();
+            files.find(|o| (o.dev, o.ino) == key).map(|o| o.waited)
+        }
+    }
+
+    impl Drop for ReleaseWatch {
+        /// Its file, if it kept one, closed once the list's lock is let go
+        /// of.
+        fn drop(&mut self) {
+            let gone = {
+                let mut w = locked(&WATCHED);
+                let at = w.iter().position(|w| w.id == self.id);
+                at.map(|i| w.swap_remove(i))
+            };
+            drop(gone);
+        }
+    }
+
+    /// `release` was handed the file `m` was read of: the watch on it, if
+    /// any, learns so.
+    pub(super) fn handed(m: &Metadata) {
+        let born = m.created().ok();
+        let mut w = locked(&WATCHED);
+        let its = |w: &&mut Watched| {
+            !w.handed
+                && (w.dev, w.ino) == (m.dev(), m.ino())
+                && (w.born.is_none() || born.is_none() || w.born == born)
+        };
+        if let Some(w) = w.iter_mut().find(its) {
+            w.handed = true;
+        }
+    }
+
+    /// The file of `key` let go of after `record`: kept, and noted, where a
+    /// watch was handed it; else given back to be closed. Run on the
+    /// releasing thread too, so nothing here may panic.
+    pub(super) fn kept(file: File, key: (u64, u64), record: (u32, u32)) -> Option<File> {
+        let mut w = locked(&WATCHED);
+        let its = |w: &&mut Watched| w.handed && w.record.is_none() && (w.dev, w.ino) == key;
+        match w.iter_mut().find(its) {
+            Some(w) => {
+                w.record = Some(record);
+                w.kept = Some(file);
+                None
+            }
+            None => Some(file),
+        }
+    }
 }
 
-/// How many looks found the file of inode `ino` still mapped, or not yet
-/// alone, while it waits to be let go of; `None` before it is queued, once
-/// it is let go of, and while a look has it. A test's event, of its own
-/// file: counted across every file, the looks at the files of the tests
-/// beside one could end its wait before any look at its own.
-#[doc(hidden)]
-pub fn release_waited(ino: u64) -> Option<u32> {
-    let r = locked(&RELEASING);
-    r.files.iter().find(|o| o.ino == ino).map(|o| o.waited)
+/// A build that keeps no watch: none can be made.
+#[cfg(not(any(test, debug_assertions)))]
+mod watch {
+    /// A watch on a file's release, which this build cannot make.
+    #[doc(hidden)]
+    pub enum ReleaseWatch {}
+
+    impl ReleaseWatch {
+        /// `None`: this build keeps no watch (no `debug_assertions`).
+        pub fn of(_: &std::fs::Metadata) -> Option<ReleaseWatch> {
+            None
+        }
+
+        pub fn handed(&self) -> bool {
+            match *self {}
+        }
+
+        pub fn released(&self) -> Option<(u32, u32)> {
+            match *self {}
+        }
+
+        pub fn waited(&self) -> Option<u32> {
+            match *self {}
+        }
+    }
 }
 
 /// Whether the volume `file` is on is one whose files are let go of in
@@ -658,19 +819,18 @@ mod tests {
         release_steps_on(&File::open(std::env::temp_dir()).unwrap())
     }
 
-    /// A copy of `f`'s descriptor, kept until the test has read what
-    /// [`released`] and [`release_waited`] keep by its inode's number:
-    /// closed, a file's number is the next file's -- ext4 gave it to the
-    /// next file made in the directory at once -- and the tests beside it
-    /// make files there and let go of them. Unheld, one let go of at once
-    /// noted its (0, 0) under the number before this one read its file's
-    /// 7 steps: in CI, and in 4 runs in 3 600 of these tests on two
-    /// threads in Docker beside busy loops. The copy is the same open,
-    /// which a lease does not count as another (as `fs::Scratch` lets go
-    /// of its file); a second open, `O_PATH`'s too (kernel 6.12), is
-    /// refused the lease, and the file closed as it is.
-    fn held(f: &File) -> File {
-        f.try_clone().unwrap()
+    /// A watch on `f`'s release ([`ReleaseWatch`]), which every build of
+    /// these tests keeps. Asked by inode number, a record was another
+    /// file's: one let go of at once noted its (0, 0) under the number
+    /// before this one read its file's 7 steps, in CI and in 4 runs in
+    /// 3 600 of these tests on two threads in Docker beside busy loops,
+    /// while they held no copy of the descriptor. A copy is the same open,
+    /// which a lease does not count as another; a second open, `O_PATH`'s
+    /// too (kernel 6.12), is refused the lease, and the file closed as it
+    /// is -- so a test that cannot hold the descriptor has the watch hold
+    /// it.
+    fn watched(f: &File) -> ReleaseWatch {
+        ReleaseWatch::of(&f.metadata().unwrap()).expect("a test build keeps watches")
     }
 
     /// Mapped, a file is looked at and left whole -- every page of the
@@ -680,26 +840,25 @@ mod tests {
     /// mapping fails here at once. Its looks are this file's: counted
     /// across the files of the tests beside it, the wait could end before
     /// any look at this one, and the mapping's drop leave none to find it
-    /// mapped. Its inode is held until its record is read ([`held`]).
+    /// mapped. Its watch answers for it ([`watched`]).
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn a_file_is_cut_only_once_no_mapping_holds_it() {
         small_steps();
         let (path, f) = made("mapped", 2 << 20);
         let m = super::super::Mapping::of(&f, 2 << 20).unwrap();
-        let ino = f.metadata().unwrap().ino();
-        let _held = held(&f);
+        let w = watched(&f);
         std::fs::remove_file(&path).unwrap();
         let steps = steps_here();
         release(f);
         until("looks finding it mapped, or its release", || {
-            release_waited(ino) >= Some(3) || released(ino).is_some()
+            w.waited() >= Some(3) || w.released().is_some()
         });
-        assert_eq!(released(ino), (!steps).then_some((0, 0)), "under a mapping");
+        assert_eq!(w.released(), (!steps).then_some((0, 0)), "under a mapping");
         assert!(AsRef::<[u8]>::as_ref(&m).iter().all(|&b| b == 7));
         drop(m);
-        until("its release", || released(ino).is_some());
-        let (stepped, mapped) = released(ino).unwrap();
+        until("its release", || w.released().is_some());
+        let (stepped, mapped) = w.released().unwrap();
         match steps {
             true => assert!(
                 stepped > 4 && mapped > 0,
@@ -711,26 +870,25 @@ mod tests {
 
     /// Open elsewhere -- another process's open is the same to the lease;
     /// this one's is a second open of the file -- it is left whole until
-    /// that open closes, then cut in steps. Its inode is held until its
-    /// record is read ([`held`]).
+    /// that open closes, then cut in steps. Its watch answers for it
+    /// ([`watched`]).
     #[test]
     fn a_file_another_open_holds_is_cut_only_once_that_one_closes() {
         small_steps();
         let (path, f) = made("opened", 2 << 20);
         let other = File::open(&path).unwrap();
-        let ino = f.metadata().unwrap().ino();
-        let _held = held(&f);
+        let w = watched(&f);
         std::fs::remove_file(&path).unwrap();
         let steps = steps_here();
         release(f);
         until("looks finding it open, or its release", || {
-            release_waited(ino) >= Some(3) || released(ino).is_some()
+            w.waited() >= Some(3) || w.released().is_some()
         });
-        assert_eq!(released(ino), (!steps).then_some((0, 0)), "under an open");
+        assert_eq!(w.released(), (!steps).then_some((0, 0)), "under an open");
         assert_eq!(other.metadata().unwrap().len(), 2 << 20);
         drop(other);
-        until("its release", || released(ino).is_some());
-        let (stepped, _) = released(ino).unwrap();
+        until("its release", || w.released().is_some());
+        let (stepped, _) = w.released().unwrap();
         assert!(stepped > 4 || !steps, "{stepped} steps");
     }
 
@@ -743,11 +901,87 @@ mod tests {
         let _ = std::fs::remove_file(&link);
         std::fs::hard_link(&path, &link).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let ino = f.metadata().unwrap().ino();
+        let w = watched(&f);
         release(f);
         assert_eq!(std::fs::metadata(&link).unwrap().len(), 2 << 20);
-        assert_eq!(released(ino), Some((0, 0)), "closed as it is");
+        assert_eq!(w.released(), Some((0, 0)), "closed as it is");
         std::fs::remove_file(&link).unwrap();
+    }
+
+    /// A watched file's number and record are its own until the watch
+    /// goes: let go of, the file is kept open, so no file made after it is
+    /// given its number, and the files let go of beside it reach none of
+    /// its record. Closed instead -- this module before the watch, or with
+    /// its keeping taken out -- ext4 gave the number to the very next file
+    /// made in the directory, and that file let go of, a byte closed as it
+    /// was, erased the record a test waited on: fennec-http's restore over
+    /// a file waited a minute for its file's and failed.
+    #[test]
+    fn a_watched_files_number_and_record_are_its_own_until_the_watch_goes() {
+        small_steps();
+        let (path, f) = made("watched", 2 << 20);
+        let ino = f.metadata().unwrap().ino();
+        let w = watched(&f);
+        std::fs::remove_file(&path).unwrap();
+        release(f);
+        assert!(w.handed(), "handed over as `release` was called");
+        until("its release", || w.released().is_some());
+        let record = w.released();
+        // Every file made kept until all are: each is given the lowest
+        // number free in the directory's group.
+        let after: Vec<(PathBuf, File)> =
+            (0..256).map(|i| made(&format!("watched-{i}"), 1)).collect();
+        let took = after
+            .iter()
+            .position(|(_, g)| g.metadata().unwrap().ino() == ino);
+        assert_eq!(took, None, "its number given to a file made after it");
+        for (p, g) in after {
+            std::fs::remove_file(&p).unwrap();
+            release(g);
+        }
+        assert_eq!(w.released(), record, "its record, after theirs");
+        match steps_here() {
+            true => assert!(record.is_some_and(|r| r.0 > 4), "{record:?}"),
+            false => assert_eq!(record, Some((0, 0))),
+        }
+    }
+
+    /// A watch whose file was closed without being handed over -- a rename
+    /// or a removal that let go of it as before -- is handed no other: the
+    /// file given its number after is another by its birth time, and the
+    /// watch says its own never came, where it would read the other's
+    /// release as its own. Where the file system keeps no birth time, or
+    /// gives the number to none of the files made (Btrfs never reuses
+    /// one), there is nothing to tell apart.
+    #[test]
+    fn a_watch_is_handed_its_own_file_alone() {
+        small_steps();
+        let (path, f) = made("unhanded", 2 << 20);
+        let m = f.metadata().unwrap();
+        if m.created().is_err() {
+            return;
+        }
+        let w = watched(&f);
+        std::fs::remove_file(&path).unwrap();
+        drop(f);
+        let mut after = Vec::new();
+        let mut other = None;
+        for i in 0..256 {
+            let (p, g) = made(&format!("unhanded-{i}"), 1);
+            if g.metadata().unwrap().ino() == m.ino() {
+                other = Some((p, g));
+                break;
+            }
+            after.push(p);
+        }
+        for p in after {
+            std::fs::remove_file(p).unwrap();
+        }
+        let Some((p, g)) = other else { return };
+        std::fs::remove_file(&p).unwrap();
+        release(g);
+        assert!(!w.handed(), "handed another file of its number");
+        assert_eq!(w.released(), None, "another file's release");
     }
 
     /// A mapping no `Mapping` noted -- made through an open since closed,
@@ -781,11 +1015,11 @@ mod tests {
             }
         };
         assert_ne!(ptr as isize, -1, "mapped");
-        let ino = f.metadata().unwrap().ino();
+        let w = watched(&f);
         std::fs::remove_file(&path).unwrap();
         release(f);
-        until("its release", || released(ino).is_some());
-        assert_eq!(released(ino), Some((0, 0)), "cut under a mapping");
+        until("its release", || w.released().is_some());
+        assert_eq!(w.released(), Some((0, 0)), "cut under a mapping");
         // SAFETY: `len` bytes from `ptr` are the mapping just made, unmapped
         // below, after the slice's last use.
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
@@ -943,8 +1177,6 @@ mod tests {
             .iter()
             .map(|o| o.ino)
             .collect();
-        // Not asked of `released`: another test's file may take the closed
-        // one's inode number, and its record with it, before it is read.
         assert!(!kept.contains(&first), "the first closed");
         // Only where the volume has the room: a test's volume with less
         // than the reserve to spare closes the second too.
@@ -957,8 +1189,8 @@ mod tests {
 
     /// Past what the files waiting may hold together, a file is closed as
     /// it is; alone, one is queued whatever its size. A sparse file stands
-    /// for a large one. Each inode is held until its record is read
-    /// ([`held`]): the large one is closed as `release` returns.
+    /// for a large one. Each is watched ([`watched`]): the large one is
+    /// let go of as `release` returns.
     #[test]
     fn a_file_past_what_the_queue_may_hold_is_closed_as_it_is() {
         small_steps();
@@ -967,20 +1199,18 @@ mod tests {
         }
         let (path, f) = made("first", 2 << 20);
         let m = super::super::Mapping::of(&f, 2 << 20).unwrap();
-        let first = f.metadata().unwrap().ino();
-        let _first_held = held(&f);
+        let first = watched(&f);
         std::fs::remove_file(&path).unwrap();
         release(f);
         let (path, big) = made("past", 1);
         big.set_len(HELD_MOST).unwrap();
-        let ino = big.metadata().unwrap().ino();
-        let _held = held(&big);
+        let w = watched(&big);
         std::fs::remove_file(&path).unwrap();
         release(big);
-        assert_eq!(released(ino), Some((0, 0)), "queued past the most");
-        assert_eq!(released(first), None, "the first waits on its mapping");
+        assert_eq!(w.released(), Some((0, 0)), "queued past the most");
+        assert_eq!(first.released(), None, "the first waits on its mapping");
         drop(m);
-        until("the first's release", || released(first).is_some());
+        until("the first's release", || first.released().is_some());
     }
 
     /// The list: block file systems whose mapping holds the file it was
