@@ -1,6 +1,7 @@
 //! fennec studio (`--studio`): off unless asked for, every answer under its
 //! path held to a strict content security policy, its files served as they
-//! are in the repository -- and `/_whoami`, which it shows a token by.
+//! are in the repository, as the gzip the build made where it is taken --
+//! and `/_whoami`, which it shows a token by.
 
 use crate::support::{start, tmp};
 
@@ -112,6 +113,191 @@ fn the_studio_is_served_with_its_headers() {
     assert_eq!(http.ask("POST", "/_studio/app.js", "x").status, 405);
     // The data still asks for the token.
     assert_eq!(http.ask("GET", "/collections", "").status, 401);
+}
+
+/// Every file as the build embedded it (studio/CLAUDE.md): its gzip as it
+/// is, where the request takes gzip -- `--http-gzip off` and a client on
+/// this host notwithstanding -- under the gzip's own tag; the file itself,
+/// inflated by the server, where it takes none, never a 406, under the
+/// file's tag; a conditional request answered by the tag of the
+/// representation its `Accept-Encoding` selects. A file gzip does not
+/// shrink goes as it is to both. Every gzip is held to the file by an
+/// inflater not ours (Python's zlib), and the first load to 80 000 bytes.
+#[test]
+fn the_studio_sends_each_file_as_its_gzip_or_itself() {
+    use fennec_http::studio::ASSETS;
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let takes = [("Accept-Encoding", "gzip, deflate, br")];
+    let refuses = [("Accept-Encoding", "gzip;q=0, identity")];
+    for args in [&["--studio"][..], &["--studio", "--http-gzip", "off"]] {
+        let s = start(args);
+        let mut http = s.http();
+        let mut gzips = Vec::new();
+        let mut sent = std::collections::HashMap::new();
+        for a in ASSETS {
+            let file = std::fs::read(repo.join(a.from)).unwrap();
+            assert_eq!(file.len(), a.size, "{}", a.from);
+            let target = format!("/_studio/{}", a.path);
+            let html = a.path == "index.html";
+            let plain = http.ask("GET", &target, "");
+            let gz = http.ask_with("GET", &target, "", &takes);
+            let not = http.ask_with("GET", &target, "", &refuses);
+            for r in [&plain, &gz, &not] {
+                assert_eq!(r.status, 200, "{target}");
+                assert_eq!(r.header("content-type"), Some(a.content_type), "{target}");
+                assert_eq!(r.header("content-security-policy"), Some(CSP), "{target}");
+                let vary = a.gzip.then_some("Accept-Encoding");
+                assert_eq!(r.header("vary"), vary, "{target}");
+            }
+            for r in [&plain, &not] {
+                assert!(r.bytes == file, "{target}: the identity is the file");
+                assert_eq!(r.header("content-encoding"), None, "{target}");
+            }
+            if a.gzip {
+                assert_eq!(gz.header("content-encoding"), Some("gzip"), "{target}");
+                assert!(gz.bytes.len() < file.len(), "{target}");
+                assert!(gz.bytes == a.body, "{target}: the gzip is sent as embedded");
+                gzips.push((gz.bytes.clone(), file.clone(), target.clone()));
+            } else {
+                assert_eq!(gz.header("content-encoding"), None, "{target}");
+                assert!(gz.bytes == file, "{target}");
+            }
+            sent.insert(a.path, gz.bytes.len());
+            // A HEAD is its GET's head: the gzip's length where it is taken.
+            let head = http.ask_with("HEAD", &target, "", &takes);
+            let length = head
+                .header("content-length")
+                .map(|l| l.parse::<usize>().unwrap());
+            assert_eq!(length, Some(gz.bytes.len()), "{target}");
+            assert_eq!(
+                head.header("content-encoding"),
+                gz.header("content-encoding")
+            );
+            if html {
+                // Never kept, so never tagged.
+                assert_eq!(gz.header("etag"), None);
+                assert_eq!(plain.header("etag"), None);
+                continue;
+            }
+            let (own, zipped) = (plain.header("etag").unwrap(), gz.header("etag").unwrap());
+            assert_eq!(not.header("etag"), Some(own), "{target}");
+            assert_eq!(
+                (own != zipped),
+                a.gzip,
+                "{target}: one tag a representation"
+            );
+            let ask = |http: &mut crate::support::Http, tag: &str, gzip: bool| {
+                let mut h = vec![("If-None-Match", tag)];
+                if gzip {
+                    h.push(takes[0]);
+                }
+                http.ask_with("GET", &target, "", &h)
+            };
+            // Each tag is its own representation's: 304 there, the other's
+            // whole answer elsewhere.
+            let same = ask(&mut http, zipped, true);
+            assert_eq!((same.status, same.bytes.len()), (304, 0), "{target}");
+            assert_eq!(same.header("etag"), Some(zipped));
+            assert_eq!(same.header("vary"), a.gzip.then_some("Accept-Encoding"));
+            assert_eq!(
+                same.header("content-encoding"),
+                None,
+                "{target}: a 304 names no coding"
+            );
+            let same = ask(&mut http, own, false);
+            assert_eq!(
+                (same.status, same.header("etag")),
+                (304, Some(own)),
+                "{target}"
+            );
+            if a.gzip {
+                let other = ask(&mut http, own, true);
+                assert_eq!(other.status, 200, "{target}");
+                assert!(other.bytes == gz.bytes);
+                let other = ask(&mut http, zipped, false);
+                assert_eq!(other.status, 200, "{target}");
+                assert!(other.bytes == file);
+            }
+        }
+        assert!(gzips.len() >= 20, "{}", gzips.len());
+        inflated_by_zlib(&gzips);
+        // The first load: the page, and every stylesheet and module it
+        // names, as a browser is sent them.
+        let page = std::fs::read_to_string(repo.join("studio/index.html")).unwrap();
+        let mut first = sent["index.html"];
+        for line in page.lines() {
+            for kind in ["stylesheet", "modulepreload"] {
+                let open = format!("<link rel=\"{kind}\" href=\"");
+                if let Some(rest) = line.trim().strip_prefix(&open) {
+                    let name = &rest[..rest.find('"').unwrap()];
+                    first += sent[name];
+                }
+            }
+        }
+        eprintln!("the studio's first load: {first} bytes sent");
+        assert!(first <= 80_000, "the studio's first load: {first} bytes");
+    }
+}
+
+/// Each `(gzip, file, what)` inflated by Python's zlib, an inflater not
+/// ours, to the file; skipped where no python3 runs, never under CI.
+fn inflated_by_zlib(members: &[(Vec<u8>, Vec<u8>, String)]) {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    const SCRIPT: &str = "
+import sys, zlib, struct
+data = sys.stdin.buffer.read()
+i = 0
+while i < len(data):
+    (n,) = struct.unpack_from('<I', data, i)
+    i += 4
+    d = zlib.decompressobj(31)
+    raw = d.decompress(data[i:i + n]) + d.flush()
+    i += n
+    if not d.eof or d.unused_data:
+        sys.exit('not one whole member')
+    sys.stdout.buffer.write(struct.pack('<I', len(raw)) + raw)
+";
+    let mut child = match Command::new("python3")
+        .args(["-I", "-c", SCRIPT])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            assert!(
+                std::env::var_os("CI").is_none_or(|v| v.is_empty()),
+                "no python3 to inflate with under CI ({e}): the test would check nothing"
+            );
+            eprintln!("no python3 to inflate with ({e}): skipped");
+            return;
+        }
+    };
+    let mut framed = Vec::new();
+    for (gz, _, _) in members {
+        framed.extend_from_slice(&(gz.len() as u32).to_le_bytes());
+        framed.extend_from_slice(gz);
+    }
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(&framed));
+    let mut out = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    writer.join().unwrap().unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "python's zlib refused a member"
+    );
+    let mut at = 0;
+    for (_, file, what) in members {
+        let n = u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+        assert!(
+            out[at + 4..at + 4 + n] == file[..],
+            "{what}: zlib inflates it otherwise"
+        );
+        at += 4 + n;
+    }
+    assert_eq!(at, out.len());
 }
 
 #[test]

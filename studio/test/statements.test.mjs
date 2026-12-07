@@ -537,7 +537,7 @@ test('each view past the rows loads apart from the first load, and small', () =>
   assert.ok(!/^import[^;]*statements-event/m.test(read('schema.js')), 'schema.js imports statements-event.js as it loads');
   assert.match(read('schema.js').toString(), /import\('\.\/statements-event\.js'\)/);
   assert.ok(gz('statements-event.js') < 2_500, `statements-event.js: ${gz('statements-event.js')} bytes gzipped`);
-  assert.ok(read('../crates/fennec-http/src/studio.rs').includes('"studio/statements-event.js"'), 'fennec-http embeds statements-event.js');
+  assert.ok(read('../crates/fennec-http/build.rs').includes('"studio/statements-event.js"'), 'fennec-http embeds statements-event.js');
 });
 
 // The first load: every script and style the page fetches, gzipped, under
@@ -574,6 +574,6 @@ test('the server\'s first load holds nothing of the database in the page', () =>
   assert.ok(seen.has('app.js') && seen.has('connect.js') && seen.has('client.js'), [...seen].join(', '));
   assert.ok(!page.includes('local.css'), 'the playground\'s stylesheet is on fennec-server\'s first load');
   // Nor is the local transport embedded in the server: its files are the site's.
-  const embedded = readFileSync(join(here, '..', '..', 'crates', 'fennec-http', 'src', 'studio.rs'), 'utf8');
+  const embedded = readFileSync(join(here, '..', '..', 'crates', 'fennec-http', 'build.rs'), 'utf8');
   for (const local of ['local.js', 'local.css', 'engine.js', 'worker.js']) assert.ok(!embedded.includes(`"studio/${local}"`), local);
 });

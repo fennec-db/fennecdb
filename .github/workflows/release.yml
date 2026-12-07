@@ -16,7 +16,8 @@ on:
 # `attestations`, below). A job
 # that builds holds no write and its checkout keeps no token: the crates'
 # build scripts (ring, cc, ...), Gradle's plugins and the image's build run
-# there, and what they make reaches a job that writes only as an artifact.
+# there, and what they make reaches a job that writes only as an artifact,
+# each file under its ceiling first (`sizes`, which reads alone too).
 # tools/workflow_check.py holds every workflow to that, a job that writes
 # running only what it lists (docs/design/integrations.md#workflows).
 #
@@ -134,8 +135,25 @@ jobs:
             # with nothing to recover from, and ~12% smaller without the
             # unwind tables. `fennec-server` stays on release, where a panicking
             # connection thread unwinds and drops only its own session.
-            cargo build --profile cli --target "$t" -p fennec-cli
-            cargo build --release   --target "$t" -p fennec-server
+            #
+            # Each built once, keeping its symbol table: the binaries that
+            # ship are stripped from that build into the stage -- the
+            # profile's own build, but for a Linux binary's build id -- and
+            # its symbols are an asset of their own,
+            # fennec-vX.Y.Z-<target>-symbols.tar.xz, tied to them by build
+            # id or UUID before this step ends (tools/symbols.sh,
+            # docs/design/crates.md#stripping-and-debug-info). A tag from
+            # before the script builds as it did, with no symbols.
+            stage="fennec-v${version}-${t}"
+            if [ -f tools/symbols.sh ]; then
+              sh tools/symbols.sh "$version" "$t" "$stage" dist
+            else
+              echo "::notice::$TAG is from before tools/symbols.sh: no symbols for $t"
+              cargo build --profile cli --target "$t" -p fennec-cli
+              cargo build --release   --target "$t" -p fennec-server
+              mkdir -p "$stage"
+              cp "target/$t/cli/fennec" "target/$t/release/fennec-server" "$stage/"
+            fi
 
             # A release's fennec-server, never a test build's: its --version
             # is the name and the version, nothing after -- a test build
@@ -145,7 +163,7 @@ jobs:
             # and read in the bytes where it does not, the Mac's x86_64: the
             # mark is in no release's binary. Before 0.1.13 there was no
             # --version, nor any test build.
-            bin="target/$t/release/fennec-server"
+            bin="$stage/fennec-server"
             if said=$("$bin" --version 2>/dev/null); then
               if [ "$said" != "fennec-server $version" ]; then
                 echo "$t: fennec-server says [$said], not [fennec-server $version]" >&2
@@ -158,9 +176,6 @@ jobs:
               echo "$t: fennec-server not run here; no test build's mark in its bytes"
             fi
 
-            stage="fennec-v${version}-${t}"
-            mkdir -p "$stage"
-            cp "target/$t/cli/fennec" "target/$t/release/fennec-server" "$stage/"
             cp LICENSE README.md CONTRIBUTING.md "$stage/"
             tar -czf "dist/${stage}.tar.gz" "$stage"
             rm -rf "$stage"
@@ -170,7 +185,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.name }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*-symbols.tar.xz
           if-no-files-found: error
 
   # The Windows zip (docs/design/windows.md, decision 6): fennec.exe and
@@ -182,7 +199,9 @@ jobs:
   # is kept (tools/windows-zip-check.ps1), as a .deb and an .rpm are. CI's
   # `windows (release zip)` job runs the same two scripts on every change,
   # so a tag meets no step here CI has not run. Unsigned, and named by its
-  # checksum in SHA256SUMS with the rest. x86_64 and aarch64, each on a
+  # checksum in SHA256SUMS with the rest, and beside it the PDBs the same
+  # link wrote (fennec-vX.Y.Z-<target>-symbols.tar.xz, tools/symbols.sh,
+  # which windows-zip.sh builds through). x86_64 and aarch64, each on a
   # runner of its own architecture, which runs what it built. A tag from
   # before the scripts -- a dispatch for an older one -- builds none, and
   # says so.
@@ -244,7 +263,9 @@ jobs:
         if: steps.has.outputs.zip == '1'
         with:
           name: dist-${{ matrix.name }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-symbols.tar.xz
           if-no-files-found: error
 
   # The C library for Linux (crates/fennec-ffi, docs/design/integrations.md,
@@ -615,15 +636,19 @@ jobs:
       # `--version` is the name and the version alone, never a test build's
       # mark (`+test-clock`, which only deploy/Dockerfile's chaos stage
       # builds; the root Dockerfile takes FEATURES): `binaries` holds its
-      # own the same way.
+      # own the same way. Its fennec-server, a build of its own, is held
+      # stripped by the strip check beside it
+      # (docs/design/crates.md#stripping-and-debug-info).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: workflow
           persist-credentials: false
-          sparse-checkout: tools/image-check.sh
+          sparse-checkout: |
+            tools/image-check.sh
+            tools/strip_check.py
           sparse-checkout-cone-mode: false
 
-      - name: Run it, its version and its own health check
+      - name: Run it, its version and its own health check, its binary stripped
         run: workflow/tools/image-check.sh "$IMAGE:${TAG#v}-${{ matrix.arch }}" "${TAG#v}"
 
       - name: Keep it
@@ -655,9 +680,13 @@ jobs:
   # v0.2.0's media types: should 24.04's Docker move to another store too,
   # the release stops here and says why, instead of shipping an image
   # twice the size in another format.
+  #
+  # After `sizes`: a release whose assets are not all built and under their
+  # ceilings pushes no image either, so a run stopped there has written
+  # nothing anywhere. `manifest` waits for `publish` in any case.
   image-push:
     name: image (push)
-    needs: image
+    needs: [image, sizes]
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -901,6 +930,88 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: workflow/tools/image-latest.sh "$IMAGE" "$TAG"
 
+  # What `publish` is about to attach, held to its ceilings before there is
+  # a release: every file the builds above made, gathered as `publish`
+  # gathers them, each under the ceiling tools/size-budgets.json's `assets`
+  # gives its name (tools/size_check.py;
+  # docs/design/integrations.md#asset-ceilings). The binaries are held to
+  # their budgets by CI as they are built; an asset is an archive of them
+  # made here, on release day, and one with debug info left in, a file
+  # packed twice or a directory too many would be met by a user first. A
+  # file past its ceiling stops the release before the draft, by its name,
+  # its bytes and the ceiling; one matching no pattern is printed as unheld
+  # and stops nothing, a new artifact being no error; a pattern with no
+  # file stops it, its asset missing or renamed. The app's five downloads
+  # are desktop.yml's, held by its build jobs. First every binary the files
+  # hold is held to its kind's strip (tools/strip_check.py), which a
+  # ceiling's tenth of room would catch only once it was past it.
+  #
+  # A job of its own, which reads alone: `publish` holds the repository's
+  # write and runs only what tools/workflow_check.py lists, and this check
+  # needs no place there. `image-push` waits for it too, so that a release
+  # stopped here has published nothing, an image included.
+  #
+  # The check and its ceilings are this run's own commit's. In the tag's
+  # own run -- its push, or a dispatch at it -- that is the tree the files
+  # were built from, whose patterns are its own workflows' names, and each
+  # must find its file. A dispatch from a branch for a tag holds that tag's
+  # files to the branch's ceilings as far as they go: an older tag builds
+  # fewer (no C library before its scripts), which is no failure there.
+  sizes:
+    name: every asset under its ceiling
+    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: The tag is a release's
+        run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
+          [[ $TAG =~ $re ]] || { echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
+
+      # The check, its ceilings and the native library's sizes one group of
+      # them moves with: nothing else of the tree is read.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/size_check.py
+            tools/size-budgets.json
+            integrations/ffi-sizes.md
+            tools/strip_check.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      # docs/design/crates.md#stripping-and-debug-info: every executable,
+      # library and module in the files, each archive opened -- the
+      # tarballs, zips, AAR, packages and XCFrameworks -- holds no debug
+      # information and no symbol table past its interface; the symbols
+      # assets (`*.tar.xz`), the debug information, are not passed. By
+      # this run's commit's check, as the ceilings are: a tag from before
+      # it may fail here, its static XCFramework kept the standard
+      # library's DWARF. Each asset that holds binaries is a PATH of its
+      # own, so that one holding none -- or an archive whose binaries the
+      # check could not find -- fails by its name; a `none` line names an
+      # archive inside one that holds no binary (an AAR's classes.jar).
+      - name: Every binary in them stripped
+        run: python3 tools/strip_check.py dist/*.tar.gz dist/*.zip dist/*.aar dist/*.deb dist/*.rpm
+
+      - name: Each file under the ceiling of its pattern
+        run: |
+          if [ "$GITHUB_REF" = "refs/tags/$TAG" ]; then
+            python3 tools/size_check.py --release dist --summary "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice::this run is on $GITHUB_REF, not $TAG's own: its files are held to this ref's ceilings as far as they go"
+            python3 tools/size_check.py --release dist --some --summary "$GITHUB_STEP_SUMMARY"
+          fi
+
   # The one job writing to the repository: the release and its assets, and
   # the Go module's tag, pushed with the checkout's token. It builds nothing:
   # what it attaches is the artifacts of the jobs above, which read alone.
@@ -909,7 +1020,7 @@ jobs:
   # run's signing certificate, `attestations` stores what it signed.
   publish:
     name: publish the release
-    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages]
+    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages, sizes]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -977,10 +1088,12 @@ jobs:
       - name: The XCFramework's files back beside the rest
         run: mv swift/FennecFFI.xcframework.zip swift/FennecFFI.xcframework.zip.checksum swift/FennecFFIDynamic.xcframework.zip dist/
 
+      # A tag from before tools/symbols.sh has no .tar.xz: `ls` lists what
+      # is there, and an empty glob names no file to sum.
       - name: Checksums
         run: |
           cd dist
-          sha256sum *.tar.gz *.zip *.aar *.deb *.rpm > SHA256SUMS
+          sha256sum $(ls *.tar.gz *.tar.xz *.zip *.aar *.deb *.rpm 2>/dev/null) > SHA256SUMS
           cat SHA256SUMS
 
       # SHA256SUMS is what ties each file to its name in this release (the

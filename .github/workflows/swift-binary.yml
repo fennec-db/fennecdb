@@ -80,8 +80,12 @@ jobs:
 
       # The Flutter plugin's frameworks, from the same commit, kept with it
       # for the release to attach; Package.swift names only the static one.
-      - name: Build the dynamic XCFramework and its zip
-        run: integrations/swift/build-xcframework.sh --dynamic --zip
+      # Both zips held stripped before a checksum of either goes anywhere
+      # (docs/design/crates.md#stripping-and-debug-info).
+      - name: Build the dynamic XCFramework and its zip, both zips stripped
+        run: |
+          integrations/swift/build-xcframework.sh --dynamic --zip
+          python3 tools/strip_check.py integrations/swift/build/FennecFFI.xcframework.zip integrations/swift/build/FennecFFIDynamic.xcframework.zip
 
       # The zip just built, linked into the tests on macOS and on a
       # simulator before its checksum goes anywhere. The sync tests start a

@@ -16,8 +16,12 @@
 # -- and it runs faster in V8, which tiers a function up by its size in
 # bytes: `near` 0.37 -> 0.32 ms, a page of vectors as JSON 27.6 -> 23.5 ms,
 # a 10 000 x 128 build 1.78 -> 1.70 s (`make wasm-speed`). It refuses debug
-# information, so a build that keeps the names strips that
-# (`CARGO_PROFILE_WASM_STRIP=debuginfo`, as `make size-report` does).
+# information, so a build that keeps the names strips that: by
+# `-Cstrip=debuginfo` given after these flags, as `make size-report` does,
+# never by the profile (`CARGO_PROFILE_WASM_STRIP`), which Cargo hashes into
+# every crate's symbol names -- a module of the shipped one's length with
+# its functions in another order, its gzip and brotli not the docs'
+# (crates/fennec-wasm/size_report.py, `build`).
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128", "-C", "link-arg=--compress-relocations"]
 

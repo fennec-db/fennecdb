@@ -1121,6 +1121,7 @@ impl Router {
                     history: None,
                     version: None,
                     no_transform: false,
+                    vary_encoding: false,
                 };
                 resp = resp.header("Fennec-Node", &node);
                 if let Some(q) = quota {
@@ -1736,6 +1737,7 @@ fn response_of(status: u16, headers: &[(String, String)], body: Vec<u8>) -> Resp
         history: None,
         version: None,
         no_transform: false,
+        vary_encoding: false,
     };
     for name in [
         "Retry-After",

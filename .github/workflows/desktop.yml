@@ -249,6 +249,14 @@ jobs:
       - name: install.sh --app installs this DMG
         run: FENNEC_TEST_DMG="$PWD/integrations/studio-desktop/artifacts/dist/fennec-studio-macos-arm64.dmg" sh site/test_install.sh
 
+      # docs/design/integrations.md#asset-ceilings: the DMG under the ceiling
+      # tools/size-budgets.json's `assets` gives it, before it is kept for a
+      # reviewer or a release (`attach-unsigned` attaches this file): an app
+      # with a directory too many, or its server twice, stops here and not
+      # at a user's download.
+      - name: The DMG under its ceiling
+        run: python3 tools/size_check.py --of desktop --some --summary "$GITHUB_STEP_SUMMARY" integrations/studio-desktop/artifacts/dist/fennec-studio-macos-arm64.dmg
+
       - name: The logs of the checks
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -549,6 +557,14 @@ jobs:
           else
             node scripts/checks/dist.mjs
           fi
+
+      # The zip or the tarball under the ceiling tools/size-budgets.json's `assets` gives it
+      # (docs/design/integrations.md#asset-ceilings), before it is kept: as the Mac's DMG is.
+      # Windows' runners name their Python `python`, as ci.yml's `windows (http)` runs it.
+      - name: The download under its ceiling
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
+          "$python" ../../tools/size_check.py --of desktop --some --summary "$GITHUB_STEP_SUMMARY" artifacts/dist
 
       # What a release attaches (attach-unsigned), and for a reviewer to try. A browser's
       # download of the zip is marked, and SmartScreen asks once before the app runs; one

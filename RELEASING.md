@@ -169,7 +169,13 @@ nothing reaches a registry before the notes have had a read.
    refuses another form in its first step, saying so, and
    `tools/release-verify.sh` and `release-latest.sh` take the same one
    (`tools/test_release_verify.py` holds each copy to it).
-   `release.yml` builds the binaries for Linux and macOS, the Windows zips
+   `release.yml` builds the binaries for Linux and macOS and, from the
+   same builds, their symbols (`fennec-vX.Y.Z-<target>-symbols.tar.xz`
+   for each of the six targets, Windows' among them, `tools/symbols.sh`:
+   each binary held to its symbols by build id, UUID or PDB before its
+   job ends, and every binary the release's files hold held stripped
+   before the draft by `tools/strip_check.py`,
+   docs/design/crates.md#stripping-and-debug-info), the Windows zips
    (`fennec-vX.Y.Z-<arch>-pc-windows-msvc.zip` for x86_64 and aarch64, each
    on a runner of its architecture, `tools/windows-zip.sh`: the
    C runtime linked in, installed through `install.ps1` from the folder it
@@ -183,8 +189,8 @@ nothing reaches a registry before the notes have had a read.
    bundle, the Android AAR (`fennecdb-android-X.Y.Z.aar`, the native library
    for each ABI inside) and the multi-arch image on ghcr.io as
    `X.Y.Z` -- each architecture's run on the runner that built it before
-   it is pushed, its `--version` and its server healthy by its own
-   HEALTHCHECK (`tools/image-check.sh`), pushed from Docker's classic image
+   it is pushed, its `--version`, its server healthy by its own
+   HEALTHCHECK and its binary stripped (`tools/image-check.sh`), pushed from Docker's classic image
    store and read back, each tag and the list held to v0.2.0's Docker v2
    manifests and gzip layers; `latest` waits for step 4 -- takes the
    XCFramework zips step 2's run kept -- the static one held to the checksum the tag's
@@ -315,6 +321,91 @@ nothing reaches a registry before the notes have had a read.
    ycsb's answers verified (docs/design/benchmarks.md#the-smoke-run). Not a
    required check either: `gh workflow run bench-smoke.yml --ref <the
    candidate's tag or branch>`, and wait for its four jobs.
+
+   **The assets' ceilings.** Before there is a draft, `release.yml`'s
+   `every asset under its ceiling` job (`sizes`) gathers what the builds
+   made and holds each file to the ceiling `tools/size-budgets.json`'s
+   `assets` gives its name (`tools/size_check.py`,
+   docs/design/integrations.md#asset-ceilings): its summary lists every
+   file with its bytes, its ceiling and the room left, then the files no
+   pattern holds. `publish` and `image-push` wait for it, so a run it
+   stops has written nothing -- no draft, no Go tag, no image -- and is
+   safe to look at for as long as it takes.
+   - *A file past its ceiling.* Read what it holds before the ceiling:
+     download the job's artifact (`gh run download <run> -n dist-<job>`)
+     and list it (`tar -tzvf`, `tar -tJvf` for the symbols' `.tar.xz`,
+     `unzip -l`). An archive's ceiling moves
+     with the budgets CI holds its binaries to, and the archive by what
+     they pack to, so one past its ceiling most often holds something it
+     did not: debug info, a file twice, a directory too many. That is a
+     fix on `main` and the next tag (the next candidate, or the next patch
+     number): a tag is never moved. The room is not always the tenth:
+     bytes the binaries come to hold packed already move an archive and
+     its ceiling apart, and since the studio's files went into
+     `fennec-server` as gzip the archives measured are 7.1% to 7.7% under
+     theirs, where they were 8.6% to 9.2%
+     (docs/design/integrations.md#asset-ceilings). An archive past its
+     ceiling that lists only what it should is the next case.
+   - *The bytes are meant* (a new file in the archive, a library added):
+     the pull request that added them met no ceiling, where the archive
+     is one of the ten packed at a release alone -- the four tarballs of
+     the binaries, the `.deb`s and `.rpm`s, the web bundle, aarch64
+     Linux's symbols: a file added to an archive moves no figure its
+     ceiling is scaled by. The other twelve CI packs on every change as a
+     release packs them, and holds each in the job that packed it, its
+     table in the job's summary (`windows (release zip)`'s two zips and
+     their symbols, `linux (C library)`'s two tarballs, x86_64 Linux's
+     symbols in `build` and the Macs' in `symbols (macOS)`, the mobile
+     jobs' AAR and the XCFramework's two zips: `size_check.py --of
+     release --some`), so the pull request that grew one of those met
+     its ceiling and wrote it again there, and a tag's run meets nothing
+     of theirs CI did not -- but the Macs' symbols, whose job nothing
+     waits for and a pull request can merge past red. A ceiling is
+     raised on `main` by a pull request that writes the `"measured"`
+     (and `"at"`) the failure printed and says in its body what the
+     bytes buy -- whoever grew the asset writes it, the owner merges it
+     -- and a release stopped by one takes the next tag. Never by taking
+     the job out of the run, the step out of its job or the file out of
+     its group.
+   - *A pattern with no file.* An asset is missing from what the builds
+     handed over, or was renamed and is in the summary's unheld list: its
+     pattern follows its name in the same pull request, as
+     `tools/release-verify.sh`'s list does (`tools/test_size_check.py`
+     holds one to the other). A branch's dispatch for a tag takes the
+     group in part and does not stop on it: there the summary says, under
+     an unheld file, the patterns that hold no file, one of which it may
+     have been renamed from.
+   - *An unheld file* stops nothing. Read the list at every release: a
+     file there went out under no ceiling, and gets a pattern before the
+     next one.
+
+   The registries' packages are held the same way before they are sent
+   (step 4): PyPI's, npm's and NuGet's by the scripts that pack them,
+   which CI runs on every change, so `packages.yml`'s `build` and
+   `nuget-pack` meet nothing CI did not; Maven Central's jar and AAR and
+   pub.dev's two in their own jobs, by the ceilings of the commit
+   `packages.yml` runs from. One of those past its ceiling at a release is
+   raised on `main` the same way, and the packages sent again:
+   `gh workflow run packages.yml --ref main -f tag=vX.Y.Z` (every registry
+   passes over what it has). But for the Flutter plugin: its ceiling is
+   `tools/flutter_archive_check.py`'s, which CI's Flutter job holds the
+   packed plugin to on every change and `pub` reads from the tag's own
+   tree as well, after `fennecdb` has gone to pub.dev, so a plugin past
+   it at a release is not sent by a dispatch from `main` and takes the
+   next version. The app's five downloads are held by
+   `desktop.yml`'s build jobs before they are kept (step 5): a job that
+   fails there attaches nothing, the ceiling or the app is fixed on `main`,
+   and the workflow is dispatched again.
+
+   To see the job stop a release without making one, once a tag has been
+   built by its own run: a branch off `main` with one `"measured"` under
+   `assets`, `release` lowered (the web bundle's to `400000`), pushed, and
+   `gh workflow run release.yml --ref <that branch> -f tag=vX.Y.Z-rc.N`.
+   The builds pass, `every asset under its ceiling` fails naming the file,
+   its bytes and the ceiling, and `publish the release`, `image (push)`,
+   `image (manifest)` and `image (latest)` are skipped; then the branch is
+   deleted. Never from a branch whose ceilings pass: that run goes on to
+   `publish` and `image-push` for the tag.
 4. Read the draft, then publish it, once step 3's run has passed
    `image (manifest)`, the job that makes the image's `X.Y.Z`:
    `gh release edit vX.Y.Z --draft=false` (with `--latest=false` where
@@ -430,10 +521,11 @@ nothing reaches a registry before the notes have had a read.
    one line an asset, and stops non-zero at the first thing missing or
    wrong, its last lines (`not checked: ...`) naming every check it did
    not make:
-   - the assets are exactly `release.yml`'s 17 -- its own 14 and
-     `swift-binary.yml`'s three XCFramework files -- `SHA256SUMS`, and for
-     an X.Y.Z the app's 5: 23, none missing and none beside them; a
-     candidate's are 18, no app (`tools/release-verify.sh --assets
+   - the assets are exactly `release.yml`'s 23 -- its own 20, six of them
+     the binaries' symbols, and `swift-binary.yml`'s three XCFramework
+     files -- `SHA256SUMS`, and for an X.Y.Z the app's 5: 29, none missing
+     and none beside them; a candidate's are 24, no app
+     (`tools/release-verify.sh --assets
      vX.Y.Z` lists them, held to the workflows by
      `tools/test_release_verify.py`);
    - a candidate is a pre-release, an X.Y.Z is not, and GitHub's Latest is
@@ -908,7 +1000,7 @@ every tag. A candidate goes through [A release](#a-release) as its steps
 say for one: drafted and published as a pre-release, never GitHub's
 Latest (step 4, where Maven Central's `<release>`, which a candidate
 becomes while it is the highest version, is said too), no app (step 5),
-and verified as 18 assets (step 6), its XCFramework built from `main`
+and verified as 24 assets (step 6), its XCFramework built from `main`
 (step 2), and no fixture set (step 7): a candidate's files carry no
 promise, a candidate being tried on copies, so a change to a file format
 between two candidates is named in the later candidate's notes, and the
@@ -1192,10 +1284,11 @@ first:
 4. In its body, against main:
    - `make wasm-sizes`, before and after: what each feature adds to the
      module and what leaving it out saves;
-   - the size report: CI's size job measures the module against the base,
-     each built by its own `rust-toolchain.toml` and named in the summary,
-     and `make size-report BIN=fennec-server` and `BIN=fennec`, run on main
-     and on the branch, the binaries' code by crate; a size the docs quote
+   - the size report: CI's size job measures the module, `fennec`,
+     `fennec-server` and the native library against the base, each side
+     built by its own `rust-toolchain.toml` and named in the summary, the
+     binaries' code by crate folded under its table (`make size-report
+     ALL=1 BASE=main` is the same report here); a size the docs quote
      that moved is written again, which `site/build.py` asks for under CI;
    - `make instr-compare`: the instructions a request costs, read over
      re-signed copies ([docs/design/benchmarks.md](docs/design/benchmarks.md#instruction-counts));

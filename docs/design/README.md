@@ -6,7 +6,7 @@ The invariants were written as one sequence, and "above" and "below" in them ref
 
 ## Files
 
-- [crates.md](crates.md) -- zero dependencies, limits that error rather than truncate -- how deep a value read off the bytes nests, a SQLite file's lengths -- the build profiles, where the binaries' bytes went since v0.1.12, and the pinned toolchain
+- [crates.md](crates.md) -- zero dependencies, limits that error rather than truncate -- how deep a value read off the bytes nests, a SQLite file's lengths -- the build profiles, where the binaries' bytes went since v0.1.12, what each shipped artifact is stripped by and its symbols, and the pinned toolchain
 - [storage.md](storage.md) -- the mapped file, the handover of writes to it, a block's spills, compaction, the file format and the bytes a row a fixed corpus is pinned to
 - [engine.md](engine.md) -- the single writer, a block's documents built beside the readers, long reads pinned, a block as one record, and the model every write and index is held to
 - [durability.md](durability.md) -- a storage error stopping writes, buffered writes written behind the lock, the sync log, a node's tenants each synced on a thread of its own, the power cuts that hold it on Linux -- `--sync always`, `--sync 250`'s window and a node with its standby -- and the one shutdown
@@ -18,7 +18,7 @@ The invariants were written as one sequence, and "above" and "below" in them ref
 - [quotas.md](quotas.md) -- a tenant's quotas, how the sync meets them, a scoped caller's request rate, and the wait every 503 names
 - [http.md](http.md) -- the studio, MCP, open servers, idempotency keys, the audit log, request ids, traces, metrics, statement counts, the parse cache, JSON written from stored rows, row tags and conditional writes, compressed answers, seeds in parts, connections no thread is made for, a body's ceiling, chunked bodies, TLS served, slow clients and HTTPS dialed, the OpenAPI document and its compatibility
 - [hnsw.md](hnsw.md) -- the graph as derived data, its records, its restore and open, its linking, vectors written again, and a worn graph rebuilt
-- [benchmarks.md](benchmarks.md) -- what `make scale-bench` and `make ycsb` measure and how, the night a release candidate is measured beside the release before it and the bar it is held to, the smoke run that keeps every target behind a figure running, how two builds' instruction counts are read on macOS, the gate every pull request's instructions and heap bytes are held to, its workloads and the claims they stand for, and how the binaries a release ships are measured and held to their budgets
+- [benchmarks.md](benchmarks.md) -- what `make scale-bench` and `make ycsb` measure and how, the night a release candidate is measured beside the release before it and the bar it is held to, the smoke run that keeps every target behind a figure running, how two builds' instruction counts are read on macOS, the gate every pull request's instructions and heap bytes are held to, its workloads and the claims they stand for, how the binaries a release ships are measured and held to their budgets, and the one table a pull request's bytes are read in
 - [writes.md](writes.md) -- `insert` and `put`, arithmetic in `set`, `require`, upserts, picked writes, an `order` by expression and `returning`
 - [fennecql.md](fennecql.md) -- SQL's spellings, its joins, subqueries and schema, parameters for counts, inner `get`s, `alter`, json paths, the shell's reading and declared schemas
 - [waits.md](waits.md) -- `Fennec-Wait`, the writes that wake held ones, the bids that settle a row, and the leader's looks
@@ -221,3 +221,4 @@ A proposal holds no invariant until it is built, and is listed apart:
 172. [A node syncs each tenant on a thread of its own](durability.md#a-nodes-syncs) (added after the move, under *Durability*)
 173. [A sealed chunk opens only after its own, and a replica keeps a store it cannot restore](js-client.md#sealed-chunks-in-a-chain) (added after the move, under *The JS client and Cloudflare*)
 174. [A worn graph is rebuilt](hnsw.md#worn-graphs) (added after the move, under *Storage*)
+175. [What ships is stripped, its symbols beside it](crates.md#stripping-and-debug-info) (added after the move, under *The crates*)

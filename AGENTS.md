@@ -533,10 +533,11 @@ Covers `web/`; its retry rule binds Python's clients (`integrations/python/`), G
 
 ### `studio/CLAUDE.md`
 
-Covers `studio/`; fennec-http serves it.
+Covers `studio/`; fennec-http serves it (`studio.rs`, `build.rs`).
 
 *The HTTP server*
 - fennec studio is a page with no authority of its own.
+- A studio file goes as its build's gzip, under that gzip's own tag.
 
 ### `integrations/CLAUDE.md`
 
@@ -562,6 +563,7 @@ Covers the install channels' and release scripts in `tools/` and `site/` and eve
 
 *The crates*
 - The compiler CI tests with is the one that ships.
+- What ships is stripped, its symbols beside it.
 
 *Integrations and deploy*
 - A release is installed from its own files, each checked before it is used.

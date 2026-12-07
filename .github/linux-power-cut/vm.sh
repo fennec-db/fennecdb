@@ -39,6 +39,26 @@
 # `data=ordered` it mounts with otherwise. A mount that does not show them
 # fails as the rig's: it would test another mode under the asked one's name.
 #
+# $DISKS, when given, is where the host keeps the data disk's images and
+# its write log: a tmpfs of the job's own for the two `--sync 250` guests
+# (linux-power-cut.yml), $VM on the runner's disk for the rest. It is
+# still a power cut: the cut is QEMU's kill, which takes the guest's
+# memory, its page cache and the file system's unwritten journal and
+# leaves what QEMU wrote to the image -- the host outlives the guest
+# either way -- and a lost cut rebuilds the disk from the write log as of
+# the last flush the guest asked for, wherever the two are kept. What
+# moves is the time a guest's flush takes on the host: on the runner's
+# disk an fdatasync of the image, which held a `--sync 250` guest's
+# fdatasync for up to 669 ms in eight runs and 941 in a trial
+# (docs/design/durability.md, *Whose time a sync's is*), in memory a copy
+# of 37 ms at most. Those two guests' windows are held to the server's own
+# time then (client.py's SYNC_OWN, below). What they no longer meet is a disk
+# slow for a second under a sync in flight, writes landing beside it: the
+# `--sync always` guests meet it on the runner's disk, and the crates'
+# tests hold that seam on demand (fs.rs's
+# `an_append_past_the_buffer_does_not_wait_out_an_fsync`, tenants.rs's
+# `a_tenant_slow_to_sync_holds_none_of_the_others`).
+#
 #   vm.sh boot           the cloud image's first boot, set up by cloud-init,
 #                        then a clean restart
 #   vm.sh fennec         this run's fennec-server from the job beside this
@@ -63,6 +83,7 @@
 # never to be read as lost writes.
 set -euo pipefail
 VM=${VM:?}
+DISKS=${DISKS:-$VM}
 HERE=$(cd "$(dirname "$0")" && pwd)
 SHARED=$(cd "$HERE/../power-cut" && pwd)
 SEED=${SEED:-0}
@@ -114,9 +135,32 @@ if [ -n "$IS_NODE" ]; then
     done
 fi
 NODE=/d/n
-# The client's arguments for the mode: `--sync 250`'s window, held.
+# The client's arguments for the mode: `--sync 250`'s window, held to a
+# sync's own time as the disk under the guest makes it (client.py's
+# SYNC_OWN). Its images in the host's memory: none given, so client.py's
+# default holds, 200 ms measured there -- 0 of 120 loads red at it, the
+# fixed node's pages 314 ms apart at most -- and test_client.py holds that
+# default to its number, where a literal here was held by nothing. On any
+# other disk the guest is refused unless SYNC_OWN_MS gives that disk's own:
+# 750 for the runner's, what hunt-sync-disk's and hunt-node-tick's disk
+# arms need -- 0 of 305 loads red at it, pages up to 920 ms apart, a
+# guest's fdatasync up to 669 ms and 941 in a trial, where 200 failed 8 of
+# 45 single-file loads. No guest of linux-power-cut.yml runs `--sync <ms>`
+# there now, so one that lost its tmpfs, or a findmnt that read nothing,
+# fails here rather than passing at a ceiling of 1 000 ms, which none of
+# the 43 passed-over ticks before #772 reached (docs/design/durability.md,
+# *Whose time a sync's is*).
 MODE_ARGS=()
-[ -n "$SYNC_MS" ] && MODE_ARGS=(--sync-ms "$SYNC_MS")
+if [ -n "$SYNC_MS" ]; then
+    if [ -n "${SYNC_OWN_MS:-}" ]; then
+        MODE_ARGS=(--sync-ms "$SYNC_MS" --sync-own-ms "$SYNC_OWN_MS")
+    elif [ "$(findmnt -no FSTYPE -T "$DISKS")" = tmpfs ]; then
+        MODE_ARGS=(--sync-ms "$SYNC_MS")
+    else
+        echo "--sync $SYNC_MS with the images in $DISKS, not a tmpfs: give SYNC_OWN_MS, that disk's own sync time" >&2
+        exit 2
+    fi
+fi
 # The data disk, by the serial QEMU gives it: /dev/vdb as long as the root
 # disk comes first, but named so it is never taken for another.
 DATA=/dev/disk/by-id/virtio-fennecd
@@ -334,11 +378,11 @@ boot() {
     printf 'instance-id: fennec-power-cut\nlocal-hostname: fennec-cut\n' > "$VM/seed/meta-data"
     genisoimage -quiet -J -r -V cidata -o "$VM/seed.iso" "$VM/seed/user-data" "$VM/seed/meta-data"
     qemu-img create -q -f qcow2 -b "$VM/cloud.img" -F qcow2 "$VM/root.qcow2" 12G
-    qemu-img create -q -f qcow2 "$VM/data.qcow2" 8G
-    echo "$VM/data.qcow2" > "$VM/cur"
+    qemu-img create -q -f qcow2 "$DISKS/data.qcow2" 8G
+    echo "$DISKS/data.qcow2" > "$VM/cur"
     local t0 tr booted again= fstab needs more
     t0=$(now)
-    start_vm "$VM/data.qcow2" ""
+    start_vm "$DISKS/data.qcow2" ""
     wait_ssh 600 first-boot
     for _ in $(seq 1 150); do
         gssh 'test -e /var/lib/power-cut-ready' 2>/dev/null && break
@@ -562,7 +606,7 @@ fennec() {
     esac
     mount_data setup
     gssh 'sudo chown fennec:fennec /d'
-    say "DISK $(gssh "dev=\$(basename \"\$(readlink -f $DATA)\"); echo \"\$dev: write_cache \$(cat /sys/block/\$dev/queue/write_cache), \$(findmnt -no FSTYPE,OPTIONS /d)\"")"
+    say "DISK $(gssh "dev=\$(basename \"\$(readlink -f $DATA)\"); echo \"\$dev: write_cache \$(cat /sys/block/\$dev/queue/write_cache), \$(findmnt -no FSTYPE,OPTIONS /d)\""), its images and write log on the host in $DISKS ($(findmnt -no FSTYPE -T "$DISKS"))"
     # The rig's own files on disk before any cut: the Windows rig's run 4
     # lost a token copied in a minute before its first cut.
     gssh sync
@@ -635,7 +679,7 @@ kept_names() {
 lost_disk() {
     local n=$1 base lost np t0
     base=$(cat "$VM/base-$n")
-    lost=$VM/lost-$n.qcow2
+    lost=$DISKS/lost-$n.qcow2
     qemu-img create -q -f qcow2 -b "$base" -F qcow2 "$lost"
     rm -f "$VM/nbd.sock"
     qemu-nbd --socket="$VM/nbd.sock" --format=qcow2 --cache=writeback "$lost" &
@@ -650,7 +694,7 @@ lost_disk() {
     # at all, which is what lets the replay walk past a place never
     # written; of a file QEMU wrote itself it refuses one with a flush
     # beyond it.
-    if ! python3 "$SHARED/replay.py" "$VM/log-$n.bin" "$VM/nbd.sock" --served > "$VM/replay-$n.log"; then
+    if ! python3 "$SHARED/replay.py" "$DISKS/log-$n.bin" "$VM/nbd.sock" --served > "$VM/replay-$n.log"; then
         cat "$VM/replay-$n.log"
         say "RIG cut $n: $(grep '^REPLAY could not' "$VM/replay-$n.log" | sed 's/^REPLAY //' | grep . || echo 'replay.py failed before it read the log')"
         kill "$np" 2>/dev/null || true
@@ -661,8 +705,8 @@ lost_disk() {
     say "$(grep '^REPLAY [0-9]' "$VM/replay-$n.log" | sed "s/^REPLAY/REPLAY cut $n:/")"
     # The log's bytes on the host, not its length: the file is as long as
     # its export (`log_server`).
-    say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %b "$VM/log-$n.bin") * 512 >> 20 ))MiB"
-    rm -f "$VM/log-$n.bin"
+    say "TIMING cut${n}_replay=$(( $(now) - t0 ))s log=$(( $(stat -c %b "$DISKS/log-$n.bin") * 512 >> 20 ))MiB"
+    rm -f "$DISKS/log-$n.bin"
 }
 
 # Boot with data disk $3 (logging to $4 when given), the disk mounted, the
@@ -740,13 +784,17 @@ boot_check() {
     done
     [ -n "$IS_NODE" ] && lock_held "$n-$label" "$NODE/${TENANTS[0]}.fennec"
     say "TIMING cut${n}_${label}_check=$(( $(now) - t0 ))s"
+    # What a tmpfs of the job's own holds by now -- every cut's images, the
+    # write log of the boot under way -- against its size, and the host's
+    # memory beside it: linux-power-cut.yml sizes the tmpfs by these lines.
+    [ "$DISKS" = "$VM" ] || say "DISKS cut $n $label: $(du -sh "$DISKS" | cut -f1) held in $DISKS, of $(df -h --output=size "$DISKS" | tail -1 | tr -d ' '); the host $(free -m | awk '/^Mem:/ {print $3 " of " $2 " MiB used, " $7 " available"}')"
 }
 
 power_cut() {
     local n=$1 mode=$2 next=$3 lp delay cur base log errs t first
     local ops=() lps=()
     cur=$(cat "$VM/cur")
-    if [ "$mode" = lost ] && [ ! -f "$VM/log-$n.bin" ]; then
+    if [ "$mode" = lost ] && [ ! -f "$DISKS/log-$n.bin" ]; then
         echo "cut $n is to lose the disk's cache, and its boot logged no writes"
         return 1
     fi
@@ -813,15 +861,15 @@ power_cut() {
             boot_check "$n" plain "$cur" ""
             qemu_kill
         fi
-        cur=$VM/lost-$n.qcow2
+        cur=$DISKS/lost-$n.qcow2
     fi
     log=
     if [ "$next" = log ]; then
         base=$cur
         echo "$base" > "$VM/base-$((n + 1))"
-        cur=$VM/run-$((n + 1)).qcow2
+        cur=$DISKS/run-$((n + 1)).qcow2
         qemu-img create -q -f qcow2 -b "$base" -F qcow2 "$cur"
-        log=$VM/log-$((n + 1)).bin
+        log=$DISKS/log-$((n + 1)).bin
     fi
     echo "$cur" > "$VM/cur"
     boot_check "$n" "$mode" "$cur" "$log" --commit

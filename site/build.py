@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 
 import builder_tabs
@@ -723,10 +724,11 @@ BENCH_YCSB = "site/content/docs/benchmarks-ycsb.html"
 BENCH_SIZE = "site/content/docs/benchmarks-size.html"
 BENCH_PAGE = BENCH
 CLAIMS = [
-    # fennec studio's first load, which studio/test/statements.test.mjs holds
-    # under 120 KB.
-    ("site/content/docs/studio.html", r"first load is (\d+) KB of JavaScript and CSS, gzipped", "kb_studio_gz", 0),
-    ("site/content/download.html", r"Embedded in the binary: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
+    # fennec studio's first load as fennec-server sends it (`studio_sent`),
+    # which crates/fennec-server/tests/studio.rs holds to 80 000 bytes.
+    ("site/content/docs/studio.html", r"first load is\s+(\d+) KB of JavaScript and CSS, gzipped", "kb_studio_gz", 0),
+    ("site/content/download.html", r"Embedded in the binary, gzipped: (\d+) KB of JavaScript and CSS", "kb_studio_gz", 0),
+    ("README.md", r"embedded gzipped and sent so \(\[(\d+) KB at first load\]", "kb_studio_gz", 0),
     ("README.md", r"\*\*Runtime size\*\* \| (\d+) KB gzip wasm", "kb_gz", 0),
     ("README.md", r"gzip wasm \+ (\d+) KB gzip client", "kb_client_gz", 0),
     # A candidate's tag whole (`1.0.0-rc.1`, which tools/version.py writes
@@ -860,6 +862,18 @@ CLAIMS = [
     # image whose one file had grown to 8.6.
     ("site/content/docs/install.html", r"<code>fennec-server</code> alone, (\d+) MB</td>", "mb_image", 0),
     ("site/content/docs/install.html", r"no shell, no\s+libc, (\d+) MB\.", "mb_image", 0),
+    # fennec studio's downloads, as desktop.yml's jobs last made them
+    # (`app_facts`): the Download page wrote each by hand from a release's
+    # assets, under no claim. In MB of 10^6 bytes, the image's MB, and a
+    # whole MB held within one (`size_drifted`): the links are the last
+    # release's files and the measurement main's, 0.1 to 0.4 MB apart
+    # when these were written. The arm64 zip and tarball are linked with no
+    # figure, so nothing of theirs is held.
+    ("site/content/download.html", r"<small>\.dmg · (\d+) MB · Apple silicon</small>", "mb_app_macos-arm64", 0),
+    ("site/content/download.html", r"fennec studio's \.dmg</a>, (\d+) MB\.", "mb_app_macos-arm64", 0),
+    ("site/content/download.html", r'<p class="dl-fig"><b>(\d+) MB</b> the \.dmg, Apple silicon', "mb_app_macos-arm64", 0),
+    ("site/content/download.html", r"<small>\.zip · (\d+) MB · x64</small>", "mb_app_windows-x64", 0),
+    ("site/content/download.html", r"<small>\.tar\.xz · (\d+) MB · x64</small>", "mb_app_linux-x64", 0),
     ("site/content/docs/build.html", r"<code>--profile cli --no-default-features</code>: (\d+) KB on x86-64 Linux", "kb_bin_small", 0),
     ("site/content/docs/import.html", r"<code>fennec</code> is (\d+) KB on x86-64 Linux", "kb_bin_fennec", 0),
     ("site/content/docs/import.html", r"and (\d+) KB without its default features \(<code>make small</code>\)", "kb_bin_small", 0),
@@ -1498,6 +1512,20 @@ def binary_facts():
     return facts, {k: " MB" if k.startswith("mb") else " KB" for k in facts}
 
 
+def app_facts():
+    """`(facts, units)` of fennec studio's downloads, as desktop.yml's build
+    jobs last made them: tools/size-budgets.json's `assets.desktop`, whose
+    measurement each job holds its download under a tenth over
+    (tools/size_check.py). In MB of 10^6 bytes, as the image's figure is,
+    each by the system and processor its pattern names:
+    `fennec-studio-*macos-arm64.dmg` is `mb_app_macos-arm64`."""
+    with open(BUDGETS, encoding="utf-8") as f:
+        entries = json.load(f)["assets"]["desktop"]
+    facts = {"mb_app_" + pattern.partition("*")[2].partition(".")[0]: e["measured"] / 1e6
+             for pattern, e in entries.items()}
+    return facts, {k: " MB" for k in facts}
+
+
 def compressed(path):
     """`(gzip, brotli)` bytes for a file that is served over HTTP.
 
@@ -1540,23 +1568,143 @@ def app_bundle(entry):
     return run.stdout.encode("utf-8")
 
 
-def studio_gz_bytes():
+STUDIO_CRATE = os.path.join(REPO, "crates", "fennec-http")
+_STUDIO_SENT = {}
+
+
+class Uncounted(SystemExit):
+    """A tree whose first load this tree's build script does not count: its
+    page names a file the script does not list, or one the tree does not
+    hold where the script reads it; and this tree itself, lacking any file
+    the script lists. It ends a build of the site as any refusal does; the
+    size report (crates/fennec-wasm/size_report.py), counting a pull
+    request's base by the head's script, catches it, says it and counts
+    that side as absent."""
+
+
+def studio_listed():
+    """`({path: file}, sources)` of this tree's crates/fennec-http/build.rs:
+    every file it embeds, by the path it is served at under `/_studio/` and
+    from the repository's root (its `FILES`), and what it reads of its own
+    crate as it runs, itself and each module it takes by `#[path]`.
+    [`studio_sent`] holds the first to what the script then embeds."""
+    with open(os.path.join(STUDIO_CRATE, "build.rs"), encoding="utf-8") as f:
+        script = f.read()
+    files = script[script.index("const FILES"):]
+    listed = dict(re.findall(r'\(\s*"([^"]+)",\s*"([^"]+)",', files[:files.index("\n];")]))
+    return listed, ["build.rs"] + re.findall(r'^#\[path = "([^"]+)"\]', script, re.M)
+
+
+def studio_sent(repo=REPO):
+    """`{path: bytes}`: what fennec-server sends a browser for each of
+    fennec studio's files in the tree in `repo` -- the gzip
+    crates/fennec-http/build.rs embeds, or the file where gzip does not
+    shrink it -- made by that build script itself, compiled with the pinned
+    rustc as `make wasm` takes it and run as cargo runs it (some 2 s, once
+    a tree). None without a rustc: the figures on it are then reported
+    unverified.
+
+    The script is this tree's whatever tree is counted, the size report's
+    base too, which may be from before there was one: it runs in a folder
+    of this count's alone, laid out as a repository, its own sources this
+    tree's and the files it lists copies of `repo`'s, so nothing is written
+    into the tree counted and a count beside it takes nothing of it.
+
+    A file it lists that another tree lacks is no entry of the answer: the
+    base of a pull request adding a file to the studio is counted by what
+    it has, an empty file standing in the folder for the script to read.
+    [`studio_gz_bytes`] refuses a tree whose page names such a file before
+    anything is built. This tree lacking one is [`Uncounted`]: no server is
+    built from it."""
+    repo = os.path.realpath(repo)
+    if repo in _STUDIO_SENT:
+        return _STUDIO_SENT[repo]
+    listed, sources = studio_listed()
+    lacks = sorted(name for name, file in listed.items() if not os.path.isfile(os.path.join(repo, file)))
+    if lacks and repo == os.path.realpath(REPO):
+        raise Uncounted(f"{repo} has no {', '.join(sorted(listed[name] for name in lacks))}, "
+                        "which this tree's crates/fennec-http/build.rs lists")
+    home = os.path.expanduser("~/.cargo/bin/rustc")
+    rustc = home if os.path.exists(home) else shutil.which("rustc")
+    sent = None
+    if rustc:
+        # A folder of this count's alone, gone with it however it ends: the
+        # site's build, the size report and its test count in one checkout,
+        # and with one folder for all, a count beginning took it from under
+        # the one running.
+        target = os.path.join(REPO, "target")
+        os.makedirs(target, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="site-studio-", dir=target) as work:
+            exe = os.path.join(work, "build-script")
+            script = os.path.join(STUDIO_CRATE, "build.rs")
+            built = subprocess.run([rustc, "--edition", "2021", "-O", "-o", exe, script],
+                                   cwd=REPO, capture_output=True, text=True)
+            if built.returncode != 0:
+                raise SystemExit(f"rustc failed on crates/fennec-http/build.rs:\n{built.stderr}")
+            tree = os.path.join(work, "tree")
+            crate = os.path.join(tree, "crates", "fennec-http")
+            copies = [(os.path.join(STUDIO_CRATE, source), os.path.join(crate, source)) for source in sources]
+            copies += [(None if name in lacks else os.path.join(repo, file), os.path.join(tree, file))
+                       for name, file in listed.items()]
+            for held, to in copies:
+                os.makedirs(os.path.dirname(to), exist_ok=True)
+                if held:
+                    shutil.copyfile(held, to)
+                else:
+                    # The script reads every file it lists: an empty one where
+                    # the tree has none, left out of the answer below.
+                    open(to, "wb").close()
+            out = os.path.join(work, "out")
+            env = {**os.environ, "OUT_DIR": out, "CARGO_FEATURE_STUDIO": "1", "CARGO_MANIFEST_DIR": crate}
+            ran = subprocess.run([exe], cwd=crate, env=env, capture_output=True, text=True)
+            if ran.returncode != 0:
+                raise SystemExit(f"crates/fennec-http/build.rs failed over {repo}:\n{ran.stderr}")
+            files = os.path.join(out, "studio")
+            sent = {name: os.path.getsize(os.path.join(files, name)) for name in os.listdir(files)}
+        if set(sent) != set(listed):
+            raise SystemExit("crates/fennec-http/build.rs embeds other files than site/build.py reads from its list: "
+                             + ", ".join(sorted(set(sent) ^ set(listed))))
+        for name in lacks:
+            del sent[name]
+    _STUDIO_SENT[repo] = sent
+    return sent
+
+
+def studio_gz_bytes(repo=REPO):
     """fennec studio's first load, in bytes: its page, and each stylesheet
     and module the page names (`client.js`, `builder.js` and `http.js` are
-    web/'s, which the server serves beside the studio's own), each gzipped
-    as a proxy in front would send it."""
-    page = open(os.path.join(REPO, "studio", "index.html"), encoding="utf-8").read()
+    web/'s, which the server serves beside the studio's own), each as
+    fennec-server sends it to a browser ([`studio_sent`]); None without a
+    rustc. `repo` is the tree counted: the size report counts a pull
+    request's base by this one rule too, this tree's build script over that
+    tree's files. A page naming a file the script does not list is
+    [`Uncounted`], and so is one naming a file its tree does not hold where
+    the script reads it, as the base of a pull request moving a module is;
+    a file the tree lacks and its page does not name is no part of its
+    first load, and the tree is counted without it ([`studio_sent`])."""
+    with open(os.path.join(repo, "studio", "index.html"), encoding="utf-8") as f:
+        page = f.read()
     names = re.findall(r'<link rel="(?:stylesheet|modulepreload)" href="([^"]+)"', page)
-    total = len(gziplib.compress(page.encode("utf-8"), 9, mtime=0))
-    for name in names:
-        where = "web" if name in CLIENT_MODULES else "studio"
-        total += len(gziplib.compress(open(os.path.join(REPO, where, name), "rb").read(), 9, mtime=0))
-    return total
+    listed = studio_listed()[0]
+    unlisted = sorted(set(names) - set(listed))
+    if unlisted:
+        raise Uncounted(f"studio/index.html of {os.path.realpath(repo)} names {', '.join(unlisted)}, "
+                        "which this tree's crates/fennec-http/build.rs does not list")
+    lacks = sorted(file for file in map(listed.get, {"index.html", *names})
+                   if not os.path.isfile(os.path.join(repo, file)))
+    if lacks:
+        raise Uncounted(f"{os.path.realpath(repo)} has no {', '.join(lacks)}, where this tree's "
+                        "crates/fennec-http/build.rs reads what its page names")
+    sent = studio_sent(repo)
+    if sent is None:
+        return None
+    return sent["index.html"] + sum(sent[name] for name in names)
 
 
 def studio_gz():
-    """[`studio_gz_bytes`] in KB."""
-    return studio_gz_bytes() / 1024
+    """[`studio_gz_bytes`] in KB, None without a rustc."""
+    total = studio_gz_bytes()
+    return None if total is None else total / 1024
 
 
 SYNC_SCENARIOS = os.path.join(REPO, "integrations", "sync-scenarios.json")
@@ -1687,13 +1835,16 @@ def check_claims():
         bench, bench_unit = bench_facts()
         sizes, sizes_unit = size_facts()
         binaries, binaries_unit = binary_facts()
-        truth = {**bench, **sizes, **binaries, "kb_studio_gz": studio_gz(), "scenarios": sync_scenarios()}
+        downloads, downloads_unit = app_facts()
+        truth = {**bench, **sizes, **binaries, **downloads, "kb_studio_gz": studio_gz(),
+                 "scenarios": sync_scenarios()}
         # The ratios both of whose figures need no module.
         ratios = ratio_facts(truth)
-        unit = {**bench_unit, **sizes_unit, **binaries_unit, "kb_studio_gz": " KB",
+        unit = {**bench_unit, **sizes_unit, **binaries_unit, **downloads_unit, "kb_studio_gz": " KB",
                 "scenarios": " scenarios", **ratio_units(ratios)}
         return claims_against({**truth, **ratios}, unit,
                               lambda f: f.startswith(BENCH_FACTS + SIZE_FACTS) or f in binaries
+                              or f.startswith("mb_app_")
                               or f in ("kb_studio_gz", "scenarios") or f in ratios)
     size = os.path.getsize(wasm)
     wasm_gz, wasm_br = compressed(wasm)
@@ -1756,11 +1907,12 @@ def check_claims():
     bench, bench_unit = bench_facts()
     sizes, sizes_unit = size_facts()
     binaries, binaries_unit = binary_facts()
+    downloads, downloads_unit = app_facts()
     unit = {"glue": " lines", "version": "", "bytes": " bytes", "scenarios": " scenarios"}
     # Every size fact is in KB; without a default the report of a drifted
     # size died on a KeyError instead of saying which file drifted.
-    unit = {**{k: " KB" for k in truth}, **bench_unit, **sizes_unit, **binaries_unit, **unit}
-    truth = {**truth, **bench, **sizes, **binaries}
+    unit = {**{k: " KB" for k in truth}, **bench_unit, **sizes_unit, **binaries_unit, **downloads_unit, **unit}
+    truth = {**truth, **bench, **sizes, **binaries, **downloads}
     ratios = ratio_facts(truth)
     return (claims_against({**truth, **ratios}, {**unit, **ratio_units(ratios)}, lambda f: True)
             + browser_budgets(figures))
@@ -2016,7 +2168,9 @@ def claims_against(truth, unit, wanted):
             continue
         if truth.get(fact) is None:
             why = (
-                "an app's bundle and `esbuild` is not on PATH" if fact.startswith("kb_app")
+                "fennec studio's first load and no `rustc` builds crates/fennec-http/build.rs"
+                if fact == "kb_studio_gz"
+                else "an app's bundle and `esbuild` is not on PATH" if fact.startswith("kb_app")
                 else "a module `make wasm-min` did not build" if fact.startswith("kb_min") and fact not in truth
                 else "a module `make wasm-lite` did not build" if fact not in truth
                 else "a brotli size and `brotli` is not installed"
@@ -2026,6 +2180,8 @@ def claims_against(truth, unit, wanted):
                    if fact.startswith(SIZE_FACTS) else why)
             why = ("a binary tools/size-budgets.json does not hold"
                    if fact.startswith(("kb_bin_", "mb_image")) else why)
+            why = ("a download of the app tools/size-budgets.json's `assets.desktop` does not hold"
+                   if fact.startswith("mb_app_") else why)
             why = ("a YCSB cell crates/fennec-bench/results/ycsb.tsv does not hold"
                    if fact.startswith(("ycsb:", "ycsbwas:", "ycsbms:", "redis:")) else
                    f"a ratio ({fact[len('ratio:'):]}) one of whose figures this build does not hold"

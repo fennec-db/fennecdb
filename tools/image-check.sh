@@ -13,7 +13,11 @@
 # HEALTHCHECK, the server's `--ping` (GET /_health on 127.0.0.1:8080). An
 # image without a HEALTHCHECK fails, as does a container that stops or turns
 # unhealthy, at once and with its log; one still starting fails once the
-# HEALTHCHECK's start period and its three retries have passed. The
+# HEALTHCHECK's start period and its three retries have passed. Last, the
+# fennec-server it holds is copied out and held stripped, as every binary a
+# release ships is (tools/strip_check.py beside this script,
+# docs/design/crates.md#stripping-and-debug-info): the image's is a build
+# of its own, from the Dockerfile, which no other check reads. The
 # container and its volume are removed whatever happens.
 
 set -eu
@@ -33,8 +37,9 @@ echo "ran: $first"
 # line, and thrown away with the container.
 FENNEC_HTTP_TOKEN=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 export FENNEC_HTTP_TOKEN
+work=$(mktemp -d)
 cid=$(docker run -d -e FENNEC_HTTP_TOKEN "$image")
-trap 'docker rm -f -v "$cid" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -f -v "$cid" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM
 
 # Docker runs the HEALTHCHECK every 10 s from the start: healthy at the
@@ -59,3 +64,6 @@ while :; do
     sleep 1
 done
 echo "healthy after $waited s: $image"
+
+docker cp "$cid:/usr/local/bin/fennec-server" "$work/fennec-server"
+python3 "$(dirname "$0")/strip_check.py" "$work/fennec-server" || fails "the image's fennec-server is not stripped"
