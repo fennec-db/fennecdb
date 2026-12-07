@@ -1110,7 +1110,7 @@ mod tests {
     /// The deepest tree of each shape the parser takes is read and
     /// answered on half a connection's stack, one level more refused. In a
     /// release build half is 4 MiB, the property; a debug build's frames
-    /// are about five and a half times as large, and it is held to 16 MiB, so that a
+    /// are about five times as large, and it is held to 16 MiB, so that a
     /// frame grown a level is seen there too (`cargo test --release -p
     /// fennec-ql deepest` holds the release's).
     #[test]

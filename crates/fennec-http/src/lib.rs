@@ -105,9 +105,9 @@ use tenants::Tenants;
 /// Stack of a connection's thread. `thread::spawn`'s default is 2 MiB; the
 /// deepest statement the server takes -- its trees at most
 /// `fennec_core::query::MAX_EXPR_DEPTH` levels however they were made, 8
-/// `lookup`s and 4 inner `get`s around 507 calls -- needs 1 575 KiB to be
-/// read and answered in release, `Statement::clone` 567, and five and a
-/// half times as much in a debug build (8 645 KiB). So the default would
+/// `lookup`s and 4 inner `get`s around 507 calls -- needs 1 543 KiB to be
+/// read and answered in release, `Statement::clone` 567, and five times
+/// as much in a debug build (8 086 KiB). So the default would
 /// leave 1.3x in release and fall short in a debug build -- and a stack overflow
 /// is not a catchable panic but an `abort` of the process: a single deep
 /// query would take the whole server down. 8 MiB leaves five times what a
