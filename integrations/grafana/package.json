@@ -79,6 +79,9 @@
   "private": true,
   "overrides": {
     "glob": "$glob",
+    "i18next-pseudo": {
+      "i18next": "^26.3.6"
+    },
     "@typescript-eslint/typescript-estree": {
       "minimatch": "11.0.10"
     },
