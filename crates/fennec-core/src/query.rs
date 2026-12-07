@@ -55,26 +55,30 @@ impl ArithOp {
 /// rules ANDed over a caller's filter are counted where they are joined.
 /// What the server ANDs over a tree it checked -- `@ttl`'s `alive`, a
 /// stream's window, a seed page's `id > $1` -- is a fixed term no caller
-/// grows, two levels at most, and the figures below are taken with it.
+/// grows, at most two levels over it, a few frames past the figures
+/// below.
 /// The engine's layout of an `and` (`engine::Chain`) lays out at most this
 /// many terms and binds a longer one as written, where 65 536 of them, a
 /// balanced tree 33 levels deep in 786 KB of text, made a test chain that
 /// ended 8 MiB.
 ///
-/// The deepest accepted tree's stack, release, macOS arm64 (the smallest
-/// thread it ends on, halved to 8 KiB; docs/design/crates.md#limits):
+/// What a reader may rely on, in stack: the deepest tree of each shape the
+/// limit takes, read and answered on the smallest thread it ends on (to
+/// 8 KiB), release, macOS arm64 (docs/design/crates.md#limits):
 ///
-/// | reader | shape | stack |
+/// | reader | the deepest of | stack |
 /// |---|---|---|
-/// | the parser | 511 `n between f(` | 1 908 KiB |
-/// | the parser | 511 `(` | 1 061 KiB |
-/// | the engine | 511 `n between coalesce(` | 1 014 KiB |
-/// | `Statement::clone` | the same | 1 652 KiB |
-/// | `Drop`, the walkers | any | under 100 KiB |
+/// | the parser | 511 `(` | 1 191 KiB |
+/// | the parser | 511 calls, `f(f(...))` | 1 591 KiB |
+/// | the parser and the engine | 8 `lookup`s, 4 inner `get`s, 507 calls | 1 639 KiB |
+/// | `eval`, a query's run | 511 `not`s | 375 KiB |
+/// | `Statement::clone` | any | 567 KiB |
+/// | `Drop`, the walkers | any | 23 KiB |
 ///
-/// A connection's thread has 8 MiB (`CONNECTION_STACK`); a debug build
-/// needs about six times as much, and its tests run on threads sized for
-/// it. 512 stays because generated `or` chains reach hundreds of terms.
+/// A connection's thread has 8 MiB (`CONNECTION_STACK`), five times the
+/// most; a debug build needs about six times a release's (9 942 KiB for
+/// the deepest), and its tests run them on threads sized for it. 512
+/// stays because generated `or` chains reach hundreds of terms.
 pub const MAX_EXPR_DEPTH: usize = 512;
 
 /// The words a tree past [`MAX_EXPR_DEPTH`] is refused in, wherever it is

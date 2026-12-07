@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 pub static TARGETS: &[Target] = &[
     Target {
         name: "http",
-        about: "fennec_http::http::read_request: a request's head, its body by length or chunked, pipelined, read whole or a few bytes at a time",
+        about: "fennec_http::http::read_request: a request's head, its body by length or chunked, pipelined, read whole or a few bytes at a time; each routed (api::route), its query string's tree held to the expression limit",
         max_len: 64 << 10,
         smoke: 120_000,
         seeds: http_seeds,
@@ -31,7 +31,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "fennecql",
-        about: "fennec_ql::parse and parse_exact, FennecQL and SQL's spellings, over the repository's corpus of texts",
+        about: "fennec_ql::parse and parse_exact, FennecQL and SQL's spellings, over the repository's corpus of texts; every tree a statement holds held to the expression limit",
         max_len: 16 << 10,
         smoke: 180_000,
         seeds: fennecql_seeds,
@@ -295,6 +295,9 @@ fn requests<R: BufRead>(r: &mut R, max_body: usize) {
             Ok(Some(req)) => {
                 let _ = req.segments();
                 let _ = req.header("content-type");
+                if let Ok(r) = fennec_http::api::route(routed_over(), &req) {
+                    trees_held(&r.statement);
+                }
                 if !req.keep_alive {
                     return;
                 }
@@ -533,8 +536,50 @@ fn fennecql_seeds() -> Vec<Vec<u8>> {
 
 fn fennecql(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
-    let _ = fennec_ql::parse(&text);
-    let _ = fennec_ql::parse_exact(&text);
+    for read in [fennec_ql::parse(&text), fennec_ql::parse_exact(&text)] {
+        read.iter().flatten().for_each(trees_held);
+    }
+}
+
+/// The database a request is routed over: a collection of each kind of
+/// field a query string's condition reads.
+fn routed_over() -> &'static Database {
+    static DB: OnceLock<Database> = OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = Database::new();
+        let text = "create collection a (n int @hash, t text, f float, b bool, at timestamp, \
+                    xs [text], j json); create collection b (n int @hash, k int)";
+        for s in fennec_ql::parse(text).expect("the collections") {
+            db.execute(&s).expect("the collections");
+        }
+        db
+    })
+}
+
+/// Every expression tree `s` holds is at most `MAX_EXPR_DEPTH` deep,
+/// whoever made it -- the parser as it counts, a join's terms laid out
+/// again, `using`, the query string -- measured by the walk of the
+/// finished tree: a tree past it is the next reader's overflow, found here
+/// rather than by one (docs/design/crates.md#limits).
+fn trees_held(s: &Statement) {
+    use fennec_core::query::MAX_EXPR_DEPTH;
+    let mut held = |e: &Expr| {
+        let d = e.depth();
+        assert!(d <= MAX_EXPR_DEPTH, "a tree {d} levels deep");
+    };
+    match s {
+        Statement::Select(sel) | Statement::Explain(sel) => sel.each_tree(&mut held),
+        Statement::Update { set, filter, .. } => {
+            filter.iter().for_each(&mut held);
+            set.iter().for_each(|(_, e)| held(e));
+        }
+        Statement::Delete { filter, .. } => filter.iter().for_each(&mut held),
+        Statement::Put { docs, else_set, .. } => {
+            docs.iter().flatten().for_each(|(_, e)| held(e));
+            else_set.iter().flatten().for_each(|(_, e)| held(e));
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------- codec
