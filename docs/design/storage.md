@@ -2283,7 +2283,22 @@ tests in any profile -- so a release binary carries none of it, and it
 replaced the list of the last 64 files let go of and its forgetting,
 which only tests read; under `cargo test --release` outside fennec-core's
 own tests no watch can be made, and the tests that wait through one skip
-those waits. Rejected: a longer wait or a retry, which leave the record
+those waits. Measured in Docker on an ext4 volume, three busy loops beside
+on `--cpus=3`: on main, a record was gone once the first file made after
+its file in the directory, which took its number, was let go of; with the
+watch's keeping taken out, the second file made took it. fennec-http's lib
+tests, main's and the watch's in turns for two hours, 119 runs each:
+none failed on either side, the race main lost in CI rarer than that. The
+watch's two tests 500 runs: 3 failures of the identity test while it
+closed its file in the tick it was made in, none once it waited for a
+later birth. With the rename and the removal handing nothing over, main's
+two tests waited 60 s each and said "never let go of"; the watch's failed
+in 0.21 s, saying the file was not handed over. A release build's
+`release` is cheaper by what it no longer keeps -- a large file closed as
+it is 730 ns a call on main, 495 here, with 64 records kept first; a
+one-byte file 1 795 against 1 755 (aarch64, in turns) -- and fennec-server
+and fennec are 24 bytes smaller (aarch64-musl). Rejected: a longer wait
+or a retry, which leave the record
 erased; skipping the forgetting for a small file, which hands a test an
 older file's record under a new file's number; a test binary of their
 own, where two tests of one process still let go of files beside each
