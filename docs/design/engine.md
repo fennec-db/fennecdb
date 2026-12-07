@@ -99,9 +99,13 @@ across the removal, so neither lands under a shell or an app that has the
 name open; both are refused (500, the holder named) while one does, and so
 is the open. The lock file of a deleted tenant stays: removed, a process
 that opened it before the removal and locked it after would hold a lock no
-later opener sees. In this process the lock is a database of the tenant not
-let go of yet, a second over the file as corrupting, so an open, a delete or
-an install waits up to `RELEASE_WAIT` for it to go (`lock::hold_within`,
+later opener sees. A create's and a promotion's look beside a name gone
+hold it too ([durability.md](durability.md#a-swap-half-done)), a
+promotion only where something is beside the name: none is made for a
+name the node never held ([tenants.md](tenants.md#scaling-out-by-tenant)).
+In this process the lock is a database of the tenant not let go of yet,
+a second over the file as corrupting, so an open, a delete or an install
+waits up to `RELEASE_WAIT` for it to go (`lock::hold_within`,
 woken by each lock's drop): a follower's thread ending, a linking slice or
 the graph keeper's append holds the database a moment after the registry
 let the tenant go, and the open that follows a close, a delete or a follow
