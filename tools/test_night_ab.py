@@ -247,7 +247,7 @@ CARGO = r'''#!/bin/sh
 # `cargo build`: a toy at each path the build would leave a binary at.
 set -eu
 own=$(basename "$(pwd -P)")
-echo "$own|${RUSTUP_TOOLCHAIN:-}|${CARGO_TARGET_DIR:-}|$*" >>"$TOY/cargo.log"
+echo "$own|${RUSTUP_TOOLCHAIN:-}|${CARGO_TARGET_DIR:-}|$*|$(head -n 1 crates/fennec-bench/src/http.rs 2>/dev/null || true)" >>"$TOY/cargo.log"
 case " ${TOY_CARGO_FAIL:-} " in
 *" $own "*) exit 101 ;;
 esac
@@ -485,7 +485,9 @@ class Night(unittest.TestCase):
         self.assertEqual({b[0] for b in builds}, {"base", "cand"})
         self.assertEqual({(b[1], b[2]) for b in builds}, {(pin, "")})
         self.assertTrue(all(b[3].startswith("build --release --locked ") for b in builds), builds)
-        self.assertEqual(len(builds), 10)
+        # Five builds a side, and the base's benches in two: its own
+        # `ycsb`, then this tree's.
+        self.assertEqual(len(builds), 11)
         for side, commit in (("base", self.base), ("cand", self.cand)):
             export = os.path.join(self.work, side)
             with open(os.path.join(export, ".ab-export"), encoding="utf-8") as f:
@@ -544,12 +546,32 @@ class Night(unittest.TestCase):
             with open(os.path.join(self.work, side, "crates/fennec-bench/src/bin/requests.rs"), encoding="utf-8") as f:
                 self.assertIn("FENNECBENCH_RECORD", f.read(), side)
         self.assertIn("this tree's crates/fennec-bench/src/bin/requests.rs over v0's", out)
-        # What the benches share stays the base's own on its side: only
-        # the candidate takes the bench whole.
-        with open(os.path.join(self.work, "base/crates/fennec-bench/src/http.rs"), encoding="utf-8") as f:
-            self.assertIn("at v0", f.read())
-        with open(os.path.join(self.work, "cand/crates/fennec-bench/src/http.rs"), encoding="utf-8") as f:
-            self.assertIn("the candidate's client", f.read())
+        # What the benches share is this tree's under this tree's benches
+        # and the base's own under the base's `ycsb`, which is written
+        # against the base's: `requests` asks its client's file for a
+        # start v0.2.0's does not have, and v0.2.0's `ycsb` for one this
+        # tree's does not. So the base's bench is built twice, its `ycsb`
+        # first, and the export is left with this tree's.
+        base = [line.split("|") for line in self.log("cargo.log") if line.startswith("base|")]
+        bench = [(b[3], b[4]) for b in base if " -p fennec-bench " in b[3]]
+        self.assertEqual(bench, [
+            ("build --release --locked -p fennec-bench --bin ycsb", "// crates/fennec-bench/src/http.rs at v0"),
+            ("build --release --locked -p fennec-bench --bin requests --bin beir", "// the candidate's client"),
+        ])
+        cand = [(b[3], b[4]) for b in (line.split("|") for line in self.log("cargo.log") if line.startswith("cand|"))
+                if " -p fennec-bench " in b[3]]
+        self.assertEqual(cand, [("build --release --locked -p fennec-bench --bin ycsb --bin requests --bin beir "
+                                 "--bin scale --bin roundtrip", "// the candidate's client")])
+        self.assertIn("this tree's crates/fennec-bench/src/http.rs over v0's", out)
+        for side in ("base", "cand"):
+            with open(os.path.join(self.work, side, "crates/fennec-bench/src/http.rs"), encoding="utf-8") as f:
+                self.assertIn("the candidate's client", f.read(), side)
+        # A second pre-flight finds the base built by these files and
+        # builds nothing: the file it lays late is where it left it.
+        builds = self.log("cargo.log")
+        again = self.preflight()
+        self.assertEqual(self.log("cargo.log"), builds)
+        self.assertNotIn("building", again)
         # The base's own source instead, where it is asked for and writes
         # the lines itself; refused where it does not.
         status, out = self.night("--preflight", BASE_HARNESS="own", WORK=self.work + "-own")
