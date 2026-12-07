@@ -1296,6 +1296,11 @@ first:
      request: fennec-core's own float formatting and reading held to the
      new standard library's over every `f32` and 10^8 random `f64`s.
 
+   The pull request starts `night-base.yml` too, `rust-toolchain.toml`
+   being a file a release's night lays over its base: the release before
+   must still build under the new compiler, or the night has no base to
+   measure ([docs/design/benchmarks.md](docs/design/benchmarks.md#the-bases-build)).
+
 A tag's `release.yml` holds its binaries' `rustc -V` to the file's release
 and the image's to theirs, and the draft's notes name it.
 
