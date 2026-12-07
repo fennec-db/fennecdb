@@ -2037,7 +2037,21 @@ impl Archive {
         // as an open writes it: renamed over, the link would be another file.
         let given = out;
         let out = &fennec_core::fs::resolved(out);
-        let tmp = out.with_extension("restoring");
+        // Written at `<file>.restoring`, then renamed to `<file>.saving`
+        // once it is done and from there over the file.
+        // The file reads whole long before it is done -- the archive's
+        // image, its head's length in it, then a record a write -- so the
+        // open of a name gone never takes `.restoring` in: it refuses it,
+        // where it made an empty database beside it. Written at `.saving`
+        // itself, a restore killed at 1.5 MB, or one failed as it found a
+        // change missing, was taken in by the next open as the database,
+        // "finished", 89 704 rows of 300 000 (#782's review). A cut in the
+        // rename over the file that leaves the name gone -- NTFS's two steps
+        // over a file another handle holds, a classic rename on FAT32 or a
+        // share -- leaves `.saving` whole and done, which the open finishes
+        // as a swap's image; at `<stem>.restoring`, which no open looked at,
+        // the next open made an empty database beside it.
+        let tmp = fennec_core::fs::beside(out, "restoring");
         let (r, written) = self.assemble_into(&tmp, to)?;
         // The mode of the file it replaces, set on the handle that wrote it
         // (`fennec_core::fs::mode_like`), never by a name a link could
@@ -2078,9 +2092,25 @@ impl Archive {
         fennec_core::fs::forget_sync_log(out)?;
         crate::instance::put_away_beside(given)?;
         crate::tenant_hooks::put_away_beside(given)?;
+        // Done -- written, forked, checkpointed, synced -- and only now at
+        // `<file>.saving`, the name the open of a name gone takes an image in
+        // from: a cut in the rename over `out` that leaves the name gone
+        // leaves the restore done beside it, finished by the next open. A
+        // `.saving` there -- a stale one beside a file there, or what
+        // `--force` replaces -- is renamed over; one a refusal kept beside a
+        // name gone refused the restore before it began, unless `--force`
+        // said replace. A rename to a name beside the same file, durable by
+        // the directory's sync after the rename over `out`: lost to a cut
+        // before it, the restore is `.restoring`, never answered.
+        let saving = fennec_core::fs::beside(out, "saving");
+        #[cfg(test)]
+        cut_at("before it was done")?;
+        fennec_core::fs::rename_over(&tmp, &saving)?;
         // A file replaced (`--force`) let go of in steps
         // (`fennec_core::fs::rename_over`), as a compact's is.
-        fennec_core::fs::rename_over(&tmp, out)?;
+        #[cfg(test)]
+        cut_at("before the rename")?;
+        fennec_core::fs::rename_over(&saving, out)?;
         // Durable once it returns: lost to a crash, the file a server is
         // started on next was whatever was there before.
         sync_dir_of(out)?;
@@ -2624,7 +2654,9 @@ impl Archive {
             )));
         };
 
-        // The image, then the writes after it: that is a fennecdb file.
+        // The image, then the writes after it: that is a fennecdb file,
+        // which reads whole from the image's last byte on, at `tmp`, a name
+        // no open takes in.
         let _ = fs::remove_file(tmp);
         let mut f = match &self.key {
             None => fennec_core::fs::copy_private(&self.image_path(image, taken), tmp)?,
@@ -2639,6 +2671,8 @@ impl Archive {
                 f
             }
         };
+        #[cfg(test)]
+        cut_at("as it wrote")?;
         let mut want = image + 1;
         for (k, &first) in segments.iter().enumerate() {
             let next = segments.get(k + 1).copied().unwrap_or(u64::MAX);
@@ -2903,9 +2937,16 @@ pub fn unseal(sealed: &Path, key: &Key, out: &Path) -> io::Result<u64> {
             b.role.name()
         )));
     }
-    let tmp = out.with_extension("tmp");
+    // Under the names a restore from an archive writes (`Archive::restore`):
+    // `.restoring` while it is written, which the open of a name gone
+    // refuses -- a backup's image and its records read whole cut between
+    // two records -- then `.saving`, done, which it finishes where a cut in
+    // the rename left the name gone.
+    let tmp = fennec_core::fs::beside(out, "restoring");
     let mut f = fennec_core::fs::create_like(&tmp, out)?;
     f.write_all(&bytes)?;
+    #[cfg(test)]
+    cut_at("as it wrote")?;
     // Opened to check it whole, as a restore checks its file: by its name,
     // held to the handle that wrote it first as a restore's is, to be read
     // alone, mapped as a server maps it. A link put there in the moment
@@ -2927,9 +2968,38 @@ pub fn unseal(sealed: &Path, key: &Key, out: &Path) -> io::Result<u64> {
     crate::tenant_hooks::put_away_beside(given)?;
     #[cfg(unix)]
     fennec_core::fs::still_named(&f, &tmp)?;
-    fennec_core::fs::rename_over(&tmp, out)?;
+    // Done, and only now at `.saving`, as a restore from an archive.
+    let saving = fennec_core::fs::beside(out, "saving");
+    #[cfg(test)]
+    cut_at("before it was done")?;
+    fennec_core::fs::rename_over(&tmp, &saving)?;
+    #[cfg(unix)]
+    fennec_core::fs::still_named(&f, &saving)?;
+    #[cfg(test)]
+    cut_at("before the rename")?;
+    fennec_core::fs::rename_over(&saving, out)?;
     sync_dir_of(out)?;
     Ok(seq)
+}
+
+/// Where a test cuts a restore ([`CUT`], the point's name): "as it wrote",
+/// its file holding the image alone; "before it was done", written whole
+/// and not yet at `.saving`; "before the rename", at `.saving` and not yet
+/// renamed over the file -- what a cut there leaves of it.
+#[cfg(test)]
+fn cut_at(point: &str) -> io::Result<()> {
+    match CUT.with(|c| c.get() == point) {
+        true => {
+            CUT.with(|c| c.set(""));
+            Err(io::Error::other(format!("cut {point}, as the test asked")))
+        }
+        false => Ok(()),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static CUT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
 }
 
 /// `tmp`, written through `f` and fsynced, renamed to `to`. On Windows `f`
@@ -3173,6 +3243,144 @@ mod tests {
             false => record.to_vec(),
         };
         a.take(w, w.at + 1, &[now_ms()], &record)
+    }
+
+    /// A restore cut in its rename -- the name gone and the restored file
+    /// whole beside it, as a rename over a file halved leaves it, NTFS's
+    /// over a file another handle holds or a classic one on FAT32 or a
+    /// share -- is finished by the database's next open and said, every
+    /// row there: the restore renames its file to `<file>.saving`, which
+    /// the open knows, once it is done. A restore cut before that -- as it
+    /// wrote, its file the image alone, which reads whole; or written whole,
+    /// not yet renamed -- leaves `<file>.restoring`, which the open of the
+    /// name gone refuses, nothing made; the restore run again writes it
+    /// anew and is done. A `.saving` cut short is refused; one beside a
+    /// file there, removed and said. From an archive and from a sealed
+    /// backup (`unseal`) alike. Written at `.saving` from the start, a
+    /// restore cut as it wrote was taken in as the database, "finished"
+    /// (#782's review); at `<stem>.restoring` and `<stem>.tmp`, which no
+    /// open looked at, the next open made an empty database beside it.
+    #[test]
+    fn a_restore_cut_in_its_rename_is_finished_by_the_next_open() {
+        let dir = std::env::temp_dir().join(format!("fennec-archive-cut-{}", fresh_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let a = Archive::new(dir.join("archive")).unwrap();
+        let mut p = Source::new();
+        p.run("create collection notes (n int)");
+        p.run("put notes {n: 1}");
+        a.add_image(p.db.change_seq(), &p.image(false)).unwrap();
+        // A write after the image: the restore copies it after the image,
+        // and a cut between the two leaves a file that reads whole.
+        let mut w = a.writer().unwrap();
+        let record = p.run("put notes {n: 2}");
+        send(&a, &mut w, &record, false).unwrap();
+        w.park().unwrap();
+        let key = Key::from_hex(&"cd".repeat(32)).unwrap();
+        let sealed = dir.join("backup.sealed");
+        let image = p.image(false);
+        fs::write(
+            &sealed,
+            seal::seal_whole(&key, &Binding::backup(), &image).unwrap(),
+        )
+        .unwrap();
+        let rows = |db: &fennec_core::engine::Database| db.collection("notes").unwrap().store.len();
+        // A name of its own each step: on Windows a name removed may stay
+        // taken while a scanner holds it.
+        for from in ["an archive", "a sealed backup"] {
+            let out = |step: &str| dir.join(format!("{}-{step}.fennec", from.replace(' ', "-")));
+            let restore = |out: &Path| match from {
+                "an archive" => a.restore(out, Target::End).map(|_| ()),
+                _ => unseal(&sealed, &key, out).map(|_| ()),
+            };
+            let cut = |out: &Path, point: &'static str| {
+                CUT.with(|c| c.set(point));
+                let e = restore(out).unwrap_err().to_string();
+                assert!(e.contains(&format!("cut {point}")), "{from}, {point}: {e}");
+                assert!(!out.exists(), "{from}, {point}: renamed");
+            };
+
+            cut(&out("cut"), "before the rename");
+            let side = fennec_core::fs::beside(&out("cut"), "saving");
+            assert!(!fennec_core::fs::beside(&out("cut"), "restoring").exists());
+            let whole = fs::read(&side).unwrap_or_else(|e| panic!("{from}: {e}"));
+            let db = fennec_core::fs::open(out("cut")).unwrap();
+            assert_eq!(rows(&db), 2, "{from}: the rows");
+            let said = db.swept_on_open();
+            assert!(
+                said.len() == 1 && said[0].taken && said[0].path == side,
+                "{from}: {said:?}"
+            );
+            drop(db);
+
+            for point in ["as it wrote", "before it was done"] {
+                let at = out(&point.replace(' ', "-"));
+                cut(&at, point);
+                let restoring = fennec_core::fs::beside(&at, "restoring");
+                let left = fs::read(&restoring).unwrap_or_else(|e| panic!("{from}, {point}: {e}"));
+                assert!(!fennec_core::fs::beside(&at, "saving").exists());
+                let e = fennec_core::fs::open(&at)
+                    .map(|_| ())
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    e.contains(&format!(
+                        "{} ({} bytes): a restore's file, cut before it was done",
+                        restoring.display(),
+                        left.len()
+                    )) && e.contains("run the restore again"),
+                    "{from}, {point}: {e}"
+                );
+                assert!(!at.exists(), "{from}, {point}: a file made beside it");
+                assert_eq!(fs::read(&restoring).unwrap(), left, "{from}, {point}");
+                restore(&at).unwrap_or_else(|e| panic!("{from}, {point}, again: {e}"));
+                assert!(!restoring.exists(), "{from}, {point}: left after");
+                let db = fennec_core::fs::open(&at).unwrap();
+                assert_eq!(rows(&db), 2, "{from}, {point}: the rows");
+                assert!(db.swept_on_open().is_empty(), "{from}, {point}");
+                drop(db);
+            }
+
+            cut(&out("part"), "before the rename");
+            let side = fennec_core::fs::beside(&out("part"), "saving");
+            fs::write(&side, &whole[..whole.len() / 2]).unwrap();
+            let e = fennec_core::fs::open(out("part"))
+                .map(|_| ())
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(&side.display().to_string()), "{from}: {e}");
+            assert!(!out("part").exists(), "{from}: a file made beside a part");
+
+            restore(&out("there")).unwrap_or_else(|e| panic!("{from}: {e}"));
+            let side = fennec_core::fs::beside(&out("there"), "saving");
+            fs::write(&side, &whole).unwrap();
+            let db = fennec_core::fs::open(out("there")).unwrap();
+            assert_eq!(rows(&db), 2, "{from}: the file there");
+            let said = db.swept_on_open();
+            assert!(
+                said.len() == 1 && !said[0].taken && said[0].path == side,
+                "{from}: {said:?}"
+            );
+            assert!(!side.exists(), "{from}: left beside the file");
+            drop(db);
+        }
+
+        // A restore that fails as it finds a change missing, as the review
+        // built it: no cut, its file the image alone, which reads whole.
+        let first = a.segments().unwrap()[0];
+        fs::rename(a.segment_path(first), a.segment_path(first + 3)).unwrap();
+        let at = dir.join("a-change-missing.fennec");
+        let e = a.restore(&at, Target::End).unwrap_err().to_string();
+        assert!(e.contains("lacks change"), "{e}");
+        let e = fennec_core::fs::open(&at)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("a restore's file, cut before it was done"),
+            "{e}"
+        );
+        assert!(!at.exists(), "a file made beside a failed restore's");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A restore with `--force` over a database lets go of the file it

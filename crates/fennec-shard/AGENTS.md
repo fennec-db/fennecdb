@@ -24,9 +24,13 @@ deleted once the standbys were sent it (`standbys_sent`). A create or an
 install answers once the file and its name in the directory are durable
 (`made_durable`, `fs::sync_dir`); either failing is a 500 that takes the
 file back under `<file>.lock` (`take_back_made`), never one its open took
-in (`Swept::taken`): a create meets a name gone with a swap's image beside
-it before it puts anything away, the swap finished and 409, or refused as
-the open is (`half_swapped`). An install's image goes
+in (`Swept::taken`): a create, an install and a promotion meet a name gone
+with a swap's image beside it before they put anything away or make
+anything, the swap finished -- 409 at a create or an install, the copy
+promoted -- or refused as the open is, 500 in its words, what it kept kept
+(`half_swapped`); a router has no `--force` for it -- a move fails, a
+failover leaves the tenant where it is placed, each saying the node's
+words, and an operator renames or removes what the node kept. An install's image goes
 beside the tenant's file under that lock and its claim of the name, held
 through the rename: a second install, a create or a reclaim of the name
 is refused at once, a 503 naming its wait (`Tenants::claim`), never the

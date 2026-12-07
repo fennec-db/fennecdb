@@ -749,6 +749,292 @@ fn a_restore_or_a_backup_never_writes_over_a_database_unasked() {
     assert_eq!(verify.status.code(), Some(2), "{}", text(&verify.stderr));
 }
 
+/// A name a power cut left half swapped -- the database's file gone, side
+/// files beside it -- is met by `restore` and `backup` without `--force` as
+/// the database's open meets it: a swap's image that reads whole is the
+/// database there, the swap finished and said, then refused as a file there
+/// (exit 2); a part, or two images that read whole, refuse them in the
+/// open's words, each side file byte for byte, and so does every open after
+/// -- none removes what a refusal kept -- until `--force` replaces it, the
+/// next open saying each side file it removes. A restore cut in its own
+/// rename, its file whole beside the name gone, is finished by the shell's
+/// next open and by a server's start, said. Before, each put its file at
+/// the name, and the next open removed what was beside it; a restore's
+/// `.restoring`, which no open looked at, stayed beside an empty database.
+#[cfg(feature = "backup")]
+#[test]
+fn a_restore_meets_a_name_a_cut_left_half_swapped() {
+    let d = Dir::new("restore-half");
+    let archive = d.file("archive");
+    let mut db = fennec_core::prelude::Database::new();
+    for q in [
+        "create collection notes (body text)",
+        r#"put notes {body: "archived"}"#,
+    ] {
+        db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+    }
+    fennec_http::archive::Archive::with_key(&archive, None)
+        .unwrap()
+        .add_image(db.change_seq(), &db.snapshot())
+        .unwrap();
+    let out = d.file("out.fennec");
+    let side = |s: &str| format!("{out}.{s}");
+    let restored = fennec(&["restore", &archive, &out]);
+    assert_eq!(
+        restored.status.code(),
+        Some(0),
+        "{}",
+        text(&restored.stderr)
+    );
+    let image = std::fs::read(&out).unwrap();
+    let taken = format!(
+        "{}: renamed to {out}, which was not there: the swap a cut left half done, finished \
+         with its image, {} bytes read whole",
+        side("saving"),
+        image.len()
+    );
+    let rows = || text(&fennec(&[&out, "-c", "get notes select body"]).stdout);
+
+    // A restore cut in its rename: finished by the shell's next open.
+    std::fs::rename(&out, side("saving")).unwrap();
+    let opened = fennec(&[&out, "-c", "get notes select body"]);
+    assert_eq!(opened.status.code(), Some(0), "{}", text(&opened.stderr));
+    assert_eq!(text(&opened.stderr), format!("{taken}\n"));
+    assert!(text(&opened.stdout).contains("archived"));
+    assert!(!Path::new(&side("saving")).exists());
+
+    // Met by a restore without --force: the database there.
+    std::fs::rename(&out, side("saving")).unwrap();
+    let again = fennec(&["restore", &archive, &out]);
+    let why = text(&again.stderr);
+    assert_eq!(again.status.code(), Some(2), "{why}");
+    assert!(
+        why.starts_with(&taken) && why.contains("is there already"),
+        "{why}"
+    );
+    assert!(rows().contains("archived"));
+
+    // What an open refuses, refused in its words and kept.
+    // What is beside the name, each side file's name and bytes, and what
+    // the refusal says.
+    type Case<'a> = (&'a str, Vec<(&'a str, Vec<u8>)>, &'a str);
+    let cases: [Case; 2] = [
+        (
+            "a part",
+            vec![("saving", image[..image.len() / 2].to_vec())],
+            "does not read whole",
+        ),
+        (
+            "two images",
+            vec![("beside", image.clone()), ("compacting", image.clone())],
+            "never two",
+        ),
+    ];
+    for (what, left, words) in &cases {
+        std::fs::remove_file(&out).unwrap();
+        for (s, bytes) in left {
+            std::fs::write(side(s), bytes).unwrap();
+        }
+        let restore = fennec(&["restore", &archive, &out]);
+        let backup = fennec(&["backup", "http://127.0.0.1:9", &out, "--token", "t"]);
+        for (how, o) in [("restore", &restore), ("backup", &backup)] {
+            let why = text(&o.stderr);
+            assert_eq!(o.status.code(), Some(2), "{what}, {how}: {why}");
+            assert!(
+                why.contains(words) && why.contains("--force"),
+                "{what}, {how}: {why}"
+            );
+            for (s, _) in left {
+                assert!(why.contains(&side(s)), "{what}, {how}: {why}");
+            }
+        }
+        let open = fennec(&[&out, "-c", "collections"]);
+        assert_eq!(
+            open.status.code(),
+            Some(1),
+            "{what}: {}",
+            text(&open.stderr)
+        );
+        for (s, bytes) in left {
+            assert_eq!(&std::fs::read(side(s)).unwrap(), bytes, "{what}: .{s}");
+        }
+        assert!(!Path::new(&out).exists(), "{what}: a file made");
+
+        let forced = fennec(&["restore", &archive, &out, "--force"]);
+        assert_eq!(
+            forced.status.code(),
+            Some(0),
+            "{what}: {}",
+            text(&forced.stderr)
+        );
+        let opened = fennec(&[&out, "-c", "get notes select body"]);
+        let said = text(&opened.stderr);
+        assert!(text(&opened.stdout).contains("archived"), "{what}");
+        for (s, _) in left.iter().filter(|(s, _)| *s != "saving") {
+            assert!(
+                said.contains(&format!("{}: removed", side(s))),
+                "{what}: {said}"
+            );
+            assert!(!Path::new(&side(s)).exists(), "{what}: .{s}");
+        }
+    }
+
+    // A restore cut before it was done -- as it wrote, or written and not
+    // yet renamed to `.saving` -- leaves `.restoring`, which reads whole
+    // long before it is done: refused by the shell's open and a server's
+    // start, nothing made, in words that say to run the restore again --
+    // and the restore run again, with no --force, writes it anew, where it
+    // is all that is beside the name; beside a part of an image, which a
+    // refusal keeps for a person, it is refused until given --force.
+    // Written at `.saving`, the review's restore killed at 1.5 MB was
+    // taken in as the database, "finished".
+    let cut = std::fs::read(&out).unwrap();
+    std::fs::rename(&out, side("restoring")).unwrap();
+    let left = format!(
+        "{} ({} bytes): a restore's file, cut before it was done",
+        side("restoring"),
+        cut.len()
+    );
+    let opened = fennec(&[&out, "-c", "collections"]);
+    let why = text(&opened.stderr);
+    assert_eq!(opened.status.code(), Some(1), "{why}");
+    assert!(
+        why.contains(&left) && why.contains("run the restore again"),
+        "{why}"
+    );
+    if let Some(bin) = server_bin() {
+        let started = Command::new(&bin)
+            .args(["--file", &out, "--http", "127.0.0.1:0"])
+            .arg("--exit-on-stdin-close")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let log = text(&started.stderr);
+        assert!(!started.status.success(), "{log}");
+        assert!(log.contains(&left), "{log}");
+    }
+    // Beside a part of an image the restore's file is not alone: refused.
+    std::fs::write(side("beside"), &cut[..cut.len() / 2]).unwrap();
+    let beside_a_part = fennec(&["restore", &archive, &out]);
+    let why = text(&beside_a_part.stderr);
+    assert_eq!(beside_a_part.status.code(), Some(2), "{why}");
+    assert!(why.contains(&left) && why.contains("--force"), "{why}");
+    assert_eq!(std::fs::read(side("restoring")).unwrap(), cut);
+    assert_eq!(
+        std::fs::read(side("beside")).unwrap(),
+        &cut[..cut.len() / 2]
+    );
+    assert!(!Path::new(&out).exists(), "a file made beside a restore's");
+    std::fs::remove_file(side("beside")).unwrap();
+    // Alone, it is the restore's own to write anew, as the open said.
+    let again = fennec(&["restore", &archive, &out]);
+    let said = text(&again.stderr);
+    assert_eq!(again.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains(&format!(
+            "{}: a restore's file, cut before it was done ({} bytes): written anew",
+            side("restoring"),
+            cut.len()
+        )),
+        "{said}"
+    );
+    assert!(!Path::new(&side("restoring")).exists());
+    assert!(rows().contains("archived"));
+    // And `--force` writes over one too, whatever is beside it.
+    std::fs::rename(&out, side("restoring")).unwrap();
+    std::fs::write(side("beside"), &cut[..cut.len() / 2]).unwrap();
+    let forced = fennec(&["restore", &archive, &out, "--force"]);
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
+    assert!(!Path::new(&side("restoring")).exists());
+    assert!(rows().contains("archived"));
+
+    // A server's start finishes a restore cut in its rename too.
+    let Some(bin) = server_bin() else {
+        return;
+    };
+    std::fs::rename(&out, side("saving")).unwrap();
+    let server = Server::start(&bin, &out);
+    assert!(server.query("get notes select body").contains("archived"));
+    let log = server.log.lock().unwrap().clone();
+    assert!(log.contains(&taken), "{log}");
+    server.stop();
+}
+
+/// `.save <file>` over a name a power cut left half swapped meets it as
+/// the database's open does: a swap's image that reads whole is the
+/// database there, finished and said, and written over as `.save` writes
+/// over a file there; what the open refuses -- two images that read whole
+/// -- refuses the `.save` in its words, every side file byte for byte, no
+/// file made, and the open after refuses as before. Written by the name
+/// alone, the save put its file there, and the next open removed both
+/// images (#782's review).
+#[test]
+fn a_save_meets_a_name_a_cut_left_half_swapped() {
+    let d = Dir::new("save-half");
+    let x = d.file("x.fennec");
+    let side = |s: &str| format!("{x}.{s}");
+    // An image, as a swap renames one in: a `.save`'s snapshot.
+    let made = piped(
+        &[],
+        &format!("create collection kept (n int)\nput kept {{n: 1}}\n.save {x}\n"),
+    );
+    assert!(
+        text(&made.stdout).contains("written"),
+        "{}",
+        text(&made.stderr)
+    );
+    let image = std::fs::read(&x).unwrap();
+    std::fs::rename(&x, side("compacting")).unwrap();
+    std::fs::write(side("beside"), &image).unwrap();
+    let save = format!("create collection saved (n int)\n.save {x}\n");
+
+    let out = piped(&[], &save);
+    let why = text(&out.stderr);
+    assert!(
+        why.contains("could not write it") && why.contains("never two"),
+        "{why}"
+    );
+    for s in ["compacting", "beside"] {
+        assert!(
+            why.contains(&format!("{} ({} bytes): reads whole", side(s), image.len())),
+            "{why}"
+        );
+        assert_eq!(std::fs::read(side(s)).unwrap(), image, ".{s}");
+    }
+    assert!(!Path::new(&x).exists(), "a file made");
+    let open = fennec(&[&x, "-c", "collections"]);
+    assert_eq!(open.status.code(), Some(1), "{}", text(&open.stderr));
+    for s in ["compacting", "beside"] {
+        assert_eq!(
+            std::fs::read(side(s)).unwrap(),
+            image,
+            ".{s}, the open after"
+        );
+    }
+
+    // One image: the database there, finished and said, then saved over.
+    std::fs::remove_file(side("beside")).unwrap();
+    let out = piped(&[], &save);
+    let said = text(&out.stderr);
+    assert!(
+        said.contains(&format!(
+            "{}: renamed to {x}, which was not there: the swap a cut left half done, \
+             finished with its image, {} bytes read whole",
+            side("compacting"),
+            image.len()
+        )),
+        "{said}"
+    );
+    assert!(
+        text(&out.stdout).contains(&format!("{x} written")),
+        "{said}"
+    );
+    let open = fennec(&[&x, "-c", "collections"]);
+    assert_eq!(open.status.code(), Some(0), "{}", text(&open.stderr));
+    assert!(text(&open.stdout).contains("saved"), "the save there");
+    assert_eq!(text(&open.stderr), "", "the open after");
+}
+
 /// What the program makes -- a database the shell opens, its lock, a
 /// `.save`, a restore -- is its owner's alone under a umask of 022 and of
 /// 000, set by `sh` for the program alone, and a file there keeps the mode

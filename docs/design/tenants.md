@@ -68,7 +68,28 @@ placed -- or what an open refuses kept and the create refused, 500 in
 the open's words; taken by the create's open, the image answered as a
 new tenant with the old one's rows, its identity and hook secrets put
 away first. `a_create_meets_a_tenant_a_cut_left_half_swapped_as_there`
-and `an_open_that_took_an_image_in_takes_nothing_back` hold both. `tenants::tests`'s
+and `an_open_that_took_an_image_in_takes_nothing_back` hold both. An
+install meets it the same way, under the lock it holds from before its
+image is taken (`half_swapped_held`), before a byte of the image is
+written: checked by `path.exists()` alone, it put its file beside what a
+refusal had kept "for a person to decide", and the tenant's next open
+removed it, an image among it (#778's edges). A promotion of a copy whose
+file is gone meets it too, where it answered 404: a whole image is the
+copy, finished and promoted; what an open refuses refuses the promotion,
+500 in the open's words. A router's move to such a target fails --
+"`n2` holds a file of `acme` this router did not leave there" where the
+install finished a swap, the node's refusal where it did not -- and the
+tenant stays on its source, answered; a failover onto it leaves the
+tenant placed where it was, its newest copy -- on the node failed over --
+untouched, the node's words in the failover's line and its `failed`
+list. The router has no `--force` here: it never writes
+over a file it cannot account for (`clear_target`), and an operator
+renames the image that is the tenant into place, or removes what the
+node kept, then moves or fails over again.
+`an_install_meets_a_tenant_a_cut_left_half_swapped` (a whole image, a
+part, two images, and a node's start after keeping both),
+`a_promotion_meets_a_copy_a_cut_left_half_swapped` and fennec-shard's
+`a_move_meets_a_target_a_cut_left_half_swapped` hold them. `tenants::tests`'s
 `a_tenants_file_is_durable_in_its_directory_before_it_is_answered` holds
 the steps' order, on a node with a feed and one without, and
 `a_tenants_file_the_disk_would_not_keep_is_taken_back` the failure path --

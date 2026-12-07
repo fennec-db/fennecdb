@@ -443,6 +443,62 @@ fn a_move_keeps_a_file_it_did_not_leave_on_the_target() {
     assert_eq!(body(&r), r#"[{"title":"real"}]"#);
 }
 
+/// A move whose target holds what a power cut left beside the tenant's
+/// name -- its file gone there, a swap's image or what an open refuses
+/// beside it -- leaves the tenant where its rows are, answered: the
+/// target's install meets the half state as the tenant's open would. Two
+/// images that read whole, or a part of one, refuse the install in the
+/// open's words, which the move's failure carries, each side file byte for
+/// byte, no file made; a whole image is the tenant there, the swap
+/// finished, and the install's 409 is a file the router did not leave,
+/// kept for an operator. Installed over by the name alone, the target's
+/// next open of the tenant removed what its refusal had kept.
+#[test]
+fn a_move_meets_a_target_a_cut_left_half_swapped() {
+    let c = cluster("halfmove", 2, None);
+    c.create("acme", Some("n1"));
+    c.query("acme", "create collection notes (title text)");
+    c.call("POST", "/t/acme/notes", r#"{"title":"real"}"#, None);
+    let image = c.nodes[0].tenants.export("acme").unwrap();
+    let target = c.nodes[1].dir.join("acme.fennec");
+    // What is beside the name, each side file's name and bytes, and what
+    // the move's answer says.
+    type Case<'a> = (&'a str, Vec<(&'a str, Vec<u8>)>, &'a str);
+    let cases: [Case; 3] = [
+        (
+            "a part",
+            vec![("beside", image[..image.len() / 2].to_vec())],
+            "does not read whole",
+        ),
+        (
+            "two images",
+            vec![("beside", image.clone()), ("compacting", image.clone())],
+            "never two",
+        ),
+        ("an image", vec![("compacting", image.clone())], "noted"),
+    ];
+    for (what, left, why) in &cases {
+        for (side, bytes) in left {
+            std::fs::write(fennec_core::fs::beside(&target, side), bytes).unwrap();
+        }
+        let r = c.call("POST", "/_shard/tenants/acme/move", r#"{"to":"n2"}"#, None);
+        assert!(r.0 != 200 && r.1.contains(why), "{what}: {}", r.1);
+        let rows = c.call("GET", "/t/acme/notes?select=title", "", None);
+        assert_eq!(body(&rows), r#"[{"title":"real"}]"#, "{what}");
+        if *what == "an image" {
+            assert_eq!(r.0, 409, "{what}: {}", r.1);
+            assert!(target.exists(), "{what}: the swap left half done");
+            continue;
+        }
+        for (side, bytes) in left {
+            let at = fennec_core::fs::beside(&target, side);
+            assert_eq!(&std::fs::read(&at).unwrap(), bytes, "{what}: .{side}");
+            std::fs::remove_file(at).unwrap();
+        }
+        assert!(!target.exists(), "{what}: a file made");
+    }
+}
+
 /// Refuses, as a failing disk would, the directory's write placing a
 /// tenant active on its node: the flip at a move's end, and that alone --
 /// the source marked moving before it and put back active after it land.
