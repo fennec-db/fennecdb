@@ -571,9 +571,10 @@ once as one, and is left, said at every open as <code>kept: a lock file beside
 it</code>; if it is none, delete it and its lock file by hand. Until then a side
 file can be deleted by hand, while nothing has the file open to write it: one a
 running server is writing is a compaction under way. Where the file itself is
-gone, nothing beside it is removed: NTFS logs a rename over a file other
-programs hold open in two steps, and a power cut between them leaves the
-file's name gone and the image beside it, every acknowledged write in it. The
+gone, what lies beside it is judged before anything is removed: NTFS logs a
+rename over a file other programs hold open in two steps, and a power cut
+between them leaves the file's name gone and the image beside it, every
+acknowledged write in it. The
 open that writes the file renames such an image into place where it reads
 whole — its header's length patched in, every record after it whole with a
 checksum that holds — and logs it (<code>renamed to data.fennec, which was not
