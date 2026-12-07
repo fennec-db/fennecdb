@@ -1517,6 +1517,223 @@ type's own; and the backtrace symbolizer (75 176 bytes, `gimli`,
 `addr2line`, `rustc_demangle`, `object`), which only a nightly `build-std`
 leaves out.
 
+## Stripping and debug info
+
+**What ships is stripped, its symbols beside it.** Every executable,
+library and module a release attaches or a registry is sent holds no
+debug information and no symbol table past its interface -- an executable
+none, a shared library its exports, a static library each object's own --
+and the module no custom section (`tools/strip_check.py`: CI's build,
+test, C library, mobile and Flutter jobs, the image's binary by
+`tools/image-check.sh` in CI's Grafana job and `release.yml`'s `image`,
+`release.yml`'s `sizes` before the draft, `packages.yml` and
+`swift-binary.yml` before an upload). The binaries' symbols are a
+release's assets, `fennec-vX.Y.Z-<target>-symbols.tar.xz`, from the build
+that makes the binaries, kept by the target's flags (`-C strip=none`) --
+never debug information, which moves the code, nor a profile, which
+renames it (`tools/symbols.sh`) -- each tied to its binary by build id,
+UUID or PDB GUID and age before its job ends; the image's `fennec-server`,
+a link of its own, has none, its build id not theirs. What ships is the
+profile's build, byte for byte but for a Linux binary's build id, which
+CI's build job holds on every change (`--same`).
+
+Before this, every profile inherited `strip = true` and nothing said what
+each artifact was built with, nothing checked that what shipped was
+stripped, and no symbols were kept: a backtrace from a released binary
+had addresses and no names (a panic's `file:line:col` survives the strip,
+a string in the binary; the 72 KB of the standard library's symbolizer
+each binary holds, [above](#profiles), finds no names to print).
+
+### What each artifact is built with
+
+`release` is `opt-level = 3`, `lto = true` (fat), `codegen-units = 1`,
+`strip = true`; `cli` and `ffi` inherit it, `wasm` too at `opt-level =
+"z"`. `strip = true` is `strip = "symbols"`: rustc hands it to the linker
+on Linux (`--strip-all`), runs the toolchain's `rust-objcopy` after the
+link on macOS (`--strip-all` on an executable, `--discard-all` on a
+dylib), and on Windows ignores it -- `link.exe` is always given `/DEBUG`
+and `/PDBALTPATH:%_PDB%` and writes a PDB beside every build.
+
+| Artifact | Built by | Profile, `panic` | What strips it | What is left |
+| --- | --- | --- | --- | --- |
+| `fennec` in the four tarballs (`x86_64`/`aarch64-unknown-linux-musl`, `aarch64`/`x86_64-apple-darwin`) | `release.yml`'s `binaries` through `tools/symbols.sh` | `cli`, `abort` | Linux: `objcopy --strip-all` of the build that kept its symbols; macOS: `rust-objcopy --strip-all`, as rustc strips | ELF: the section headers, `.comment`, the build id, and x86_64's `.dynsym` (a static PIE); Mach-O: its imports and `__mh_execute_header`, `LC_UUID`; the panic messages' paths |
+| `fennec-server` in the four tarballs | the same | `release`, `unwind` | the same | the same, and the unwind tables a connection's panic needs |
+| the `.deb` and `.rpm` (amd64, arm64) | `tools/linux-packages.sh`, from the musl tarballs | -- | nothing: the tarball's two files, unpacked, nothing rebuilt | as the tarball's |
+| `fennec.exe`, `fennec-server.exe` in the two Windows zips | `tools/windows-zip.sh` through `tools/symbols.sh`, `+crt-static` | `cli`, `abort`; `release`, `unwind` | nothing to strip: the link writes the PDB apart | a CodeView record naming `fennec.pdb` or `fennec_server.pdb` by its name alone, with its GUID and age; no COFF symbol table |
+| `libfennec_ffi.so` in the C library's two tarballs (`x86_64`/`aarch64-unknown-linux-gnu`) | `tools/linux-ffi.sh` | `ffi`, `unwind` | the linker (`--strip-all`) | `.dynsym`: its exports, which `tools/linux-ffi-check.sh` holds |
+| `libfennec_ffi.a` in the same | `tools/linux-ffi.sh` | `ffi`, `unwind` | `strip --strip-debug`: rustc links no static library, so the profile's strip never reaches it | each object's symbol table, what a linker links it by |
+| `libfennec_ffi.so` in the AAR, `arm64-v8a`, `armeabi-v7a`, `x86_64` | `integrations/kotlin/build-aar.sh`, the NDK's clang | `ffi`, `unwind` | the NDK's linker (`--strip-all`); Gradle packs the files | `.dynsym` |
+| `libfennec_ffi.a` in `FennecFFI.xcframework.zip`, three slices | `integrations/swift/build-xcframework.sh` (`swift-binary.yml` before the tag) | `ffi`, `unwind` | `xcrun strip -S` after `lipo`, from this change | each object's symbol table |
+| the framework binaries and `libfennec_ffi.dylib` in `FennecFFIDynamic.xcframework.zip` | the same, `--dynamic` | `ffi`, `unwind` | `rust-objcopy --discard-all`, as rustc strips a dylib; the dylib signed again after its install name | its external symbols: its exports |
+| `fennec.wasm` in `fennec-web` and `@fennecdb/web` | `make wasm` | `wasm`, `abort` | `wasm-ld --strip-all`; no `wasm-opt` (the Makefile says why) | no custom section |
+| the desktop app's `fennec-server` and `fennec` | at a release, the release's own tarball or zip (`scripts/get-server.sh`, by its line in `SHA256SUMS`) | -- | the release's | the release's; its symbols are that target's asset |
+| `fennec-server` in the image `ghcr.io/fennec-db/fennec-server`, amd64 and arm64 | the root `Dockerfile` in `rust:1.100.0-alpine` (`tools/image-cargo.sh`), `release.yml`'s `image` on each architecture's runner | `release`, `unwind` | the linker (`--strip-all`), the profile's own | as the tarball's ELF, but its own link: other addresses, its own build id, no symbols asset ([below](#the-symbols)) |
+| `fennecdb_flutter` on pub.dev: the AAR's three `libfennec_ffi.so`, `FennecFFIDynamic.xcframework.zip`'s frameworks and dylib | `packages.yml`'s `pub` (`integrations/dart/fennecdb_flutter/prepare.sh`) | -- | nothing: those files, copied | as theirs |
+
+`fennec-lite.wasm` and `fennec-min.wasm` are test builds no package ships,
+and are not held. No Windows DLL ships: no workflow builds
+`fennec_ffi.dll`.
+
+### The symbols
+
+One archive a target, made in the same job, from the same build, as the
+binaries it is of, never inside their tarball or zip:
+
+| Family | In the archive | Tied by |
+| --- | --- | --- |
+| Linux (`*-linux-musl`) | `fennec.debug`, `fennec-server.debug`: `objcopy --only-keep-debug` of the build -- its symbol table, and the line tables of the standard library's and musl's objects | the build id (`.note.gnu.build-id`, 20 bytes), the same in the binary and its `.debug`; `readelf -n` shows both |
+| macOS (`*-apple-darwin`) | `fennec.dSYM`, `fennec-server.dSYM`: `dsymutil` of the build -- its symbol table and the line tables of any object its debug map names that is still there (rustc's own are gone once it linked: 21 warnings a binary on arm64, 27 on x86_64, counted) | `LC_UUID`, the same in the binary and the dSYM; `dwarfdump --uuid` shows both |
+| Windows (`*-pc-windows-msvc`) | `fennec.pdb`, `fennec_server.pdb`, the files the link wrote | the PDB's GUID and age, which the binary's CodeView record names |
+
+Each archive also holds `binaries.sha256`, the SHA-256 of the binaries it
+is of, for `sha256sum -c` in the folder that holds them.
+
+No asset holds the image's `fennec-server`'s symbols. The Dockerfile
+links it again, on Alpine, and its addresses are not the tarball's: 0.2.0's
+amd64 image holds 8 178 208 bytes, build id `6f7d9f3e...`, `.text` 6 003 656
+bytes, where the tarball's binary is 8 174 128, `77aa733e...`, 5 996 632. A
+symbols asset read against the image's addresses names other functions
+without an error, so the install page says to compare the build ids first
+(`readelf -n`, or `--tie`, which refuses the pair). Symbols of its own would
+be the Dockerfile building as `tools/symbols.sh` does, packed and tied in
+`release.yml`'s `image`, two more assets; or the image packing the
+tarball's binary, which its own symbols then fit: either is a change of
+the image's, left to the owner.
+`tools/strip_check.py --tie` holds each binary to its symbols before the
+job that made them ends -- the build ids or the UUIDs equal, an ELF's
+allocated sections the `.debug`'s by name, address and size, the PE's
+GUID, age and PDB name the PDB's info stream's (read off the MSF file in
+Python) -- and on Linux `addr2line` reads `fennec_server::main`'s address
+in the shipped binary back to its name through the symbols, `??` without
+them.
+
+Names, not lines. **Debug information changes the code.** Built at
+c0deb567 for `aarch64-unknown-linux-musl` in `rust:1.100.0-alpine`
+(binutils 2.45.1) with `-C debuginfo=line-tables-only -C strip=none` by
+the target's flags, the shell's `objcopy --strip-all` copy was 88 bytes
+longer than the profile's build and 2 344 666 of its 3 161 936 bytes of
+`.text` differed: of its 8 118 functions one, `main`, changed size, 0x44c
+to 0x454 -- rustc loads the `.debug_gdb_scripts` section in `main` so the
+linker keeps it -- and every function linked after it moved; the section
+itself is 34 bytes, allocated, before `.eh_frame_hdr`. The server's
+`.text` came out 4 096 bytes shorter. Line tables would be of a binary
+that does not ship, or the binary that ships would move: neither. Kept by
+`-C strip=none` alone, the copy is the profile's build. A profile
+(`[profile.release-symbols]`, `CARGO_PROFILE_RELEASE_STRIP`) was not
+tried for it: Cargo hashes a profile into every crate's symbols, which
+order the functions, and the module built by another profile had 116 408
+of its 872 411 bytes elsewhere (#766, crates/fennec-wasm/size_report.py).
+
+### What moved: the measurements
+
+`tools/strip_check.py --same` compares the profile's build with the copy
+that ships, allowing an ELF's build id alone.
+
+- **Linux.** At c0deb567, `aarch64-unknown-linux-musl` in
+  `rust:1.100.0-alpine`: `fennec` 4 340 176 bytes and `fennec-server`
+  7 235 840, each the same length both ways, and 20 bytes differ, the
+  build id's -- GNU ld hashes its whole output into it, the symbol table
+  that `--strip-all` at the link never wrote included. Nothing else.
+  Every musl binary carries the note already (0.2.0's both
+  architectures), so no byte is added; its value changes. CI's build job
+  holds `x86_64-unknown-linux-musl` to the same on every change, built on
+  ubuntu-24.04 as the release builds it (GNU ld of binutils 2.42): its
+  first run, e08a08c9's (run 47683423266), found both binaries byte for
+  byte but for those 20 bytes, and read `fennec_server::main` at 0x89600
+  back through the symbols. The symbols build beside the profile's took
+  the job from 128 s (c0deb567's run) to 305 s, its build step from 97 s
+  to 236 s, the two builds of tools/symbols.sh one after the other
+  (2 min 15 s and 1 min 37 s) the longest path. Built at once, the job
+  took 206 s and the step 162 s (7d2df62a's run, 47691443985), the symbols
+  the same 1 279 940 bytes; the Windows zip's step, whose two builds ran
+  one after the other before this change too, went from 253 s to 139 s on
+  x86_64. A PDB is not the same bytes twice (its GUID and its times): the
+  x86_64 one packed to 1 017 180 bytes in one run and 1 011 964 in the
+  next.
+- **macOS.** At c0deb567, `aarch64-apple-darwin` on macOS 26: `fennec`
+  3 918 320 bytes and `fennec-server` 7 157 792, byte for byte, built in
+  the profile's own target directory, as a release builds both: rustc
+  strips a Mac binary after its link, so both builds link the same file,
+  and ld's UUID is the same. That UUID hashes the debug map's object
+  paths with the rest: built in another target directory, 48 bytes
+  differ, the UUID's 16 and the code signature's hash of the page holding
+  it. Nothing in CI holds this one: `symbols (macOS)` builds once. The one byte that differed at first was
+  the ad-hoc signature's identifier, which `rust-objcopy` takes from the
+  name of the file it writes: rustc strips the file it linked, named for
+  the crate (`fennec_server`), so `tools/symbols.sh` writes the copy under
+  that name and renames it.
+- **Windows.** Nothing moves: the build is the one it was, the PDBs it
+  wrote are kept. 0.2.0's executables name them already (42 and 35
+  bytes of CodeView record). CI's two zips at e08a08c9 are c0deb567's
+  to the byte count -- 6 740 758 and 6 335 093, `fennec.exe` 4 683 264
+  and 4 094 976, `fennec-server.exe` 9 699 840 and 8 476 160 -- each
+  executable tied to its PDB by GUID and age.
+- **The static XCFramework.** Rust links no static library, so no
+  profile strips one, and 0.2.0's held the standard library's DWARF in
+  every object (279 objects in an x86_64 slice, 374 in an arm64 one):
+  `xcrun strip -S` takes its zip from 15 811 797 bytes to 10 864 315,
+  31% less, each object's symbol table kept; CI's, built by
+  `build-xcframework.sh` with the strip, went from 16 958 766 bytes
+  (c0deb567's run) to 11 598 575 (e08a08c9's), its three libraries from
+  21 429 328, 10 724 104 and 21 317 424 bytes to 13 816 992, 6 767 616 and
+  13 577 992. The C library for Linux's `libfennec_ffi.a` was stripped so
+  already.
+
+The symbols assets, xz at level 9: `x86_64-unknown-linux-musl` 1 279 940
+bytes (CI's build job), `aarch64-unknown-linux-musl` 1 171 388 (the alpine
+build above), `aarch64-apple-darwin` 254 212 and `x86_64-apple-darwin`
+198 776 (CI's `symbols (macOS)`, the Intel one cross-compiled as the
+release builds it; 254 324 and 198 904 on this Mac, the dSYMs naming
+another target directory):
+a Linux binary's symbols carry the standard library's and musl's line
+tables, a Mac's mostly the symbol table, most objects its debug map names
+being gone once rustc linked. Windows' PDBs, `x86_64` 1 017 180 and
+`aarch64` 1 050 932 (CI's `windows (release zip)`).
+
+Rejected: the build id added where there is none (every musl binary has
+it); a tie by the binary's SHA-256 alone, with no id a debugger reads (the
+id costs nothing, and gdb finds a `.debug` by it); two builds, the
+profile's shipped and the symbols' build's `.debug` rewritten to its id (a
+second LTO link a target, for 20 bytes nobody reads).
+
+### Where it is held, and what a release shows
+
+`tools/strip_check.py` reads ELF, Mach-O (fat files too), PE and
+WebAssembly, every length held to its file, and opens the archives a
+release ships -- tarballs, zips, the AAR, a `.deb`'s data and an `.rpm`'s
+payload -- and static libraries to their objects, in Python on every
+runner. Nothing passes in silence: an archive holding no binary is a
+`none` line, one whose members it cannot read (a `.deb`'s
+`data.tar.zst`, a zip's encrypted entry) a refusal, and a PATH holding no
+binary fails, so `release.yml`'s `sizes` passes each asset as a PATH of
+its own. It runs in CI's `build` job (the profile's builds, and `--same`
+against what ships), `test` (the module), `linux (C library)`, the two
+mobile jobs (the AAR and both XCFrameworks), `mobile (the Flutter plugin
+as pub.dev gets it)` (its archive), Grafana's (the image's binary, through
+`tools/image-check.sh`), `release.yml`'s `image` (the same script, each
+architecture's) and `sizes` over every asset before the draft,
+`packages.yml`'s `build`, `maven` and `pub` before an upload, and
+`swift-binary.yml`'s `build` before the XCFrameworks' checksum goes
+anywhere. `tools/symbols.sh` runs in CI's `build`
+(`x86_64-unknown-linux-musl`), `symbols (macOS)` (both Mac targets, a job
+nothing waits for) and `windows (release zip)` (both, through
+`tools/windows-zip.sh`), and in `release.yml`'s `binaries` and `windows`.
+The archive each of those CI jobs packs is held to its ceiling in a step
+of the same job, as `sizes` holds all six at a tag
+([integrations.md](integrations.md#asset-ceilings)).
+`tools/test_strip_check.py`, in the fmt job, holds each refusal on files
+made by hand, each tie, and each of those places to running it.
+
+A release candidate's run shows, in each `binaries` and `windows` job's
+build step, a `tied to` line for each binary, the Linux one's
+`fennec_server::main` read back through its symbols, and
+`fennec-vX.Y.Z-<target>-symbols.tar.xz  N bytes`; each `image` job an
+`ok` line for its `fennec-server`; `sizes` an `ok` line for every binary
+its files hold (a `none` line for the AAR's `classes.jar`); and the draft
+six symbols assets, each in `SHA256SUMS` and `tools/release-verify.sh
+--assets`. A symbols file not tied to its binary fails that build step,
+naming the binary and the two ids, and nothing is published.
+
 ## Toolchain
 
 **The compiler CI tests with is the one that ships.** `rust-toolchain.toml`

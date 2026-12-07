@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/version.py` with `tools/test_version.py`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md).
+The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/strip_check.py` with `tools/test_strip_check.py`, `tools/symbols.sh`, `tools/version.py` with `tools/test_version.py`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md).
 
 ## Invariants
 
@@ -18,6 +18,26 @@ size report, `make instr-compare` and `make float-test`. One moving
 `char::UNICODE_VERSION` fails `case::tests::the_unicode_version_is_the_one_the_answers_are_of`,
 owes what its message lists and ships in a minor release, never a patch
 ([compatibility.md](../docs/design/compatibility.md#unicode)).
+
+**[What ships is stripped, its symbols beside it.](../docs/design/crates.md#stripping-and-debug-info)**
+Every executable, library and module a release attaches or a registry is
+sent holds no debug information and no symbol table past its interface --
+an executable none, a shared library its exports, a static library each
+object's own -- and the module no custom section (`tools/strip_check.py`:
+CI's build, test, C library, mobile and Flutter jobs, the image's binary
+through `tools/image-check.sh`, `release.yml`'s `image` and `sizes`
+before anything is pushed, each asset a PATH of its own, `packages.yml`
+and `swift-binary.yml` before an upload), nothing passed in silence: an
+archive it cannot read is refused, one holding no binary named. The
+binaries' symbols are a release's assets,
+`fennec-vX.Y.Z-<target>-symbols.tar.xz`, from the build that makes the
+binaries, kept by the target's flags (`-C strip=none`) -- never debug
+information, which moves the code, nor a profile, which renames it
+(`tools/symbols.sh`) -- each tied to its binary by build id, UUID or PDB
+GUID and age before its job ends; the image's `fennec-server`, another
+link, has none. What ships is the profile's build, byte for byte but for
+a Linux binary's build id, which CI's build job holds on every change
+(`--same`).
 
 ### Integrations and deploy
 
@@ -124,15 +144,19 @@ ceilings](../docs/design/integrations.md#asset-ceilings)):
 `tools/size-budgets.json`'s `assets` -- its measurement, scaled by the
 figure CI holds that its bytes move with, and a tenth -- in `release.yml`'s
 `sizes`, which reads alone and which `publish` and `image-push` wait for,
-in `desktop.yml`'s build jobs, in `integrations/packages.sh` and
-`integrations/dotnet/package.sh`, which CI runs on every change, and in
-`packages.yml`'s `maven` and `pub`. A file matching no pattern is printed
-as unheld and passes; a pattern matching no file fails where its group is
-whole; an asset added or renamed gets its pattern in the same pull request
-(`tools/test_size_check.py` holds the patterns to `release-verify.sh
---assets`, one each). A ceiling is raised by a pull request that writes
-the measurement the failure prints and says what the bytes buy, never by
-taking the check out of a run.
+in the six `ci.yml` jobs that pack twelve of a release's archives on every
+change (`windows-release`, `linux-ffi`, `build`, `symbols-macos`,
+`mobile-android`, `mobile-apple`, a step after the packing), in
+`desktop.yml`'s build jobs, in
+`integrations/packages.sh` and `integrations/dotnet/package.sh`, which CI
+runs on every change, and in `packages.yml`'s `maven` and `pub`. A file
+matching no pattern is printed as unheld and passes; a pattern matching no
+file fails where its group is whole, and is named beside an unheld file
+where a run has it in part; an asset added or renamed gets its pattern in
+the same pull request (`tools/test_size_check.py` holds the patterns to
+`release-verify.sh --assets`, one each). A ceiling is raised by a pull
+request that writes the measurement the failure prints and says what the
+bytes buy, never by taking the check out of a run.
 
 **[A workflow runs actions pinned by commit, and a job that writes builds
 nothing.](../docs/design/integrations.md#workflows)** Every `uses:` names a
