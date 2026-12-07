@@ -199,12 +199,20 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
                 ),
                 ("crates/fennec-ql/src/lib.rs", "a_chain_stacks_over_what_came_before_it"),
                 (
+                    "crates/fennec-ql/src/lib.rs",
+                    "a_joins_terms_are_laid_out_in_the_room_left_under_it",
+                ),
+                (
                     "crates/fennec-http/src/api.rs",
                     "the_query_string_is_held_to_the_expression_limit",
                 ),
                 (
                     "crates/fennec-http/src/access.rs",
                     "a_rule_over_a_callers_filter_is_held_to_the_expression_limit",
+                ),
+                (
+                    "crates/fennec-http/src/access.rs",
+                    "an_inner_gets_rules_are_held_to_the_limit_where_it_stands",
                 ),
             ]),
         )

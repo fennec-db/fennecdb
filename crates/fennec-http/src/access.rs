@@ -3482,17 +3482,30 @@ impl Scope {
         }
     }
 
-    /// Each inner `get` in `filter` held to the read rules ([`Self::select`]).
+    /// Each inner `get` in `filter` held to the read rules
+    /// ([`Self::select`]), and the tree that holds them to the limit.
     fn inner(&self, filter: &mut Option<Expr>, params: &[Value]) -> Result<()> {
         let Some(f) = filter else {
             return Ok(());
         };
+        let mut held = false;
         f.each_subquery_mut(&mut |e| {
             if let Expr::InSelect(_, sel) = e {
                 **sel = self.select(std::mem::take(&mut **sel), params, None)?;
+                held = true;
             }
             Ok(())
-        })
+        })?;
+        // Each inner `get` was held to the limit as if it stood at the
+        // top, its rules ANDed in, and stands under its `in`: the tree
+        // around it is measured again, whether or not rules are ANDed over
+        // it next ([`and_held`]) -- a collection read whole ANDs none, and
+        // `get logs where not ... n in (get notes ...)`, 512 levels as
+        // written, left the rewrite 516 levels deep.
+        match held && f.depth() > MAX_EXPR_DEPTH {
+            true => Err(too_deep()),
+            false => Ok(()),
+        }
     }
 
     /// The rows of `collection` the token may `op` -- an insert's
@@ -5137,6 +5150,47 @@ mod tests {
             }
             let stmt = fennec_ql::parse_one(&text(deep - 1)).unwrap();
             assert!(alice.rewrite(stmt).is_ok(), "{statement}");
+        }
+    }
+
+    /// An inner `get`'s rules deepen the tree around it: over a collection
+    /// read whole, which ANDs no rule of its own, the tree is measured
+    /// again where the inner `get`s were held. Measured only where rules
+    /// were ANDed, `get logs where not ... n in (get notes ...)`, 512
+    /// levels as written, left the rewrite 516 levels deep.
+    #[test]
+    fn an_inner_gets_rules_are_held_to_the_limit_where_it_stands() {
+        let a = access(
+            "notes read,update,delete where owner = $jwt.sub or (shared = true and not \
+             archived = true)\nlogs read,update,delete\n",
+        );
+        let alice = a.scope(&a.mint(r#"{"sub":"alice"}"#).unwrap(), 0).unwrap();
+        // The rules are 4 levels and their `and` one more over the inner
+        // `n = 1`: 4 more under the `in`, so 506 `not`s are 512.
+        for verb in ["get logs where", "del logs where", "set logs {n: 1} where"] {
+            for nots in [506, 507, 510] {
+                let text = format!(
+                    "{verb} {}n in (get notes select n where n = 1)",
+                    "not ".repeat(nots)
+                );
+                let stmt = fennec_ql::parse_one(&text).unwrap();
+                match alice.rewrite(stmt) {
+                    Ok(st) => {
+                        assert_eq!(nots, 506, "{verb}");
+                        let (Statement::Select(Select { filter, .. })
+                        | Statement::Delete { filter, .. }
+                        | Statement::Update { filter, .. }) = st
+                        else {
+                            panic!("{verb}")
+                        };
+                        assert_eq!(filter.map(|f| f.depth()), Some(MAX_EXPR_DEPTH));
+                    }
+                    Err(e) => {
+                        assert!(nots > 506, "{verb} {nots}: {e}");
+                        assert_eq!(e.to_string(), format!("query error: {TOO_DEEP}"));
+                    }
+                }
+            }
         }
     }
 

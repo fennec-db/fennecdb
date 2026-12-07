@@ -15,7 +15,7 @@
 use fennec_core::query::{
     label_of, CmpOp, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
 };
-use fennec_core::query::{AndChain, MAX_EXPR_DEPTH, MAX_LOOKUP_DEPTH, TOO_DEEP};
+use fennec_core::query::{MAX_LOOKUP_DEPTH, TOO_DEEP};
 use fennec_core::value::Value;
 use std::sync::Arc;
 
@@ -179,17 +179,54 @@ fn terms(e: Option<Expr>) -> Vec<Expr> {
     out
 }
 
-/// The terms joined by `and` again, in order, as a chain whose tree may
-/// be `room` levels deep: a chain is as deep as it has terms, however few
-/// levels they were written in -- nine tables' `on`s and a `where` of 511
-/// terms each were one of 4 590 levels, which `Statement::clone` took
-/// 4 950 KiB of a connection's 8 MiB on.
+/// The terms joined by `and` again, in order, as a tree `room` levels deep
+/// at most: a chain leaning left, as a written one does, where it fits,
+/// and else the terms paired level by level, a balanced tree of the same
+/// terms in the same order, which the engine tests as it tests the chain.
+/// A chain is as deep as it has terms, however few levels they were
+/// written in: 257 pairs, `(a.n = 1 and a.k = 2) and ...`, 258 levels as
+/// written, were a chain of 514 the base took, and nine tables' `on`s and
+/// a `where` of 511 terms each one of 4 590, which `Statement::clone`
+/// took 4 950 KiB of a connection's 8 MiB on. Balanced, they are 11 and
+/// 14 levels. Refused in [`TOO_DEEP`]'s words where neither fits: a term
+/// itself as deep as the room.
 fn joined(terms: Vec<Expr>, room: usize) -> Result<Option<Expr>, &'static str> {
-    let mut out = AndChain::new(room);
-    for t in terms {
-        out.measured(t).map_err(|_| TOO_DEEP)?;
+    let mut level: Vec<(Expr, usize)> = terms
+        .into_iter()
+        .map(|t| {
+            let d = t.depth_within(room + 1);
+            (t, d)
+        })
+        .collect();
+    // A chain's first two terms stand under all of its `n - 1` nodes,
+    // each term after them under one fewer.
+    let n = level.len();
+    let chain = (level.iter().enumerate()).fold(0, |m, (i, (_, d))| m.max(d + n - i.max(1)));
+    if chain <= room {
+        let mut out = None;
+        for (t, _) in level {
+            out = Some(match out {
+                None => t,
+                Some(e) => Expr::And(Box::new(e), Box::new(t)),
+            });
+        }
+        return Ok(out);
     }
-    Ok(out.done())
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut pairs = level.into_iter();
+        while let Some((a, da)) = pairs.next() {
+            next.push(match pairs.next() {
+                Some((b, db)) => (Expr::And(Box::new(a), Box::new(b)), 1 + da.max(db)),
+                None => (a, da),
+            });
+        }
+        level = next;
+    }
+    match level.pop() {
+        Some((_, d)) if d > room => Err(TOO_DEEP),
+        out => Ok(out.map(|(e, _)| e)),
+    }
 }
 
 /// An item of SQL's list: its expression as written, its name, and for
@@ -203,12 +240,14 @@ struct Item {
 /// `sel`, read off SQL's `from`: an alias alone written away, a join the
 /// statement it means ([`From`]). `distinct`: SQL's `select distinct`,
 /// which the caller makes a group of; here it says a row answered twice is
-/// answered once.
+/// answered once. `room`: how deep a tree the statement lays out again
+/// may be, the levels left under where its `get` stands ([`joined`]).
 #[inline(never)]
 pub(crate) fn relate(
     mut sel: Select,
     mut from: From,
     distinct: bool,
+    room: usize,
 ) -> Result<Select, &'static str> {
     let n = from.tables.len();
     if n == 1 {
@@ -429,7 +468,7 @@ pub(crate) fn relate(
         if none || reads & !1 == 0 && (child == "id" || once) {
             let probe = child == "id" && inner && !none && !folds && !distinct;
             if inner || none {
-                let some = semi(from, 1, child, parent, &mut filters[1])?;
+                let some = semi(from, 1, child, parent, &mut filters[1], room)?;
                 filters[0].push(match none {
                     true => Expr::Not(Box::new(some)),
                     false => some,
@@ -437,7 +476,7 @@ pub(crate) fn relate(
             }
             sel.flat = join_flat(names, probe);
             let own = std::mem::take(&mut filters[0]);
-            return driving(sel, from, items, own, None);
+            return driving(sel, from, items, own, None, room);
         }
         // The joined table's, the first table's a filter -- its key read
         // as the joined table's, which an inner join's rows hold too. Its
@@ -445,17 +484,17 @@ pub(crate) fn relate(
         // level found by its `id`.
         if inner && reads & !3 == 0 && !first_more && (parent == "id" || once) {
             let probe = parent == "id" && !folds && !distinct;
-            let some = semi(from, 0, parent, child, &mut filters[0])?;
+            let some = semi(from, 0, parent, child, &mut filters[0], room)?;
             filters[1].push(some);
             let own = std::mem::take(&mut filters[1]);
             sel.flat = join_flat(names, probe);
-            return driving(sel, from, items, own, Some((parent, child)));
+            return driving(sel, from, items, own, Some((parent, child)), room);
         }
     }
     if folds || distinct {
         return Err(FOLDED);
     }
-    flat(sel, from, items, filters, keys, names)
+    flat(sel, from, items, filters, keys, names, room)
 }
 
 /// What a statement read off a join without flat rows carries: the names
@@ -560,6 +599,7 @@ fn semi(
     col: &str,
     key: &str,
     terms: &mut Vec<Expr>,
+    room: usize,
 ) -> Result<Expr, &'static str> {
     // Qualified, so that the driving table's strip places it.
     let t = &from.tables[1 - table];
@@ -571,7 +611,7 @@ fn semi(
         col.to_string(),
         std::mem::take(terms),
         // A term of the filter, under a `not` at most.
-        MAX_EXPR_DEPTH - 1,
+        room.saturating_sub(1),
     )
 }
 
@@ -606,10 +646,11 @@ fn driving(
     items: Vec<Item>,
     terms: Vec<Expr>,
     key: Option<(&str, &str)>,
+    room: usize,
 ) -> Result<Select, &'static str> {
     let at = key.map_or(0, |_| 1);
     sel.collection = from.tables[at].collection.clone();
-    sel.filter = joined(terms, MAX_EXPR_DEPTH)?;
+    sel.filter = joined(terms, room)?;
     // An item `o.*` alone is every field; beside others it is refused as
     // a field named `*`, by the engine.
     let star = items.len() == 1 && items[0].star.is_some();
@@ -725,6 +766,7 @@ fn flat(
     mut filters: Vec<Vec<Expr>>,
     mut keys: Vec<(Vec<String>, Vec<String>)>,
     names: Option<Arc<JoinNames>>,
+    room: usize,
 ) -> Result<Select, &'static str> {
     let n = from.tables.len();
     order_by_items(&mut sel, from, &items);
@@ -806,7 +848,7 @@ fn flat(
     // The chain, the last level first.
     let mut next: Option<Box<Lookup>> = None;
     for j in (1..n).rev() {
-        let mut filter = joined(std::mem::take(&mut filters[j]), MAX_EXPR_DEPTH)?;
+        let mut filter = joined(std::mem::take(&mut filters[j]), room)?;
         if let Some(f) = &mut filter {
             from.strip(f, None);
         }
@@ -824,7 +866,7 @@ fn flat(
     }
     sel.lookup = next.map(|l| *l);
     sel.project = projects[0].take();
-    sel.filter = joined(std::mem::take(&mut filters[0]), MAX_EXPR_DEPTH)?;
+    sel.filter = joined(std::mem::take(&mut filters[0]), room)?;
     bare(&mut sel, from, None);
     let mut page = Flat {
         columns,

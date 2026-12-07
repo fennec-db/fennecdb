@@ -987,12 +987,12 @@ mod tests {
     #[test]
     fn a_chain_stacks_over_what_came_before_it() {
         on_stack(8 << 20, || {
-            // 300 `+`s in parentheses are 301 levels with them, so the
-            // 212th after them is the 513th.
+            // 300 `+`s in parentheses are 300 levels, the `(` none, so
+            // the 213th after them is the 513th.
             let text = format!(
                 "get t where (1{}){} + 7{} = 1",
                 " + 1".repeat(300),
-                " + 1".repeat(211),
+                " + 1".repeat(212),
                 " + 1".repeat(10)
             );
             let at = text.find(" + 7").unwrap() + 3;
@@ -1004,7 +1004,7 @@ mod tests {
             let text = format!(
                 "get t where (1{}){} = 1",
                 " + 1".repeat(300),
-                " + 1".repeat(210)
+                " + 1".repeat(211)
             );
             assert!(parse_one_listing(&text).is_ok());
             // So for `or` over `and` in parentheses, and `not`s over a
@@ -1013,11 +1013,11 @@ mod tests {
                 format!(
                     "get t where ({}) or n = 1{}",
                     vec!["n = 1"; 300].join(" and "),
-                    " or n = 1".repeat(212)
+                    " or n = 1".repeat(213)
                 ),
                 format!(
                     "get t where {}({})",
-                    "not ".repeat(212),
+                    "not ".repeat(213),
                     vec!["n = 1"; 300].join(" or ")
                 ),
                 format!(
@@ -1038,6 +1038,13 @@ mod tests {
     #[test]
     fn the_staircases_are_refused_where_they_are_read() {
         on_stack(8 << 20, || {
+            // `using` is a level a name: 512 are a chain of 512 levels.
+            // Asked first, so that a `using` uncounted again fails here
+            // rather than end the test binary on the 150 000 names below.
+            let using =
+                |n: usize| format!("select * from a join b using ({}c)", "c,".repeat(n - 1));
+            assert!(parse_one_listing(&using(512)).is_ok());
+            assert!(refusal(&using(513)).ends_with(TOO_DEEP));
             let reads = [
                 // 27 933 bytes: read, and `Database::query` aborted.
                 format!("get a where {} = 1", staircase(484, &["+1"])),
@@ -1072,11 +1079,92 @@ mod tests {
                     "{e}"
                 );
             }
-            // `using` is a level a name: 512 are a chain of 512 levels.
-            let using =
-                |n: usize| format!("select * from a join b using ({}c)", "c,".repeat(n - 1));
-            assert!(parse_one_listing(&using(512)).is_ok());
-            assert!(refusal(&using(513)).ends_with(TOO_DEEP));
+        });
+    }
+
+    /// Each tree of a statement at most [`MAX_EXPR_DEPTH`] deep.
+    fn held(stmt: &Statement) {
+        if let Statement::Select(sel) = stmt {
+            sel.each_tree(&mut |e| assert!(e.depth() <= MAX_EXPR_DEPTH, "{}", e.depth()));
+        }
+    }
+
+    /// A join's terms laid out again are held to the levels left under
+    /// where its `get` stands -- an inner one's under its `in` -- and
+    /// counted there, a table's terms a chain where it fits and paired
+    /// level by level past it. Held to 512 on their own and counted by
+    /// nobody, 511 terms under 492 `not`s and an `in` were a tree of
+    /// 1 005 levels, and a debug build's parser panicked on 8 terms ("a
+    /// tree 10 deep counted 8"); laid out as a chain alone, 257 pairs in a
+    /// join's `where`, which the base took, were refused.
+    #[test]
+    fn a_joins_terms_are_laid_out_in_the_room_left_under_it() {
+        const HALF: usize = if cfg!(debug_assertions) {
+            16 << 20
+        } else {
+            4 << 20
+        };
+        on_stack(HALF, || {
+            let mut db = fennec_core::engine::Database::new();
+            let mut setup = String::new();
+            for t in ["a", "b", "c"]
+                .into_iter()
+                .map(String::from)
+                .chain((0..9).map(|i| format!("a{i}")))
+            {
+                setup += &format!(
+                    "create collection {t} (n int @hash, k int @hash); put {t} {{n: 1, k: 1}}; "
+                );
+            }
+            for st in parse(&setup).unwrap() {
+                db.execute(&st).unwrap();
+            }
+            let answered = |db: &fennec_core::engine::Database, text: &str| {
+                let (stmt, _) = parse_one_listing(text)
+                    .unwrap_or_else(|e| panic!("{}: {e}", &text[..text.len().min(70)]));
+                held(&stmt);
+                if let Err(e) = db.query(&stmt, &[]) {
+                    panic!("{}: {e}", &text[..text.len().min(70)]);
+                }
+                drop(stmt.clone());
+            };
+            // `b.n = 1` 2^k times in pairs of pairs: k + 1 levels.
+            let balanced =
+                |k: u32| (0..k).fold("b.n = 1".to_string(), |s, _| format!("({s} and {s})"));
+            let inner = |nots: usize, k: u32| {
+                format!(
+                    "get a where {}n in (select b.n from b join c on b.k = c.id where {})",
+                    "not ".repeat(nots),
+                    balanced(k)
+                )
+            };
+            answered(&db, &inner(0, 3));
+            // 128 terms, a chain that fits 512 levels and not the 19 left
+            // under 492 `not`s and an `in`; 512 terms, one that fits neither.
+            answered(&db, &inner(492, 7));
+            answered(&db, &inner(492, 9));
+            // Under more `not`s, read or refused in the limit's words.
+            for (nots, k) in (480..=510).flat_map(|n| [(n, 7), (n, 9)]) {
+                match parse_one_listing(&inner(nots, k)) {
+                    Ok((stmt, _)) => held(&stmt),
+                    Err(e) => assert!(e.to_string().ends_with(TOO_DEEP), "{nots}: {e}"),
+                }
+            }
+            // 257 pairs, 258 levels as written: 514 terms of one table.
+            let pairs = vec!["(a.n = 1 and a.k = 1)"; 257].join(" and ");
+            answered(
+                &db,
+                &format!("select a.n from a join b on a.n = b.k where {pairs}"),
+            );
+            // Nine tables, 510 terms more in each `on` and the `where`, all
+            // of the first table's: 4 590 terms, 4 591 levels as a chain.
+            let terms = " and x0.n = 1".repeat(510);
+            let mut text = String::from("select x0.n as n0, x8.n as n8 from a0 x0");
+            for i in 1..9 {
+                text += &format!(" join a{i} x{i} on x{i}.k = x{}.n{terms}", i - 1);
+            }
+            text += &format!(" where x0.n = 1{terms}");
+            answered(&db, &text);
         });
     }
 
@@ -1124,7 +1212,23 @@ mod tests {
             format!("{}{leaf}{}", open.repeat(n), close.repeat(n))
         };
         let lookups: String = (1..=8).map(|i| format!(" lookup b{i} on k")).collect();
+        // A `(` is no level of the tree: 511 terms in one pair, a tree of
+        // 512; each operator in a pair of its own, as a serializer writes
+        // them, `((n = 1 or n = 2) or n = 2)`; `((n = 1) = 1) = 1`.
+        let chain_in =
+            |n: usize| format!("get a where ({})", vec!["n is not null"; n].join(" or "));
+        let wrapped = |n: usize| {
+            let s = (1..n).fold("n = 1".to_string(), |s, _| format!("({s} or n = 2)"));
+            format!("get a where {s}")
+        };
+        let compared = |n: usize| {
+            let s = (1..n).fold("n = 1".to_string(), |s, _| format!("({s}) = 1"));
+            format!("get a where {s}")
+        };
         let deepest = vec![
+            chain_in(511),
+            wrapped(512),
+            compared(512),
             format!("get a where {}", shape("(", ")", 511, "n = 1")),
             format!("get a where {} = 1", shape("coalesce(", ")", 511, "1")),
             format!(
@@ -1148,6 +1252,13 @@ mod tests {
         ];
         // One level more, each refused.
         let deeper = [
+            chain_in(512),
+            wrapped(513),
+            compared(513),
+            // 511 `(`s and a call in them: the parser's own recursion, the
+            // levels and the `(`s together, is held to the limit as the
+            // base held it.
+            format!("get a where {}", shape("(", ")", 511, "f(n) = 1")),
             format!("get a where {}", shape("(", ")", 512, "n = 1")),
             format!("get a where {} = 1", shape("coalesce(", ")", 512, "1")),
             format!(
@@ -1183,6 +1294,9 @@ mod tests {
             for text in &deepest {
                 let (stmt, _) =
                     parse_one_listing(text).unwrap_or_else(|e| panic!("{}: {e}", &text[..60]));
+                if let Statement::Select(sel) = &stmt {
+                    sel.each_tree(&mut |e| assert!(e.depth() <= MAX_EXPR_DEPTH));
+                }
                 let out = match stmt.is_read_only() {
                     true => db.query(&stmt, &[]).map(|_| ()),
                     false => db.execute_with(&stmt, &[]).map(|_| ()),

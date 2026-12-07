@@ -275,10 +275,12 @@ enum Around {
 pub struct Parser {
     toks: Vec<Token>,
     i: usize,
-    /// The level a node built here stands at: the nodes above it, and a
-    /// level for each `(` -- what bounds the parser's own recursion, which
-    /// goes a few frames down a level.
+    /// The level a node built here stands at: the nodes above it.
     depth: usize,
+    /// How many `(`s around an expression are open here: no node of the
+    /// tree, but frames of the parser's own recursion, which `depth` and
+    /// they bound together ([`Parser::deepen`]).
+    parens: usize,
     /// The deepest level a node read in the current scope stands at
     /// ([`Parser::scope`]), counted with the levels stacked over it since:
     /// what bounds the tree, whose chains are read in a loop and stacked
@@ -535,6 +537,7 @@ fn statements(
         i: 0,
         depth: 0,
         peak: 0,
+        parens: 0,
         subqueries: 0,
         exact,
         cut: false,
@@ -735,6 +738,7 @@ pub fn reading(src: &str) -> Reading {
         i: 0,
         depth: 0,
         peak: 0,
+        parens: 0,
         subqueries: 0,
         exact: false,
         cut: false,
@@ -1052,6 +1056,7 @@ pub fn parse_select_list(src: &str) -> Result<SelectList> {
         i: 0,
         depth: 0,
         peak: 0,
+        parens: 0,
         subqueries: 0,
         exact: false,
         cut: false,
@@ -1074,6 +1079,7 @@ pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
         i: 0,
         depth: 0,
         peak: 0,
+        parens: 0,
         subqueries: 0,
         exact: false,
         cut: false,
@@ -1096,6 +1102,7 @@ pub fn parse_facet_list(src: &str) -> Result<Vec<Facet>> {
         i: 0,
         depth: 0,
         peak: 0,
+        parens: 0,
         subqueries: 0,
         exact: false,
         cut: false,
@@ -3234,10 +3241,20 @@ impl Parser {
             self.ordinals(&mut sel, by)?;
         }
         if let Some(from) = from {
-            sel = match crate::join::relate(sel, from, distinct) {
+            // A join's terms laid out again, held to the levels left under
+            // where this `get` stands -- an inner one's under its `in` --
+            // and the trees they make counted there: held to 512 on their
+            // own, a join's 511 terms under 492 `not`s and an `in` were a
+            // tree of 1 005 levels the parser took.
+            let joins = from.tables.len() > 1;
+            let room = MAX_EXPR_DEPTH.saturating_sub(self.depth);
+            sel = match crate::join::relate(sel, from, distinct, room) {
                 Ok(s) => s,
                 Err(e) => return self.err(e),
             };
+            if joins {
+                self.laid_out(&sel, room);
+            }
         }
         if distinct {
             self.distinct(&mut sel)?;
@@ -5565,22 +5582,43 @@ impl Parser {
     // -- `a or b`'s `or` over `a`, `n = 1`'s comparison over `n`, `x is
     // not null`'s two over `x` -- is stacked over it ([`Parser::sink`]):
     // every level what was read holds goes one down, `peak` with them, and
-    // what follows the operator is read under it ([`Parser::under`]). A
-    // `(` is a level, as a node is, for the parser's own frames. So `peak`
-    // is the tree's depth, and the limit refuses a node past it as it
-    // stands: the depth of a chain was given back where the chain ended,
-    // and parentheses around a chain around parentheses added their chains
-    // -- 511 + 510 + ... + 1 levels of `+` in 263 KB of text -- which every
-    // reader past the parser ended a connection's 8 MiB on.
+    // what follows the operator is read under it ([`Parser::under`]). So
+    // `peak` is the tree's depth, and the limit refuses a node past it as
+    // it stands: the depth of a chain was given back where the chain
+    // ended, and parentheses around a chain around parentheses added their
+    // chains -- 511 + 510 + ... + 1 levels of `+` in 263 KB of text --
+    // which every reader past the parser ended a connection's 8 MiB on. A
+    // `(` is no node: what it holds stands where it stands. It is a level
+    // of the parser's own recursion, as a node read under another is, and
+    // the two are held to the limit together, as the base held them:
+    // counted a level of the tree, a `(` refused `(n is not null or ...)`
+    // of 511 terms, a tree of 512, and halved the nesting of a serializer
+    // that writes each operator in its own, `((n = 1 or n = 2) or n = 3)`.
 
-    /// One level down, for what an expression's `(`, a `not` or an
-    /// operand's `-` reads next: refused past the limit.
+    /// One level down, for what an expression's operand, a `not` or a
+    /// call's arguments read next: refused where the parser's recursion,
+    /// the levels and the `(`s open, reaches the limit.
     fn deepen(&mut self) -> Result<()> {
-        if self.depth >= MAX_EXPR_DEPTH {
+        if self.depth + self.parens >= MAX_EXPR_DEPTH {
             return Err(self.error(&TOO_DEEP));
         }
         self.depth += 1;
         Ok(())
+    }
+
+    /// What a `(` holds, its `(` read: read where the `(` stands, in a
+    /// scope of its own, one more frame of the parser's recursion
+    /// ([`Parser::deepen`]'s bound).
+    fn parenthesized(&mut self) -> Result<Expr> {
+        if self.depth + self.parens >= MAX_EXPR_DEPTH {
+            return Err(self.error(&TOO_DEEP));
+        }
+        self.parens += 1;
+        let outer = self.scope();
+        let out = self.or_expr();
+        self.close(outer);
+        self.parens -= 1;
+        out
     }
 
     /// A node stands here: the tree is at least as deep as its level.
@@ -5666,8 +5704,8 @@ impl Parser {
     /// What the walk of a finished tree measures is at most what `peak`
     /// counted as it was built: a debug build -- the tests, the fuzzer --
     /// asks it of every expression a statement holds at its top. Out of
-    /// line, so that `expr`, a frame every level of parentheses holds,
-    /// keeps the size it was in a debug build.
+    /// line, so that `expr`, a frame every level of calls holds, keeps
+    /// the size it was in a debug build.
     #[cfg(debug_assertions)]
     #[cold]
     #[inline(never)]
@@ -5847,6 +5885,16 @@ impl Parser {
             }
         };
         Ok(Expr::InSelect(Box::new(left), Box::new(sel)))
+    }
+
+    /// The trees of `sel`, a join's terms laid out again `room` levels
+    /// deep at most under where its `get` stands, counted where they
+    /// stand: the deepest of them that far under the `get`'s level.
+    #[inline(never)]
+    fn laid_out(&mut self, sel: &Select, room: usize) {
+        let mut m = 0;
+        sel.each_tree(&mut |e| m = m.max(e.depth_within(room + 1)));
+        self.peak = self.peak.max(self.depth + m);
     }
 
     /// The `get` of a subquery, its `get` or `select` next: held to the
@@ -6465,7 +6513,7 @@ impl Parser {
                          <field> ...)`; one value is read by a statement of its own",
                     );
                 }
-                let e = self.expr()?;
+                let e = self.parenthesized()?;
                 self.expect(Tok::RParen)?;
                 Ok(e)
             }
@@ -6609,7 +6657,8 @@ mod tests {
     /// An `explain` of an `explain` is refused at the second word, before
     /// the parser calls itself for it: a megabyte and a half of them is
     /// refused there too, where each word was a frame of the stack and the
-    /// process ended (fuzz-smoke found 2 047 of them, 16 KiB, under ASan).
+    /// process ended (fuzz-smoke found 2 045 of them one after another in
+    /// 16 KiB, under ASan).
     #[test]
     fn an_explain_of_an_explain_is_refused_before_the_parser_calls_itself() {
         for (text, at) in [
@@ -7116,6 +7165,7 @@ mod tests {
             i: 0,
             depth: 0,
             peak: 0,
+            parens: 0,
             subqueries: 0,
             exact,
             cut: false,
