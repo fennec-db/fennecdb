@@ -751,12 +751,14 @@ key away -- some 2^32 records, which no page reaches.
 client's text and parameters. *Enforced* by `Parser::deepen`,
 `Parser::sink` and `MAX_EXPR_DEPTH` (a tree 512 levels deep however it is
 made, a query error), `AndChain` where terms are joined after the parser
-(the query string, `using`, a join, a token's rules), `Parser::int_in` (a
+(the query string, `using`, a token's rules), a join's terms within the
+room left under its `get` (`join::joined`), `Parser::int_in` (a
 number a statement writes read as written or refused), and fennec-core's
 `param_list` (an `in $n` list held to 100 000 values); values reach a
 statement as parameters, never spliced. Fuzzed by the `fennecql`, `http`
-and `json` targets, each tree a statement or a routed request holds walked
-and held to the limit. *Not defended*: costly work inside the limits.
+and `json` targets, each tree of a `get`, `set`, `del` or `put` a text or
+a routed request makes walked and held to the limit. *Not defended*:
+costly work inside the limits.
 [crates.md](crates.md#limits).
 
 ### Started as root

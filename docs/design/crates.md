@@ -185,24 +185,37 @@ request. So the limit is on the tree, not on a reader's recursion, and is
 known as the tree is made, refused past it in one set of words, "expression
 too deep: at most 512 levels", a text's with the position where the parser
 stood. The parser counts a node's level as it builds it: a node is a level
-under its parent, a `(` a level of its own for its frames, and an operator
-read after its left operand -- `or`, `and`, `+`, a comparison, `x is not
-null`'s two nodes -- is stacked over what was read before it
-(`Parser::sink`), what follows it read under it (`Parser::under`), each
-scope beginning where an operand does, so what was read since is that
-operand alone. Rejected: a walk of each finished tree, the one way that
+under its parent, and an operator read after its left operand -- `or`,
+`and`, `+`, a comparison, `x is not null`'s two nodes -- is stacked over
+what was read before it (`Parser::sink`), what follows it read under it
+(`Parser::under`), each scope beginning where an operand does, so what was
+read since is that operand alone. A `(` is no node, and what it holds
+stands where it stands (`Parser::parenthesized`); it is a frame of the
+parser's own recursion, which the levels and the `(`s open are held to
+together (`Parser::deepen`), as the base held them: 511 `(` inside one
+another at most, fewer inside calls and `not`s. Rejected: a walk of each finished tree, the one way that
 needs nothing of every place a node is built, an O(n) pass more over every
 statement a request reads; the parser walks a tree only where a clause
-rebuilds what it read (`filter (where ...)`, `exists`). What joins terms
-that were apart counts them as it joins them (`AndChain`, refused before a
-node past the room is made, so none is dropped a frame a level): `using`'s
-names, a join's and an `exists`' terms laid out again (`join::joined`), a
-disjunctive facet's (`Select::split_facets`), the query string's pairs and
-`not.`s, read in a loop (`api::condition`, `api::conditions` -- the same
-512, a pair and a `not.` each the level it makes, so no limit of its own),
-and a token's rules ANDed over a caller's filter (`access::and_held`, a
-withheld field's terms checked after `fields::guard`), measured only where
-rules filter rows. What the server ANDs over a tree it checked --
+rebuilds what it read (`filter (where ...)`, `exists`, a join). What joins
+terms that were apart counts them as it joins them (`AndChain`, refused
+before a node past the room is made, so none is dropped a frame a level):
+`using`'s names, a disjunctive facet's (`Select::split_facets`), the query
+string's pairs and `not.`s, read in a loop (`api::condition`,
+`api::conditions` -- the same 512, a pair and a `not.` each the level it
+makes, so no limit of its own), and a token's rules ANDed over a caller's
+filter (`access::and_held`, a withheld field's terms checked after
+`fields::guard`), measured where rules filter rows, and the tree around an
+inner `get` whose rules were ANDed in measured again where it stands
+(`Scope::inner`). A join's and an `exists`' terms laid out again by table
+(`join::joined`) are held to the room left under where their `get` stands
+-- an inner `get`'s under its `in` -- and counted there
+(`Parser::laid_out`): a chain, as they always were, where it fits, and
+else the terms paired level by level, a balanced tree of the same terms in
+the same order, which the engine tests as it tests the chain; refused only
+where a term is as deep as the room itself. A chain is as deep as it has
+terms, however few levels they were written in: 257 pairs in a join's
+`where`, 258 levels as written, are a chain of 514 and a balanced tree of
+11. What the server ANDs over a tree it checked --
 `@ttl`'s `alive`, a stream's window, a seed page's `id > $1` -- is a fixed
 term no caller grows, two levels at most over it. And the engine's layout of
 an `and` (`engine::Chain`), a chain of tests as long as the `and` has terms
@@ -228,13 +241,33 @@ each and its pairs folded into a chain: in a request head under 64 KiB,
 14 000 `not.`s ended the routing, 11 000 and 20 000 pairs the statement's
 run -- a read-only caller's, no statement needed. Two limits multiplied: a
 join of nine tables and 511 `and` terms a side laid out as one chain of
-4 590 levels, accepted, `Statement::clone` taking 4 950 KiB of the 8 192.
+4 590 levels, accepted, `Statement::clone` taking 4 950 KiB of the 8 192;
+laid out balanced it is 14 levels, and answered.
 And the engine's layout: `(a and b) and (c and d)` nested 16 deep is 65 536
 terms in 786 KB, 33 levels, which its chain of tests made 65 536 deep and
 `Filter::test` ended 8 MiB on. Each is
 now refused in the limit's words or answered, at the sizes that aborted and
 at ten times them, up to 1 MiB of text and a 64 KiB head: the 1.5 MB tree
 of 131 072 terms answers on 8 MiB.
+
+What the change's review found, each over release and debug builds of its
+head. A `(` counted a level of the tree refused trees of 512 levels and
+fewer that the base took -- `(n is not null or ...)` of 511 terms, a tree
+of 512, and a serializer's `((n = 1 or n = 2) or n = 2)`, each operator in
+its own pair, at 256 nestings where the base took 510 -- so a `(` is no
+level, and held with the levels as the base held it. A SQL join read as an
+inner `get` was laid out again with 512 levels of its own under where it
+stood, and counted by nobody: 511 terms under 492 `not`s and an `in` were
+a tree of 1 005 levels in 9 179 bytes, answered on 1 095 KiB, and a debug
+build's parser, the fuzzer's among them, panicked on 8 terms in pairs, "a
+tree 10 deep counted 8"; now it is held to the room left and counted
+there. Laid out as a chain alone, a join's terms refused 257 pairs in its
+`where`, which the base took. A token's rules ANDed into an inner `get`
+deepen the tree around it, which was measured only where its own
+collection had a rule: `get logs where` 510 `not`s `n in (get notes ...)`,
+512 levels, left the rewrite 516 deep. And no CI job built the release
+the stack bound is of; CI's build job now runs the deepest-trees tests in
+release.
 
 The stack an accepted statement takes, the smallest thread it ends on to
 8 KiB, release, macOS arm64, over a release build of the server's crates
@@ -259,9 +292,18 @@ build, whose frames keep every temporary: 511 `(` took 7 382 KiB there to
 be read, against the base's 6 982. Read and answered they now take 5 622
 (the base 6 998), the deepest statement 8 086 (9 253), 511 calls 7 926
 (9 109) -- about five times a release's. So the debug tests run the
-deepest on 16 MiB, and the release bound is `cargo test --release -p
-fennec-ql deepest`'s
-(`tests::the_deepest_trees_are_answered_on_half_a_connections_stack`).
+deepest on 16 MiB, and the release's 4 MiB is held by CI's build job,
+which runs them in release (`cargo test --release -p fennec-ql --lib --
+deepest joins_terms`:
+`tests::the_deepest_trees_are_answered_on_half_a_connections_stack`,
+`tests::a_joins_terms_are_laid_out_in_the_room_left_under_it`). Measured
+again after the review's fixes, the same way: 511 `(` 1 047 KiB read and
+1 063 answered, 511 calls 1 463, the deepest statement 1 511 (18% of
+8 MiB); the shapes a `(` no longer counts in, a `(` around each `or` of a
+512-level tree and `((n = 1) = 1) = 1` 512 deep, 1 063, `(n is not null
+or ...)` of 511 terms 375; 512 terms of an inner join under 492 `not`s,
+laid out balanced, 551, and the nine tables' 4 590 terms 39; in a debug
+build 511 `(` 5 558, the deepest statement 8 086 as before.
 
 *A statement is one `explain` deep.* The word after `explain` is read by
 the function that read it, so `explain explain ...` went a frame of the

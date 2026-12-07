@@ -49,10 +49,13 @@ impl ArithOp {
 /// gone on one request. So a tree is held to the limit however it is made,
 /// refused past it in [`too_deep`]'s words, never cut: FennecQL's parser
 /// counts a node's level as it builds it, a chain's operators stacked over
-/// what was read before them as they come and a `(` a level of its own
-/// (`fennec_ql`'s `Parser::sink`); the query string's `not.`s and pairs,
-/// `using`'s names, a join's terms laid out again and a scoped token's
-/// rules ANDed over a caller's filter are counted where they are joined.
+/// what was read before them as they come (`fennec_ql`'s `Parser::sink`),
+/// a `(` no level but a frame of its recursion, held to this limit with
+/// the levels around it; the query string's `not.`s and pairs, `using`'s
+/// names and a scoped token's rules ANDed over a caller's filter, an inner
+/// `get`'s among it, are counted where they are joined, and a join's terms
+/// laid out again within the levels left under its `get`, balanced where a
+/// chain would not fit.
 /// What the server ANDs over a tree it checked -- `@ttl`'s `alive`, a
 /// stream's window, a seed page's `id > $1` -- is a fixed term no caller
 /// grows, at most two levels over it, a few frames past the figures
@@ -68,17 +71,17 @@ impl ArithOp {
 ///
 /// | reader | the deepest of | stack |
 /// |---|---|---|
-/// | the parser | 511 `(` | 1 079 KiB |
-/// | the parser | 511 calls, `f(f(...))` | 1 495 KiB |
-/// | the parser and the engine | 8 `lookup`s, 4 inner `get`s, 507 calls | 1 543 KiB |
+/// | the parser | 511 `(` | 1 047 KiB |
+/// | the parser | 511 calls, `f(f(...))` | 1 463 KiB |
+/// | the parser and the engine | 8 `lookup`s, 4 inner `get`s, 507 calls | 1 511 KiB |
 /// | `eval`, a query's run | 511 `not`s | 375 KiB |
 /// | `Statement::clone` | any | 567 KiB |
 /// | `Drop`, the walkers | any | 23 KiB |
 ///
 /// A connection's thread has 8 MiB (`CONNECTION_STACK`), five times the
-/// most; a debug build needs about five times a release's (8 086 KiB
-/// for the deepest), and its tests run them on threads sized for it. 512 stays because generated `or` chains reach hundreds of
-/// terms.
+/// most; a debug build needs about five times a release's (8 086 KiB for
+/// the deepest), and its tests run them on threads sized for it. 512 stays
+/// because generated `or` chains reach hundreds of terms.
 pub const MAX_EXPR_DEPTH: usize = 512;
 
 /// The words a tree past [`MAX_EXPR_DEPTH`] is refused in, wherever it is
