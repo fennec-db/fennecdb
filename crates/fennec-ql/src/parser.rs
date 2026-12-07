@@ -86,6 +86,9 @@ use fennec_core::value::{DataType, Value, VecPrec};
 /// queries.
 pub const MAX_EXPR_DEPTH: usize = 512;
 
+/// What `explain` refuses whatever else follows it.
+const EXPLAINS: &str = "`explain` takes a `get` or `select`";
+
 /// What an index is written as, said where SQL's `create index` is not it.
 const INDEX_FORM: &str = "an index is `create index on <collection> (<field>, ...) @hash`, \
                           `@sorted` or `@unique`, with no name";
@@ -1339,8 +1342,21 @@ impl Parser {
             "get" | "select" => self.get(),
             "explain" => {
                 self.skip();
+                // What `explain` takes is read by this function again, so
+                // an `explain` after it went a frame down a word: 2 047 of
+                // them, 16 KiB of text, overflowed the stack under ASan
+                // (fuzz-smoke on #778's corpus), and 3 000, 24 KiB, a
+                // connection's 8 MiB in a release build -- an abort of the
+                // process, as [`MAX_EXPR_DEPTH`] says of an expression's
+                // (docs/design/crates.md#limits). The second
+                // `explain` is refused before the call, in the words it was
+                // refused in after it, so a statement is at most one
+                // `explain` deep whatever the text.
+                if self.peek_kw("explain") {
+                    return self.err(EXPLAINS);
+                }
                 let Statement::Select(sel) = self.statement()? else {
-                    return self.err("`explain` takes a `get` or `select`");
+                    return self.err(EXPLAINS);
                 };
                 Ok(Statement::Explain(sel))
             }
@@ -6434,6 +6450,46 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An `explain` of an `explain` is refused at the second word, before
+    /// the parser calls itself for it: a megabyte and a half of them is
+    /// refused there too, where each word was a frame of the stack and the
+    /// process ended (fuzz-smoke found 2 047 of them, 16 KiB, under ASan).
+    #[test]
+    fn an_explain_of_an_explain_is_refused_before_the_parser_calls_itself() {
+        for (text, at) in [
+            ("explain explain get a".to_string(), 8),
+            ("EXPLAIN\n  Explain select * from a".to_string(), 10),
+            ("explain ".repeat(200_000) + "get a", 8),
+            // The fuzzer's own 16 384 bytes, a statement and then the
+            // words: the second statement's second word is refused.
+            (
+                "explain get d"
+                    .chars()
+                    .chain("explain ".chars().cycle())
+                    .take(16_384)
+                    .collect(),
+                29,
+            ),
+        ] {
+            let e = parse(&text).unwrap_err().to_string();
+            assert_eq!(
+                e,
+                format!("query error: position {at}: `explain` takes a `get` or `select`"),
+                "{} bytes",
+                text.len()
+            );
+        }
+        // One `explain` reads what it read, and refuses what it refused
+        // where it refused it: after the statement it took.
+        assert!(matches!(
+            parse_one("explain get a where b = 1"),
+            Ok(Statement::Explain(_))
+        ));
+        let e = parse_one("explain put a {b: 1}").unwrap_err().to_string();
+        assert!(e.ends_with("`explain` takes a `get` or `select`"), "{e}");
+        assert!(!e.contains("position 8:"), "{e}");
+    }
 
     fn refusal(r: &Reading) -> &Refusal {
         match &r.rest {
