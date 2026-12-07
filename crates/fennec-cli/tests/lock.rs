@@ -879,6 +879,48 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
         }
     }
 
+    // A restore cut before it was done -- as it wrote, or written and not
+    // yet renamed to `.saving` -- leaves `.restoring`, which reads whole
+    // long before it is done: refused by the shell's open and a server's
+    // start, nothing made, and by `restore` without --force; `--force`
+    // writes it anew. Written at `.saving`, the review's restore killed at
+    // 1.5 MB was taken in as the database, "finished".
+    let cut = std::fs::read(&out).unwrap();
+    std::fs::rename(&out, side("restoring")).unwrap();
+    let left = format!(
+        "{} ({} bytes): a restore's file, cut before it was done",
+        side("restoring"),
+        cut.len()
+    );
+    let opened = fennec(&[&out, "-c", "collections"]);
+    let why = text(&opened.stderr);
+    assert_eq!(opened.status.code(), Some(1), "{why}");
+    assert!(
+        why.contains(&left) && why.contains("run the restore again"),
+        "{why}"
+    );
+    if let Some(bin) = server_bin() {
+        let started = Command::new(&bin)
+            .args(["--file", &out, "--http", "127.0.0.1:0"])
+            .arg("--exit-on-stdin-close")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let log = text(&started.stderr);
+        assert!(!started.status.success(), "{log}");
+        assert!(log.contains(&left), "{log}");
+    }
+    let again = fennec(&["restore", &archive, &out]);
+    let why = text(&again.stderr);
+    assert_eq!(again.status.code(), Some(2), "{why}");
+    assert!(why.contains(&left) && why.contains("--force"), "{why}");
+    assert_eq!(std::fs::read(side("restoring")).unwrap(), cut);
+    assert!(!Path::new(&out).exists(), "a file made beside a restore's");
+    let forced = fennec(&["restore", &archive, &out, "--force"]);
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
+    assert!(!Path::new(&side("restoring")).exists());
+    assert!(rows().contains("archived"));
+
     // A server's start finishes a restore cut in its rename too.
     let Some(bin) = server_bin() else {
         return;
@@ -889,6 +931,81 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
     let log = server.log.lock().unwrap().clone();
     assert!(log.contains(&taken), "{log}");
     server.stop();
+}
+
+/// `.save <file>` over a name a power cut left half swapped meets it as
+/// the database's open does: a swap's image that reads whole is the
+/// database there, finished and said, and written over as `.save` writes
+/// over a file there; what the open refuses -- two images that read whole
+/// -- refuses the `.save` in its words, every side file byte for byte, no
+/// file made, and the open after refuses as before. Written by the name
+/// alone, the save put its file there, and the next open removed both
+/// images (#782's review).
+#[test]
+fn a_save_meets_a_name_a_cut_left_half_swapped() {
+    let d = Dir::new("save-half");
+    let x = d.file("x.fennec");
+    let side = |s: &str| format!("{x}.{s}");
+    // An image, as a swap renames one in: a `.save`'s snapshot.
+    let made = piped(
+        &[],
+        &format!("create collection kept (n int)\nput kept {{n: 1}}\n.save {x}\n"),
+    );
+    assert!(
+        text(&made.stdout).contains("written"),
+        "{}",
+        text(&made.stderr)
+    );
+    let image = std::fs::read(&x).unwrap();
+    std::fs::rename(&x, side("compacting")).unwrap();
+    std::fs::write(side("beside"), &image).unwrap();
+    let save = format!("create collection saved (n int)\n.save {x}\n");
+
+    let out = piped(&[], &save);
+    let why = text(&out.stderr);
+    assert!(
+        why.contains("could not write it") && why.contains("never two"),
+        "{why}"
+    );
+    for s in ["compacting", "beside"] {
+        assert!(
+            why.contains(&format!("{} ({} bytes): reads whole", side(s), image.len())),
+            "{why}"
+        );
+        assert_eq!(std::fs::read(side(s)).unwrap(), image, ".{s}");
+    }
+    assert!(!Path::new(&x).exists(), "a file made");
+    let open = fennec(&[&x, "-c", "collections"]);
+    assert_eq!(open.status.code(), Some(1), "{}", text(&open.stderr));
+    for s in ["compacting", "beside"] {
+        assert_eq!(
+            std::fs::read(side(s)).unwrap(),
+            image,
+            ".{s}, the open after"
+        );
+    }
+
+    // One image: the database there, finished and said, then saved over.
+    std::fs::remove_file(side("beside")).unwrap();
+    let out = piped(&[], &save);
+    let said = text(&out.stderr);
+    assert!(
+        said.contains(&format!(
+            "{}: renamed to {x}, which was not there: the swap a cut left half done, \
+             finished with its image, {} bytes read whole",
+            side("compacting"),
+            image.len()
+        )),
+        "{said}"
+    );
+    assert!(
+        text(&out.stdout).contains(&format!("{x} written")),
+        "{said}"
+    );
+    let open = fennec(&[&x, "-c", "collections"]);
+    assert_eq!(open.status.code(), Some(0), "{}", text(&open.stderr));
+    assert!(text(&open.stdout).contains("saved"), "the save there");
+    assert_eq!(text(&open.stderr), "", "the open after");
 }
 
 /// What the program makes -- a database the shell opens, its lock, a

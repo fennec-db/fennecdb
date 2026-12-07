@@ -17,6 +17,14 @@ use std::path::{Path, PathBuf};
 /// renames it in.
 const SWAPPED_IN: [&str; 4] = ["taking", "compacting", "beside", "saving"];
 
+/// The file a restore writes before it is done (fennec-http's
+/// `Archive::restore`, `unseal`), renamed to `.saving` once it is: never
+/// taken in, as it reads whole long before it is done -- an archive's
+/// image, its head's length in it, then a record a write -- and looked at
+/// only where the name is gone, so the open of a file that is there pays
+/// nothing for it.
+const RESTORING: &str = "restoring";
+
 /// What the open that writes `path` does where no file has that name (its
 /// open found none, under `<path>.lock`) and a writer's side file stands
 /// beside it ([`LEFT_BESIDE`] -- a directory, a link and a file with a lock
@@ -52,14 +60,19 @@ const SWAPPED_IN: [&str; 4] = ["taking", "compacting", "beside", "saving"];
 /// knows which, nothing made and nothing removed: no image that reads
 /// whole -- which no half swap leaves, so a crash cut it and the file went
 /// by hand -- two that do, or a `.sorting` with no image. Made at once, an
-/// empty database stood beside them, and its sweep removed them.
+/// empty database stood beside them, and its sweep removed them. A
+/// restore's `.restoring` ([`RESTORING`]) is never taken in: with no image
+/// beside it, a restore was cut before it was done, refused, where an
+/// empty database was made beside it; beside the one image that reads
+/// whole, it stays, as no sweep knows it, for the restore's next run.
 pub fn finish_swap(path: &Path) -> Result<Option<Swept>> {
     let mut left: Vec<(&str, PathBuf, u64)> = Vec::new();
     // One buffer for every name, as `sweep_beside` makes them: where
     // nothing is beside a new database, its one call to the allocator.
     let longest = LEFT_BESIDE.iter().map(|s| s.len()).max().unwrap_or(0);
+    let longest = longest.max(RESTORING.len());
     let mut name = std::ffi::OsString::with_capacity(path.as_os_str().len() + 1 + longest);
-    for side in LEFT_BESIDE {
+    for side in LEFT_BESIDE.into_iter().chain([RESTORING]) {
         name.clear();
         name.push(path);
         name.push(".");
@@ -85,6 +98,9 @@ pub fn finish_swap(path: &Path) -> Result<Option<Swept>> {
     let mut said = Vec::with_capacity(left.len());
     for (i, (side, at, bytes)) in left.iter().enumerate() {
         let what = match SWAPPED_IN.contains(side) {
+            false if *side == RESTORING => {
+                "a restore's file, cut before it was done: never renamed in".to_string()
+            }
             false => "a compact's scratch, no image".to_string(),
             true => {
                 let image =
@@ -101,21 +117,34 @@ pub fn finish_swap(path: &Path) -> Result<Option<Swept>> {
         };
         said.push(format!("{} ({bytes} bytes): {what}", at.display()));
     }
-    let why = match (wholes, whole) {
+    let file = path.display();
+    let rename = format!("rename the image that is the database to {file} to open it");
+    let (why, what) = match (wholes, whole) {
         (1, Some((image, i))) => return taken_in(image, &left[i].1, path).map(Some),
-        (0, _) if left.iter().all(|(side, ..)| !SWAPPED_IN.contains(side)) => {
-            "No swap renames a `.sorting` in"
-        }
-        (0, _) => "None reads whole, and a swap renames only an image it synced whole",
-        _ => "More than one reads whole, and a swap renames one image in, never two",
+        (0, _) if left.iter().any(|(side, ..)| *side == RESTORING) && no_image(&left) => (
+            "A restore renames its file in only once it is done, as `.saving`",
+            "run the restore again".to_string(),
+        ),
+        (0, _) if no_image(&left) => ("No swap renames a `.sorting` in", rename),
+        (0, _) => (
+            "None reads whole, and a swap renames only an image it synced whole",
+            rename,
+        ),
+        _ => (
+            "More than one reads whole, and a swap renames one image in, never two",
+            rename,
+        ),
     };
     Err(Error::Corrupt(format!(
         "{file} is not there, and beside it {sides}. {why}, so this open made no file there \
-         and removed nothing: rename the image that is the database to {file} to open it, or \
-         remove what is beside it to begin a new one",
-        file = path.display(),
+         and removed nothing: {what}, or remove what is beside it to begin a new one",
         sides = said.join("; "),
     )))
+}
+
+/// Whether nothing among `left` is a swap's image ([`SWAPPED_IN`]).
+fn no_image(left: &[(&str, PathBuf, u64)]) -> bool {
+    left.iter().all(|(side, ..)| !SWAPPED_IN.contains(side))
 }
 
 /// Why the file `image` is open on is no image whole, read a window at a
@@ -598,7 +627,7 @@ mod tests {
         };
         // What is beside the name gone: each side file's name and bytes.
         type Left = Vec<(&'static str, Vec<u8>)>;
-        let cases: [(&str, Left, &str); 9] = [
+        let cases: [(&str, Left, &str); 11] = [
             (
                 "cut short",
                 vec![("beside", image[..image.len() / 2].to_vec())],
@@ -644,6 +673,22 @@ mod tests {
                 vec![("sorting", b"sorted records".to_vec())],
                 "`.sorting`",
             ),
+            // A restore cut as it wrote: an archive's image and the writes
+            // copied so far, which reads whole long before it is done.
+            (
+                "a restore cut as it wrote",
+                vec![("restoring", image.clone())],
+                "only once it is done, as `.saving`, so this open made no file there and \
+                 removed nothing: run the restore again",
+            ),
+            (
+                "a restore's file beside a part",
+                vec![
+                    ("beside", image[..image.len() / 2].to_vec()),
+                    ("restoring", image.clone()),
+                ],
+                "None reads whole",
+            ),
         ];
         for (what, left, why) in cases {
             // A name of its own each: on Windows a name removed may stay
@@ -668,6 +713,9 @@ mod tests {
                     // one knows which.
                     let verdict = match (*side, bytes == &image) {
                         ("sorting", _) => "a compact's scratch, no image",
+                        ("restoring", _) => {
+                            "a restore's file, cut before it was done: never renamed in"
+                        }
                         (_, true) => "reads whole",
                         _ => "does not read whole -- ",
                     };
@@ -681,6 +729,46 @@ mod tests {
                 }
                 assert!(!path.exists(), "{what}, {how}: a file made");
             }
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A restore's `.restoring` is never taken in, though it reads whole --
+    /// a restore copies an archive's image, its head's length in it, then
+    /// a record a write, and a restore cut between two of them left a file
+    /// that read whole and held a part of what it restored (the review of
+    /// #782, a restore killed at 1.5 MB answering 89 704 rows of 300 000).
+    /// Beside the one image that reads whole, that image is the database,
+    /// taken in, and the restore's file stays where it is, byte for byte,
+    /// for the restore's next run: no sweep knows it, and the open after,
+    /// of a file that is there, does not look at it.
+    #[test]
+    fn a_restores_file_is_never_taken_in() {
+        let d = dir("restoring");
+        let all = ["one", "two", "three"];
+        for (how, open) in OPENS {
+            let path = d.join(format!("{}.fennec", how.replace(' ', "-")));
+            written(&path, &all[..2], &all[2..]);
+            let image = std::fs::read(&path).unwrap();
+            let at = beside(&path, "compacting");
+            std::fs::rename(&path, &at).unwrap();
+            let restoring = beside(&path, "restoring");
+            std::fs::write(&restoring, &image).unwrap();
+            let db = open(&path).unwrap_or_else(|e| panic!("{how}: {e}"));
+            assert_eq!(rows(&db), all, "{how}: the writes");
+            let said = vec![Swept {
+                path: at.clone(),
+                bytes: image.len() as u64,
+                kept: false,
+                taken: true,
+            }];
+            assert_eq!(db.swept_on_open(), said, "{how}: what it said");
+            drop(db);
+            assert_eq!(std::fs::read(&restoring).unwrap(), image, "{how}: kept");
+            let again = open(&path).unwrap();
+            assert!(again.swept_on_open().is_empty(), "{how}: the open after");
+            drop(again);
+            assert!(restoring.exists(), "{how}: swept by a file there");
         }
         let _ = std::fs::remove_dir_all(d);
     }

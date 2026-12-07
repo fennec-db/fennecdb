@@ -941,7 +941,8 @@ fn meta(db: &mut Database, cmd: &str) -> bool {
 /// read-only session opened), written beside it and renamed over, its sync
 /// log gone first. Written in place, a reader that maps it (`--read-only`,
 /// `fennec types`) read past the end of a file cut short under it, and a log
-/// a crash left would be played over the new one.
+/// a crash left would be played over the new one. A name gone is met
+/// first as the open meets it (`fennec_core::fs::finish_swap`).
 fn save(db: &Database, path: &str) -> std::result::Result<(), String> {
     if READ_ONLY
         .get()
@@ -953,6 +954,19 @@ fn save(db: &Database, path: &str) -> std::result::Result<(), String> {
     // Through a link, the file it leads to, as an open writes it: renamed
     // over, the link would be a file of its own.
     let path = fennec_core::fs::resolved(Path::new(path));
+    // A name a power cut left half swapped is met as the database's open
+    // meets it (`fennec_core::fs::finish_swap`), under the lock: a swap's
+    // image that reads whole is the database there, finished and said, and
+    // written over as `.save` writes over a file there; what the open
+    // refuses is kept, the save refused in its words, for a person. Written
+    // by the name alone, the save put its file there and the next open
+    // removed what a refusal kept, two whole images among it (#782's
+    // review).
+    if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        if let Some(taken) = fennec_core::fs::finish_swap(&path).map_err(|e| e.to_string())? {
+            eprintln!("{}", taken.said(&path.display()));
+        }
+    }
     let side = fennec_core::fs::beside(&path, "saving");
     let written = (|| -> std::io::Result<()> {
         // Its owner's alone, or the mode of the file it replaces.
