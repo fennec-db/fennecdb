@@ -216,7 +216,9 @@ fn a_failed_import_keeps_the_database_its_open_took_in() {
     let port = stand_in();
     let dir = Dir::new("taken-in");
     for (what, follow) in [("the import", false), ("--follow", true)] {
-        let file = dir.0.join(format!("{}.fennec", what.trim_start_matches('-')));
+        let file = dir
+            .0
+            .join(format!("{}.fennec", what.trim_start_matches('-')));
         let f = file.to_str().unwrap();
         let made = shell(&[
             f,

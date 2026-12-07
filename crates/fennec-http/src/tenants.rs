@@ -1797,10 +1797,7 @@ impl Tenants {
                     ),
                 ))
             }
-            Err(e) => Err(Refused(
-                500,
-                format!("could not open tenant `{name}`: {e}"),
-            )),
+            Err(e) => Err(Refused(500, format!("could not open tenant `{name}`: {e}"))),
         }
     }
 
@@ -3819,7 +3816,11 @@ mod tests {
         let Err(Refused(status, why)) = reg.create("acme").map(|_| ()) else {
             panic!("answered as a new tenant")
         };
-        assert_eq!((status, why.contains("already exists")), (409, true), "{why}");
+        assert_eq!(
+            (status, why.contains("already exists")),
+            (409, true),
+            "{why}"
+        );
         assert!(!image.exists(), "the image left beside the name");
         assert!(steps_taken().is_empty(), "a file made");
         assert_eq!(count_in(&reg.get("acme").unwrap()), Value::Int(2));
