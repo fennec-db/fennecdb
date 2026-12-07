@@ -1019,11 +1019,24 @@ fn restore_line(
         Ok(held) => held,
         Err(e) => return Restoring::Failed(format!("{}: {e}", file.display())),
     };
-    if file.exists() {
-        return Restoring::Failed(format!(
-            "{} is there already: restore into an empty directory",
+    let there = |file: &Path, how: &str| {
+        Restoring::Failed(format!(
+            "{how}{} is there already: restore into an empty directory",
             file.display()
-        ));
+        ))
+    };
+    if file.exists() {
+        return there(file, "");
+    }
+    // A tenant a power cut left half swapped there is met as its open
+    // meets it (`fennec_core::fs::finish_swap`): its image that reads whole
+    // is the tenant there, finished and said; what the open refuses is
+    // kept for a person, refused in its words. Restored over by the name,
+    // the node's next start removed what a refusal kept.
+    match fennec_core::fs::finish_swap(&fennec_core::fs::resolved(file)) {
+        Ok(None) => {}
+        Ok(Some(taken)) => return there(file, &format!("{}; ", taken.said(&file.display()))),
+        Err(e) => return Restoring::Failed(e.to_string()),
     }
     match line.archive(key).and_then(|a| a.restore(file, to)) {
         Ok(r) => Restoring::Restored(r.seq, line.label.clone()),

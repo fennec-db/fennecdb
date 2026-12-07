@@ -749,6 +749,121 @@ fn a_restore_or_a_backup_never_writes_over_a_database_unasked() {
     assert_eq!(verify.status.code(), Some(2), "{}", text(&verify.stderr));
 }
 
+/// A name a power cut left half swapped -- the database's file gone, side
+/// files beside it -- is met by `restore` and `backup` without `--force` as
+/// the database's open meets it: a swap's image that reads whole is the
+/// database there, the swap finished and said, then refused as a file there
+/// (exit 2); a part, or two images that read whole, refuse them in the
+/// open's words, each side file byte for byte, and so does every open after
+/// -- none removes what a refusal kept -- until `--force` replaces it, the
+/// next open saying each side file it removes. A restore cut in its own
+/// rename, its file whole beside the name gone, is finished by the shell's
+/// next open and by a server's start, said. Before, each put its file at
+/// the name, and the next open removed what was beside it; a restore's
+/// `.restoring`, which no open looked at, stayed beside an empty database.
+#[cfg(feature = "backup")]
+#[test]
+fn a_restore_meets_a_name_a_cut_left_half_swapped() {
+    let d = Dir::new("restore-half");
+    let archive = d.file("archive");
+    let mut db = fennec_core::prelude::Database::new();
+    for q in [
+        "create collection notes (body text)",
+        r#"put notes {body: "archived"}"#,
+    ] {
+        db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+    }
+    fennec_http::archive::Archive::with_key(&archive, None)
+        .unwrap()
+        .add_image(db.change_seq(), &db.snapshot())
+        .unwrap();
+    let out = d.file("out.fennec");
+    let side = |s: &str| format!("{out}.{s}");
+    let restored = fennec(&["restore", &archive, &out]);
+    assert_eq!(restored.status.code(), Some(0), "{}", text(&restored.stderr));
+    let image = std::fs::read(&out).unwrap();
+    let taken = format!(
+        "{}: renamed to {out}, which was not there: the swap a cut left half done, finished \
+         with its image, {} bytes read whole",
+        side("saving"),
+        image.len()
+    );
+    let rows = || text(&fennec(&[&out, "-c", "get notes select body"]).stdout);
+
+    // A restore cut in its rename: finished by the shell's next open.
+    std::fs::rename(&out, side("saving")).unwrap();
+    let opened = fennec(&[&out, "-c", "get notes select body"]);
+    assert_eq!(opened.status.code(), Some(0), "{}", text(&opened.stderr));
+    assert_eq!(text(&opened.stderr), format!("{taken}\n"));
+    assert!(text(&opened.stdout).contains("archived"));
+    assert!(!Path::new(&side("saving")).exists());
+
+    // Met by a restore without --force: the database there.
+    std::fs::rename(&out, side("saving")).unwrap();
+    let again = fennec(&["restore", &archive, &out]);
+    let why = text(&again.stderr);
+    assert_eq!(again.status.code(), Some(2), "{why}");
+    assert!(why.starts_with(&taken) && why.contains("is there already"), "{why}");
+    assert!(rows().contains("archived"));
+
+    // What an open refuses, refused in its words and kept.
+    let cases: [(&str, Vec<(&str, Vec<u8>)>, &str); 2] = [
+        (
+            "a part",
+            vec![("saving", image[..image.len() / 2].to_vec())],
+            "does not read whole",
+        ),
+        (
+            "two images",
+            vec![("beside", image.clone()), ("compacting", image.clone())],
+            "never two",
+        ),
+    ];
+    for (what, left, words) in &cases {
+        std::fs::remove_file(&out).unwrap();
+        for (s, bytes) in left {
+            std::fs::write(side(s), bytes).unwrap();
+        }
+        let restore = fennec(&["restore", &archive, &out]);
+        let backup = fennec(&["backup", "http://127.0.0.1:9", &out, "--token", "t"]);
+        for (how, o) in [("restore", &restore), ("backup", &backup)] {
+            let why = text(&o.stderr);
+            assert_eq!(o.status.code(), Some(2), "{what}, {how}: {why}");
+            assert!(why.contains(words) && why.contains("--force"), "{what}, {how}: {why}");
+            for (s, _) in left {
+                assert!(why.contains(&side(s)), "{what}, {how}: {why}");
+            }
+        }
+        let open = fennec(&[&out, "-c", "collections"]);
+        assert_eq!(open.status.code(), Some(1), "{what}: {}", text(&open.stderr));
+        for (s, bytes) in left {
+            assert_eq!(&std::fs::read(side(s)).unwrap(), bytes, "{what}: .{s}");
+        }
+        assert!(!Path::new(&out).exists(), "{what}: a file made");
+
+        let forced = fennec(&["restore", &archive, &out, "--force"]);
+        assert_eq!(forced.status.code(), Some(0), "{what}: {}", text(&forced.stderr));
+        let opened = fennec(&[&out, "-c", "get notes select body"]);
+        let said = text(&opened.stderr);
+        assert!(text(&opened.stdout).contains("archived"), "{what}");
+        for (s, _) in left.iter().filter(|(s, _)| *s != "saving") {
+            assert!(said.contains(&format!("{}: removed", side(s))), "{what}: {said}");
+            assert!(!Path::new(&side(s)).exists(), "{what}: .{s}");
+        }
+    }
+
+    // A server's start finishes a restore cut in its rename too.
+    let Some(bin) = server_bin() else {
+        return;
+    };
+    std::fs::rename(&out, side("saving")).unwrap();
+    let server = Server::start(&bin, &out);
+    assert!(server.query("get notes select body").contains("archived"));
+    let log = server.log.lock().unwrap().clone();
+    assert!(log.contains(&taken), "{log}");
+    server.stop();
+}
+
 /// What the program makes -- a database the shell opens, its lock, a
 /// `.save`, a restore -- is its owner's alone under a umask of 022 and of
 /// 000, set by `sh` for the program alone, and a file there keeps the mode

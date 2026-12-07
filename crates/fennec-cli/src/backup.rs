@@ -523,11 +523,33 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // Asked under the lock, so nothing makes the file between the asking
     // and the rename. Renamed over unasked, a restore or a backup into the
     // name of a database replaced it whole and exited 0.
-    if held.is_some() && !force && Path::new(b).exists() {
+    let there = || {
         fail(&format!(
             "fennec {command}: {b} is there already, and a {command} never writes over a \
              database unasked: name a new file, or give --force to replace it"
-        ));
+        ))
+    };
+    if held.is_some() && !force && Path::new(b).exists() {
+        there();
+    }
+    // A name a power cut left half swapped is met as the database's open
+    // meets it (`fennec_core::fs::finish_swap`), under the lock: a swap's
+    // image that reads whole is the database there, the swap finished and
+    // said; what the open refuses is kept, refused in its words, for a
+    // person -- or `--force`, which replaces what is at the name. Written
+    // by the name alone, the file put there had the next open remove what
+    // a refusal kept, an image among it.
+    if held.is_some() && !force {
+        match fennec_core::fs::finish_swap(&fennec_core::fs::resolved(Path::new(b))) {
+            Ok(None) => {}
+            Ok(Some(taken)) => {
+                eprintln!("{}", taken.said(&b));
+                there();
+            }
+            Err(e) => fail(&format!(
+                "fennec {command}: {e}; or give --force to replace what is beside it"
+            )),
+        }
     }
     // The primary's stream, for a backup or an archive: made with the line.
     let primary = || {
