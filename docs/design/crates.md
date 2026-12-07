@@ -150,7 +150,20 @@ cap at 10 000 rows (`limit + offset`), expression depth at 512 levels, a
 `lookup` chain at 8, an `in (get ...)` at 100 000 values and 4 levels and
 an `in $n` parameter's list at the inner `get`'s 100 000 values
 (`query::param_list`); all of them return a query error, because a
-silently cut result is a wrong answer believed right. A `match` beside
+silently cut result is a wrong answer believed right. A statement is one
+`explain` deep: the word after `explain` is read by the function that read
+it, so `explain explain ...` went a frame of the stack down a word with no
+count held, and 2 047 of them -- 16 KiB of text -- overflowed it under
+ASan (fuzz-smoke, on the seeds #778's tests added). On the 8 MiB a
+connection's thread is given, a release build read 2 000 of them and
+refused, and ended at 3 000, 24 KiB of text: "stack overflow, aborting",
+no panic a connection unwinds from, the process gone on one request
+(macOS arm64, a thread of 8 MiB over the parser as it was). The second `explain` is refused before the call, in the
+words it was refused in after it (`` `explain` takes a `get` or `select` ``),
+at its own position where it was the text's end
+(`parser::tests::an_explain_of_an_explain_is_refused_before_the_parser_calls_itself`,
+the fuzzer's bytes among its texts; 2 000 000 of them, 16 MB, refused on
+that stack); nothing else in `Parser::statement` calls it again. A `match` beside
 `order`, `count` or an aggregate ranks nothing and keeps no ceiling of its
 own: a count answers no rows, and a page put in order is held to what an
 ordered `get` is ([text.md](text.md#match-as-a-filter)). A value past
