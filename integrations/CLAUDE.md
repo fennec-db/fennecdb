@@ -18,7 +18,12 @@ builder's API change owes its renderer. Go's and .NET's SDKs bound a request by 
 timeout; Python's, Go's and .NET's clients, and Swift's, Kotlin's and
 Dart's `FennecRemote`, send a request again by `FennecHttp`'s rule
 (web/CLAUDE.md); a store checks its names against FennecQL's and passes
-values as parameters.
+values as parameters. An `overrides` entry a `package.json` writes is what
+the lock file beside it holds, in every copy the entry binds
+(`tools/overrides_check.py`, the fmt job;
+[audit](../docs/design/integrations.md#audit-of-the-published-packages-dependencies)):
+`npm ci` refuses the entry gone, never the copy it moved come back, and
+`npm install --package-lock-only` leaves that copy in.
 
 **[The desktop app is a window on a studio a `fennec-server` serves, one
 server per file.](../docs/design/integrations.md#studio-desktop)** In
