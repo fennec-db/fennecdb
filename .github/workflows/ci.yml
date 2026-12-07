@@ -196,6 +196,12 @@ jobs:
       - name: tools/flutter_archive_check.py refuses a library packed twice or for another platform
         run: python3 tools/test_flutter_archive_check.py
 
+      # docs/design/conventions.md#reruns: the flake ledger T12 is read from
+      # counts a run cancelled after a job failed by that job, and prints the
+      # owner's corrections by hand; held over recorded `gh` answers.
+      - name: tools/ci_flakes.py counts a failed job in a cancelled run
+        run: python3 tools/test_ci_flakes.py
+
       # docs/design/benchmarks.md#binary-sizes: the build job holds what a
       # release ships to tools/size-budgets.json. What its check refuses --
       # a binary past its budget, more than 1% under it or from the figure
