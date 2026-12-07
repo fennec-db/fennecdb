@@ -1429,11 +1429,25 @@ impl Tenants {
         // and promoted, or what a refusal kept refused in the open's words
         // (500), which the failing-over router logs -- where "no tenant" sent
         // the operator to look for a copy never made.
+        //
+        // Looked for with no lock first: where nothing is beside the name,
+        // there is nothing to finish, and the promotion answers 404 without
+        // the lock. Taken to look there too, as #782 had it, the lock made
+        // `<name>.fennec.lock` beside every name a node was asked to promote
+        // and never held, kept as every lock file is: removed, a process
+        // that opened it before the removal and locked it after would hold
+        // a lock no later opener sees ([`Self::delete_unfrozen`]).
         let t = match self.get(name) {
-            Err(Refused(404, why)) => match self.half_swapped(name, &self.path(name), "promote")? {
-                Some(_) => self.get(name)?,
-                None => return Err(Refused(404, why)),
-            },
+            Err(Refused(404, why)) => {
+                let path = self.path(name);
+                if !fennec_core::fs::anything_beside(&fennec_core::fs::resolved(&path)) {
+                    return Err(Refused(404, why));
+                }
+                match self.half_swapped(name, &path, "promote")? {
+                    Some(_) => self.get(name)?,
+                    None => return Err(Refused(404, why)),
+                }
+            }
             t => t?,
         };
         // A copy that is not its tenant as the primary has it is refused:
@@ -1828,7 +1842,9 @@ impl Tenants {
     /// placed, and a promotion promotes it; or what an open refuses, kept
     /// for a person to decide, 500 with the open's words
     /// ([`fennec_core::fs::finish_swap`]). Each pays its lock taken once
-    /// more and a `lstat` of each side name.
+    /// more and a `lstat` of each side name; a promotion asks the `lstat`s
+    /// first with no lock, and takes it only where something is beside
+    /// the name ([`fennec_core::fs::anything_beside`]).
     fn half_swapped(
         &self,
         name: &str,
@@ -4061,6 +4077,51 @@ mod tests {
             drop(reg);
             let _ = std::fs::remove_dir_all(node);
         }
+        drop(reg);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A promotion of a name this node never held -- a router's failover
+    /// asks every node it knows -- answers 404 "no tenant" and leaves the
+    /// node's directory as it found it, byte for byte. Its look beside the
+    /// name gone took the tenant's lock to look (#782), and the lock file
+    /// that made stayed, the node's line in it: one `<name>.fennec.lock` a
+    /// name asked. A lock file there before it leaves as it was: a deleted
+    /// tenant's, which the delete keeps, and one another holds with nothing
+    /// at its name yet -- a shell's open the moment before it makes its
+    /// file. Removed, a process that opened it before the removal and
+    /// locked it after would hold a lock no later opener sees.
+    #[test]
+    fn a_promotion_of_a_name_never_held_leaves_no_lock_file() {
+        let dir = scratch("promote-never-held");
+        let reg = replicating(&dir);
+        drop(reg.create("deleted").unwrap());
+        reg.delete("deleted").unwrap();
+        let held = fennec_abi::lock::hold(reg.path("held")).unwrap();
+        let listed = || {
+            let mut l: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    let bytes = std::fs::read(e.path()).unwrap();
+                    (e.file_name(), String::from_utf8_lossy(&bytes).into_owned())
+                })
+                .collect();
+            l.sort();
+            l
+        };
+        let before = listed();
+        for lock in ["deleted.fennec.lock", "held.fennec.lock"] {
+            assert!(before.iter().any(|(n, _)| n == lock), "{lock} not there");
+        }
+        for name in ["ghost", "deleted", "held"] {
+            let Err(Refused(status, why)) = reg.promote(name) else {
+                panic!("`{name}` promoted")
+            };
+            assert_eq!(status, 404, "`{name}`: {why}");
+            assert_eq!(listed(), before, "what a promotion of `{name}` left");
+        }
+        drop(held);
         drop(reg);
         let _ = std::fs::remove_dir_all(dir);
     }
