@@ -608,7 +608,10 @@ mod watch {
         ino: u64,
         /// When its file was made, where its file system keeps it: a file
         /// given the number of a watched one that was closed unhanded -- a
-        /// test's own failure -- is another file.
+        /// test's own failure -- is another file, unless it was made in the
+        /// same tick of the clock births are stamped by (the kernel's
+        /// coarse one, a few milliseconds), which a file a test watches
+        /// outlives before it is replaced.
         born: Option<SystemTime>,
         /// Handed to [`super::release`]: from then until the watch goes,
         /// its number is the file's alone, held by the queue and then by
@@ -950,18 +953,28 @@ mod tests {
     /// or a removal that let go of it as before -- is handed no other: the
     /// file given its number after is another by its birth time, and the
     /// watch says its own never came, where it would read the other's
-    /// release as its own. Where the file system keeps no birth time, or
-    /// gives the number to none of the files made (Btrfs never reuses
-    /// one), there is nothing to tell apart.
+    /// release as its own. Births are stamped by the kernel's coarse clock:
+    /// a file made in the tick its file was is born at the same time, which
+    /// 3 runs in 500 met beside busy loops, the watched file closed in the
+    /// tick it was made in -- so it is closed once a file is born after it.
+    /// Where the file system keeps no birth time, or gives the number to
+    /// none of the files made (Btrfs never reuses one), there is nothing to
+    /// tell apart.
     #[test]
     fn a_watch_is_handed_its_own_file_alone() {
         small_steps();
         let (path, f) = made("unhanded", 2 << 20);
         let m = f.metadata().unwrap();
-        if m.created().is_err() {
-            return;
-        }
+        let Ok(born) = m.created() else { return };
         let w = watched(&f);
+        // Made and removed while this one holds its number, and never let
+        // go of: none of them is handed to `release`.
+        until("a file born after it", || {
+            let (p, g) = made("unhanded-probe", 0);
+            let later = g.metadata().unwrap().created().unwrap() > born;
+            std::fs::remove_file(p).unwrap();
+            later
+        });
         std::fs::remove_file(&path).unwrap();
         drop(f);
         let mut after = Vec::new();

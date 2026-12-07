@@ -137,7 +137,8 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
         "the pin reads the old file whole"
     );
     drop(pin);
-    if let Some(w) = watch {
+    // The watch goes at the end of its block, and the file it kept with it.
+    let watched = if let Some(w) = watch {
         until("the old file let go of", || w.released().is_some());
         let (stepped, mapped) = w.released().unwrap();
         assert!(
@@ -147,7 +148,11 @@ fn a_compacted_file_is_cut_only_once_no_pin_maps_it() {
         if steps {
             assert!(held_len(old) <= Some(256 << 10), "cut to a step at most");
         }
-        drop(w);
+        true
+    } else {
+        false
+    };
+    if watched {
         assert_eq!(held_len(old), None, "closed once its watch went");
     }
     drop(db);
