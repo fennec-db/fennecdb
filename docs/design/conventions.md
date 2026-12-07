@@ -156,9 +156,28 @@ such runs were hidden on 2026-12-07: 47558659197 (pr-754, the waiting-read
 flake of `sse.rs`), 47823115806 (pr-781, a test race over a release record's
 inode number) and 47827913229 (pr-781, Windows out of dynamic ports); the
 tool's own 2026-12-07 reading of `failed runs 1 ... without a fixing commit 0`
-was that blindness. A cancellation alone (no job failed) is not counted: an
-open question of the owner's. A failed call of GitHub's API (5xx) is asked
-again twice, as the cancelled runs' jobs made one call in every few likely.
+was that blindness. A job's conclusion `cancelled` is three
+things, told apart by the annotations GitHub wrote on its check run
+(`gh api repos/<repo>/check-runs/<job id>/annotations`, the job's
+`databaseId`), which the owner decided on 2026-12-07 and the tool reads for
+the cancelled jobs of the runs in the window that did not succeed, one call a
+job: "The job has exceeded the maximum execution time of 10m0s" is a job ended
+by its own limit, a failure judged like any other (a job over `timeout-minutes`
+is recorded `cancelled`, never `timed_out`, so a suite that hangs, the worst
+flake there is, was invisible); "The job was not acquired by Runner of type
+hosted even after multiple attempts" is a job never given a runner, no
+failure as nothing of the tree ran, but it drops a merge group, so it is
+counted on a line of its own and never among "without a fixing commit";
+"The run was canceled by @<login>." (the lander's cancellation of a dropped
+group) or a superseded run is cancelled from outside and counts for nothing.
+A cancelled job with none of these (annotations gone, the call refused) is
+judged as no failure and listed as unread, so that silence is no reading. A
+pull request that lands inside a train has no later run of its own under its
+queue branch, so a failure of its kind stays "open" for ever: that is the
+rule's limit, and such a row is corrected by hand. A failed call of
+GitHub's API (5xx) is asked again twice, as the cancelled runs' jobs made one
+call in every few likely; a call that still fails (a run's jobs, the list of
+runs) stops the tool with exit code 2 and a line naming it, not a traceback.
 
 A correction by hand is an entry of `CORRECTED_BY_HAND` in the tool, keyed by
 run id and job name, with its date, whose word it is, what fixes the failure
@@ -167,8 +186,15 @@ or an agent's, and adding one needs the owner's word, as a `PERF_ACCEPTED`
 entry does. The row prints as corrected by hand with that text, is counted on
 its own (in the summary line and in `--json`) and is not among "without a
 fixing commit"; an entry naming a run or job that is no failure in the window
-changes nothing. There are two, both of pull request #781 (the owner's word
-of 2026-12-07: "781 elle duzenlenebilir"); #754's row is judged by the rule.
+changes nothing. There are four. Three are of pull request #781 (the owner's word
+of 2026-12-07: "781 elle duzenlenebilir"): its two merge groups of before and
+its Windows job ended by its ten-minute limit (fixed by #784, which gave it
+fifteen, landed in train #787). The fourth is #754's `test (ubuntu-latest)`
+of run 47558659197, `sse::tests::a_waiting_read_stays_listed_past_an_image`
+giving a woken read 2 ms to look, fixed by #757, a pull request of its own,
+so that #754 passing again unchanged reads as a rerun: the owner's word of
+2026-12-07, "Bekleyenleri oneriden devam et", by the recommendation put to
+them.
 The 1.0 plan's budget is none without a fixing commit.
 
 **`ci.yml` runs on a pull request, in the merge queue, twice a day on main
@@ -610,6 +636,45 @@ lists them, `make fuzz TARGET=<name>` runs one; a new parser of untrusted
 bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
 hold to the registry.
+
+*Every tree a statement holds is measured.* `fennecql` and `http` hand
+each statement they read to `trees_held` (`src/targets.rs`), which asks
+`Expr::depth` of the root of every expression tree in it and fails past
+`MAX_EXPR_DEPTH`: however a tree was made -- the parser as it counts, a
+join's terms laid out again, `using`, a query string's pairs -- one past
+the limit is the next reader's overflow ([crates.md](crates.md#limits)),
+found here rather than by a connection's stack. The places are
+`targets::roots`': a `match` of every `Statement` variant with no `_` arm,
+and every struct it holds taken apart with no `..` -- a select and its
+clauses' types, a `lookup` level, a write's `Pick` and its `order` keys, a
+named statement's `Definition`, its `Binding` and its `Webhook`, a call's
+`Args`, a schema, its fields and their index kinds -- so a variant or a
+field the language gains does not compile there until the walk takes its
+tree or names it `_`. Named `_`: a name, a number, a type, an index's
+settings, and a literal's or a parameter's default `Value`, held to a limit
+of its own ([crates.md](crates.md#how-deep-a-value-nests)); the types below
+those are not taken apart. The engine's `Filter`, `Test` and `Chain` are
+made from a statement as it runs, and no statement holds one. An inner
+`get`'s trees are measured within the tree around it, by `Expr::depth`
+through `Select::each_tree`, which names a select's fields one by one in
+fennec-core: so the roots `roots` finds in a select are compared with
+`each_tree`'s, and a clause that walk leaves out fails the first select
+holding one rather than standing unmeasured under an `in`. #781's walk took
+a select, a write's values and its filter, and nothing else: a named
+statement's `check`, its binding's and its hook's condition and its body, a
+call's arguments and claims, and a `set`'s or a `del`'s `order` keys went
+unlooked at, where the parser's own debug assertion stood at each top-level
+expression, so nothing is known to have passed. Each place, #781's too,
+has a test handing it a tree of 513 levels built by hand, one the parser
+would refuse (`targets::tests`), each failing with its place taken out of
+the walk, and a seed and the words reaching it. The walk meets each root
+once and a select's once more, by `each_tree`, the two lists sorted by
+address to be compared: linear in the statement but for that sort, k log k
+in a select of k roots. Over the corpus's 10 280 statements, in the
+fuzz profile without ASan, it takes 59 ns a statement where #781's took 31
+(73 against 48 at another reading, the same difference), and parsing one
+2 675: some 1% more of a `fennecql` run, which parses and walks each text
+twice.
 
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an
