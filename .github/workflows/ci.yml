@@ -1185,7 +1185,11 @@ jobs:
   windows-http:
     name: windows (http)
     runs-on: windows-latest
-    timeout-minutes: 10
+    # Five to six and a half minutes in twelve runs that passed (299 to
+    # 385 s). At ten, one whose checkout alone took 3 min 40 s was ended
+    # in the middle of a suite that was passing, and its merge group
+    # dropped (run 47845073050).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
