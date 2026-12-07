@@ -500,8 +500,8 @@ fennec-http's `audit::open`, `instance::write` (`<t>.instance`),
 `tenants.rs`' `.follows`, `.quota` and an install's `.importing`,
 `Tenants::new`'s directory, `tenant_hooks` (`<t>.hooks`, already `0600`),
 `schedule::hint::write`, the archive's directory, images, `began`,
-segments and a restore's `.restoring` (`fs::copy_private`, `assemble_into`), `backup`'s and
-`unseal`'s `.tmp`, a node archive's root, records and restored directory;
+segments and a restore's `.saving` (`fs::copy_private`, `assemble_into`), `backup`'s `.tmp` and
+`unseal`'s `.saving`, a node archive's root, records and restored directory;
 fennec-cli's `.save` and `fennec key` (already `0600`, made with
 `create_new`). Not data: `fennec types`' TypeScript, written with the
 umask's mode as source code is. The browser's OPFS file is no Unix file;
@@ -655,9 +655,9 @@ close is a write, a mode or a rename landing on a file the link names.
 `began`) hold their side file's name to the handle that wrote it before the
 rename, as `swap_in` does, and `unseal` syncs through that handle, where it
 opened the name again. What still goes by a name, to the same access, and
-SECURITY.md says so: a restore opens its `.restoring` again to check and
+SECURITY.md says so: a restore opens its `.saving` again to check and
 fork it (`fs::open`, which resolves a link there) and renames it in after
-the checkpoint renamed its own image there, and `unseal` reads its `.tmp`
+the checkpoint renamed its own image there, and `unseal` reads its `.saving`
 again to check it (`fs::open_read_only`), each held to the handle that
 wrote it just before the open, so a link put there in that moment is
 followed. Closing the restore's takes an open of a database over a handle,
@@ -695,7 +695,7 @@ over a file takes that file's permission bits before the rename
 name a link could have moved): `swap_in` for a checkpoint, a compact under
 the lock or beside it and a replica's image (the handle that wrote the
 image, the one the sink appends through after), `Archive::restore` (on
-the handle `assemble_into` wrote `.restoring` through, before its
+the handle `assemble_into` wrote `.saving` through, before its
 checkpoint carries the mode on), `backup` and `unseal` into a file, `.save`,
 a tenant's records and `<t>.hooks`, the hint. A small record takes it as it
 is made (`fs::create_like`), before a byte is written; an image as long as a

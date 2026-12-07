@@ -838,7 +838,7 @@ that brought it (only `fennec key`'s file and 0.2.0's hook secrets were
 `0600`). *Not defended*: a file 0.2.0 or before made, or one its
 operator widened, keeps its mode; a user who may write the directory a
 database is in, trusted as one who may replace the database: a restore
-opens its `.restoring` again by name and renames it in after its
+opens its `.saving` again by name and renames it in after its
 checkpoint, and other side files are renamed in by their name, unheld to
 their writer's handle (a tenant's records, its hook secrets, a schedule's
 hint, the shell's database rewrite:

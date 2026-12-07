@@ -736,9 +736,8 @@ sealed with a key file or not, and are taken by the bundled shell:
   put in place with `link`, which fails if the name is taken (on a disk without
   hard links, exFAT or FAT32, a copy with `COPYFILE_EXCL`, fsynced before it is
   said to be done): never over a file. **A folder, not a name:** the shell
-  writes beside its output too (`<out>.restoring`, `<out>.compacting`, its
-  lock), with the extension cut, so two restores to one name, each given a
-  name of its own, shared those and broke each other; the folder goes whole
+  writes beside its output too (`<out>.saving`, `<out>.saving.compacting`,
+  its lock), so two restores to one name shared those and broke each other; the folder goes whole
   once the restore ends, however it ends. Two restores to one name also wait
   for each other in the app, so the second finds the first's file and is
   refused, and the Restore button is off while one runs

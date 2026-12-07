@@ -101,7 +101,7 @@ test("two restores to one name at once: one makes the file, the other is refused
 	const archive = { dir: join(work, "backups", "twice"), keyFile: null };
 	assert.ok((await takeBackup(nodeRun, { local: server.local, replicationToken: server.replicationToken! }, archive)).ok);
 	const dest = join(work, "twice-restored.fennec");
-	// The shell writes beside its output (`<out>.restoring`, `<out>.compacting`, its lock): two restores
+	// The shell writes beside its output (`<out>.saving`, `<out>.saving.compacting`, its lock): two restores
 	// given one name's scratch broke each other; each now writes in a folder of its own.
 	const both = await Promise.all([restoreArchive(nodeRun, archive, null, dest), restoreArchive(nodeRun, archive, null, dest), restoreArchive(nodeRun, archive, null, dest)]);
 	assert.equal(both.filter((r) => r.ok).length, 1, JSON.stringify(both));

@@ -433,8 +433,8 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
   nothing of a file another user owns; a copy made elsewhere
   with other modes; a user who may write the directory a database is in,
   trusted with its files as one who may remove or replace the database
-  itself: a restore opens its `.restoring` there again by its name,
-  checkpoints it and renames it in, and `fennec unseal` reads its `.tmp`
+  itself: a restore opens its `.saving` there again by its name,
+  checkpoints it and renames it in, and `fennec unseal` reads its `.saving`
   so, each held to the file it wrote just before it opens it again, a link
   put there after that check followed -- for a restore, the file the link
   names opened, checkpointed and renamed in; and what the

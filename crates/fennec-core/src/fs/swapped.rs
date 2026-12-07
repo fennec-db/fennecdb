@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 /// What a swap renames into a database's place, of [`LEFT_BESIDE`]: a
 /// follower's image (`Sink::image_side`), a rewrite's (`rewrite_with`), a
-/// compact's or an index's (`Sink::side`) and a `.save`'s (fennec-cli).
+/// compact's or an index's (`Sink::side`) and a `.save`'s (fennec-cli) or
+/// a restore's (fennec-http's `Archive::restore`, `unseal`).
 /// The scratch `.sorting` a compact sorts through is no image, and no swap
 /// renames it in.
 const SWAPPED_IN: [&str; 4] = ["taking", "compacting", "beside", "saving"];
