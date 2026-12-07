@@ -5630,6 +5630,7 @@ impl Parser {
     /// An operand `k` levels under here, read by `read` in a scope of its
     /// own: what follows an operator whose `k` nodes [`Parser::sink`]
     /// built over what came before it.
+    #[inline(never)]
     fn under(&mut self, k: usize, read: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
         self.depth += k;
         let outer = self.scope();
@@ -5637,6 +5638,16 @@ impl Parser {
         self.close(outer);
         self.depth -= k;
         out
+    }
+
+    /// An operator's `k` nodes over what came before it
+    /// ([`Parser::sink`]), and what follows it read under them
+    /// ([`Parser::under`]): one call where a binary operator is read, so
+    /// that each holds a call and not the two inlined.
+    #[inline(never)]
+    fn over(&mut self, k: usize, read: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
+        self.sink(k)?;
+        self.under(k, read)
     }
 
     fn expr(&mut self) -> Result<Expr> {
@@ -5672,8 +5683,7 @@ impl Parser {
     fn or_expr(&mut self) -> Result<Expr> {
         let mut left = self.and_expr()?;
         while self.eat_kw("or") {
-            self.sink(1)?;
-            let right = self.under(1, Self::and_expr)?;
+            let right = self.over(1, Self::and_expr)?;
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -5682,8 +5692,7 @@ impl Parser {
     fn and_expr(&mut self) -> Result<Expr> {
         let mut left = self.not_expr()?;
         while self.eat_kw("and") {
-            self.sink(1)?;
-            let right = self.under(1, Self::not_expr)?;
+            let right = self.over(1, Self::not_expr)?;
             left = Expr::And(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -5754,8 +5763,7 @@ impl Parser {
     #[inline(never)]
     fn compared(&mut self, at: usize, lq: bool, left: Expr, op: Option<CmpOp>) -> Result<Expr> {
         let Some(op) = op else {
-            self.sink(1)?;
-            let right = self.under(1, Self::arith)?;
+            let right = self.over(1, Self::arith)?;
             if lq && fixed(&right) {
                 return Err(self.quoted(at));
             }
@@ -5786,8 +5794,7 @@ impl Parser {
             }
         }
         let r = self.i;
-        self.sink(1)?;
-        let right = self.under(1, Self::arith)?;
+        let right = self.over(1, Self::arith)?;
         if lq && fixed(&right) {
             return Err(self.quoted(at));
         }
@@ -5980,8 +5987,7 @@ impl Parser {
         // under both, and what follows the word is read under them.
         let neg = negated as usize;
         let e = if self.eat_kw("has") {
-            self.sink(1)?;
-            let right = self.under(1, Self::arith)?;
+            let right = self.over(1, Self::arith)?;
             if lq && fixed(&right) {
                 return Err(self.quoted(at));
             }
@@ -6008,8 +6014,7 @@ impl Parser {
                 Tok::Ident(w) => w.to_ascii_lowercase(),
                 _ => String::new(),
             };
-            self.sink(1 + neg)?;
-            let mut args = vec![left, self.under(1 + neg, Self::arith)?];
+            let mut args = vec![left, self.over(1 + neg, Self::arith)?];
             if self.eat_kw("escape") {
                 args.push(self.under(1 + neg, Self::arith)?);
             }
@@ -6021,8 +6026,7 @@ impl Parser {
             // SQL's bounds are both in: `>= low and <= high`, the `and`
             // its own before the boolean's, an operand on each side: two
             // nodes over `left`, the `and` and a comparison.
-            self.sink(2 + neg)?;
-            let low = self.under(2 + neg, Self::arith)?;
+            let low = self.over(2 + neg, Self::arith)?;
             self.expect_kw("and")?;
             let high = self.under(2 + neg, Self::arith)?;
             if lq && fixed(&low) && fixed(&high) {
@@ -6054,8 +6058,7 @@ impl Parser {
             // a value, as those do.
             let e = if self.eat_kw("distinct") {
                 self.expect_kw("from")?;
-                self.sink(1)?;
-                let right = self.under(1, Self::arith)?;
+                let right = self.over(1, Self::arith)?;
                 let op = if negated { CmpOp::Eq } else { CmpOp::Ne };
                 return Ok(Expr::Cmp(op, Box::new(left), Box::new(right)));
             } else if self.peek_kw("true") || self.peek_kw("false") {
@@ -6242,11 +6245,14 @@ impl Parser {
                 _ => return Ok(left),
             };
             self.skip();
-            self.sink(1)?;
-            let right = match product {
-                true => self.under(1, Self::operand)?,
-                false => self.under(1, Self::product)?,
-            };
+            let right = self.over(
+                1,
+                if product {
+                    Self::operand
+                } else {
+                    Self::product
+                },
+            )?;
             left = Expr::Arith(op, Box::new(left), Box::new(right));
         }
     }
@@ -6375,8 +6381,14 @@ impl Parser {
         {
             self.i += 2;
             self.expect_kw("where")?;
-            // The `case` stands between the call and its argument, and the
-            // condition is read beside the argument, under it.
+            // The `case` stands between the call and its argument: what
+            // was read under the call goes a level down -- the deepest
+            // level this scope found, one more -- and the condition is read
+            // beside the argument, under the `case`.
+            let under = self.peak + 1;
+            if under > MAX_EXPR_DEPTH {
+                return Err(self.error(&TOO_DEEP));
+            }
             let k = 1 + matches!(args.first(), Some(Expr::Call(d, _)) if d == "distinct") as usize;
             self.depth += k;
             let when = self.expr();
@@ -6392,16 +6404,7 @@ impl Parser {
                 }
                 Some(x) => vec![case(x)],
             };
-            // What was read under the call went a level down: the call
-            // measured whole, the one walk of a tree the parser makes, of a
-            // clause seldom written.
-            let e = Expr::Call(name, args);
-            let p = self.depth.saturating_sub(1) + e.depth();
-            if p > MAX_EXPR_DEPTH {
-                return Err(self.error(&TOO_DEEP));
-            }
-            self.peak = self.peak.max(p);
-            return Ok(e);
+            self.peak = self.peak.max(under);
         }
         Ok(Expr::Call(name, args))
     }

@@ -206,29 +206,16 @@ impl Expr {
     /// [`Expr::depth`], or `room` where it is deeper: no node more than
     /// `room` down is looked at.
     pub fn depth_within(&self, room: usize) -> usize {
-        if room == 0 {
+        if room == 0 || matches!(self, Expr::Field(_) | Expr::Lit(_) | Expr::Param(_)) {
             return 0;
         }
-        let r = room - 1;
-        1 + match self {
-            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => return 0,
-            Expr::And(a, b)
-            | Expr::Or(a, b)
-            | Expr::Cmp(_, a, b)
-            | Expr::Like(a, b)
-            | Expr::Has(a, b)
-            | Expr::Arith(_, a, b) => a.depth_within(r).max(b.depth_within(r)),
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) => a.depth_within(r),
-            Expr::In(a, items) => items
-                .iter()
-                .fold(a.depth_within(r), |d, i| d.max(i.depth_within(r))),
-            Expr::InSelect(a, sel) => {
-                let mut d = a.depth_within(r);
-                sel.each_tree(&mut |e| d = d.max(e.depth_within(r)));
-                d
-            }
-            Expr::Call(_, args) => args.iter().fold(0, |d, a| d.max(a.depth_within(r))),
+        let mut d = 0;
+        let mut deeper = |e: &Expr| d = d.max(e.depth_within(room - 1));
+        self.each_child(&mut deeper);
+        if let Expr::InSelect(_, sel) = self {
+            sel.each_tree(&mut deeper);
         }
+        1 + d
     }
 
     /// Collects the field names used in the expression (for the planner).
@@ -1138,6 +1125,27 @@ impl Expr {
 /// row by row: its filter, list, keys, `having` and `order`. Plain loops
 /// over one function: iterators chained into one walk were 8 KB of the
 /// browser module, each adapter a type of its own.
+/// [`Select::each_tree`] over what a select and a `lookup` level both
+/// hold, in one copy for both.
+fn level_trees<'a>(
+    filter: &'a Option<Expr>,
+    columns: &'a [Column],
+    group: &'a [Expr],
+    having: &'a Option<Expr>,
+    order: &'a [Sort],
+    f: &mut dyn FnMut(&'a Expr),
+) {
+    for e in [filter, having].into_iter().flatten().chain(group) {
+        f(e);
+    }
+    for c in columns {
+        f(&c.expr);
+    }
+    for e in order.iter().filter_map(|o| o.expr.as_ref()) {
+        f(e);
+    }
+}
+
 fn listed_held(
     filter: &Option<Expr>,
     columns: &[Column],
@@ -1146,21 +1154,14 @@ fn listed_held(
     order: &[Sort],
     params: &[Value],
 ) -> Result<()> {
-    for e in [filter, having].into_iter().flatten() {
-        e.lists_held(params)?;
-    }
-    for e in group {
-        e.lists_held(params)?;
-    }
-    for c in columns {
-        c.expr.lists_held(params)?;
-    }
-    for s in order {
-        if let Some(e) = &s.expr {
-            e.lists_held(params)?;
+    // The first refusal, in the order the trees are walked.
+    let mut held = Ok(());
+    level_trees(filter, columns, group, having, order, &mut |e| {
+        if held.is_ok() {
+            held = e.lists_held(params);
         }
-    }
-    Ok(())
+    });
+    held
 }
 
 impl Select {
@@ -1169,17 +1170,6 @@ impl Select {
     /// is under them, an inner `get`'s among it: what [`Expr::depth`]
     /// measures an inner `get` by, and `named`'s walk of a statement.
     pub fn each_tree<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
-        self.filter.iter().for_each(&mut *f);
-        self.having.iter().for_each(&mut *f);
-        self.group.iter().for_each(&mut *f);
-        self.aggregate
-            .iter()
-            .chain(&self.computed)
-            .for_each(|c| f(&c.expr));
-        self.order
-            .iter()
-            .filter_map(|o| o.expr.as_ref())
-            .for_each(&mut *f);
         if let Some(n) = &self.near {
             f(&n.vector);
         }
@@ -1189,18 +1179,21 @@ impl Select {
         if let Some(r) = &self.rerank {
             f(&r.vector);
         }
-        self.marks.iter().flat_map(|m| &m.args).for_each(&mut *f);
-        self.facets
-            .iter()
-            .filter_map(|x| x.rest.as_ref().and_then(Option::as_ref))
-            .for_each(&mut *f);
-        for l in self.lookup.iter().flat_map(Lookup::chain) {
-            l.filter.iter().for_each(&mut *f);
-            l.list_exprs().for_each(&mut *f);
-            l.order
-                .iter()
-                .filter_map(|o| o.expr.as_ref())
-                .for_each(&mut *f);
+        for e in self.marks.iter().flat_map(|m| &m.args) {
+            f(e);
+        }
+        for x in &self.facets {
+            if let Some(Some(e)) = &x.rest {
+                f(e);
+            }
+        }
+        let (computed, a) = (&self.computed, &self.aggregate);
+        level_trees(&self.filter, a, &self.group, &self.having, &self.order, f);
+        level_trees(&None, computed, &[], &None, &[], f);
+        let mut level = self.lookup.as_ref();
+        while let Some(l) = level {
+            level_trees(&l.filter, &l.aggregate, &l.group, &l.having, &l.order, f);
+            level = l.next.as_deref();
         }
     }
 
