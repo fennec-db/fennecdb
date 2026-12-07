@@ -455,12 +455,18 @@ fennec restore /backups/archive before.fennec --to-change 41873
     href="shell.html#half-done">what each line says</a>), the side files
     kept until you remove them or give <code>--force</code>.</li>
   <li>A <b>restore writes its file beside the name</b>, as
-    <code>&lt;file&gt;.saving</code>, and renames it into place once it is
-    whole and synced. A power cut in that rename that leaves the name gone
-    leaves the restored file there, and the database's next open — the
-    shell's, a server's start — renames it into place and says so
-    (<code>out.fennec.saving: renamed to out.fennec, which was not there: …</code>);
-    cut while it was written, it is refused as part of an image, and
+    <code>&lt;file&gt;.restoring</code>, renames it to
+    <code>&lt;file&gt;.saving</code> once it is done — forked, checkpointed
+    and synced — and renames that into place. A power cut in the last rename
+    that leaves the name gone leaves the restored file at
+    <code>.saving</code>, and the database's next open — the shell's, a
+    server's start — renames it into place and says so
+    (<code>out.fennec.saving: renamed to out.fennec, which was not there: …</code>).
+    A restore killed, cut or failed before it was done leaves
+    <code>.restoring</code>, which reads whole long before the restore is
+    done and is never taken in: beside a name gone the open refuses it
+    (<code>out.fennec.restoring (…): a restore's file, cut before it was done:
+    never renamed in</code>), a server does not start on it, and
     <code>fennec restore … --force</code> runs the restore again. A
     backup's file is written as <code>&lt;stem&gt;.tmp</code> and renamed:
     cut there, run the backup again, or rename the <code>.tmp</code>.</li>

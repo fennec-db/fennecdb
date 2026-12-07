@@ -18,7 +18,7 @@
 // restore beside the new file (`mkdtemp`), and the result is put in place with
 // `link`, which fails if the name is taken: no check-then-write window. A
 // folder and not a name of its own: the shell writes beside its output too
-// (`<out>.saving`, `<out>.saving.compacting`, the lock), and a unique name it
+// (`<out>.restoring`, `<out>.saving`, the lock), and a unique name it
 // replaced the end of was shared by two restores to one name, which broke each
 // other. Removing the folder takes all of it. Pure but for the file system and
 // the runner it is handed (Bun's in the app, Node's in test/backups.test.ts,

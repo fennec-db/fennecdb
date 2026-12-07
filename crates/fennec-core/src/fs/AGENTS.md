@@ -27,10 +27,12 @@ made: an import or a node's create that fails after it takes nothing back
 whole and why not, making and removing nothing; one finding its file pays
 nothing for it. Whatever else would put a file at a database's name meets
 that state first, under the file's lock: a node's create, install and
-promotion, `restore` and `backup` without `--force`, `restore --tenants`
--- an image that reads whole the database there, what a refusal kept kept
-and the caller refused in the open's words; and a restore writes its file
-at `<file>.saving`, a name the open judges, never one it passes over. [Every file is made `0600`, a directory `0700`, by the call
+promotion, `restore` and `backup` without `--force`, `restore --tenants`,
+`.save` -- an image that reads whole the database there, what a refusal
+kept kept and the caller refused in the open's words. A file that reads
+whole long before it is done is never written at a swap's name: a
+restore's is written at `<file>.restoring`, which the open of a name gone
+refuses and never takes in, and renamed to `<file>.saving` once done. [Every file is made `0600`, a directory `0700`, by the call
 that makes it](../../../../docs/design/durability.md#files-modes)
 (`fs::private`), never narrowed after; a log made takes its database's
 mode and a lock its writers' bits, a group's only in its group

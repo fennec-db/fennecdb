@@ -36,7 +36,12 @@ use crate::error::Result;
 /// leaves passes only with its head patched before its writer's sync -- a
 /// follower's `.taking`, whose head comes whole off its primary, cut at the
 /// image's end before its follow record -- never a `.beside` or a
-/// `.compacting`, whose writer patches the head last, under the lock.
+/// `.compacting`, whose writer patches the head last, under the lock. A
+/// restore's file passes from its archive image's last byte on, a record a
+/// write after it: written at `.saving` from the start, a restore killed as
+/// it wrote was taken in as the database (#782's review), so it is written
+/// at `.restoring`, which the open never takes in, and is at `.saving` only
+/// once it is done.
 /// Read a window at a time, a
 /// record's sum over a mebibyte at most at once: nothing of a large image
 /// is held in memory.
