@@ -208,8 +208,15 @@ impl Expr {
         if room == 0 || matches!(self, Expr::Field(_) | Expr::Lit(_) | Expr::Param(_)) {
             return 0;
         }
+        // A leaf under it is asked nothing: most of a filter's nodes are
+        // leaves, and a call each was most of a small tree's walk -- the
+        // one a scoped token's write makes of its rules and its filter.
         let mut d = 0;
-        let mut deeper = |e: &Expr| d = d.max(e.depth_within(room - 1));
+        let mut deeper = |e: &Expr| {
+            if !matches!(e, Expr::Field(_) | Expr::Lit(_) | Expr::Param(_)) {
+                d = d.max(e.depth_within(room - 1));
+            }
+        };
         self.each_child(&mut deeper);
         if let Expr::InSelect(_, sel) = self {
             sel.each_tree(&mut deeper);
