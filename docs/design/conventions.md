@@ -174,10 +174,10 @@ A cancelled job with none of these (annotations gone, the call refused) is
 judged as no failure and listed as unread, so that silence is no reading. A
 pull request that lands inside a train has no later run of its own under its
 queue branch, so a failure of its kind stays "open" for ever: that is the
-rule's limit, and such a row is corrected by hand. A failed call of GitHub's API (5xx) is asked
-again twice, as the cancelled runs' jobs made one call in every few likely;
-a run whose jobs cannot be read after that stops the tool with exit code 2,
-naming the run, not a traceback.
+rule's limit, and such a row is corrected by hand. A failed call of
+GitHub's API (5xx) is asked again twice, as the cancelled runs' jobs made one
+call in every few likely; a call that still fails (a run's jobs, the list of
+runs) stops the tool with exit code 2 and a line naming it, not a traceback.
 
 A correction by hand is an entry of `CORRECTED_BY_HAND` in the tool, keyed by
 run id and job name, with its date, whose word it is, what fixes the failure

@@ -372,6 +372,27 @@ class Case(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("jobs never given a runner 1", buf.getvalue())
 
+    def test_a_list_of_runs_that_cannot_be_read_stops_with_exit_2_not_a_traceback(self):
+        import contextlib
+        import io
+        import sys
+
+        class Down(Recorded):
+            def gh(self, *args):
+                if args[:2] == ("run", "list"):
+                    raise RuntimeError("gh run list: HTTP 502")
+                return super().gh(*args)
+        self.use(Down({"push": [], "merge_group": []}))
+        saved, sys.argv = sys.argv, ["ci_flakes"]
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = cf.main()
+        finally:
+            sys.argv = saved
+        self.assertEqual(rc, 2)
+        self.assertIn("HTTP 502", err.getvalue())
+
     def test_a_run_whose_jobs_cannot_be_read_stops_with_its_id_and_exit_2(self):
         import contextlib
         import io

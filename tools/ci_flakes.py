@@ -364,8 +364,9 @@ def main():
     a = ap.parse_args()
     try:
         window, rows, notes = ledger(a.repo, a.n)
-    except Unreadable as e:
-        print(f"ci_flakes: {e}; the ledger is not read (GitHub's API is failing: try again later)",
+    except (Unreadable, RuntimeError) as e:
+        # RuntimeError: the list of runs itself (or a call outside a run's jobs) failed
+        print(f"ci_flakes: {str(e)[:300]}; the ledger is not read (GitHub's API is failing: try again later)",
               file=sys.stderr)
         return 2
     no_runner = [x for x in notes if x["kind"] == "no runner"]
