@@ -146,24 +146,11 @@ workspace script's run kept from other bytes refused.
 ## Limits
 
 **Limits error, they do not truncate.** `near`, `match` and `fuse` rankings
-cap at 10 000 rows (`limit + offset`), expression depth at 512 levels, a
+cap at 10 000 rows (`limit + offset`), an expression tree at 512 levels, a
 `lookup` chain at 8, an `in (get ...)` at 100 000 values and 4 levels and
 an `in $n` parameter's list at the inner `get`'s 100 000 values
 (`query::param_list`); all of them return a query error, because a
-silently cut result is a wrong answer believed right. A statement is one
-`explain` deep: the word after `explain` is read by the function that read
-it, so `explain explain ...` went a frame of the stack down a word with no
-count held, and 2 047 of them -- 16 KiB of text -- overflowed it under
-ASan (fuzz-smoke, on the seeds #778's tests added). On the 8 MiB a
-connection's thread is given, a release build read 2 000 of them and
-refused, and ended at 3 000, 24 KiB of text: "stack overflow, aborting",
-no panic a connection unwinds from, the process gone on one request
-(macOS arm64, a thread of 8 MiB over the parser as it was). The second `explain` is refused before the call, in the
-words it was refused in after it (`` `explain` takes a `get` or `select` ``),
-at its own position where it was the text's end
-(`parser::tests::an_explain_of_an_explain_is_refused_before_the_parser_calls_itself`,
-the fuzzer's bytes among its texts; 2 000 000 of them, 16 MB, refused on
-that stack); nothing else in `Parser::statement` calls it again. A `match` beside
+silently cut result is a wrong answer believed right. A `match` beside
 `order`, `count` or an aggregate ranks nothing and keeps no ceiling of its
 own: a count answers no rows, and a page put in order is held to what an
 ordered `get` is ([text.md](text.md#match-as-a-filter)). A value past
@@ -186,6 +173,106 @@ and the range: `1e400` read as an infinity, which JSON writes as `null`,
 and `1e-400` as 0 (`num::read_f64`,
 [vector-search.md](vector-search.md#numbers-in), *Past the range,
 refused*). Full table in `site/content/docs/limits.html`.
+
+*An expression tree is at most 512 levels deep, however it was made*
+(`query::MAX_EXPR_DEPTH`, `Expr::depth`): the nodes on its longest path
+from its root, a field, a value and a parameter none, an inner `get`'s
+trees standing under its `in`. Every reader of a tree recurses down it --
+the parser, `eval`, a filter's binding, `Statement::clone`, `Drop`, every
+walk -- and a stack overflow is no panic a connection unwinds from but
+"fatal runtime error: stack overflow, aborting", the server gone on one
+request. So the limit is on the tree, not on a reader's recursion, and is
+known as the tree is made, refused past it in one set of words, "expression
+too deep: at most 512 levels", a text's with the position where the parser
+stood. The parser counts a node's level as it builds it: a node is a level
+under its parent, a `(` a level of its own for its frames, and an operator
+read after its left operand -- `or`, `and`, `+`, a comparison, `x is not
+null`'s two nodes -- is stacked over what was read before it
+(`Parser::sink`), what follows it read under it (`Parser::under`), each
+scope beginning where an operand does, so what was read since is that
+operand alone. Rejected: a walk of each finished tree, the one way that
+needs nothing of every place a node is built, an O(n) pass more over every
+statement a request reads; the parser walks a tree only where a clause
+rebuilds what it read (`filter (where ...)`, `exists`). What joins terms
+that were apart counts them as it joins them (`AndChain`, refused before a
+node past the room is made, so none is dropped a frame a level): `using`'s
+names, a join's and an `exists`' terms laid out again (`join::joined`), a
+disjunctive facet's (`Select::split_facets`), the query string's pairs and
+`not.`s, read in a loop (`api::condition`, `api::conditions` -- the same
+512, a pair and a `not.` each the level it makes, so no limit of its own),
+and a token's rules ANDed over a caller's filter (`access::and_held`, a
+withheld field's terms checked after `fields::guard`), measured only where
+rules filter rows. What the server ANDs over a tree it checked --
+`@ttl`'s `alive`, a stream's window, a seed page's `id > $1` -- is a fixed
+term no caller grows, two levels at most over it. And the engine's layout of
+an `and` (`engine::Chain`), a chain of tests as long as the `and` has terms
+however few levels they were written in, lays out at most 512 and binds a
+longer one as written.
+
+What it took, found by the reader of #780 (a hunt of every recursion a text
+can drive, its probes kept beside its report, each text through the entry
+it goes in by on a thread of 8 MiB, release, macOS arm64), and a fifth found
+here. The parser counted its own recursion, and gave a chain's count back
+where the chain ended: parentheses around a chain around parentheses added
+their chains, 511 + 510 + ... + 1 = 130 816 levels of `+`, and `get a where
+<that> = 1` of 27 933 bytes was read and ended `Database::query` (16 187 with
+an inner `get` beside it), the parser itself at 114 861 bytes in a `having`
+and 196 921 in a join's `where`, and a 916 747-byte text of `+` and `or` was
+read and its drop aborted; a `check` holding one was read in quadratic time
+(30 688 levels in 7.4 s, its refusal walk asking `expired()` of every node
+again, now once of the root) and a body holding one was stored, then
+"statement `s` is broken" at every call. `using`'s names were folded into a
+chain with no count: 150 000, 300 036 bytes, dropped a frame a level as a
+refusal after them went out. The query string's `not.` was read a call
+each and its pairs folded into a chain: in a request head under 64 KiB,
+14 000 `not.`s ended the routing, 11 000 and 20 000 pairs the statement's
+run -- a read-only caller's, no statement needed. Two limits multiplied: a
+join of nine tables and 511 `and` terms a side laid out as one chain of
+4 590 levels, accepted, `Statement::clone` taking 4 950 KiB of the 8 192.
+And the engine's layout: `(a and b) and (c and d)` nested 16 deep is 65 536
+terms in 786 KB, 33 levels, which its chain of tests made 65 536 deep and
+`Filter::test` ended 8 MiB on. Each is
+now refused in the limit's words or answered, at the sizes that aborted and
+at ten times them, up to 1 MiB of text and a 64 KiB head: the 1.5 MB tree
+of 131 072 terms answers on 8 MiB.
+
+The stack an accepted statement takes, the smallest thread it ends on to
+8 KiB, release, macOS arm64, over a release build of the server's crates
+(`minstack.sh` halving a thread's stack): the parser's deepest per shape --
+511 `(` 1 191 KiB, 511 calls 1 591, 510 `case`s 1 367, 511 `n in (` 1 015,
+511 objects in a `put` 1 351, 170 `n between coalesce(` (three levels a
+nesting) 663 -- and the deepest statement, 8 `lookup`s and 4 inner `get`s
+around 507 calls, 1 639 KiB read and answered, 20% of a connection's 8 MiB
+and under the half this change holds it to; `eval` alone 343 to 375,
+`Statement::clone` 551 to 567, `Drop` and the walkers 23; the query
+string's deepest, 511 `not.`s, 375. The comment had said 750 KiB, its worst
+shape parentheses: the reader of #780 measured 1 061 for them and 1 940 for
+the worst then accepted, 511 `n between f(`, which now takes three levels a
+nesting. The parser's frames grew with the counting: 511 `(` took
+1 063 KiB on this change's base, measured the same way, and take 1 191.
+A debug build needs
+about six times a release's -- 7 399 KiB for 511 `(`, 9 942 for the
+deepest statement -- so its tests run the deepest on 16 MiB, and the
+release bound is `cargo test --release -p fennec-ql deepest`'s
+(`tests::the_deepest_trees_are_answered_on_half_a_connections_stack`).
+
+*A statement is one `explain` deep.* The word after `explain` is read by
+the function that read it, so `explain explain ...` went a frame of the
+stack down a word with no count held: 2 045 of them one after another --
+2 046 in all, in the fuzzer's 16 384 bytes -- overflowed it under ASan
+(fuzz-smoke, on the seeds #778's tests added), and on the 8 MiB a
+connection's thread is given a release build read 2 000 of them and
+refused, and ended at 3 000, 24 005 bytes of text: "stack overflow,
+aborting" (macOS arm64, a thread of 8 MiB over the parser as it was). The
+second `explain` is refused before the call -- in the words the call
+refused it in, `` `explain` takes a `get` or `select` ``, where what
+follows it read as a statement -- at its own position where it was the
+text's end
+(`parser::tests::an_explain_of_an_explain_is_refused_before_the_parser_calls_itself`,
+the fuzzer's bytes among its texts; 2 000 000 of them, 16 MB, refused on
+that stack). The one other way back into `Parser::statement` is a named
+statement's body, through `create`: one level, `create_statement` refusing
+a definition inside a body (`self.def.is_some()` at its top).
 
 *The page is held to the code.* `crates/fennec-core/tests/limits_docs.rs`
 reads the page's table of fixed limits and holds every row to one entry of
