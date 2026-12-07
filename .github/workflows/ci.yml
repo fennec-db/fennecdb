@@ -123,6 +123,16 @@ jobs:
       - name: Only fennec-tls and fennec-bench take dependencies from outside the workspace
         run: python3 tools/deps_check.py
 
+      # docs/design/integrations.md#audit-of-the-published-packages-dependencies:
+      # `npm ci` refuses a lock file whose override is gone, never one that
+      # keeps the copy an override was written to move -- a merge that took
+      # the other side's lock file -- and `npm install --package-lock-only`
+      # leaves that copy where it is.
+      - name: An override a package.json writes is what its lock file holds
+        run: |
+          python3 tools/overrides_check.py
+          python3 tools/test_overrides_check.py
+
       # docs/design/conventions.md#unsafe-code: every unsafe block says why
       # it is sound, clippy's undocumented_unsafe_blocks denied in the root
       # Cargo.toml's [workspace.lints], which a crate takes only by naming
