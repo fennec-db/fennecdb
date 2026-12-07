@@ -22,27 +22,35 @@ const SWAPPED_IN: [&str; 4] = ["taking", "compacting", "beside", "saving"];
 /// file of its own beside it aside, as [`super::remove_left`] leaves them
 /// be): `None` where none does, and the open makes a new database.
 ///
-/// One swap's image alone ([`SWAPPED_IN`]), whole by every record's sum
-/// ([`crate::engine::not_whole`]), is renamed into the file's place and the
+/// The one swap's image that reads whole ([`SWAPPED_IN`],
+/// [`crate::engine::not_whole`] by every record's sum) -- alone, or beside
+/// side files that do not -- is renamed into the file's place and the
 /// rename made durable as a swap makes its own -- the directory synced, on
 /// Windows the file flushed first (`windows::swap`) -- and said
-/// ([`Swept::taken`]). NTFS logs a rename over a file other handles hold
-/// open in two steps, and a power cut between them on a disk that kept the
-/// order of its writes left the database's name gone and a compact's whole
-/// image beside it, every acknowledged write in it, which the open made an
-/// empty database beside and then removed (the Windows power-cut rig, run
-/// 47729852024; docs/design/windows.md, *torn-ntfs-log*). A swap renames
-/// only an image it synced whole, so the image is the database as the swap
-/// made it. A sync log or times beside the name are left to the open after,
+/// ([`Swept::taken`]); what else is beside it is the open's ordinary sweep
+/// after, each removal said. NTFS logs a rename over a file other handles
+/// hold open in two steps, and a power cut between them on a disk that kept
+/// the order of its writes left the database's name gone and a compact's
+/// whole image beside it, every acknowledged write in it, which the open
+/// made an empty database beside and then removed (the Windows power-cut
+/// rig, run 47729852024; docs/design/windows.md, *torn-ntfs-log*). A swap
+/// renames only an image it synced whole, so the image is the database as
+/// the swap made it; and a part beside it is what another writer had not
+/// finished as the cut came -- a compact beside the database writing its
+/// `.beside`, a follower its `.taking`, with no lock held, while a swap
+/// under the lock renamed its own image in -- never renamed, as a part is
+/// never synced whole: refused, as up to #778's edges, the server did not
+/// start. A sync log or times beside the name are left to the open after,
 /// which applies a log and reads times only beside the file they name by
 /// its inode (`synclog`, `times`): the retired file's never, the image's
 /// own where a hand moved the file aside.
 ///
-/// Anything else is refused, naming the file and each side file, nothing
-/// made and nothing removed, for a person to decide: an image that does not
-/// read whole -- which no half swap leaves, so a crash cut it and the file
-/// went by hand -- two images, or a `.sorting` with no image. Made at once,
-/// an empty database stood beside them, and its sweep removed them.
+/// Anything else is refused, naming the file and each side file and
+/// whether it reads whole -- and why not -- so a person told to rename one
+/// knows which, nothing made and nothing removed: no image that reads
+/// whole -- which no half swap leaves, so a crash cut it and the file went
+/// by hand -- two that do, or a `.sorting` with no image. Made at once, an
+/// empty database stood beside them, and its sweep removed them.
 pub fn finish_swap(path: &Path) -> Result<Option<Swept>> {
     let mut left: Vec<(&str, PathBuf, u64)> = Vec::new();
     // One buffer for every name, as `sweep_beside` makes them: where
@@ -65,32 +73,46 @@ pub fn finish_swap(path: &Path) -> Result<Option<Swept>> {
     if left.is_empty() {
         return Ok(None);
     }
-    let mut images = left.iter().filter(|(side, ..)| SWAPPED_IN.contains(side));
-    let why = match (images.next(), images.next()) {
-        (Some((_, at, _)), None) => {
-            // Read through a handle that follows no link, and renamed in
-            // only while the name is still that file's (`still_named`), as
-            // a swap renames the image its writer's handle wrote.
-            let image = super::private_beside(std::fs::OpenOptions::new().read(true)).open(at)?;
-            match not_whole(&image)? {
-                None => return taken_in(image, at, path).map(Some),
-                Some(why) => format!("{} is no image whole: {why}", at.display()),
+    // Each image read whole or not, through a handle that follows no link;
+    // the one that reads whole is renamed in only while the name is still
+    // that file's (`still_named`), as a swap renames the image its writer's
+    // handle wrote. A part's handle is let go of at once: the sweep after
+    // removes it.
+    let mut whole: Option<(File, usize)> = None;
+    let mut wholes = 0;
+    let mut said = Vec::with_capacity(left.len());
+    for (i, (side, at, bytes)) in left.iter().enumerate() {
+        let what = match SWAPPED_IN.contains(side) {
+            false => "a compact's scratch, no image".to_string(),
+            true => {
+                let image =
+                    super::private_beside(std::fs::OpenOptions::new().read(true)).open(at)?;
+                match not_whole(&image)? {
+                    None => {
+                        wholes += 1;
+                        whole.get_or_insert((image, i));
+                        "reads whole".to_string()
+                    }
+                    Some(why) => format!("does not read whole -- {why}"),
+                }
             }
+        };
+        said.push(format!("{} ({bytes} bytes): {what}", at.display()));
+    }
+    let why = match (wholes, whole) {
+        (1, Some((image, i))) => return taken_in(image, &left[i].1, path).map(Some),
+        (0, _) if left.iter().all(|(side, ..)| !SWAPPED_IN.contains(side)) => {
+            "No swap renames a `.sorting` in"
         }
-        (None, _) => "no swap renames a `.sorting` in".to_string(),
-        (Some(_), Some(_)) => "a swap renames one image in, never two".to_string(),
+        (0, _) => "None reads whole, and a swap renames only an image it synced whole",
+        _ => "More than one reads whole, and a swap renames one image in, never two",
     };
-    let sides: Vec<String> = left
-        .iter()
-        .map(|(_, at, bytes)| format!("{} ({bytes} bytes)", at.display()))
-        .collect();
     Err(Error::Corrupt(format!(
-        "{file} is not there, and beside it {sides}: {why}. A swap a cut left half done leaves \
-         only a whole image, so this open made no file there and removed nothing: rename the \
-         image to {file} to open it as the database, or remove what is beside it to begin a new \
-         one",
+        "{file} is not there, and beside it {sides}. {why}, so this open made no file there \
+         and removed nothing: rename the image that is the database to {file} to open it, or \
+         remove what is beside it to begin a new one",
         file = path.display(),
-        sides = sides.join(", "),
+        sides = said.join("; "),
     )))
 }
 
@@ -350,6 +372,138 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// What another writer leaves beside a swap's image where a power cut
+    /// halves the swap's rename: a compact beside the database writing its
+    /// `.beside` -- its head not yet patched, as a writer puts the length
+    /// last -- or a follower streaming its primary's image into `.taking`,
+    /// cut short; each with no lock held, while a swap under the lock
+    /// renamed its own image in. The pairs a swap and another writer can
+    /// leave, each with a compact's `.sorting` and without: the image that
+    /// reads whole is the swap's, taken in, every write there; the parts and
+    /// the scratch file removed after it and said, the open after a plain
+    /// one. Refused before, the server did not start.
+    #[test]
+    fn the_one_image_that_reads_whole_among_parts_is_taken_in() {
+        let d = dir("among-parts");
+        let all = ["one", "two", "three"];
+        let pairs = [
+            ("compacting", "beside"),
+            ("compacting", "taking"),
+            ("beside", "taking"),
+            ("taking", "beside"),
+        ];
+        for (swapped, part) in pairs {
+            for sorting in [false, true] {
+                for (how, open) in OPENS {
+                    let name = format!("{swapped}-{part}-{sorting}-{}", how.replace(' ', "-"));
+                    let path = d.join(format!("{name}.fennec"));
+                    written(&path, &all[..2], &all[2..]);
+                    let image = std::fs::read(&path).unwrap();
+                    let cut = match part {
+                        // A compact's image as it is written: its head says
+                        // no length yet.
+                        "beside" => {
+                            let mut i = image[..image.len() * 2 / 3].to_vec();
+                            i[MAGIC.len() + 9..MAGIC.len() + 17].fill(0);
+                            i
+                        }
+                        // A primary's image as it streams in: its head says
+                        // the whole body, and part of it is there.
+                        _ => image[..image.len() / 2].to_vec(),
+                    };
+                    let at = beside(&path, swapped);
+                    std::fs::rename(&path, &at).unwrap();
+                    let mut sides = vec![(beside(&path, part), cut)];
+                    if sorting {
+                        sides.push((beside(&path, "sorting"), b"sorted records".to_vec()));
+                    }
+                    for (side, bytes) in &sides {
+                        std::fs::write(side, bytes).unwrap();
+                    }
+                    let db = open(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    assert_eq!(rows(&db), all, "{name}: the writes");
+                    let mut said = vec![Swept {
+                        path: at.clone(),
+                        bytes: image.len() as u64,
+                        kept: false,
+                        taken: true,
+                    }];
+                    // The sweep after, in its order.
+                    for s in LEFT_BESIDE {
+                        if let Some((side, bytes)) = sides.iter().find(|(p, _)| *p == beside(&path, s))
+                        {
+                            said.push(Swept {
+                                path: side.clone(),
+                                bytes: bytes.len() as u64,
+                                kept: false,
+                                taken: false,
+                            });
+                        }
+                    }
+                    assert_eq!(db.swept_on_open(), said, "{name}: what it said");
+                    for (side, _) in &sides {
+                        assert!(!side.exists(), "{name}: {} left", side.display());
+                    }
+                    assert!(!at.exists(), "{name}: the image left beside");
+                    drop(db);
+                    let again = open(&path).unwrap();
+                    assert!(again.swept_on_open().is_empty(), "{name}: the open after");
+                    assert_eq!(rows(&again), all, "{name}: the open after");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The state built through the engine, as the review's probe met it: a
+    /// compact beside the database has begun its `.beside`, and a checkpoint
+    /// -- a swap under the lock, `.compacting` renamed over the file -- runs
+    /// while it does (`maintain_with`'s `during`). The cut comes in the
+    /// checkpoint's rename: the name gone, the checkpoint's image at
+    /// `.compacting`, the compact's `.beside` as it stood. The image is taken
+    /// in, every write acknowledged before the cut there, the compact's part
+    /// removed and said.
+    #[cfg(all(any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn a_checkpoint_cut_while_a_compact_beside_wrote_is_finished() {
+        let d = dir("checkpoint-in-compact");
+        let path = d.join("db.fennec");
+        written(&path, &["before"], &["after"]);
+        let db = std::sync::RwLock::new(open(&path).unwrap());
+        let at_cut: std::cell::RefCell<Option<(Vec<u8>, Vec<u8>)>> = Default::default();
+        // Met once the compact has begun its file: its first `during` comes
+        // before, as its graphs are looked at.
+        let compacted = Database::maintain_with(&db, &Statement::Compact(None), &mut || {
+            if at_cut.borrow().is_some() || !beside(&path, "beside").exists() {
+                return;
+            }
+            let mut g = db.write().unwrap();
+            put(&mut g, "meanwhile");
+            g.checkpoint().unwrap();
+            let image = std::fs::read(&path).unwrap();
+            let part = std::fs::read(beside(&path, "beside")).unwrap();
+            *at_cut.borrow_mut() = Some((image, part));
+        });
+        // What the compact answered after is no matter: the cut came first.
+        drop(compacted);
+        drop(db);
+        let (image, part) = at_cut.take().expect("the checkpoint never ran");
+        let mut read = |b: &mut [u8], at: u64| (&image[at as usize..]).read(b);
+        let whole = crate::engine::not_whole(&mut read, image.len()).unwrap();
+        assert_eq!(whole, None, "the checkpoint's image");
+        std::fs::remove_file(&path).unwrap();
+        let (taken, cut) = (beside(&path, "compacting"), beside(&path, "beside"));
+        std::fs::write(&taken, &image).unwrap();
+        std::fs::write(&cut, &part).unwrap();
+        let db = open(&path).unwrap();
+        assert_eq!(rows(&db), ["before", "after", "meanwhile"], "the writes");
+        let said: Vec<_> = db.swept_on_open().iter().map(|s| (s.path.clone(), s.taken)).collect();
+        assert_eq!(said, [(taken.clone(), true), (cut.clone(), false)], "what it said");
+        assert!(!taken.exists() && !cut.exists(), "left beside");
+        drop(db);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     /// The take-in is made durable as a swap's rename is, and held to the
     /// file it read: once the image is renamed in, its directory is synced
     /// -- on Windows the renamed file flushed, then its directory
@@ -404,7 +558,8 @@ mod tests {
     /// which no half swap leaves, as a swap renames only an image it synced
     /// whole: a crash cut it, and the file went by hand -- the open refuses,
     /// naming the file and every side file, and makes no file and removes
-    /// none: a person decides. Before, it made an empty database there and
+    /// none: a person decides, told of each side file whether it reads
+    /// whole and why not. Before, it made an empty database there and
     /// removed them.
     #[test]
     fn a_side_file_not_shown_whole_beside_a_name_gone_is_refused() {
@@ -432,7 +587,7 @@ mod tests {
         };
         // What is beside the name gone: each side file's name and bytes.
         type Left = Vec<(&'static str, Vec<u8>)>;
-        let cases: [(&str, Left, &str); 8] = [
+        let cases: [(&str, Left, &str); 9] = [
             (
                 "cut short",
                 vec![("beside", image[..image.len() / 2].to_vec())],
@@ -465,6 +620,15 @@ mod tests {
                 "never two",
             ),
             (
+                "two images and a part",
+                vec![
+                    ("taking", image[..image.len() / 2].to_vec()),
+                    ("compacting", image.clone()),
+                    ("beside", image.clone()),
+                ],
+                "never two",
+            ),
+            (
                 "a scratch file alone",
                 vec![("sorting", b"sorted records".to_vec())],
                 "`.sorting`",
@@ -489,7 +653,15 @@ mod tests {
                 assert!(e.contains(why), "{what}, {how}: {e}");
                 for (side, bytes) in &left {
                     let at = beside(&path, side);
-                    assert!(e.contains(&at.display().to_string()), "{what}, {how}: {e}");
+                    // Each said whole or not, so a person told to rename
+                    // one knows which.
+                    let verdict = match (*side, bytes == &image) {
+                        ("sorting", _) => "a compact's scratch, no image",
+                        (_, true) => "reads whole",
+                        _ => "does not read whole -- ",
+                    };
+                    let it = format!("{} ({} bytes): {verdict}", at.display(), bytes.len());
+                    assert!(e.contains(&it), "{what}, {how}: {e}");
                     assert_eq!(
                         &std::fs::read(&at).unwrap(),
                         bytes,

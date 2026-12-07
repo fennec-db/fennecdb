@@ -27,6 +27,16 @@ use crate::error::Result;
 /// of two records past it, passed cut at 98 and at 111 and at no other
 /// cut) -- no half swap leaves one, its image synced whole before the
 /// rename, so only a hand does, or a disk that lost what it had synced.
+/// Among several side files, where the one that reads whole is taken in
+/// and the rest are parts (`fs::finish_swap`), the limit takes in no file
+/// the rule of one image did not: a cut that halves a swap's rename leaves
+/// that swap's image, which reads whole, so a part that passes too makes
+/// two, refused; and a hand's leftovers taken in are the one file that
+/// passes, which alone beside the name went in all the same. A part a crash
+/// leaves passes only with its head patched before its writer's sync -- a
+/// follower's `.taking`, whose head comes whole off its primary, cut at the
+/// image's end before its follow record -- never a `.beside` or a
+/// `.compacting`, whose writer patches the head last, under the lock.
 /// Read a window at a time, a
 /// record's sum over a mebibyte at most at once: nothing of a large image
 /// is held in memory.
