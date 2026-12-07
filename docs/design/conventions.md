@@ -156,9 +156,28 @@ such runs were hidden on 2026-12-07: 47558659197 (pr-754, the waiting-read
 flake of `sse.rs`), 47823115806 (pr-781, a test race over a release record's
 inode number) and 47827913229 (pr-781, Windows out of dynamic ports); the
 tool's own 2026-12-07 reading of `failed runs 1 ... without a fixing commit 0`
-was that blindness. A cancellation alone (no job failed) is not counted: an
-open question of the owner's. A failed call of GitHub's API (5xx) is asked
-again twice, as the cancelled runs' jobs made one call in every few likely.
+was that blindness. A job's conclusion `cancelled` is three
+things, told apart by the annotations GitHub wrote on its check run
+(`gh api repos/<repo>/check-runs/<job id>/annotations`, the job's
+`databaseId`), which the owner decided on 2026-12-07 and the tool reads for
+the cancelled jobs of the runs in the window that did not succeed, one call a
+job: "The job has exceeded the maximum execution time of 10m0s" is a job ended
+by its own limit, a failure judged like any other (a job over `timeout-minutes`
+is recorded `cancelled`, never `timed_out`, so a suite that hangs, the worst
+flake there is, was invisible); "The job was not acquired by Runner of type
+hosted even after multiple attempts" is a job never given a runner, no
+failure as nothing of the tree ran, but it drops a merge group, so it is
+counted on a line of its own and never among "without a fixing commit";
+"The run was canceled by @<login>." (the lander's cancellation of a dropped
+group) or a superseded run is cancelled from outside and counts for nothing.
+A cancelled job with none of these (annotations gone, the call refused) is
+judged as no failure and listed as unread, so that silence is no reading. A
+pull request that lands inside a train has no later run of its own under its
+queue branch, so a failure of its kind stays "open" for ever: that is the
+rule's limit, and such a row is corrected by hand. A failed call of
+GitHub's API (5xx) is asked again twice, as the cancelled runs' jobs made one
+call in every few likely; a call that still fails (a run's jobs, the list of
+runs) stops the tool with exit code 2 and a line naming it, not a traceback.
 
 A correction by hand is an entry of `CORRECTED_BY_HAND` in the tool, keyed by
 run id and job name, with its date, whose word it is, what fixes the failure
@@ -167,8 +186,15 @@ or an agent's, and adding one needs the owner's word, as a `PERF_ACCEPTED`
 entry does. The row prints as corrected by hand with that text, is counted on
 its own (in the summary line and in `--json`) and is not among "without a
 fixing commit"; an entry naming a run or job that is no failure in the window
-changes nothing. There are two, both of pull request #781 (the owner's word
-of 2026-12-07: "781 elle duzenlenebilir"); #754's row is judged by the rule.
+changes nothing. There are four. Three are of pull request #781 (the owner's word
+of 2026-12-07: "781 elle duzenlenebilir"): its two merge groups of before and
+its Windows job ended by its ten-minute limit (fixed by #784, which gave it
+fifteen, landed in train #787). The fourth is #754's `test (ubuntu-latest)`
+of run 47558659197, `sse::tests::a_waiting_read_stays_listed_past_an_image`
+giving a woken read 2 ms to look, fixed by #757, a pull request of its own,
+so that #754 passing again unchanged reads as a rerun: the owner's word of
+2026-12-07, "Bekleyenleri oneriden devam et", by the recommendation put to
+them.
 The 1.0 plan's budget is none without a fixing commit.
 
 **`ci.yml` runs on a pull request, in the merge queue, twice a day on main

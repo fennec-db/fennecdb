@@ -24,7 +24,26 @@ lockfile, and one the failing job's area owns (AREAS below: `fmt` and
     schedule run on main that passed the job, a commit on main touched such a file.
   * a failure with no later run to judge by is "open", counted unfixed.
 Every job conclusion but success, skipped and cancelled is a failure
-(timed_out and startup_failure included). A run whose conclusion is
+(timed_out and startup_failure included). A job's conclusion `cancelled`
+covers three things, told apart by the annotations GitHub wrote on its check
+run (the owner decided so on 2026-12-07), read for a cancelled job of a run
+in the window that did not succeed, one call a job:
+  * "The job has exceeded the maximum execution time": ended by its own time
+    limit (a job over `timeout-minutes` is recorded `cancelled`, never
+    `timed_out`). A failure, judged like any other: a suite that hangs is
+    the worst flake there is.
+  * "The job was not acquired by Runner ...": never given a runner, nothing
+    of the tree ran. Not a failure, but it drops a merge group, so it is
+    counted on a line of its own, never among "without a fixing commit".
+  * "The run was canceled by @...", or a superseded run: cancelled from
+    outside, nothing.
+A cancelled job with none of these (an old run whose annotations are gone, an
+API refusal) is not a failure and is listed as unread, so that silence is
+no reading. A run whose jobs cannot be read after the retries stops the tool
+with exit code 2 and the run's id. A pull request that lands inside a train
+has no later run of its own (`pr-N`'s queue branch never passes again), so
+its failure of this kind stays "open" for ever unless corrected by hand.
+A run whose conclusion is
 `cancelled` is read by its jobs: the merge queue's lander cancels a dropped
 group's run once a required check in it failed, to give the runners back, and
 GitHub then records the run as cancelled with that job still `failure`. Such a
@@ -40,8 +59,15 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 NOT_FAILURES = ("success", "skipped", "cancelled", "neutral", None, "")
+
+# What GitHub writes on the check run of a job its conclusion `cancelled`
+# does not tell apart.
+LIMIT = re.compile(r"exceeded the maximum execution time", re.I)
+NO_RUNNER = re.compile(r"was not acquired by Runner", re.I)
+OUTSIDE = re.compile(r"(run|workflow) was cancell?ed by |canceling since a higher priority", re.I)
 
 # The runner's and the actions' own steps, never a step of ours: a test step
 # named "Both sync runners ran every scenario" is not infrastructure.
@@ -89,6 +115,20 @@ CORRECTED_BY_HAND = {
         "fixed_by": "#784 (ci.yml's dynamic port range)",
         "why": "Windows ran out of dynamic ports, an infrastructure limit "
                "the same files of #781 passed over again",
+    },
+    (47845073050, "windows (http)"): {
+        "date": "2026-12-07", "who": "the owner",
+        "fixed_by": "#784 (ci.yml gave the job fifteen minutes), landed in train #787",
+        "why": "the job ended by its ten-minute limit after a checkout of "
+               "3 min 40 s, every test until then passing; #781 landed inside "
+               "the train and has no later run of its own to pass",
+    },
+    (47558659197, "test (ubuntu-latest)"): {
+        "date": "2026-12-07", "who": "the owner, by the recommendation put to them",
+        "fixed_by": "#757 (sse: wait 20 s for a wake that must come, not 2 ms)",
+        "why": "sse::tests::a_waiting_read_stays_listed_past_an_image gave a "
+               "woken read 2 ms to look; #757 is a pull request of its own, "
+               "so #754 passing again unchanged reads as a rerun",
     },
 }
 
@@ -155,21 +195,75 @@ def commit_of(repo, sha):
     return _commits[sha]
 
 
+class Unreadable(Exception):
+    """GitHub would not tell a run's jobs, even after the retries."""
+
+
 def jobs_of(repo, run_id, cache={}):
     key = (repo, run_id)
     if key not in cache:
-        cache[key] = gh("run", "view", str(run_id), "-R", repo, "--json", "jobs")["jobs"]
+        try:
+            cache[key] = gh("run", "view", str(run_id), "-R", repo, "--json", "jobs")["jobs"]
+        except (RuntimeError, TypeError, KeyError, json.JSONDecodeError) as e:
+            raise Unreadable(f"cannot read the jobs of run {run_id}: {e}") from None
     return cache[key]
 
 
+_kinds = {}
+
+
+def cancelled_kind(repo, j):
+    """What a job concluded `cancelled` was, by the annotations on its check
+    run (a job's databaseId is its check run's id): "limit", "no runner",
+    "outside" or "unread" (no annotation says, or the call failed)."""
+    key = (repo, j.get("databaseId"))
+    if key not in _kinds:
+        kind = "unread"
+        try:
+            notes = gh("api", f"repos/{repo}/check-runs/{j['databaseId']}/annotations") or []
+            msgs = [n.get("message") or "" for n in notes]
+            for name, pat in (("limit", LIMIT), ("no runner", NO_RUNNER), ("outside", OUTSIDE)):
+                if any(pat.search(m) for m in msgs):
+                    kind = name
+                    break
+        except (RuntimeError, TypeError, KeyError, json.JSONDecodeError):
+            pass
+        _kinds[key] = kind
+    return _kinds[key]
+
+
 def failed_jobs(repo, run_id):
-    out = []
-    for j in jobs_of(repo, run_id):
+    return [(n, step) for n, step, _ in read_jobs(repo, run_id)[0]]
+
+
+def read_jobs(repo, run_id):
+    """(failed, others): failed is (name, failing step, ended by its limit)
+    for every job that failed or hit its time limit; others is (name, kind)
+    for the cancelled jobs that were never given a runner or whose
+    annotations say nothing."""
+    failed, others = [], []
+    jobs = jobs_of(repo, run_id)
+    # a run the lander cancelled holds some twenty cancelled jobs: their
+    # annotations are asked together, not one after the other (274 calls in
+    # about 8 minutes one by one on 2026-12-07)
+    todo = [j for j in jobs if j["conclusion"] == "cancelled" and (repo, j.get("databaseId")) not in _kinds]
+    if len(todo) > 1:
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda j: cancelled_kind(repo, j), todo))
+    for j in jobs:
+        if j["conclusion"] == "cancelled":
+            kind = cancelled_kind(repo, j)
+            if kind == "limit":
+                steps = [s["name"] for s in j["steps"] if s["conclusion"] == "cancelled"]
+                failed.append((j["name"], steps[0] if steps else "(no step: job-level cancelled)", True))
+            elif kind in ("no runner", "unread"):
+                others.append((j["name"], kind))
+            continue
         if j["conclusion"] in NOT_FAILURES:
             continue
         steps = [s["name"] for s in j["steps"] if s["conclusion"] not in NOT_FAILURES]
-        out.append((j["name"], steps[0] if steps else f"(no step: job-level {j['conclusion']})"))
-    return out
+        failed.append((j["name"], steps[0] if steps else f"(no step: job-level {j['conclusion']})", False))
+    return failed, others
 
 
 def passed_job(repo, run_id, name):
@@ -237,16 +331,19 @@ def ledger(repo, n):
         window.append(r)
     ordered = sorted(window, key=lambda r: r["createdAt"])  # oldest first, for "later"
 
-    rows = []
+    rows, notes = [], []
     for r in window:
         if r["conclusion"] == "success":
             continue
+        failed, others = read_jobs(repo, r["databaseId"])
+        notes += [{"run": r["databaseId"], "event": r["event"], "sha": r["headSha"][:8], "job": n,
+                   "kind": k, "title": r["displayTitle"][:60]} for n, k in others]
         later = [x for x in ordered if x["createdAt"] > r["createdAt"]]
-        for job, step in failed_jobs(repo, r["databaseId"]):
+        for job, step, limit in failed:
             hand = CORRECTED_BY_HAND.get((r["databaseId"], job))
             if hand:
                 verdict = "corrected"
-                by = (f"({hand['who']}'s word of {hand['date']}) fixed by "
+                by = (f"({hand['who']}, {hand['date']}) fixed by "
                       f"{hand['fixed_by']}; {hand['why']}")
             elif r["event"] == "merge_group":
                 verdict, by = merge_group_verdict(repo, r, later, job)
@@ -254,9 +351,9 @@ def ledger(repo, n):
                 verdict, by = push_verdict(repo, r, later, job)
             rows.append({"run": r["databaseId"], "event": r["event"], "title": r["displayTitle"][:60],
                          "sha": r["headSha"][:8], "job": job, "step": step,
-                         "cancelled": r["conclusion"] == "cancelled",
+                         "cancelled": r["conclusion"] == "cancelled", "limit": limit,
                          "infra": bool(INFRA.match(step)), "verdict": verdict, "by": by})
-    return window, rows
+    return window, rows, notes
 
 
 def main():
@@ -265,23 +362,37 @@ def main():
     ap.add_argument("--repo", default="fennec-db/fennecdb")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
-    window, rows = ledger(a.repo, a.n)
+    try:
+        window, rows, notes = ledger(a.repo, a.n)
+    except (Unreadable, RuntimeError) as e:
+        # RuntimeError: the list of runs itself (or a call outside a run's jobs) failed
+        print(f"ci_flakes: {str(e)[:300]}; the ledger is not read (GitHub's API is failing: try again later)",
+              file=sys.stderr)
+        return 2
+    no_runner = [x for x in notes if x["kind"] == "no runner"]
+    unread = [x for x in notes if x["kind"] == "unread"]
 
     if a.json:
-        json.dump(rows, sys.stdout, indent=1)
+        json.dump({"rows": rows, "never_given_a_runner": no_runner, "annotations_unread": unread},
+                  sys.stdout, indent=1)
         print()
         return 0
     print(f"{len(window)} completed ci.yml runs (push and schedule on main, merge_group), "
           f"{window[-1]['createdAt'][:10]} to {window[0]['createdAt'][:10]}" if window else "no runs")
     for x in rows:
         print(f"- {x['event']:11} run {x['run']} {x['sha']} {x['job']!r} step {x['step']!r}"
-              f"{' [infra]' if x['infra'] else ''}{' [run cancelled after]' if x['cancelled'] else ''}: "
+              f"{' [infra]' if x['infra'] else ''}{' [run cancelled after]' if x['cancelled'] else ''}{' [ended by its time limit]' if x['limit'] else ''}: "
               f"{'corrected by hand' if x['verdict'] == 'corrected' else x['verdict']} {x['by']}  ({x['title']})")
     unfixed = [x for x in rows if x["verdict"] in ("unfixed", "open", "unknown")]
     print(f"failed runs {len({x['run'] for x in rows})}, failed jobs {len(rows)}, "
           f"fixed by a commit {sum(x['verdict'] == 'fixed' for x in rows)}, "
           f"corrected by hand {sum(x['verdict'] == 'corrected' for x in rows)}, "
           f"without a fixing commit {len(unfixed)} (infra steps among them {sum(x['infra'] for x in unfixed)})")
+    print(f"jobs never given a runner {len(no_runner)} (not failures, but each drops a merge group)"
+          + "".join(f"\n  - run {x['run']} {x['sha']} {x['job']!r}" for x in no_runner))
+    if unread:
+        print(f"cancelled jobs whose annotations could not be read {len(unread)} (judged as not failures): "
+              + ", ".join(f"run {x['run']} {x['job']!r}" for x in unread))
     return 1 if unfixed else 0
 
 

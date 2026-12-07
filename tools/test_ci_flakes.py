@@ -22,20 +22,36 @@ def run(id, event, branch, sha, at, conclusion="failure", title="t"):
             "headBranch": branch, "createdAt": at, "event": event, "displayTitle": title}
 
 
-def job(name, conclusion, step=None, step_conclusion="failure"):
+_ids = iter(range(1000, 10**6))
+
+
+def job(name, conclusion, step=None, step_conclusion="failure", id=None):
     steps = [{"name": "Set up job", "conclusion": "success"}]
     if step:
         steps.append({"name": step, "conclusion": step_conclusion})
-    return {"name": name, "conclusion": conclusion, "steps": steps}
+    return {"databaseId": id or next(_ids), "name": name, "conclusion": conclusion, "steps": steps}
+
+
+LIMIT = "The job has exceeded the maximum execution time of 10m0s"
+NO_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
+OUTSIDE = "The run was canceled by @someone."
 
 
 class Recorded:
     """Stands in for cf.gh and cf.gh_lines: answers recorded per request."""
 
-    def __init__(self, runs=None, jobs=None, commits=None):
+    def __init__(self, runs=None, jobs=None, commits=None, notes=None):
         self.runs, self.jobs, self.commits = runs or {}, jobs or {}, commits or {}
+        # job id -> the messages of its check run's annotations; a missing id is a refused call
+        self.notes, self.calls = notes or {}, []
 
     def gh(self, *args):
+        self.calls.append(args)
+        if args[0] == "api" and args[1].endswith("/annotations"):
+            jid = int(args[1].split("/")[-2])
+            if jid not in self.notes:
+                raise RuntimeError("HTTP 404")
+            return [{"message": m, "annotation_level": "failure"} for m in self.notes[jid]]
         if args[0] == "run" and args[1] == "list":
             return self.runs.get(args[args.index("--event") + 1], [])
         if args[0] == "run" and args[1] == "view":
@@ -56,6 +72,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.saved = (cf.gh, cf.gh_lines)
         cf._commits.clear()
+        cf._kinds.clear()
         cf.jobs_of.__defaults__[0].clear()
 
     def tearDown(self):
@@ -76,7 +93,7 @@ class Case(unittest.TestCase):
         jobs = [job("a", "success"), job("b", "skipped"), job("c", "cancelled"),
                 job("d", "timed_out", "Run make test", "cancelled"),
                 job("e", "startup_failure"), job("f", "failure", "Build")]
-        self.use(Recorded(jobs={1: jobs}))
+        self.use(Recorded(jobs={1: jobs}, notes={jobs[2]["databaseId"]: [OUTSIDE]}))
         got = dict(cf.failed_jobs(REPO, 1))
         self.assertEqual(sorted(got), ["d", "e", "f"])
         self.assertEqual(got["f"], "Build")
@@ -177,11 +194,12 @@ class Case(unittest.TestCase):
         jobs = {1: [job("clippy", "failure", "Run cargo clippy"), job("fmt", "cancelled", "Run cargo fmt", "cancelled")],
                 2: later_jobs or [job("clippy", "success")]}
         cf._commits.clear()
-        self.use(Recorded(runs, jobs, {"aaa": ("base1", files_a), "bbb": (base_b, files_b)}))
+        self.use(Recorded(runs, jobs, {"aaa": ("base1", files_a), "bbb": (base_b, files_b)},
+                          {jobs[1][1]["databaseId"]: [OUTSIDE]}))
         return cf.ledger(REPO, 10)
 
     def test_cancelled_group_with_a_failed_job_is_listed_and_fixed_by_a_changed_file(self):
-        window, rows = self.cancelled_group("base1", {"crates/a.rs": "1"}, {"crates/a.rs": "2"})
+        window, rows, _ = self.cancelled_group("base1", {"crates/a.rs": "1"}, {"crates/a.rs": "2"})
         self.assertEqual([r["databaseId"] for r in window], [2, 1])
         # only the failed job: the cancelled `fmt` is no failure
         self.assertEqual([(r["job"], r["verdict"], r["cancelled"]) for r in rows], [("clippy", "fixed", True)])
@@ -203,7 +221,7 @@ class Case(unittest.TestCase):
         jobs = {1: [job("clippy", "success")], 2: [job("clippy", "success"), job("fmt", "cancelled")],
                 3: [job("clippy", "success")]}
         self.use(Recorded(runs, jobs))
-        window, rows = cf.ledger(REPO, 10)
+        window, rows, _ = cf.ledger(REPO, 10)
         self.assertEqual([r["databaseId"] for r in window], [3, 1])
         self.assertEqual(rows, [])
         # and it takes no place of the window's n: n=2 reads past it
@@ -238,6 +256,165 @@ class Case(unittest.TestCase):
             run(1, "merge_group", "gh-readonly-queue/main/pr-7-aaa", "aaa", "2026-11-01T00:00:00Z", "cancelled")]}
         self.use(Recorded(runs, {}))  # a `run view` of run 1 would be a KeyError
         self.assertEqual([r["databaseId"] for r in cf.ledger(REPO, 2)[0]], [3, 2])
+
+    # --- what a cancelled job is, by its check run's annotations ---
+
+    def cancelled_jobs(self, event="merge_group", notes=None, run_conclusion="cancelled"):
+        """One run holding a job per annotation; returns (recorded, ids by name)."""
+        names = {"hung": [LIMIT, "The operation was canceled."], "never": [NO_RUNNER],
+                 "outside": [OUTSIDE, "The operation was canceled."]}
+        jobs = [job(n, "cancelled", "Run make test" if n == "hung" else None, "cancelled") for n in names]
+        branch = "gh-readonly-queue/main/pr-7-aaa" if event == "merge_group" else "main"
+        runs = {"push": [], "merge_group": [], event: [run(1, event, branch, "aaa", "2026-11-01T00:00:00Z", run_conclusion)]}
+        ids = {j["name"]: j["databaseId"] for j in jobs}
+        rec = Recorded(runs, {1: jobs}, {"aaa": ("b", {"crates/a.rs": "1"})},
+                       {ids[n]: m for n, m in names.items()} if notes is None else notes(ids))
+        self.use(rec)
+        return rec, ids
+
+    def test_a_job_over_its_time_limit_is_a_row_judged_by_the_rules(self):
+        rec, ids = self.cancelled_jobs()
+        window, rows, notes = cf.ledger(REPO, 10)
+        self.assertEqual([r["databaseId"] for r in window], [1])
+        self.assertEqual([(r["job"], r["step"], r["limit"], r["verdict"]) for r in rows],
+                         [("hung", "Run make test", True, "open")])
+
+    def test_a_job_over_its_limit_is_fixed_by_a_later_pass_with_a_source_change(self):
+        runs = {"push": [], "merge_group": [
+            run(2, "merge_group", "gh-readonly-queue/main/pr-7-aaa", "bbb", "2026-11-02T00:00:00Z", "success"),
+            run(1, "merge_group", "gh-readonly-queue/main/pr-7-aaa", "aaa", "2026-11-01T00:00:00Z", "cancelled")]}
+        hung = job("clippy", "cancelled", "Run cargo clippy", "cancelled")
+        self.use(Recorded(runs, {1: [hung], 2: [job("clippy", "success")]},
+                          {"aaa": ("b", {"crates/a.rs": "1"}), "bbb": ("b", {"crates/a.rs": "1"})},
+                          {hung["databaseId"]: [LIMIT]}))
+        rows = cf.ledger(REPO, 10)[1]
+        self.assertEqual([(r["verdict"], r["limit"]) for r in rows], [("unfixed", True)])
+
+    def test_a_job_never_given_a_runner_is_counted_on_its_own_and_is_no_row(self):
+        self.cancelled_jobs()
+        notes = cf.ledger(REPO, 10)[2]
+        self.assertEqual([(x["job"], x["kind"]) for x in notes], [("never", "no runner")])
+
+    def test_a_job_cancelled_from_outside_is_nothing(self):
+        self.cancelled_jobs()
+        rows, notes = cf.ledger(REPO, 10)[1:]
+        self.assertNotIn("outside", [r["job"] for r in rows] + [x["job"] for x in notes])
+
+    def test_a_cancelled_job_whose_annotations_cannot_be_read_is_unread_not_a_failure(self):
+        self.cancelled_jobs(notes=lambda ids: {})
+        window, rows, notes = cf.ledger(REPO, 10)
+        # nothing says any of them failed: the run is not in the window at all
+        self.assertEqual((window, rows), ([], []))
+        # but a run that did fail and holds such a job says so
+        runs = {"push": [], "merge_group": [run(1, "merge_group", "gh-readonly-queue/main/pr-7-aaa", "aaa", "2026-11-01T00:00:00Z")]}
+        gone = job("old", "cancelled", None, "cancelled")
+        cf.jobs_of.__defaults__[0].clear()
+        self.use(Recorded(runs, {1: [job("fmt", "failure", "Run cargo fmt"), gone]}, {"aaa": ("b", {})}))
+        notes = cf.ledger(REPO, 10)[2]
+        self.assertEqual([(x["job"], x["kind"]) for x in notes], [("old", "unread")])
+
+    def test_annotations_are_read_for_cancelled_jobs_of_runs_that_did_not_succeed_only(self):
+        runs = {"push": [], "merge_group": [
+            run(2, "merge_group", "gh-readonly-queue/main/pr-8-bbb", "bbb", "2026-11-02T00:00:00Z", "success"),
+            run(1, "merge_group", "gh-readonly-queue/main/pr-7-aaa", "aaa", "2026-11-01T00:00:00Z", "failure")]}
+        a, b, c = job("a", "cancelled"), job("b", "cancelled"), job("c", "failure", "Run cargo fmt")
+        rec = Recorded(runs, {2: [a], 1: [b, c]}, {"aaa": ("b", {})}, {b["databaseId"]: [OUTSIDE]})
+        self.use(rec)
+        cf.ledger(REPO, 10)
+        asked = [x[1] for x in rec.calls if x[0] == "api"]
+        self.assertEqual(asked, [f"repos/{REPO}/check-runs/{b['databaseId']}/annotations"])
+
+    def test_the_summary_says_the_runnerless_jobs_and_the_unread_ones_on_lines_of_their_own(self):
+        import contextlib
+        import io
+        import sys
+        runs = {"push": [], "merge_group": [run(1, "merge_group", "gh-readonly-queue/main/pr-7-aaa", "aaa", "2026-11-01T00:00:00Z")]}
+        never, gone = job("mobile", "cancelled", None, "cancelled"), job("old", "cancelled")
+        hung = job("windows (http)", "cancelled", "Run make test", "cancelled")
+        self.use(Recorded(runs, {1: [never, gone, hung]}, {"aaa": ("b", {})},
+                          {never["databaseId"]: [NO_RUNNER], hung["databaseId"]: [LIMIT]}))
+        for flag in ([], ["--json"]):
+            saved, sys.argv = sys.argv, ["ci_flakes", *flag]
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    rc = cf.main()
+            finally:
+                sys.argv = saved
+            if flag:
+                got = json.loads(buf.getvalue())
+                self.assertEqual([r["job"] for r in got["rows"]], ["windows (http)"])
+                self.assertEqual([x["job"] for x in got["never_given_a_runner"]], ["mobile"])
+                self.assertEqual([x["job"] for x in got["annotations_unread"]], ["old"])
+            else:
+                text = buf.getvalue()
+                self.assertEqual(rc, 1)
+                self.assertIn("[ended by its time limit]", text)
+                self.assertIn("without a fixing commit 1 (infra steps among them 0)", text)
+                self.assertIn("jobs never given a runner 1", text)
+                self.assertIn("'mobile'", text.split("jobs never given a runner")[1])
+                self.assertIn("annotations could not be read 1", text)
+
+    def test_a_run_never_given_a_runner_alone_does_not_fail_the_exit_code(self):
+        import contextlib
+        import io
+        import sys
+        runs = {"push": [], "merge_group": [run(1, "merge_group", "gh-readonly-queue/main/pr-7-aaa", "aaa", "2026-11-01T00:00:00Z")]}
+        never = job("mobile", "cancelled", None, "cancelled")
+        self.use(Recorded(runs, {1: [job("fmt", "success"), never]}, {"aaa": ("b", {})}, {never["databaseId"]: [NO_RUNNER]}))
+        saved, sys.argv = sys.argv, ["ci_flakes"]
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = cf.main()
+        finally:
+            sys.argv = saved
+        self.assertEqual(rc, 0)
+        self.assertIn("jobs never given a runner 1", buf.getvalue())
+
+    def test_a_list_of_runs_that_cannot_be_read_stops_with_exit_2_not_a_traceback(self):
+        import contextlib
+        import io
+        import sys
+
+        class Down(Recorded):
+            def gh(self, *args):
+                if args[:2] == ("run", "list"):
+                    raise RuntimeError("gh run list: HTTP 502")
+                return super().gh(*args)
+        self.use(Down({"push": [], "merge_group": []}))
+        saved, sys.argv = sys.argv, ["ci_flakes"]
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = cf.main()
+        finally:
+            sys.argv = saved
+        self.assertEqual(rc, 2)
+        self.assertIn("HTTP 502", err.getvalue())
+
+    def test_a_run_whose_jobs_cannot_be_read_stops_with_its_id_and_exit_2(self):
+        import contextlib
+        import io
+        import sys
+        runs = {"push": [], "merge_group": [run(41, "merge_group", "gh-readonly-queue/main/pr-7-aaa", "aaa", "2026-11-01T00:00:00Z")]}
+
+        class Down(Recorded):
+            def gh(self, *args):
+                if args[:2] == ("run", "view"):
+                    raise RuntimeError("gh run view 41: HTTP 502")
+                return super().gh(*args)
+        self.use(Down(runs))
+        saved, sys.argv = sys.argv, ["ci_flakes"]
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = cf.main()
+        finally:
+            sys.argv = saved
+        self.assertEqual(rc, 2)
+        self.assertIn("run 41", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
 
     # --- corrections by hand ---
 
@@ -280,11 +457,11 @@ class Case(unittest.TestCase):
         out = self.report(False)
         rc, text = out[False]
         self.assertEqual(rc, 0)
-        self.assertIn("corrected by hand (the owner's word of 2026-12-07) fixed by #1; a race", text)
+        self.assertIn("corrected by hand (the owner, 2026-12-07) fixed by #1; a race", text)
         self.assertIn("corrected by hand 1, without a fixing commit 0", text)
         rc, text = out[True]
         self.assertEqual(rc, 0)
-        rows = json.loads(text)
+        rows = json.loads(text)["rows"]
         self.assertEqual([(r["job"], r["verdict"]) for r in rows], [("clippy", "corrected")])
         self.assertIn("a race", rows[0]["by"])
 
@@ -300,12 +477,17 @@ class Case(unittest.TestCase):
         rows = cf.ledger(REPO, 10)[1]
         self.assertEqual([(r["run"], r["verdict"]) for r in rows if r["run"] == 2], [(2, "unfixed")])
 
-    def test_the_table_holds_the_owners_two_entries_only(self):
+    def test_the_table_holds_the_owners_four_entries_only(self):
         self.assertEqual(sorted(cf.CORRECTED_BY_HAND),
-                         [(47823115806, "test (ubuntu-latest)"), (47827913229, "windows (http)")])
-        for e in cf.CORRECTED_BY_HAND.values():
-            self.assertEqual((e["date"], e["who"]), ("2026-12-07", "the owner"))
+                         [(47558659197, "test (ubuntu-latest)"), (47823115806, "test (ubuntu-latest)"),
+                          (47827913229, "windows (http)"), (47845073050, "windows (http)")])
+        for k, e in cf.CORRECTED_BY_HAND.items():
+            self.assertEqual(e["date"], "2026-12-07")
+            self.assertTrue(e["who"].startswith("the owner"))
             self.assertTrue(e["fixed_by"] and e["why"])
+        self.assertIn("#757", cf.CORRECTED_BY_HAND[(47558659197, "test (ubuntu-latest)")]["fixed_by"])
+        self.assertIn("recommendation", cf.CORRECTED_BY_HAND[(47558659197, "test (ubuntu-latest)")]["who"])
+        self.assertIn("#784", cf.CORRECTED_BY_HAND[(47845073050, "windows (http)")]["fixed_by"])
 
     def test_a_5xx_is_asked_again_and_a_4xx_is_not(self):
         import subprocess
