@@ -6257,13 +6257,15 @@ impl Parser {
     #[inline(never)]
     fn operand(&mut self) -> Result<Expr> {
         // Each `-` a level, the primary read under them all: a number's
-        // fold into it, any other's a node over it.
+        // fold into it, any other's a node over it. The `-`s stand at
+        // `depth` to `depth + minus - 1`, the primary under the last: a
+        // field there is a leaf, a node refused where it stands.
         let mut minus = 0;
         while matches!(self.peek(), Tok::Minus) {
             self.skip();
             minus += 1;
         }
-        if minus > 0 && self.depth + minus > MAX_EXPR_DEPTH {
+        if minus > 0 && self.depth + minus > MAX_EXPR_DEPTH + 1 {
             return Err(self.error(&TOO_DEEP));
         }
         self.depth += minus;

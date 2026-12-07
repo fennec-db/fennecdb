@@ -1110,7 +1110,7 @@ mod tests {
     /// The deepest tree of each shape the parser takes is read and
     /// answered on half a connection's stack, one level more refused. In a
     /// release build half is 4 MiB, the property; a debug build's frames
-    /// are about six times as large, and it is held to 16 MiB, so that a
+    /// are about five and a half times as large, and it is held to 16 MiB, so that a
     /// frame grown a level is seen there too (`cargo test --release -p
     /// fennec-ql deepest` holds the release's).
     #[test]
@@ -1133,6 +1133,7 @@ mod tests {
             ),
             format!("get a where {}", shape("n in (", ")", 511, "1")),
             format!("get a where {}n = 1", "not ".repeat(511)),
+            format!("get a where n = {}n", "- ".repeat(511)),
             format!(
                 "get a where {}",
                 shape("n between coalesce(", ") and 1", 170, "1")
@@ -1155,6 +1156,9 @@ mod tests {
             ),
             format!("get a where {}", shape("n in (", ")", 512, "1")),
             format!("get a where {}n = 1", "not ".repeat(512)),
+            format!("get a where n = {}n", "- ".repeat(512)),
+            format!("get a where n = {}(n)", "- ".repeat(511)),
+            format!("get a where n = {}f(1)", "- ".repeat(511)),
             format!(
                 "get a where {}",
                 shape("n between coalesce(", ") and 1", 171, "1")
