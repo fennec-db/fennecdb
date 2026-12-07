@@ -619,9 +619,19 @@ power_cut() {
             "$SEED-$n" "${AIM_LO:-0}" "$AIM_HI")
         python3 "$HERE/aimed.py" "$VM/state/events-$n.jsonl" "$aim" 10 > "$VM/aim-$n.txt" || true
     fi
-    date +%s.%N > "$VM/cut-$n.time"
-    kill -9 "$(cat "$VM/qemu.pid")"
-    date +%s.%N >> "$VM/cut-$n.time"
+    # hunt-windows-torn: aimed at NTFS's log -- the kill once a write of
+    # many pages there is done and a write after it, no flush between, as
+    # QEMU's trace of this boot shows them (aimlog.py; TRACE with AIM_LOG).
+    rm -f "$VM/cut-$n.time"
+    if [ -n "${AIM_LOG:-}" ] && [ -f "$VM/log-$n.trace" ]; then
+        python3 "$SHARED/aimlog.py" "$VM/log-$n.trace" "$VM/qemu.pid" "$VM/cut-$n.time" "${AIM_LOG_LIMIT:-20}" \
+            > "$VM/aim-$n.txt" 2>&1 || true
+    fi
+    if [ "$(wc -l < "$VM/cut-$n.time" 2>/dev/null || echo 0)" -lt 2 ]; then
+        date +%s.%N > "$VM/cut-$n.time"
+        kill -9 "$(cat "$VM/qemu.pid")"
+        date +%s.%N >> "$VM/cut-$n.time"
+    fi
     qemu_kill
     if [ -s "$VM/aim-$n.txt" ]; then say "AIM cut $n: $(cat "$VM/aim-$n.txt")"; fi
     # The load's threads each stop at their first error, which the cut is.
