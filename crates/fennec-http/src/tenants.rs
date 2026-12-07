@@ -3792,7 +3792,19 @@ mod tests {
         t.db.write().unwrap().checkpoint().unwrap();
         run(&t, "put n {i: 2}");
         drop(t);
-        reg.close_idle(Duration::ZERO);
+        // Waited for until it is closed, not asked once: a warm-up or a
+        // linking slice a write began holds the database a few
+        // milliseconds past the write (`db_in_use`: one round in 1 500
+        // here, 3.5 ms), and a tenant left open answers the create after
+        // "already exists" from the registry, its files never looked at
+        // (CI's Linux runner, once, on #778).
+        let open = || reg.open_tenants().iter().any(|t| t.name == name);
+        let until = Instant::now() + Duration::from_secs(30);
+        while open() {
+            reg.close_idle(Duration::ZERO);
+            assert!(Instant::now() < until, "tenant `{name}` was never closed");
+            std::thread::yield_now();
+        }
         let path = reg.path(name);
         let image = fennec_core::fs::beside(&path, "beside");
         std::fs::rename(&path, &image).unwrap();

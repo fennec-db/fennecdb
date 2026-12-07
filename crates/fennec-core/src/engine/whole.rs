@@ -21,7 +21,13 @@ use crate::error::Result;
 /// only where it is whole. A side file a crash cut short fails it: its
 /// head never patched, its length past the bytes, or a record cut short,
 /// zeroed or stale. An image holding nothing fails too: it cannot be told
-/// from a head whose body a crash took. Read a window at a time, a
+/// from a head whose body a crash took. A side file cut at a record's end
+/// past the body its head names passes: nothing in a file says how many
+/// records followed it (a database of 119 bytes, a checkpoint and a write
+/// of two records past it, passed cut at 98 and at 111 and at no other
+/// cut) -- no half swap leaves one, its image synced whole before the
+/// rename, so only a hand does, or a disk that lost what it had synced.
+/// Read a window at a time, a
 /// record's sum over a mebibyte at most at once: nothing of a large image
 /// is held in memory.
 pub(crate) fn not_whole(
