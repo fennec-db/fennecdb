@@ -377,6 +377,36 @@ fn finished(file: &Path, named: &Path, refused: &mut Vec<PathBuf>) -> bool {
     }
 }
 
+/// [`Tenants::half_swapped`] under the tenant's lock its caller holds:
+/// an install's, which holds it from before its image is taken until its
+/// rename.
+fn half_swapped_held(
+    name: &str,
+    path: &Path,
+    by: &str,
+) -> std::result::Result<Option<fennec_core::fs::Swept>, Refused> {
+    match fennec_core::fs::finish_swap(&fennec_core::fs::resolved(path)) {
+        Ok(None) => Ok(None),
+        Ok(Some(s)) => {
+            crate::log!("tenant {name}: {}", s.said(&path.display()));
+            Ok(Some(s))
+        }
+        Err(e) => Err(Refused(500, format!("could not {by} tenant `{name}`: {e}"))),
+    }
+}
+
+/// What a create or an install answers where it finished the swap a cut
+/// left half done ([`Tenants::half_swapped`]): the tenant is there.
+fn finished_there(name: &str) -> Refused {
+    Refused(
+        409,
+        format!(
+            "tenant `{name}` already exists: its file was gone, and the swap a cut left half \
+             done is finished with its image"
+        ),
+    )
+}
+
 /// A side file [`sweep_left`] found beside `file`, a tenant's, removed as
 /// the tenant's open removes one ([`fennec_core::fs::remove_left`]): kept
 /// where it is a directory, or where a lock file stands beside it -- a
@@ -1394,7 +1424,18 @@ impl Tenants {
         name: &str,
         want: &Expected,
     ) -> std::result::Result<(u64, u64, crate::replication::Heard), Refused> {
-        let t = self.get(name)?;
+        // A copy whose name a power cut left half swapped is met as its
+        // open meets it ([`Self::half_swapped`]): its swap's image finished
+        // and promoted, or what a refusal kept refused in the open's words
+        // (500), which the failing-over router logs -- where "no tenant" sent
+        // the operator to look for a copy never made.
+        let t = match self.get(name) {
+            Err(Refused(404, why)) => match self.half_swapped(name, &self.path(name), "promote")? {
+                Some(_) => self.get(name)?,
+                None => return Err(Refused(404, why)),
+            },
+            t => t?,
+        };
         // A copy that is not its tenant as the primary has it is refused:
         // promoted, a copy that never took its primary's image was an empty
         // primary, and the tenant's rows, whole on its old primary's node,
@@ -1662,7 +1703,9 @@ impl Tenants {
             // swap's image beside it, is met first ([`Self::half_swapped`]):
             // taken by the create's open, it answered as a new tenant with
             // the old one's rows, this put away before it.
-            self.half_swapped(name, &path)?;
+            if self.half_swapped(name, &path, "create")?.is_some() {
+                return Err(finished_there(name));
+            }
             self.put_away(name)?;
             let t = self.open_file(name, &path)?;
             *held = Held::Open(Arc::clone(&t));
@@ -1775,30 +1818,25 @@ impl Tenants {
         })
     }
 
-    /// What a create of `name`, whose file at `path` is gone, meets beside
-    /// it, under the tenant's lock, before anything of the name is put away:
-    /// nothing a swap renames in (`Ok`); a swap's whole image, renamed in as
-    /// a node's start renames it and logged in the open's words, the tenant
-    /// there (409, "already exists", which a router takes as the tenant
-    /// placed); or what an open refuses, kept for a person to decide, 500
-    /// with the open's words ([`fennec_core::fs::finish_swap`]). A create
-    /// pays its lock taken once more and a `lstat` of each side name.
-    fn half_swapped(&self, name: &str, path: &Path) -> std::result::Result<(), Refused> {
+    /// What a create, an install or a promotion of `name` (`by`), whose
+    /// file at `path` is gone, meets beside it, under the tenant's lock,
+    /// before anything of the name is put away or made: nothing a swap
+    /// renames in (`None`); a swap's whole image, renamed in as a node's
+    /// start renames it and logged in the open's words, the tenant there --
+    /// a create and an install answer 409 "already exists" as for any
+    /// tenant there ([`finished_there`]), which a router takes as the tenant
+    /// placed, and a promotion promotes it; or what an open refuses, kept
+    /// for a person to decide, 500 with the open's words
+    /// ([`fennec_core::fs::finish_swap`]). Each pays its lock taken once
+    /// more and a `lstat` of each side name.
+    fn half_swapped(
+        &self,
+        name: &str,
+        path: &Path,
+        by: &str,
+    ) -> std::result::Result<Option<fennec_core::fs::Swept>, Refused> {
         let _held = hold_tenant(name, path)?;
-        match fennec_core::fs::finish_swap(&fennec_core::fs::resolved(path)) {
-            Ok(None) => Ok(()),
-            Ok(Some(s)) => {
-                crate::log!("tenant {name}: {}", s.said(&path.display()));
-                Err(Refused(
-                    409,
-                    format!(
-                        "tenant `{name}` already exists: its file was gone, and the swap a cut \
-                         left half done is finished with its image"
-                    ),
-                ))
-            }
-            Err(e) => Err(Refused(500, format!("could not open tenant `{name}`: {e}"))),
-        }
+        half_swapped_held(name, path, by)
     }
 
     /// Removes `file`, the one an open of tenant `name` at `path` made and
@@ -2651,6 +2689,15 @@ impl Tenants {
         let _held = hold_tenant(name, &path)?;
         if path.exists() {
             return Err(there());
+        }
+        // A name a power cut left half swapped is met as a create meets it
+        // ([`Tenants::half_swapped`]), under the lock held: the swap's
+        // image finished as the tenant there (409), or what an open
+        // refuses kept, the install refused in its words (500). Installed
+        // over by the name alone, the tenant's next open removed what a
+        // refusal had kept for a person -- an image among it.
+        if half_swapped_held(name, &path, "install")?.is_some() {
+            return Err(finished_there(name));
         }
         // Through a link, the file it leads to, as the open writes it, and
         // the image written beside that one: renamed over, the link would
@@ -3849,6 +3896,162 @@ mod tests {
         assert!(why.contains(&part.display().to_string()), "{why}");
         assert_eq!(std::fs::read(&part).unwrap(), &whole[..whole.len() / 2]);
         assert!(!reg.path("beta").exists(), "a file made beside a part");
+        drop(reg);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An install meets a tenant a power cut left half swapped as a create
+    /// meets it: a swap's whole image is the tenant there -- finished, its
+    /// rows there, 409 "already exists", the install's image never written
+    /// -- and what an open refuses, a part or two images that read whole,
+    /// refuses the install in the open's words (500), each side file byte
+    /// for byte, no file made; a node's start after keeps them too. Checked
+    /// by the name alone, the install put its file there and the tenant's
+    /// next open removed what the refusal had kept for a person.
+    #[test]
+    fn an_install_meets_a_tenant_a_cut_left_half_swapped() {
+        let dir = scratch("install-half-swapped");
+        let reg = Tenants::new(&dir).unwrap();
+        let src = reg.create("src").unwrap();
+        run(&src, "create collection n (i int)");
+        run(&src, "put n {i: 7}");
+        drop(src);
+        let installed = reg.export("src").unwrap();
+
+        let image = half_swapped(&reg, "acme");
+        steps_taken();
+        let Err(Refused(status, why)) = reg.import("acme", &installed) else {
+            panic!("installed over a whole image")
+        };
+        assert_eq!(
+            (status, why.contains("already exists")),
+            (409, true),
+            "{why}"
+        );
+        assert!(!image.exists(), "the image left beside the name");
+        assert!(steps_taken().is_empty(), "the install's image written");
+        assert_eq!(count_in(&reg.get("acme").unwrap()), Value::Int(2));
+
+        let whole = {
+            let at = half_swapped(&reg, "beta");
+            let whole = std::fs::read(&at).unwrap();
+            std::fs::remove_file(&at).unwrap();
+            whole
+        };
+        let part = whole[..whole.len() / 2].to_vec();
+        let cases = [
+            ("part", vec![("compacting", part)]),
+            ("two", vec![("beside", whole.clone()), ("compacting", whole)]),
+        ];
+        let kept = |reg: &Tenants| {
+            for (name, left) in &cases {
+                let path = reg.path(name);
+                for (side, bytes) in left {
+                    let at = fennec_core::fs::beside(&path, side);
+                    assert_eq!(&std::fs::read(&at).unwrap(), bytes, "{name}: .{side}");
+                }
+                assert!(!path.exists(), "{name}: a file made");
+                assert!(reg.get(name).is_err(), "{name}: a tenant");
+            }
+        };
+        for (name, left) in &cases {
+            let path = reg.path(name);
+            for (side, bytes) in left {
+                std::fs::write(fennec_core::fs::beside(&path, side), bytes).unwrap();
+            }
+            let Err(Refused(status, why)) = reg.import(name, &installed) else {
+                panic!("{name}: installed beside what an open refuses")
+            };
+            assert_eq!(status, 500, "{name}: {why}");
+            for (side, _) in left {
+                let at = fennec_core::fs::beside(&path, side);
+                assert!(why.contains(&at.display().to_string()), "{name}: {why}");
+            }
+            assert!(
+                !fennec_core::fs::beside(&path, "importing").exists(),
+                "{name}: the install's image left"
+            );
+        }
+        kept(&reg);
+        drop(reg);
+        // A node's start after: the refusal said again, what it kept kept.
+        let reg = Tenants::new(&dir).unwrap();
+        kept(&reg);
+        drop(reg);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A failover onto a node holding what a cut left beside a copy's
+    /// name: the promotion meets it as the copy's open would. A copy's
+    /// whole image -- a follower's `.taking`, put there since the node
+    /// started -- is finished and promoted, its rows there; two images
+    /// that read whole refuse the promotion in the open's words (500),
+    /// which the failing-over router logs as the tenant's, leaving it where
+    /// it was placed -- its newest copy, the old primary's file, untouched
+    /// -- the files byte for byte, nothing made. Before, "no tenant" (404)
+    /// said nothing of what lay beside the name.
+    #[test]
+    fn a_promotion_meets_a_copy_a_cut_left_half_swapped() {
+        let dir = scratch("promote-half-swapped");
+        let reg = replicating(&dir);
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection n (i int)");
+        run(&t, "put n {i: 1}");
+        t.db.write().unwrap().checkpoint().unwrap();
+        drop(t);
+        reg.follow("t", Some("http://127.0.0.1:9")).unwrap();
+        if let Some(f) = reg.get("t").unwrap().repl.as_ref().and_then(|r| r.follower()) {
+            f.halt();
+        }
+        let image = std::fs::read(dir.join("t.fennec")).unwrap();
+        let follows = std::fs::read(dir.join("t.follows")).unwrap();
+        let forced = Expected {
+            force: true,
+            ..Expected::default()
+        };
+        for two in [false, true] {
+            let node = scratch(&format!("promote-half-swapped-{two}"));
+            std::fs::create_dir_all(&node).unwrap();
+            std::fs::write(node.join("t.follows"), &follows).unwrap();
+            let reg = replicating(&node);
+            let path = reg.path("t");
+            let sides: &[&str] = match two {
+                false => &["taking"],
+                true => &["beside", "taking"],
+            };
+            for side in sides {
+                std::fs::write(fennec_core::fs::beside(&path, side), &image).unwrap();
+            }
+            let promoted = reg.promote_as("t", &forced);
+            if let Ok(t) = reg.get("t") {
+                if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+                    f.halt();
+                }
+            }
+            match two {
+                false => {
+                    promoted.unwrap_or_else(|Refused(s, why)| panic!("{s}: {why}"));
+                    let t = reg.get("t").unwrap();
+                    assert!(!t.read().history().following, "promoted");
+                    assert_eq!(count_in(&t), Value::Int(1));
+                    assert!(!fennec_core::fs::beside(&path, "taking").exists());
+                }
+                true => {
+                    let Err(Refused(status, why)) = promoted else {
+                        panic!("promoted beside two images")
+                    };
+                    assert_eq!(status, 500, "{why}");
+                    for side in sides {
+                        let at = fennec_core::fs::beside(&path, side);
+                        assert!(why.contains(&at.display().to_string()), "{why}");
+                        assert_eq!(std::fs::read(&at).unwrap(), image, ".{side}");
+                    }
+                    assert!(!path.exists(), "a file made");
+                }
+            }
+            drop(reg);
+            let _ = std::fs::remove_dir_all(node);
+        }
         drop(reg);
         let _ = std::fs::remove_dir_all(dir);
     }
