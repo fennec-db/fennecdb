@@ -3235,20 +3235,25 @@ mod tests {
         )
         .unwrap();
         let rows = |db: &fennec_core::engine::Database| db.collection("notes").unwrap().store.len();
+        // A name of its own each step: on Windows a name removed may stay
+        // taken while a scanner holds it.
         for from in ["an archive", "a sealed backup"] {
-            let out = dir.join(format!("{}.fennec", from.replace(' ', "-")));
-            let restore = || match from {
-                "an archive" => a.restore(&out, Target::End).map(|_| ()),
-                _ => unseal(&sealed, &key, &out).map(|_| ()),
+            let out = |step: &str| dir.join(format!("{}-{step}.fennec", from.replace(' ', "-")));
+            let restore = |out: &Path| match from {
+                "an archive" => a.restore(out, Target::End).map(|_| ()),
+                _ => unseal(&sealed, &key, out).map(|_| ()),
             };
-            CUT.with(|c| c.set(true));
-            let e = restore().unwrap_err().to_string();
-            assert!(e.contains("cut before the rename"), "{from}: {e}");
-            let side = fennec_core::fs::beside(&out, "saving");
-            let whole = fs::read(&side).unwrap_or_else(|e| panic!("{from}: {e}"));
-            assert!(!out.exists(), "{from}: renamed");
+            let cut = |out: &Path| {
+                CUT.with(|c| c.set(true));
+                let e = restore(out).unwrap_err().to_string();
+                assert!(e.contains("cut before the rename"), "{from}: {e}");
+                assert!(!out.exists(), "{from}: renamed");
+                fennec_core::fs::beside(out, "saving")
+            };
 
-            let db = fennec_core::fs::open(&out).unwrap();
+            let side = cut(&out("cut"));
+            let whole = fs::read(&side).unwrap_or_else(|e| panic!("{from}: {e}"));
+            let db = fennec_core::fs::open(out("cut")).unwrap();
             assert_eq!(rows(&db), 2, "{from}: the rows");
             let said = db.swept_on_open();
             assert!(
@@ -3257,18 +3262,19 @@ mod tests {
             );
             drop(db);
 
-            fs::remove_file(&out).unwrap();
+            let side = cut(&out("part"));
             fs::write(&side, &whole[..whole.len() / 2]).unwrap();
-            let e = fennec_core::fs::open(&out)
+            let e = fennec_core::fs::open(out("part"))
                 .map(|_| ())
                 .unwrap_err()
                 .to_string();
             assert!(e.contains(&side.display().to_string()), "{from}: {e}");
-            assert!(!out.exists(), "{from}: a file made beside a part");
+            assert!(!out("part").exists(), "{from}: a file made beside a part");
 
-            restore().unwrap_or_else(|e| panic!("{from}: {e}"));
+            restore(&out("there")).unwrap_or_else(|e| panic!("{from}: {e}"));
+            let side = fennec_core::fs::beside(&out("there"), "saving");
             fs::write(&side, &whole).unwrap();
-            let db = fennec_core::fs::open(&out).unwrap();
+            let db = fennec_core::fs::open(out("there")).unwrap();
             assert_eq!(rows(&db), 2, "{from}: the file there");
             let said = db.swept_on_open();
             assert!(
