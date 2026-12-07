@@ -227,15 +227,15 @@ mod tests {
     /// the image in and says so, every write there, and the open after is
     /// a plain one. A tool that only looks finds no file and leaves the
     /// image. Without `finish_swap`, each open made an empty database and
-    /// removed the image.
+    /// removed the image. A file of its own each time: on Windows a name
+    /// removed may stay taken while a scanner holds it.
     #[test]
     fn an_open_finishes_a_swap_a_cut_left_half_done() {
         let d = dir("finished");
-        let path = d.join("db.fennec");
         let all = ["one", "two", "three", "four"];
         for side in SWAPPED_IN {
             for (how, open) in OPENS {
-                let _ = std::fs::remove_file(&path);
+                let path = d.join(format!("{side}-{}.fennec", how.replace(' ', "-")));
                 written(&path, &all[..2], &all[2..]);
                 let image = std::fs::read(&path).unwrap();
                 let at = beside(&path, side);
@@ -344,10 +344,9 @@ mod tests {
     #[test]
     fn a_side_file_not_shown_whole_beside_a_name_gone_is_refused() {
         let d = dir("refused");
-        let path = d.join("db.fennec");
-        written(&path, &["one", "two"], &["three"]);
-        let image = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        let whole = d.join("whole.fennec");
+        written(&whole, &["one", "two"], &["three"]);
+        let image = std::fs::read(&whole).unwrap();
         let head = MAGIC.len() + 9;
         let unpatched = {
             let mut i = image.clone();
@@ -405,6 +404,9 @@ mod tests {
             ),
         ];
         for (what, left, why) in cases {
+            // A name of its own each: on Windows a name removed may stay
+            // taken while a scanner holds it.
+            let path = d.join(format!("{}.fennec", what.replace(' ', "-")));
             for (side, bytes) in &left {
                 std::fs::write(beside(&path, side), bytes).unwrap();
             }
@@ -429,9 +431,6 @@ mod tests {
                 }
                 assert!(!path.exists(), "{what}, {how}: a file made");
             }
-            for (side, _) in &left {
-                std::fs::remove_file(beside(&path, side)).unwrap();
-            }
         }
         let _ = std::fs::remove_dir_all(d);
     }
@@ -444,7 +443,7 @@ mod tests {
     #[test]
     fn what_no_half_swap_is_opens_as_before() {
         let d = dir("before");
-        let path = d.join("db.fennec");
+        let path = d.join("new.fennec");
         let db = open(&path).unwrap();
         assert!(db.swept_on_open().is_empty(), "a new database");
         drop(db);
@@ -452,8 +451,8 @@ mod tests {
             std::fs::read(&path).unwrap().starts_with(MAGIC),
             "a new database"
         );
-        std::fs::remove_file(&path).unwrap();
 
+        let path = d.join("beside-another.fennec");
         let named = beside(&path, "beside");
         written(&named, &["another database"], &[]);
         std::fs::write(beside(&named, "lock"), b"").unwrap();
@@ -473,13 +472,10 @@ mod tests {
             theirs,
             "a database a user named so"
         );
-        std::fs::remove_file(beside(&named, "lock")).unwrap();
-        std::fs::remove_file(&path).unwrap();
 
-        let aside = d.join("aside");
-        std::fs::rename(&named, &aside).unwrap();
+        let path = d.join("there.fennec");
         written(&path, &["the file's own"], &[]);
-        std::fs::rename(&aside, beside(&path, "compacting")).unwrap();
+        std::fs::rename(&named, beside(&path, "compacting")).unwrap();
         let db = open(&path).unwrap();
         assert_eq!(rows(&db), ["the file's own"], "a file there");
         assert!(!db.swept_on_open()[0].taken, "an image beside a file there");

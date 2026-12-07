@@ -15,7 +15,13 @@ device alone, and spent by any open to write. Whatever renames a file into a
 database's place gives it that file's mode (`fs::mode_like`), removes the
 log first, durably (`fs::forget_sync_log`), and syncs the directory after
 (`fs::sync_dir`, which on Windows flushes the renamed file, then its
-directory). [Every file is made `0600`, a directory `0700`, by the call
+directory). [An open to write that finds no file at its
+name](../../../../docs/design/durability.md#a-swap-half-done) -- NTFS's
+replacing rename half applied at a cut -- renames in the one swap's image
+beside it that reads whole, durably so, its log left to the inode it names,
+and says so (`fs::finish_swap`, `engine::not_whole`, `Swept::taken`); else
+it refuses, making and removing nothing; one finding its file pays nothing
+for it. [Every file is made `0600`, a directory `0700`, by the call
 that makes it](../../../../docs/design/durability.md#files-modes)
 (`fs::private`), never narrowed after; a log made takes its database's
 mode and a lock its writers' bits, a group's only in its group
