@@ -294,7 +294,11 @@ URL and the plugin's paths. `monitoring/` builds Grafana with it
 (`integrations/grafana/Dockerfile`), and `make grafana-check` holds every
 panel's, variable's and annotation's frame to fennec-server's own answer, in
 the select list's order, and the provisioned rule's firing instances to the
-server's rows. A jest test importing `datasource.ts` -- `@grafana/runtime`
+server's rows. The rule is waited for, a minute at most, until its state is
+an instance a symbol with those firing, not until it holds a first instance:
+Grafana fills a rule's state as it reads an evaluation, and a look that fell
+into the first one found 10 instances of 20 (CI run 47731984263, a pull
+request that touched nothing of it). A jest test importing `datasource.ts` -- `@grafana/runtime`
 and `@grafana/ui` with it -- sat at 0% CPU for ten minutes, so the logic
 jest runs lives in modules importing types alone. `site/build.py` writes
 the editor's FennecQL colours into `src/fennecql/highlight.js` as it writes
