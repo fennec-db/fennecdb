@@ -23,7 +23,11 @@ tests, which judge its long runs, in the clippy job.
 by `crates/fennec-fuzz`, the repository's own mutator under ASan (`make
 fuzz` lists the targets; CI's `fuzz-smoke` runs each by count, `fuzz.yml`
 weekly): a new parser owes its target and `fuzz.yml`'s matrix line, a
-finding a regression test in its own crate.
+finding a regression test in its own crate. `fennecql` and `http` hold
+every expression tree a statement holds to the limit, its places found by
+`targets::roots`, which takes every variant and field of `Statement` and
+what it holds apart: one the language gains does not compile there until
+it is walked or named `_`, and a place walked owes its test.
 
 **[Every `unsafe` block says why it is sound.](../docs/design/conventions.md#unsafe-code)**
 A `// SAFETY:` comment above each `unsafe` block and `unsafe impl`, or above

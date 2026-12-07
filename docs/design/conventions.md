@@ -637,6 +637,45 @@ bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
 hold to the registry.
 
+*Every tree a statement holds is measured.* `fennecql` and `http` hand
+each statement they read to `trees_held` (`src/targets.rs`), which asks
+`Expr::depth` of the root of every expression tree in it and fails past
+`MAX_EXPR_DEPTH`: however a tree was made -- the parser as it counts, a
+join's terms laid out again, `using`, a query string's pairs -- one past
+the limit is the next reader's overflow ([crates.md](crates.md#limits)),
+found here rather than by a connection's stack. The places are
+`targets::roots`': a `match` of every `Statement` variant with no `_` arm,
+and every struct it holds taken apart with no `..` -- a select and its
+clauses' types, a `lookup` level, a write's `Pick` and its `order` keys, a
+named statement's `Definition`, its `Binding` and its `Webhook`, a call's
+`Args`, a schema, its fields and their index kinds -- so a variant or a
+field the language gains does not compile there until the walk takes its
+tree or names it `_`. Named `_`: a name, a number, a type, an index's
+settings, and a literal's or a parameter's default `Value`, held to a limit
+of its own ([crates.md](crates.md#how-deep-a-value-nests)); the types below
+those are not taken apart. The engine's `Filter`, `Test` and `Chain` are
+made from a statement as it runs, and no statement holds one. An inner
+`get`'s trees are measured within the tree around it, by `Expr::depth`
+through `Select::each_tree`, which names a select's fields one by one in
+fennec-core: so the roots `roots` finds in a select are compared with
+`each_tree`'s, and a clause that walk leaves out fails the first select
+holding one rather than standing unmeasured under an `in`. #781's walk took
+a select, a write's values and its filter, and nothing else: a named
+statement's `check`, its binding's and its hook's condition and its body, a
+call's arguments and claims, and a `set`'s or a `del`'s `order` keys went
+unlooked at, where the parser's own debug assertion stood at each top-level
+expression, so nothing is known to have passed. Each place, #781's too,
+has a test handing it a tree of 513 levels built by hand, one the parser
+would refuse (`targets::tests`), each failing with its place taken out of
+the walk, and a seed and the words reaching it. The walk meets each root
+once and a select's once more, by `each_tree`, the two lists sorted by
+address to be compared: linear in the statement but for that sort, k log k
+in a select of k roots. Over the corpus's 10 280 statements, in the
+fuzz profile without ASan, it takes 59 ns a statement where #781's took 31
+(73 against 48 at another reading, the same difference), and parsing one
+2 675: some 1% more of a `fennecql` run, which parses and walks each text
+twice.
+
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an
 edge, bytes inserted, dropped, copied or repeated ten thousand times, a
