@@ -1,11 +1,18 @@
 # What packages.yml publishes, audited for known advisories in what it
-# depends on: the npm packages' runtime dependencies (not their peers), the Go
+# depends on: each npm package as a user's install resolves it -- its
+# dependencies and its peers, the newest their ranges admit -- the Go
 # module's reachable code and standard library, FennecDb's NuGet graph, and
-# the Kotlin and Dart packages' declared dependencies by OSV. Not part of
-# ci.yml and never a merge-queue check: an advisory with no fix yet must not
-# block unrelated changes. It runs on a change to what it reads, weekly (where
-# a new advisory is found and read) and by hand. Accepted advisories live in
-# tools/audit-ignore.json, each with a reason and an expiry that fails the run.
+# the Kotlin and Dart packages' declared dependencies by OSV. An npm
+# package's dev dependencies are audited beside that, from its lockfile, on
+# a line that is counted and fails nothing. Not part of ci.yml and never a
+# merge-queue check: an advisory with no fix yet must not block unrelated
+# changes. It runs on a change to what it reads, weekly (where a new advisory
+# is found and read), by hand, and called by a release (`workflow_call`):
+# release.yml at the tag, before the draft, the Go module's tag and the
+# image, and packages.yml at the publish, before anything is sent to a
+# registry, each naming the tag whose packages they are. Accepted advisories
+# live in tools/audit-ignore.json, each with a reason and an expiry that
+# fails the run (docs/design/integrations.md#audit-of-the-published-packages-dependencies).
 name: audit
 
 on:
@@ -30,7 +37,22 @@ on:
       - 'integrations/dart/**/pubspec.yaml'
   schedule:
     - cron: '17 5 * * 1'
+  # `tag`: a release's tag, whose packages are audited by this branch's tool
+  # and ignore list -- what packages.yml's audit will say of a draft before
+  # it is published (RELEASING.md, step 4). Empty: the branch itself.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "A release's tag to audit the packages of; empty for the branch's own"
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      tag:
+        description: "The release's tag whose packages are audited"
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -41,42 +63,91 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # A caller's tag or a dispatch's, chosen by whoever starts the run: it
+      # reaches this step through `env:` and is held to a release's one form
+      # before the checkout takes it, as release.yml's jobs hold theirs
+      # (tools/test_release_verify.py holds this copy to the same
+      # definition). Empty on a pull request, in the weekly run and for a
+      # dispatch naming none: the run's own commit is what is audited.
+      - name: The tag is a release's
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
+          [[ -z $TAG || $TAG =~ $re ]] || { echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
+
+      # What is audited: the tag's tree where one is named -- the manifests
+      # the release's packages are built from -- and the run's own commit
+      # otherwise.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
+
+      # The audit's tool, its tests and the ignore list are this workflow's
+      # own commit's, as packages.yml's ceilings are: the same commit as the
+      # tree above but where packages.yml or release.yml is dispatched from
+      # a branch for a tag. A tag from before a change to the tool is then
+      # read by the tool the steps below are written for, and an advisory
+      # the owner accepted on main after the tag (an entry in the list, with
+      # its reason and its date) lets that tag's packages out by a dispatch
+      # from main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: workflow
           persist-credentials: false
 
       - name: The ignore list and the audit's own tests
         run: |
-          python3 -I tools/test_osv_check.py
-          python3 -I tools/osv_check.py --ignores
+          python3 -I workflow/tools/test_osv_check.py
+          python3 -I workflow/tools/osv_check.py --ignores
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
 
-      # A package with no lockfile (@fennecdb/web has no dependency at all) is
-      # audited from the one npm resolves for it, in a copy. `npm audit` exits
-      # 1 on any finding, so its JSON is read against the ignore list instead.
-      # It exits 1 on a failure of its own too, and writes that as JSON as
-      # well: osv_check.py fails on a file that is not a report, and says for
-      # each directory how many packages npm audited and how many `--omit=dev`
-      # left out -- every package the lockfile flags dev, a peer that is a
-      # devDependency too (react, @langchain/core) and its tree among them.
-      # The report does not record the flag, so that line is its count read
-      # under this step's `--omit=dev`: tools/test_osv_check.py holds the
-      # command below to it, and a change of one is a change of both.
+      # Each package twice, in two copies, no package's code run in either
+      # (`--package-lock-only --ignore-scripts`).
+      #
+      # The gate, `$user`: what a user of the package installs. Its
+      # package.json cut to its dependencies and its peers (`--npm-manifest`)
+      # and resolved by npm with no lockfile, as a user's install resolves
+      # it: a published package carries no lockfile, and `--omit=dev` over
+      # the package's own left the peers out, each being a devDependency too
+      # (`react`, `@langchain/core`) and so a dev edge there, its tree with
+      # it -- 0 packages audited of all four. A high or critical advisory
+      # outside the ignore list fails the step, after every package is read.
+      #
+      # The dev line, `$dev`: the package's own lockfile, dev dependencies
+      # and all (one with none is audited from the one npm resolves for it).
+      # Its advisories are counted and named and fail nothing, npm's own
+      # failure there neither: a test runner's reaches no user, and the
+      # weekly run shows it, in the job's summary too.
+      #
+      # `npm audit` exits 1 on any finding and on a failure of its own, which
+      # it writes as JSON as well, so its exit says nothing: osv_check.py
+      # reads the file, and fails the gate on one that is not a report. The
+      # report records neither the manifest it was made from nor a flag npm
+      # was given, so each line is true of the commands here alone:
+      # tools/test_osv_check.py holds this step to them, and a change of one
+      # is a change of both.
       - name: npm audit of each published npm package
         run: |
+          failed=0
           for d in web integrations/react integrations/cloudflare integrations/langchain; do
-            echo "== $d"
-            work="$RUNNER_TEMP/audit-$(basename "$d")"
-            mkdir -p "$work"
-            cp "$d/package.json" "$work/"
-            if [ -f "$d/package-lock.json" ]; then cp "$d/package-lock.json" "$work/"; fi
-            (cd "$work" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null)
-            (cd "$work" && npm audit --omit=dev --json > audit.json || true)
-            python3 -I tools/osv_check.py --npm-audit "$work/audit.json" "$d"
+            user="$RUNNER_TEMP/audit-$(basename "$d")-user"
+            dev="$RUNNER_TEMP/audit-$(basename "$d")-dev"
+            mkdir -p "$user" "$dev"
+            python3 -I workflow/tools/osv_check.py --npm-manifest "$d/package.json" > "$user/package.json"
+            (cd "$user" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null)
+            (cd "$user" && npm audit --json > audit.json || true)
+            python3 -I workflow/tools/osv_check.py --npm-audit "$user/audit.json" "$d" --summary "$GITHUB_STEP_SUMMARY" || failed=1
+            cp "$d/package.json" "$dev/"
+            if [ -f "$d/package-lock.json" ]; then cp "$d/package-lock.json" "$dev/"; fi
+            (cd "$dev" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null && npm audit --json > audit.json || true)
+            python3 -I workflow/tools/osv_check.py --npm-audit-dev "$dev/audit.json" "$d" --summary "$GITHUB_STEP_SUMMARY"
           done
+          exit "$failed"
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -95,7 +166,7 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           "$(go env GOPATH)/bin/govulncheck" -format json ./... > "$RUNNER_TEMP/govuln.json"
           cd "$GITHUB_WORKSPACE"
-          python3 -I tools/osv_check.py --govulncheck "$RUNNER_TEMP/govuln.json"
+          python3 -I workflow/tools/osv_check.py --govulncheck "$RUNNER_TEMP/govuln.json"
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
@@ -110,9 +181,9 @@ jobs:
           dotnet restore
           dotnet list package --vulnerable --include-transitive 2>&1 | tee "$RUNNER_TEMP/nuget.txt"
           cd "$GITHUB_WORKSPACE"
-          python3 -I tools/osv_check.py --nuget "$RUNNER_TEMP/nuget.txt"
+          python3 -I workflow/tools/osv_check.py --nuget "$RUNNER_TEMP/nuget.txt"
 
       - name: Kotlin's and Dart's dependencies by OSV
         run: |
-          python3 -I tools/osv_check.py --self-test
-          python3 -I tools/osv_check.py
+          python3 -I workflow/tools/osv_check.py --self-test
+          python3 -I workflow/tools/osv_check.py

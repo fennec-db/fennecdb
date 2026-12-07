@@ -4,6 +4,14 @@ packages packages.yml publishes; any known advisory fails the run. It also
 holds the audit's ignore list (tools/audit-ignore.json) and reads the other
 audit tools' output against it, so one list covers every ecosystem.
 
+An npm package is audited twice. The gate is what a user of it installs:
+its package.json as npm resolves it for them -- its dependencies and its
+peers, without its devDependencies or its lockfile, neither of which leaves
+the repository (`--npm-manifest`, then `--npm-audit` of that tree's report).
+Beside it, the package's own lockfile, dev dependencies and all, is read
+on a line that counts its advisories and fails nothing (`--npm-audit-dev`):
+a test runner's advisory reaches no user, and the weekly run still shows it.
+
 Neither package keeps a lockfile (pubspec.lock is ignored: a library's
 consumers resolve their own), so the check reads what the manifests declare:
 Maven coordinates are pinned in the Gradle files, and a Dart constraint is
@@ -11,7 +19,10 @@ resolved to the newest version it admits, as a consumer's `pub get` would.
 
     python3 tools/osv_check.py [--self-test]       # Kotlin and Dart, by OSV
     python3 tools/osv_check.py --ignores           # the list alone: an entry past its expiry fails
-    python3 tools/osv_check.py --npm-audit FILE [DIR]  # `npm audit --omit=dev --json` output, of DIR's package
+    python3 tools/osv_check.py --npm-manifest FILE     # a package.json as a user's install resolves it, to stdout
+    python3 tools/osv_check.py --npm-audit FILE [DIR]  # `npm audit --json` of that manifest's tree, DIR's package: the gate
+    python3 tools/osv_check.py --npm-audit-dev FILE [DIR]  # `npm audit --json` of DIR's own lockfile: counted, fails nothing
+    ... --summary FILE                             # with either: the lines appended to FILE too (a job's summary)
     python3 tools/osv_check.py --govulncheck FILE  # `govulncheck -format json` output
     python3 tools/osv_check.py --nuget FILE        # `dotnet list package --vulnerable` text
 """
@@ -145,14 +156,39 @@ def ignored(ids, ignores):
     return any(i.upper() in ignores for i in ids)
 
 
+# What of a package.json npm resolves for whoever installs the package: its
+# dependencies, its optional ones and its peers -- npm installs a peer that
+# is not marked optional, from 7 on. devDependencies never leave the
+# repository, and neither does `overrides`, which npm reads at an install's
+# root alone: a user's, not ours.
+NPM_USER_KEYS = ("name", "version", "dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta")
+SEVERITIES = ("critical", "high", "moderate", "low", "info")
+
+
+def npm_user_manifest(package):
+    """A package.json cut to what a user's install resolves (NPM_USER_KEYS).
+    The gate audits the tree npm makes of this, with no lockfile: a published
+    package carries none, so a user gets the newest version each range
+    admits, as the Dart packages' are read here. A peer that is a
+    devDependency too (`react`, `@langchain/core`: what the tests run
+    against) is a dev edge in the package's own lockfile, which `npm audit
+    --omit=dev` left out with its tree; here it is the peer it is to a user."""
+    if not isinstance(package, dict) or not isinstance(package.get("name"), str) or not package["name"]:
+        raise AuditError("no package.json: it names no package")
+    for k in NPM_USER_KEYS[2:]:
+        if k in package and not isinstance(package[k], dict):
+            raise AuditError(f"{package['name']}'s {k} is no table of names")
+    return {k: package[k] for k in NPM_USER_KEYS if k in package}
+
+
 def npm_audited(report):
-    """(packages below the root, those of them that are dev) by an `npm audit
-    --json` report's own count; under `--omit=dev` npm audits the rest. Raises
-    on anything that is not a report: npm writes its own failure as JSON too
-    -- `{"error": {...}}` where it found no lockfile, a `message` where the
-    registry did not answer -- and exits 1 for it as for a finding, so the
-    step reads the file whatever the exit, and a failure, having no
-    `vulnerabilities`, was read as a clean report."""
+    """(packages below the root, those of them dev, those of them peer) by an
+    `npm audit --json` report's own count. Raises on anything that is not a
+    report: npm writes its own failure as JSON too -- `{"error": {...}}`
+    where it found no lockfile, a `message` where the registry did not answer
+    -- and exits 1 for it as for a finding, so the step reads the file
+    whatever the exit, and a failure, having no `vulnerabilities`, was read
+    as a clean report."""
     if not isinstance(report, dict):
         raise AuditError("npm audit wrote no report")
     if "error" in report or report.get("auditReportVersion") != 2:
@@ -163,10 +199,10 @@ def npm_audited(report):
     deps = meta.get("dependencies") if isinstance(meta, dict) else None
     if not isinstance(report.get("vulnerabilities"), dict) or not isinstance(deps, dict):
         raise AuditError("npm audit's report lacks its vulnerabilities or its count of packages")
-    total, dev = deps.get("total"), deps.get("dev")
-    if type(total) is not int or type(dev) is not int or not 0 <= dev <= total:
-        raise AuditError(f"npm audit's report counts {total!r} packages, {dev!r} of them dev")
-    return total, dev
+    total, dev, peer = deps.get("total"), deps.get("dev"), deps.get("peer")
+    if any(type(n) is not int for n in (total, dev, peer)) or not 0 <= dev <= total or not 0 <= peer <= total:
+        raise AuditError(f"npm audit's report counts {total!r} packages, {dev!r} of them dev, {peer!r} peer")
+    return total, dev, peer
 
 
 def npm_findings(report, ignores):
@@ -183,6 +219,69 @@ def npm_findings(report, ignores):
                 if not ignored(ids, ignores):
                     bad.append(f"{name}: {via.get('title')} ({via.get('url')})")
     return bad
+
+
+def npm_advisories(report):
+    """Every advisory of an `npm audit --json` report, whatever its severity
+    and whatever the ignore list holds, once each and the gravest first:
+    (severity, package, title, url). The same advisory is an object under
+    the package it is of and a name under each package that depends on it."""
+    npm_audited(report)
+    found = {}
+    for name, v in report["vulnerabilities"].items():
+        for via in v.get("via", []):
+            if isinstance(via, dict):
+                key = via.get("source") or via.get("url") or (name, via.get("title"))
+                found.setdefault(key, (str(via.get("severity")), name, via.get("title"), via.get("url")))
+    rank = {s: i for i, s in enumerate(SEVERITIES)}
+    return sorted(found.values(), key=lambda a: (rank.get(a[0], len(rank)), a[1], str(a[3])))
+
+
+def packages(n):
+    return f"{n} package{'' if n == 1 else 's'}"
+
+
+def npm_gate(report, where, ignores):
+    """(lines, exit) for the report of the tree a user installs. `npm audit`
+    is run on it with no `--omit`, and the report must count no dev package:
+    one that does was made from the package's own manifest or lockfile, whose
+    peers npm flags dev where they are devDependencies too, and a line saying
+    "a user installs" of it would be false."""
+    bad = npm_findings(report, ignores)
+    total, dev, peer = npm_audited(report)
+    if dev:
+        raise AuditError(f"npm audit's report counts {packages(dev)} as dev: the gate reads the tree of what a user "
+                         "installs (--npm-manifest), which has none; a package's own lockfile is --npm-audit-dev's")
+    return ([f"npm {where}: {packages(total)} a user installs audited ({peer} peer), "
+             f"{len(bad)} high or critical outside the ignore list"] + [f"npm: {b}" for b in bad], 1 if bad else 0)
+
+
+def npm_dev(report, where):
+    """The lines for the report of a package's own lockfile, dev dependencies
+    and all: its advisories counted by severity and named, none held to the
+    ignore list, since the line fails nothing."""
+    found = npm_advisories(report)
+    total, dev, _ = npm_audited(report)
+    counted = ""
+    if found:
+        by = {}
+        for severity, *_ in found:
+            by[severity] = by.get(severity, 0) + 1
+        counted = f" ({', '.join(f'{n} {s}' for s, n in by.items())}) in {packages(len(report['vulnerabilities']))}"
+    return ([f"npm {where} dev: {packages(total)} of its lockfile audited ({dev} dev), "
+             f"{len(found)} advisor{'y' if len(found) == 1 else 'ies'}{counted}; fails nothing"]
+            + [f"npm dev: {name}: {title} ({severity}, {url})" for severity, name, title, url in found])
+
+
+def say(lines, summary=None):
+    """The lines printed, and appended to a job's summary where one is
+    named: indented, which Markdown shows as written, an advisory's title
+    being someone else's text."""
+    for line in lines:
+        print(line)
+    if summary:
+        with open(summary, "a") as f:
+            f.writelines("    " + " ".join(line.split()) + "\n" for line in lines)
 
 
 def govuln_findings(stream, ignores):
@@ -258,24 +357,47 @@ def main():
         if "--ignores" in args:
             print(f"{len(ignores)} ignore entries, none expired")
             return 0
-        if "--npm-audit" in args:
-            # A green step says what it read: `--omit=dev` leaves out every
-            # package the lockfile flags dev, a peer that is a devDependency
-            # too among them, and with none left npm asks the registry nothing.
-            # The report does not record the flag: the line is its count read
-            # under the one audit.yml passes, to which test_osv_check.py holds
-            # the workflow.
-            path, *where = args[args.index("--npm-audit") + 1:]
+        if "--npm-manifest" in args:
+            path = args[args.index("--npm-manifest") + 1]
             try:
                 with open(path) as f:
-                    audit = json.load(f)
+                    package = json.load(f)
             except ValueError:
-                raise AuditError(f"npm audit wrote no JSON to {path}")
-            bad = npm_findings(audit, ignores)
-            total, dev = npm_audited(audit)
-            print(f"npm {' '.join(where[:1]) or path}: {total - dev} of {total} packages audited ({dev} dev, left out), "
-                  f"{len(bad)} high or critical outside the ignore list")
-            return report(bad, "npm")
+                raise AuditError(f"{path} is no JSON")
+            print(json.dumps(npm_user_manifest(package), indent=2))
+            return 0
+        for mode in ("--npm-audit", "--npm-audit-dev"):
+            if mode not in args:
+                continue
+            # A green step says what it read, and the report records neither
+            # the manifest it was made from nor a flag npm was given: the
+            # gate's line is true of `npm audit --json` over the tree of
+            # --npm-manifest's output, the dev line of the same over the
+            # package's own lockfile, and test_osv_check.py holds audit.yml's
+            # step to both.
+            rest = list(args)
+            summary = None
+            if "--summary" in rest:
+                at = rest.index("--summary")
+                summary = rest[at + 1]
+                del rest[at:at + 2]
+            path, *where = rest[rest.index(mode) + 1:]
+            where = where[0] if where else path
+            dev = mode == "--npm-audit-dev"
+            try:
+                try:
+                    with open(path) as f:
+                        audit = json.load(f)
+                except (OSError, ValueError):
+                    raise AuditError(f"npm audit wrote no JSON to {path}")
+                lines, code = (npm_dev(audit, where), 0) if dev else npm_gate(audit, where, ignores)
+            except AuditError as e:
+                # The dev line fails nothing, npm's own failure neither: it
+                # says the lockfile went unread, where the weekly run shows it.
+                lines, code = ([f"npm {where} dev: not audited: {e}; fails nothing"], 0) if dev \
+                    else ([f"npm {where}: not audited: {e}"], 1)
+            say(lines, summary)
+            return code
         if "--nuget" in args:
             return report(nuget_findings(open(args[args.index("--nuget") + 1]).read(), ignores), "nuget")
         if "--govulncheck" in args:
