@@ -10,6 +10,14 @@
 # for (blklogwrites, replay.py): a disk whose volatile write cache was lost,
 # which is what `--sync always` and FlushFileBuffers must survive.
 #
+# What the plain disk models (docs/design/windows.md, decision 11): QEMU's
+# image after the kill, over qcow2 a disk that may keep a later write and
+# lose an earlier one. `--sync always` is documented on Windows only for a
+# disk that keeps the order of the writes it completed or whose cache is
+# power-protected, so a plain cut red on that shape (NTFS older, acknowledged
+# writes gone, no flushed write missing: `held` passes) is the disk the docs
+# do not cover, not a finding about fennec's writes.
+#
 #   vm.sh install        install from $VM/win.iso, unattended, to the first
 #                        command, then a clean restart
 #   vm.sh fennec         the release's zip from this run's other job into the

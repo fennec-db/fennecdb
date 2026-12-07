@@ -136,7 +136,7 @@ image into place, every acknowledged write in it, and says so — part of
 another image a compact or a replica was still writing beside it goes after
 it, said too — or, where no image or two beside the name read whole,
 refuses to start and names the files, each said to read whole or not (<a
-href="shell.html#half-done">the lines</a>). On
+href="shell.html#half-done">the lines</a>). Under <code>--sync always</code> a write is answered once the file is flushed, and that holds across a power cut on a disk that keeps the order of the writes it completed, or whose cache is power-protected: a disk that keeps a later unflushed write and loses an earlier one can bring NTFS back older, acknowledged writes gone, and no real disk's order was measured (<a href="server.html#durability">Durability</a>). On
 NTFS and ReFS the file is mapped, as on Linux and macOS, in views Windows 10
 1803 and later lay end to end (an earlier Windows maps it anew as it grows);
 on FAT32, exFAT or a network share it is read into memory, as
