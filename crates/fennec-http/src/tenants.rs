@@ -3941,7 +3941,10 @@ mod tests {
         let part = whole[..whole.len() / 2].to_vec();
         let cases = [
             ("part", vec![("compacting", part)]),
-            ("two", vec![("beside", whole.clone()), ("compacting", whole)]),
+            (
+                "two",
+                vec![("beside", whole.clone()), ("compacting", whole)],
+            ),
         ];
         let kept = |reg: &Tenants| {
             for (name, left) in &cases {
@@ -4000,7 +4003,13 @@ mod tests {
         t.db.write().unwrap().checkpoint().unwrap();
         drop(t);
         reg.follow("t", Some("http://127.0.0.1:9")).unwrap();
-        if let Some(f) = reg.get("t").unwrap().repl.as_ref().and_then(|r| r.follower()) {
+        if let Some(f) = reg
+            .get("t")
+            .unwrap()
+            .repl
+            .as_ref()
+            .and_then(|r| r.follower())
+        {
             f.halt();
         }
         let image = std::fs::read(dir.join("t.fennec")).unwrap();

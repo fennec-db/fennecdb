@@ -3229,7 +3229,11 @@ mod tests {
         let key = Key::from_hex(&"cd".repeat(32)).unwrap();
         let sealed = dir.join("backup.sealed");
         let image = p.image(false);
-        fs::write(&sealed, seal::seal_whole(&key, &Binding::backup(), &image).unwrap()).unwrap();
+        fs::write(
+            &sealed,
+            seal::seal_whole(&key, &Binding::backup(), &image).unwrap(),
+        )
+        .unwrap();
         let rows = |db: &fennec_core::engine::Database| db.collection("notes").unwrap().store.len();
         for from in ["an archive", "a sealed backup"] {
             let out = dir.join(format!("{}.fennec", from.replace(' ', "-")));
@@ -3247,12 +3251,18 @@ mod tests {
             let db = fennec_core::fs::open(&out).unwrap();
             assert_eq!(rows(&db), 2, "{from}: the rows");
             let said = db.swept_on_open();
-            assert!(said.len() == 1 && said[0].taken && said[0].path == side, "{from}: {said:?}");
+            assert!(
+                said.len() == 1 && said[0].taken && said[0].path == side,
+                "{from}: {said:?}"
+            );
             drop(db);
 
             fs::remove_file(&out).unwrap();
             fs::write(&side, &whole[..whole.len() / 2]).unwrap();
-            let e = fennec_core::fs::open(&out).map(|_| ()).unwrap_err().to_string();
+            let e = fennec_core::fs::open(&out)
+                .map(|_| ())
+                .unwrap_err()
+                .to_string();
             assert!(e.contains(&side.display().to_string()), "{from}: {e}");
             assert!(!out.exists(), "{from}: a file made beside a part");
 
@@ -3261,7 +3271,10 @@ mod tests {
             let db = fennec_core::fs::open(&out).unwrap();
             assert_eq!(rows(&db), 2, "{from}: the file there");
             let said = db.swept_on_open();
-            assert!(said.len() == 1 && !said[0].taken && said[0].path == side, "{from}: {said:?}");
+            assert!(
+                said.len() == 1 && !said[0].taken && said[0].path == side,
+                "{from}: {said:?}"
+            );
             assert!(!side.exists(), "{from}: left beside the file");
             drop(db);
         }

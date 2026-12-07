@@ -431,7 +431,8 @@ mod tests {
                     }];
                     // The sweep after, in its order.
                     for s in LEFT_BESIDE {
-                        if let Some((side, bytes)) = sides.iter().find(|(p, _)| *p == beside(&path, s))
+                        if let Some((side, bytes)) =
+                            sides.iter().find(|(p, _)| *p == beside(&path, s))
                         {
                             said.push(Swept {
                                 path: side.clone(),
@@ -498,8 +499,16 @@ mod tests {
         std::fs::write(&cut, &part).unwrap();
         let db = open(&path).unwrap();
         assert_eq!(rows(&db), ["before", "after", "meanwhile"], "the writes");
-        let said: Vec<_> = db.swept_on_open().iter().map(|s| (s.path.clone(), s.taken)).collect();
-        assert_eq!(said, [(taken.clone(), true), (cut.clone(), false)], "what it said");
+        let said: Vec<_> = db
+            .swept_on_open()
+            .iter()
+            .map(|s| (s.path.clone(), s.taken))
+            .collect();
+        assert_eq!(
+            said,
+            [(taken.clone(), true), (cut.clone(), false)],
+            "what it said"
+        );
         assert!(!taken.exists() && !cut.exists(), "left beside");
         drop(db);
         let _ = std::fs::remove_dir_all(d);

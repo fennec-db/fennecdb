@@ -780,7 +780,12 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
     let out = d.file("out.fennec");
     let side = |s: &str| format!("{out}.{s}");
     let restored = fennec(&["restore", &archive, &out]);
-    assert_eq!(restored.status.code(), Some(0), "{}", text(&restored.stderr));
+    assert_eq!(
+        restored.status.code(),
+        Some(0),
+        "{}",
+        text(&restored.stderr)
+    );
     let image = std::fs::read(&out).unwrap();
     let taken = format!(
         "{}: renamed to {out}, which was not there: the swap a cut left half done, finished \
@@ -803,7 +808,10 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
     let again = fennec(&["restore", &archive, &out]);
     let why = text(&again.stderr);
     assert_eq!(again.status.code(), Some(2), "{why}");
-    assert!(why.starts_with(&taken) && why.contains("is there already"), "{why}");
+    assert!(
+        why.starts_with(&taken) && why.contains("is there already"),
+        "{why}"
+    );
     assert!(rows().contains("archived"));
 
     // What an open refuses, refused in its words and kept.
@@ -829,25 +837,41 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
         for (how, o) in [("restore", &restore), ("backup", &backup)] {
             let why = text(&o.stderr);
             assert_eq!(o.status.code(), Some(2), "{what}, {how}: {why}");
-            assert!(why.contains(words) && why.contains("--force"), "{what}, {how}: {why}");
+            assert!(
+                why.contains(words) && why.contains("--force"),
+                "{what}, {how}: {why}"
+            );
             for (s, _) in left {
                 assert!(why.contains(&side(s)), "{what}, {how}: {why}");
             }
         }
         let open = fennec(&[&out, "-c", "collections"]);
-        assert_eq!(open.status.code(), Some(1), "{what}: {}", text(&open.stderr));
+        assert_eq!(
+            open.status.code(),
+            Some(1),
+            "{what}: {}",
+            text(&open.stderr)
+        );
         for (s, bytes) in left {
             assert_eq!(&std::fs::read(side(s)).unwrap(), bytes, "{what}: .{s}");
         }
         assert!(!Path::new(&out).exists(), "{what}: a file made");
 
         let forced = fennec(&["restore", &archive, &out, "--force"]);
-        assert_eq!(forced.status.code(), Some(0), "{what}: {}", text(&forced.stderr));
+        assert_eq!(
+            forced.status.code(),
+            Some(0),
+            "{what}: {}",
+            text(&forced.stderr)
+        );
         let opened = fennec(&[&out, "-c", "get notes select body"]);
         let said = text(&opened.stderr);
         assert!(text(&opened.stdout).contains("archived"), "{what}");
         for (s, _) in left.iter().filter(|(s, _)| *s != "saving") {
-            assert!(said.contains(&format!("{}: removed", side(s))), "{what}: {said}");
+            assert!(
+                said.contains(&format!("{}: removed", side(s))),
+                "{what}: {said}"
+            );
             assert!(!Path::new(&side(s)).exists(), "{what}: .{s}");
         }
     }
