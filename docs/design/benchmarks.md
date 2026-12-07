@@ -3818,10 +3818,10 @@ base's own copy, and this tree's is laid before `requests` and `beir`
 are built. Left the base's own, as it was at first, the base stopped
 building the day `requests.rs` took the new start (715b3141), and the
 first pre-flight after it said so (the rehearsal of 7 December 2026:
-`this function takes 4 arguments but 3 arguments were supplied`); no CI
-job builds a base, so a change to what a harness file asks of `http.rs`
-is seen by a pre-flight alone -- run one in the pull request that makes
-it.
+`this function takes 4 arguments but 3 arguments were supplied`): no CI
+job built a base then, and a change to what a harness file asks of
+`http.rs` was seen by a pre-flight alone. `night-base.yml` builds it since,
+on the pull request that makes the change ([below](#the-bases-build)).
 `BASE_HARNESS=own` builds the base's own instead, once a base's benches
 write `FENNECBENCH_RECORD`'s lines themselves. YCSB in process is the one
 bench each side measures with its own program, since `ycsb` there is the
@@ -3967,6 +3967,97 @@ the script whole on toys -- a repository of two commits, a `cargo`, a
 `docker` and benches that write a figure -- through the pre-flight, a
 run, a run started again, a side that fails, a stop in the middle, a unit
 that hangs, a dry run and each refusal, under dash as CI's `sh` is.
+
+<a id="the-bases-build"></a>
+**The base's build is held on the pull request that changes a file laid
+over it.** The base is another release's tree with this tree's files over
+it, and nothing in `ci.yml` builds that: each of its jobs builds this
+tree, where `requests.rs` and the `http.rs` beside it are always one
+commit's. So the only build of the laid base was the pre-flight's, on the
+night's one machine, and a bench source that asked the base's crates for
+what they do not have was found there, after the hours were set aside.
+`run-ab.sh --build-base` is the base's part of the pre-flight and no
+more: `preflight build base`, the function `--preflight` runs for both
+sides, asked for one -- its export, the files laid, `make_side`'s builds
+in their order (the server; the base's own `ycsb` over the base's own
+`http.rs`; this tree's `requests` and `beir` over this tree's; the two
+examples), its images where `FAMILIES` names a unit that runs in one, and
+the look at each. Nothing of the candidate, no dataset, and no label
+asked for, since no row is written. What it leaves under `WORK` is what
+the pre-flight would have: a pre-flight after it finds the base built, by
+its stamp, and builds the candidate alone. A step that fails is said by
+the release, the step and the files in the export that are this tree's
+as it ran (`ms_cargo`, which the pre-flight's builds go through too), the
+compiler's lines above it naming the file and the line: a path in the
+base's export is a path of this tree's, so the compiler alone names no
+release. It ends 0 built, 2 not.
+
+`.github/workflows/night-base.yml` runs it, one job, `night (the base
+builds under this tree's files)`: on a pull request that changes a file
+the script lays over the base and the native build reads
+(`rust-toolchain.toml`, `crates/fennec-bench/src/**`, the two examples),
+the script or `env-check.sh`, which it reads; weekly, for what comes with
+time -- a release published since, the runner's image, the registry the
+base's locked crates come from --; and by dispatch, which takes another
+release (`base`) or other families (`families`). The base is the newest
+published release, GitHub's Latest (no draft, no pre-release:
+`packages.yml`'s `github-latest` keeps it there), which is what
+RELEASING.md's night takes as `BASE=<the previous tag>` and, on main, the
+release `compat.yml` holds this tree to; the script's own default names
+v0.2.0, and the job passes the release it found whatever the default
+says. `tools/test_night_ab.py` holds the workflow's paths to the script's
+list, read off the script's own words: a file added to what is laid with
+no path naming it fails there. The job's summary is the compiler's
+errors, each with the file and the line it names, and the script's lines
+under them.
+
+It is no required check, as the smoke run is none: a workflow that a path
+filter skips reports nothing, and a required check that reports nothing
+holds every merge group
+([conventions.md](conventions.md#reruns)); it has no `merge_group`
+trigger. A red here is read on the pull request that made it, before a
+night finds it.
+
+Its cost is one release build of the base: 7 min 15 s on the M1 Air
+beside other agents' builds, four jobs (`slot.sh`), measured cold on 7
+December 2026 -- the server 1 min 26 s (23 crates), the base's `ycsb`
+4 min 01 s (185 crates, the compared systems' clients among them, which
+the bench crate links), `requests` and `beir` 36 s, `replica` 1 min 05 s,
+`failover` 4 s -- and 713 MB under `WORK`; a runner's minutes are in the
+pull request that added the job. Nothing is cached: an entry of the
+base's `target/` would be one more in the repository's 10 GB, saved by
+main's weekly run alone ([conventions.md](conventions.md#reruns)), for a
+job few pull requests start. The same day, with #783's split taken back
+in a copy of the script and the base's own `http.rs` under `requests`,
+the command ended 2 on the rehearsal's error, `error[E0061]: this
+function takes 4 arguments but 3 arguments were supplied`, `-->
+crates/fennec-bench/src/bin/requests.rs:412:19`, under it `v0.2.0
+(e5d5424e) did not build: cargo build --release --locked -p fennec-bench
+--bin requests --bin beir`, and built again, in 1 min 37 s, with the
+script as it is.
+
+*What it does not hold.* The base's images and its server with
+`--features timing`: the job's `FAMILIES` (`beir requests replica`) names
+no family that runs in an image, so `Dockerfile`, `.dockerignore` and
+`tools/image-cargo.sh`, which are laid over the base too, are built
+against it by the pre-flight alone, or by a dispatch with `families` the
+night's: the server built once more natively and twice in a container,
+on every pull request that changes a bench, for three files that change
+with the image. A file that builds on Linux and not on the night's Mac.
+The candidate's side, which is this tree and `ci.yml`'s. Anything
+measured.
+
+*Rejected.* A job in `ci.yml`: its `pull_request` and `merge_group`
+triggers take no path filter, so every pull request would build a
+release it does not touch, or a step would work the paths out. A job in
+`bench-smoke.yml`: its filter is the bench crate whole and the browser
+module's scripts, none of them `rust-toolchain.toml`, so the build would
+run for a results file and not for a compiler. `compat.yml`: weekly and
+on a release's tag, a check of a release and not of a change. Running
+`--preflight` itself: both sides, both images of each, BEIR's download
+and its vectors, for the half that had no job. The cargo commands
+written out in the workflow: a second list of what the base is built
+from, which the first would leave behind the day it changed.
 
 Not done by the script: the rivals; a build on another machine or by
 another compiler than this tree's; the `superseded.tsv` lines and the

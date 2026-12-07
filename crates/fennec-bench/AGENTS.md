@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs and their arm64 leg's, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py`, CI's build job and its size job (`crates/fennec-wasm/size_report.py`) too, the figures' rule `tools/bench_smoke.py` and `bench-smoke.yml`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The benchmarks' invariants, for code in `crates/fennec-bench/`, and the perf gate's, for `tools/perf_gate.py`, `crates/fennec-http/examples/gate.rs`, CI's `perf (count)` and `perf (instructions)` jobs and their arm64 leg's, `.github/workflows/perf-holdout.yml` and `perf-release.yml`; the binary budgets' rule binds `tools/size_budgets.py`, CI's build job and its size job (`crates/fennec-wasm/size_report.py`) too, the figures' rule `tools/bench_smoke.py`, `bench-smoke.yml` and `night-base.yml`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -41,7 +41,13 @@ median reads, and `tools/bench_compare.py` reads a base run only beside
 its pair's run at the candidate's commit and fails a cell whose median is
 worse than the base's by more than the larger of the two sides' run
 spreads and 3%, a cell short of three runs a side never passing, nor a
-night with a unit of its nine that has no cell. [What a connection or an
+night with a unit of its nine that has no cell. A file this tree lays
+over the base (`laid base`: the compiler's pin, the benches that link the
+engine, their `http.rs`) must build against the release before:
+`night-base.yml` builds the base on the pull request that changes one,
+by the pre-flight's own steps (`run-ab.sh --build-base`), its paths held
+to the script's list (`tools/test_night_ab.py`), so a file added to what
+is laid gets a path there. [What a connection or an
 open tenant costs](../../docs/design/benchmarks.md#capacity) (`make
 capacity-bench`) is read from the server's `/proc` and cgroup, never
 `docker stats`, its clients in a container on a network of their own,
