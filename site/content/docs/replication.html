@@ -466,8 +466,10 @@ fennec restore /backups/archive before.fennec --to-change 41873
     <code>.restoring</code>, which reads whole long before the restore is
     done and is never taken in: beside a name gone the open refuses it
     (<code>out.fennec.restoring (…): a restore's file, cut before it was done:
-    never renamed in</code>), a server does not start on it, and
-    <code>fennec restore … --force</code> runs the restore again. A
+    never renamed in</code>), a server does not start on it, and the restore
+    run again writes it anew and says so (<code>out.fennec.restoring: a
+    restore's file, cut before it was done (… bytes): written anew</code>),
+    with no <code>--force</code> where nothing else is beside the name. A
     backup's file is written as <code>&lt;stem&gt;.tmp</code> and renamed:
     cut there, run the backup again, or rename the <code>.tmp</code>.</li>
   <li>On Linux and macOS a <b>backup, a restore and an archive</b> are their

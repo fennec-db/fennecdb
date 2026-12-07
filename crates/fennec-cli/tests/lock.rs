@@ -882,9 +882,12 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
     // A restore cut before it was done -- as it wrote, or written and not
     // yet renamed to `.saving` -- leaves `.restoring`, which reads whole
     // long before it is done: refused by the shell's open and a server's
-    // start, nothing made, and by `restore` without --force; `--force`
-    // writes it anew. Written at `.saving`, the review's restore killed at
-    // 1.5 MB was taken in as the database, "finished".
+    // start, nothing made, in words that say to run the restore again --
+    // and the restore run again, with no --force, writes it anew, where it
+    // is all that is beside the name; beside a part of an image, which a
+    // refusal keeps for a person, it is refused until given --force.
+    // Written at `.saving`, the review's restore killed at 1.5 MB was
+    // taken in as the database, "finished".
     let cut = std::fs::read(&out).unwrap();
     std::fs::rename(&out, side("restoring")).unwrap();
     let left = format!(
@@ -910,12 +913,36 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
         assert!(!started.status.success(), "{log}");
         assert!(log.contains(&left), "{log}");
     }
-    let again = fennec(&["restore", &archive, &out]);
-    let why = text(&again.stderr);
-    assert_eq!(again.status.code(), Some(2), "{why}");
+    // Beside a part of an image the restore's file is not alone: refused.
+    std::fs::write(side("beside"), &cut[..cut.len() / 2]).unwrap();
+    let beside_a_part = fennec(&["restore", &archive, &out]);
+    let why = text(&beside_a_part.stderr);
+    assert_eq!(beside_a_part.status.code(), Some(2), "{why}");
     assert!(why.contains(&left) && why.contains("--force"), "{why}");
     assert_eq!(std::fs::read(side("restoring")).unwrap(), cut);
+    assert_eq!(
+        std::fs::read(side("beside")).unwrap(),
+        &cut[..cut.len() / 2]
+    );
     assert!(!Path::new(&out).exists(), "a file made beside a restore's");
+    std::fs::remove_file(side("beside")).unwrap();
+    // Alone, it is the restore's own to write anew, as the open said.
+    let again = fennec(&["restore", &archive, &out]);
+    let said = text(&again.stderr);
+    assert_eq!(again.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains(&format!(
+            "{}: a restore's file, cut before it was done ({} bytes): written anew",
+            side("restoring"),
+            cut.len()
+        )),
+        "{said}"
+    );
+    assert!(!Path::new(&side("restoring")).exists());
+    assert!(rows().contains("archived"));
+    // And `--force` writes over one too, whatever is beside it.
+    std::fs::rename(&out, side("restoring")).unwrap();
+    std::fs::write(side("beside"), &cut[..cut.len() / 2]).unwrap();
     let forced = fennec(&["restore", &archive, &out, "--force"]);
     assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
     assert!(!Path::new(&side("restoring")).exists());

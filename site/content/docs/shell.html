@@ -150,8 +150,11 @@ restore</code> and <code>fennec backup</code> into such a name meet it the same
 way: an image that reads whole is the database there, renamed into place and
 said, and refused as a file there; anything else is refused in the open's
 words, the side files kept, until you remove them or give
-<code>--force</code>, which replaces what is at the name — a restore cut
-before it was done is run again so. <code>.save</code> meets it too: an image
+<code>--force</code>, which replaces what is at the name. A restore's own
+<code>.restoring</code> is the one thing a restore run again writes over
+unasked, where nothing else is beside the name, and it says so
+(<code>notes.fennec.restoring: a restore's file, cut before it was done (…
+bytes): written anew</code>). <code>.save</code> meets it too: an image
 that reads whole is renamed into place and said, then saved over as a file
 there is; anything else refuses the save (<code>could not write it: …</code>),
 and as <code>.save</code> has no <code>--force</code>, you remove what is

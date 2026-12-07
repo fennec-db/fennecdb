@@ -539,16 +539,34 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // person -- or `--force`, which replaces what is at the name. Written
     // by the name alone, the file put there had the next open remove what
     // a refusal kept, an image among it.
+    //
+    // A restore's own file is none of that: where `.restoring` is all that
+    // is beside the name, a restore before this one was cut before it was
+    // done, and this one writes it anew, as the open's refusal of it says
+    // to ("run the restore again"). Refused here too, a restore killed and
+    // run again exited 2 until given `--force`, the flag that writes over
+    // a database, where the restore before #782 wrote over its file unasked.
     if held.is_some() && !force {
-        match fennec_core::fs::finish_swap(&fennec_core::fs::resolved(Path::new(b))) {
-            Ok(None) => {}
-            Ok(Some(taken)) => {
-                eprintln!("{}", taken.said(&b));
-                there();
-            }
-            Err(e) => fail(&format!(
-                "fennec {command}: {e}; or give --force to replace what is beside it"
-            )),
+        let at = fennec_core::fs::resolved(Path::new(b));
+        let own = match command {
+            "restore" => fennec_core::fs::restore_left_alone(&at),
+            _ => None,
+        };
+        match own {
+            Some((left, bytes)) => eprintln!(
+                "{}: a restore's file, cut before it was done ({bytes} bytes): written anew",
+                left.display()
+            ),
+            None => match fennec_core::fs::finish_swap(&at) {
+                Ok(None) => {}
+                Ok(Some(taken)) => {
+                    eprintln!("{}", taken.said(&b));
+                    there();
+                }
+                Err(e) => fail(&format!(
+                    "fennec {command}: {e}; or give --force to replace what is beside it"
+                )),
+            },
         }
     }
     // The primary's stream, for a backup or an archive: made with the line.

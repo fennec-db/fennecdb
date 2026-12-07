@@ -66,25 +66,7 @@ const RESTORING: &str = "restoring";
 /// empty database was made beside it; beside the one image that reads
 /// whole, it stays, as no sweep knows it, for the restore's next run.
 pub fn finish_swap(path: &Path) -> Result<Option<Swept>> {
-    let mut left: Vec<(&str, PathBuf, u64)> = Vec::new();
-    // One buffer for every name, as `sweep_beside` makes them: where
-    // nothing is beside a new database, its one call to the allocator.
-    let longest = LEFT_BESIDE.iter().map(|s| s.len()).max().unwrap_or(0);
-    let longest = longest.max(RESTORING.len());
-    let mut name = std::ffi::OsString::with_capacity(path.as_os_str().len() + 1 + longest);
-    for side in LEFT_BESIDE.into_iter().chain([RESTORING]) {
-        name.clear();
-        name.push(path);
-        name.push(".");
-        name.push(side);
-        let at = Path::new(&name);
-        let Ok(meta) = std::fs::symlink_metadata(at) else {
-            continue;
-        };
-        if meta.is_file() && std::fs::symlink_metadata(super::beside(at, "lock")).is_err() {
-            left.push((side, at.to_path_buf(), meta.len()));
-        }
-    }
+    let left = left_beside(path);
     if left.is_empty() {
         return Ok(None);
     }
@@ -140,6 +122,49 @@ pub fn finish_swap(path: &Path) -> Result<Option<Swept>> {
          and removed nothing: {what}, or remove what is beside it to begin a new one",
         sides = said.join("; "),
     )))
+}
+
+/// What is beside `path` under the names the open of a name gone looks at
+/// -- [`LEFT_BESIDE`]'s and a restore's [`RESTORING`] -- each a regular
+/// file no lock beside it holds: its side name, where it is and its bytes.
+fn left_beside(path: &Path) -> Vec<(&'static str, PathBuf, u64)> {
+    let mut left = Vec::new();
+    // One buffer for every name, as `sweep_beside` makes them: where
+    // nothing is beside a new database, its one call to the allocator.
+    let longest = LEFT_BESIDE.iter().map(|s| s.len()).max().unwrap_or(0);
+    let longest = longest.max(RESTORING.len());
+    let mut name = std::ffi::OsString::with_capacity(path.as_os_str().len() + 1 + longest);
+    for side in LEFT_BESIDE.into_iter().chain([RESTORING]) {
+        name.clear();
+        name.push(path);
+        name.push(".");
+        name.push(side);
+        let at = Path::new(&name);
+        let Ok(meta) = std::fs::symlink_metadata(at) else {
+            continue;
+        };
+        if meta.is_file() && std::fs::symlink_metadata(super::beside(at, "lock")).is_err() {
+            left.push((side, at.to_path_buf(), meta.len()));
+        }
+    }
+    left
+}
+
+/// A restore's file ([`RESTORING`]) where it is all that is beside `path`,
+/// which no file has, and its bytes: what a restore run again writes anew
+/// unasked, as [`finish_swap`]'s refusal of it tells its reader to ("run
+/// the restore again"). It is that restore's own scratch, never a database
+/// and never taken in, so nothing of it waits for a person; refused as the
+/// open refuses it, a restore killed and run again exited 2 until given
+/// `--force` -- the flag that writes over a database -- where the restore
+/// before #782 wrote over its `<stem>.restoring` unasked. `None` beside an
+/// image or a compact's scratch, which a refusal keeps for a person.
+pub fn restore_left_alone(path: &Path) -> Option<(PathBuf, u64)> {
+    let mut left = left_beside(path);
+    match left.as_slice() {
+        [(side, ..)] if *side == RESTORING => left.pop().map(|(_, at, bytes)| (at, bytes)),
+        _ => None,
+    }
 }
 
 /// Whether nothing among `left` is a swap's image ([`SWAPPED_IN`]).
@@ -730,6 +755,41 @@ mod tests {
                 assert!(!path.exists(), "{what}, {how}: a file made");
             }
         }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A restore's file alone beside a name gone is what a restore run
+    /// again writes anew ([`restore_left_alone`]): named with its bytes
+    /// there, and not beside anything a refusal keeps for a person -- an
+    /// image, whole or a part, or a compact's scratch -- nor where the
+    /// name has nothing beside it.
+    #[test]
+    fn a_restores_file_alone_is_its_next_runs_to_write_anew() {
+        let d = dir("restore-alone");
+        let path = d.join("a.fennec");
+        written(&path, &["one"], &["two"]);
+        let image = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(restore_left_alone(&path), None, "nothing beside it");
+        let restoring = beside(&path, "restoring");
+        std::fs::write(&restoring, &image[..image.len() / 2]).unwrap();
+        let alone = Some((restoring.clone(), (image.len() / 2) as u64));
+        assert_eq!(restore_left_alone(&path), alone, "alone");
+        // The open still refuses it: only its restore writes it anew.
+        let why = finish_swap(&path).unwrap_err().to_string();
+        assert!(why.contains("run the restore again"), "{why}");
+        for (side, bytes) in [
+            ("compacting", &image[..]),
+            ("beside", &image[..image.len() / 2]),
+            ("sorting", &image[..8]),
+        ] {
+            let at = beside(&path, side);
+            std::fs::write(&at, bytes).unwrap();
+            assert_eq!(restore_left_alone(&path), None, "beside a .{side}");
+            std::fs::remove_file(&at).unwrap();
+        }
+        assert_eq!(restore_left_alone(&path), alone, "alone again");
+        assert!(!path.exists(), "a file made by the asking");
         let _ = std::fs::remove_dir_all(d);
     }
 

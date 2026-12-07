@@ -3158,7 +3158,7 @@ pub fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 mod swapped;
 #[cfg(not(target_arch = "wasm32"))]
-pub use swapped::finish_swap;
+pub use swapped::{finish_swap, restore_left_alone};
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, target_pointer_width = "64"))]
