@@ -1,0 +1,594 @@
+//! An open that writes a database's file and finds no file at its name,
+//! a swap's image beside it: the swap a cut left half done, finished where
+//! the image reads whole, refused otherwise (docs/design/durability.md,
+//! *A swap half done*).
+
+use super::{Swept, LEFT_BESIDE};
+use crate::error::{Error, Result};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// What a swap renames into a database's place, of [`LEFT_BESIDE`]: a
+/// follower's image (`Sink::image_side`), a rewrite's (`rewrite_with`), a
+/// compact's or an index's (`Sink::side`) and a `.save`'s (fennec-cli).
+/// The scratch `.sorting` a compact sorts through is no image, and no swap
+/// renames it in.
+const SWAPPED_IN: [&str; 4] = ["taking", "compacting", "beside", "saving"];
+
+/// What the open that writes `path` does where no file has that name (its
+/// open found none, under `<path>.lock`) and a writer's side file stands
+/// beside it ([`LEFT_BESIDE`] -- a directory, a link and a file with a lock
+/// file of its own beside it aside, as [`super::remove_left`] leaves them
+/// be): `None` where none does, and the open makes a new database.
+///
+/// One swap's image alone ([`SWAPPED_IN`]), whole by every record's sum
+/// ([`crate::engine::not_whole`]), is renamed into the file's place and the
+/// rename made durable as a swap makes its own -- the directory synced, on
+/// Windows the file flushed first (`windows::swap`) -- and said
+/// ([`Swept::taken`]). NTFS logs a rename over a file other handles hold
+/// open in two steps, and a power cut between them on a disk that kept the
+/// order of its writes left the database's name gone and a compact's whole
+/// image beside it, every acknowledged write in it, which the open made an
+/// empty database beside and then removed (the Windows power-cut rig, run
+/// 47729852024; docs/design/windows.md, *torn-ntfs-log*). A swap renames
+/// only an image it synced whole, so the image is the database as the swap
+/// made it. A sync log or times beside the name are left to the open after,
+/// which applies a log and reads times only beside the file they name by
+/// its inode (`synclog`, `times`): the retired file's never, the image's
+/// own where a hand moved the file aside.
+///
+/// Anything else is refused, naming the file and each side file, nothing
+/// made and nothing removed, for a person to decide: an image that does not
+/// read whole -- which no half swap leaves, so a crash cut it and the file
+/// went by hand -- two images, or a `.sorting` with no image. Made at once,
+/// an empty database stood beside them, and its sweep removed them.
+pub fn finish_swap(path: &Path) -> Result<Option<Swept>> {
+    let mut left: Vec<(&str, PathBuf, u64)> = Vec::new();
+    // One buffer for every name, as `sweep_beside` makes them: where
+    // nothing is beside a new database, its one call to the allocator.
+    let longest = LEFT_BESIDE.iter().map(|s| s.len()).max().unwrap_or(0);
+    let mut name = std::ffi::OsString::with_capacity(path.as_os_str().len() + 1 + longest);
+    for side in LEFT_BESIDE {
+        name.clear();
+        name.push(path);
+        name.push(".");
+        name.push(side);
+        let at = Path::new(&name);
+        let Ok(meta) = std::fs::symlink_metadata(at) else {
+            continue;
+        };
+        if meta.is_file() && std::fs::symlink_metadata(super::beside(at, "lock")).is_err() {
+            left.push((side, at.to_path_buf(), meta.len()));
+        }
+    }
+    if left.is_empty() {
+        return Ok(None);
+    }
+    let mut images = left.iter().filter(|(side, ..)| SWAPPED_IN.contains(side));
+    let why = match (images.next(), images.next()) {
+        (Some((_, at, _)), None) => {
+            // Read through a handle that follows no link, and renamed in
+            // only while the name is still that file's (`still_named`), as
+            // a swap renames the image its writer's handle wrote.
+            let image = super::private_beside(std::fs::OpenOptions::new().read(true)).open(at)?;
+            match not_whole(&image)? {
+                None => return taken_in(image, at, path).map(Some),
+                Some(why) => format!("{} is no image whole: {why}", at.display()),
+            }
+        }
+        (None, _) => "no swap renames a `.sorting` in".to_string(),
+        (Some(_), Some(_)) => "a swap renames one image in, never two".to_string(),
+    };
+    let sides: Vec<String> = left
+        .iter()
+        .map(|(_, at, bytes)| format!("{} ({bytes} bytes)", at.display()))
+        .collect();
+    Err(Error::Corrupt(format!(
+        "{file} is not there, and beside it {sides}: {why}. A swap a cut left half done leaves \
+         only a whole image, so this open made no file there and removed nothing: rename the \
+         image to {file} to open it as the database, or remove what is beside it to begin a new \
+         one",
+        file = path.display(),
+        sides = sides.join(", "),
+    )))
+}
+
+/// Why the file `image` is open on is no image whole, read a window at a
+/// time ([`crate::engine::not_whole`]); `None` where it is.
+fn not_whole(image: &File) -> Result<Option<String>> {
+    let meta = image.metadata()?;
+    if !meta.is_file() {
+        return Ok(Some("it is no file".into()));
+    }
+    let Ok(len) = usize::try_from(meta.len()) else {
+        return Ok(Some("it is larger than this build reads".into()));
+    };
+    let mut read = |buf: &mut [u8], at: u64| {
+        let mut f = image;
+        f.seek(SeekFrom::Start(at))?;
+        f.read(buf)
+    };
+    crate::engine::not_whole(&mut read, len)
+}
+
+/// `image`, the side file at `at`, renamed into the place of `path`, which
+/// no file has, and the rename made durable as a swap's is.
+fn taken_in(image: File, at: &Path, path: &Path) -> Result<Swept> {
+    let bytes = image.metadata()?.len();
+    #[cfg(test)]
+    if let Some(meanwhile) = MEANWHILE.with(|m| m.borrow_mut().take()) {
+        meanwhile(at);
+    }
+    #[cfg(any(unix, windows))]
+    super::still_named(&image, at)?;
+    // Windows' swap opens the file again itself, once this handle is
+    // closed, as `swap_in` hands it the name alone.
+    #[cfg(windows)]
+    {
+        drop(image);
+        drop(super::windows::swap(at, path)?);
+    }
+    // The image's mode is the file's it replaced: a swap gives it that
+    // before its rename begins (`mode_like`, `create_like`), and no file
+    // is left to take one from.
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(at, path)?;
+        drop(image);
+        super::sync_dir(path)?;
+    }
+    Ok(Swept {
+        path: at.to_path_buf(),
+        bytes,
+        kept: false,
+        taken: true,
+    })
+}
+
+/// What another process does to the image's name between its read and its
+/// rename, as a test asks.
+#[cfg(test)]
+type Meanwhile = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    static MEANWHILE: std::cell::RefCell<Option<Meanwhile>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Database, MAGIC};
+    use crate::fs::{beside, open, open_in_memory, open_read_only, open_serving};
+    use crate::query::{Expr, Statement};
+    use crate::schema::{Field, Schema};
+    use crate::value::{DataType, Value};
+
+    /// A directory of the test's own, empty.
+    fn dir(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("fennecdb-swapped-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn put(db: &mut Database, a: &str) {
+        db.execute(&Statement::Put {
+            collection: "t".into(),
+            docs: vec![vec![("a".into(), Expr::Lit(Value::Text(a.into())))]],
+            docs_param: None,
+            insert: false,
+            if_absent: false,
+            else_set: None,
+            require: None,
+            pick: None,
+        })
+        .unwrap();
+    }
+
+    /// Every row's text, in id order.
+    fn rows(db: &Database) -> Vec<String> {
+        let c = db.collection("t").unwrap();
+        let mut ids: Vec<_> = c.store.iter_ids().collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .map(|id| {
+                let doc = c.store.read(&c.schema, id).unwrap().unwrap();
+                match doc.fields.iter().find(|(f, _)| f == "a") {
+                    Some((_, Value::Text(a))) => a.clone(),
+                    other => format!("{other:?}"),
+                }
+            })
+            .collect()
+    }
+
+    /// A database at `path` holding `before` in its image -- a checkpoint
+    /// rewrote it -- and `after` appended past the image, closed.
+    fn written(path: &Path, before: &[&str], after: &[&str]) {
+        let mut db = open(path).unwrap();
+        let schema = Schema::new("t", vec![Field::new("a", DataType::Text)]).unwrap();
+        db.execute(&Statement::CreateCollection {
+            schema,
+            if_not_exists: false,
+        })
+        .unwrap();
+        for a in before {
+            put(&mut db, a);
+        }
+        db.checkpoint().unwrap();
+        for a in after {
+            put(&mut db, a);
+        }
+        db.sync().unwrap();
+    }
+
+    type Open = fn(&Path) -> Result<Database>;
+    const OPENS: [(&str, Open); 3] = [
+        ("mapped", |p| open(p)),
+        ("in memory", |p| open_in_memory(p)),
+        ("a server's", |p| open_serving(p, true, Box::new(Ok))),
+    ];
+
+    /// NTFS logs a rename over a file other handles hold open in two steps:
+    /// a power cut between them, on a disk that kept the order of its
+    /// writes, left the database's name gone and the compact's whole image
+    /// beside it, and the open made an empty database there, then removed
+    /// the image -- every acknowledged write gone (the Windows power-cut
+    /// rig, run 47729852024). Built here by hand for each side file a swap
+    /// renames in, on every platform: the open that writes the file renames
+    /// the image in and says so, every write there, and the open after is
+    /// a plain one. A tool that only looks finds no file and leaves the
+    /// image. Without `finish_swap`, each open made an empty database and
+    /// removed the image. A file of its own each time: on Windows a name
+    /// removed may stay taken while a scanner holds it.
+    #[test]
+    fn an_open_finishes_a_swap_a_cut_left_half_done() {
+        let d = dir("finished");
+        let all = ["one", "two", "three", "four"];
+        for side in SWAPPED_IN {
+            for (how, open) in OPENS {
+                let path = d.join(format!("{side}-{}.fennec", how.replace(' ', "-")));
+                written(&path, &all[..2], &all[2..]);
+                let image = std::fs::read(&path).unwrap();
+                let at = beside(&path, side);
+                std::fs::rename(&path, &at).unwrap();
+                assert!(open_read_only(&path).is_err(), "{side}, {how}: a look");
+                assert_eq!(std::fs::read(&at).unwrap(), image, "{side}, {how}: a look");
+                let db = open(&path).unwrap();
+                assert_eq!(rows(&db), all, "{side}, {how}: the writes");
+                let taken = Swept {
+                    path: at.clone(),
+                    bytes: image.len() as u64,
+                    kept: false,
+                    taken: true,
+                };
+                assert_eq!(db.swept_on_open(), [taken], "{side}, {how}: what it said");
+                assert!(!at.exists(), "{side}, {how}: the image left beside");
+                drop(db);
+                let again = open(&path).unwrap();
+                assert!(
+                    again.swept_on_open().is_empty(),
+                    "{side}, {how}: the open after"
+                );
+                assert_eq!(rows(&again), all, "{side}, {how}: the open after");
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The very file a compact beside the database renamed over it -- its
+    /// image, and the writes made while it ran, after its image was
+    /// written, which it copied in before its rename -- left at its side
+    /// name with the database's name gone, as the cut at the rig left it,
+    /// with what else stood there: the lock file, which stays, and a
+    /// compact's scratch `.sorting`, removed after the image is taken in
+    /// as beside any file. Every write is there.
+    #[cfg(all(any(unix, windows), target_pointer_width = "64"))]
+    #[test]
+    fn the_writes_a_compact_copied_in_are_there_once_its_image_is_taken_in() {
+        let d = dir("compacted");
+        let path = d.join("db.fennec");
+        written(&path, &["kept", "deleted"], &[]);
+        let db = std::sync::RwLock::new(open(&path).unwrap());
+        {
+            let mut db = db.write().unwrap();
+            db.execute(&Statement::Delete {
+                collection: "t".into(),
+                filter: Some(Expr::Cmp(
+                    crate::query::CmpOp::Eq,
+                    Box::new(Expr::Field("a".into())),
+                    Box::new(Expr::Lit(Value::Text("deleted".into()))),
+                )),
+                require: None,
+                pick: None,
+            })
+            .unwrap();
+        }
+        let mut during = 0;
+        let mut meanwhile = Vec::new();
+        Database::maintain_with(&db, &Statement::Compact(None), &mut || {
+            during += 1;
+            let a = format!("meanwhile {during}");
+            put(&mut db.write().unwrap(), &a);
+            meanwhile.push(a);
+        })
+        .unwrap()
+        .unwrap();
+        assert!(!meanwhile.is_empty(), "no write while the compact ran");
+        drop(db);
+        let at = beside(&path, "beside");
+        std::fs::rename(&path, &at).unwrap();
+        let bytes = std::fs::metadata(&at).unwrap().len();
+        let (sorting, lock) = (beside(&path, "sorting"), beside(&path, "lock"));
+        std::fs::write(&sorting, b"records a compact sorted").unwrap();
+        std::fs::write(&lock, b"").unwrap();
+        let db = open(&path).unwrap();
+        let mut want = vec!["kept".to_string()];
+        want.extend(meanwhile);
+        assert_eq!(rows(&db), want, "the writes");
+        let said = [
+            Swept {
+                path: at,
+                bytes,
+                kept: false,
+                taken: true,
+            },
+            Swept {
+                path: sorting.clone(),
+                bytes: 24,
+                kept: false,
+                taken: false,
+            },
+        ];
+        assert_eq!(db.swept_on_open(), said, "what it said");
+        assert!(!sorting.exists(), "the scratch file left");
+        assert!(lock.exists(), "the lock file removed");
+        drop(db);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The take-in is made durable as a swap's rename is, and held to the
+    /// file it read: once the image is renamed in, its directory is synced
+    /// -- on Windows the renamed file flushed, then its directory
+    /// (`windows::swap`) -- once, and nothing is synced where nothing is
+    /// beside a name. Another file put at the image's name after the image
+    /// read whole is not renamed in (`still_named`): the open refuses, that
+    /// file where it was, no file made. With no sync, a power cut could
+    /// bring the half state back after the open said the swap was finished;
+    /// with no look, a file never read went in as the database.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_take_in_is_durable_and_held_to_the_file_it_read() {
+        let d = dir("durable");
+        let path = d.join("db.fennec");
+        written(&path, &["one"], &["two"]);
+        std::fs::rename(&path, beside(&path, "compacting")).unwrap();
+        let before = crate::fs::synced_here();
+        let taken = finish_swap(&path).unwrap();
+        assert!(taken.is_some_and(|s| s.taken), "taken in");
+        let want = match cfg!(windows) {
+            true => (before.0 + 1, before.1 + 1),
+            false => (before.0 + 1, before.1),
+        };
+        assert_eq!(crate::fs::synced_here(), want, "the rename made durable");
+        assert_eq!(rows(&open(&path).unwrap()), ["one", "two"]);
+        let before = crate::fs::synced_here();
+        assert!(finish_swap(&d.join("new.fennec")).unwrap().is_none());
+        assert_eq!(crate::fs::synced_here(), before, "nothing beside a name");
+
+        let path = d.join("replaced.fennec");
+        written(&path, &["one"], &[]);
+        let at = beside(&path, "beside");
+        std::fs::rename(&path, &at).unwrap();
+        let other = d.join("other");
+        std::fs::write(&other, b"never read").unwrap();
+        MEANWHILE.with(|m| {
+            *m.borrow_mut() = Some(Box::new(move |at: &Path| {
+                std::fs::rename(&other, at).unwrap();
+            }))
+        });
+        let e = match open(&path) {
+            Ok(_) => panic!("opened"),
+            Err(e) => e.to_string(),
+        };
+        assert!(e.contains("is no longer the file written"), "{e}");
+        assert_eq!(std::fs::read(&at).unwrap(), b"never read");
+        assert!(!path.exists(), "a file made");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Where the side file beside a name gone cannot be shown whole --
+    /// which no half swap leaves, as a swap renames only an image it synced
+    /// whole: a crash cut it, and the file went by hand -- the open refuses,
+    /// naming the file and every side file, and makes no file and removes
+    /// none: a person decides. Before, it made an empty database there and
+    /// removed them.
+    #[test]
+    fn a_side_file_not_shown_whole_beside_a_name_gone_is_refused() {
+        let d = dir("refused");
+        let whole = d.join("whole.fennec");
+        written(&whole, &["one", "two"], &["three"]);
+        let image = std::fs::read(&whole).unwrap();
+        let head = MAGIC.len() + 9;
+        let unpatched = {
+            let mut i = image.clone();
+            i[head..head + 8].fill(0);
+            i
+        };
+        let zeroed = {
+            let mut i = image.clone();
+            let mid = i.len() / 2;
+            i[mid..mid + 64].fill(0);
+            i
+        };
+        let flipped = {
+            let mut i = image.clone();
+            let last = i.len() - 1;
+            i[last] ^= 1;
+            i
+        };
+        // What is beside the name gone: each side file's name and bytes.
+        type Left = Vec<(&'static str, Vec<u8>)>;
+        let cases: [(&str, Left, &str); 8] = [
+            (
+                "cut short",
+                vec![("beside", image[..image.len() / 2].to_vec())],
+                "head says",
+            ),
+            (
+                "its head never patched",
+                vec![("compacting", unpatched)],
+                "no length",
+            ),
+            (
+                "zeros inside it",
+                vec![("taking", zeroed)],
+                "the record at byte",
+            ),
+            ("a byte flipped", vec![("saving", flipped)], "fails its sum"),
+            (
+                "empty",
+                vec![("beside", Vec::new())],
+                "does not begin as an image",
+            ),
+            (
+                "no image",
+                vec![("saving", b"part of a .save".to_vec())],
+                "does not begin",
+            ),
+            (
+                "two images",
+                vec![("beside", image.clone()), ("compacting", image.clone())],
+                "never two",
+            ),
+            (
+                "a scratch file alone",
+                vec![("sorting", b"sorted records".to_vec())],
+                "`.sorting`",
+            ),
+        ];
+        for (what, left, why) in cases {
+            // A name of its own each: on Windows a name removed may stay
+            // taken while a scanner holds it.
+            let path = d.join(format!("{}.fennec", what.replace(' ', "-")));
+            for (side, bytes) in &left {
+                std::fs::write(beside(&path, side), bytes).unwrap();
+            }
+            for (how, open) in OPENS {
+                let e = match open(&path) {
+                    Ok(_) => panic!("{what}, {how}: opened"),
+                    Err(e) => e.to_string(),
+                };
+                assert!(
+                    e.contains(&path.display().to_string()),
+                    "{what}, {how}: {e}"
+                );
+                assert!(e.contains(why), "{what}, {how}: {e}");
+                for (side, bytes) in &left {
+                    let at = beside(&path, side);
+                    assert!(e.contains(&at.display().to_string()), "{what}, {how}: {e}");
+                    assert_eq!(
+                        &std::fs::read(&at).unwrap(),
+                        bytes,
+                        "{what}, {how}: .{side}"
+                    );
+                }
+                assert!(!path.exists(), "{what}, {how}: a file made");
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// What no half swap is changes nothing: a new database with nothing
+    /// beside it is made as before; a side file with a lock file of its own
+    /// beside it -- a database a user named so -- is no image of this one,
+    /// and stays, said kept, the new database made beside it; a file there
+    /// has what is beside it removed, an image too, never taken in.
+    #[test]
+    fn what_no_half_swap_is_opens_as_before() {
+        let d = dir("before");
+        let path = d.join("new.fennec");
+        let db = open(&path).unwrap();
+        assert!(db.swept_on_open().is_empty(), "a new database");
+        drop(db);
+        assert!(
+            std::fs::read(&path).unwrap().starts_with(MAGIC),
+            "a new database"
+        );
+
+        let path = d.join("beside-another.fennec");
+        let named = beside(&path, "beside");
+        written(&named, &["another database"], &[]);
+        std::fs::write(beside(&named, "lock"), b"").unwrap();
+        let theirs = std::fs::read(&named).unwrap();
+        let db = open(&path).unwrap();
+        let kept = Swept {
+            path: named.clone(),
+            bytes: theirs.len() as u64,
+            kept: true,
+            taken: false,
+        };
+        assert_eq!(db.swept_on_open(), [kept], "a database a user named so");
+        assert!(db.collection("t").is_err(), "taken in");
+        drop(db);
+        assert_eq!(
+            std::fs::read(&named).unwrap(),
+            theirs,
+            "a database a user named so"
+        );
+
+        let path = d.join("there.fennec");
+        written(&path, &["the file's own"], &[]);
+        std::fs::rename(&named, beside(&path, "compacting")).unwrap();
+        let db = open(&path).unwrap();
+        assert_eq!(rows(&db), ["the file's own"], "a file there");
+        assert!(!db.swept_on_open()[0].taken, "an image beside a file there");
+        assert!(
+            !beside(&path, "compacting").exists(),
+            "an image beside a file there"
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A link is never an image a swap renamed: one at a side file's name
+    /// beside a name gone is unlinked as before -- the file it names as it
+    /// was -- the new database made. Where the database's name is a link
+    /// whose file is gone, its image beside that file -- where every
+    /// rewrite renames it, through the link -- is taken in there, the link
+    /// a link.
+    #[cfg(unix)]
+    #[test]
+    fn links_open_as_before_and_a_linked_files_image_is_taken_in_where_it_was_written() {
+        let d = dir("links");
+        let path = d.join("db.fennec");
+        let other = d.join("other");
+        std::fs::write(&other, b"another file").unwrap();
+        std::os::unix::fs::symlink(&other, beside(&path, "beside")).unwrap();
+        let db = open(&path).unwrap();
+        assert_eq!(db.swept_on_open().len(), 1, "the link");
+        assert!(!db.swept_on_open()[0].taken, "the link");
+        drop(db);
+        assert_eq!(std::fs::read(&other).unwrap(), b"another file");
+        assert!(std::fs::symlink_metadata(beside(&path, "beside")).is_err());
+        std::fs::remove_file(&path).unwrap();
+
+        let real = d.join("real.fennec");
+        written(&real, &["through the link"], &[]);
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        std::fs::rename(&real, beside(&real, "beside")).unwrap();
+        let db = open(&path).unwrap();
+        assert_eq!(rows(&db), ["through the link"]);
+        assert!(db.swept_on_open()[0].taken);
+        drop(db);
+        assert!(std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(real.is_file());
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

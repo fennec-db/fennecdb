@@ -159,6 +159,9 @@ fn a_router_logs_what_its_open_removed_or_kept_beside_the_directory() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("shard.fennec");
     let path = file.to_str().unwrap();
+    // The file there: beside a name gone, a side file is the open's to
+    // judge (fennec-core's `fs::swapped::tests`).
+    drop(fennec_core::fs::open(&file).unwrap());
     let (beside, named) = (format!("{path}.beside"), format!("{path}.compacting"));
     std::fs::write(&beside, vec![7u8; 4096]).unwrap();
     std::fs::write(&named, b"a database a user named so").unwrap();

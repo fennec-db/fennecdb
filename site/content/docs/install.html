@@ -129,7 +129,12 @@ flushed. That rename replaces a file other programs hold open on NTFS and
 ReFS; FAT32 and exFAT have no such rename, so a checkpoint there fails and
 writes stop, which the server says as it starts. Keep a database out of a
 folder OneDrive, Dropbox or a backup agent reads: one holding the file can
-refuse the rename, which is tried again for a second before writes stop. On
+refuse the rename, which is tried again for a second before writes stop.
+NTFS logs that rename in two steps, and a power cut between them can leave
+the file's name gone and the new image beside it: the next start renames the
+image into place, every acknowledged write in it, and says so, or, where what
+lies beside the name is not a whole image, refuses to start and names the
+files (<a href="shell.html#half-done">the lines</a>). On
 NTFS and ReFS the file is mapped, as on Linux and macOS, in views Windows 10
 1803 and later lay end to end (an earlier Windows maps it anew as it grows);
 on FAT32, exFAT or a network share it is read into memory, as

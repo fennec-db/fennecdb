@@ -184,6 +184,7 @@ fn an_image_a_crash_left_goes_as_the_file_is_opened_to_be_written() {
             path: beside(&path, side),
             bytes: (image.len() / 2) as u64,
             kept: false,
+            taken: false,
         });
         assert_eq!(db.swept_on_open(), &said[..], "{how}: what it said");
         assert_eq!(rows(&db), ["[Int(1)]"], "{how}: the database as it was");
@@ -216,6 +217,7 @@ fn a_side_file_with_a_lock_file_beside_it_stays() {
         path: at.into(),
         bytes: bytes as u64,
         kept,
+        taken: false,
     };
     let held = said(&kept, named.len(), true);
     let db = fennec_core::fs::open(&path).unwrap();

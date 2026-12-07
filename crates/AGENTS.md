@@ -73,7 +73,8 @@ owner alone (`fs::LEFT_BESIDE`'s `.taking`, `.compacting`, `.beside`,
 `O_EXCL` through no link, leaving whatever stands there, and unlinks at
 once or on Windows deletes on close, by the open that writes it, a
 link there unlinked, never followed; those and `.importing` by a node
-under the tenant's lock, `sweep_left`), never one with a `.lock` beside
+under the tenant's lock, `sweep_left`; beside a database's name gone, only
+once `fs::finish_swap` has finished the swap or refused), never one with a `.lock` beside
 it, held or not, which no
 writer of ours makes there -- a database a user named so -- looked at,
 never opened (`fs::remove_left`), each removal and each file so kept said
