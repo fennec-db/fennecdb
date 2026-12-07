@@ -642,7 +642,10 @@ expression, so nothing is known to have passed. Each place has a test
 handing it a tree of 513 levels built by hand, one the parser would refuse
 (`targets::tests`), each failing with its place taken out of the walk, and
 a seed and the words reaching it. The walk is linear in the statement: each
-root once, a select's twice more for the comparison, sorted.
+root once, a select's twice more for the comparison, sorted. Over the
+corpus's 10 280 statements, in the fuzz profile without ASan, it takes 59
+ns a statement where #781's took 31, and parsing one 2 675: some 1% more
+of a `fennecql` run, which parses and walks each text twice.
 
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an
