@@ -3,7 +3,8 @@ golden file, and the script itself run whole on toys -- a repository of two
 commits, a `cargo`, a `docker` and benches that write a figure and end --
 through its pre-flight, the base's build alone (`--build-base`, which
 .github/workflows/night-base.yml runs, its path filter held to the files the
-script lays over the base), a run, a run started again, a side that fails, a
+script lays over the base and its step's own script run here as GitHub runs
+it, a toy `gh` answering), a run, a run started again, a side that fails, a
 stop in the middle, a unit that hangs, a dry run and each refusal.
 
     python3 tools/test_night_ab.py            the tests
@@ -358,6 +359,9 @@ TOYS = {
             '        cp "$TOY/dataset.zip" "$2"\n        shift\n        ;;\n    esac\n    shift\ndone\n',
     "npm": '#!/bin/sh\necho "$*" >>"$TOY/npm.log"\n',
     "node": '#!/bin/sh\nfor f in corpus.f32 corpus.ids queries.f32 queries.ids; do\n    echo toy >"$2/$f"\ndone\n',
+    # GitHub's answer to night-base.yml's one question, the newest release.
+    "gh": '#!/bin/sh\necho "$*" >>"$TOY/gh.log"\nif [ -n "${TOY_GH_FAIL:-}" ]; then\n'
+          '    echo "gh: could not reach GitHub" >&2\n    exit 1\nfi\necho "${TOY_GH_LATEST:-v0}"\n',
 }
 
 # What the toy repository holds: the script and what it reads of this tree
@@ -689,7 +693,13 @@ class Night(unittest.TestCase):
             "crates/fennec-bench/src/bin/beir.rs", "crates/fennec-http/examples/replica.rs",
             "crates/fennec-server/examples/failover.rs", "crates/fennec-bench/src/http.rs"])
         self.assertTrue(lines[at + 12].lstrip().startswith("ok "), lines[at + 12])
-        self.assertIn("MISSING  its binaries", out)
+        # The look says what is missing and sends the reader to those
+        # lines, never to a pre-flight: this is the job that stands in
+        # for one.
+        missing = [line for line in lines if line.startswith("  MISSING  ")]
+        self.assertEqual(len(missing), 1, out)
+        self.assertRegex(missing[0], r"^  MISSING  its binaries, .*: the lines above say what failed$")
+        self.assertNotIn("--preflight", out)
         self.assertIn(f"the base alone: v0 ({self.base[:8]}) does not build under this tree's files", lines[-2])
         self.assertEqual(lines[-1], "night-ab: END: the base does not build under this tree's files")
         self.assertFalse(os.path.exists(os.path.join(self.work, "base", ".ab-built")))
@@ -710,6 +720,7 @@ class Night(unittest.TestCase):
         self.assertIn(f"  HEAD ({self.cand[:8]}) did not build: `cargo build --release --locked -p fennec-http "
                       "--example replica` failed", out)
         self.assertNotIn("this tree's files over", out)
+        self.assertRegex(out, r"(?m)^  MISSING  its binaries, .*: run --preflight where the network may be used$")
         # Once it builds, the same command is green.
         status, out = self.build_base()
         self.assertEqual(status, 0, out)
@@ -774,6 +785,108 @@ class Night(unittest.TestCase):
         self.assertEqual(set(default) & {"ycsb", "roundtrip"}, set())
         self.assertIn("requests", default)
         self.assertEqual(str(job["steps"][0]["with"]["fetch-depth"]), "0")
+
+    def job_step(self, asked="", **env):
+        """night-base.yml's step that builds the base, its script as the
+        workflow holds it, run as GitHub runs it -- a step that names no
+        shell is `bash -e {0}`, with no pipefail but its own -- in the toy
+        repository, the toy `gh` answering for GitHub: its status, what it
+        printed and the summary it wrote."""
+        with open(WORKFLOW, encoding="utf-8") as f:
+            doc = workflow_check.read(f.read())
+        job = doc["jobs"]["base"]
+        step = next(s for s in job["steps"] if "--build-base" in str(s.get("run", "")))
+        shells = {"": ["bash", "-e"], "bash": ["bash", "--noprofile", "--norc", "-eo", "pipefail"]}
+        argv = shells[str(step.get("shell", ""))]
+        # Nothing here stands in for a shell named above the step, an
+        # expression pasted into the script, or a variable the step names
+        # and this run does not give.
+        self.assertNotIn("defaults", doc)
+        self.assertNotIn("defaults", job)
+        self.assertNotIn("${{", str(step["run"]))
+        self.assertEqual(sorted(str(k) for k in step["env"]), ["ASKED", "FAMILIES", "GH_TOKEN", "WORK"])
+        families = str(step["env"]["FAMILIES"]).split("'")[1]
+        runner = os.path.join(self.t, "runner")
+        os.makedirs(runner, exist_ok=True)
+        script, summary = os.path.join(runner, "step.sh"), os.path.join(runner, "summary.md")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(str(step["run"]))
+        if os.path.exists(summary):
+            os.remove(summary)
+        # No BASE but the step's own: the script's default is a release
+        # the toy repository does not have.
+        got = subprocess.run(
+            [*argv, script], cwd=self.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
+            env=self.env(BASE=None, FENNEC_BENCH_MACHINE=None, ASKED=asked, FAMILIES=families, GH_TOKEN="toy",
+                         GITHUB_REPOSITORY="toy/night", RUNNER_TEMP=runner, GITHUB_STEP_SUMMARY=summary, **env))
+        try:
+            with open(summary, encoding="utf-8") as f:
+                return got.returncode, got.stdout, f.read().splitlines()
+        except FileNotFoundError:
+            return got.returncode, got.stdout, []
+
+    def test_the_jobs_step_ends_as_the_build_does_and_its_summary_says_what_failed(self):
+        self.write("crates/fennec-bench/src/http.rs", "// the candidate's client\n")
+        status, out, summary = self.job_step(TOY_CARGO_FAIL_AT="base:requests")
+        # The script's status through the pipe to `tee`, whose own is 0.
+        self.assertEqual(status, 2, out)
+        self.assertEqual(out.splitlines()[-1], "night-ab: END: the base does not build under this tree's files")
+        self.assertEqual((summary[0], summary[1], summary[-1]),
+                         ("### The night's base, v0, under this tree's files", "```", "```"))
+        # The compiler's error with the file and the line it names, the
+        # release and the step under it, the files laid, the look, the end.
+        at = summary.index("error[E0061]: this function takes 4 arguments but 3 arguments were supplied")
+        self.assertEqual(summary[at + 1], "   --> crates/fennec-bench/src/bin/requests.rs:1:1")
+        self.assertIn(f"  v0 ({self.base[:8]}) did not build: `cargo build --release --locked -p fennec-bench "
+                      "--bin requests --bin beir` failed in ", summary[at + 2])
+        self.assertIn("this tree's files over v0's tree there", summary[at + 3])
+        self.assertEqual(summary[at + 4:at + 14], ["    " + path for path in self.laid()])
+        self.assertRegex(summary[-4], r"^  MISSING  its binaries, .*: the lines above say what failed$")
+        self.assertIn(f"the base alone: v0 ({self.base[:8]}) does not build under this tree's files", summary[-3])
+        self.assertEqual(summary[-2], "night-ab: END: the base does not build under this tree's files")
+        # Green once it builds, by the same script.
+        status, out, summary = self.job_step()
+        self.assertEqual(status, 0, out)
+        self.assertEqual(summary[-2], "night-ab: END: the base builds under this tree's files")
+        self.assertEqual(len([line for line in summary if line.startswith("  ok  ")]), 3, summary)
+        self.assertNotIn("MISSING", "\n".join(summary))
+
+    def test_the_jobs_step_builds_the_release_github_names_or_the_one_a_dispatch_does(self):
+        # A pull request names none: GitHub is asked once, for the newest.
+        status, out, summary = self.job_step()
+        self.assertEqual(status, 0, out)
+        self.assertEqual(self.log("gh.log"), ["release view -R toy/night --json tagName --jq .tagName"])
+        self.assertIn(f"the base alone: v0 ({self.base[:8]}) builds under this tree's files", out)
+        built = self.log("cargo.log")
+        self.assertEqual(len(built), 5)
+        # A release published since is the one built, whatever the script's
+        # default names: the job passes what it found.
+        self.git("tag", "v0.0.1", "HEAD")
+        self.write("crates/fennec-core/src/lib.rs", "// the engine after v0.0.1\n")
+        self.commit("after the release")
+        status, out, summary = self.job_step(TOY_GH_LATEST="v0.0.1")
+        self.assertEqual(status, 0, out)
+        self.assertIn(f"the base alone: v0.0.1 ({self.cand[:8]}) builds under this tree's files", out)
+        self.assertEqual(summary[0], "### The night's base, v0.0.1, under this tree's files")
+        self.assertEqual(len(self.log("cargo.log")), 10)
+        # A dispatch's release is taken as named, and GitHub not asked.
+        asked = self.log("gh.log")
+        status, out, summary = self.job_step("v0", TOY_GH_FAIL="1")
+        self.assertEqual(status, 0, out)
+        self.assertIn(f"the base alone: v0 ({self.base[:8]}) builds under this tree's files", out)
+        self.assertEqual(self.log("gh.log"), asked)
+        # A `gh` that fails fails the step: never read as no release, and
+        # nothing built for it.
+        built = self.log("cargo.log")
+        status, out, summary = self.job_step(TOY_GH_FAIL="1")
+        self.assertEqual((status, summary), (1, []), out)
+        self.assertNotIn("night A/B", out)
+        # And a name that is no release's tag is refused before the script.
+        for name in ("main", "v0;true", "0.2.0"):
+            status, out, summary = self.job_step(name)
+            self.assertEqual((status, summary), (1, []), out)
+            self.assertIn(f"\"{name}\" is not a release's tag", out)
+        self.assertEqual(self.log("cargo.log"), built)
 
     def test_a_run_measures_pairs_in_turns_and_records_each_side_under_its_own_commit(self):
         families = "ycsb scale beir requests roundtrip replica"

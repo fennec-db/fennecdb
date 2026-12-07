@@ -21,7 +21,9 @@ name: night-base
 # The base is the newest published release, GitHub's Latest -- no draft and
 # no pre-release, where packages.yml's `github-latest` keeps it -- which is
 # what RELEASING.md's night takes as `BASE=<the previous tag>` and, on main,
-# the release compat.yml holds this tree to; a dispatch names another.
+# the release compat.yml holds this tree to: compat's pick is by version
+# order (tools/release-bins.sh), the same release while the flag is on the
+# newest and this commit is no release's own. A dispatch names another.
 #
 # Run on a pull request that changes a file the base is built from or by --
 # every file the script lays over the base (tools/test_night_ab.py holds
@@ -86,6 +88,13 @@ jobs:
       # YCSB's and the round trip's -- two more builds of the server in a
       # container, which a dispatch asks for by its `families` and the
       # script holds to the families it knows.
+      #
+      # The step names no shell, which is `bash -e {0}`: the pipe to `tee`
+      # ends as the script did by `set -o pipefail` alone, and the release
+      # built is the one found here by `BASE=$base` alone, the script's
+      # default being one release for ever. tools/test_night_ab.py runs
+      # this script as it stands, on its toys: a base that does not build
+      # ends it 2, and it builds the release `gh` named.
       - name: The base, built as the night's pre-flight builds it
         env:
           GH_TOKEN: ${{ github.token }}

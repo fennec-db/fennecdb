@@ -4011,6 +4011,24 @@ no path naming it fails there. The job's summary is the compiler's
 errors, each with the file and the line it names, and the script's lines
 under them.
 
+The job's verdict is the build's by two lines of its step, and the test
+runs the step's script itself, as the workflow holds it, to hold both: a
+step that names no shell is `bash -e {0}`, with no pipefail, so the
+script's status reaches the step through the pipe to `tee` by `set -o
+pipefail` alone -- without it a base that did not build ends 0, green
+under a summary that says it did not build --, and the release built is
+the one the step found by `BASE=$base` alone. The test runs the script
+under `bash -e` in its toy repository, a toy `gh` answering for GitHub:
+2 where a step of the base's build fails, with the compiler's two lines,
+the step and the files laid in the summary; the release `gh` names built,
+and not the script's default, which the toy repository does not hold; a
+dispatch's release taken with `gh` not asked; a `gh` that fails, or a
+name that is no tag's, the step's failure with nothing built. A look that
+finds the base's binaries missing ends, alone, on `the lines above say
+what failed`: the pre-flight's own remedy there, `run --preflight where
+the network may be used`, sent the reader of a red job to the thing the
+job stands in for.
+
 It is no required check, as the smoke run is none: a workflow that a path
 filter skips reports nothing, and a required check that reports nothing
 holds every merge group
@@ -4045,7 +4063,11 @@ night's: the server built once more natively and twice in a container,
 on every pull request that changes a bench, for three files that change
 with the image. A file that builds on Linux and not on the night's Mac.
 The candidate's side, which is this tree and `ci.yml`'s. Anything
-measured.
+measured. That its release is `compat.yml`'s: GitHub's Latest here, the
+highest version up to this tree's there (`tools/release-bins.sh`, which
+has no way to say the tag without fetching the release), so a flag left
+on an older release builds the older base, and on a release's own commit
+the base is that release, where compat takes the one before.
 
 *Rejected.* A job in `ci.yml`: its `pull_request` and `merge_group`
 triggers take no path filter, so every pull request would build a

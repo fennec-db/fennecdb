@@ -702,6 +702,10 @@ preflight() {
     pf_build=${1:-}
     pf_sides=${2:-base cand}
     pf_how="run --preflight where the network may be used"
+    # One side is asked for with `build` alone, by `--build-base`: what a
+    # look lacks was tried just above, and a pre-flight is no way to it --
+    # it is what a red night-base.yml stands in for.
+    [ "$pf_sides" = "base cand" ] || pf_how="the lines above say what failed"
     if [ "$pf_sides" = "base cand" ]; then
         say "pre-flight: $BASE ($base_short) and $CANDIDATE ($cand_short), under $WORK"
     else
