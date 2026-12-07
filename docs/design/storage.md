@@ -2256,6 +2256,65 @@ and F2FS loop mounts and on tmpfs in a privileged container (kernel
 6.12.72): on each of the three the lease was refused beside the mapping
 noted nowhere, and the file closed as it was after 5 s.
 
+*A test's record.* What a test asks of a file's release -- whether the
+file was handed over, in how many steps it went, how many looks found it
+mapped -- is a watch's (`fs::ReleaseWatch`), made from the file's
+metadata while it still has its name, before the swap, the rename or the
+removal hands it over. A record kept by inode number, as one was, is not
+its file's: once the file is closed its number is free, and ext4 gives it
+to the next file made in the directory -- the very next one, beside a
+file let go of in 7 steps -- whose own release, however small, began by
+forgetting whatever was noted under that number. Tests that held a copy
+of the descriptor (the same open, which the lease does not count) kept
+the number theirs; one that cannot -- a rename or a removal opens the
+file itself -- waited on a record another test's file had erased:
+fennec-http's restore over a file waited its whole minute and failed in
+a merge group (#781's, run 47823115806), among some 370 tests of one
+process making and letting go of files. So a watch knows its file by
+device, inode and birth time -- a file given the number of a watched one
+that was closed unhanded is another -- keeps its own record, out of any
+list another file's could push it from, and keeps the file open once it
+is let go of, a step's bytes at most by then, until the test drops it:
+meanwhile no other file is given its number. Its handover is noted as
+`release` is called, so a restore or a delete that hands nothing over
+fails its test at once, where the wait took a minute to say so. It is
+built only where tests run -- debug assertions, and fennec-core's own
+tests in any profile -- so a release binary carries none of it, and it
+replaced the list of the last 64 files let go of and its forgetting,
+which only tests read; under `cargo test --release` outside fennec-core's
+own tests no watch can be made, and the tests that wait through one skip
+those waits. Measured in Docker on an ext4 volume, three busy loops beside
+on `--cpus=3`: on main, a record was gone once the first file made after
+its file in the directory, which took its number, was let go of; with the
+watch's keeping taken out, the second file made took it. fennec-http's lib
+tests, main's and the watch's in turns for two hours, 119 runs each:
+none failed on either side, the race main lost in CI rarer than that. The
+watch's two tests 500 runs: 3 failures of the identity test while it
+closed its file in the tick it was made in, none once it waited for a
+later birth. With the rename and the removal handing nothing over, main's
+two tests waited 60 s each and said "never let go of"; the watch's failed
+in 0.21 s, saying the file was not handed over. A release build's
+`release` is cheaper by what it no longer keeps -- a large file closed as
+it is 730 ns a call on main, 495 here, with 64 records kept first; a
+one-byte file 1 795 against 1 755 (aarch64, in turns) -- and fennec-server
+and fennec are 24 bytes smaller (aarch64-musl). A test that looks for
+the file's own descriptors (`tests/release.rs`, by device and inode
+through `/proc/self/fd`) looks only while something holds the file: the
+watch, then a second open of it made through the watch's descriptor, so
+that the watch's closing it is seen while the number is still the
+file's. Looked for once the watch went, a file made in between took the
+number and, held open, read as the old file never closed: in each of 3
+runs where a file of another directory was made there, and in 6 runs of
+60 beside a test making files (none in another 60); held, none in 50
+runs of the first and 180 of the second, 60 of them beside two busy
+loops. Rejected: a longer wait
+or a retry, which leave the record
+erased; skipping the forgetting for a small file, which hands a test an
+older file's record under a new file's number; a test binary of their
+own, where two tests of one process still let go of files beside each
+other; and copying the queued descriptor out of `/proc/self/fd`, a race
+with the thread.
+
 *Every way a large file goes.* The compact's swap (`FileSink::swap_in`,
 which a checkpoint, a compact under the lock or beside the database, a
 replica's image adopted -- `Database::adopt`, `adopt_side`, a reseed's

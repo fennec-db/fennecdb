@@ -4480,11 +4480,13 @@ mod tests {
     /// flip -- is let go of in steps once its database is gone
     /// (`fennec_core::fs::remove_in_steps`): removed whole, on a disk
     /// mounted with `discard` it held every other tenant's reads and
-    /// fsyncs behind its discards.
+    /// fsyncs behind its discards. Asked through a watch on the file made
+    /// while it still has its name (`fennec_core::fs::ReleaseWatch`), never
+    /// by its inode number, which is the next file's once it is closed: a
+    /// delete that hands nothing over fails at once.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_deleted_tenants_file_is_let_go_of_in_steps() {
-        use std::os::unix::fs::MetadataExt;
         fennec_core::fs::release_in(Some(256 << 10), Some(Duration::from_millis(1)));
         let dir = scratch("delete-steps");
         let reg = Tenants::new(&dir).unwrap();
@@ -4496,20 +4498,27 @@ mod tests {
             run(&t, &format!("put c [{rows}]"));
         }
         drop(t);
-        let ino = std::fs::metadata(dir.join("t.fennec")).unwrap().ino();
+        let file = std::fs::metadata(dir.join("t.fennec")).unwrap();
+        let watch = fennec_core::fs::ReleaseWatch::of(&file);
         reg.delete("t").unwrap();
+        // A build without debug assertions keeps no watch.
+        let Some(w) = watch else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
         // Off the list (overlayfs, tmpfs), removed as it was: never taken.
-        if !fennec_core::fs::release_steps_on(&std::fs::File::open(&dir).unwrap()) {
-            assert_eq!(fennec_core::fs::released(ino), None, "taken off the list");
+        let steps = fennec_core::fs::release_steps_on(&std::fs::File::open(&dir).unwrap());
+        assert_eq!(w.handed(), steps, "handed over to be let go of in steps");
+        if !steps {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
         let end = Instant::now() + Duration::from_secs(60);
-        while fennec_core::fs::released(ino).is_none() {
-            assert!(Instant::now() < end, "never let go of");
+        while w.released().is_none() {
+            assert!(Instant::now() < end, "handed over, never let go of");
             std::thread::sleep(Duration::from_millis(1));
         }
-        let (steps, _) = fennec_core::fs::released(ino).unwrap();
+        let (steps, _) = w.released().unwrap();
         assert!(steps > 4, "{steps} steps");
         let _ = std::fs::remove_dir_all(&dir);
     }

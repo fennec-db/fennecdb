@@ -3077,7 +3077,7 @@ pub fn sync_dir(_path: &Path) -> Result<()> {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod release;
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub use release::{release, release_in, release_steps_on, release_waited, released};
+pub use release::{release, release_in, release_steps_on, ReleaseWatch};
 
 /// Closes `file`: on Linux and Android a large unlinked one is let go of in
 /// steps ([`release`]), APFS and NTFS issuing no discard as a file goes.
