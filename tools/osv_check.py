@@ -12,7 +12,7 @@ Beside it, the package's own lockfile, dev dependencies and all, is read
 on a line that counts its advisories and fails nothing (`--npm-audit-dev`):
 a test runner's advisory reaches no user, and the weekly run still shows it.
 
-Neither package keeps a lockfile (pubspec.lock is ignored: a library's
+Neither the Kotlin nor the Dart package keeps a lockfile (pubspec.lock is ignored: a library's
 consumers resolve their own), so the check reads what the manifests declare:
 Maven coordinates are pinned in the Gradle files, and a Dart constraint is
 resolved to the newest version it admits, as a consumer's `pub get` would.
@@ -411,7 +411,10 @@ def main():
                 if name != "fennecdb":  # the sibling package, in this repository
                     checked.append(("Pub", name, resolve_pub(name, constraint)))
     except AuditError as e:
-        print(f"audit: {e}")
+        # --npm-manifest's stdout is the manifest, which the step writes into
+        # a file: a refusal printed there was read by nobody, and the step
+        # ended with nothing in its log.
+        print(f"audit: {e}", file=sys.stderr if "--npm-manifest" in args else sys.stdout)
         return 1
     if not checked:
         print("no dependency found: the manifests' layout changed")

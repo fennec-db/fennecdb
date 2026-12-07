@@ -220,10 +220,15 @@ class Others(unittest.TestCase):
             f.write(text)
             f.close()
             self.addCleanup(os.unlink, f.name)
-            code, said = self.run_tool("--npm-manifest", f.name)
+            # The refusal goes where the step's log is: stdout is the
+            # manifest, which audit.yml writes into the tree npm resolves.
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, said = self.run_tool("--npm-manifest", f.name)
             self.assertEqual(code, 1, text)
-            self.assertIn("audit: ", said)
-            self.assertIn(why, said)
+            self.assertEqual(said, "", "nothing where the manifest goes")
+            self.assertIn("audit: ", err.getvalue())
+            self.assertIn(why, err.getvalue())
 
     # --- the dev line -----------------------------------------------------
 
