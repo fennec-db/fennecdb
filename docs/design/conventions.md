@@ -638,14 +638,17 @@ a select, a write's values and its filter, and nothing else: a named
 statement's `check`, its binding's and its hook's condition and its body, a
 call's arguments and claims, and a `set`'s or a `del`'s `order` keys went
 unlooked at, where the parser's own debug assertion stood at each top-level
-expression, so nothing is known to have passed. Each place has a test
-handing it a tree of 513 levels built by hand, one the parser would refuse
-(`targets::tests`), each failing with its place taken out of the walk, and
-a seed and the words reaching it. The walk is linear in the statement: each
-root once, a select's twice more for the comparison, sorted. Over the
-corpus's 10 280 statements, in the fuzz profile without ASan, it takes 59
-ns a statement where #781's took 31, and parsing one 2 675: some 1% more
-of a `fennecql` run, which parses and walks each text twice.
+expression, so nothing is known to have passed. Each place, #781's too,
+has a test handing it a tree of 513 levels built by hand, one the parser
+would refuse (`targets::tests`), each failing with its place taken out of
+the walk, and a seed and the words reaching it. The walk meets each root
+once and a select's once more, by `each_tree`, the two lists sorted by
+address to be compared: linear in the statement but for that sort, k log k
+in a select of k roots. Over the corpus's 10 280 statements, in the
+fuzz profile without ASan, it takes 59 ns a statement where #781's took 31
+(73 against 48 at another reading, the same difference), and parsing one
+2 675: some 1% more of a `fennecql` run, which parses and walks each text
+twice.
 
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an

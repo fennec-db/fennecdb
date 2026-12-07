@@ -594,8 +594,10 @@ fn trees_held(s: &Statement) {
 /// What holds none is named `_`: a name, a number, a type, an index's
 /// settings, and a literal's or a default's `Value`, which is held to a
 /// limit of its own (docs/design/crates.md#how-deep-a-value-nests). The
-/// walk is linear in the statement: each root met once, each select's
-/// roots asked of `Select::each_tree` once more ([`select_roots`]).
+/// walk meets each root once and a select's once more, by
+/// `Select::each_tree`, the two lists sorted by address to be compared
+/// ([`select_roots`]): linear in the statement but for that sort, `k log k`
+/// in a select of `k` roots.
 fn roots<'a>(s: &'a Statement, f: &mut dyn FnMut(&'a Expr)) {
     use fennec_core::named::{Binding, Call, Claim, Definition, Param, Place, Schedule, Webhook};
     use fennec_core::schema::Composite;
@@ -2131,6 +2133,87 @@ mod tests {
             else_set: None,
             require: None,
             pick: ordered(),
+        });
+    }
+
+    // The places #781's walk took, each held as the ones it left out are.
+
+    fn put(docs: Vec<Vec<(String, Expr)>>, else_set: Option<Vec<(String, Expr)>>) -> Statement {
+        Statement::Put {
+            collection: "c".into(),
+            docs,
+            docs_param: None,
+            insert: false,
+            if_absent: else_set.is_some(),
+            else_set,
+            require: None,
+            pick: None,
+        }
+    }
+
+    fn update(set: Vec<(String, Expr)>, filter: Option<Expr>) -> Statement {
+        Statement::Update {
+            collection: "c".into(),
+            set,
+            filter,
+            require: None,
+            pick: None,
+        }
+    }
+
+    /// `get c where` the deep tree.
+    fn deep_get() -> Select {
+        Select {
+            collection: "c".into(),
+            filter: Some(deep()),
+            ..Select::default()
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_gets_trees_are_walked() {
+        trees_held(&Statement::Select(deep_get()));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn an_explains_trees_are_walked() {
+        trees_held(&Statement::Explain(deep_get()));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_puts_values_are_walked() {
+        trees_held(&put(vec![vec![("a".into(), deep())]], None));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_puts_else_set_is_walked() {
+        trees_held(&put(vec![vec![]], Some(vec![("a".into(), deep())])));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_sets_values_are_walked() {
+        trees_held(&update(vec![("a".into(), deep())], None));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_sets_filter_is_walked() {
+        trees_held(&update(vec![], Some(deep())));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_dels_filter_is_walked() {
+        trees_held(&Statement::Delete {
+            collection: "c".into(),
+            filter: Some(deep()),
+            require: None,
+            pick: None,
         });
     }
 
