@@ -238,6 +238,14 @@ RECIPE="rust-toolchain.toml Dockerfile .dockerignore tools/image-cargo.sh"
 HARNESS_BASE="crates/fennec-bench/src/record.rs crates/fennec-bench/src/bin/requests.rs
     crates/fennec-bench/src/bin/beir.rs crates/fennec-http/examples/replica.rs
     crates/fennec-server/examples/failover.rs"
+# What those take from this tree beside their own files, and the base's own
+# `ycsb` takes from the base: the client they ask, and the start of a server
+# on a port the system picks (`#[path = "../http.rs"]`). Laid only once the
+# base's `ycsb` is built over the base's own copy (`make_side`). Left the
+# base's own, the base's export stopped building the day this tree's
+# `requests` was written against a start the base's does not have -- and
+# nothing said so until a pre-flight was run: no job builds a base.
+HARNESS_BASE_LATE="crates/fennec-bench/src/http.rs"
 harness_cand() {
     echo crates/fennec-bench/Cargo.toml
     # What git tracks there, or sees untracked and not ignored: an editor's
@@ -269,7 +277,7 @@ laid() {
     base)
         if [ "$BASE_HARNESS" = this ]; then
             # shellcheck disable=SC2086
-            printf '%s\n' $HARNESS_BASE
+            printf '%s\n' $HARNESS_BASE $HARNESS_BASE_LATE
         fi
         ;;
     *) harness_cand ;;
@@ -811,8 +819,23 @@ make_side() {
             in_tree "$s_dir" "$cargo" build --release --locked -p fennec-server --features timing \
                 --target-dir target/timing || return 1
         fi
-        # shellcheck disable=SC2086 # a word a flag
-        in_tree "$s_dir" "$cargo" build --release --locked -p fennec-bench $ms_bins || return 1
+        if [ "$ms_side" = base ] && [ "$BASE_HARNESS" = this ]; then
+            # The base's own `ycsb` over the base's own copy of what this
+            # tree lays late, then this tree's copy again under the benches
+            # that are this tree's: one file, two programs written against
+            # two shapes of it.
+            for ms_f in $HARNESS_BASE_LATE; do
+                git show "$s_commit:$ms_f" >"$s_dir/$ms_f" || return 1
+            done
+            in_tree "$s_dir" "$cargo" build --release --locked -p fennec-bench --bin ycsb || return 1
+            for ms_f in $HARNESS_BASE_LATE; do
+                cp "$ms_f" "$s_dir/$ms_f"
+            done
+            in_tree "$s_dir" "$cargo" build --release --locked -p fennec-bench --bin requests --bin beir || return 1
+        else
+            # shellcheck disable=SC2086 # a word a flag
+            in_tree "$s_dir" "$cargo" build --release --locked -p fennec-bench $ms_bins || return 1
+        fi
         in_tree "$s_dir" "$cargo" build --release --locked -p fennec-http --example replica || return 1
         in_tree "$s_dir" "$cargo" build --release --locked -p fennec-server --example failover || return 1
         echo "$ms_want" >"$s_dir/.ab-built"
@@ -1072,7 +1095,7 @@ case $ab_mode in
     if [ "$BASE_HARNESS" = this ]; then
         echo "the benches that link the engine are this tree's on both sides; from $BASE's own they differ by:"
         # shellcheck disable=SC2086 # a word a file
-        git diff --stat "$base_commit" -- $HARNESS_BASE 2>/dev/null | sed 's/^/  /' || true
+        git diff --stat "$base_commit" -- $HARNESS_BASE $HARNESS_BASE_LATE 2>/dev/null | sed 's/^/  /' || true
     fi
     echo "YCSB in process is each side's own ycsb ($BASE's writes $base_wide); from this tree's it differs by:"
     git diff --stat "$base_commit" -- crates/fennec-bench/src/bin/ycsb.rs crates/fennec-bench/src/http.rs \
