@@ -43,31 +43,31 @@
     "fennec-lite.wasm": {
       "of": "make wasm-lite: without the indexes or the schema check, a test build no package ships",
       "raw": {
-        "measured": 636357,
-        "budget": 641130
+        "measured": 641623,
+        "budget": 646436
       },
       "gzip": {
-        "measured": 266215,
-        "budget": 268212
+        "measured": 268454,
+        "budget": 270468
       },
       "brotli": {
-        "measured": 222569,
-        "budget": 224239
+        "measured": 224460,
+        "budget": 226144
       }
     },
     "fennec-min.wasm": {
       "of": "make wasm-min: with no feature, a test build no package ships",
       "raw": {
-        "measured": 575072,
-        "budget": 579386
+        "measured": 580364,
+        "budget": 584717
       },
       "gzip": {
-        "measured": 237297,
-        "budget": 239077
+        "measured": 239540,
+        "budget": 241337
       },
       "brotli": {
-        "measured": 199101,
-        "budget": 200595
+        "measured": 200701,
+        "budget": 202207
       }
     },
     "client": {

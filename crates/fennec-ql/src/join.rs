@@ -181,8 +181,8 @@ fn terms(e: Option<Expr>) -> Vec<Expr> {
 
 /// The terms joined by `and` again, in order, as a tree `room` levels deep
 /// at most: a chain leaning left, as a written one does, where it fits,
-/// and else the terms paired level by level, a balanced tree of the same
-/// terms in the same order, which the engine tests as it tests the chain.
+/// and else a balanced tree of the same terms in the same order
+/// ([`balanced`]), which the engine tests as it tests the chain.
 /// A chain is as deep as it has terms, however few levels they were
 /// written in: 257 pairs, `(a.n = 1 and a.k = 2) and ...`, 258 levels as
 /// written, were a chain of 514 the base took, and nine tables' `on`s and
@@ -191,20 +191,16 @@ fn terms(e: Option<Expr>) -> Vec<Expr> {
 /// 14 levels. Refused in [`TOO_DEEP`]'s words where neither fits: a term
 /// itself as deep as the room.
 fn joined(terms: Vec<Expr>, room: usize) -> Result<Option<Expr>, &'static str> {
-    let mut level: Vec<(Expr, usize)> = terms
-        .into_iter()
-        .map(|t| {
-            let d = t.depth_within(room + 1);
-            (t, d)
-        })
-        .collect();
     // A chain's first two terms stand under all of its `n - 1` nodes,
     // each term after them under one fewer.
-    let n = level.len();
-    let chain = (level.iter().enumerate()).fold(0, |m, (i, (_, d))| m.max(d + n - i.max(1)));
+    let n = terms.len();
+    let mut chain = 0;
+    for (i, t) in terms.iter().enumerate() {
+        chain = chain.max(t.depth_within(room + 1) + n - i.max(1));
+    }
     if chain <= room {
         let mut out = None;
-        for (t, _) in level {
+        for t in terms {
             out = Some(match out {
                 None => t,
                 Some(e) => Expr::And(Box::new(e), Box::new(t)),
@@ -212,21 +208,23 @@ fn joined(terms: Vec<Expr>, room: usize) -> Result<Option<Expr>, &'static str> {
         }
         return Ok(out);
     }
-    while level.len() > 1 {
-        let mut next = Vec::with_capacity(level.len().div_ceil(2));
-        let mut pairs = level.into_iter();
-        while let Some((a, da)) = pairs.next() {
-            next.push(match pairs.next() {
-                Some((b, db)) => (Expr::And(Box::new(a), Box::new(b)), 1 + da.max(db)),
-                None => (a, da),
-            });
-        }
-        level = next;
+    match balanced(terms) {
+        Some(e) if e.depth_within(room + 1) > room => Err(TOO_DEEP),
+        out => Ok(out),
     }
-    match level.pop() {
-        Some((_, d)) if d > room => Err(TOO_DEEP),
-        out => Ok(out.map(|(e, _)| e)),
+}
+
+/// `terms` as a balanced tree of `and`s, in order: each half its own,
+/// down the `log2` levels they make. Halves: a vector of each term with
+/// its depth, paired level by level, was 841 bytes more of the browser
+/// module, and pairs made in place 12.
+fn balanced(mut terms: Vec<Expr>) -> Option<Expr> {
+    if terms.len() < 2 {
+        return terms.pop();
     }
+    let right = terms.split_off(terms.len() / 2);
+    let (a, b) = (balanced(terms)?, balanced(right)?);
+    Some(Expr::And(Box::new(a), Box::new(b)))
 }
 
 /// An item of SQL's list: its expression as written, its name, and for

@@ -268,7 +268,7 @@ WHY=&lt;pattern&gt;</code> names what pulls a part in.</p>
 <p>A page that does not search text, needs no graph behind its vector
 search, or asks no facets, can load a smaller module built without what it
 does not use. With every feature the module is 292.0 KB brotli; with none,
-194.4 KB, 33% less, and a <code>near</code> still answers, every vector
+196.0 KB, 33% less, and a <code>near</code> still answers, every vector
 measured. The release ships the module with every feature; any other set
 is a build option.</p>
 
@@ -297,7 +297,7 @@ is a build option.</p>
 href="javascript.html#features">A smaller module</a>): <code>make wasm
 FEATURES="text sorted"</code>, <code>FEATURES=indexes</code> or
 <code>language</code> for a group. <code>make wasm-sizes</code> builds the
-module with every feature (851.8 KB on disk), with none (561.6 KB), with
+module with every feature (851.8 KB on disk), with none (566.8 KB), with
 each added to none and with every one but each, and measures each under
 gzip -9 and brotli -q 11. The two columns differ where features share
 code: the sort and the map the sparse index ranks through are the other
