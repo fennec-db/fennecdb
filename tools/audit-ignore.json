@@ -1,4 +1,4 @@
 {
-  "_doc": "Advisories the dependency audit (.github/workflows/audit.yml) accepts for now. Each entry: id (GHSA, OSV, GO or CVE), package, reason (why it does not reach a user, or what waits on a fix) and expires (YYYY-MM-DD). tools/osv_check.py fails the run on an entry past its expiry, and reads npm audit, govulncheck and dotnet list output against the list. Never add an entry without a date.",
+  "_doc": "Advisories the dependency audit (.github/workflows/audit.yml) accepts for now. Each entry: id (GHSA, OSV, GO or CVE), package, reason (why it does not reach a user, or what waits on a fix) and expires (YYYY-MM-DD). tools/osv_check.py fails the run on an entry past its expiry, and reads npm audit, govulncheck and dotnet list output against the list. Never add an entry without a date. A release runs the audit before it publishes and stops on a high or critical advisory that is not here: an entry is the owner's decision that one may go out (RELEASING.md, step 3).",
   "ignore": []
 }

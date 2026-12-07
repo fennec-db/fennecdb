@@ -46,7 +46,9 @@ a crate); `fennec-core`, `fennec-ql`, `fennec-abi`,
 `fennec-wasm` and `fennec-ffi`, and so the browser module, reach none of it
 ([docs/design/crates.md](docs/design/crates.md#tls-the-one-exception)).
 The packages' own dependencies (npm, Go, NuGet, Kotlin, Dart) are audited
-for known advisories by `audit.yml`; the desktop app is not among them: it
+for known advisories by `audit.yml`, weekly and by every release before it
+publishes anything -- an npm package's as its user installs them, its peers
+among them; the desktop app is not among them: it
 ships Electrobun with a Bun runtime
 ([`integrations/studio-desktop/README.md`](integrations/studio-desktop/README.md)),
 outside that audit. For everything else the code is ours: own codec, own

@@ -406,6 +406,51 @@ nothing reaches a registry before the notes have had a read.
    `image (manifest)` and `image (latest)` are skipped; then the branch is
    deleted. Never from a branch whose ceilings pass: that run goes on to
    `publish` and `image-push` for the tag.
+
+   **The packages' dependencies.** Before there is a draft, `release.yml`'s
+   `audit` job runs `audit.yml` over the tag's tree
+   (docs/design/integrations.md, "Audit of the published packages'
+   dependencies"): each npm package as a user of it installs it -- its
+   dependencies and its peers, the newest version each range admits -- the
+   Go module, the NuGet package, Kotlin's and Dart's, read for known
+   advisories. It waits for no build, so it has answered within the run's
+   first minutes, and `publish` and `image-push` wait for it as they wait
+   for `sizes`: a run it stops has written nothing -- no draft, no Go tag,
+   no image. Its job is `audit / audit (published packages' dependencies)`,
+   and its summary holds two lines a npm package, the gate's and its dev
+   dependencies'. Run it before the tag, on the commit to be tagged, so
+   that an advisory is met before a tag is spent on it:
+   `gh workflow run audit.yml --ref main` (a patch: `--ref release/X.Y`).
+   - *A high or critical advisory in what a user installs* (`npm <dir>: N
+     packages a user installs audited (...), 1 high or critical outside
+     the ignore list`, then `npm: <package>: <title> (<url>)`; a
+     `govulncheck:`, `nuget:`, `Maven` or `Pub` line for the others). The
+     owner decides, one of two, each a pull request on `main`: the
+     dependency moves -- a range that no longer admits the version the
+     advisory names; or the advisory is accepted for now -- an entry in
+     `tools/audit-ignore.json` with the reason it does not reach a user,
+     or what waits on a fix, and the date it expires. Then the next tag
+     (the next candidate, or the next patch number): a tag is never moved,
+     and a dispatch from `main` for the stopped tag would attach its files
+     unattested. Where the advisory is of the newest version a peer's
+     range admits and its fix has been released since, nothing of ours
+     changes: re-run the job (`gh run rerun <run> --failed`), which
+     resolves the fixed version.
+   - *An entry of the list past its expiry* fails the same job, by its
+     id: renewed with its reason, or its advisory fixed, the same way.
+   - *A registry or OSV did not answer* (`not audited: npm audit wrote no
+     report: ...`, NU1900, a Python traceback naming `urlopen`): the job
+     fails, never passing what it could not read. Re-run it.
+   - *The dev line* (`npm <dir> dev: N packages of its lockfile audited
+     (...), 1 advisory (1 high) in 3 packages; fails nothing`) stops
+     nothing: a test runner's advisory reaches no user of the package.
+     Read it at every release, as the unheld files are read: it is a
+     lockfile to move before the next one.
+
+   Never by taking `audit` out of `publish`'s or `image-push`'s `needs:`
+   (`tools/test_release_verify.py` fails CI on that), nor the step out of
+   the job. No run of `release.yml` has made the call before the first tag
+   after 2026-12-07: a dispatch that could show it would go on to publish.
 4. Read the draft, then publish it, once step 3's run has passed
    `image (manifest)`, the job that makes the image's `X.Y.Z`:
    `gh release edit vX.Y.Z --draft=false` (with `--latest=false` where
@@ -476,6 +521,27 @@ nothing reaches a registry before the notes have had a read.
    two `image (latest)` jobs, the one that runs second moves it.
    The `.deb` and `.rpm` need no step of their own: step 3 built them, and
    publishing the draft is what makes them downloadable.
+
+   **The packages' dependencies, again.** `packages.yml` runs the same
+   audit before any registry is sent a package (`audit`; `PyPI`, `npm`,
+   `NuGet`, `Maven Central` and `pub.dev` wait for it): the draft may have
+   waited days, and an advisory published since the tag is met here.
+   `Homebrew tap`, `image (latest)` and `GitHub latest release` do not
+   wait: they send no package, and point at the release's own files. To
+   know before the draft is published, run the tag's audit as the publish
+   will: `gh workflow run audit.yml --ref vX.Y.Z`. Where it fails at the
+   publish, the release is public and its registries have nothing of it,
+   and the decision is the owner's, as at the tag:
+   - *Accepted for now*: the entry in `tools/audit-ignore.json`, merged
+     on `main`; `gh workflow run audit.yml --ref main -f tag=vX.Y.Z` reads
+     the tag's packages by `main`'s list, and
+     `gh workflow run packages.yml --ref main -f tag=vX.Y.Z` then sends
+     them (every registry passes over what it has).
+   - *The dependency must move*: that is a change to what is published,
+     and ships in the next version. This one's packages never reach the
+     registries; say so in its notes.
+   - *The fix was released since* (the advisory is of the newest version
+     a peer's range admitted): `gh run rerun <run> --failed`.
 5. Once the release is published and `packages.yml`'s run is done, attach the
    app: `gh workflow run desktop.yml --ref main -f release=vX.Y.Z`. A
    candidate has no app: `desktop.yml` takes `X.Y.Z` alone (its `app`,
