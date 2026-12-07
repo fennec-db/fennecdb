@@ -68,17 +68,18 @@ impl ArithOp {
 ///
 /// | reader | the deepest of | stack |
 /// |---|---|---|
-/// | the parser | 511 `(` | 1 191 KiB |
-/// | the parser | 511 calls, `f(f(...))` | 1 591 KiB |
-/// | the parser and the engine | 8 `lookup`s, 4 inner `get`s, 507 calls | 1 639 KiB |
+/// | the parser | 511 `(` | 1 111 KiB |
+/// | the parser | 511 calls, `f(f(...))` | 1 527 KiB |
+/// | the parser and the engine | 8 `lookup`s, 4 inner `get`s, 507 calls | 1 575 KiB |
 /// | `eval`, a query's run | 511 `not`s | 375 KiB |
 /// | `Statement::clone` | any | 567 KiB |
 /// | `Drop`, the walkers | any | 23 KiB |
 ///
 /// A connection's thread has 8 MiB (`CONNECTION_STACK`), five times the
-/// most; a debug build needs about six times a release's (9 942 KiB for
-/// the deepest), and its tests run them on threads sized for it. 512
-/// stays because generated `or` chains reach hundreds of terms.
+/// most; a debug build needs about five and a half times a release's
+/// (8 645 KiB for the deepest), and its tests run them on threads sized
+/// for it. 512 stays because generated `or` chains reach hundreds of
+/// terms.
 pub const MAX_EXPR_DEPTH: usize = 512;
 
 /// The words a tree past [`MAX_EXPR_DEPTH`] is refused in, wherever it is

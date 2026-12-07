@@ -239,21 +239,25 @@ of 131 072 terms answers on 8 MiB.
 The stack an accepted statement takes, the smallest thread it ends on to
 8 KiB, release, macOS arm64, over a release build of the server's crates
 (`minstack.sh` halving a thread's stack): the parser's deepest per shape --
-511 `(` 1 191 KiB, 511 calls 1 591, 510 `case`s 1 367, 511 `n in (` 1 015,
-511 objects in a `put` 1 351, 170 `n between coalesce(` (three levels a
-nesting) 663 -- and the deepest statement, 8 `lookup`s and 4 inner `get`s
-around 507 calls, 1 639 KiB read and answered, 20% of a connection's 8 MiB
+511 `(` 1 111 KiB, 511 calls 1 527, 510 `case`s 1 303, 511 `n in (` 935,
+511 objects in a `put` 1 287, 170 `n between coalesce(` (three levels a
+nesting) 631 -- and the deepest statement, 8 `lookup`s and 4 inner `get`s
+around 507 calls, 1 575 KiB read and answered, 19% of a connection's 8 MiB
 and under the half this change holds it to; `eval` alone 343 to 375,
 `Statement::clone` 551 to 567, `Drop` and the walkers 23; the query
 string's deepest, 511 `not.`s, 375. The comment had said 750 KiB, its worst
 shape parentheses: the reader of #780 measured 1 061 for them and 1 940 for
 the worst then accepted, 511 `n between f(`, which now takes three levels a
-nesting. The parser's frames grew with the counting: 511 `(` took
-1 063 KiB on this change's base, measured the same way, and take 1 191.
-A debug build needs
-about six times a release's -- 7 399 KiB for 511 `(`, 9 942 for the
-deepest statement -- so its tests run the deepest on 16 MiB, and the
-release bound is `cargo test --release -p fennec-ql deepest`'s
+nesting. The parser's frames grew with the counting: 511 `(` took 1 063 KiB
+on this change's base, measured the same way, and take 1 111, 511 calls
+1 447 and 1 527. A comparison's right side is read out of line
+(`Parser::compared`): held in `cmp_expr`, a frame every level of
+parentheses holds, it was 384 bytes more a level in a debug build, whose
+frames keep every temporary, and 511 `(` took 7 382 KiB there against the
+base's 6 982; now 6 102, the deepest statement 8 645 against 9 253, 511
+calls 8 501 against 9 109 -- about five and a half times a release's. So the
+debug tests run the deepest on 16 MiB, and the release bound is `cargo test
+--release -p fennec-ql deepest`'s
 (`tests::the_deepest_trees_are_answered_on_half_a_connections_stack`).
 
 *A statement is one `explain` deep.* The word after `explain` is read by

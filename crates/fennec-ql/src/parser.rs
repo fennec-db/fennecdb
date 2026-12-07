@@ -5592,6 +5592,14 @@ impl Parser {
         Ok(())
     }
 
+    /// A node stands here, and what follows is read a level down under it:
+    /// a `not`'s, in one call, so that `not_expr`'s frame, one a `not`,
+    /// holds no more than it did.
+    fn stand_over(&mut self) -> Result<()> {
+        self.stand()?;
+        self.deepen()
+    }
+
     /// `k` nodes are built here over what this scope read so far, the
     /// operand before their operator, which goes `k` levels down: refused
     /// where that takes the tree past the limit. Whatever a scope reads is
@@ -5635,21 +5643,28 @@ impl Parser {
         self.deepen()?;
         let outer = self.scope();
         let out = self.or_expr();
-        // What the walk of a finished tree measures, and what `peak` says
-        // of it, are the same: a debug build asks of every expression a
-        // statement holds at its top.
         #[cfg(debug_assertions)]
-        if let (1, Ok(e)) = (self.depth, &out) {
-            assert!(
-                e.depth() <= self.peak,
-                "a tree {} deep counted {}",
-                e.depth(),
-                self.peak
-            );
+        if self.depth == 1 {
+            self.counted(&out);
         }
         self.close(outer);
         self.depth -= 1;
         out
+    }
+
+    /// What the walk of a finished tree measures is at most what `peak`
+    /// counted as it was built: a debug build -- the tests, the fuzzer --
+    /// asks it of every expression a statement holds at its top. Out of
+    /// line, so that `expr`, a frame every level of parentheses holds,
+    /// keeps the size it was in a debug build.
+    #[cfg(debug_assertions)]
+    #[cold]
+    #[inline(never)]
+    fn counted(&self, out: &Result<Expr>) {
+        if let Ok(e) = out {
+            let d = e.depth();
+            assert!(d <= self.peak, "a tree {d} deep counted {}", self.peak);
+        }
     }
 
     // `a or b or c` leans left: `Or(Or(a, b), c)`. Read in a loop, each
@@ -5676,8 +5691,7 @@ impl Parser {
 
     fn not_expr(&mut self) -> Result<Expr> {
         if self.eat_kw("not") {
-            self.stand()?;
-            self.deepen()?;
+            self.stand_over()?;
             let out = self.not_expr().map(|e| Expr::Not(Box::new(e)));
             self.depth -= 1;
             return out;
@@ -5707,51 +5721,9 @@ impl Parser {
             Tok::Ge => Some(CmpOp::Ge),
             _ => None,
         };
-        if let Some(op) = op {
+        if op.is_some() || matches!(self.peek(), Tok::Tilde) {
             self.skip();
-            if op == CmpOp::Eq && self.scalar_ahead() {
-                return self.scalar(Some(left));
-            }
-            // SQL's `= any($1)`, by a word of three letters: a comparison
-            // with a value or a parameter asks nothing more.
-            if matches!(self.peek(), Tok::Ident(w) if w.len() == 3) {
-                if let Some((i, all)) = self.any_param(op)? {
-                    if lq {
-                        return Err(self.quoted(at));
-                    }
-                    self.sink(1 + all as usize)?;
-                    let e = Expr::InParam(Box::new(left), i);
-                    return Ok(if all { Expr::Not(Box::new(e)) } else { e });
-                }
-            }
-            let r = self.i;
-            self.sink(1)?;
-            let right = self.under(1, Self::arith)?;
-            if lq && fixed(&right) {
-                return Err(self.quoted(at));
-            }
-            if matches!(left, Expr::Lit(_)) && self.alone(r) {
-                return Err(self.quoted(r));
-            }
-            return Ok(Expr::Cmp(op, Box::new(left), Box::new(right)));
-        }
-        if matches!(self.peek(), Tok::Tilde) {
-            self.skip();
-            self.sink(1)?;
-            let right = self.under(1, Self::arith)?;
-            if lq && fixed(&right) {
-                return Err(self.quoted(at));
-            }
-            // PostgreSQL's `~` is a regular expression, FennecQL's text
-            // contained: `email ~ '@example\.org$'` ran, matched nothing,
-            // and agents told their users no such rows existed.
-            if matches!(&right, Expr::Lit(Value::Text(t)) if regex_like(t)) {
-                return self.err(
-                    "`~` finds the text as written, not a regular expression: `like 'abc%'`, \
-                     `like '%abc'` or `like 'a%b'`",
-                );
-            }
-            return Ok(Expr::Like(Box::new(left), Box::new(right)));
+            return self.compared(at, lq, left, op);
         }
         // A word a test is named by -- `not`, `has`, `in`, `is`, `like`,
         // `ilike`, `between` -- by its first letter, before the call: the
@@ -5773,6 +5745,56 @@ impl Parser {
             Tok::Distance(_) => self.err(DISTANCE),
             _ => Ok(left),
         }
+    }
+
+    /// `left <op> right`, its operator read -- `~` where `op` is `None`.
+    /// Out of line, so that `cmp_expr`, a frame every level of
+    /// parentheses holds, does not hold what a comparison's right side
+    /// takes: in a debug build, held there, it was 384 bytes more a level.
+    #[inline(never)]
+    fn compared(&mut self, at: usize, lq: bool, left: Expr, op: Option<CmpOp>) -> Result<Expr> {
+        let Some(op) = op else {
+            self.sink(1)?;
+            let right = self.under(1, Self::arith)?;
+            if lq && fixed(&right) {
+                return Err(self.quoted(at));
+            }
+            // PostgreSQL's `~` is a regular expression, FennecQL's text
+            // contained: `email ~ '@example\.org$'` ran, matched nothing,
+            // and agents told their users no such rows existed.
+            if matches!(&right, Expr::Lit(Value::Text(t)) if regex_like(t)) {
+                return self.err(
+                    "`~` finds the text as written, not a regular expression: `like 'abc%'`, \
+                     `like '%abc'` or `like 'a%b'`",
+                );
+            }
+            return Ok(Expr::Like(Box::new(left), Box::new(right)));
+        };
+        if op == CmpOp::Eq && self.scalar_ahead() {
+            return self.scalar(Some(left));
+        }
+        // SQL's `= any($1)`, by a word of three letters: a comparison
+        // with a value or a parameter asks nothing more.
+        if matches!(self.peek(), Tok::Ident(w) if w.len() == 3) {
+            if let Some((i, all)) = self.any_param(op)? {
+                if lq {
+                    return Err(self.quoted(at));
+                }
+                self.sink(1 + all as usize)?;
+                let e = Expr::InParam(Box::new(left), i);
+                return Ok(if all { Expr::Not(Box::new(e)) } else { e });
+            }
+        }
+        let r = self.i;
+        self.sink(1)?;
+        let right = self.under(1, Self::arith)?;
+        if lq && fixed(&right) {
+            return Err(self.quoted(at));
+        }
+        if matches!(left, Expr::Lit(_)) && self.alone(r) {
+            return Err(self.quoted(r));
+        }
+        Ok(Expr::Cmp(op, Box::new(left), Box::new(right)))
     }
 
     /// Whether SQL's scalar subquery, `(select ...)`, comes next: asked
@@ -6239,12 +6261,12 @@ impl Parser {
         let mut minus = 0;
         while matches!(self.peek(), Tok::Minus) {
             self.skip();
-            if let Err(e) = self.deepen() {
-                self.depth -= minus;
-                return Err(e);
-            }
             minus += 1;
         }
+        if minus > 0 && self.depth + minus > MAX_EXPR_DEPTH {
+            return Err(self.error(&TOO_DEEP));
+        }
+        self.depth += minus;
         let e = self.primary();
         self.depth -= minus;
         let mut e = e?;

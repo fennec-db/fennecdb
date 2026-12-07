@@ -1021,9 +1021,10 @@ mod tests {
                     vec!["n = 1"; 300].join(" or ")
                 ),
                 format!(
-                    "get t where n = {}{}",
+                    "get t where n = {}1{}{}",
                     "f(".repeat(300),
-                    format!("1{}{}", " + 1".repeat(212), ")".repeat(300))
+                    " + 1".repeat(212),
+                    ")".repeat(300)
                 ),
             ] {
                 assert!(refusal(&text).ends_with(TOO_DEEP), "{}", &text[..60]);
