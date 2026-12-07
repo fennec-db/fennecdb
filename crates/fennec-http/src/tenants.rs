@@ -4762,7 +4762,10 @@ mod tests {
             syncs::held::waiting(&looked, Duration::from_secs(30)),
             "never the pass past its first look"
         );
-        assert!(!on_disk(&t), "the pass synced a tenant a request's slot held");
+        assert!(
+            !on_disk(&t),
+            "the pass synced a tenant a request's slot held"
+        );
         request.let_go();
         std::thread::sleep(syncs::IN_TURN);
         syncs::held::release(&looked);
@@ -4815,9 +4818,10 @@ mod tests {
         syncs::held::hold(&counted);
         syncs::held::release(name);
         pass.join().unwrap();
-        until("the release counting one holder again, or the delete done", &|| {
-            syncs::held::waiting(&counted, Duration::ZERO) || deleting.is_finished()
-        });
+        until(
+            "the release counting one holder again, or the delete done",
+            &|| syncs::held::waiting(&counted, Duration::ZERO) || deleting.is_finished(),
+        );
         assert!(
             !deleting.is_finished(),
             "the release let its tenant go with a sync holding it"
@@ -4872,9 +4876,10 @@ mod tests {
         syncs::held::hold(name);
         let r = Arc::clone(&reg);
         let shutting = std::thread::spawn(move || r.shutdown());
-        until("the shutdown syncing the tenant lent, or the delete done", &|| {
-            syncs::held::waiting(name, Duration::ZERO) || deleting.is_finished()
-        });
+        until(
+            "the shutdown syncing the tenant lent, or the delete done",
+            &|| syncs::held::waiting(name, Duration::ZERO) || deleting.is_finished(),
+        );
         assert!(
             !deleting.is_finished(),
             "the shutdown waited the delete out, the tenant lent never synced"
