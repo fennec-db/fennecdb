@@ -24,7 +24,12 @@ lockfile, and one the failing job's area owns (AREAS below: `fmt` and
     schedule run on main that passed the job, a commit on main touched such a file.
   * a failure with no later run to judge by is "open", counted unfixed.
 Every job conclusion but success, skipped and cancelled is a failure
-(timed_out and startup_failure included). The count that matters is
+(timed_out and startup_failure included). A run whose conclusion is
+`cancelled` is read by its jobs: the merge queue's lander cancels a dropped
+group's run once a required check in it failed, to give the runners back, and
+GitHub then records the run as cancelled with that job still `failure`. Such a
+run is a failed run, counted by its failed jobs; a cancelled run in which no
+job failed is neither in the window nor a later pass. The count that matters is
 "unfixed". Per-failure heuristics are printed so a person can overrule them;
 infrastructure failures (a step named for the runner's own work: "Set up
 job", an action's own `Run actions/...` step, "Post ...") are marked.
@@ -34,6 +39,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 NOT_FAILURES = ("success", "skipped", "cancelled", "neutral", None, "")
 
@@ -62,6 +68,31 @@ AREAS = [
 ]
 
 
+# Corrections by hand: (run id, job name) -> what the rule cannot see.
+#
+# An entry is the OWNER's decision, never this tool's or an agent's: adding
+# one needs the owner's word, as a PERF_ACCEPTED entry does for the perf
+# gate. A failure so corrected is printed as such with this text, counted on
+# its own and left out of "without a fixing commit". An entry naming a run or
+# job that is not a failure in the window changes nothing (the window moves)
+# and is no error. Keys: "date", "who", "fixed_by", "why".
+CORRECTED_BY_HAND = {
+    (47823115806, "test (ubuntu-latest)"): {
+        "date": "2026-12-07", "who": "the owner",
+        "fixed_by": "the pull request of branch release-record-is-its-files (#785)",
+        "why": "a test race over a release record's inode number in "
+               "archive::tests::a_restore_over_a_file_lets_go_of_it_in_steps, "
+               "which no changed file of #781 can show",
+    },
+    (47827913229, "windows (http)"): {
+        "date": "2026-12-07", "who": "the owner",
+        "fixed_by": "#784 (ci.yml's dynamic port range)",
+        "why": "Windows ran out of dynamic ports, an infrastructure limit "
+               "the same files of #781 passed over again",
+    },
+}
+
+
 def owns(job, path):
     """Whether a change to `path` can fix `job`: source, not docs or a lockfile."""
     if path == CI_FILE:
@@ -74,19 +105,28 @@ def owns(job, path):
     return False
 
 
+def _gh(*args):
+    """gh's stdout. A 5xx of GitHub's API is asked again (3 tries): reading the
+    jobs of every cancelled run in the window made a 502 on 2026-12-07 likely
+    in each run of the tool, and one failed call lost the whole ledger."""
+    for attempt in range(3):
+        r = subprocess.run(["gh", *args], capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout
+        if attempt == 2 or not re.search(r"HTTP 5\d\d", r.stderr):
+            break
+        time.sleep(1 + attempt)
+    raise RuntimeError(f"gh {' '.join(args)}: {r.stderr.strip()}")
+
+
 def gh(*args):
-    r = subprocess.run(["gh", *args], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"gh {' '.join(args)}: {r.stderr.strip()}")
-    return json.loads(r.stdout) if r.stdout.strip() else None
+    out = _gh(*args)
+    return json.loads(out) if out.strip() else None
 
 
 def gh_lines(*args):
     """gh's output as JSON lines (`-q .files[]` over `--paginate` prints one per element)."""
-    r = subprocess.run(["gh", *args], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"gh {' '.join(args)}: {r.stderr.strip()}")
-    return [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+    return [json.loads(line) for line in _gh(*args).splitlines() if line.strip()]
 
 
 def runs(repo, event, limit):
@@ -181,11 +221,21 @@ def ledger(repo, n):
     for ev in ("push", "schedule", "merge_group"):
         allruns += runs(repo, ev, n * 3)
     # push runs on branches other than main are not the ledger's.
-    allruns = [r for r in allruns if r["status"] == "completed" and r["conclusion"] != "cancelled"
+    allruns = [r for r in allruns if r["status"] == "completed"
                and (r["event"] == "merge_group" or r["headBranch"] == "main")]
     allruns.sort(key=lambda r: r["createdAt"], reverse=True)
-    window = allruns[:n]
-    ordered = sorted(allruns, key=lambda r: r["createdAt"])  # oldest first, for "later"
+    # The window is the newest n runs, a cancelled one counting only if a job
+    # in it failed (the lander cancels a failed group's run). That is read
+    # from its jobs, so only down to the window's end: walking newest first
+    # stops at the nth run, and an older cancelled run is never fetched.
+    window = []
+    for r in allruns:
+        if len(window) == n:
+            break
+        if r["conclusion"] == "cancelled" and not failed_jobs(repo, r["databaseId"]):
+            continue
+        window.append(r)
+    ordered = sorted(window, key=lambda r: r["createdAt"])  # oldest first, for "later"
 
     rows = []
     for r in window:
@@ -193,12 +243,18 @@ def ledger(repo, n):
             continue
         later = [x for x in ordered if x["createdAt"] > r["createdAt"]]
         for job, step in failed_jobs(repo, r["databaseId"]):
-            if r["event"] == "merge_group":
+            hand = CORRECTED_BY_HAND.get((r["databaseId"], job))
+            if hand:
+                verdict = "corrected"
+                by = (f"({hand['who']}'s word of {hand['date']}) fixed by "
+                      f"{hand['fixed_by']}; {hand['why']}")
+            elif r["event"] == "merge_group":
                 verdict, by = merge_group_verdict(repo, r, later, job)
             else:
                 verdict, by = push_verdict(repo, r, later, job)
             rows.append({"run": r["databaseId"], "event": r["event"], "title": r["displayTitle"][:60],
                          "sha": r["headSha"][:8], "job": job, "step": step,
+                         "cancelled": r["conclusion"] == "cancelled",
                          "infra": bool(INFRA.match(step)), "verdict": verdict, "by": by})
     return window, rows
 
@@ -219,10 +275,12 @@ def main():
           f"{window[-1]['createdAt'][:10]} to {window[0]['createdAt'][:10]}" if window else "no runs")
     for x in rows:
         print(f"- {x['event']:11} run {x['run']} {x['sha']} {x['job']!r} step {x['step']!r}"
-              f"{' [infra]' if x['infra'] else ''}: {x['verdict']} {x['by']}  ({x['title']})")
+              f"{' [infra]' if x['infra'] else ''}{' [run cancelled after]' if x['cancelled'] else ''}: "
+              f"{'corrected by hand' if x['verdict'] == 'corrected' else x['verdict']} {x['by']}  ({x['title']})")
     unfixed = [x for x in rows if x["verdict"] in ("unfixed", "open", "unknown")]
     print(f"failed runs {len({x['run'] for x in rows})}, failed jobs {len(rows)}, "
           f"fixed by a commit {sum(x['verdict'] == 'fixed' for x in rows)}, "
+          f"corrected by hand {sum(x['verdict'] == 'corrected' for x in rows)}, "
           f"without a fixing commit {len(unfixed)} (infra steps among them {sum(x['infra'] for x in unfixed)})")
     return 1 if unfixed else 0
 
