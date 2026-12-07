@@ -152,7 +152,12 @@ gigabyte. A stop abandons it to the process's end, `fennec backup` and
 first; a crash leaves an unlinked inode the file system frees.
 `fs::release`'s tests and `tests/release.rs` hold it, a pin held across a
 compact, a mapping noted nowhere and a read-only open among them, run in
-Docker on overlayfs and on ext4 where the list changes.
+Docker on overlayfs and on ext4 where the list changes. A test asks after
+a file through a [watch](../../../../docs/design/storage.md#a-replaced-file-let-go-of-in-steps)
+made while the file has its name (`fs::ReleaseWatch`), which keeps it open
+once let go of, its number no other file's; never by inode number, the
+next file's once it is closed. Built where debug assertions are, and in
+fennec-core's own tests: nothing of it is on a release binary's path.
 
 A collection's id index sheds its dead ids alike, in memory: its array
 is a suffix of main's -- the array from id 1 that 0.2.0 kept -- ending
