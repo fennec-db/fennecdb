@@ -170,18 +170,9 @@ for (const a of dashboard.annotations.list) {
   const rule = (await json(`${GRAFANA}/api/v1/provisioning/alert-rules/fennecdb-volume`, { headers: { authorization: ADMIN } })).body;
   const query = rule.data.find((d) => d.refId === 'A').model;
   const threshold = rule.data.find((d) => d.refId === 'C').model.conditions[0].evaluator.params[0];
-  let state;
-  for (let i = 0; ; i++) {
-    const r = await json(`${GRAFANA}/api/prometheus/grafana/api/v1/rules`, { headers: { authorization: ADMIN } });
-    state = r.body.data.groups.flatMap((g) => g.rules).find((x) => x.name === rule.title);
-    if (state?.lastEvaluation && !state.lastEvaluation.startsWith('0001') && state.alerts?.length) {
-      break;
-    }
-    if (i === 60) throw new Error(`the rule did not evaluate in a minute: ${JSON.stringify(state)}`);
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  assert.equal(state.health, 'ok', `the rule's health: ${state.health} ${state.lastError ?? ''}`);
-  // The same statement over the rule's last six hours, bound by hand.
+  // The same statement over the rule's last six hours, bound by hand, and
+  // asked before the rule is looked at: the seed is done before Grafana
+  // starts (docker-compose.yml), so every evaluation reads these rows.
   const now = Date.now();
   const res = await fetch(`${FENNEC}/query`, {
     method: 'POST',
@@ -191,10 +182,34 @@ for (const a of dashboard.annotations.list) {
   const rows = await res.json();
   const last = new Map();
   for (const r of rows) last.set(r.sym, r.volume);
+  const symbols = [...last.keys()].sort();
   const firing = [...last].filter(([, v]) => v > threshold).map(([s]) => s).sort();
-  const alerts = state.alerts.map((a) => [a.labels.sym, a.state]);
-  assert.equal(alerts.length, last.size, `an instance a symbol: ${alerts.length} for ${last.size}`);
-  assert.deepEqual(alerts.filter(([, s]) => s === 'Alerting').map(([s]) => s).sort(), firing, 'the instances firing');
+  // The rule is waited for until its state is what the rows say, an
+  // instance a symbol and those firing, not until it holds a first
+  // instance: Grafana fills a rule's state as it reads an evaluation, and a
+  // look that fell into the first one found 10 instances of 20 (CI run
+  // 47731984263: the look was answered within 10 ms of Grafana's line for
+  // that evaluation's alerts). A rule that never comes to it is given its
+  // minute, six evaluations, and the assertions below say what differs.
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const evaluated = () => Boolean(state?.lastEvaluation) && !state.lastEvaluation.startsWith('0001');
+  const instances = () => alerts.map(([s]) => s).sort();
+  const alerting = () => alerts.filter(([, s]) => s === 'Alerting').map(([s]) => s).sort();
+  let state;
+  let alerts = [];
+  for (let i = 0; i <= 60; i++) {
+    const r = await json(`${GRAFANA}/api/prometheus/grafana/api/v1/rules`, { headers: { authorization: ADMIN } });
+    state = r.body.data.groups.flatMap((g) => g.rules).find((x) => x.name === rule.title);
+    alerts = (state?.alerts ?? []).map((a) => [a.labels.sym, a.state]);
+    if (evaluated() && same(instances(), symbols) && same(alerting(), firing)) {
+      break;
+    }
+    if (i < 60) await new Promise((r) => setTimeout(r, 1000));
+  }
+  assert.ok(evaluated(), `the rule did not evaluate in a minute: ${JSON.stringify(state)}`);
+  assert.equal(state.health, 'ok', `the rule's health: ${state.health} ${state.lastError ?? ''}`);
+  assert.deepEqual(instances(), symbols, `an instance a symbol: ${alerts.length} for ${last.size}`);
+  assert.deepEqual(alerting(), firing, 'the instances firing');
   console.log(`ok  the alert rule evaluated: ${alerts.length} instances by sym, ${firing.length} firing as the server's rows say`);
 }
 
