@@ -265,8 +265,17 @@ names an environment but the three above, waits for the one job calling
 and `ci.yml`'s fmt job runs it on every change.
 
 No run of `release.yml` or `packages.yml` has made the call yet: either
-would publish, so the first is the next tag's. What stands for it is in
-*Measured* below.
+would publish, so the first is the next tag's. What stands for it is a
+rehearsal on a scratch branch, since deleted (2026-12-07): a workflow
+calling `audit.yml` as they do, once for the run's own commit and once with
+`tag: v0.2.0`, and two jobs of one `echo` standing where `publish` and
+`manifest` stand, the first waiting for the audit and the second for the
+first. In run 47915806840 both audits were green -- the commit's in 52
+seconds, v0.2.0's tree, checked out at `refs/tags/v0.2.0` and read by the
+branch's tool, in 67 -- and the job standing for `publish` started once the
+audit had ended. In run 47916162361, on a commit giving `@fennecdb/react` a
+peer of `ws` 8.17.0, the audit failed in its npm step, and both jobs after
+it were skipped.
 
 What each ecosystem's audit reads:
 
@@ -318,8 +327,8 @@ What each ecosystem's audit reads:
   high. A peer marked optional npm does not install; the four packages' only
   one is `@fennecdb/web`, ours, audited as itself.
 
-  **Measured** (2026-12-07, npm 11.19.0; each line is the step's own, run
-  as the workflow runs it):
+  **Measured** (2026-12-07; each line is the step's own, in run
+  47915806840 under npm 11.19.1 and, the same, run by hand under 11.19.0):
 
   | package | a user installs | high or critical | its lockfile | advisories there |
   |---|---|---|---|---|
@@ -332,15 +341,23 @@ What each ecosystem's audit reads:
   8.23.0), under `miniflare` under `wrangler`, which `@fennecdb/cloudflare`'s
   tests run: no user of the package installs it, and a lockfile's move takes
   it out. Had dev dependencies been the gate, that advisory would have
-  stopped every release until then. Made to fail on purpose, in a scratch
-  copy of `integrations/react/package.json` given `ws` 8.17.0 as a peer, the
-  step exits 1 naming three high advisories after reading the other three
-  packages, and the dev line beside it counts four and fails nothing.
+  stopped every release until then. Made to fail on purpose (run
+  47916162361: `integrations/react/package.json` given `ws` 8.17.0 as a
+  peer), the step exits 1 at `npm integrations/react: 2 packages a user
+  installs audited (2 peer), 3 high or critical outside the ignore list`,
+  after reading the other three packages, and the dev line beside it counts
+  four advisories and fails nothing. The job ends there, as it did before:
+  a release stopped by npm's step has not yet read Go's, NuGet's, Kotlin's
+  or Dart's.
 
   **Rejected.** *Auditing the lockfile with the peers' flags mended* (the
   package's manifest without its devDependencies, its lockfile kept): it
   audits the version of a peer our tests were last run against, which no
   user is handed, and passes over a newer one a user's install resolves.
+  v0.2.0's tree shows the difference: its `@fennecdb/langchain` lockfile
+  holds a `zod` under `@langchain/core` with a high advisory
+  (GHSA-mrhx-c7xc-m3w5), on the dev line, while what a user of that release
+  installs today resolves a later `zod` and is clean at the gate.
   *Failing on dev dependencies too*: above. *A job of `ci.yml`*: above.
   *One audit job per registry, each publish waiting for its own*: five
   results to read at a release for one decision, and a release whose npm

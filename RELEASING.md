@@ -451,6 +451,11 @@ nothing reaches a registry before the notes have had a read.
    (`tools/test_release_verify.py` fails CI on that), nor the step out of
    the job. No run of `release.yml` has made the call before the first tag
    after 2026-12-07: a dispatch that could show it would go on to publish.
+   A scratch workflow calling `audit.yml` the same way, with jobs of one
+   `echo` standing for `publish` and `manifest`, showed both ways on
+   2026-12-07 (docs/design/integrations.md, the same section): green and
+   the jobs after it started, run 47915806840; red on a manifest given a
+   peer with known advisories and both skipped, run 47916162361.
 4. Read the draft, then publish it, once step 3's run has passed
    `image (manifest)`, the job that makes the image's `X.Y.Z`:
    `gh release edit vX.Y.Z --draft=false` (with `--latest=false` where
