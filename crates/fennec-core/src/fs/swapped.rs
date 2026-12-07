@@ -39,9 +39,10 @@ const SWAPPED_IN: [&str; 4] = ["taking", "compacting", "beside", "saving"];
 /// the swap made it; and a part beside it is what another writer had not
 /// finished as the cut came -- a compact beside the database writing its
 /// `.beside`, a follower its `.taking`, with no lock held, while a swap
-/// under the lock renamed its own image in -- never renamed, as a part is
-/// never synced whole: refused, as up to #778's edges, the server did not
-/// start. A sync log or times beside the name are left to the open after,
+/// under the lock renamed its own image in -- never renamed, as no swap
+/// renames a file it did not sync whole. Refused up to #778's edges, that
+/// state kept a server from starting. A sync log or times beside the name
+/// are left to the open after,
 /// which applies a log and reads times only beside the file they name by
 /// its inode (`synclog`, `times`): the retired file's never, the image's
 /// own where a hand moved the file aside.
