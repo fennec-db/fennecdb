@@ -447,6 +447,11 @@ const FENNECQL_TOKENS: &[&[u8]] = &[
     b"explain ",
     b"begin",
     b"commit",
+    b" check ",
+    b" end",
+    b" after set ",
+    b" on hook ",
+    b"new.",
     b"call ",
     b"in (get ",
     b"$1",
@@ -501,6 +506,14 @@ fn fennecql_seeds() -> Vec<Vec<u8>> {
         "del docs where at < now() - 1d require 2 else 'two rows'",
         "get docs select n, count(*) as c, approx_count_distinct(title) group n having c > 1 facet tags top 5",
         "create statement bump($by int) as set docs {n: n + $by} where n > 0",
+        // A named statement's every place a tree sits, and a write's
+        // `order` keys, each in a seed of its own (`roots`).
+        "create statement move($from int, $to int, $k int) claims (sub text) check $k > 0 and $from != $to as begin set docs {n: n - $k} where id = $from and title = $jwt.sub order abs(n - 2) limit 1; set docs {n: n + $k} where id = $to; get docs where id in [$from, $to] order n select id, n end",
+        "create statement noted after set docs where new.n > old.n as insert docs {title: new.title, n: new.n}",
+        "create statement paid($id int from event.data.id) on hook stripe where event.type = 'paid' as set docs {n: 1} where id = $id",
+        "call move {from: 1, to: 2, k: 3} as {sub: 'a'}",
+        "CALL move(1, 2, k => 3)",
+        "del docs where n > 1 order n * 2 desc limit 2 returning id",
         "begin",
         "commit",
         "SELECT a, b FROM t JOIN u ON t.id = u.t_id WHERE a > 1 ORDER BY 1 LIMIT 3",
@@ -560,25 +573,438 @@ fn routed_over() -> &'static Database {
 /// whoever made it -- the parser as it counts, a join's terms laid out
 /// again, `using`, the query string -- measured by the walk of the
 /// finished tree: a tree past it is the next reader's overflow, found here
-/// rather than by one (docs/design/crates.md#limits).
+/// rather than by one (docs/design/crates.md#limits). Every tree: each
+/// place one can sit is [`roots`]'.
 fn trees_held(s: &Statement) {
     use fennec_core::query::MAX_EXPR_DEPTH;
-    let mut held = |e: &Expr| {
+    roots(s, &mut |e| {
         let d = e.depth();
         assert!(d <= MAX_EXPR_DEPTH, "a tree {d} levels deep");
-    };
+    });
+}
+
+/// Calls `f` on the root of every expression tree `s` holds, wherever it
+/// sits: a write's values, filter and `order` keys, a select's clauses, a
+/// named statement's `check`, its binding's or its hook's condition and its
+/// body -- each of the body's statements walked as a statement, however
+/// deep bodies nest, though the parser reads none inside another -- and a
+/// call's arguments and claims. Each `match` has no `_` arm and each struct
+/// is taken apart with no `..`, so a variant or a field the language gains
+/// does not compile here until this walk says whether a tree sits in it.
+/// What holds none is named `_`: a name, a number, a type, an index's
+/// settings, and a literal's or a default's `Value`, which is held to a
+/// limit of its own (docs/design/crates.md#how-deep-a-value-nests). The
+/// walk is linear in the statement: each root met once, each select's
+/// roots asked of `Select::each_tree` once more ([`select_roots`]).
+fn roots<'a>(s: &'a Statement, f: &mut dyn FnMut(&'a Expr)) {
+    use fennec_core::named::{Binding, Call, Claim, Definition, Param, Place, Schedule, Webhook};
+    use fennec_core::schema::Composite;
     match s {
-        Statement::Select(sel) | Statement::Explain(sel) => sel.each_tree(&mut held),
-        Statement::Update { set, filter, .. } => {
-            filter.iter().for_each(&mut held);
-            set.iter().for_each(|(_, e)| held(e));
+        Statement::CreateCollection {
+            schema,
+            if_not_exists: _,
+        } => schema_holds_none(schema),
+        Statement::DropCollection {
+            name: _,
+            if_exists: _,
         }
-        Statement::Delete { filter, .. } => filter.iter().for_each(&mut held),
-        Statement::Put { docs, else_set, .. } => {
-            docs.iter().flatten().for_each(|(_, e)| held(e));
-            else_set.iter().flatten().for_each(|(_, e)| held(e));
+        | Statement::DropComposite {
+            collection: _,
+            keys: _,
+            if_exists: _,
         }
-        _ => {}
+        | Statement::ListCollections
+        | Statement::Describe(_)
+        | Statement::Compact(_)
+        | Statement::DropStatement {
+            name: _,
+            if_exists: _,
+        }
+        | Statement::ListStatements
+        | Statement::DescribeStatement(_) => {}
+        Statement::CreateIndex {
+            collection: _,
+            field: _,
+            kind,
+            if_not_exists: _,
+        } => index_holds_none(kind),
+        Statement::CreateComposite {
+            collection: _,
+            index: Composite { keys: _, unique: _ },
+            if_not_exists: _,
+        } => {}
+        Statement::AlterCollection {
+            collection: _,
+            change,
+        } => match change {
+            Alter::AddField(field) => field_holds_none(field),
+            Alter::DropField(_) | Alter::RenameField(_, _) | Alter::Ttl(_, _) => {}
+        },
+        Statement::Put {
+            collection: _,
+            docs,
+            docs_param: _,
+            insert: _,
+            if_absent: _,
+            else_set,
+            require,
+            pick,
+        } => {
+            for (_, e) in docs.iter().flatten() {
+                f(e);
+            }
+            for (_, e) in else_set.iter().flatten() {
+                f(e);
+            }
+            require_holds_none(require);
+            pick_roots(pick, f);
+        }
+        Statement::Select(sel) | Statement::Explain(sel) => select_roots(sel, f),
+        Statement::Update {
+            collection: _,
+            set,
+            filter,
+            require,
+            pick,
+        } => {
+            for (_, e) in set {
+                f(e);
+            }
+            if let Some(e) = filter {
+                f(e);
+            }
+            require_holds_none(require);
+            pick_roots(pick, f);
+        }
+        Statement::Delete {
+            collection: _,
+            filter,
+            require,
+            pick,
+        } => {
+            if let Some(e) = filter {
+                f(e);
+            }
+            require_holds_none(require);
+            pick_roots(pick, f);
+        }
+        Statement::CreateStatement(d) => {
+            let Definition {
+                name: _,
+                replace: _,
+                params,
+                claims,
+                public: _,
+                scans: _,
+                comment: _,
+                check,
+                body,
+                block: _,
+                text: _,
+                after,
+                schedule,
+                hook,
+            } = &**d;
+            params.iter().for_each(
+                |Param {
+                     name: _,
+                     ty: _,
+                     default: _,
+                 }| {},
+            );
+            claims.iter().for_each(
+                |Claim {
+                     name: _,
+                     ty: _,
+                     from: _,
+                 }| {},
+            );
+            if let Some(e) = check {
+                f(e);
+            }
+            if let Some(b) = after {
+                let Binding {
+                    collection: _,
+                    events: _,
+                    condition,
+                    places,
+                } = &**b;
+                places.iter().for_each(|Place { old: _, field: _ }| {});
+                if let Some(e) = condition {
+                    f(e);
+                }
+            }
+            if let Some(s) = schedule {
+                let Schedule { when: _, zone: _ } = &**s;
+            }
+            if let Some(h) = hook {
+                let Webhook {
+                    name: _,
+                    condition,
+                    sources: _,
+                } = &**h;
+                if let Some(e) = condition {
+                    f(e);
+                }
+            }
+            for s in body {
+                roots(s, f);
+            }
+        }
+        Statement::Call(c) => {
+            let Call {
+                name: _,
+                args,
+                claims,
+            } = &**c;
+            args_roots(args, f);
+            if let Some(claims) = claims {
+                args_roots(claims, f);
+            }
+        }
+    }
+}
+
+/// [`roots`] of a select: its clauses', a facet's filter's and each
+/// `lookup` level's. Held to [`Select::each_tree`], which `Expr::depth`
+/// measures an inner `get` by: a tree that walk left out would stand under
+/// an `in` unmeasured, wherever this one finds it at the top.
+fn select_roots<'a>(sel: &'a Select, f: &mut dyn FnMut(&'a Expr)) {
+    use fennec_core::query::{Facet, Flat, Mark};
+    let Select {
+        collection: _,
+        project: _,
+        filter,
+        near,
+        matcher,
+        rerank,
+        order,
+        limit: _,
+        offset: _,
+        count: _,
+        lookup,
+        aggregate,
+        group,
+        having,
+        computed,
+        fuse,
+        marks,
+        facets,
+        require,
+        flat,
+    } = sel;
+    let mut found: Vec<&'a Expr> = Vec::new();
+    if let Some(Near {
+        field: _,
+        vector,
+        ef: _,
+        exact: _,
+        metric: _,
+    }) = near
+    {
+        found.push(vector);
+    }
+    if let Some(Match {
+        field: _,
+        query,
+        within: _,
+        fuzzy: _,
+        prefix: _,
+    }) = matcher
+    {
+        found.push(query);
+    }
+    if let Some(Rerank {
+        field: _,
+        vector,
+        candidates: _,
+    }) = rerank
+    {
+        found.push(vector);
+    }
+    for Mark {
+        field: _,
+        snippet: _,
+        args,
+    } in marks
+    {
+        found.extend(args);
+    }
+    for Facet {
+        field: _,
+        top: _,
+        ranges: _,
+        disjunctive: _,
+        rest,
+    } in facets
+    {
+        found.extend(rest.iter().flatten());
+    }
+    level_roots(filter, aggregate, group, having, order, &mut found);
+    found.extend(computed.iter().map(|Column { expr, name: _ }| expr));
+    let mut level = lookup.as_ref();
+    while let Some(Lookup {
+        collection: _,
+        on: _,
+        parent: _,
+        project: _,
+        aggregate,
+        group,
+        having,
+        filter,
+        order,
+        limit: _,
+        offset: _,
+        required: _,
+        next,
+    }) = level
+    {
+        level_roots(filter, aggregate, group, having, order, &mut found);
+        level = next.as_deref();
+    }
+    // `fuse`'s, `require`'s and a join's flat rows' are numbers and names.
+    fuse.iter().for_each(
+        |Fuse {
+             k: _,
+             candidates: _,
+         }| {},
+    );
+    require_holds_none(require);
+    flat.iter().for_each(|flat| {
+        let Flat {
+            columns: _,
+            offset: _,
+            limit: _,
+            shown: _,
+            names: _,
+            probe: _,
+        } = &**flat;
+    });
+
+    let mut measured = Vec::with_capacity(found.len());
+    sel.each_tree(&mut |e| measured.push(e));
+    let at = |e: &&Expr| std::ptr::from_ref::<Expr>(*e) as usize;
+    found.sort_unstable_by_key(at);
+    measured.sort_unstable_by_key(at);
+    assert!(
+        found.len() == measured.len() && found.iter().zip(&measured).all(|(a, b)| std::ptr::eq(*a, *b)),
+        "Select::each_tree, which Expr::depth measures an inner `get` by, meets {} trees of a select holding {}, not the same",
+        measured.len(),
+        found.len()
+    );
+    for e in found {
+        f(e);
+    }
+}
+
+/// The roots of what a select or a `lookup` level evaluates over its rows.
+fn level_roots<'a>(
+    filter: &'a Option<Expr>,
+    list: &'a [Column],
+    group: &'a [Expr],
+    having: &'a Option<Expr>,
+    order: &'a [Sort],
+    found: &mut Vec<&'a Expr>,
+) {
+    found.extend(filter.iter().chain(having).chain(group));
+    found.extend(list.iter().map(|Column { expr, name: _ }| expr));
+    found.extend(order.iter().filter_map(sort_root));
+}
+
+/// An `order` key's expression, where it is more than a field.
+fn sort_root(s: &Sort) -> Option<&Expr> {
+    let Sort {
+        field: _,
+        asc: _,
+        collate: _,
+        expr,
+    } = s;
+    expr.as_ref()
+}
+
+/// A write's `order` keys: `set` and `del` pick their rows by them, and a
+/// `put`'s pick has none, which the type does not say.
+fn pick_roots<'a>(pick: &'a Option<Box<fennec_core::query::Pick>>, f: &mut dyn FnMut(&'a Expr)) {
+    if let Some(p) = pick {
+        let fennec_core::query::Pick {
+            order,
+            limit: _,
+            returning: _,
+            conflict: _,
+        } = &**p;
+        for e in order.iter().filter_map(sort_root) {
+            f(e);
+        }
+    }
+}
+
+/// A call's arguments or claims: by name, or by place and then by name.
+fn args_roots<'a>(args: &'a fennec_core::named::Args, f: &mut dyn FnMut(&'a Expr)) {
+    use fennec_core::named::Args;
+    match args {
+        Args::None | Args::Param(_) => {}
+        Args::Named(named) => {
+            for (_, e) in named {
+                f(e);
+            }
+        }
+        Args::Placed(placed, named) => {
+            for e in placed {
+                f(e);
+            }
+            for (_, e) in named {
+                f(e);
+            }
+        }
+    }
+}
+
+/// `require`'s count and reason.
+fn require_holds_none(require: &Option<fennec_core::query::Require>) {
+    require
+        .iter()
+        .for_each(|fennec_core::query::Require { n: _, reason: _ }| {});
+}
+
+/// A schema's fields, paths and composites: names, types and indexes.
+fn schema_holds_none(schema: &Schema) {
+    let Schema {
+        name: _,
+        fields,
+        paths,
+        dropped: _,
+        composites,
+    } = schema;
+    fields.iter().chain(paths).for_each(field_holds_none);
+    composites
+        .iter()
+        .for_each(|fennec_core::schema::Composite { keys: _, unique: _ }| {});
+}
+
+fn field_holds_none(field: &Field) {
+    let Field {
+        name: _,
+        ty: _,
+        index,
+        beside: _,
+        required: _,
+        collate: _,
+        nocase: _,
+    } = field;
+    index_holds_none(index);
+}
+
+/// An index's kind, its settings numbers: a partial index's condition
+/// would be a tree here.
+fn index_holds_none(kind: &IndexKind) {
+    match kind {
+        IndexKind::None
+        | IndexKind::Hash { unique: _ }
+        | IndexKind::Vector(_)
+        | IndexKind::Text(_)
+        | IndexKind::Sorted { ttl: _ }
+        | IndexKind::Inverted
+        | IndexKind::Geo => {}
     }
 }
 
@@ -1537,3 +1963,255 @@ fn times(data: &[u8]) {
 
 #[cfg(not(all(unix, target_pointer_width = "64")))]
 fn times(_: &[u8]) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fennec_core::named::{Args, Binding, Call, Definition, Webhook};
+    use fennec_core::query::{Facet, Mark, Pick, MAX_EXPR_DEPTH};
+
+    /// A tree one level past the limit, made as no parser makes one: 513
+    /// `not`s over a field, which `Expr::depth` reads as 513.
+    fn deep() -> Expr {
+        (0..=MAX_EXPR_DEPTH).fold(Expr::Field("n".into()), |e, _| Expr::Not(Box::new(e)))
+    }
+
+    /// `create statement s as get c`, changed by `edit`.
+    fn named(edit: impl FnOnce(&mut Definition)) -> Statement {
+        let mut d = Definition {
+            name: "s".into(),
+            replace: false,
+            params: vec![],
+            claims: vec![],
+            public: false,
+            scans: false,
+            comment: None,
+            check: None,
+            body: vec![Statement::Select(Select {
+                collection: "c".into(),
+                ..Select::default()
+            })],
+            block: false,
+            text: String::new(),
+            after: None,
+            schedule: None,
+            hook: None,
+        };
+        edit(&mut d);
+        Statement::CreateStatement(Box::new(d))
+    }
+
+    fn call(args: Args, claims: Option<Args>) -> Statement {
+        Statement::Call(Box::new(Call {
+            name: "s".into(),
+            args,
+            claims,
+        }))
+    }
+
+    /// A write's pick of one row by a key that is the deep tree.
+    fn ordered() -> Option<Box<Pick>> {
+        Some(Box::new(Pick {
+            order: vec![Sort {
+                field: "k".into(),
+                asc: true,
+                collate: None,
+                expr: Some(deep()),
+            }],
+            limit: Some(Count::N(1)),
+            ..Pick::default()
+        }))
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_named_statements_check_is_walked() {
+        trees_held(&named(|d| d.check = Some(deep())));
+    }
+
+    /// Two bodies down: a definition inside a body, which the parser
+    /// refuses and the type holds.
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_named_statements_body_is_walked_as_statements() {
+        let del = Statement::Delete {
+            collection: "c".into(),
+            filter: Some(deep()),
+            require: None,
+            pick: None,
+        };
+        let inner = named(|d| d.body.push(del));
+        trees_held(&named(|d| d.body.push(inner)));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_bound_statements_condition_is_walked() {
+        trees_held(&named(|d| {
+            d.after = Some(Box::new(Binding {
+                collection: "c".into(),
+                events: Binding::SET,
+                condition: Some(deep()),
+                places: vec![],
+            }))
+        }));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_webhook_consumers_condition_is_walked() {
+        trees_held(&named(|d| {
+            d.hook = Some(Box::new(Webhook {
+                name: "h".into(),
+                condition: Some(deep()),
+                sources: vec![],
+            }))
+        }));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_calls_arguments_by_name_are_walked() {
+        trees_held(&call(Args::Named(vec![("a".into(), deep())]), None));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_calls_arguments_by_place_are_walked() {
+        trees_held(&call(Args::Placed(vec![deep()], vec![]), None));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_calls_arguments_by_name_after_its_placed_ones_are_walked() {
+        let args = Args::Placed(vec![], vec![("a".into(), deep())]);
+        trees_held(&call(args, None));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_calls_claims_are_walked() {
+        let claims = Args::Named(vec![("sub".into(), deep())]);
+        trees_held(&call(Args::None, Some(claims)));
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_sets_order_keys_are_walked() {
+        trees_held(&Statement::Update {
+            collection: "c".into(),
+            set: vec![],
+            filter: None,
+            require: None,
+            pick: ordered(),
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_dels_order_keys_are_walked() {
+        trees_held(&Statement::Delete {
+            collection: "c".into(),
+            filter: None,
+            require: None,
+            pick: ordered(),
+        });
+    }
+
+    /// A `put` picks no rows, and its pick holds no key; the type could.
+    #[test]
+    #[should_panic(expected = "a tree 513 levels deep")]
+    fn a_puts_order_keys_are_walked() {
+        trees_held(&Statement::Put {
+            collection: "c".into(),
+            docs: vec![],
+            docs_param: None,
+            insert: false,
+            if_absent: false,
+            else_set: None,
+            require: None,
+            pick: ordered(),
+        });
+    }
+
+    /// A select holding a tree of its own in every place one sits: the walk
+    /// meets each once, and `Select::each_tree`, which `Expr::depth`
+    /// measures an inner `get` by, the same ones -- else `select_roots`
+    /// says so. And a tree at the limit in every place is held.
+    #[test]
+    fn a_selects_every_tree_is_one_each_tree_meets() {
+        let held = (1..MAX_EXPR_DEPTH).fold(Expr::Field("n".into()), |e, _| Expr::Not(Box::new(e)));
+        assert_eq!(held.depth(), MAX_EXPR_DEPTH - 1);
+        let t = || Expr::Not(Box::new(held.clone()));
+        let key = || Sort {
+            field: "k".into(),
+            asc: true,
+            collate: None,
+            expr: Some(t()),
+        };
+        let item = || Column {
+            expr: t(),
+            name: "i".into(),
+        };
+        let sel = Select {
+            collection: "c".into(),
+            filter: Some(t()),
+            near: Some(Near {
+                field: "v".into(),
+                vector: t(),
+                ef: None,
+                exact: false,
+                metric: None,
+            }),
+            matcher: Some(Match {
+                field: "t".into(),
+                query: t(),
+                within: false,
+                fuzzy: 0,
+                prefix: false,
+            }),
+            rerank: Some(Rerank {
+                field: "v".into(),
+                vector: t(),
+                candidates: None,
+            }),
+            order: vec![key()],
+            lookup: Some(Lookup {
+                aggregate: vec![item()],
+                group: vec![t()],
+                having: Some(t()),
+                filter: Some(t()),
+                order: vec![key()],
+                next: Some(Box::new(Lookup {
+                    filter: Some(t()),
+                    ..Lookup::default()
+                })),
+                ..Lookup::default()
+            }),
+            aggregate: vec![item()],
+            group: vec![t()],
+            having: Some(t()),
+            computed: vec![item()],
+            marks: vec![Mark {
+                field: "t".into(),
+                snippet: None,
+                args: vec![t()],
+            }],
+            facets: vec![Facet {
+                field: "f".into(),
+                top: None,
+                ranges: None,
+                disjunctive: true,
+                rest: Some(Some(t())),
+            }],
+            ..Select::default()
+        };
+        let mut met = 0;
+        select_roots(&sel, &mut |e| {
+            assert_eq!(e.depth(), MAX_EXPR_DEPTH);
+            met += 1;
+        });
+        assert_eq!(met, 17);
+        trees_held(&Statement::Select(sel));
+    }
+}
