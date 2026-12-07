@@ -296,6 +296,7 @@ fn run(t: &Tenant) {
 /// thread's, the pass in turn's and the shutdown's while it waits for a
 /// slot. After a storage error nothing is clean again, and every sync would
 /// log it; the writes that follow are refused and say so.
+#[inline(never)]
 fn sync_pending(t: &Tenant) {
     let pending = {
         let g = t.read();
@@ -384,7 +385,9 @@ impl Tenants {
     }
 
     /// The tenant the holder of `slot` lends while it waits under it
-    /// ([`Self::lend`]), if any.
+    /// ([`Self::lend`]), if any. Out of line with [`sync_pending`]: inlined
+    /// into their callers, the two were 1 088 bytes more of the server.
+    #[inline(never)]
     fn lent(&self, slot: &Arc<Slot>) -> Option<Arc<Tenant>> {
         loans(&self.syncs.lent)
             .iter()
