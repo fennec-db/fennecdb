@@ -27,6 +27,10 @@ in the log's order, as SPEC says:
     whole:E     each but entry E
     head:E      each whole but entry E, of which only its sectors from its
                 first cluster boundary on
+    cut:E       each whole before entry E, of E its sectors before its first
+                cluster boundary, and none after it: the disk a disk that
+                keeps the order of its writes leaves, power lost inside E
+    upto:E      each whole up to entry E and none after it
 
 `compare` reads MODEL (a built model, read-only) and PLAIN (the image the
 kill left) over every sector the log wrote after its last flush and says
@@ -124,12 +128,15 @@ def ranges(spec, ws, extents, cluster):
     """What `build` writes of each write after the flush: (entry index, log
     sector of the data, disk sector, sectors) pieces, in the log's order."""
     kind, _, e = spec.partition(":")
-    if (kind, bool(e)) not in {("model", False), ("complete", False), ("tail", True), ("whole", True), ("head", True)}:
+    if (kind, bool(e)) not in {("model", False), ("complete", False), ("tail", True), ("whole", True), ("head", True),
+                               ("cut", True), ("upto", True)}:
         raise SystemExit(f"torn.py: no spec {spec!r}")
     target = int(e) - 1 if e else None
     out = []
     for i, at, sector, n in ws:
         parts = [(sector, sector + n)]
+        if kind in ("cut", "upto") and i > target:
+            continue
         if kind == "model":
             parts = []
             for x in range(sector, sector + n):
@@ -142,7 +149,7 @@ def ranges(spec, ws, extents, cluster):
             b = boundary(sector, n, cluster)
             if kind == "whole":
                 parts = []
-            elif kind == "tail":
+            elif kind in ("tail", "cut"):
                 parts = [(sector, b)] if b else [(sector, sector + n)]
             elif kind == "head":
                 parts = [(b, sector + n)] if b else [(sector, sector + n)]

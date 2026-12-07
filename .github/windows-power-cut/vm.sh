@@ -768,6 +768,11 @@ torn() {
     specs=(complete)
     while read -r _ e _ _ b; do
         if [ "$b" != 0 ]; then
+            # cut and upto: the same tear and the write whole, with none of
+            # the writes after it -- what a disk that keeps the order of its
+            # writes leaves (the review of #778: every disk built before
+            # kept the later write).
+            [ -z "$first" ] || specs+=("cut:$e" "upto:$e")
             specs+=("tail:$e" "whole:$e")
             [ -z "$first" ] || specs+=("head:$e")
         else
