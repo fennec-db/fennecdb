@@ -144,6 +144,31 @@ with changed files, a later push or scheduled run touching a source file the
 failing job's area owns or a pull request's branch updated; every conclusion
 but success, skipped and cancelled counts, a timeout too). A failure that
 passed again with the same files is a flake and counts, whatever its cause.
+A run cancelled after a job in it failed counts by that job: the merge
+queue's lander cancels a dropped group's run once a required check in it
+failed, to give the runners back, and GitHub then records the run as
+`cancelled` while the job stays `failure`, so a ledger that left out every
+cancelled run never saw the group fail. A cancelled run is read by its jobs,
+only down to the window's end: one with a failed job is a failed run, listed
+and judged like any other, one with none is neither in the window nor a later
+pass, and a job that succeeded in a run cancelled afterwards did pass. Three
+such runs were hidden on 2026-12-07: 47558659197 (pr-754, the waiting-read
+flake of `sse.rs`), 47823115806 (pr-781, a test race over a release record's
+inode number) and 47827913229 (pr-781, Windows out of dynamic ports); the
+tool's own 2026-12-07 reading of `failed runs 1 ... without a fixing commit 0`
+was that blindness. A cancellation alone (no job failed) is not counted: an
+open question of the owner's. A failed call of GitHub's API (5xx) is asked
+again twice, as the cancelled runs' jobs made one call in every few likely.
+
+A correction by hand is an entry of `CORRECTED_BY_HAND` in the tool, keyed by
+run id and job name, with its date, whose word it is, what fixes the failure
+and why the rule cannot see it. It is the owner's decision, never the tool's
+or an agent's, and adding one needs the owner's word, as a `PERF_ACCEPTED`
+entry does. The row prints as corrected by hand with that text, is counted on
+its own (in the summary line and in `--json`) and is not among "without a
+fixing commit"; an entry naming a run or job that is no failure in the window
+changes nothing. There are two, both of pull request #781 (the owner's word
+of 2026-12-07: "781 elle duzenlenebilir"); #754's row is judged by the rule.
 The 1.0 plan's budget is none without a fixing commit.
 
 **`ci.yml` runs on a pull request, in the merge queue, twice a day on main
