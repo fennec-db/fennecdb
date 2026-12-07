@@ -19,10 +19,22 @@ directory). [An open to write that finds no file at its
 name](../../../../docs/design/durability.md#a-swap-half-done) -- NTFS's
 replacing rename half applied at a cut -- renames in the one swap's image
 beside it that reads whole, durably so, its log left to the inode it names,
-and says so (`fs::finish_swap`, `engine::not_whole`, `Swept::taken`), a
-file its caller never made: an import or a node's create that fails after
-it takes nothing back (`there_before`, `half_swapped`); else it refuses,
-making and removing nothing; one finding its file pays nothing for it. [Every file is made `0600`, a directory `0700`, by the call
+and says so (`fs::finish_swap`, `engine::not_whole`, `Swept::taken`), the
+parts other writers left beside it swept after it, a file its caller never
+made: an import or a node's create that fails after it takes nothing back
+(`there_before`, `half_swapped`); else -- none or two that read whole, a
+`.sorting` alone -- it refuses, saying of each side file whether it reads
+whole and why not, making and removing nothing; one finding its file pays
+nothing for it. Whatever else would put a file at a database's name meets
+that state first, under the file's lock: a node's create, install and
+promotion, `restore` and `backup` without `--force`, `restore --tenants`,
+`.save` -- an image that reads whole the database there, what a refusal
+kept kept and the caller refused in the open's words. A file that reads
+whole long before it is done is never written at a swap's name: a
+restore's is written at `<file>.restoring`, which the open of a name gone
+refuses and never takes in and only its restore run again writes anew
+unasked, alone beside the name (`restore_left_alone`), and renamed to
+`<file>.saving` once done. [Every file is made `0600`, a directory `0700`, by the call
 that makes it](../../../../docs/design/durability.md#files-modes)
 (`fs::private`), never narrowed after; a log made takes its database's
 mode and a lock its writers' bits, a group's only in its group

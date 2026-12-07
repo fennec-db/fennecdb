@@ -361,7 +361,8 @@ pub(crate) fn no_such_name(e: &std::io::Error) -> bool {
 /// (`Sink::image_side`), a rewrite under the lock (`rewrite_with`: a
 /// checkpoint, a compact the sink writes whole), a rewrite beside the
 /// database (`Sink::side`: `compact`, `create index`, the auto-compact) and
-/// the shell's `.save` over the file (fennec-cli's `save`), and the scratch
+/// the shell's `.save` over the file (fennec-cli's `save`) -- a restore's
+/// file too (fennec-http's `Archive::restore`, `unseal`) -- and the scratch
 /// file a compact past the page cache sorts a collection's records through
 /// ([`Scratch`]: on Windows, as large as the collection's live records,
 /// where a power cut stops it, and empty where a kill falls between a
@@ -624,7 +625,7 @@ pub fn create_like(path: &Path, like: &Path) -> std::io::Result<File> {
 /// `from` copied into a new file at `to`, made as [`create_private`]
 /// makes one, and returned open to read back and to write on at its end:
 /// nothing opens `to` again by its name. An archive's image into a
-/// restore's `.restoring` or a consolidating round's file (fennec-http's
+/// restore's `.saving` or a consolidating round's file (fennec-http's
 /// `assemble_into`). On Apple's systems an image no other user may read is
 /// cloned ([`cloned`]), APFS sharing its blocks, where a copy writes them
 /// all: 1 GiB and its fsync took 0.004-0.008 s cloned and 0.81-1.98 s
@@ -3157,7 +3158,7 @@ pub fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 mod swapped;
 #[cfg(not(target_arch = "wasm32"))]
-pub use swapped::finish_swap;
+pub use swapped::{finish_swap, restore_left_alone};
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, target_pointer_width = "64"))]

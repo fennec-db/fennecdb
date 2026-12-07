@@ -413,6 +413,42 @@ fn every_tenant_restores_to_a_moment() {
         "3",
     ]);
     assert!(!ok && said.contains("restored to a moment"), "{said}");
+
+    // A tenant a power cut left half swapped where the restore goes, its
+    // file gone, is met as its open meets it: an image that reads whole is
+    // the tenant there, finished and said, then refused as a file there;
+    // what the open refuses is refused in its words, kept byte for byte.
+    // Restored over by the name, the node's next start removed it.
+    let image = std::fs::read(out.join("a.fennec")).unwrap();
+    for (dir, left, words) in [
+        ("half-whole", &["saving"][..], "is there already"),
+        ("half-two", &["beside", "compacting"][..], "never two"),
+    ] {
+        let into = d.join(dir);
+        std::fs::create_dir_all(&into).unwrap();
+        for side in left {
+            std::fs::write(into.join(format!("a.fennec.{side}")), &image).unwrap();
+        }
+        let (ok, said) = fennec(&[
+            "restore",
+            "--tenants",
+            root.to_str().unwrap(),
+            into.to_str().unwrap(),
+            "--to",
+            &moment,
+        ]);
+        assert!(!ok && said.contains(words), "{dir}: {said}");
+        if dir == "half-whole" {
+            assert!(said.contains("renamed to"), "{dir}: {said}");
+            assert_eq!(std::fs::read(into.join("a.fennec")).unwrap(), image);
+            continue;
+        }
+        for side in left {
+            let at = into.join(format!("a.fennec.{side}"));
+            assert_eq!(std::fs::read(at).unwrap(), image, "{dir}: .{side}");
+        }
+        assert!(!into.join("a.fennec").exists(), "{dir}: a file made");
+    }
 }
 
 /// A tenant's line restored or verified as one database's -- `fennec
