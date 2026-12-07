@@ -1,0 +1,123 @@
+name: night-base
+
+# The base of a release's night built under this tree's files, as the
+# night's pre-flight builds it (docs/design/benchmarks.md#the-night):
+# `crates/fennec-bench/ycsb/run-ab.sh --build-base`, the base's part of
+# `--preflight` by the pre-flight's own steps -- the release's tree exported
+# with `git archive`, this tree's compiler pin and its source of the benches
+# that link the engine laid over it, and its binaries built there with
+# `--locked`: the server, the base's own `ycsb` over the base's own
+# `http.rs`, this tree's `requests` and `beir` over this tree's, and the
+# `replica` and `failover` examples.
+#
+# No other job builds another release's tree under this tree's files, so a
+# bench source that asked the base's crates for what they do not have was
+# found by a pre-flight alone, on the night's one machine: `requests.rs`
+# took a start of a server that v0.2.0's `http.rs` does not have, and the
+# rehearsal of 7 December 2026 stopped there. A build that fails here says
+# the release, the step and the files laid, the compiler's lines above it
+# naming the file and the line, and the summary carries them.
+#
+# The base is the newest published release, GitHub's Latest -- no draft and
+# no pre-release, where packages.yml's `github-latest` keeps it -- which is
+# what RELEASING.md's night takes as `BASE=<the previous tag>` and, on main,
+# the release compat.yml holds this tree to; a dispatch names another.
+#
+# Run on a pull request that changes a file the base is built from or by --
+# every file the script lays over the base (tools/test_night_ab.py holds
+# this list to the script's), the script and the checks it reads -- weekly
+# for what comes with time (a release published since, the runner's image,
+# the registry the base's locked crates come from), and by dispatch, which
+# takes another release or other families of the night's. Not a
+# required check, and never a merge group's: a workflow a path filter skips
+# reports nothing, and a required check that reports nothing holds the
+# queue (docs/design/conventions.md). Its job's name is literal, none an
+# expression could show as one of the perf gate's.
+on:
+  pull_request:
+    paths:
+      - 'crates/fennec-bench/ycsb/run-ab.sh'
+      - 'crates/fennec-bench/ycsb/env-check.sh'
+      - 'crates/fennec-bench/src/**'
+      - 'crates/fennec-http/examples/replica.rs'
+      - 'crates/fennec-server/examples/failover.rs'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/night-base.yml'
+  schedule:
+    - cron: '53 4 * * 2'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "The release to build under this tree's files (vX.Y.Z); empty: the newest published one"
+        required: false
+        default: ''
+      families:
+        description: "The night's families the base is built for (run-ab.sh's FAMILIES); empty: beir requests replica, which run in no image. With ycsb or roundtrip: the base's images and its server with --features timing too"
+        required: false
+        default: ''
+
+# A newer commit on the same pull request ends the run of the one before
+# it, as ci.yml's runs do: the account's 20 job slots are CI's bottleneck.
+concurrency:
+  group: night-base-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  base:
+    name: night (the base builds under this tree's files)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Every tag, so the release's tree is here to export.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show
+
+      # FAMILIES names the families that run in no image: the base's native
+      # binaries are built whatever it names, all but the server with
+      # `--features timing`, which is the round trip's, and the images are
+      # YCSB's and the round trip's -- two more builds of the server in a
+      # container, which a dispatch asks for by its `families` and the
+      # script holds to the families it knows.
+      - name: The base, built as the night's pre-flight builds it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ github.event.inputs.base }}
+          FAMILIES: ${{ github.event.inputs.families || 'beir requests replica' }}
+          WORK: ${{ runner.temp }}/night-base
+        run: |
+          set -o pipefail
+          base=$ASKED
+          if [ -z "$base" ]; then
+            # Its failure the step's, never read as "no release".
+            base=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          case $base in
+            v[0-9]*) ;;
+            *) echo "\"$base\" is not a release's tag (v0.2.0)" >&2; exit 1 ;;
+          esac
+          case ${base#v} in
+            *[!0-9A-Za-z.+-]*) echo "\"$base\" is not a release's tag (v0.2.0)" >&2; exit 1 ;;
+          esac
+          status=0
+          BASE=$base sh crates/fennec-bench/ycsb/run-ab.sh --build-base 2>&1 |
+            tee "$RUNNER_TEMP/night-base.log" || status=$?
+          # The compiler's errors, each with the file and the line it names,
+          # and the script's own words: the release, the step, the files laid.
+          {
+            echo "### The night's base, $base, under this tree's files"
+            echo '```'
+            awk '/^error/ { print; at = NR; next }
+                 NR == at + 1 && /^ +--> / { print; next }
+                 /^  (ok|MISSING) / || /did not build: / || /this tree.s files over/ || /^    [A-Za-z.][^ ]*$/ ||
+                 / the base alone: / || /^night-ab: END/ { print }' "$RUNNER_TEMP/night-base.log"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"

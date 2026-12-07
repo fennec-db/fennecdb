@@ -1,7 +1,9 @@
 """crates/fennec-bench/ycsb/run-ab.sh, a release's night: its plan held to a
 golden file, and the script itself run whole on toys -- a repository of two
 commits, a `cargo`, a `docker` and benches that write a figure and end --
-through its pre-flight, a run, a run started again, a side that fails, a
+through its pre-flight, the base's build alone (`--build-base`, which
+.github/workflows/night-base.yml runs, its path filter held to the files the
+script lays over the base), a run, a run started again, a side that fails, a
 stop in the middle, a unit that hangs, a dry run and each refusal.
 
     python3 tools/test_night_ab.py            the tests
@@ -22,10 +24,13 @@ import time
 import unittest
 import zipfile
 
+import workflow_check
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SCRIPT = os.path.join("crates", "fennec-bench", "ycsb", "run-ab.sh")
 GOLDEN = os.path.join(REPO, "crates", "fennec-bench", "ycsb", "run-ab.plan")
+WORKFLOW = os.path.join(REPO, ".github", "workflows", "night-base.yml")
 SH = os.environ.get("NIGHT_SH", "sh")
 BASE = "e5d5424e" + "0" * 32
 CAND = "1a2b3c4d" + "0" * 32
@@ -251,6 +256,19 @@ echo "$own|${RUSTUP_TOOLCHAIN:-}|${CARGO_TARGET_DIR:-}|$*|$(head -n 1 crates/fen
 case " ${TOY_CARGO_FAIL:-} " in
 *" $own "*) exit 101 ;;
 esac
+# One step of a side's build, by a word of its arguments, as the compiler
+# fails it: lines that name a path and a line, and no commit.
+case ${TOY_CARGO_FAIL_AT:-} in
+"$own:"*)
+    case " $* " in
+    *" ${TOY_CARGO_FAIL_AT#*:} "*)
+        echo "error[E0061]: this function takes 4 arguments but 3 arguments were supplied" >&2
+        echo "   --> crates/fennec-bench/src/bin/requests.rs:1:1" >&2
+        exit 101
+        ;;
+    esac
+    ;;
+esac
 dir=target/release bins= example= package= prev=
 for a in "$@"; do
     case $prev in
@@ -352,6 +370,14 @@ STANDINS = ("Dockerfile", ".dockerignore", "tools/image-cargo.sh", "crates/fenne
             "crates/fennec-bench/src/bin/ycsb.rs", "crates/fennec-http/examples/replica.rs",
             "crates/fennec-server/examples/failover.rs", "crates/fennec-bench/beir/embed.mjs",
             "crates/fennec-bench/beir/package.json", "crates/fennec-bench/beir/package-lock.json")
+
+
+def matches(pattern, path):
+    """A path filter's pattern as GitHub reads the ones the workflow uses:
+    `**` any run of characters, `*` any within one directory."""
+    regex = "".join(".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
+                    for part in re.split(r"(\*\*|\*)", pattern))
+    return re.fullmatch(regex, path) is not None
 
 
 class Night(unittest.TestCase):
@@ -577,6 +603,177 @@ class Night(unittest.TestCase):
         status, out = self.night("--preflight", BASE_HARNESS="own", WORK=self.work + "-own")
         self.assertEqual(status, 2, out)
         self.assertIn("writes no FENNECBENCH_RECORD line", out)
+
+    def build_base(self, **env):
+        """`--build-base` as a CI job runs it: no label for a machine."""
+        return self.night("--build-base", **{"FENNEC_BENCH_MACHINE": None, **env})
+
+    def base_builds(self):
+        return [line for line in self.log("cargo.log") if line.startswith("base|")]
+
+    def test_build_base_is_the_preflights_own_build_of_the_base_and_nothing_else(self):
+        self.write("crates/fennec-bench/src/http.rs", "// the candidate's client\n")
+        # The families night-base.yml names: BEIR's among them, whose
+        # dataset is no side's.
+        status, out = self.build_base(FAMILIES="beir requests replica")
+        self.assertEqual(status, 0, out)
+        self.assertIn(f"the base alone: v0 ({self.base[:8]}) builds under this tree's files", out)
+        self.assertEqual(out.splitlines()[-1], "night-ab: END: the base builds under this tree's files")
+        self.assertNotIn("MISSING", out)
+        self.assertEqual(out.count("  ok  "), 3, out)
+        # The base's five builds, its `ycsb` over its own client and this
+        # tree's laid before `requests` and `beir`; nothing of the
+        # candidate, no image, no dataset, and no label asked for.
+        alone = self.log("cargo.log")
+        self.assertEqual(alone, self.base_builds())
+        self.assertEqual([(b[3], b[4]) for b in (line.split("|") for line in alone) if " -p fennec-bench " in b[3]], [
+            ("build --release --locked -p fennec-bench --bin ycsb", "// crates/fennec-bench/src/http.rs at v0"),
+            ("build --release --locked -p fennec-bench --bin requests --bin beir", "// the candidate's client"),
+        ])
+        self.assertEqual(len(alone), 5)
+        self.assertEqual(sorted(os.listdir(self.work)), ["Dockerfile.base", "base"])
+        # (Docker is asked one thing, by the cleanup every mode ends with:
+        # to remove the container its looks would have run in.)
+        self.assertEqual([line for line in self.log("docker.log") if not re.fullmatch(r"rm -f ab-\d+-df", line)], [])
+        self.assertEqual((self.log("curl.log"), self.log("npm.log")), ([], []))
+        self.assertNotIn("FENNEC_BENCH_MACHINE", out)
+        # Again, it finds the base built and builds nothing.
+        status, out = self.build_base()
+        self.assertEqual((status, self.log("cargo.log")), (0, alone), out)
+        self.assertNotIn("building", out)
+        # One function made it: the pre-flight after it takes the base as
+        # built, by its stamp, and builds the candidate alone.
+        self.assertNotIn(f"building v0 ({self.base[:8]})", self.preflight())
+        self.assertEqual(self.log("cargo.log")[:5], alone)
+        self.assertEqual({line.split("|")[0] for line in self.log("cargo.log")[5:]}, {"cand"})
+        # And a pre-flight that starts from nothing builds the base by the
+        # same steps, each with the same words, over the same client.
+        os.remove(os.path.join(self.toy, "cargo.log"))
+        self.preflight(WORK=self.work + "-whole")
+        self.assertEqual(self.base_builds(), alone)
+
+    def test_build_base_builds_the_bases_images_where_a_family_runs_in_one(self):
+        status, out = self.build_base(FAMILIES="ycsb roundtrip")
+        self.assertEqual(status, 0, out)
+        # The server with `--features timing` beside the five, and the
+        # base's two images, under the user its own Dockerfile names.
+        self.assertEqual(len(self.base_builds()), 6)
+        self.assertEqual(len(self.log("cargo.log")), 6)
+        images = [line for line in self.log("docker.log") if line.startswith("build ")]
+        self.assertEqual([line.rsplit(" ", 3)[1:] for line in images],
+                         [["-t", f"{tag}:{self.base[:8]}", os.path.join(self.work, "base")]
+                          for tag in ("fennecdb-ab", "fennecdb-ab-timing")])
+        self.assertEqual(out.count("  ok  "), 7, out)
+        self.assertIn(f"ok       its image fennecdb-ab:{self.base[:8]}, run as sha256:", out)
+        self.assertEqual(self.log(f"docker/users/fennecdb-ab:{self.base[:8]}"), ["65534:65534"])
+        self.assertFalse(os.path.exists(os.path.join(self.work, "cand")))
+
+    def test_a_base_that_does_not_build_is_said_by_the_release_the_step_and_the_files_laid(self):
+        self.write("crates/fennec-bench/src/http.rs", "// the candidate's client\n")
+        status, out = self.build_base(TOY_CARGO_FAIL_AT="base:requests")
+        self.assertEqual(status, 2, out)
+        lines = out.splitlines()
+        at = lines.index(f"  v0 ({self.base[:8]}) did not build: `cargo build --release --locked -p fennec-bench "
+                         f"--bin requests --bin beir` failed in {os.path.join(self.work, 'base')}")
+        # The compiler's own lines above it, which name the file and no
+        # release; under it every file of this tree's the base was built
+        # over, the one laid late among them.
+        self.assertEqual(lines[at - 2:at], [
+            "error[E0061]: this function takes 4 arguments but 3 arguments were supplied",
+            "   --> crates/fennec-bench/src/bin/requests.rs:1:1"])
+        self.assertIn("this tree's files over v0's tree there", lines[at + 1])
+        laid = [line.strip() for line in lines[at + 2:at + 12]]
+        self.assertEqual(laid, [
+            "rust-toolchain.toml", "Dockerfile", ".dockerignore", "tools/image-cargo.sh",
+            "crates/fennec-bench/src/record.rs", "crates/fennec-bench/src/bin/requests.rs",
+            "crates/fennec-bench/src/bin/beir.rs", "crates/fennec-http/examples/replica.rs",
+            "crates/fennec-server/examples/failover.rs", "crates/fennec-bench/src/http.rs"])
+        self.assertTrue(lines[at + 12].lstrip().startswith("ok "), lines[at + 12])
+        self.assertIn("MISSING  its binaries", out)
+        self.assertIn(f"the base alone: v0 ({self.base[:8]}) does not build under this tree's files", lines[-2])
+        self.assertEqual(lines[-1], "night-ab: END: the base does not build under this tree's files")
+        self.assertFalse(os.path.exists(os.path.join(self.work, "base", ".ab-built")))
+        # The steps after it were not run, and nothing of it counts.
+        self.assertEqual([line.split("|")[3].split(" -p ")[1] for line in self.log("cargo.log")],
+                         ["fennec-server", "fennec-bench --bin ycsb", "fennec-bench --bin requests --bin beir"])
+        # The base's own `ycsb` is built over the base's own client: where
+        # it fails, the file laid late is not one of this tree's there.
+        status, out = self.build_base(TOY_CARGO_FAIL_AT="base:ycsb", WORK=self.work + "-ycsb")
+        self.assertEqual(status, 2, out)
+        self.assertIn("did not build: `cargo build --release --locked -p fennec-bench --bin ycsb` failed", out)
+        self.assertIn("    crates/fennec-bench/src/bin/requests.rs\n", out)
+        self.assertNotIn("    crates/fennec-bench/src/http.rs\n", out)
+        # The pre-flight says a side's failed step the same way; the
+        # candidate's files are this tree's whole, and none is listed.
+        status, out = self.night("--preflight", TOY_CARGO_FAIL_AT="cand:replica", WORK=self.work + "-cand")
+        self.assertEqual(status, 2, out)
+        self.assertIn(f"  HEAD ({self.cand[:8]}) did not build: `cargo build --release --locked -p fennec-http "
+                      "--example replica` failed", out)
+        self.assertNotIn("this tree's files over", out)
+        # Once it builds, the same command is green.
+        status, out = self.build_base()
+        self.assertEqual(status, 0, out)
+
+    def test_build_base_is_refused_without_the_disk_for_one_side(self):
+        free = shutil.disk_usage(self.t).free // 1024
+        status, out = self.build_base(NEED_PREFLIGHT_KB=str(free * 4))
+        self.assertEqual(status, 2, out)
+        self.assertRegex(out, r"not enough disk for the base's build and its images: \d+ GB needed, \d+ GB free")
+        self.assertEqual(self.log("cargo.log"), [])
+        # Half of what both sides need: a disk with room for one.
+        status, out = self.build_base(NEED_PREFLIGHT_KB=str(free * 3 // 2))
+        self.assertEqual(status, 0, out)
+
+    def laid(self):
+        """Every file the script lays over the base, as it lists them
+        under a step that failed with all of them laid."""
+        status, out = self.build_base(TOY_CARGO_FAIL_AT="base:requests")
+        self.assertEqual(status, 2, out)
+        lines = out.splitlines()
+        at = next(n for n, line in enumerate(lines) if "this tree's files over v0's tree there" in line)
+        laid = []
+        for line in lines[at + 1:]:
+            if not line.startswith("    "):
+                break
+            laid.append(line.strip())
+        return laid
+
+    def test_a_pull_request_changing_what_the_base_is_built_from_or_by_starts_the_job(self):
+        """night-base.yml runs `--build-base` on a pull request that changes
+        a file the base is built from: its path filter is held to the files
+        the script lays over the base, read off the script's own words."""
+        with open(WORKFLOW, encoding="utf-8") as f:
+            doc = workflow_check.read(f.read())
+        paths = [str(p) for p in doc["on"]["pull_request"]["paths"]]
+        laid = self.laid()
+        self.assertGreaterEqual(len(laid), 10)
+        # The image's recipe is built into images alone, which the job
+        # does not build (its FAMILIES): the pre-flight's to find.
+        images = {"Dockerfile", ".dockerignore", "tools/image-cargo.sh"}
+        self.assertLessEqual(images, set(laid))
+        builds = [SCRIPT, os.path.join(os.path.dirname(SCRIPT), "env-check.sh"), os.path.relpath(WORKFLOW, REPO)]
+        for path in [f for f in laid if f not in images] + builds:
+            self.assertTrue(any(matches(p, path) for p in paths),
+                            f"{path} is laid over the night's base, or builds it, and no path of night-base.yml's "
+                            f"pull_request names it: a change to it is built against the base by no job")
+        for path in images:
+            self.assertFalse(any(matches(p, path) for p in paths), path)
+        self.assertTrue(matches("crates/fennec-bench/src/**", "crates/fennec-bench/src/bin/beir.rs"))
+        self.assertFalse(matches("crates/*/examples/replica.rs", "crates/fennec-http/src/examples/replica.rs"))
+        # No required check: a merge group never starts it.
+        self.assertNotIn("merge_group", doc["on"])
+        job = doc["jobs"]["base"]
+        runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        self.assertIn("sh crates/fennec-bench/ycsb/run-ab.sh --build-base", runs)
+        # The families it names, where a dispatch names none, run in no
+        # image; and every tag is in the checkout, the release's among
+        # them, for the script to export.
+        families = next(str(step["env"]["FAMILIES"]) for step in job["steps"] if "FAMILIES" in step.get("env", {}))
+        self.assertRegex(families, r"^\$\{\{ github\.event\.inputs\.families \|\| '[a-z ]+' \}\}$")
+        default = families.split("'")[1].split()
+        self.assertEqual(set(default) & {"ycsb", "roundtrip"}, set())
+        self.assertIn("requests", default)
+        self.assertEqual(str(job["steps"][0]["with"]["fetch-depth"]), "0")
 
     def test_a_run_measures_pairs_in_turns_and_records_each_side_under_its_own_commit(self):
         families = "ycsb scale beir requests roundtrip replica"

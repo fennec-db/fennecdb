@@ -10,6 +10,7 @@
 #
 #   export FENNEC_BENCH_MACHINE=m1-air
 #   crates/fennec-bench/ycsb/run-ab.sh --preflight
+#   crates/fennec-bench/ycsb/run-ab.sh --build-base
 #   crates/fennec-bench/ycsb/run-ab.sh --plan
 #   crates/fennec-bench/ycsb/run-ab.sh --dry
 #   nohup crates/fennec-bench/ycsb/run-ab.sh > night-ab.log 2>&1 &
@@ -75,6 +76,18 @@
 # and the other on another: a pair one side of which failed is measured
 # again whole.
 #
+# `--build-base` is the base's part of the pre-flight and no more: its
+# export, this tree's files over it, its binaries -- and its images, where
+# FAMILIES names a unit that runs in one -- by the pre-flight's own steps,
+# then the look at each. Nothing of the candidate, no dataset, no label
+# asked for. It is what .github/workflows/night-base.yml runs on a pull
+# request that changes a file laid over the base: the base is another
+# release's tree, which no other job builds under this tree's files, and one
+# of them asking its crates for what they do not have was found by a
+# pre-flight alone, the night it was run. A build that fails is said by the
+# side, the step and the files laid, the compiler's own lines above it
+# naming the file. Exit status 0 built, 2 not.
+#
 # `--plan` prints every command a run would make, in order, with the
 # minutes each is estimated at, and runs nothing -- the pairs still owed,
 # where WORK holds a night's marks. `--dry` is the whole
@@ -107,13 +120,13 @@ set -eu
 cd "$(dirname "$0")/../../.."
 
 usage() {
-    echo "usage: run-ab.sh [--preflight | --plan | --dry]" >&2
+    echo "usage: run-ab.sh [--preflight | --build-base | --plan | --dry]" >&2
     exit 2
 }
 [ $# -le 1 ] || usage
 ab_mode=${1:-run}
 case $ab_mode in
-run | --preflight | --plan | --dry) ;;
+run | --preflight | --build-base | --plan | --dry) ;;
 *) usage ;;
 esac
 
@@ -417,7 +430,10 @@ if [ "$ab_mode" != --plan ]; then
     # host's name for a dry run's (`env_machine`).
     # shellcheck disable=SC2034 # env-check.sh's, which env_machine reads
     ENV_RESULTS=$results
-    [ "$ab_mode" = --preflight ] || env_labelled
+    case $ab_mode in
+    --preflight | --build-base) ;;
+    *) env_labelled ;;
+    esac
 fi
 
 child=
@@ -674,16 +690,23 @@ small_image_runs() {
         --name "$ENV_PREFIX-df" "$ENV_ALPINE" true >/dev/null 2>&1
 }
 
-# preflight [build]: everything a run needs, each looked at and said --
-# `ok`, or `MISSING` with how to get it; with `build`, where the network
-# may be used, what is missing is made first. 1 when something is missing
-# at the end. A run passes no argument and only looks: it pulls, fetches
-# and builds nothing.
+# preflight [build [SIDES]]: everything a run needs, each looked at and
+# said -- `ok`, or `MISSING` with how to get it; with `build`, where the
+# network may be used, what is missing is made first. 1 when something is
+# missing at the end. A run passes no argument and only looks: it pulls,
+# fetches and builds nothing. SIDES, `base` for `--build-base`, is the
+# sides made and looked at, by the steps both take: asked for one, what
+# belongs to no side -- the dataset, the label -- is left out.
 preflight() {
     ab_bad=0
     pf_build=${1:-}
+    pf_sides=${2:-base cand}
     pf_how="run --preflight where the network may be used"
-    say "pre-flight: $BASE ($base_short) and $CANDIDATE ($cand_short), under $WORK"
+    if [ "$pf_sides" = "base cand" ]; then
+        say "pre-flight: $BASE ($base_short) and $CANDIDATE ($cand_short), under $WORK"
+    else
+        say "the base alone: $BASE ($base_short), under $WORK"
+    fi
     rustup=rustup
     command -v rustup >/dev/null 2>&1 || rustup=$HOME/.cargo/bin/rustup
     if [ "$pf_build" = build ] && ! "$rustup" toolchain list 2>/dev/null | grep -q "^$channel"; then
@@ -709,7 +732,7 @@ preflight() {
         ab_pf "$pf_s" "the image $ENV_ALPINE, by its digest, runs with no network" \
             "docker pull $ENV_ALPINE, where the network may be used"
     fi
-    for pf_side in base cand; do
+    for pf_side in $pf_sides; do
         side "$pf_side"
         pf_laid=$(laid_hash "$pf_side")
         pf_want="$s_commit $channel $pf_laid"
@@ -740,7 +763,7 @@ preflight() {
             eval "timg_$pf_side=\$AB_IMAGE"
         fi
     done
-    if [ "$need_beir" = 1 ]; then
+    if [ "$need_beir" = 1 ] && [ "$pf_sides" = "base cand" ]; then
         pf_dir=$WORK/beir/$BEIR_DATASET
         if [ "$pf_build" = build ] && [ "$ab_bad" = 0 ]; then
             make_beir || true
@@ -752,12 +775,36 @@ preflight() {
         ab_pf "$pf_s" "BEIR's $BEIR_DATASET and its vectors in $pf_dir" "$pf_how"
     fi
     # Last: a missing label makes nothing above less.
-    pf_s=0
-    env_machine || pf_s=1
-    ab_pf "$pf_s" "the label every row names the machine by, FENNEC_BENCH_MACHINE=${FENNEC_BENCH_MACHINE:-}" \
-        "$ENV_WHY: $ENV_MACHINE_HOW"
+    if [ "$pf_sides" = "base cand" ]; then
+        pf_s=0
+        env_machine || pf_s=1
+        ab_pf "$pf_s" "the label every row names the machine by, FENNEC_BENCH_MACHINE=${FENNEC_BENCH_MACHINE:-}" \
+            "$ENV_WHY: $ENV_MACHINE_HOW"
+    fi
     [ "$pf_docker" = 1 ] && env_within 60 "docker rm" docker rm -f "$ENV_PREFIX-df" >/dev/null 2>&1
     return "$ab_bad"
+}
+
+# ms_cargo ARGS...: a step of the build of the side `make_side` is at, in
+# its export. One that fails is said by the side and the step, since the
+# compiler's lines name a path and no commit, and a path of the base's
+# export is one of this tree's too; and, for the base, with the files in
+# its export that are this tree's as the step ran -- the one laid late is
+# the base's own under the base's `ycsb`. The base built from its own
+# alone, so where the compiler names one of them, that file asks the
+# base's crates for what the release does not have.
+ms_cargo() {
+    in_tree "$s_dir" "$cargo" build --release --locked "$@" && return 0
+    echo "  $s_ref ($s_short) did not build: \`cargo build --release --locked $*\` failed in $s_dir"
+    if [ "$ms_side" = base ]; then
+        echo "  this tree's files over $s_ref's tree there -- where the compiler's lines above name one, it asks $s_ref for what the release does not have:"
+        for mc_f in $(laid base); do
+            if cmp -s "$mc_f" "$s_dir/$mc_f"; then
+                echo "    $mc_f"
+            fi
+        done
+    fi
+    return 1
 }
 
 # make_side SIDE: its export, this tree's files over it, its binaries and
@@ -814,10 +861,9 @@ make_side() {
         rm -f "$s_dir/.ab-built"
         ms_bins="--bin ycsb --bin requests --bin beir"
         [ "$ms_side" = cand ] && ms_bins="$ms_bins --bin scale --bin roundtrip"
-        in_tree "$s_dir" "$cargo" build --release --locked -p fennec-server || return 1
+        ms_cargo -p fennec-server || return 1
         if [ "$need_timing" = 1 ]; then
-            in_tree "$s_dir" "$cargo" build --release --locked -p fennec-server --features timing \
-                --target-dir target/timing || return 1
+            ms_cargo -p fennec-server --features timing --target-dir target/timing || return 1
         fi
         if [ "$ms_side" = base ] && [ "$BASE_HARNESS" = this ]; then
             # The base's own `ycsb` over the base's own copy of what this
@@ -827,17 +873,17 @@ make_side() {
             for ms_f in $HARNESS_BASE_LATE; do
                 git show "$s_commit:$ms_f" >"$s_dir/$ms_f" || return 1
             done
-            in_tree "$s_dir" "$cargo" build --release --locked -p fennec-bench --bin ycsb || return 1
+            ms_cargo -p fennec-bench --bin ycsb || return 1
             for ms_f in $HARNESS_BASE_LATE; do
                 cp "$ms_f" "$s_dir/$ms_f"
             done
-            in_tree "$s_dir" "$cargo" build --release --locked -p fennec-bench --bin requests --bin beir || return 1
+            ms_cargo -p fennec-bench --bin requests --bin beir || return 1
         else
             # shellcheck disable=SC2086 # a word a flag
-            in_tree "$s_dir" "$cargo" build --release --locked -p fennec-bench $ms_bins || return 1
+            ms_cargo -p fennec-bench $ms_bins || return 1
         fi
-        in_tree "$s_dir" "$cargo" build --release --locked -p fennec-http --example replica || return 1
-        in_tree "$s_dir" "$cargo" build --release --locked -p fennec-server --example failover || return 1
+        ms_cargo -p fennec-http --example replica || return 1
+        ms_cargo -p fennec-server --example failover || return 1
         echo "$ms_want" >"$s_dir/.ab-built"
         ms_rustc=$(cd "$s_dir" && RUSTUP_TOOLCHAIN=$channel rustc -V 2>/dev/null) || ms_rustc="rustc $channel"
         echo "  built by $ms_rustc"
@@ -1084,10 +1130,13 @@ echo "one compiler builds both sides: rustc $channel, this tree's rust-toolchain
 echo "the candidate's rows to $results/<family>.tsv, the base's to $results/base/<family>.tsv; what it makes under $WORK"
 
 case $ab_mode in
---preflight)
+--preflight | --build-base)
+    # One side's builds and images are half of the two's.
+    pf_need=$NEED_PREFLIGHT_KB pf_for="two builds and two images"
+    [ "$ab_mode" = --build-base ] && pf_need=$((NEED_PREFLIGHT_KB / 2)) pf_for="the base's build and its images"
     free=$(df -kP "$(dirname "$WORK")" 2>/dev/null | awk 'NR == 2 {print $4}')
-    if [ -n "$free" ] && [ "$free" -lt "$NEED_PREFLIGHT_KB" ]; then
-        echo "not enough disk for two builds and two images: $((NEED_PREFLIGHT_KB >> 20)) GB needed, $((free >> 20)) GB free" >&2
+    if [ -n "$free" ] && [ "$free" -lt "$pf_need" ]; then
+        echo "not enough disk for $pf_for: $((pf_need >> 20)) GB needed, $((free >> 20)) GB free" >&2
         exit 2
     fi
     mkdir -p "$WORK"
@@ -1096,6 +1145,16 @@ case $ab_mode in
         echo "the benches that link the engine are this tree's on both sides; from $BASE's own they differ by:"
         # shellcheck disable=SC2086 # a word a file
         git diff --stat "$base_commit" -- $HARNESS_BASE $HARNESS_BASE_LATE 2>/dev/null | sed 's/^/  /' || true
+    fi
+    if [ "$ab_mode" = --build-base ]; then
+        if preflight build base; then
+            say "the base alone: $BASE ($base_short) builds under this tree's files"
+            ab_end="the base builds under this tree's files"
+            exit 0
+        fi
+        say "the base alone: $BASE ($base_short) does not build under this tree's files, the lines above saying where"
+        ab_end="the base does not build under this tree's files"
+        exit 2
     fi
     echo "YCSB in process is each side's own ycsb ($BASE's writes $base_wide); from this tree's it differs by:"
     git diff --stat "$base_commit" -- crates/fennec-bench/src/bin/ycsb.rs crates/fennec-bench/src/http.rs \
