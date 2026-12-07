@@ -296,11 +296,15 @@ const SWEPT: [&str; 6] = {
 /// (`fs::resolved`), as its open writes that one and its lock is taken
 /// there: looked for there, under the same lock. Looked for in the
 /// directory alone, as until the image review's second round, they stayed
-/// beside a linked tenant's file for good.
+/// beside a linked tenant's file for good. A tenant whose file is gone has
+/// what is beside it looked at first as its open looks at it ([`finished`]).
 fn sweep_left(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    // The tenants whose files stay gone, what is beside them kept: each
+    // refusal said once, however many side files it keeps.
+    let mut refused: Vec<PathBuf> = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(name) = name.to_str() else {
@@ -312,8 +316,10 @@ fn sweep_left(dir: &Path) {
                 let file = fennec_core::fs::resolved(&linked);
                 if file != linked {
                     if let Ok(_held) = fennec_abi::lock::hold(&linked) {
-                        for side in SWEPT {
-                            sweep_one(&fennec_core::fs::beside(&file, side), &linked);
+                        if finished(&file, &linked, &mut refused) {
+                            for side in SWEPT {
+                                sweep_one(&fennec_core::fs::beside(&file, side), &linked);
+                            }
                         }
                     }
                 }
@@ -329,8 +335,44 @@ fn sweep_left(dir: &Path) {
         if file.ends_with(".fennec") {
             let file = dir.join(file);
             if let Ok(_held) = fennec_abi::lock::hold(&file) {
-                sweep_one(&e.path(), &file);
+                if finished(&file, &file, &mut refused) {
+                    sweep_one(&e.path(), &file);
+                }
             }
+        }
+    }
+}
+
+/// Whether what is beside `file`, a tenant's -- `named` as the node names
+/// it -- may be swept, under the tenant's lock: its file is there; or it is
+/// gone, and an open of it would finish the swap a cut left half done --
+/// NTFS's rename over a file other handles hold open, logged in two steps
+/// -- whose whole image is beside it, which is renamed in here as that
+/// open renames it ([`fennec_core::fs::finish_swap`]) and said in its
+/// words, the tenant then listed by its file; or nothing a swap renames in
+/// is beside it, an install's `.importing` alone, which replaces no file
+/// and goes as before. Swept by name as until this, a compact's image
+/// beside a tenant whose name the cut took went with every write in it.
+/// Anything else beside a file gone stays, the refusal said: a person
+/// decides, as an open of the tenant then refuses too.
+fn finished(file: &Path, named: &Path, refused: &mut Vec<PathBuf>) -> bool {
+    if refused.iter().any(|r| r == file) {
+        return false;
+    }
+    if std::fs::symlink_metadata(file).is_ok() {
+        return true;
+    }
+    match fennec_core::fs::finish_swap(file) {
+        Ok(taken) => {
+            if let Some(s) = taken {
+                crate::log!("{}", s.said(&named.display()));
+            }
+            true
+        }
+        Err(e) => {
+            crate::log!("{e}");
+            refused.push(file.to_path_buf());
+            false
         }
     }
 }
@@ -1616,6 +1658,11 @@ impl Tenants {
             // this one deleting it -- names another file, and goes before
             // this one is made, where a file system that keeps no birth
             // time could give it that one's inode ([`instance`]).
+            // A tenant a power cut left half swapped, its name gone and its
+            // swap's image beside it, is met first ([`Self::half_swapped`]):
+            // taken by the create's open, it answered as a new tenant with
+            // the old one's rows, this put away before it.
+            self.half_swapped(name, &path)?;
             self.put_away(name)?;
             let t = self.open_file(name, &path)?;
             *held = Held::Open(Arc::clone(&t));
@@ -1728,6 +1775,32 @@ impl Tenants {
         })
     }
 
+    /// What a create of `name`, whose file at `path` is gone, meets beside
+    /// it, under the tenant's lock, before anything of the name is put away:
+    /// nothing a swap renames in (`Ok`); a swap's whole image, renamed in as
+    /// a node's start renames it and logged in the open's words, the tenant
+    /// there (409, "already exists", which a router takes as the tenant
+    /// placed); or what an open refuses, kept for a person to decide, 500
+    /// with the open's words ([`fennec_core::fs::finish_swap`]). A create
+    /// pays its lock taken once more and a `lstat` of each side name.
+    fn half_swapped(&self, name: &str, path: &Path) -> std::result::Result<(), Refused> {
+        let _held = hold_tenant(name, path)?;
+        match fennec_core::fs::finish_swap(&fennec_core::fs::resolved(path)) {
+            Ok(None) => Ok(()),
+            Ok(Some(s)) => {
+                crate::log!("tenant {name}: {}", s.said(&path.display()));
+                Err(Refused(
+                    409,
+                    format!(
+                        "tenant `{name}` already exists: its file was gone, and the swap a cut \
+                         left half done is finished with its image"
+                    ),
+                ))
+            }
+            Err(e) => Err(Refused(500, format!("could not open tenant `{name}`: {e}"))),
+        }
+    }
+
     /// Removes `file`, the one an open of tenant `name` at `path` made and
     /// could not make durable, once its database was let go: under
     /// `<file>.lock` taken again, as a delete removes a file
@@ -1807,6 +1880,10 @@ impl Tenants {
         for s in db.swept_on_open() {
             crate::log!("tenant {name}: {}", s.said(&path.display()));
         }
+        // A swap's image the open renamed into the name (`Swept::taken`) is
+        // no file it made: its rename was made durable as a swap's, and a
+        // failed sync here took it back, every write of it with it.
+        let made = made && !db.swept_on_open().iter().any(|s| s.taken);
         // A file this open made -- a tenant created -- is on disk with its
         // name before anything says the tenant is there, as a file renamed
         // into a database's place is: its magic fsynced by the database's
@@ -3693,6 +3770,110 @@ mod tests {
             drop(reg);
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// How many rows tenant `t`'s collection `n` holds.
+    fn count_in(t: &Tenant) -> Value {
+        let stmt = fennec_ql::parse_one("get n count").unwrap();
+        let Ok(Response::Rows(rs)) = t.db.read().unwrap().query(&stmt, &[]) else {
+            panic!("count")
+        };
+        rs.rows[0].values[0].clone()
+    }
+
+    /// Tenant `name` as a power cut leaves it where NTFS's replacing rename
+    /// is half applied: its name gone, its whole image -- a checkpoint and a
+    /// write past it -- at `<file>.beside`, which this returns. Made under a
+    /// running node, whose start would have finished the swap itself.
+    fn half_swapped(reg: &Tenants, name: &str) -> PathBuf {
+        let t = reg.create(name).unwrap();
+        run(&t, "create collection n (i int)");
+        run(&t, "put n {i: 1}");
+        t.db.write().unwrap().checkpoint().unwrap();
+        run(&t, "put n {i: 2}");
+        drop(t);
+        // Waited for until it is closed, not asked once: a warm-up or a
+        // linking slice a write began holds the database a few
+        // milliseconds past the write (`db_in_use`: one round in 1 500
+        // here, 3.5 ms), and a tenant left open answers the create after
+        // "already exists" from the registry, its files never looked at
+        // (CI's Linux runner, once, on #778).
+        let open = || reg.open_tenants().iter().any(|t| t.name == name);
+        let until = Instant::now() + Duration::from_secs(30);
+        while open() {
+            reg.close_idle(Duration::ZERO);
+            assert!(Instant::now() < until, "tenant `{name}` was never closed");
+            std::thread::yield_now();
+        }
+        let path = reg.path(name);
+        let image = fennec_core::fs::beside(&path, "beside");
+        std::fs::rename(&path, &image).unwrap();
+        image
+    }
+
+    /// A create meets a tenant a power cut left half swapped after the node
+    /// started -- an image put there since, or the tenant's lock held as
+    /// its start looked -- as the tenant it is: the swap finished, its
+    /// rows there, 409 "already exists", nothing of it put away. Where what
+    /// is beside the name gone does not read whole, the create is refused
+    /// with the open's words, the side file as it was, no file made. Taken
+    /// by the create's open, the image answered as a new tenant with the
+    /// old one's rows, its identity and hook secrets put away first.
+    #[test]
+    fn a_create_meets_a_tenant_a_cut_left_half_swapped_as_there() {
+        let dir = scratch("create-half-swapped");
+        let reg = Tenants::new(&dir).unwrap();
+        let image = half_swapped(&reg, "acme");
+        steps_taken();
+        let Err(Refused(status, why)) = reg.create("acme").map(|_| ()) else {
+            panic!("answered as a new tenant")
+        };
+        assert_eq!(
+            (status, why.contains("already exists")),
+            (409, true),
+            "{why}"
+        );
+        assert!(!image.exists(), "the image left beside the name");
+        assert!(steps_taken().is_empty(), "a file made");
+        assert_eq!(count_in(&reg.get("acme").unwrap()), Value::Int(2));
+
+        let image = half_swapped(&reg, "beta");
+        let whole = std::fs::read(&image).unwrap();
+        let part = fennec_core::fs::beside(&reg.path("beta"), "compacting");
+        std::fs::write(&part, &whole[..whole.len() / 2]).unwrap();
+        std::fs::remove_file(&image).unwrap();
+        let Err(Refused(status, why)) = reg.create("beta").map(|_| ()) else {
+            panic!("answered beside a part of an image")
+        };
+        assert_eq!(status, 500, "{why}");
+        assert!(why.contains(&part.display().to_string()), "{why}");
+        assert_eq!(std::fs::read(&part).unwrap(), &whole[..whole.len() / 2]);
+        assert!(!reg.path("beta").exists(), "a file made beside a part");
+        drop(reg);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An open that took a swap's image in made no file: where the sync a
+    /// made file owes would have failed, the tenant opens, every write of
+    /// the image there, nothing taken back. Asked of the open itself, as a
+    /// create's look and its open are two steps a hand may come between.
+    /// Judged by the `stat` before the open alone, the failed sync removed
+    /// the image renamed in, every write of it gone.
+    #[test]
+    fn an_open_that_took_an_image_in_takes_nothing_back() {
+        let dir = scratch("taken-in-kept");
+        let reg = Tenants::new(&dir).unwrap();
+        half_swapped(&reg, "acme");
+        steps_taken();
+        FAILS.with(|f| f.set(Some("file synced")));
+        let opened = reg.open_file("acme", &reg.path("acme"));
+        FAILS.with(|f| f.set(None));
+        let t = opened.unwrap_or_else(|Refused(_, why)| panic!("{why}"));
+        assert_eq!(count_in(&t), Value::Int(2));
+        assert!(steps_taken().is_empty(), "a file made, or taken back");
+        drop(t);
+        drop(reg);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A create or an install whose file the disk would not make durable

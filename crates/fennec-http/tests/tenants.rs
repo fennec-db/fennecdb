@@ -1529,6 +1529,13 @@ fn a_reclaim_during_an_install_of_its_name_judges_nothing() {
 fn a_node_starts_by_removing_what_its_last_process_left_beside_its_tenants() {
     let dir = scratch("left");
     std::fs::create_dir_all(&dir).unwrap();
+    // Each tenant's file there: a side file beside a tenant whose file is
+    // gone is judged as its open judges it
+    // (`a_node_finishes_a_tenants_swap_a_cut_left_half_done`). An install's
+    // `.importing` replaces no file, and has none beside it.
+    for t in ["b", "d", "e", "f"] {
+        std::fs::write(dir.join(format!("{t}.fennec")), image_of(&[1])).unwrap();
+    }
     let left = |f: &str| {
         let p = dir.join(f);
         std::fs::write(&p, b"part of an image").unwrap();
@@ -1562,6 +1569,52 @@ fn a_node_starts_by_removing_what_its_last_process_left_beside_its_tenants() {
     assert!(named.exists(), "a file whose own lock a holder has removed");
     assert!(stopped.exists(), "a file beside its own lock file removed");
     drop((tenants, lock, its_own));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// NTFS logs a rename over a file other handles hold open in two steps: a
+/// power cut between them, on a disk that kept the order of its writes,
+/// left a tenant's name gone and its compact's whole image beside it (the
+/// Windows power-cut rig, run 47729852024). A node starting over such a
+/// tenant renames the image in under the tenant's lock, as the tenant's open
+/// would (`fennec_core::fs::finish_swap`), and the tenant is listed by its
+/// file with every write; what else stood beside it, a compact's
+/// `.sorting`, goes after as beside any file. One whose side file beside a
+/// name gone does not read whole stays as it is, no file made, its tenant
+/// none, its open refused: a person decides. An install's `.importing`
+/// beside a name gone goes as before: an install renames over no file.
+/// Swept by name as before, the image went with every write in it.
+#[test]
+fn a_node_finishes_a_tenants_swap_a_cut_left_half_done() {
+    let dir = scratch("half-swapped");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = image_of(&[1, 2, 3]);
+    let file = |t: &str, side: &str| dir.join(format!("{t}.fennec{side}"));
+    let (beside, sorting) = (file("acme", ".beside"), file("acme", ".sorting"));
+    std::fs::write(&beside, &image).unwrap();
+    std::fs::write(&sorting, b"records a compact sorted").unwrap();
+    let part = file("beta", ".compacting");
+    std::fs::write(&part, &image[..image.len() / 2]).unwrap();
+    let importing = file("gamma", ".importing");
+    std::fs::write(&importing, &image[..image.len() / 2]).unwrap();
+    let tenants = Tenants::new(&dir).expect("dir");
+    assert!(!beside.exists(), "the image left beside the name");
+    assert!(!sorting.exists(), "the scratch file left");
+    assert_eq!(
+        xs_of(&file("acme", "")),
+        ["[Int(1)]", "[Int(2)]", "[Int(3)]"],
+        "the tenant's writes"
+    );
+    assert_eq!(tenants.names(), ["acme"], "the tenants listed");
+    assert!(tenants.get("acme").is_ok(), "the tenant's open");
+    assert_eq!(
+        std::fs::read(&part).unwrap(),
+        &image[..image.len() / 2],
+        "a part of an image beside a name gone"
+    );
+    assert!(!file("beta", "").exists(), "a file made beside a part");
+    assert!(!importing.exists(), "an install's file left");
+    drop(tenants);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

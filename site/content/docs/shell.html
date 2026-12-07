@@ -122,6 +122,21 @@ its lock file are deleted by hand. <code>--read-only</code> removes nothing and
 says nothing (<a href="file-format.html#maintenance-operations">how a compact rewrites the
 file</a>).</p>
 
+<p id="half-done">Where the file itself is gone and one of those side files is
+there, the open judges it before it removes anything. A compact or a
+checkpoint renames its image over the file; on Windows a power cut in the
+middle of that rename can leave the file's name gone and the image beside it,
+every write that was answered in it. An image that reads whole, every record's
+checksum holding, is renamed into place and the open goes on, a line on
+stderr: <code>notes.fennec.beside: renamed to notes.fennec, which was not
+there: the swap a cut left half done, finished with its image, 23481870 bytes
+read whole</code>; a compact's <code>.sorting</code> beside it then goes as
+beside any file. Anything else beside a name gone — part of an image, two of
+them, a <code>.sorting</code> alone — is refused: the open makes no file and
+removes nothing, and its error names each file. Rename the image to the file's
+name to open it as the database, or delete what is beside it to begin a new
+one.</p>
+
 <p>Inside the shell, a line that begins with a <code>.</code> is the shell's own:</p>
 
 <div class="tbl">

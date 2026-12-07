@@ -20703,3 +20703,10 @@ mod tests {
         assert!(summed == file);
     }
 }
+
+/// Whether a side file a swap renames in is an image whole: its own file,
+/// declared last, so no line of the engine moves.
+#[cfg(not(target_arch = "wasm32"))]
+mod whole;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use whole::not_whole;

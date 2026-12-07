@@ -239,6 +239,13 @@ fn flush_renamed(f: &File) -> io::Result<Flushed> {
     Ok(flushed)
 }
 
+/// The flushes this thread ran, of renamed files' directories and of the
+/// renamed files (`tests::FLUSHES`): `fs::synced_here`.
+#[cfg(test)]
+pub(super) fn flushes_here() -> (usize, usize) {
+    tests::FLUSHES.with(|n| n.get())
+}
+
 /// `fs::sync_dir` on Windows: the renamed file at `path` flushed, where it
 /// is there -- a removal's is not -- and its open is not refused
 /// ([`flushable`]), and then its directory, both opens held to one

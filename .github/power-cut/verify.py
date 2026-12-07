@@ -84,10 +84,13 @@ blklogwrites.c, block/io.c, hw/ide/ahci.c):
   logged, land over it.
 
 QEMU's AHCI takes no FUA (`process_ncq_command` traces it and goes on), and
-blklogwrites logs none: a write the guest asked to be durable by itself is
-durable here only under a flush, as the lost disk (replay.py) has it, and
-whether the guest asked so of the writes after the flush, neither the rig
-nor its log can say.
+blklogwrites logs none -- and Windows asks none: the emulated disk's
+IDENTIFY clears words 84 and 87's bit 6, Windows reports its write cache
+WriteThroughSupported NotSupported, and twelve logged boots traced on
+hunt-windows-torn sent 135 884 queued writes, 28 549 of NTFS's log among
+them, none with the bit (docs/design/windows.md#torn-ntfs-log). A write
+after the last flush is durable on such a disk only by a later flush,
+which the lost disk (replay.py) has none of.
 
 `bodies` says, for the gone writes a failed check names (its `BAD` lines,
 the first 40, with EVENTS for a batch's documents), whether each one's text

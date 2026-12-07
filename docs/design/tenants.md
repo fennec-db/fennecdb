@@ -57,7 +57,18 @@ the create's removed after the drop with no lock held, where a shell or an
 app that took the lock in between wrote on into a file gone; removing it
 before the drop, under the database's own hold, was the other way, which
 Windows refuses for a file a process has open. A file opened that was
-there takes neither. `tenants::tests`'s
+there takes neither, and nor does one the open renamed in, a swap's image
+a power cut left beside a name gone ([durability.md](durability.md#a-swap-half-done)):
+judged by the `stat` before the open, a failed sync took that file back,
+every write of it with it (the #778 review). A create meets such a name
+first, under the tenant's lock and before it puts the name's identity and
+hook secrets away (`Tenants::half_swapped`): the swap finished, the
+tenant there -- 409 "already exists", which a router takes as the tenant
+placed -- or what an open refuses kept and the create refused, 500 in
+the open's words; taken by the create's open, the image answered as a
+new tenant with the old one's rows, its identity and hook secrets put
+away first. `a_create_meets_a_tenant_a_cut_left_half_swapped_as_there`
+and `an_open_that_took_an_image_in_takes_nothing_back` hold both. `tenants::tests`'s
 `a_tenants_file_is_durable_in_its_directory_before_it_is_answered` holds
 the steps' order, on a node with a feed and one without, and
 `a_tenants_file_the_disk_would_not_keep_is_taken_back` the failure path --
