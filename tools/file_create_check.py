@@ -95,6 +95,13 @@ ALLOWED = {
     "crates/fennec-core/src/fs/windows.rs": {
         "fs::rename(": (1, "Windows' swap, where a file renamed keeps the access list it was made with"),
     },
+    "crates/fennec-core/src/fs/swapped.rs": {
+        "fs::rename(": (
+            1,
+            "an open finishing a swap a cut left half done: the image took the replaced file's mode before its "
+            "rename began (swap_in's mode_like, create_like), and no file is left at the name to take one from",
+        ),
+    },
     "crates/fennec-core/src/engine/unwinding.rs": {
         "create_dir_all(": (1, "a scratch directory of the unwinding checks, holding no data of anyone's"),
     },

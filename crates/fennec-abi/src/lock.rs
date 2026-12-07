@@ -1137,6 +1137,7 @@ mod tests {
             path: at.into(),
             bytes: bytes as u64,
             kept,
+            taken: false,
         };
         // The database's own lock first, as every writer takes it before
         // its open.
