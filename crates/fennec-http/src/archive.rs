@@ -2038,7 +2038,7 @@ impl Archive {
         let given = out;
         let out = &fennec_core::fs::resolved(out);
         // Written at `<file>.restoring`, then renamed to `<file>.saving`
-        // once it is done (`done_at_saving`) and from there over the file.
+        // once it is done and from there over the file.
         // The file reads whole long before it is done -- the archive's
         // image, its head's length in it, then a record a write -- so the
         // open of a name gone never takes `.restoring` in: it refuses it,
@@ -2092,7 +2092,20 @@ impl Archive {
         fennec_core::fs::forget_sync_log(out)?;
         crate::instance::put_away_beside(given)?;
         crate::tenant_hooks::put_away_beside(given)?;
-        let saving = done_at_saving(&tmp, out)?;
+        // Done -- written, forked, checkpointed, synced -- and only now at
+        // `<file>.saving`, the name the open of a name gone takes an image in
+        // from: a cut in the rename over `out` that leaves the name gone
+        // leaves the restore done beside it, finished by the next open. A
+        // `.saving` there -- a stale one beside a file there, or what
+        // `--force` replaces -- is renamed over; one a refusal kept beside a
+        // name gone refused the restore before it began, unless `--force`
+        // said replace. A rename to a name beside the same file, durable by
+        // the directory's sync after the rename over `out`: lost to a cut
+        // before it, the restore is `.restoring`, never answered.
+        let saving = fennec_core::fs::beside(out, "saving");
+        #[cfg(test)]
+        cut_at("before it was done")?;
+        fennec_core::fs::rename_over(&tmp, &saving)?;
         // A file replaced (`--force`) let go of in steps
         // (`fennec_core::fs::rename_over`), as a compact's is.
         #[cfg(test)]
@@ -2955,7 +2968,11 @@ pub fn unseal(sealed: &Path, key: &Key, out: &Path) -> io::Result<u64> {
     crate::tenant_hooks::put_away_beside(given)?;
     #[cfg(unix)]
     fennec_core::fs::still_named(&f, &tmp)?;
-    let saving = done_at_saving(&tmp, out)?;
+    // Done, and only now at `.saving`, as a restore from an archive.
+    let saving = fennec_core::fs::beside(out, "saving");
+    #[cfg(test)]
+    cut_at("before it was done")?;
+    fennec_core::fs::rename_over(&tmp, &saving)?;
     #[cfg(unix)]
     fennec_core::fs::still_named(&f, &saving)?;
     #[cfg(test)]
@@ -2963,25 +2980,6 @@ pub fn unseal(sealed: &Path, key: &Key, out: &Path) -> io::Result<u64> {
     fennec_core::fs::rename_over(&saving, out)?;
     sync_dir_of(out)?;
     Ok(seq)
-}
-
-/// A restore's file at `tmp` (`<out>.restoring`), done -- written, checked,
-/// synced -- renamed to `<out>.saving`, the name the open of a name gone
-/// takes an image in from, and that name handed back: from here a cut in
-/// the rename over `out` that leaves the name gone leaves the restore done
-/// beside it, finished by the next open, and only from here. A `.saving`
-/// there -- a stale one beside a file there, or what `--force` replaces
-/// -- is renamed over; one a refusal kept beside a name gone was refused
-/// before the restore began, unless `--force` said replace. The rename is
-/// to a name beside the same file, made durable by the directory's sync
-/// after the rename over `out`: lost to a cut before it, the restore is
-/// `.restoring`, never answered.
-fn done_at_saving(tmp: &Path, out: &Path) -> io::Result<PathBuf> {
-    let saving = fennec_core::fs::beside(out, "saving");
-    #[cfg(test)]
-    cut_at("before it was done")?;
-    fs::rename(tmp, &saving)?;
-    Ok(saving)
 }
 
 /// Where a test cuts a restore ([`CUT`], the point's name): "as it wrote",
