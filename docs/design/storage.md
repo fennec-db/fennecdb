@@ -2297,7 +2297,17 @@ in 0.21 s, saying the file was not handed over. A release build's
 `release` is cheaper by what it no longer keeps -- a large file closed as
 it is 730 ns a call on main, 495 here, with 64 records kept first; a
 one-byte file 1 795 against 1 755 (aarch64, in turns) -- and fennec-server
-and fennec are 24 bytes smaller (aarch64-musl). Rejected: a longer wait
+and fennec are 24 bytes smaller (aarch64-musl). A test that looks for
+the file's own descriptors (`tests/release.rs`, by device and inode
+through `/proc/self/fd`) looks only while something holds the file: the
+watch, then a second open of it made through the watch's descriptor, so
+that the watch's closing it is seen while the number is still the
+file's. Looked for once the watch went, a file made in between took the
+number and, held open, read as the old file never closed: in each of 3
+runs where a file of another directory was made there, and in 6 runs of
+60 beside a test making files (none in another 60); held, none in 50
+runs of the first and 180 of the second, 60 of them beside two busy
+loops. Rejected: a longer wait
 or a retry, which leave the record
 erased; skipping the forgetting for a small file, which hands a test an
 older file's record under a new file's number; a test binary of their
