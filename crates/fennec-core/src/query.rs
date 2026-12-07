@@ -205,23 +205,35 @@ impl Expr {
     /// [`Expr::depth`], or `room` where it is deeper: no node more than
     /// `room` down is looked at.
     pub fn depth_within(&self, room: usize) -> usize {
-        if room == 0 || matches!(self, Expr::Field(_) | Expr::Lit(_) | Expr::Param(_)) {
+        let Some(r) = room.checked_sub(1) else {
             return 0;
-        }
+        };
         // A leaf under it is asked nothing: most of a filter's nodes are
         // leaves, and a call each was most of a small tree's walk -- the
-        // one a scoped token's write makes of its rules and its filter.
-        let mut d = 0;
-        let mut deeper = |e: &Expr| {
-            if !matches!(e, Expr::Field(_) | Expr::Lit(_) | Expr::Param(_)) {
-                d = d.max(e.depth_within(room - 1));
-            }
+        // one a scoped token's write makes of its rules and its filter. A
+        // match, not `each_child`'s callback: a call through `dyn` a node
+        // was 0.2% more instructions on the gate's scoped set.
+        let d = |e: &Expr| match e {
+            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => 0,
+            e => e.depth_within(r),
         };
-        self.each_child(&mut deeper);
-        if let Expr::InSelect(_, sel) = self {
-            sel.each_tree(&mut deeper);
+        1 + match self {
+            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => return 0,
+            Expr::And(a, b)
+            | Expr::Or(a, b)
+            | Expr::Cmp(_, a, b)
+            | Expr::Like(a, b)
+            | Expr::Has(a, b)
+            | Expr::Arith(_, a, b) => d(a).max(d(b)),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) => d(a),
+            Expr::In(a, items) => items.iter().fold(d(a), |m, i| m.max(d(i))),
+            Expr::InSelect(a, sel) => {
+                let mut m = d(a);
+                sel.each_tree(&mut |e| m = m.max(d(e)));
+                m
+            }
+            Expr::Call(_, args) => args.iter().fold(0, |m, a| m.max(d(a))),
         }
-        1 + d
     }
 
     /// Collects the field names used in the expression (for the planner).
@@ -1127,10 +1139,6 @@ impl Expr {
     }
 }
 
-/// [`Expr::lists_held`] for what a select or a `lookup` level evaluates
-/// row by row: its filter, list, keys, `having` and `order`. Plain loops
-/// over one function: iterators chained into one walk were 8 KB of the
-/// browser module, each adapter a type of its own.
 /// [`Select::each_tree`] over what a select and a `lookup` level both
 /// hold, in one copy for both.
 fn level_trees<'a>(
@@ -1152,6 +1160,12 @@ fn level_trees<'a>(
     }
 }
 
+/// [`Expr::lists_held`] for what a select or a `lookup` level evaluates
+/// row by row: its filter, list, keys, `having` and `order`. Plain loops
+/// over one function: iterators chained into one walk were 8 KB of the
+/// browser module, each adapter a type of its own. Not [`level_trees`]'
+/// walk: its call through `dyn` a tree was some 130 instructions more on
+/// every query handed parameters, 1.2% of a `get` by id.
 fn listed_held(
     filter: &Option<Expr>,
     columns: &[Column],
@@ -1160,14 +1174,21 @@ fn listed_held(
     order: &[Sort],
     params: &[Value],
 ) -> Result<()> {
-    // The first refusal, in the order the trees are walked.
-    let mut held = Ok(());
-    level_trees(filter, columns, group, having, order, &mut |e| {
-        if held.is_ok() {
-            held = e.lists_held(params);
+    for e in [filter, having].into_iter().flatten() {
+        e.lists_held(params)?;
+    }
+    for e in group {
+        e.lists_held(params)?;
+    }
+    for c in columns {
+        c.expr.lists_held(params)?;
+    }
+    for s in order {
+        if let Some(e) = &s.expr {
+            e.lists_held(params)?;
         }
-    });
-    held
+    }
+    Ok(())
 }
 
 impl Select {
