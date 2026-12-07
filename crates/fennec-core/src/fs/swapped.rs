@@ -116,6 +116,10 @@ fn not_whole(image: &File) -> Result<Option<String>> {
 /// no file has, and the rename made durable as a swap's is.
 fn taken_in(image: File, at: &Path, path: &Path) -> Result<Swept> {
     let bytes = image.metadata()?.len();
+    #[cfg(test)]
+    if let Some(meanwhile) = MEANWHILE.with(|m| m.borrow_mut().take()) {
+        meanwhile(at);
+    }
     #[cfg(any(unix, windows))]
     super::still_named(&image, at)?;
     // Windows' swap opens the file again itself, once this handle is
@@ -140,6 +144,17 @@ fn taken_in(image: File, at: &Path, path: &Path) -> Result<Swept> {
         kept: false,
         taken: true,
     })
+}
+
+/// What another process does to the image's name between its read and its
+/// rename, as a test asks.
+#[cfg(test)]
+type Meanwhile = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    static MEANWHILE: std::cell::RefCell<Option<Meanwhile>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -332,6 +347,56 @@ mod tests {
         assert!(!sorting.exists(), "the scratch file left");
         assert!(lock.exists(), "the lock file removed");
         drop(db);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The take-in is made durable as a swap's rename is, and held to the
+    /// file it read: once the image is renamed in, its directory is synced
+    /// -- on Windows the renamed file flushed, then its directory
+    /// (`windows::swap`) -- once, and nothing is synced where nothing is
+    /// beside a name. Another file put at the image's name after the image
+    /// read whole is not renamed in (`still_named`): the open refuses, that
+    /// file where it was, no file made. With no sync, a power cut could
+    /// bring the half state back after the open said the swap was finished;
+    /// with no look, a file never read went in as the database.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_take_in_is_durable_and_held_to_the_file_it_read() {
+        let d = dir("durable");
+        let path = d.join("db.fennec");
+        written(&path, &["one"], &["two"]);
+        std::fs::rename(&path, beside(&path, "compacting")).unwrap();
+        let before = crate::fs::synced_here();
+        let taken = finish_swap(&path).unwrap();
+        assert!(taken.is_some_and(|s| s.taken), "taken in");
+        let want = match cfg!(windows) {
+            true => (before.0 + 1, before.1 + 1),
+            false => (before.0 + 1, before.1),
+        };
+        assert_eq!(crate::fs::synced_here(), want, "the rename made durable");
+        assert_eq!(rows(&open(&path).unwrap()), ["one", "two"]);
+        let before = crate::fs::synced_here();
+        assert!(finish_swap(&d.join("new.fennec")).unwrap().is_none());
+        assert_eq!(crate::fs::synced_here(), before, "nothing beside a name");
+
+        let path = d.join("replaced.fennec");
+        written(&path, &["one"], &[]);
+        let at = beside(&path, "beside");
+        std::fs::rename(&path, &at).unwrap();
+        let other = d.join("other");
+        std::fs::write(&other, b"never read").unwrap();
+        MEANWHILE.with(|m| {
+            *m.borrow_mut() = Some(Box::new(move |at: &Path| {
+                std::fs::rename(&other, at).unwrap();
+            }))
+        });
+        let e = match open(&path) {
+            Ok(_) => panic!("opened"),
+            Err(e) => e.to_string(),
+        };
+        assert!(e.contains("is no longer the file written"), "{e}");
+        assert_eq!(std::fs::read(&at).unwrap(), b"never read");
+        assert!(!path.exists(), "a file made");
         let _ = std::fs::remove_dir_all(d);
     }
 

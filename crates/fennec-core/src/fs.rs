@@ -3037,7 +3037,29 @@ pub fn sync_dir(path: &Path) -> Result<()> {
         _ => Path::new("."),
     };
     File::open(dir)?.sync_all()?;
+    #[cfg(test)]
+    DIRS_SYNCED.with(|n| n.set(n.get() + 1));
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// The directories [`sync_dir`] synced on this thread.
+    static DIRS_SYNCED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What this thread ran to make renames durable: the directories synced,
+/// and on Windows the renamed files flushed beside them (`windows::swap`,
+/// `windows::sync_dir`) -- a rename's durability, which no process sees
+/// of its own, as a test holds it.
+#[cfg(all(test, unix))]
+pub(crate) fn synced_here() -> (usize, usize) {
+    (DIRS_SYNCED.with(|n| n.get()), 0)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn synced_here() -> (usize, usize) {
+    windows::flushes_here()
 }
 
 #[cfg(windows)]
