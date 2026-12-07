@@ -194,3 +194,57 @@ fn a_columns_name_reaches_the_terminal_escaped() {
         }
     }
 }
+
+/// The shell, `fennec <args>`.
+fn shell(args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// A database whose name a power cut took in the middle of a swap -- NTFS's
+/// replacing rename half applied, the compact's whole image at `.beside` --
+/// is taken in by an import's open, and kept, every write of it there, when
+/// the import then fails: the one-shot's collection is there already, and
+/// `--follow`'s source is no PostgreSQL that follows. Judged by the look
+/// before the open alone, the run took the file for one it made and
+/// removed it, the database with it (`there_before` in `src/import.rs`).
+#[test]
+fn a_failed_import_keeps_the_database_its_open_took_in() {
+    let port = stand_in();
+    let dir = Dir::new("taken-in");
+    for (what, follow) in [("the import", false), ("--follow", true)] {
+        let file = dir.0.join(format!("{}.fennec", what.trim_start_matches('-')));
+        let f = file.to_str().unwrap();
+        let made = shell(&[
+            f,
+            "-c",
+            "create collection docs (a text); put docs {a: 'kept one'}; \
+             put docs {a: 'kept two'}; compact",
+        ]);
+        assert!(made.status.success(), "{what}: {made:?}");
+        let image = PathBuf::from(format!("{f}.beside"));
+        std::fs::rename(&file, &image).unwrap();
+        let mut args = vec!["--table", "t", "--into", "docs", "--file", f];
+        if follow {
+            args.push("--follow");
+        }
+        let out = import(port, &args);
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(!out.status.success(), "{what}: {stdout}{stderr}");
+        let taken = format!("{}: renamed to {f}, which was not there", image.display());
+        assert!(stdout.contains(&taken), "{what}: {stdout}{stderr}");
+        assert!(!image.exists(), "{what}: the image left beside");
+        let read = shell(&["--read-only", f, "-c", "get docs"]);
+        let rows = String::from_utf8_lossy(&read.stdout);
+        assert!(
+            rows.contains("kept one") && rows.contains("kept two"),
+            "{what}: {read:?}"
+        );
+    }
+}

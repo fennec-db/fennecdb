@@ -247,6 +247,16 @@ fn said_beside(db: &fennec_core::engine::Database, target: &str) {
     }
 }
 
+/// Whether `target` was a database before this run: a file at its name as
+/// the run looked (`looked`), or the image its open renamed into the name,
+/// which was gone -- the swap a power cut left half done, every write of it
+/// there (`fs::Swept::taken`). Judged by the look alone, a run that failed
+/// after such an open removed the file as one it made, and the database
+/// with it.
+fn there_before(db: &fennec_core::engine::Database, looked: bool) -> bool {
+    looked || db.swept_on_open().iter().any(|s| s.taken)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run(
     source: &str,
@@ -319,13 +329,14 @@ fn run(
     // An import that stops halfway leaves the collection in the file; since
     // fennecdb has no transactions it cannot be rolled back. Deleting the file
     // when we created it keeps a retry clean; a file the user already had is
-    // left untouched.
+    // left untouched, and so is one its open took in ([`there_before`]).
     let existed = std::path::Path::new(target).exists();
     let interactive = std::io::stdout().is_terminal();
     let t0 = std::time::Instant::now();
     let summary = {
         let mut db = fennec_core::fs::open(target)?;
         said_beside(&db, target);
+        let existed = there_before(&db, existed);
         let mut tick = |n: u64| {
             if interactive {
                 print!("\r{n} records...");
@@ -385,6 +396,7 @@ fn run_follow(source: &str, table: &str, target: &str, opts: &Options, f: &Follo
     let mut copied = false;
     let db = fennec_core::fs::open(target)?;
     said_beside(&db, target);
+    let existed = there_before(&db, existed);
     let db = RwLock::new(db);
     stop::on_signals();
 
