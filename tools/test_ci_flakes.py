@@ -436,7 +436,7 @@ class Case(unittest.TestCase):
         out = self.report(False)
         rc, text = out[False]
         self.assertEqual(rc, 0)
-        self.assertIn("corrected by hand (the owner's word of 2026-12-07) fixed by #1; a race", text)
+        self.assertIn("corrected by hand (the owner, 2026-12-07) fixed by #1; a race", text)
         self.assertIn("corrected by hand 1, without a fixing commit 0", text)
         rc, text = out[True]
         self.assertEqual(rc, 0)

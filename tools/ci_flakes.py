@@ -59,6 +59,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 NOT_FAILURES = ("success", "skipped", "cancelled", "neutral", None, "")
 
@@ -241,7 +242,15 @@ def read_jobs(repo, run_id):
     for the cancelled jobs that were never given a runner or whose
     annotations say nothing."""
     failed, others = [], []
-    for j in jobs_of(repo, run_id):
+    jobs = jobs_of(repo, run_id)
+    # a run the lander cancelled holds some twenty cancelled jobs: their
+    # annotations are asked together, not one after the other (274 calls in
+    # about 8 minutes one by one on 2026-12-07)
+    todo = [j for j in jobs if j["conclusion"] == "cancelled" and (repo, j.get("databaseId")) not in _kinds]
+    if len(todo) > 1:
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda j: cancelled_kind(repo, j), todo))
+    for j in jobs:
         if j["conclusion"] == "cancelled":
             kind = cancelled_kind(repo, j)
             if kind == "limit":
@@ -334,7 +343,7 @@ def ledger(repo, n):
             hand = CORRECTED_BY_HAND.get((r["databaseId"], job))
             if hand:
                 verdict = "corrected"
-                by = (f"({hand['who']}'s word of {hand['date']}) fixed by "
+                by = (f"({hand['who']}, {hand['date']}) fixed by "
                       f"{hand['fixed_by']}; {hand['why']}")
             elif r["event"] == "merge_group":
                 verdict, by = merge_group_verdict(repo, r, later, job)
