@@ -11,7 +11,18 @@ parser](../../docs/design/fennecql.md#sql-spellings)** into the same statements:
 no mode, no second front end, no pg wire. What has no FennecQL meaning is
 refused naming the FennecQL to write, without consuming its word; `"name"`
 where SQL reads a column (`Parser::quoted`) and a regex-like `~`
-(`regex_like`) are refused, `<>` stays `!=`.
+(`regex_like`) are refused, `<>` stays `!=`. The parser holds every tree
+it builds to [`MAX_EXPR_DEPTH`](../../docs/design/crates.md#limits) as it
+builds it -- a node a level, an operator stacked over what it follows
+(`Parser::sink`, `Parser::under`), a `(` no level but a frame held to the
+limit with them (`Parser::deepen`) -- and what lays terms out again after
+it counts them: `using`, a facet's, the query string and a token's rules
+in `query::AndChain`, a token's over an inner `get` measured where it
+stands (`Scope::inner`), a join's within the room left under its `get`,
+a chain where it fits and balanced past it (`join::joined`,
+`Parser::laid_out`). Past it refused in `TOO_DEEP`'s words, never a tree
+a reader overflows on, and a new builder of an `Expr` from a caller's
+input owes the same.
 
 **[No text that parsed reads as another statement, held in CI by canonical
 digest.](../../docs/design/fennecql.md#the-corpus)** `make fennecql-corpus`

@@ -103,13 +103,17 @@ use std::time::Duration;
 use tenants::Tenants;
 
 /// Stack of a connection's thread. `thread::spawn`'s default is 2 MiB; the
-/// deepest accepted expression (`fennec_ql::MAX_EXPR_DEPTH` = 512) needs
-/// ~750 KiB in release and ~5 MiB in a debug build. So the default is tight
-/// in the first case (2.7x) and short in the second -- and a stack overflow
-/// is not a catchable panic but an `abort` of the process: a single deep
-/// query would take the whole server down. 8 MiB is *virtual* space;
-/// untouched pages are never resident (measured: RSS 5.2 MB over 100 idle
-/// connections, ~36 KiB a connection, whatever the stack).
+/// deepest statement the server takes -- its trees at most
+/// `fennec_core::query::MAX_EXPR_DEPTH` levels however they were made, 8
+/// `lookup`s and 4 inner `get`s around 507 calls -- needs 1 511 KiB to be
+/// read and answered in release, `Statement::clone` 567, and five times as
+/// much in a debug build (8 086 KiB). So the default would leave 1.3x in
+/// release and fall short in a debug build -- and a stack overflow is not
+/// a catchable panic but an `abort` of the process: a single deep query
+/// would take the whole server down. 8 MiB leaves five times what a
+/// release build needs (docs/design/crates.md#limits). It is *virtual*
+/// space; untouched pages are never resident (measured: RSS 5.2 MB over
+/// 100 idle connections, ~36 KiB a connection, whatever the stack).
 const CONNECTION_STACK: usize = 8 << 20;
 
 #[derive(Clone)]

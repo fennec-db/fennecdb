@@ -3386,7 +3386,11 @@ mod tests {
     /// A restore with `--force` over a database lets go of the file it
     /// replaced in steps (`fennec_core::fs::rename_over`), as a compact
     /// lets go of its: renamed over whole, its last close sent every
-    /// block's discard at once.
+    /// block's discard at once. Asked through a watch on the file made
+    /// while it still has its name (`fennec_core::fs::ReleaseWatch`): by
+    /// its inode number, the record was erased as another test's file
+    /// given the number was let go of, and this waited a minute and
+    /// failed. A restore that hands nothing over fails at once.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_restore_over_a_file_lets_go_of_it_in_steps() {
@@ -3403,21 +3407,31 @@ mod tests {
         let out = dir.join("db.fennec");
         fs::write(&out, vec![7u8; 2 << 20]).unwrap();
         let ino = fs::metadata(&out).unwrap().ino();
+        let watch = fennec_core::fs::ReleaseWatch::of(&fs::metadata(&out).unwrap());
         a.restore(&out, Target::End).unwrap();
         assert_ne!(fs::metadata(&out).unwrap().ino(), ino, "renamed over");
+        // A build without debug assertions keeps no watch.
+        let Some(w) = watch else {
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        };
         // Off the list (overlayfs, tmpfs), renamed over as it was: never
         // taken.
-        if !fennec_core::fs::release_steps_on(&fs::File::open(&dir).unwrap()) {
-            assert_eq!(fennec_core::fs::released(ino), None, "taken off the list");
+        let steps = fennec_core::fs::release_steps_on(&fs::File::open(&dir).unwrap());
+        assert_eq!(w.handed(), steps, "handed over to be let go of in steps");
+        if !steps {
             let _ = fs::remove_dir_all(&dir);
             return;
         }
         let t = Instant::now();
-        while fennec_core::fs::released(ino).is_none() {
-            assert!(t.elapsed() < Duration::from_secs(60), "never let go of");
+        while w.released().is_none() {
+            assert!(
+                t.elapsed() < Duration::from_secs(60),
+                "handed over, never let go of"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
-        let (steps, _) = fennec_core::fs::released(ino).unwrap();
+        let (steps, _) = w.released().unwrap();
         assert!(steps > 4, "{steps} steps");
         let _ = fs::remove_dir_all(&dir);
     }

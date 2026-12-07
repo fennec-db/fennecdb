@@ -3806,10 +3806,22 @@ that -- `requests` makes its file in process with the engine it was built
 with, `beir` and the replica's example run the engine in process, the
 failover's example is the server crate's own -- so this tree's source of
 those five files (`HARNESS_BASE` in the script: `requests.rs` and
-`beir.rs` are v0.2.0's own but for the lines for the results, the two
-examples but for those and the `Host:` name a request carries, and
+`beir.rs` are v0.2.0's own but for the lines for the results and, in
+`requests.rs`, the start of its server on a port the system picks, the
+two examples but for those and the `Host:` name a request carries, and
 `record.rs` is std alone) is built in each export against that side's
-crates:
+crates. They bring the file they take their client from too, `http.rs`
+(`HARNESS_BASE_LATE`): `requests` asks it for that start, which
+v0.2.0's does not have, and v0.2.0's own `ycsb` asks v0.2.0's for one
+this tree's does not have, so the base's `ycsb` is built first, over the
+base's own copy, and this tree's is laid before `requests` and `beir`
+are built. Left the base's own, as it was at first, the base stopped
+building the day `requests.rs` took the new start (715b3141), and the
+first pre-flight after it said so (the rehearsal of 7 December 2026:
+`this function takes 4 arguments but 3 arguments were supplied`); no CI
+job builds a base, so a change to what a harness file asks of `http.rs`
+is seen by a pre-flight alone -- run one in the pull request that makes
+it.
 `BASE_HARNESS=own` builds the base's own instead, once a base's benches
 write `FENNECBENCH_RECORD`'s lines themselves. YCSB in process is the one
 bench each side measures with its own program, since `ycsb` there is the

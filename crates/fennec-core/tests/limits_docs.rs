@@ -189,10 +189,34 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
         ),
         row(
             "expression depth",
-            vec![n(fennec_ql::MAX_EXPR_DEPTH)],
-            "fennec_ql::MAX_EXPR_DEPTH",
-            Held::Driven(&[("crates/fennec-ql/src/lib.rs", "expression_depth_is_bounded")]),
-        ),
+            vec![n(query::MAX_EXPR_DEPTH)],
+            "query::MAX_EXPR_DEPTH",
+            Held::Driven(&[
+                ("crates/fennec-ql/src/lib.rs", "expression_depth_is_bounded"),
+                (
+                    "crates/fennec-ql/src/lib.rs",
+                    "the_deepest_trees_are_answered_on_half_a_connections_stack",
+                ),
+                ("crates/fennec-ql/src/lib.rs", "a_chain_stacks_over_what_came_before_it"),
+                (
+                    "crates/fennec-ql/src/lib.rs",
+                    "a_joins_terms_are_laid_out_in_the_room_left_under_it",
+                ),
+                (
+                    "crates/fennec-http/src/api.rs",
+                    "the_query_string_is_held_to_the_expression_limit",
+                ),
+                (
+                    "crates/fennec-http/src/access.rs",
+                    "a_rule_over_a_callers_filter_is_held_to_the_expression_limit",
+                ),
+                (
+                    "crates/fennec-http/src/access.rs",
+                    "an_inner_gets_rules_are_held_to_the_limit_where_it_stands",
+                ),
+            ]),
+        )
+        .note(query::TOO_DEEP),
         row(
             "lookup chain depth",
             vec![n(query::MAX_LOOKUP_DEPTH)],
@@ -366,9 +390,15 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             "fennec-http's CONNECTION_STACK",
             Held::Typed(
                 "a stack overflow is no error to refuse but the process's abort: the stack is \
-                 sized for the deepest expression the parser takes (`MAX_EXPR_DEPTH`), which \
-                 the test runs on a thread of this size in a debug build",
-                &[("crates/fennec-ql/src/lib.rs", "expression_depth_is_bounded")],
+                 sized for the deepest tree the limit takes (`MAX_EXPR_DEPTH`), which the \
+                 tests read and answer on a thread of half of it in a release build",
+                &[
+                    ("crates/fennec-ql/src/lib.rs", "expression_depth_is_bounded"),
+                    (
+                        "crates/fennec-ql/src/lib.rs",
+                        "the_deepest_trees_are_answered_on_half_a_connections_stack",
+                    ),
+                ],
             ),
         ),
         row(
