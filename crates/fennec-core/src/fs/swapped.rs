@@ -365,7 +365,9 @@ mod tests {
             i[last] ^= 1;
             i
         };
-        let cases: [(&str, Vec<(&str, Vec<u8>)>, &str); 8] = [
+        // What is beside the name gone: each side file's name and bytes.
+        type Left = Vec<(&'static str, Vec<u8>)>;
+        let cases: [(&str, Left, &str); 8] = [
             (
                 "cut short",
                 vec![("beside", image[..image.len() / 2].to_vec())],
