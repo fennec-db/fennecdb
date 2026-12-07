@@ -265,6 +265,46 @@ no callback call, and `chrome-launcher`'s `kill()` waits for that callback.
 install --package-lock-only` there also drops 14 entries it flags
 `extraneous`, which `npm ci` does not install.
 
+Two more, of 2026-12-08, each held by `npm ci` itself: with the entry gone
+it refuses the lock file ("Missing: i18next@19.9.2 from lock file",
+"Missing: ws@8.21.0 from lock file"). i18next GHSA-6jcc-5g8w-32mx (`<
+26.3.4`) reached Grafana's plugin as 19.9.2 under `i18next-pseudo` 2.2.1,
+the newest there is, of 2022, which asks `^19.1.0`; `@grafana/i18n` asks for
+it at 13.2.2 and still at 13.3.2, its newest. The plugin takes
+`"i18next-pseudo": {"i18next": "^26.3.6"}`, the range `@grafana/i18n` asks
+of its own, so the tree holds one i18next: `i18next-pseudo`'s code imports
+`./utils` and nothing else -- it names i18next in `index.d.ts` alone, for
+the type `PostProcessorModule`, which 26 exports -- and `@grafana/i18n`
+hands the module to the i18next it imports itself, 26, so the 19.9.2 beneath
+was a copy nothing loaded. ws GHSA-37g9-w4hg-h9qr (`< 8.23.0`) stayed at
+8.21.0 in `integrations/cloudflare`, the exact pin of the miniflare under
+wrangler 4.156.0. wrangler 4.171.0 is the first whose miniflare asks 8.23.1,
+and was four days old: it brings a workerd whose install script CI runs, and
+it was held to the week [a crate waits](crates.md#zero-dependencies), by
+hand, npm having no setting for it in this tree. So
+`"miniflare@5.20261023.3-beta": {"ws": "8.23.1"}`, the version that
+miniflare's successor pins, two minors on and declaring the engines and
+peers 8.21.0 does, the tarball seven lock files here already hold: scoped to
+the one miniflare, the entry does nothing under another, so it holds no
+later one's ws back, and goes with the next wrangler taken. An upgrade and
+no override where one exists: zod 3.25.76 left `studio/` and `web/browser/`
+with puppeteer-core 25.16.0, whose chromium-bidi asks zod 4.
+
+**What no override moves is dismissed, with this as its reason.**
+react-router 6.30.6 in Grafana's plugin (GHSA-x8j4-g9rr-8j87 and
+GHSA-7m2v-44vx-v55w, patched in 7.18.3; before them GHSA-337j-9hxr-rhxg and
+GHSA-wrjc-x8rr-h8h6, 7.18.0) is `react-router-dom-v5-compat` 6.30.6's exact
+pin, that package's newest, asked (`^6.26.1`) by `@grafana/ui` at 13.2.2 and
+still at 13.3.2, its newest; 6.x has no patched release. Of the 55 names
+v5-compat imports from `react-router`, 7.18.3 exports 49 -- not `json`,
+`defer`, `AbortedDeferredError`, `UNSAFE_useRouteId`, `UNSAFE_useRoutesImpl`
+nor `UNSAFE_logV6DeprecationWarnings` -- so an override to 7 is a
+`@grafana/ui` that does not load, and a green run of the plugin's suite,
+which imports no router, would not say so. Nothing of it ships:
+`react-router` and `@grafana/ui` are webpack externals
+(`.config/bundler/externals.ts`), the plugin's source imports neither
+router, and the copy a user runs is their Grafana's.
+
 ## Grafana
 
 **Grafana's data source binds a dashboard's values; it never splices them**
