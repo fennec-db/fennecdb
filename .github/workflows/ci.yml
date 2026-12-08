@@ -2982,7 +2982,7 @@ jobs:
           CFLAGS_x86_64_unknown_linux_musl=$cflags CARGO_ENCODED_RUSTFLAGS=$flags \
             cargo build --locked --release --target $t -p fennec-server > "$RUNNER_TEMP/fennec-server.log" 2>&1 &
           server=$!
-          CARGO_TARGET_DIR="$RUNNER_TEMP/small" make small TARGET=$t > "$RUNNER_TEMP/small.log" 2>&1 &
+          CARGO_TARGET_DIR="$RUNNER_TEMP/small" make small TARGET=$t CARGO="cargo --locked" > "$RUNNER_TEMP/small.log" 2>&1 &
           small=$!
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           CARGO_TARGET_DIR="$RUNNER_TEMP/symbols" sh tools/symbols.sh "$version" $t "$RUNNER_TEMP/ship" "$RUNNER_TEMP/dist" \
@@ -3086,7 +3086,7 @@ jobs:
       # run that holds the release to its 4 (docs/design/crates.md#limits).
       # After the binaries, as a test build of the host's of its own.
       - name: The deepest trees answer on half a connection's stack, in release
-        run: cargo test --release -p fennec-ql --lib -- deepest joins_terms
+        run: cargo test --locked --release -p fennec-ql --lib -- deepest joins_terms
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'

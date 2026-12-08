@@ -45,7 +45,7 @@ for row in \
   env "CARGO_TARGET_${env_target}_LINKER=$BIN/${clang}${API}-clang" \
     "CC_${target}=$BIN/${clang}${API}-clang" \
     "AR_${target}=$BIN/llvm-ar" \
-    "$CARGO" rustc -q -p fennec-ffi --lib --features jni --profile ffi --target "$target" --crate-type cdylib \
+    "$CARGO" rustc --locked -q -p fennec-ffi --lib --features jni --profile ffi --target "$target" --crate-type cdylib \
     --manifest-path "$ROOT/Cargo.toml"
   mkdir -p "$JNI/$abi"
   cp "$ROOT/target/$target/ffi/libfennec_ffi.so" "$JNI/$abi/"

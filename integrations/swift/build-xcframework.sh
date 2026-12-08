@@ -65,7 +65,7 @@ VERSION=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\).*"/\1/p' "$ROOT/Cargo
 export IPHONEOS_DEPLOYMENT_TARGET=15.0 MACOSX_DEPLOYMENT_TARGET=11.0
 # A stale target/ keeps objects built for 12.0, which cargo does not rebuild
 # when only this variable changes: the library's own objects go first.
-"$CARGO" clean -p fennec-ffi
+"$CARGO" clean --locked -p fennec-ffi
 
 macos_only=false
 zip=false
@@ -93,7 +93,7 @@ DYLIB="$XDIR/libfennec_ffi.dylib"
 # cdylib too, which for iOS needs its SDK.
 static_lib() {
   "$RUSTUP" target add "$1" >/dev/null 2>&1 || true
-  (cd "$ROOT" && "$CARGO" rustc -q -p fennec-ffi --lib --profile ffi --target "$1" --crate-type staticlib)
+  (cd "$ROOT" && "$CARGO" rustc --locked -q -p fennec-ffi --lib --profile ffi --target "$1" --crate-type staticlib)
   echo "$ROOT/target/$1/ffi/libfennec_ffi.a"
 }
 
@@ -101,7 +101,7 @@ static_lib() {
 # the app's loader finds it through @rpath in its Frameworks directory.
 shared_lib() {
   "$RUSTUP" target add "$1" >/dev/null 2>&1 || true
-  (cd "$ROOT" && "$CARGO" rustc -q -p fennec-ffi --lib --profile ffi --target "$1" --crate-type cdylib \
+  (cd "$ROOT" && "$CARGO" rustc --locked -q -p fennec-ffi --lib --profile ffi --target "$1" --crate-type cdylib \
     -- -C "link-arg=-Wl,-install_name,$2")
   echo "$ROOT/target/$1/ffi/libfennec_ffi.dylib"
 }

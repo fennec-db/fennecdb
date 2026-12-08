@@ -238,16 +238,36 @@ class Callers(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.assertNotRegex(code, r"\btar (--[a-z-]+=?\S* )*-[a-z]*c|tar\.exe|tarfile")
 
+    # A cargo command however the script names cargo, and a make target
+    # that runs one, each read with its continuation lines joined and the
+    # comments left out.
+    CARGO_RUN = re.compile(r'(?:^|[\s(;&|])(?:"\$CARGO"|\$CARGO|cargo)\s+(?:--?\S+\s+)*(?:build|rustc|test|clean)\b')
+    MAKE_RUN = re.compile(r"(?:^|[\s(;&|])make (?:wasm|small)\b")
+
     def test_every_release_build_is_locked(self):
-        texts = {rel: self.read(rel) for rel in ("tools/symbols.sh", "tools/linux-ffi.sh")}
+        # Every build of what a release attaches or a package ships: the
+        # binaries and their symbols (symbols.sh, Windows' through
+        # windows-zip.sh), the C library, the AAR (release.yml's android
+        # job, packages.yml's Maven), the XCFrameworks (swift-binary.yml),
+        # the module (release.yml's wasm, packages.yml's npm) -- and CI's
+        # build job, which builds the release's two again.
+        texts = {rel: self.read(rel) for rel in ("tools/symbols.sh", "tools/linux-ffi.sh",
+                                                 "integrations/kotlin/build-aar.sh",
+                                                 "integrations/swift/build-xcframework.sh")}
         texts["ci.yml build"] = self.runs("ci.yml", "build")
+        texts["release.yml wasm"] = self.runs("release.yml", "wasm")
+        texts["packages.yml build"] = self.runs("packages.yml", "build")
         for name, text in texts.items():
-            lines = [ln for ln in text.splitlines()
-                     if re.match(r"\s*(env \"[^\"]*\" )?([A-Za-z0-9_]+=\S*\s+)*cargo (build|rustc)\b", ln)]
+            lines = [ln for ln in text.replace("\\\n", " ").splitlines()
+                     if not ln.lstrip().startswith("#")
+                     and (self.CARGO_RUN.search(ln) or self.MAKE_RUN.search(ln))]
             with self.subTest(name=name):
                 self.assertTrue(lines)
                 for ln in lines:
-                    self.assertIn("--locked", ln)
+                    if self.MAKE_RUN.search(ln):
+                        self.assertIn('CARGO="cargo --locked"', ln)
+                    else:
+                        self.assertIn("--locked", ln)
         # The image's build, through tools/image-cargo.sh, which passes
         # the Dockerfile's arguments to cargo.
         image = self.read("Dockerfile").replace("\\\n", " ")

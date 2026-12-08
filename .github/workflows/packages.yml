@@ -91,7 +91,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
         run: |
-          make wasm
+          make wasm CARGO="cargo --locked"
           integrations/packages.sh dist-packages
 
       # The module @fennecdb/web packs, and whatever binary a package
