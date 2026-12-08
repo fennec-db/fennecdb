@@ -373,11 +373,13 @@ fn chunked_framing(
         .map(|c| c.trim_matches([' ', '\t']))
         .filter(|c| !c.is_empty());
     let (mut last, mut chunked, mut other) = (None, 0, None);
-    // `chunked` counts codings of a head held to MAX_HEADER_BYTES.
-    #[allow(clippy::arithmetic_side_effects)]
     for c in codings {
         if c.eq_ignore_ascii_case("chunked") {
-            chunked += 1;
+            // Codings of a head held to MAX_HEADER_BYTES.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                chunked += 1;
+            }
         } else {
             other = other.or(Some(c));
         }
@@ -468,14 +470,17 @@ fn read_chunked<R: BufRead>(
     // are dropped: a trailer is no header, and one naming a token or a
     // length after the body would be a request's head changed after it was
     // read.
-    // `spare` is at most MAX_HEADER_BYTES, a line at most `spare + 2`.
-    #[allow(clippy::arithmetic_side_effects)]
     loop {
+        // `spare` is at most MAX_HEADER_BYTES, and a line at most `spare + 2`.
+        #[allow(clippy::arithmetic_side_effects)]
         let n = chunk_line(reader, &mut line, spare + 2, framing_too_large)?;
         if n == 0 {
             return Ok(());
         }
-        spare = spare.checked_sub(n + 2).ok_or_else(framing_too_large)?;
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            spare = spare.checked_sub(n + 2).ok_or_else(framing_too_large)?;
+        }
         let content = &line[..n];
         if content[0] == b' ' || content[0] == b'\t' {
             return Err(BadRequest(
@@ -504,10 +509,6 @@ pub(crate) const BODY_STEP: usize = 64 << 10;
 /// `vec![0; len]` is the system's zero pages, each taken up as a byte
 /// reaches it. A step is one `read_exact` into the slice, which a
 /// `BufReader` past its own buffer reads straight into.
-///
-/// No sum wraps: `at` and the capacity are a `Vec`'s, at most `isize::MAX`,
-/// a step at most [`BODY_STEP`] and `n`, and `room` past `at`.
-#[allow(clippy::arithmetic_side_effects)]
 pub(crate) fn read_onto<R: Read>(
     reader: &mut R,
     body: &mut Vec<u8>,
@@ -517,15 +518,26 @@ pub(crate) fn read_onto<R: Read>(
     while n > 0 {
         let step = n.min(BODY_STEP);
         let at = body.len();
-        if at + step > body.capacity() {
-            let room = (at + step)
-                .max(body.capacity() * 2)
-                .min(most.max(at + step));
+        // A `Vec`'s length, at most `isize::MAX`, and a step of at most
+        // BODY_STEP.
+        #[allow(clippy::arithmetic_side_effects)]
+        let end = at + step;
+        if end > body.capacity() {
+            // A capacity, at most `isize::MAX`.
+            #[allow(clippy::arithmetic_side_effects)]
+            let doubled = body.capacity() * 2;
+            let room = end.max(doubled).min(most.max(end));
+            // `room` is at least `end`, past `at`.
+            #[allow(clippy::arithmetic_side_effects)]
             body.reserve_exact(room - at);
         }
-        body.resize(at + step, 0);
+        body.resize(end, 0);
         reader.read_exact(&mut body[at..])?;
-        n -= step;
+        // `step` is at most `n`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n -= step;
+        }
     }
     Ok(())
 }
@@ -608,10 +620,6 @@ fn unread(e: &std::io::Error) -> BadRequest {
 /// once more than `budget` bytes came without a newline, a buffer's fill
 /// past it at the most. A request's head is read so, and a primary's
 /// answer to a replica (`replication::read_head`).
-///
-/// No sum wraps: `taken` and `i + 1` count bytes now in `out`, a `Vec`,
-/// which holds at most `isize::MAX`.
-#[allow(clippy::arithmetic_side_effects)]
 pub(crate) fn read_line<R: BufRead>(
     reader: &mut R,
     out: &mut Vec<u8>,
@@ -626,14 +634,21 @@ pub(crate) fn read_line<R: BufRead>(
         match available.iter().position(|b| *b == b'\n') {
             Some(i) => {
                 out.extend_from_slice(&available[..=i]);
+                // Bytes now in `out`, a `Vec`: at most `isize::MAX`.
+                #[allow(clippy::arithmetic_side_effects)]
                 reader.consume(i + 1);
+                #[allow(clippy::arithmetic_side_effects)]
                 return Ok(taken + i + 1);
             }
             None => {
                 let n = available.len();
                 out.extend_from_slice(available);
                 reader.consume(n);
-                taken += n;
+                // Bytes now in `out`, a `Vec`: at most `isize::MAX`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    taken += n;
+                }
                 if taken > budget {
                     return Err(Line::Long);
                 }
@@ -655,9 +670,6 @@ pub fn parse_query(raw: &str) -> Vec<(String, String)> {
 }
 
 /// Decodes percent encoding and `+`. An invalid sequence is left as is.
-///
-/// `i` indexes `s`'s bytes, and steps 3 at most past one: no sum wraps.
-#[allow(clippy::arithmetic_side_effects)]
 pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -666,8 +678,15 @@ pub fn percent_decode(s: &str) -> String {
         match b[i] {
             b'+' => {
                 out.push(b' ');
-                i += 1;
+                // Past the byte just read: at most the length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
             }
+            // `i` is below the length, and steps past the bytes the guard
+            // found, three at most.
+            #[allow(clippy::arithmetic_side_effects)]
             b'%' if i + 2 < b.len() => match hex(b[i + 1]).zip(hex(b[i + 2])) {
                 Some((h, l)) => {
                     out.push(h << 4 | l);
@@ -680,7 +699,11 @@ pub fn percent_decode(s: &str) -> String {
             },
             c => {
                 out.push(c);
-                i += 1;
+                // Past the byte just read: at most the length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
             }
         }
     }
@@ -974,16 +997,17 @@ pub fn history_of(db: &fennec_core::engine::Database) -> Option<Fork> {
 
 /// `n` in decimal, onto `out`.
 /// `n` in decimal onto `out`, with no formatting machinery.
-///
-/// A `u64` has 20 digits at most, so `at` stays in `digits`, and a digit
-/// plus `b'0'` is at most `b'9'`: no sum wraps.
-#[allow(clippy::arithmetic_side_effects)]
 pub fn push_number(out: &mut String, mut n: u64) {
     let mut digits = [0u8; 20];
     let mut at = digits.len();
     loop {
-        at -= 1;
-        digits[at] = b'0' + (n % 10) as u8;
+        // A `u64` has 20 digits at most: `at` stays in `digits`, and a
+        // digit plus `b'0'` is at most `b'9'`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            at -= 1;
+            digits[at] = b'0' + (n % 10) as u8;
+        }
         n /= 10;
         if n == 0 {
             break;
