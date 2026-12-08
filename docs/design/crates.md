@@ -1975,10 +1975,12 @@ with line tables under these flags finds its sources by
 lldb.
 
 **`--locked`.** Every release build is: `tools/symbols.sh`,
-`tools/linux-ffi.sh`, `tools/image-cargo.sh`, `release.yml`'s `make wasm
-CARGO="cargo --locked"` and CI's build job. A `Cargo.lock` that does not
-match the manifests fails the build rather than being written again, so
-what a release links is what the lock names at the tag.
+`tools/linux-ffi.sh`, the image's (the root `Dockerfile` hands it to
+`tools/image-cargo.sh`, which does not force it: `deploy/test/image_cargo.py`
+builds workspaces of its own whose lock cargo writes), `release.yml`'s
+`make wasm CARGO="cargo --locked"` and CI's build job. A `Cargo.lock` that
+does not match the manifests fails the build rather than being written
+again, so what a release links is what the lock names at the tag.
 
 **The archives.** One helper packs every archive a release builds:
 `tools/reproducible.py tar OUT DIR` (`.tar.gz`, `.tar.xz`) and `zip`, from
@@ -2038,15 +2040,26 @@ the symbols' archive (1 192 644) were one file each (`cmp`), and neither
 binary held a string naming the checkout, the `CARGO_HOME` or the
 `RUSTUP_HOME` it was built in; `symbols.sh` took 88 and 93 s. Before the C
 maps, the same two builds were the same binaries but the build id, as
-above. CI's build job took 240 to 263 s before the second
-checkout, its build step 159 to 164 s (five runs on 12-08, main's
-95a1c1d8 among them, four builds and `make small` on four cores); its
-`fennec` was 5 192 656 bytes and `fennec-server` 8 547 152 at 95a1c1d8, 89
-and 78 strings of each naming `/home/runner/.cargo` as v0.2.0's do. The
-second checkout's two builds are cold every run -- their target directory
-and `CARGO_HOME` are new by design -- as the first symbols build's already
-was; the profile's builds are warm from the cache once main has saved it
-under the new key (v3).
+above.
+
+In CI's build job (run 48058008782, at 0d1febe0) the second checkout's
+`fennec` and `fennec-server` were the first's byte for byte, build id and
+all, and so were the symbols' archive (1 280 704 bytes) and the tarball
+`release.yml` packs (SHA-256 `de0accdc...`). The job took 349 s and its
+build step 253 s, every cache cold -- the v3 key new, the second
+checkout's target directory and `CARGO_HOME` new on every run by design,
+as the first symbols build's directory already was -- against 240 to 263 s
+and 159 to 164 s before, with the profile's builds warm (five runs on
+12-08, main's 95a1c1d8 among them). Seven builds on four cores where there
+were five, each is slower: the symbols build's `fennec-server` took 4 min
+9 s against 2 min 42 s. The profile's builds are warm again once main has
+saved the cache under v3; the second checkout's stay cold. Under the flags
+`fennec` is 5 188 560 bytes, a page under 95a1c1d8's 5 192 656 (each
+registry path 13 bytes shorter), `fennec-server` 8 547 152 as before (its
+pages the same), the symbols 1 280 704 against 1 281 544. Packed at gzip
+level 9 by the helper, the C library's tarballs are 4 543 562 and
+4 322 757 bytes against `tar -czf`'s 4 588 890 and 4 351 497, and the
+x86_64 Windows zip 6 751 047 against `bsdtar`'s 6 777 675.
 
 **What is not yet.** The Windows binaries: a PE's link writes its PDB's
 GUID and age, and the PDB is not the same twice ([above](#what-moved-the-measurements)).

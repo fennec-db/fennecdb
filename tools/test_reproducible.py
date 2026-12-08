@@ -239,7 +239,7 @@ class Callers(unittest.TestCase):
                 self.assertNotRegex(code, r"\btar (--[a-z-]+=?\S* )*-[a-z]*c|tar\.exe|tarfile")
 
     def test_every_release_build_is_locked(self):
-        texts = {rel: self.read(rel) for rel in ("tools/symbols.sh", "tools/linux-ffi.sh", "tools/image-cargo.sh")}
+        texts = {rel: self.read(rel) for rel in ("tools/symbols.sh", "tools/linux-ffi.sh")}
         texts["ci.yml build"] = self.runs("ci.yml", "build")
         for name, text in texts.items():
             lines = [ln for ln in text.splitlines()
@@ -248,6 +248,12 @@ class Callers(unittest.TestCase):
                 self.assertTrue(lines)
                 for ln in lines:
                     self.assertIn("--locked", ln)
+        # The image's build, through tools/image-cargo.sh, which passes
+        # the Dockerfile's arguments to cargo.
+        image = self.read("Dockerfile").replace("\\\n", " ")
+        runs = [ln for ln in image.splitlines() if "tools/image-cargo.sh /built " in ln]
+        self.assertEqual(len(runs), 1)
+        self.assertIn("/built --locked ", runs[0])
 
 
 if __name__ == "__main__":
