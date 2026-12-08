@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""tools/overrides_check.py over lock files written here, a few entries
+each: the copy an override was written to move, back in the lock file
+nested under its parent (Grafana's i18next 19.9.2, the shape `npm ci`
+installs and `npm install --package-lock-only` keeps), named with its
+place; the copy a parent reaches by the walk up `node_modules`, and through
+a dependency's dependency; a copy no rule binds left alone; a parent
+written with its version binding that version's copies only; `.`, `$name`
+and a caret range read as npm reads them; and a spelling the check does
+not read refused, never passed.
+
+    python3 tools/test_overrides_check.py
+"""
+
+import importlib.util
+import pathlib
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("overrides_check", HERE / "overrides_check.py")
+oc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(oc)
+
+
+def lock(**packages):
+    return {"packages": {"": {}, **{place.replace(">", "/node_modules/").replace("^", "node_modules/"): entry
+                                    for place, entry in packages.items()}}}
+
+
+def at(version, **dependencies):
+    return {"version": version, **({"dependencies": dependencies} if dependencies else {})}
+
+
+# Grafana's tree in small: `@grafana/i18n` asks i18next 26 and gets the
+# root's, `i18next-pseudo` asks 19.
+I18N = {"^@grafana/i18n": at("13.2.2", **{"i18next": "^26.3.6", "i18next-pseudo": "^2.2.1"}),
+        "^i18next": at("26.4.3"), "^i18next-pseudo": at("2.2.1", i18next="^19.1.0")}
+PSEUDO = {"overrides": {"i18next-pseudo": {"i18next": "^26.3.6"}}}
+
+
+class Ranges(unittest.TestCase):
+    def test_an_exact_version_is_itself_alone(self):
+        self.assertTrue(oc.satisfies("8.23.1", "8.23.1"))
+        self.assertFalse(oc.satisfies("8.23.2", "8.23.1"))
+        self.assertTrue(oc.satisfies("5.20261023.3-beta", "5.20261023.3-beta"))
+
+    def test_a_caret_holds_the_leftmost_number_that_is_not_zero(self):
+        for version, spec, held in (("26.3.6", "^26.3.6", True), ("26.4.3", "^26.3.6", True),
+                                    ("26.3.5", "^26.3.6", False), ("27.0.0", "^26.3.6", False),
+                                    ("19.9.2", "^26.3.6", False), ("0.2.9", "^0.2.7", True),
+                                    ("0.3.0", "^0.2.7", False), ("0.0.4", "^0.0.3", False),
+                                    ("26.4.0-rc.1", "^26.3.6", False)):
+            with self.subTest(version=version, spec=spec):
+                self.assertIs(oc.satisfies(version, spec), held)
+
+    def test_any_other_spelling_is_not_read(self):
+        for spec in (">=26.3.4", "~1.2.3", "26.x", "*", "npm:other@1.0.0", "^26", "latest", ""):
+            with self.subTest(spec=spec):
+                self.assertIsNone(oc.satisfies("26.4.3", spec))
+
+
+class Held(unittest.TestCase):
+    def errors(self, manifest, packages):
+        return oc.check(manifest, lock(**packages))[0]
+
+    def test_the_tree_an_override_made_passes(self):
+        self.assertEqual(oc.check(PSEUDO, lock(**I18N)), ([], 1))
+
+    def test_the_copy_the_override_moved_back_under_its_parent_is_named(self):
+        errors = self.errors(PSEUDO, {**I18N, "^i18next-pseudo>i18next": at("19.9.2")})
+        self.assertEqual(errors, ["`i18next` is 19.9.2 at node_modules/i18next-pseudo/node_modules/i18next, "
+                                  "and the override under `i18next-pseudo` asks ^26.3.6"])
+
+    def test_the_copy_a_parent_walks_up_to_is_the_one_held(self):
+        hoisted = {"^i18next-pseudo": at("2.2.1", i18next="^19.1.0"), "^i18next": at("19.9.2"),
+                   "^@grafana/i18n": at("13.2.2", i18next="^26.3.6"), "^@grafana/i18n>i18next": at("26.4.3")}
+        self.assertEqual(len(self.errors(PSEUDO, hoisted)), 1)
+        self.assertIn("at node_modules/i18next,", self.errors(PSEUDO, hoisted)[0])
+
+    def test_a_parents_rule_goes_down_its_whole_subtree(self):
+        deep = {"^rimraf": at("3.0.2", between="^1.0.0"), "^between": at("1.0.0", glob="^7.1.3"),
+                "^between>glob": at("7.2.3"), "^glob": at("14.0.7")}
+        self.assertEqual(len(self.errors({"overrides": {"rimraf": {"glob": "14.0.7"}}}, deep)), 1)
+
+    def test_a_copy_no_parent_of_the_rule_reaches_is_left(self):
+        beside = {**I18N, "^other": at("1.0.0", i18next="^19.1.0"), "^other>i18next": at("19.9.2")}
+        self.assertEqual(self.errors(PSEUDO, beside), [])
+
+    def test_an_entry_at_the_top_binds_every_copy(self):
+        packages = {"^basic-ftp": at("6.2.4"), "^deep": at("1.0.0"), "^deep>basic-ftp": at("5.0.5")}
+        self.assertEqual(len(self.errors({"overrides": {"basic-ftp": "6.2.4"}}, packages)), 1)
+
+    def test_a_parent_written_with_its_version_binds_that_version(self):
+        rule = {"overrides": {"miniflare@5.20261023.3-beta": {"ws": "8.23.1"}}}
+        self.assertEqual(len(self.errors(rule, {"^miniflare": at("5.20261023.3-beta", ws="8.21.0"),
+                                                "^ws": at("8.21.0")})), 1)
+        self.assertEqual(self.errors(rule, {"^miniflare": at("5.20261201.0-beta", ws="8.21.0"),
+                                            "^ws": at("8.21.0")}), [])
+
+    def test_a_dot_is_the_parent_and_a_dollar_the_roots_own_range(self):
+        manifest = {"devDependencies": {"glob": "^14.0.6"},
+                    "overrides": {"glob": "$glob", "test-exclude": {".": "^7.0.2"}}}
+        self.assertEqual(self.errors(manifest, {"^glob": at("14.0.7"), "^test-exclude": at("7.0.2")}), [])
+        errors = self.errors(manifest, {"^glob": at("7.2.3"), "^test-exclude": at("6.0.0")})
+        self.assertEqual(len(errors), 2)
+
+    def test_a_scoped_parent_is_read_whole(self):
+        rule = {"overrides": {"@typescript-eslint/typescript-estree": {"minimatch": "11.0.10"}}}
+        packages = {"^@typescript-eslint/typescript-estree": at("8.38.0", minimatch="^9.0.4"),
+                    "^minimatch": at("3.1.5"), "^@typescript-eslint/typescript-estree>minimatch": at("9.0.5")}
+        self.assertEqual(len(self.errors(rule, packages)), 1)
+        self.assertEqual(oc.named("@scope/name@1.2.3"), ("@scope/name", "1.2.3"))
+
+    def test_a_spelling_it_does_not_read_is_refused(self):
+        for overrides in ({"ws": ">=8.23.0"}, {"miniflare": {"ws": "8.x"}}, {"miniflare@>=5": {"ws": "8.23.1"}},
+                          {"glob": "$glob"}, {"a": {"b": {"c": "1.0.0"}}}):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(len(self.errors({"overrides": overrides}, {"^ws": at("8.23.1")})), 1)
+
+    def test_a_link_is_read_as_what_it_names(self):
+        packages = {"^miniflare": {"resolved": "../miniflare", "link": True}, "^ws": at("8.21.0")}
+        linked = lock(**packages)
+        linked["packages"]["../miniflare"] = at("5.0.0", ws="8.21.0")
+        self.assertEqual(len(oc.check({"overrides": {"miniflare": {"ws": "8.23.1"}}}, linked)[0]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

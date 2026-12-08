@@ -417,6 +417,70 @@ no callback call, and `chrome-launcher`'s `kill()` waits for that callback.
 install --package-lock-only` there also drops 14 entries it flags
 `extraneous`, which `npm ci` does not install.
 
+Two more, of 2026-12-08. `npm ci` holds each one way: with the entry gone
+it refuses the lock file ("Missing: i18next@19.9.2 from lock file",
+"Missing: ws@8.21.0 from lock file"). The other way it holds nothing. A
+lock file that keeps the copy beside the entry -- main's of that day under
+Grafana's new `package.json`, which is what a merge taking the other side's
+lock file leaves -- passes `npm ci`, which installs the copy (1 169
+packages where the lock file here gives 1 168), and `npm install
+--package-lock-only` changes no line of it: npm 11.19.0 re-resolves no
+nested copy a lock file already holds for an override written since, and
+`npm update i18next` and `npm dedupe` keep it too. So Grafana's lock file
+lost the nine lines of `node_modules/i18next-pseudo/node_modules/i18next`
+by hand and nothing else -- that command is a fixed point on what is left,
+and `npm ci` takes it -- where `integrations/cloudflare`'s, whose ws is a
+hoisted copy, moved by the command alone. And `tools/overrides_check.py`
+(CI's fmt job, each pull request and merge group) holds what `npm ci` does
+not: every tracked `package.json`'s overrides against the lock file beside
+it, a name an entry gives a version being that version in every copy the
+entry binds -- every copy in the file for an entry at the top, under a
+parent every copy its dependencies and theirs reach by node's walk up
+`node_modules`, as npm hands a parent's rule down its subtree. Main's lock
+file put back under either entry fails it, by the copy's place and version
+(19 versions in eight `package.json` when it was written). It reads an
+exact version, a caret range and `$name`, and refuses any other spelling
+rather than pass it unread; an entry that binds no copy passes.
+
+i18next GHSA-6jcc-5g8w-32mx (`< 26.3.4`) reached Grafana's plugin as 19.9.2
+under `i18next-pseudo` 2.2.1, the newest there is, of 2021, which asks
+`^19.1.0`; `@grafana/i18n` asks for it at 13.2.2 and still at 13.3.2, its
+newest. The plugin takes
+`"i18next-pseudo": {"i18next": "^26.3.6"}`, the range `@grafana/i18n` asks
+of its own, so the tree holds one i18next: `i18next-pseudo`'s code imports
+`./utils` and nothing else -- it names i18next in `index.d.ts` alone, for
+the type `PostProcessorModule`, which 26 exports -- and `@grafana/i18n`
+hands the module to the i18next it imports itself, 26, so the 19.9.2 beneath
+was a copy nothing loaded. ws GHSA-37g9-w4hg-h9qr (`< 8.23.0`) stayed at
+8.21.0 in `integrations/cloudflare`, the exact pin of the miniflare under
+wrangler 4.156.0. wrangler 4.171.0 is the first whose miniflare asks 8.23.1,
+and was four days old: it brings a workerd whose install script CI runs, and
+it was held to the week [a crate waits](crates.md#zero-dependencies), by
+hand, npm having no setting for it in this tree. So
+`"miniflare@5.20261023.3-beta": {"ws": "8.23.1"}`, the version the
+miniflare under wrangler 4.171.0 pins, two minors on and declaring the
+engines and peers 8.21.0 does, the tarball seven lock files here already
+hold: scoped to
+the one miniflare, the entry does nothing under another, so it holds no
+later one's ws back, and goes with the next wrangler taken. An upgrade and
+no override where one exists: zod 3.25.76 left `studio/` and `web/browser/`
+with puppeteer-core 25.16.0, whose chromium-bidi asks zod 4.
+
+**What no override moves is dismissed, with this as its reason.**
+react-router 6.30.6 in Grafana's plugin (GHSA-x8j4-g9rr-8j87 and
+GHSA-7m2v-44vx-v55w, patched in 7.18.3; before them GHSA-337j-9hxr-rhxg and
+GHSA-wrjc-x8rr-h8h6, 7.18.0) is `react-router-dom-v5-compat` 6.30.6's exact
+pin, that package's newest, asked (`^6.26.1`) by `@grafana/ui` at 13.2.2 and
+still at 13.3.2, its newest; 6.x has no patched release. Of the 55 names
+v5-compat imports from `react-router`, 7.18.3 exports 49 -- not `json`,
+`defer`, `AbortedDeferredError`, `UNSAFE_useRouteId`, `UNSAFE_useRoutesImpl`
+nor `UNSAFE_logV6DeprecationWarnings` -- so an override to 7 is a
+`@grafana/ui` that does not load, and a green run of the plugin's suite,
+which imports no router, would not say so. Nothing of it ships:
+`react-router` and `@grafana/ui` are webpack externals
+(`.config/bundler/externals.ts`), the plugin's source imports neither
+router, and the copy a user runs is their Grafana's.
+
 ## Grafana
 
 **Grafana's data source binds a dashboard's values; it never splices them**
