@@ -12,6 +12,12 @@
 //! a body over the ceiling (413), a header block over the ceiling (431), and
 //! whatever a server in front could frame otherwise than this one does
 //! (400; a transfer coding but `chunked`, 501).
+//!
+//! What a client sends is counted with no sum that can wrap: every one is
+//! bounded by a check before it, said beside it, or checked
+//! (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use std::io::{BufRead, IoSlice, Read, Write};
 
@@ -173,7 +179,10 @@ pub fn read_head<R: BufRead>(reader: &mut R) -> Result<Option<Head>, BadRequest>
     let mut head = Vec::new();
     loop {
         let mut line = Vec::new();
-        let n = match read_line(reader, &mut line, MAX_HEADER_BYTES - head.len()) {
+        // Under the ceiling: a head that reached it ended the loop below.
+        #[allow(clippy::arithmetic_side_effects)]
+        let budget = MAX_HEADER_BYTES - head.len();
+        let n = match read_line(reader, &mut line, budget) {
             Ok(n) => n,
             // Nothing of a request came before the silence (`--idle-timeout`)
             // or the reset: the connection is closed with nothing written.
@@ -364,6 +373,8 @@ fn chunked_framing(
         .map(|c| c.trim_matches([' ', '\t']))
         .filter(|c| !c.is_empty());
     let (mut last, mut chunked, mut other) = (None, 0, None);
+    // `chunked` counts codings of a head held to MAX_HEADER_BYTES.
+    #[allow(clippy::arithmetic_side_effects)]
     for c in codings {
         if c.eq_ignore_ascii_case("chunked") {
             chunked += 1;
@@ -434,8 +445,10 @@ fn read_chunked<R: BufRead>(
         if size == 0 {
             break;
         }
-        let at = body.len();
-        if size > (max_body - at) as u64 {
+        if max_body
+            .checked_sub(body.len())
+            .is_none_or(|left| size > left as u64)
+        {
             return Err(BadRequest(
                 413,
                 format!("the chunked body passes the ceiling of {max_body} bytes"),
@@ -455,6 +468,8 @@ fn read_chunked<R: BufRead>(
     // are dropped: a trailer is no header, and one naming a token or a
     // length after the body would be a request's head changed after it was
     // read.
+    // `spare` is at most MAX_HEADER_BYTES, a line at most `spare + 2`.
+    #[allow(clippy::arithmetic_side_effects)]
     loop {
         let n = chunk_line(reader, &mut line, spare + 2, framing_too_large)?;
         if n == 0 {
@@ -469,7 +484,7 @@ fn read_chunked<R: BufRead>(
             ));
         }
         match content.iter().position(|&b| b == b':') {
-            Some(at) if at > 0 && content[at - 1] != b' ' && content[at - 1] != b'\t' => {}
+            Some(at) if !matches!(content[..at].last(), None | Some(b' ' | b'\t')) => {}
             _ => return Err(BadRequest(400, "malformed trailer line".into())),
         }
     }
@@ -489,6 +504,10 @@ pub(crate) const BODY_STEP: usize = 64 << 10;
 /// `vec![0; len]` is the system's zero pages, each taken up as a byte
 /// reaches it. A step is one `read_exact` into the slice, which a
 /// `BufReader` past its own buffer reads straight into.
+///
+/// No sum wraps: `at` and the capacity are a `Vec`'s, at most `isize::MAX`,
+/// a step at most [`BODY_STEP`] and `n`, and `room` past `at`.
+#[allow(clippy::arithmetic_side_effects)]
 pub(crate) fn read_onto<R: Read>(
     reader: &mut R,
     body: &mut Vec<u8>,
@@ -589,6 +608,10 @@ fn unread(e: &std::io::Error) -> BadRequest {
 /// once more than `budget` bytes came without a newline, a buffer's fill
 /// past it at the most. A request's head is read so, and a primary's
 /// answer to a replica (`replication::read_head`).
+///
+/// No sum wraps: `taken` and `i + 1` count bytes now in `out`, a `Vec`,
+/// which holds at most `isize::MAX`.
+#[allow(clippy::arithmetic_side_effects)]
 pub(crate) fn read_line<R: BufRead>(
     reader: &mut R,
     out: &mut Vec<u8>,
@@ -632,6 +655,9 @@ pub fn parse_query(raw: &str) -> Vec<(String, String)> {
 }
 
 /// Decodes percent encoding and `+`. An invalid sequence is left as is.
+///
+/// `i` indexes `s`'s bytes, and steps 3 at most past one: no sum wraps.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -662,12 +688,7 @@ pub fn percent_decode(s: &str) -> String {
 }
 
 fn hex(c: u8) -> Option<u8> {
-    match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        b'A'..=b'F' => Some(c - b'A' + 10),
-        _ => None,
-    }
+    char::from(c).to_digit(16).map(|d| d as u8)
 }
 
 // ----------------------------------------------------------------- response
@@ -927,10 +948,8 @@ pub fn push_history(out: &mut String, f: Fork) {
     push_number(out, f.term as u64);
     out.push('-');
     let id = f.id.get();
-    for k in (0..16).rev() {
-        out.push(char::from(
-            b"0123456789abcdef"[(id >> (4 * k)) as usize & 15],
-        ));
+    for shift in (0..64).step_by(4).rev() {
+        out.push(char::from(b"0123456789abcdef"[(id >> shift) as usize & 15]));
     }
 }
 
@@ -955,6 +974,10 @@ pub fn history_of(db: &fennec_core::engine::Database) -> Option<Fork> {
 
 /// `n` in decimal, onto `out`.
 /// `n` in decimal onto `out`, with no formatting machinery.
+///
+/// A `u64` has 20 digits at most, so `at` stays in `digits`, and a digit
+/// plus `b'0'` is at most `b'9'`: no sum wraps.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn push_number(out: &mut String, mut n: u64) {
     let mut digits = [0u8; 20];
     let mut at = digits.len();
@@ -993,7 +1016,9 @@ pub fn reason(status: u16) -> &'static str {
     }
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
     use std::io::{BufReader, Read};

@@ -5,6 +5,13 @@
 //! the file and in the arena; that is why no buffer pool (a database's own
 //! copy of the file's pages) is needed -- a read decodes straight off the
 //! arena slice.
+//!
+//! A file's bytes are counted with no sum that can wrap: every one is
+//! bounded by a check before it, said beside it, or checked, a length past
+//! what the bytes hold refused as [`Error::Corrupt`]
+//! (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use crate::error::{Error, Result};
 use crate::value::{DataType, Value, VecPrec};
@@ -81,6 +88,11 @@ pub const TAG_BESIDE: u8 = 18;
 
 /// f32 -> binary16. Rounds to nearest (ties-to-even), saturates to infinity
 /// on overflow, preserves the subnormal range.
+///
+/// No sum wraps: the exponent is 0..=255 by its mask, `exp` -112..=143,
+/// `shift` 14..=24 where it is taken, and a rounding carries into the
+/// exponent, `0x7c00` at most.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn f16_from_f32(v: f32) -> u16 {
     let x = v.to_bits();
     let sign = ((x >> 16) & 0x8000) as u16;
@@ -119,6 +131,10 @@ pub fn f16_from_f32(v: f32) -> u16 {
 }
 
 /// binary16 -> f32. Lossless: the whole f16 range is representable in f32.
+///
+/// No sum wraps: a subnormal's mantissa is 1..=0x3ff, its top bit `msb`
+/// 0..=9, and a normal's exponent 1..=30.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn f32_from_f16(h: u16) -> f32 {
     let sign = ((h & 0x8000) as u32) << 16;
     let exp = ((h >> 10) & 0x1f) as u32;
@@ -160,19 +176,44 @@ pub fn f32s(raw: &[u8]) -> Vec<f32> {
     v
 }
 
+/// The byte at `*pos`, `*pos` moved past it.
+#[inline(always)]
+fn byte(buf: &[u8], pos: &mut usize) -> Option<u8> {
+    let b = *buf.get(*pos)?;
+    // One past a byte the slice holds: at most its length.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *pos += 1;
+    }
+    Some(b)
+}
+
+/// `depth`, a level down, or the refusal past [`MAX_DEPTH`].
+#[inline(always)]
+fn deeper(depth: usize) -> Result<usize> {
+    if depth >= MAX_DEPTH {
+        return Err(too_deep());
+    }
+    // Under MAX_DEPTH, just tested.
+    #[allow(clippy::arithmetic_side_effects)]
+    let down = depth + 1;
+    Ok(down)
+}
+
 pub fn get_uvarint(buf: &[u8], pos: &mut usize) -> Result<u64> {
     let mut result: u64 = 0;
     let mut shift = 0;
     loop {
-        let b = *buf
-            .get(*pos)
-            .ok_or_else(|| Error::Corrupt("varint ended early".into()))?;
-        *pos += 1;
+        let b = byte(buf, pos).ok_or_else(|| Error::Corrupt("varint ended early".into()))?;
         result |= ((b & 0x7f) as u64) << shift;
         if b & 0x80 == 0 {
             return Ok(result);
         }
-        shift += 7;
+        // At most 63 before it, the test below refusing past that.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            shift += 7;
+        }
         if shift > 63 {
             return Err(Error::Corrupt("varint overflow".into()));
         }
@@ -205,7 +246,8 @@ pub(crate) fn zigzag(v: i64) -> u64 {
 
 #[inline]
 pub(crate) fn unzigzag(v: u64) -> i64 {
-    ((v >> 1) as i64) ^ -((v & 1) as i64)
+    // The sign's mask, all ones for an odd `v`: the algorithm's wrap.
+    ((v >> 1) ^ (v & 1).wrapping_neg()) as i64
 }
 
 // ---------------------------------------------------------------- values
@@ -456,17 +498,11 @@ pub fn decode_value(buf: &[u8], pos: &mut usize) -> Result<Value> {
 /// bound, 1 779 so and 1 763 this way (a probe of `decode_value` built
 /// release with LTO, its retired instructions over 5 million loops).
 fn decode_at(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
-    let tag = *buf
-        .get(*pos)
-        .ok_or_else(|| Error::Corrupt("missing value tag".into()))?;
-    *pos += 1;
+    let tag = byte(buf, pos).ok_or_else(|| Error::Corrupt("missing value tag".into()))?;
     match tag {
         TAG_NULL => Ok(Value::Null),
         TAG_BOOL => {
-            let b = *buf
-                .get(*pos)
-                .ok_or_else(|| Error::Corrupt("missing bool".into()))?;
-            *pos += 1;
+            let b = byte(buf, pos).ok_or_else(|| Error::Corrupt("missing bool".into()))?;
             Ok(Value::Bool(b != 0))
         }
         TAG_INT => Ok(Value::Int(unzigzag(get_uvarint(buf, pos)?))),
@@ -547,13 +583,11 @@ fn decode_at(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
 /// more, held to [`MAX_DEPTH`].
 #[inline(never)]
 fn decode_list(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
-    if depth >= MAX_DEPTH {
-        return Err(too_deep());
-    }
+    let depth = deeper(depth)?;
     let n = get_uvarint(buf, pos)? as usize;
     let mut items = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
-        items.push(decode_at(buf, pos, depth + 1)?);
+        items.push(decode_at(buf, pos, depth)?);
     }
     Ok(Value::List(items))
 }
@@ -580,14 +614,12 @@ fn decode_point(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
 /// An object's members, its tag read, as [`decode_list`] reads a list's.
 #[inline(never)]
 fn decode_object(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
-    if depth >= MAX_DEPTH {
-        return Err(too_deep());
-    }
+    let depth = deeper(depth)?;
     let n = get_uvarint(buf, pos)? as usize;
     let mut members = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
         let k = decode_str(buf, pos)?;
-        members.push((k, decode_at(buf, pos, depth + 1)?));
+        members.push((k, decode_at(buf, pos, depth)?));
     }
     Ok(Value::Object(members))
 }
@@ -637,8 +669,9 @@ pub fn skip_field(buf: &[u8], pos: &mut usize) -> Result<()> {
 /// dropped place as any value (`Database::query_json`).
 #[inline(always)]
 pub fn skip_passing(buf: &[u8], pos: &mut usize) -> Result<()> {
-    if buf.get(*pos) == Some(&TAG_NULL) {
-        *pos += 1;
+    let mut past = *pos;
+    if byte(buf, &mut past) == Some(TAG_NULL) {
+        *pos = past;
         return Ok(());
     }
     skip_field(buf, pos)
@@ -646,12 +679,11 @@ pub fn skip_passing(buf: &[u8], pos: &mut usize) -> Result<()> {
 
 #[inline]
 fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<()> {
-    let tag = match buf.get(*pos) {
-        Some(&t) => t,
+    let tag = match byte(buf, pos) {
+        Some(t) => t,
         None if FIELD => return Ok(()),
         None => return Err(Error::Corrupt("missing value tag".into())),
     };
-    *pos += 1;
     match tag {
         TAG_NULL => Ok(()),
         // Its byte looked for, as the decoder does: stepped over unseen, a
@@ -694,24 +726,20 @@ fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<
             Ok(())
         }
         TAG_LIST => {
-            if depth >= MAX_DEPTH {
-                return Err(too_deep());
-            }
+            let depth = deeper(depth)?;
             let n = get_uvarint(buf, pos)?;
             for _ in 0..n {
-                skip_at(buf, pos, depth + 1)?;
+                skip_at(buf, pos, depth)?;
             }
             Ok(())
         }
         TAG_OBJECT => {
-            if depth >= MAX_DEPTH {
-                return Err(too_deep());
-            }
+            let depth = deeper(depth)?;
             let n = get_uvarint(buf, pos)?;
             for _ in 0..n {
                 let k = get_uvarint(buf, pos)? as usize;
                 take(buf, pos, k)?;
-                skip_at(buf, pos, depth + 1)?;
+                skip_at(buf, pos, depth)?;
             }
             Ok(())
         }
@@ -740,15 +768,11 @@ pub fn decode_path_into(buf: &[u8], mut at: usize, keys: &str, slot: &mut Value)
     // value's read is, so a path reads no value that one refuses.
     let mut depth = 0;
     for k in keys.split('.') {
-        if buf.get(at) != Some(&TAG_OBJECT) {
+        if byte(buf, &mut at) != Some(TAG_OBJECT) {
             *slot = Value::Null;
             return Ok(());
         }
-        if depth >= MAX_DEPTH {
-            return Err(too_deep());
-        }
-        depth += 1;
-        at += 1;
+        depth = deeper(depth)?;
         let n = get_uvarint(buf, &mut at)?;
         let mut found = false;
         for _ in 0..n {
@@ -768,11 +792,9 @@ pub fn decode_path_into(buf: &[u8], mut at: usize, keys: &str, slot: &mut Value)
             return Ok(());
         }
     }
-    match (buf.get(at), slot) {
-        (Some(&TAG_TEXT), Value::Text(s)) => {
-            at += 1;
-            decode_text_into(buf, &mut at, s)
-        }
+    let mut past = at;
+    match (byte(buf, &mut past), slot) {
+        (Some(TAG_TEXT), Value::Text(s)) => decode_text_into(buf, &mut past, s),
         (_, slot) => {
             *slot = decode_at(buf, &mut at, depth)?;
             Ok(())
@@ -851,10 +873,7 @@ pub fn decode_type(buf: &[u8], pos: &mut usize) -> Result<DataType> {
 /// ([`decode_point`]): 64 lists around one, which no field is declared
 /// as, were taken, and every value of the field refused at each read.
 fn type_at(buf: &[u8], pos: &mut usize, lists: usize) -> Result<DataType> {
-    let tag = *buf
-        .get(*pos)
-        .ok_or_else(|| Error::Corrupt("missing type tag".into()))?;
-    *pos += 1;
+    let tag = byte(buf, pos).ok_or_else(|| Error::Corrupt("missing type tag".into()))?;
     Ok(match tag {
         TAG_BOOL => DataType::Bool,
         TAG_INT => DataType::Int,
@@ -864,8 +883,7 @@ fn type_at(buf: &[u8], pos: &mut usize, lists: usize) -> Result<DataType> {
         TAG_TIMESTAMP => DataType::Timestamp,
         TAG_VECTOR => DataType::Vector(get_usize(buf, pos)?, VecPrec::F32),
         TAG_VECTOR_F16 => DataType::Vector(get_usize(buf, pos)?, VecPrec::F16),
-        TAG_LIST if lists >= MAX_DEPTH => return Err(too_deep()),
-        TAG_LIST => DataType::List(Box::new(type_at(buf, pos, lists + 1)?)),
+        TAG_LIST => DataType::List(Box::new(type_at(buf, pos, deeper(lists)?)?)),
         TAG_SPARSE => DataType::Sparse(get_usize(buf, pos)?),
         TAG_JSON => DataType::Json,
         TAG_GEO if lists >= MAX_DEPTH => return Err(too_deep()),
@@ -905,7 +923,9 @@ pub fn decode_str(buf: &[u8], pos: &mut usize) -> Result<String> {
         .to_string())
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 
