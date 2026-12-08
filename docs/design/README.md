@@ -6,7 +6,7 @@ The invariants were written as one sequence, and "above" and "below" in them ref
 
 ## Files
 
-- [crates.md](crates.md) -- zero dependencies, limits that error rather than truncate -- how deep a value read off the bytes nests, a SQLite file's lengths -- the build profiles, where the binaries' bytes went since v0.1.12, what each shipped artifact is stripped by and its symbols, and the pinned toolchain
+- [crates.md](crates.md) -- zero dependencies, limits that error rather than truncate -- how deep a value read off the bytes nests, a SQLite file's lengths -- the build profiles, where the binaries' bytes went since v0.1.12, what each shipped artifact is stripped by and its symbols, the release's Linux binaries and archives rebuilt as the same bytes, and the pinned toolchain
 - [storage.md](storage.md) -- the mapped file, the handover of writes to it, a block's spills, compaction, the file format and the bytes a row a fixed corpus is pinned to
 - [engine.md](engine.md) -- the single writer, a block's documents built beside the readers, long reads pinned, a block as one record, and the model every write and index is held to
 - [durability.md](durability.md) -- a storage error stopping writes, buffered writes written behind the lock, the sync log, a node's tenants each synced on a thread of its own, the power cuts that hold it on Linux -- `--sync always`, `--sync 250`'s window and a node with its standby -- and the one shutdown

@@ -656,6 +656,22 @@ class Same(Case):
             self.assertEqual(sc.main(["--same", a, os.path.join(self.dir.name, "d")]), 1)
         self.assertIn("strip_check: not the same", out.getvalue())
 
+    def test_two_release_builds_build_id_and_all(self):
+        a = self.file("a", elf(2, [TEXT], build_id=b"\1" * 20))
+        b = self.file("b", elf(2, [TEXT], build_id=b"\1" * 20))
+        c = self.file("c", elf(2, [TEXT], build_id=b"\2" * 20))
+        self.assertEqual(sc.same(a, b, build_id=True), (None, "byte for byte"))
+        why, _ = sc.same(a, c, build_id=True)
+        self.assertIn("but for its build id, " + "02" * 20 + " and not " + "01" * 20, why)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sc.main(["--same", "--build-id", a, b]), 0)
+            self.assertEqual(sc.main(["--same", "--build-id", a, c]), 1)
+            self.assertEqual(sc.main(["--same", a, c]), 0)
+        self.assertIn("strip_check: not the same", out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(sc.main(["--same", "--build-id", a]), 2)
+
 
 class Workflows(unittest.TestCase):
     """Where the check and the symbols run: each place named here, held to

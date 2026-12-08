@@ -747,7 +747,7 @@ class Assets(unittest.TestCase):
         want = {}
         binaries = self.runs(jobs["binaries"])
         self.assertIn('stage="fennec-v${version}-${t}"', binaries)
-        self.assertIn('tar -czf "dist/${stage}.tar.gz"', binaries)
+        self.assertIn('tools/reproducible.py tar "dist/${stage}.tar.gz"', binaries)
         for targets in self.matrix(jobs["binaries"], "targets"):
             for t in targets.split():
                 want[f"fennec-v{version}-{t}.tar.gz"] = "release"
@@ -765,7 +765,7 @@ class Assets(unittest.TestCase):
             want[f"fennec-v{version}-{t}-symbols.tar.xz"] = "release"
         self.assertIn('tools/windows-zip.sh "${TAG#v}" ${{ matrix.target }} dist', self.runs(jobs["windows"]))
         self.assertIn("stage=fennec-v$version-$target", self.text("tools/windows-zip.sh"))
-        self.assertIn('"$stage.zip"', self.text("tools/windows-zip.sh"))
+        self.assertIn('tools/reproducible.py zip "$dist/$stage.zip"', self.text("tools/windows-zip.sh"))
         for t in self.matrix(jobs["windows"], "target"):
             want[f"fennec-v{version}-{t}.zip"] = "release"
         self.assertIn('tools/linux-ffi.sh "${TAG#v}" ${{ matrix.target }} dist', self.runs(jobs["linux-ffi"]))
@@ -773,7 +773,7 @@ class Assets(unittest.TestCase):
         self.assertIn('"$dist/$stage.tar.gz"', self.text("tools/linux-ffi.sh"))
         for t in self.matrix(jobs["linux-ffi"], "target"):
             want[f"fennec-ffi-v{version}-{t}.tar.gz"] = "release"
-        self.assertIn('tar -czf "dist/fennec-web-v${version}.tar.gz"', self.runs(jobs["wasm"]))
+        self.assertIn('tools/reproducible.py tar "dist/fennec-web-v${version}.tar.gz"', self.runs(jobs["wasm"]))
         want[f"fennec-web-v{version}.tar.gz"] = "release"
         self.assertIn('"$OUT/fennecdb-android-$version.aar"', self.text("integrations/kotlin/build-aar.sh"))
         want[f"fennecdb-android-{version}.aar"] = "release"

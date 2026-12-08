@@ -178,8 +178,17 @@ jobs:
               echo "$t: fennec-server not run here; no test build's mark in its bytes"
             fi
 
+            # Sorted, owned by no one, every time the commit's, gzip with
+            # no name or time: the same files, the same bytes, wherever the
+            # tag is packed (tools/reproducible.py,
+            # docs/design/crates.md#reproducible-builds). A tag from before
+            # the helper is packed as it was.
             cp LICENSE README.md CONTRIBUTING.md "$stage/"
-            tar -czf "dist/${stage}.tar.gz" "$stage"
+            if [ -f tools/reproducible.py ]; then
+              python3 tools/reproducible.py tar "dist/${stage}.tar.gz" "$stage"
+            else
+              tar -czf "dist/${stage}.tar.gz" "$stage"
+            fi
             rm -rf "$stage"
             echo "${stage}.tar.gz  $(wc -c < "dist/${stage}.tar.gz") bytes"
           done
@@ -366,7 +375,9 @@ jobs:
         run: |
           set -eu
           version="${TAG#v}"
-          make wasm
+          # --locked, as every release build: a Cargo.lock that does not
+          # match the manifests fails it rather than being written again.
+          make wasm CARGO="cargo --locked"
           mkdir -p dist "fennec-web-v${version}"
           # What a page actually needs: the module, with every index, the
           # bundle and the types, the collation data the module fetches
@@ -375,7 +386,11 @@ jobs:
           cp web/fennec.js web/builder.js web/http.js web/client.js web/fennec.wasm web/fennec.d.ts web/client.d.ts LICENSE "fennec-web-v${version}/"
           cp web/README.md "fennec-web-v${version}/README.md"
           cp -r web/collate "fennec-web-v${version}/"
-          tar -czf "dist/fennec-web-v${version}.tar.gz" "fennec-web-v${version}"
+          if [ -f tools/reproducible.py ]; then
+            python3 tools/reproducible.py tar "dist/fennec-web-v${version}.tar.gz" "fennec-web-v${version}"
+          else
+            tar -czf "dist/fennec-web-v${version}.tar.gz" "fennec-web-v${version}"
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

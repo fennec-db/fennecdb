@@ -44,10 +44,11 @@ COPY . .
 # It lands in /built, a path no build before the script copied from: BuildKit
 # keyed those COPYs by binaries a stale target/ had made, and could hand a
 # build of the same sources another tree's layer (the script says how).
+# --locked, as every release build (docs/design/crates.md#reproducible-builds).
 ARG FEATURES=""
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=fennec-image-cargo,target=/work,sharing=locked \
-    tools/image-cargo.sh /built --release -p fennec-server ${FEATURES:+--features $FEATURES}
+    tools/image-cargo.sh /built --locked --release -p fennec-server ${FEATURES:+--features $FEATURES}
 
 # The empty image has no shell to run `mkdir`: the data directory is prepared
 # here and copied over together with its ownership.

@@ -248,6 +248,14 @@ jobs:
       - name: tools/strip_check.py refuses debug information and symbols past an interface, and runs where the bytes ship
         run: python3 tools/test_strip_check.py
 
+      # docs/design/crates.md#reproducible-builds: the same files packed
+      # from two trees, an hour of mtimes apart under other modes and
+      # owners, are the same bytes (tarball, xz, zip); the release's
+      # rustflags map the checkout and CARGO_HOME; and every release build
+      # and archive goes through the helper, --locked.
+      - name: tools/reproducible.py packs the same files as the same bytes, and every release build takes it
+        run: python3 tools/test_reproducible.py
+
       # docs/design/benchmarks.md#the-night: every way a bench's figures
       # reach a results file is the one schema, a failed bench recording
       # nothing; and the judge of a release's night on synthetic rows -- a
@@ -2924,7 +2932,8 @@ jobs:
 
       # The crates from outside the workspace, built once for each profile:
       # the workspace's are compiled every run, their sources newer than
-      # any cache.
+      # any cache. v3 since the profile's builds take the release's
+      # rustflags, which name other directories than v2's builds.
       - id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2933,8 +2942,8 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: v2-ubuntu-24.04-build-musl-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: v2-ubuntu-24.04-build-musl-${{ hashFiles('rust-toolchain.toml') }}-
+          key: v3-ubuntu-24.04-build-musl-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: v3-ubuntu-24.04-build-musl-${{ hashFiles('rust-toolchain.toml') }}-
 
       # The three at once. Each build is a chain of compiles of one unit
       # (`codegen-units = 1`) ending in one fat LTO, a core's work most of
@@ -2951,21 +2960,40 @@ jobs:
       # symbol tables kept, the binaries that ship stripped from them, the
       # symbols tied to them -- in a target directory of their own too, the
       # flag that keeps the symbols being another build's.
-      - name: Build fennec and fennec-server as the profile does and as a release does, and make small
+      #
+      # And the release's two again, from the same commit checked out at
+      # another path with another CARGO_HOME, the crates fetched again into
+      # it: a path of the build machine's in the bytes -- a panic's, in a
+      # crate from the registry -- is a difference between the two, and so
+      # is anything else the build takes from where it ran
+      # (docs/design/crates.md#reproducible-builds). Every build is
+      # --locked, and the profile's take the release's rustflags and C
+      # flags (tools/reproducible.py), as `--same` holds them to; `make
+      # small` is no release's and is built as it was.
+      - name: Build fennec and fennec-server as the profile does and as a release does, twice, and make small
         run: |
           t=x86_64-unknown-linux-musl
-          cargo build --profile cli --target $t -p fennec-cli > "$RUNNER_TEMP/fennec.log" 2>&1 &
+          git worktree add --detach "$RUNNER_TEMP/elsewhere" HEAD
+          flags=$(python3 tools/reproducible.py rustflags)
+          cflags=$(python3 tools/reproducible.py cflags)
+          CFLAGS_x86_64_unknown_linux_musl=$cflags CARGO_ENCODED_RUSTFLAGS=$flags \
+            cargo build --locked --profile cli --target $t -p fennec-cli > "$RUNNER_TEMP/fennec.log" 2>&1 &
           fennec=$!
-          cargo build --release --target $t -p fennec-server > "$RUNNER_TEMP/fennec-server.log" 2>&1 &
+          CFLAGS_x86_64_unknown_linux_musl=$cflags CARGO_ENCODED_RUSTFLAGS=$flags \
+            cargo build --locked --release --target $t -p fennec-server > "$RUNNER_TEMP/fennec-server.log" 2>&1 &
           server=$!
-          CARGO_TARGET_DIR="$RUNNER_TEMP/small" make small TARGET=$t > "$RUNNER_TEMP/small.log" 2>&1 &
+          CARGO_TARGET_DIR="$RUNNER_TEMP/small" make small TARGET=$t CARGO="cargo --locked" > "$RUNNER_TEMP/small.log" 2>&1 &
           small=$!
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           CARGO_TARGET_DIR="$RUNNER_TEMP/symbols" sh tools/symbols.sh "$version" $t "$RUNNER_TEMP/ship" "$RUNNER_TEMP/dist" \
             > "$RUNNER_TEMP/symbols.log" 2>&1 &
           symbols=$!
+          CARGO_HOME="$RUNNER_TEMP/cargo-elsewhere" CARGO_TARGET_DIR="$RUNNER_TEMP/symbols-elsewhere" \
+            sh "$RUNNER_TEMP/elsewhere/tools/symbols.sh" "$version" $t "$RUNNER_TEMP/ship-elsewhere" "$RUNNER_TEMP/dist-elsewhere" \
+            > "$RUNNER_TEMP/elsewhere.log" 2>&1 &
+          elsewhere=$!
           failed=
-          for build in fennec:$fennec fennec-server:$server small:$small symbols:$symbols; do
+          for build in fennec:$fennec fennec-server:$server small:$small symbols:$symbols elsewhere:$elsewhere; do
             name=${build%%:*}
             if wait "${build##*:}"; then
               echo "::group::$name"; cat "$RUNNER_TEMP/$name.log"; echo "::endgroup::"
@@ -2992,6 +3020,47 @@ jobs:
           python3 tools/strip_check.py --same target/x86_64-unknown-linux-musl/release/fennec-server "$RUNNER_TEMP/ship/fennec-server"
           python3 tools/strip_check.py target/x86_64-unknown-linux-musl/cli/fennec target/x86_64-unknown-linux-musl/release/fennec-server
 
+      # A release's Linux binaries are the same bytes wherever the tag is
+      # built: the other checkout's, build id and all -- a hash of the whole
+      # link, symbol table included -- and their symbols' archive, and the
+      # tarball release.yml packs of each, the files copied out of each
+      # checkout at their own times (docs/design/crates.md#reproducible-builds).
+      - name: A release's binaries, symbols and tarball are the same bytes from another checkout
+        run: |
+          python3 tools/strip_check.py --same --build-id "$RUNNER_TEMP/ship/fennec" "$RUNNER_TEMP/ship-elsewhere/fennec"
+          python3 tools/strip_check.py --same --build-id "$RUNNER_TEMP/ship/fennec-server" "$RUNNER_TEMP/ship-elsewhere/fennec-server"
+          for f in "$RUNNER_TEMP"/dist/*; do
+            cmp "$f" "$RUNNER_TEMP/dist-elsewhere/${f##*/}"
+            echo "ok   ${f##*/} is the other checkout's, byte for byte"
+          done
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          stage=fennec-v$version-x86_64-unknown-linux-musl
+          # NAME, the checkout, the binaries it built: packed as release.yml packs them.
+          pack() {
+            mkdir -p "$RUNNER_TEMP/pack-$1/$stage"
+            cp "$3/fennec" "$3/fennec-server" "$RUNNER_TEMP/pack-$1/$stage/"
+            (cd "$2" && cp LICENSE README.md CONTRIBUTING.md "$RUNNER_TEMP/pack-$1/$stage/")
+            python3 "$2/tools/reproducible.py" tar "$RUNNER_TEMP/$1.tar.gz" "$RUNNER_TEMP/pack-$1/$stage"
+          }
+          pack here "$GITHUB_WORKSPACE" "$RUNNER_TEMP/ship"
+          pack elsewhere "$RUNNER_TEMP/elsewhere" "$RUNNER_TEMP/ship-elsewhere"
+          cmp "$RUNNER_TEMP/here.tar.gz" "$RUNNER_TEMP/elsewhere.tar.gz"
+          echo "ok   $stage.tar.gz is the other checkout's, byte for byte: $(sha256sum < "$RUNNER_TEMP/here.tar.gz" | cut -c1-64)"
+
+      # Where the two differ, what: each unstripped build's strings that the
+      # other has not -- a path, a time -- for the change that fails above.
+      - name: What the other checkout's build differs in
+        if: failure()
+        run: |
+          t=x86_64-unknown-linux-musl
+          for b in cli/fennec release/fennec-server; do
+            [ -f "$RUNNER_TEMP/symbols/$t/$b" ] && [ -f "$RUNNER_TEMP/symbols-elsewhere/$t/$b" ] || continue
+            strings -a "$RUNNER_TEMP/symbols/$t/$b" | sort -u > "$RUNNER_TEMP/here.strings"
+            strings -a "$RUNNER_TEMP/symbols-elsewhere/$t/$b" | sort -u > "$RUNNER_TEMP/elsewhere.strings"
+            echo "$b: strings in one build alone (< here, > elsewhere)"
+            diff "$RUNNER_TEMP/here.strings" "$RUNNER_TEMP/elsewhere.strings" | head -n 60 || true
+          done
+
       # The symbols' archive as a release attaches it, the one file
       # tools/symbols.sh packed there, under its ceiling on the change that
       # grows it and not first at a tag, as the archives the packing jobs
@@ -3017,7 +3086,7 @@ jobs:
       # run that holds the release to its 4 (docs/design/crates.md#limits).
       # After the binaries, as a test build of the host's of its own.
       - name: The deepest trees answer on half a connection's stack, in release
-        run: cargo test --release -p fennec-ql --lib -- deepest joins_terms
+        run: cargo test --locked --release -p fennec-ql --lib -- deepest joins_terms
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'

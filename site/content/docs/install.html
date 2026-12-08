@@ -371,10 +371,45 @@ installed the packages checks the registry's signatures and the
 attestations they have. It does not fail a package that has none: look for
 the provenance first.</p>
 
+<h2 id="rebuilding">Rebuilding a release</h2>
+
+<p>From the release after 0.2.0, the Linux tarballs and their symbols are
+reproducible: built again from the tag, at any path and under any
+<code>CARGO_HOME</code>, on the Ubuntu 24.04 the release is built on, they
+are the same bytes, so their lines in <code>SHA256SUMS</code> check the
+files you built. A download that matches your build is the tag's source
+compiled, whoever built it. In Docker, for the architecture your machine
+runs (<code>x86_64-unknown-linux-musl</code>, or
+<code>aarch64-unknown-linux-musl</code> on arm64, a Mac's Docker
+included):</p>
+
+<pre data-lang="bash">docker run --rm -v "$PWD:/out" ubuntu:24.04 sh -euc '
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends ca-certificates curl git gcc libc6-dev musl-tools binutils python3 >/dev/null
+  curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain none
+  . "$HOME/.cargo/env"
+  git clone -q --depth 1 --branch vX.Y.Z https://github.com/fennec-db/fennecdb /src && cd /src
+  t=x86_64-unknown-linux-musl s=fennec-vX.Y.Z-$t
+  rustc -V && rustup target add $t
+  sh tools/symbols.sh X.Y.Z $t $s dist
+  cp LICENSE README.md CONTRIBUTING.md $s/
+  python3 tools/reproducible.py tar dist/$s.tar.gz $s
+  cp dist/* /out/'
+curl -LO https://github.com/fennec-db/fennecdb/releases/download/vX.Y.Z/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS   # the tarball and its symbols: OK</pre>
+
+<p>The build takes the compiler <code>rust-toolchain.toml</code> pins and
+the crates <code>Cargo.lock</code> names (<code>--locked</code>), and maps
+the checkout and <code>CARGO_HOME</code> out of the binaries; the tarball
+is sorted, owned by no one and dated by the tag's commit. The macOS
+tarballs and the Windows zips are not reproducible yet, nor the image.</p>
+
 <h2 id="symbols">Reading a backtrace</h2>
 
 <p>The binaries a release ships are stripped: a panic's message still
-names its file and line, but a backtrace
+names its file and line (after 0.2.0, a crate's from crates.io as
+<code>/cargo/registry/src/...</code>, the same file under your own
+<code>~/.cargo/registry/src/</code>), but a backtrace
 (<code>RUST_BACKTRACE=full</code>) has addresses and no names. From the
 release after 0.2.0, each target's symbols are an asset beside its tarball
 or zip, <code>fennec-vX.Y.Z-&lt;target&gt;-symbols.tar.xz</code>, made by the

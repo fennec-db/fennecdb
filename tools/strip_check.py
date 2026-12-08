@@ -5,7 +5,7 @@ out (docs/design/crates.md#stripping-and-debug-info).
 
     python3 tools/strip_check.py PATH...
     python3 tools/strip_check.py --tie BINARY SYMBOLS
-    python3 tools/strip_check.py --same PRESENT SHIPPED
+    python3 tools/strip_check.py --same [--build-id] PRESENT SHIPPED
 
 A PATH is a file, or a directory whose files are taken at every depth. An
 archive is opened and its members taken -- a tarball (.tar, .tar.gz,
@@ -52,6 +52,13 @@ PE's CodeView GUID and age, and the PDB's name, to the PDB's; an ELF's
 build id (.note.gnu.build-id, which every musl binary a release ships
 carries) to the one in the file `objcopy --only-keep-debug` wrote, and its
 allocated sections -- name, address, size -- to that file's.
+
+`--same PRESENT SHIPPED` holds what ships to the profile's build: byte for
+byte, but for an ELF's build id, which the linker hashes from its whole
+output, the symbol table the release's build keeps included. With
+`--build-id` the build id too: two builds of the release's own, from
+checkouts at other paths under other CARGO_HOMEs (CI's build job), are one
+file (docs/design/crates.md#reproducible-builds).
 """
 
 import bz2
@@ -844,10 +851,10 @@ def tie(binary, symbols):
     return f"{binary} is no ELF, Mach-O or PE file"
 
 
-def same(present, shipped):
+def same(present, shipped, build_id=False):
     """`(None, how)` when `shipped` is `present` byte for byte, or but for
     an ELF's build id, which the linker hashes from its whole output,
-    symbol table and all; `(what differs, None)` else."""
+    symbol table and all, unless `build_id`; `(what differs, None)` else."""
     with open(present, "rb") as f:
         a = Blob(present, f.read())
     with open(shipped, "rb") as f:
@@ -862,6 +869,12 @@ def same(present, shipped):
         if ia and ib and ia[0] == ib[0] and len(ia[1]) == len(ib[1]):
             lo, hi = ia[0], ia[0] + len(ia[1])
     if a.data[:lo] == b.data[:lo] and a.data[hi:] == b.data[hi:]:
+        if build_id:
+            # What the stripped bytes do not show: what the strip took out
+            # -- the symbol table the release's build kept, a path in it --
+            # hashed into the id.
+            return (f"{shipped} is {present} but for its build id, {b.data[lo:hi].hex()} and not "
+                    f"{a.data[lo:hi].hex()}: what the strip took out differs"), None
         return None, f"byte for byte but for the {hi - lo} bytes of its build id"
     first = next(i for i in range(len(a.data)) if a.data[i] != b.data[i] and not lo <= i < hi)
     return (f"{shipped} differs from {present}{' beside the build id' if hi else ''}, "
@@ -870,11 +883,13 @@ def same(present, shipped):
 
 def main(argv):
     if argv[:1] == ["--same"]:
+        whole = argv[1:2] == ["--build-id"]
+        argv = argv[1:] if whole else argv
         if len(argv) != 3:
             print(__doc__.split("\n\n")[1], file=sys.stderr)
             return 2
         try:
-            why, how = same(argv[1], argv[2])
+            why, how = same(argv[1], argv[2], whole)
         except (Refused, OSError) as e:
             why = f"{argv[1]} or {argv[2]}: {e}"
         if why:

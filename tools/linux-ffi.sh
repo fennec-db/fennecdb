@@ -62,13 +62,18 @@ mkdir -p "$work/$stage/include" "$work/$stage/lib/pkgconfig"
 # crate types, link-time optimisation left the shared library 4% larger.
 # The SONAME is the file's name, so a program records that name whether it
 # was linked with -lfennec_ffi or by the file's path (CMake's way), and the
-# loader looks for it on its own path.
-cargo rustc -p fennec-ffi --lib --profile ffi --target "$target" --features jni \
+# loader looks for it on its own path. Both --locked, under the release's
+# rustflags (tools/reproducible.py, docs/design/crates.md#reproducible-builds):
+# a Cargo.lock that does not match the manifests fails the build, and no
+# path of the build machine's is written into the library.
+CARGO_ENCODED_RUSTFLAGS=$(python3 tools/reproducible.py rustflags)
+export CARGO_ENCODED_RUSTFLAGS
+cargo rustc --locked -p fennec-ffi --lib --profile ffi --target "$target" --features jni \
     --crate-type cdylib -- -C link-arg=-Wl,-soname,libfennec_ffi.so
 cp "target/$target/ffi/libfennec_ffi.so" "$work/$stage/lib/"
 # The static library takes no JNI function: only the JVM loads one, and it
 # loads the shared library.
-cargo rustc -p fennec-ffi --lib --profile ffi --target "$target" --crate-type staticlib
+cargo rustc --locked -p fennec-ffi --lib --profile ffi --target "$target" --crate-type staticlib
 cp "target/$target/ffi/libfennec_ffi.a" "$work/$stage/lib/"
 # The profile strips what it links; an archive is not linked, and the
 # debug information it carried was the standard library's.
@@ -133,8 +138,10 @@ JVM loads this file, named by \`-Dfennec.library\` or \`FENNEC_LIBRARY\`.
 https://fennecdb.com/docs/mobile#c-on-linux has the rest.
 EOF
 
+# Sorted, owned by no one, dated by the commit: the same files, the same
+# bytes (tools/reproducible.py).
 rm -f "$dist/$stage.tar.gz"
-tar --owner=0 --group=0 --numeric-owner -czf "$dist/$stage.tar.gz" -C "$work" "$stage"
+python3 tools/reproducible.py tar "$dist/$stage.tar.gz" "$work/$stage"
 
 echo "$stage.tar.gz  $(wc -c <"$dist/$stage.tar.gz" | tr -d ' ') bytes"
 for f in libfennec_ffi.so libfennec_ffi.a; do
