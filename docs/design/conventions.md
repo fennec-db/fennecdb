@@ -1035,17 +1035,21 @@ bytes, the fuzzer's guard and coverage hooks -- and the item's otherwise:
 the function, `impl` or inline module holding the site, in a module about
 something else. So a 20 000-line `engine.rs` allows one `Drop` and not
 itself, and `vector.rs` its ten NEON entry points, a prefetch, a row read
-unchecked and a `set_len` rather than the HNSW graph around them. Tests and examples are
-crate roots of their own, compiled by no root's deny -- about 95 of them,
-the perf gate's `fennec-http/examples/gate.rs` among them -- and their
-unsafe code is counting allocators, `getrusage`, a pty, a console's
-events and the C ABI called as an app calls it: they are counted, below,
-not denied. A test module a library takes in by `#[path]`
-(fennec-import's `tests/held.rs`) is the library's, and allows its own.
-A workspace-wide `unsafe_code = "deny"` in `[workspace.lints.rust]` was
-the shorter way and was not taken: it reaches every target, gate.rs too,
-which only its owner changes, and the ~95 roots' allows would have been
-churn for what the count already holds.
+unchecked and a `set_len` rather than the HNSW graph around them. Tests
+and examples are crate roots of their own, compiled by no root's deny --
+104 of them besides fennec-ql's two, which forbid it, the perf gate's
+`fennec-http/examples/gate.rs` among them -- and their unsafe code is
+counting allocators, `getrusage`, a pty, a console's events and the C ABI
+called as an app calls it: they are counted, below, not denied, so a new
+site in one compiles and the count alone refuses it. A test module a
+library takes in by `#[path]` (fennec-import's `tests/held.rs`) is the
+library's, and allows its own. A workspace-wide `unsafe_code = "deny"` in
+`[workspace.lints.rust]` was the shorter way and was not taken: it
+reaches every target, gate.rs too, which only its owner changes. A
+`#![deny(unsafe_code)]` at each of the other roots would have left
+gate.rs alone, and was not taken either: a deny in 103 files and an allow
+in each of the 38 files of theirs that hold unsafe code, churn for what
+the count already holds.
 
 Where a module held one or two system calls the preference was to move
 them into the module holding that platform's calls rather than allow a
@@ -1125,9 +1129,17 @@ fennec-fuzz's `fixed_bytes` and its two `#[no_mangle]` stand-ins for the
 system's randomness; and fennec-bench's `rusage`, `major_faults` and
 `load_average`.
 
-They are attributes the compiler reads and drops: no byte of a binary and
-no instruction changed with them, which CI's size job on the pull request
-that added them showed (its figures are the base's).
+They are attributes the compiler reads and drops. Every size CI's size
+job read on the pull request that added them is the base's -- `fennec`,
+`fennec-server`, the native library, the npm package, studio and the
+browser module's raw length -- and the module built at that pull request
+and at its base (`--profile wasm`) has the same code section, byte for
+byte: no instruction changed. Not every byte is the base's: a panic's
+location records its line, and the lines the allows and their comments
+add move the lines below them, so 367 bytes of the module's data section
+differ, each a line number moved by the lines added above it (2 to 26),
+and its gzip and brotli sizes moved by 4 and 114 bytes, inside the job's
+noise.
 
 A mapping's bytes are a `&[u8]` (`fs::Mapping::as_ref`), so two things
 must hold of them while a slice lives: no byte of it is on a page past the
