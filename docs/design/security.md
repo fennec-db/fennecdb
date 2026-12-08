@@ -120,7 +120,7 @@ defended](#not-defended).
 | 39 | [Another local user](#another-local-user) | a co-tenant on the host; a second process | `crates/fennec-abi/src/lock.rs::hold`, `crates/fennec-core/src/fs.rs::private`, `crates/fennec-core/src/fs.rs::create_private`, `crates/fennec-core/src/fs.rs::create_like`, `crates/fennec-core/src/fs.rs::create_dir_private`, `crates/fennec-core/src/fs.rs::still_named`, `crates/fennec-http/src/owner_only.rs::restrict`, `tools/file_create_check.py::check` | `crates/fennec-abi/src/lock.rs::another_process_is_refused_while_one_holds_it`, `crates/fennec-abi/src/lock.rs::a_lock_file_is_made_its_owners_alone_or_as_its_database`, `crates/fennec-core/src/fs.rs::files_are_made_their_owners_alone_and_keep_their_mode`, `crates/fennec-core/src/fs.rs::a_link_at_a_side_files_name_is_never_followed`, `crates/fennec-http/tests/modes.rs::files_are_made_their_owners_alone_and_keep_their_mode`, `crates/fennec-cli/tests/lock.rs::what_the_program_makes_is_its_owners_alone_and_keeps_its_mode`, `crates/fennec-http/tests/tenant_hooks.rs::a_tenants_secrets_are_set_listed_and_exported_by_its_admin_alone`, `crates/fennec-cli/tests/tokens.rs::a_new_key_is_its_owner_s_alone` |
 | 40 | [Secrets kept out of logs](#secrets-kept-out-of-logs) | whoever reads the logs or a trace collector | `crates/fennec-http/src/audit.rs::refusal`, `crates/fennec-http/src/audit.rs::hook_refused`, `crates/fennec-http/src/statements.rs::shape` | `crates/fennec-server/tests/hooks.rs::a_stripe_event_is_taken_once_by_its_key`, `crates/fennec-server/tests/hooks.rs::a_short_secret_is_warned_of_and_taken`, `crates/fennec-server/tests/tracing.rs::a_durable_write_is_traced_through_the_lock_the_disk_and_the_replicas`; no test that a refused token's value is never logged |
 | 41 | [The system's randomness](#the-systems-randomness) | anyone predicting or forcing a nonce used twice | `crates/fennec-http/src/crypto.rs::system_random`, `crates/fennec-http/src/crypto/unix.rs::fill`, `crates/fennec-http/src/crypto/windows.rs::fill`, `crates/fennec-http/src/crypto.rs::id_u64` | `crates/fennec-http/src/crypto.rs::no_randomness_refuses_nonces_and_names_ids`, `crates/fennec-http/src/crypto.rs::randomness_needs_no_descriptor`, `crates/fennec-http/src/seal.rs::no_randomness_refuses_a_seal`, `crates/fennec-http/src/seal.rs::frames_sealed_back_to_back_take_their_own_nonces`; no test of `fill` answering nothing, nor of the `/dev/urandom` fallback |
-| 42 | [Secrets wiped from memory](#secrets-wiped-from-memory) | whoever reads what the process let go: a core dump, swap, a block handed out again | `crates/fennec-http/src/crypto.rs::wipe`, `crates/fennec-http/src/crypto.rs::Sha256::drop`, `crates/fennec-http/src/crypto.rs::Secret`, `crates/fennec-http/src/seal.rs::Key::drop`, `crates/fennec-http/src/seal.rs::Frames::drop` | `crates/fennec-http/tests/wipe.rs::a_hash_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::an_hmac_key_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_sealing_key_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_secret_held_as_text_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_followers_token_is_wiped_as_it_drops`; no test that the optimizer kept the stores, which a test reading the block cannot see (a release build's machine code was read), nor of a router's node tokens or a tenant hook's secrets past their type |
+| 42 | [Secrets wiped from memory](#secrets-wiped-from-memory) | whoever reads what the process let go: a core dump, swap, a block handed out again | `crates/fennec-http/src/crypto.rs::wipe`, `crates/fennec-http/src/crypto.rs::Sha256::drop`, `crates/fennec-http/src/crypto.rs::Secret`, `crates/fennec-http/src/seal.rs::Key::drop`, `crates/fennec-http/src/seal.rs::Frames::drop` | `crates/fennec-http/tests/wipe.rs::a_hash_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::an_hmac_key_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_sealing_key_is_wiped_as_it_drops`, `crates/fennec-http/src/seal.rs::frames_wipe_their_key_as_they_drop`, `crates/fennec-http/tests/wipe.rs::a_secret_held_as_text_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_followers_token_is_wiped_as_it_drops`; no test that the optimizer kept the stores, which a test reading the block cannot see (a release build's machine code was read), nor of a router's node tokens or a tenant hook's secrets past their type |
 
 ## Not defended
 
@@ -931,8 +931,8 @@ free alone as well. Wiped through it:
 - An HS256 key is an `HmacKey` (`access::KeyKind::Hmac`), its padded blocks
   hashed once, where the secret's bytes were held and a key made from them
   at every token's check: no copy of the secret is held, a JWKS read again
-  lets the old keys go, and a check is a MAC of 10 229 instructions where
-  it was 16 111 (`HmacKey::mac` against `hmac_sha256`, a JWT's head and
+  lets the old keys go, and a check is a MAC of 10 250 instructions where
+  it was 16 116 (`HmacKey::mac` against `hmac_sha256`, a JWT's head and
   body, aarch64). A JWKS file's text and the texts parsed from it, `k`
   among them, are wiped once its keys are read.
 - `crypto::Secret`, a secret held as text, wiped as it drops, its clones
@@ -942,9 +942,12 @@ free alone as well. Wiped through it:
   (`replication::Upstream`), a router's node admin tokens (`directory::Node`,
   whose derived `Debug` wrote the token before and whose `==` compared it
   byte by byte, the router's `Marked` and a fan-out's targets), a tenant
-  hook's secrets in the sets a node keeps, the sidecar's text as it is read
-  and written, and the JWTs a server has verified, which it keeps by their
-  text so as not to verify them again (`Access::verified`).
+  hook's secrets in the sets a node keeps, and the sidecar's text as it is
+  read and written.
+- The JWTs a server has verified, which it keeps by their text so as not
+  to verify them again (`Access::verified`), each wiped as a shard of the
+  cache is emptied (`access::forget`, a drain in place of `clear`): 444
+  bytes of the server's code, where keying the map by `Secret` was 956.
 - A webhook's secret file's bytes and the `whsec_` key decoded from them,
   the stand-in key's seed, base64's output where the text is refused
   half-way, and SCRAM's salted password, client and server keys (fennec-wire)
@@ -956,12 +959,15 @@ free alone as well. Wiped through it:
 No key type is `Copy`: each clone is a value of its own, wiped as it drops.
 
 *Proved* by `crypto::tests::wipe_zeros_the_run_it_is_given_and_nothing_beside`,
-every offset and length of a run, and by `tests/wipe.rs`, a binary with an
-allocator of its own that
+every offset and length of a run; `seal::tests::frames_wipe_their_key_as_they_drop`,
+a file's frames dropped in place and their key read back alone; and
+`tests/wipe.rs`, a binary with an allocator of its own that
 copies a block out as it is handed back, before the system frees it: the
 one place a freed block may be read. Each case boxes a holder, or notes the
 block of the text it holds, drops it and finds zeros there (a control block
-nothing wipes comes back as it was). That holds that each holder wipes at
+nothing wipes comes back as it was); a holder that leaves a byte of its
+block unwritten, as a file's frames do, is not one, since reading that
+byte is itself undefined (Miri said so). That holds that each holder wipes at
 all -- a `Drop` taken away, or a token kept in a plain `String`, fails its
 case in any build. It cannot hold that the optimizer kept the stores, and
 no test inside the program can: reading the block is what makes a store
@@ -969,25 +975,34 @@ before it live, so with plain stores every case passes in a release build
 too. The machine code above is what holds that, read for an `HmacKey`, a
 `seal::Key` and a `Secret` dropped from a box in a release build
 (`objdump -d` of a scratch example with the three drops `#[no_mangle]`).
-Miri interprets both (`tools/miri.sh`, the tests named `wipe`): the view
-of a run as `u64`s and the stores through it, and the allocator's read.
+Miri interprets all three (`tools/miri.sh`, the tests named `wipe`): the
+view of a run as `u64`s and the stores through it, and the allocator's
+read.
 
 *What it costs*, in instructions an op on aarch64 (`proc_pid_rusage`, the
 median of 15 rounds, a release build against the same one with `wipe`
-emptied): a 64-byte SHA-256 6 656 against 6 643, a MAC under a held key
-10 229 against 10 202, `hmac_sha256` with its key made each time 16 298
-against 16 116, PBKDF2 of 4 096 rounds, SCRAM's, 27 894 703 against
-27 729 867 (0.6%, about 40 a round: two hashes' states dropped each), a
-48-byte `Secret` made and dropped 454 against 405. A request pays it where
-it hashes: a scoped read's tag (`content_tag`) and an HS256 token's first
-check, whose key it no longer makes (5 882 instructions fewer); a token
+emptied): a 64-byte SHA-256 6 670 against 6 642, a MAC under a held key
+10 250 against 10 201, `hmac_sha256` with its key made each time 16 381
+against 16 116, PBKDF2 of 4 096 rounds, SCRAM's, 27 907 089 against
+27 729 815 (0.64%), a 48-byte `Secret` made and dropped 457 against 405.
+`wipe` is out of line and a hash's drop takes its body inlined
+(`crypto::wiped`): inlined everywhere it was 1 664 bytes more of the
+server's code; out of line everywhere, a hash's four calls added 111
+instructions to the 64-byte one, 224 to the MAC and 3.5% to PBKDF2. A
+request pays it where it hashes: a scoped read's tag (`content_tag`) and an
+HS256 token's first check, whose key it no longer makes (5 866
+instructions fewer: 10 250 against `hmac_sha256`'s 16 116 before); a token
 checked once is found by its text after (`Access::verified`). End to end
 against main, `make instr-compare EXAMPLE=rows MODES=scoped,token` (8
-identities a build, 7 rounds, aarch64): a read under a scoped HS256 token,
-one of 1 000 subjects in turn, 30 447 instructions against 30 574 (-0.41%,
-2 SE 123), and one under the server's token 24 907 against 24 933, inside
-the noise. The verified tokens' cache keeps each token as a `Secret` since
-that run, its lookup by a `&str` hashed and compared as a boxed text's was.
+identities a build, 7 rounds, aarch64): END_TO_END.
+
+*What it weighs*: fennec-server's code 3 168 bytes more for x86-64 and the
+stripped file 4 120 (`make size-report BASE=origin/main BIN=fennec-server
+TARGET=x86_64-apple-darwin`), its code 4 160 more for aarch64 (whose
+stripped file moves by 16 KiB pages). The drops of `Sha256`, `Secret`,
+`seal::Key` and `seal::Frames` are calls wherever a value holding one is
+dropped, and `wipe` one wherever a function wipes a buffer: inlined, the
+first version of this grew the server's code by 12 864 bytes (aarch64).
 
 *Not defended*:
 

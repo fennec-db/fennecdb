@@ -3214,8 +3214,9 @@ jobs:
   # only here, in sanitize, in fuzz-smoke and in fuzz.yml) -- fennec-core's
   # CRC instruction, lanes, kernels and arenas, what fennec-abi reads of a
   # caller's buffers, the buffers a page hands fennec-wasm's exports and an
-  # app fennec-ffi's C ABI, for x86_64-unknown-linux-gnu, and fennec-core's
-  # own again for aarch64-unknown-linux-gnu, whose NEON this runner has
+  # app fennec-ffi's C ABI and fennec-http's wipe, for
+  # x86_64-unknown-linux-gnu, and fennec-core's own again for
+  # aarch64-unknown-linux-gnu, whose NEON this runner has
   # none of: an interpreter needs no CPU of its target. What
   # AddressSanitizer does not see ends the run, failed: a pointer used past
   # what it was made from or beside a reference claiming its place, memory
