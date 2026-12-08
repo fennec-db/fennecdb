@@ -9,9 +9,9 @@
 #
 #   x86_64-unknown-linux-gnu    fennec-core's CRC instruction, lanes, arenas
 #                               and a stream's lists, what fennec-abi reads
-#                               of a caller's buffers, and the buffers a page
+#                               of a caller's buffers, the buffers a page
 #                               hands fennec-wasm's exports and an app
-#                               fennec-ffi's C ABI
+#                               fennec-ffi's C ABI, and fennec-http's wipe
 #   aarch64-unknown-linux-gnu   fennec-core's own again, where aarch64 writes
 #                               its own: the CRC instruction, the lanes, the
 #                               NEON kernels
@@ -183,6 +183,10 @@ miri $X86 +sse4.2 "$FLAGS" -p fennec-core --lib -- $KERNELS $PLAIN $(skips "$SLO
 # A stream's lists, dropped by hand (`engine::Lists`).
 miri $X86 +sse4.2 "$FLAGS" -p fennec-core --test all -- changes::held_lists
 miri $X86 +sse4.2 "$FLAGS" -p fennec-abi --lib -- $ABI
+# fennec-http's wipe (`crypto::wipe`): its volatile stores and its view of a
+# run as `u64`s at every offset and length, and each holder's drop read back
+# by `tests/wipe.rs`'s own allocator. The rest of the crate asks the kernel.
+miri $X86 +sse4.2 "$FLAGS" -p fennec-http --lib --test wipe -- wipe
 miri $X86 +sse4.2 "$FLAGS" -p fennec-wasm --lib --
 miri $X86 +sse4.2 "$FFI_FLAGS" -p fennec-ffi --lib --test all -- tests:: bounds:: $FFI_OPEN $(skips "$FFI_FILES")
 miri $ARM +crc "$FLAGS" -p fennec-core --lib -- $KERNELS $(skips "$SLOW") $(skips "$ARM_LACKS")

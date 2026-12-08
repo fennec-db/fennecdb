@@ -98,6 +98,8 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Message> {
 /// one COPY message -- where believing the length costs the pages its bytes
 /// reach, and on a system that lends it nothing more. fennec-shard reads a
 /// node's answer the same way, for the same reasons (its `zeroed`).
+// A zeroed allocation a read fills, asked of the allocator.
+#[allow(unsafe_code)]
 fn zeroed(len: usize) -> io::Result<Vec<u8>> {
     if len == 0 {
         return Ok(Vec::new());

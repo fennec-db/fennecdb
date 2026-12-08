@@ -5,6 +5,9 @@
 //! curl -d '{"q": "list"}' http://127.0.0.1:8080/query
 //! ```
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 use fennec_core::prelude::*;
 use fennec_http::replication::{self, Follower, Replication};
 use fennec_http::tenants::{Refused, Tenants};

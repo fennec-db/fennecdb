@@ -11,6 +11,9 @@
 //! refusing it (EPERM), and a Unix neither Linux nor macOS, which no
 //! release is built for.
 
+// The system's randomness: `getrandom` or `getentropy`.
+#![allow(unsafe_code)]
+
 /// Fills `buf` with the system's randomness; `false` where it gave none.
 #[cfg(target_os = "linux")]
 pub(super) fn fill(buf: &mut [u8]) -> bool {

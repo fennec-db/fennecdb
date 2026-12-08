@@ -1,6 +1,6 @@
 # Conventions
 
-The long form of the test and docs conventions [CLAUDE.md](../../CLAUDE.md) lists under *Conventions*: where tests live and which run alone, a test that fails on one run, a browser's launch and a page's reload, the clock, ports, what a change a user meets owes the docs, the fuzzing of every parser of untrusted bytes, why each `unsafe` block is sound and the sanitized and interpreted tests that hold it, and how a secret is compared and a primitive held to its vectors. They hold no invariant of the code, so [README.md](README.md#the-original-order) does not number them. Each section below is a bullet moved word for word from CLAUDE.md, which keeps its rule in a sentence or two; those on test binaries, fuzzing, unsafe code and secrets are now kept by [crates/CLAUDE.md](../../crates/CLAUDE.md).
+The long form of the test and docs conventions [CLAUDE.md](../../CLAUDE.md) lists under *Conventions*: where tests live and which run alone, a test that fails on one run, a browser's launch and a page's reload, the clock, ports, what a change a user meets owes the docs, the fuzzing of every parser of untrusted bytes, why each `unsafe` block is sound and where unsafe code is allowed, the sanitized and interpreted tests that hold it, and how a secret is compared and a primitive held to its vectors. They hold no invariant of the code, so [README.md](README.md#the-original-order) does not number them. Each section below is a bullet moved word for word from CLAUDE.md, which keeps its rule in a sentence or two; those on test binaries, fuzzing, unsafe code and secrets are now kept by [crates/CLAUDE.md](../../crates/CLAUDE.md).
 
 ## Test binaries
 
@@ -900,6 +900,149 @@ sync's messages through the native library and the browser module, and
 IndexedDB's chunks; nor is each target held to a count of runs since its
 code last changed.
 
+## Arithmetic
+
+*Why.* A parser of untrusted bytes counts with what it read: a length, an
+offset, a count of items. In a release build `+`, `-` and `*` on integers
+wrap silently, so a length read off the wire or a file near `2^64` adds to
+an offset and comes out small and valid-looking, and the read goes on over
+the wrong bytes. Rust's cryptocurrency clients learned it as a bug class of
+its own, and hold their parsers to clippy's `arithmetic_side_effects`.
+Here the `fuzz` profile checks overflow (`overflow-checks = true`), so the
+fuzzer finds an overflow its inputs reach, as it found `pos + len` in a
+replay and `n * 4` in a vector's read ([fuzzing](#fuzzing)); the release
+profile does not, so a release binary meets any other one silently.
+
+*The rule.* The parsers of untrusted bytes hold their arithmetic to
+`arithmetic_side_effects`: denied at a module's top where the module is a
+parser (`codec.rs`, `schema.rs`, fennec-http's `http.rs`), on each reading
+function where the module mixes reading with other work (the store's frame
+and image-index readers: `uvarint`, `index_entry`, `adopt_in_turn`,
+`adopt_shares`, `adopt_index`, `frames_fit`, `payload`, `replay_noting`,
+`replay_mapped`, `read_fields_in`, `read_vector_into`). Each finding is
+resolved by what is true of it, never by a blanket allow:
+
+- *Bounded.* A sum of values held below a limit a check before it set:
+  the plain operator, the check and the bound said beside it, under an
+  `#[allow]` on that statement alone -- a `let`, a call, an `if` whose
+  body only refuses, a block around an assignment, or a match arm whose
+  guard is the bound; a function's only where the sum is its one
+  (`Schema::width`). An allow over a loop or a function covered sums of
+  other bounds and left the body unlinted: the review added `id + len as
+  u64` in `replay_noting`'s loop, `n * 24 + *pos` in `Schema::decode` and
+  `b.len() * 3 + 7` in `percent_decode`, and clippy passed. Held a
+  statement at a time, a sum added in each of 21 of the functions those
+  allows covered fails it. The attributes and blocks change no code: on
+  x86_64 fennec-core's readers are main's instruction for instruction,
+  but where a sum became checked (`replay_mapped`, its refusal moved) or
+  a rewrite was taken (`adopt_index`, 8 fewer). Most are a place in a slice stepping past
+  a byte the reader just found there, at most the slice's length, which
+  `isize::MAX` bounds, or a level added under `MAX_DEPTH`.
+  Helpers that read a byte and stepped past it, and added a level or
+  refused it, read better and cost the browser module 533 bytes (`make
+  size-report`: `skip_at` +147, `decode_index` +100, `type_at` +63): the
+  code keeps its shapes and says the bound.
+  Where a rewrite with no arithmetic reads as well and costs nothing, it is
+  taken: a trailer's `content[at - 1]` is `content[..at].last()`, a hex
+  digit `to_digit(16)`, an image index's last four bytes
+  `split_last_chunk`.
+- *Checked.* An operation hostile bytes can overflow becomes `checked_*`
+  and the reader's own refusal (`Error::Corrupt` naming the place, or the
+  HTTP status): never `saturating_*` or `wrapping_*` where a wrap would be
+  wrong data. A saturating one stays only where saturation is the meaning:
+  a judgment's budget of work (`judge_after`), which a file past `2^60`
+  bytes would have wrapped to almost none, and an open's change counter,
+  whose `u64::MAX` -- the sum's or past it -- is the refusal's own mark.
+- *Wrapping by design.* A wrap that is the algorithm's is `wrapping_*`,
+  said so: the zigzag's sign mask (`codec::unzigzag`), and a sparse
+  vector's index steps (`TAG_SPARSE`), which the encoder takes with
+  `wrapping_sub` so that entries out of order round-trip.
+
+Each `checked_*` a hostile input reaches has a test that builds the input
+by hand and asserts the refusal. An open whose change counter, read off the
+image's head, and the writes after the image sum past `2^64` -- or to
+`u64::MAX`, which leaves the next write no number -- is refused as damage
+(`tests/damage.rs`,
+`a_change_counter_leaving_no_number_is_refused_where_a_file_is_opened`):
+before, the sum panicked in a debug build and in a release one wrapped,
+the open going on from a counter of 0, below every change number the file
+had given; at `u64::MAX` the next write's number wrapped. The sum is
+saturated where the walk sets the counter and a counter at `u64::MAX`
+refused as the walk ends: checked where it was set, the refusal's way out,
+with the walk's tables still held, laid `load_from`'s loop out anew on
+x86_64 -- 10 instructions a record, `file-open` +0.95% in CI's `perf
+(instructions)`, where aarch64 had read -0.54% -- and as it is the loop is
+main's but for its stack slots' order, three instructions more an open.
+No write takes the counter there either: a block, a record written out of
+one and a replica's applied record whose last change number would reach
+`u64::MAX` are refused before the file holds any of it (`engine::numbered`;
+`a_write_leaving_the_counter_no_number_is_refused`), the block put back.
+Refused at the open alone, a file one write took to `u64::MAX` was refused
+at its next open, and the write after it wrapped the counter. Its cost,
+counted by the gate's program on aarch64: 6 instructions a block --
+`core-put` +0.04%, `core-insert` +0.07%, `http-put` +0.04%, the other
+writes +0.01 to +0.03% -- and `file-open` 3 instructions an open. A mapped
+record's place and length are summed checked
+(`store::tests::a_mapped_record_summing_past_2_64_is_outside_the_file`):
+the engine frames a record inside the file before it hands it over, so no
+file reaches it, but the sum panicked in a debug build and in a release one
+came out as an end before the start. A chunked body's room under
+`max_body` is a checked subtraction rather than one the loop's earlier
+chunks bound.
+
+*The survey* (clippy 0.1.100, `cargo clippy --workspace --
+-W clippy::arithmetic_side_effects`, libraries and binaries, each site
+once), by the module each fuzz target drives:
+
+| Module | Target | Findings | Held here |
+|---|---|---:|---|
+| fennec-http `http.rs` | `http` | 30 | 20 bounded (main's four `at + step` one now), 1 checked, 6 rewritten |
+| `codec.rs` | `codec` | 27 | 26 bounded, 1 wrapping by design |
+| `schema.rs` | `codec`, `image` | 28 | 28 bounded |
+| `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
+| `engine.rs`, its 32 readers | `image`, `tail` | 115 of 285 | 1 checked, 1 saturating; 113 left |
+| `store/in_turn.rs` | (a compact's) | 65 | left |
+| `times.rs` | `times` | 43 | left |
+| `json.rs` | `json` | 63 | left |
+| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
+| fennec-import `sqlite.rs` | `sqlite` | 110 | left |
+| fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
+| fennec-ql `lexer.rs` | `fennecql` | 121 | left |
+| `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
+| `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
+| `history.rs`, `History::parse` and `continues` | `image` | 3 | left |
+| `sparse.rs`'s `parse` | (a sparse vector given as text) | 8 of 43 | left |
+| fennec-tls `end_point.rs` | `certificate` | 0 | -- |
+
+804 in all, past the 300 one pull request was to take: this one held the
+file format's value and schema readers, the store's frame and image-index
+readers and the HTTP framing (137 sites), and the change counter's sum. The
+engine's record readers (`record_at`, `head_at`, `judge_after` and the
+rest of the walk, the survey, `load_records`) read so far as bounded by
+the framing's own checks -- a head's length is `checked_add`ed to its
+place before anything is sliced (`head_at`), a record's held to what is
+left (`record_at`, `framed_at`, `surveyed`) -- and take their deny, with
+each function's bound said, in the next one, beside `times`, `json`, the
+stream's readers, the SQLite reader, the wire and the lexer, and the rest
+of what the `image` target reaches: the graph record's reader
+(`graph_varint`, `Read::varint`, `Read::lists_in_shares`, `Cursor::take`,
+`restore_graph`, `build_restored`, `fill_restored`), a named statement's
+and a schedule's decoders (`engine/stored.rs`), the history record's
+(`History::parse`), and a sparse vector's text (`sparse::parse`). Each
+read here so far is bounded -- a count held to a quarter of the body
+before nodes are added to it (`restore_graph`), a place past a length it
+was held to -- and takes its deny with the rest. Not a finding
+of this lint, and left with them: a cast that truncates (`as usize` of a
+`u64` length on wasm32, clippy's `cast_possible_truncation`), and a
+varint's tenth byte, whose bits past the 64th are dropped rather than
+refused -- an encoding no writer makes, which reads as a value a shorter
+one also writes.
+
+*Later.* With every parser held, the release profile's `overflow-checks`
+is the next step: a panic where a wrap would have gone on, caught as a
+connection's panic is. Its cost on the gate's workloads and the binaries'
+sizes is measured first, in a pull request of its own.
+
 ## Unsafe code
 
 Every `unsafe` block and `unsafe impl` says why it is sound, in a `//
@@ -998,6 +1141,150 @@ there. And `fennec_schema` read its text as UTF-8 before it looked at the
 mode, where fennec.h says `FENNEC_SCHEMA_DESCRIBE` leaves it unread: it
 answers the description first now. Each has its test, the first and last
 aborting on the standard library's precondition checks before the fix.
+
+### Where unsafe code is allowed
+
+The two lints above say why each site is sound; neither says where a site
+may be. Before 2026-12-08 nothing kept `unsafe` out of a crate or a module
+that had none, and nothing said how much there was. Rust's cryptocurrency
+clients -- Zebra, Reth, Solana's and Sui's validators -- keep theirs to
+named places, forbidding it in the crates that need none, so that a
+reviewer meets every new one; this takes that.
+
+- **A crate that holds no unsafe code forbids it.** fennec-ql (its
+  library, its test binary and its `corpus` example) and fennec-tls write
+  `#![forbid(unsafe_code)]` at their root: a forbid cannot be allowed
+  again further in, so a module there cannot opt out. Each was read whole,
+  tests and examples included; neither holds a site.
+- **Every other crate's library and binaries deny it at their root** --
+  `src/lib.rs`, `src/main.rs`, each of fennec-bench's `src/bin/*.rs` --
+  with `#![deny(unsafe_code)]`, and allow it only on the module or the item
+  that holds unsafe code, each `#[allow(unsafe_code)]` under a `//` comment
+  saying what the code is for. rustc's `unsafe_code` is a lint of the
+  compiler, so every build refuses a new `unsafe` block, `unsafe fn`,
+  `unsafe impl` or `#[no_mangle]` anywhere else, clippy's run or not.
+- **The two C ABI crates allow it at their root.** fennec-ffi and
+  fennec-wasm are their exports: every one `#[no_mangle]`, which the lint
+  counts as unsafe code, most reading the pointers the caller hands them.
+  An allow on each of fennec-wasm's 21 exports and fennec-ffi's 25 would
+  say the same thing 46 times; their root says it once, and their counts
+  hold them.
+
+An allow is a file's own `#![allow(unsafe_code)]` where the file is about
+what its unsafe code does -- a platform's calls (`fs.rs`, `cache.rs`,
+`owner_only.rs`, `user.rs`, the `windows.rs` files, the randomness of
+`crypto/unix.rs`), the mapped file, a counting allocator in a test of heap
+bytes, the fuzzer's guard and coverage hooks -- and the item's otherwise:
+the function, `impl` or inline module holding the site, in a module about
+something else. So a 20 000-line `engine.rs` allows one `Drop` and not
+itself, and `vector.rs` its ten NEON entry points, a prefetch, a row read
+unchecked and a `set_len` rather than the HNSW graph around them. Tests
+and examples are crate roots of their own, compiled by no root's deny --
+104 of them besides fennec-ql's two, which forbid it, the perf gate's
+`fennec-http/examples/gate.rs` among them -- and their unsafe code is
+counting allocators, `getrusage`, a pty, a console's events and the C ABI
+called as an app calls it: they are counted, below, not denied, so a new
+site in one compiles and the count alone refuses it. A test module a
+library takes in by `#[path]` (fennec-import's `tests/held.rs`) is the
+library's, and allows its own. A workspace-wide `unsafe_code = "deny"` in
+`[workspace.lints.rust]` was the shorter way and was not taken: it
+reaches every target, gate.rs too, which only its owner changes. A
+`#![deny(unsafe_code)]` at each of the other roots would have left
+gate.rs alone, and was not taken either: a deny in 103 files and an allow
+in each of the 38 files of theirs that hold unsafe code, churn for what
+the count already holds.
+
+Where a module held one or two system calls the preference was to move
+them into the module holding that platform's calls rather than allow a
+new place. None was moved: `times.rs`'s `mmap` of its ring is sound by
+`times.rs`'s own invariants (the file's length, set by its writer under
+the lock), which a move to `fs.rs` would have taken away from it;
+`accept.rs`'s `ended` (`WSAIoctl`) is a test's question kept beside the
+refusal it asks about; fennec-cli's `pending` (`poll` on stdin) and
+fennec-server's Unix `install_signal_handlers` have no module of their
+platform's calls in their crate but one about another subject. Each is an
+item's allow instead, the narrowest there is.
+
+`tools/unsafe_count.py`, in CI's fmt job through
+`tools/test_unsafe_count.py`, holds the rest. The compiler sees only the
+`cfg` a build keeps, and no build CI makes keeps every one -- an Android
+phone's, Windows' release -- so it reads every `.rs` file under
+`crates/`, as `tools/lints_check.py` does (`lints_check.mask`), and refuses
+a site of a library or binary that no allow reaches: an Android build or
+Windows' release would. It refuses an allow with no comment beside it, an
+allow on a module declared by name (`#[allow(unsafe_code)] mod x;`, whose
+file it cannot see into: the file says it), a root that does not deny, a
+root-wide allow outside the two ABI crates, and a crate with none that
+does not forbid. And it counts each crate's unsafe blocks, `unsafe fn`s,
+`unsafe impl`s and allows, tests and examples included, and holds them to
+its table, `COUNTS`: a pull request that adds a site or a place changes
+its crate's row in the same diff. A kind the table has no column for --
+an `unsafe trait`, an `unsafe extern` block, `#[unsafe(no_mangle)]`, none
+of which the tree holds -- is refused until it has one; a function
+pointer's type (`unsafe extern "C" fn(..)`) is no unsafe code and is not
+counted.
+
+At 2026-12-08 (blocks, fns, impls; the library's and binaries', then the
+tests' and examples'), with the allows each crate's table row counts:
+
+| crate | library and binaries | tests and examples | allows |
+|---|---|---|---|
+| fennec-core | 99, 4, 7 | 19, 14, 5 | 34 |
+| fennec-ffi | 87, 33, 0 | 52, 0, 0 | 1 (root) |
+| fennec-http | 47, 7, 1 | 28, 13, 3 | 17 |
+| fennec-wasm | 27, 7, 0 | 0 | 1 (root) |
+| fennec-fuzz | 19, 8, 1 | 0 | 5 |
+| fennec-server | 10, 0, 0 | 13, 0, 0 | 3 |
+| fennec-abi | 8, 0, 0 | 0 | 2 |
+| fennec-shard | 7, 0, 0 | 15, 7, 1 | 6 |
+| fennec-import | 6, 4, 1 (`held.rs`) | 0 | 2 |
+| fennec-cli | 3, 0, 0 | 8, 0, 0 | 2 |
+| fennec-bench | 3, 0, 0 | 0 | 3 |
+| fennec-wire | 3, 0, 0 | 2, 0, 0 | 2 |
+| fennec-ql, fennec-tls | 0 (forbidden) | 0 | 0 |
+
+456 blocks, 97 `unsafe fn`s and 19 `unsafe impl`s in all; the blocks and
+impls are the 475 `tools/lints_check.py` holds to their comments. The
+places allowed (`python3 tools/unsafe_count.py --list` prints each with its
+comment): whole files -- fennec-core's `fs.rs`, `fs/release.rs`,
+`fs/windows.rs`, `fs/windows/map.rs`, `cache.rs` and
+`store/id_floor_tests.rs`; fennec-http's `conn/windows.rs`,
+`crypto/unix.rs`, `crypto/windows.rs`, `lease/windows.rs` and
+`owner_only.rs`; fennec-server's `durability/windows.rs` and `user.rs`;
+fennec-cli's `stop.rs`; fennec-fuzz's `cover.rs` and `guard.rs`;
+fennec-import's `tests/held.rs`; and the roots of fennec-ffi and
+fennec-wasm. Items -- in fennec-core, `crc.rs`'s `raw`, `engine.rs`'s
+`Drop for Lists`, `json.rs`'s `int_into`, `num.rs`'s `float_into`,
+`store.rs`'s `adopt_shares`, `times.rs`'s `Map` (its two `unsafe impl`s
+and three `impl`s), `value.rs`'s `held`, `held_copy`, `each_held`, `mod
+tops` and `mod halves`, and `vector.rs`'s `dot`, `l2_sq`, `prefetch`,
+`dots4`, `l2s4`, `dots4_hf`, `l2s4_hf`, `distance_hf`, `distance_hh`,
+`dot_i8`, `l2_i8`, `row` and `fill_restored`; fennec-abi's two `mod
+record`s (Unix's, Windows'); fennec-http's `accept.rs` `widen`,
+`open_files` and `ended`, `conn.rs`'s `shut_reading`, `crypto.rs`'s
+`wiped` (a secret's wipe) and the lib tests' allocator `mod freed`,
+`lease.rs`'s `mod boot` and its test of it, `seal.rs`'s test of a file's
+frames dropped in place, `replication.rs`'s `OnceBox` and its `Drop`, and
+a Windows test of `tenants.rs`; fennec-shard's `upstream.rs` `shut`,
+`peek_now`, `answered_or_gone`, `readable`, `zeroed` and a test's `deaf`;
+fennec-wire's `proto.rs` `zeroed` and a test's `fixed_buffer`;
+fennec-import's `follow.rs` test `mod interrupt`; fennec-server's
+`durability.rs` `install_signal_handlers`; fennec-cli's `pending`;
+fennec-fuzz's `fixed_bytes` and its two `#[no_mangle]` stand-ins for the
+system's randomness; and fennec-bench's `rusage`, `major_faults` and
+`load_average`.
+
+They are attributes the compiler reads and drops. Every size CI's size
+job read on the pull request that added them is the base's -- `fennec`,
+`fennec-server`, the native library, the npm package, studio and the
+browser module's raw length -- and the module built at that pull request
+and at its base (`--profile wasm`) has the same code section, byte for
+byte: no instruction changed. Not every byte is the base's: a panic's
+location records its line, and the lines the allows and their comments
+add move the lines below them, so 367 bytes of the module's data section
+differ, each a line number moved by the lines added above it (2 to 26),
+and its gzip and brotli sizes moved by 4 and 114 bytes, inside the job's
+noise.
 
 A mapping's bytes are a `&[u8]` (`fs::Mapping::as_ref`), so two things
 must hold of them while a slice lives: no byte of it is on a page past the
@@ -1145,7 +1432,9 @@ both legs run on any host, CI's x86-64 runner and a Mac alike:
   caller hands beside the JSON; fennec-wasm's exports, called natively as a
   page calls them, each buffer `fennec_alloc`'s own
   (`a_pages_buffers_go_through_the_exports`, whose loads adopt an image's
-  index, `store::adopt_shares`); and fennec-ffi's C ABI, each function at
+  index, `store::adopt_shares`); fennec-http's wipe, its run of `u64`s and
+  each holder's drop (`--lib` and `--test wipe`, the tests named `wipe`);
+  and fennec-ffi's C ABI, each function at
   its edges (`tests/bounds.rs`, as under ASan), `fennec_open` at what it
   refuses before it opens a file.
 - **aarch64-unknown-linux-gnu**, built with `-Ctarget-feature=+crc`:
@@ -1165,8 +1454,8 @@ no clock, no variable of the machine's -- but fennec-ffi's, which see the
 clock (`-Zmiri-disable-isolation`): the native library asks the time a
 schema is compared at.
 
-*What it reaches*, of the 459 `unsafe` blocks and impls `tools/lints_check.py`
-counts, 284 outside tests, examples, benchmarks and the fuzzer, found as
+*What it reaches*, of the 475 `unsafe` blocks and impls `tools/lints_check.py`
+counts, 287 outside tests, examples, benchmarks and the fuzzer, found as
 the sanitized tests' sites were, by a probe never committed (each site
 said its number the first time a process reached it):
 
@@ -1182,6 +1471,7 @@ said its number the first time a process reached it):
 | fennec-ffi `lib.rs` | 32 | 31. Not `fennec_open`'s write of its handle, which follows an open: the file is locked (`F_SETLK`) and mapped. Its read of the path and its write of the answer are reached by what it refuses first. |
 | fennec-ffi `jni.rs` | 55 | 12, by its unit tests over a function table of their own. The rest need a JVM. |
 | fennec-abi `lock.rs` | 8 | 0: `fcntl`, `flock`, kernel32. |
+| fennec-http `crypto.rs` | 3 | 3: `wipe`'s view of a run as `u64`s and its two volatile stores (`crypto::wiped`), at every offset and length (`crypto::tests::wipe_zeros_the_run_it_is_given_and_nothing_beside`), through a file's frames dropped in place (`seal::tests::frames_wipe_their_key_as_they_drop`) and through each holder's drop, read back by `tests/wipe.rs`'s own allocator, whose first form read a block's unwritten bytes, which Miri refused. |
 | fennec-http, fennec-server, fennec-shard, fennec-wire, fennec-import, the shell | 61 | 0: sockets, `poll`, `getrandom`, signals, ACLs, the user switch. Seven call nothing outside Rust and are not run either: the box a feed sets once and reads with no lock (`OnceBox` in `fennec-http/src/replication.rs`, three), in a crate the run does not take, and the buffer a message's or an answer's length allocates (`zeroed` in `fennec-wire/src/proto.rs` and `fennec-shard/src/upstream.rs`), whose one test each builds 20 MiB a byte at a time and asks the allocator for a gibibyte or a petabyte, which an interpreter would take. |
 
 *What it leaves out* is named in `tools/miri.sh`, each test with its

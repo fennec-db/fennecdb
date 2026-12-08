@@ -19,6 +19,9 @@
 //! # Ok::<(), fennec_core::error::Error>(())
 //! ```
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 pub mod args;
 pub mod follow;
 pub mod load;

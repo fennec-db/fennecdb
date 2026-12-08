@@ -535,6 +535,8 @@ pub fn holder(path: impl AsRef<std::path::Path>) -> Option<Holder> {
 /// An exclusive record lock over the whole file, not waited for, and the
 /// process holding one: `struct flock` and the commands as each system lays
 /// them out -- the crate takes no `libc`.
+// The lock's calls on Unix: `fcntl`'s record lock and `flock`.
+#[allow(unsafe_code)]
 #[cfg(unix)]
 mod record {
     use std::fs::File;
@@ -648,6 +650,8 @@ mod record {
 /// lets none go. It is mandatory as well: a byte under it refuses another
 /// handle's read. So the byte is past any line a holder writes ([`AT`]), and
 /// a refused opener reads the line beside it ([`holder`](super::holder)).
+// The lock's calls on Windows: `LockFileEx` and the handle's file information.
+#[allow(unsafe_code)]
 #[cfg(windows)]
 mod record {
     use std::ffi::c_void;

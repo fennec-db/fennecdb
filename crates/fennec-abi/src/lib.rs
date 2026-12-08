@@ -16,6 +16,9 @@
 //! 762 bytes. Inlined it is 161 bytes larger and 216 smaller in brotli,
 //! which is what a page downloads.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 use fennec_core::collate;
 use fennec_core::engine::Places;
 use fennec_core::json;

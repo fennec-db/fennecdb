@@ -5,6 +5,9 @@
 //! bytes the store's are held at or under and whose layout the store's
 //! array is a suffix of.
 
+// A counting allocator: the test's heap bytes.
+#![allow(unsafe_code)]
+
 use super::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

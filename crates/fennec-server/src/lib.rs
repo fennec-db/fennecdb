@@ -11,6 +11,9 @@
 //! the graph keeper and the mirror are threads of it over the same
 //! database, since two processes over a file corrupt it.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 pub mod durability;
 pub mod exit;
 pub mod mirror;

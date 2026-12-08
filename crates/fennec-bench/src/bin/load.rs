@@ -29,6 +29,9 @@
 //! `FENNECBENCH_ROWS` loads another count than 100 000 (`make bench-smoke`
 //! a few thousand).
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 

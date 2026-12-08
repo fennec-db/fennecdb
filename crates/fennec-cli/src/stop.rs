@@ -2,6 +2,9 @@
 //! `fennec import --follow` -- between two of its steps rather than in the
 //! middle of one.
 
+// The signals' handlers: `signal` on Unix, `SetConsoleCtrlHandler` on Windows.
+#![allow(unsafe_code)]
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Set by SIGINT or SIGTERM.

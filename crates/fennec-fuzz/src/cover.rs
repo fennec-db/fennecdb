@@ -9,6 +9,9 @@
 //! flags (`cargo test`, a plain `make fuzz`) calls it never, and the fuzzer
 //! mutates its seeds unguided.
 
+// The sanitizer's coverage counters, handed over by its `#[no_mangle]` hook.
+#![allow(unsafe_code)]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The counters' regions handed over, as `(start, end)` addresses: one a

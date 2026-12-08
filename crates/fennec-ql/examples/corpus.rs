@@ -32,6 +32,9 @@
 //! since v0.2.0 exports, since the same file is copied into BASE's to build
 //! there.
 
+// No unsafe code, in the crate or its tests and examples: forbidden, so nothing allows it.
+#![forbid(unsafe_code)]
+
 use fennec_core::error::Result;
 use fennec_core::named::Definition;
 use fennec_core::query::Statement;

@@ -5,6 +5,13 @@
 //! the file and in the arena; that is why no buffer pool (a database's own
 //! copy of the file's pages) is needed -- a read decodes straight off the
 //! arena slice.
+//!
+//! A file's bytes are counted with no sum that can wrap: every one is
+//! bounded by a check before it, said beside it, or checked, a length past
+//! what the bytes hold refused as [`Error::Corrupt`]
+//! (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use crate::error::{Error, Result};
 use crate::value::{DataType, Value, VecPrec};
@@ -91,6 +98,8 @@ pub fn f16_from_f32(v: f32) -> u16 {
         // Inf or NaN. Keep NaN's quiet bit, otherwise it becomes infinity.
         return sign | 0x7c00 | if mant != 0 { 0x0200 } else { 0 };
     }
+    // `raw_exp` is 0..=254 here, by its mask: `exp` is -112..=142.
+    #[allow(clippy::arithmetic_side_effects)]
     let exp = raw_exp - 127 + 15;
     if exp >= 0x1f {
         return sign | 0x7c00;
@@ -99,21 +108,36 @@ pub fn f16_from_f32(v: f32) -> u16 {
         if exp < -10 {
             return sign; // below even the f16 subnormal range: +-0
         }
-        let m = mant | 0x0080_0000; // implicit 1
-        let shift = (14 - exp) as u32; // 14..=24
+        // The implicit 1.
+        let m = mant | 0x0080_0000;
+        // `exp` is -10..=0 here: `shift` is 14..=24, and neither the mask
+        // nor the half below leaves a `u32`.
+        #[allow(clippy::arithmetic_side_effects)]
+        let shift = (14 - exp) as u32;
         let mut h = (m >> shift) as u16;
+        #[allow(clippy::arithmetic_side_effects)]
         let rem = m & ((1u32 << shift) - 1);
+        #[allow(clippy::arithmetic_side_effects)]
         let half = 1u32 << (shift - 1);
         if rem > half || (rem == half && h & 1 == 1) {
-            h += 1;
+            // `m >> 14` at most, under `0x400`: a rounding carries into
+            // the exponent's first bit at most.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                h += 1;
+            }
         }
         return sign | h;
     }
     let mut h = ((exp as u16) << 10) | ((mant >> 13) as u16);
     let rem = mant & 0x1fff;
     // If rounding overflows the mantissa it carries into the exponent; correct.
+    // The exponent is 1..=30 here: a carry makes `0x7c00` at most.
     if rem > 0x1000 || (rem == 0x1000 && h & 1 == 1) {
-        h += 1;
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            h += 1;
+        }
     }
     sign | h
 }
@@ -128,14 +152,22 @@ pub fn f32_from_f16(h: u16) -> f32 {
             sign
         } else {
             // Subnormal: the value is mant * 2^-24, written as a normal in f32.
+            // `mant` is 1..=0x3ff: its top bit `msb` is 0..=9, `e` -24..=-15.
+            #[allow(clippy::arithmetic_side_effects)]
             let msb = 31 - mant.leading_zeros();
+            #[allow(clippy::arithmetic_side_effects)]
             let e = msb as i32 - 24;
-            sign | (((e + 127) as u32) << 23) | ((mant << (23 - msb)) & 0x007f_ffff)
+            #[allow(clippy::arithmetic_side_effects)]
+            let (biased, up) = ((e + 127) as u32, 23 - msb);
+            sign | (biased << 23) | ((mant << up) & 0x007f_ffff)
         }
     } else if exp == 0x1f {
         sign | 0x7f80_0000 | (mant << 13)
     } else {
-        sign | ((exp + 127 - 15) << 23) | (mant << 13)
+        // A normal's exponent is 1..=30 here: rebiased, 113..=142.
+        #[allow(clippy::arithmetic_side_effects)]
+        let biased = exp + 127 - 15;
+        sign | (biased << 23) | (mant << 13)
     };
     f32::from_bits(bits)
 }
@@ -167,12 +199,20 @@ pub fn get_uvarint(buf: &[u8], pos: &mut usize) -> Result<u64> {
         let b = *buf
             .get(*pos)
             .ok_or_else(|| Error::Corrupt("varint ended early".into()))?;
-        *pos += 1;
+        // Past the byte `get` found: at most the slice's length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *pos += 1;
+        }
         result |= ((b & 0x7f) as u64) << shift;
         if b & 0x80 == 0 {
             return Ok(result);
         }
-        shift += 7;
+        // 63 at most before it, the test after refusing past that.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            shift += 7;
+        }
         if shift > 63 {
             return Err(Error::Corrupt("varint overflow".into()));
         }
@@ -205,7 +245,8 @@ pub(crate) fn zigzag(v: i64) -> u64 {
 
 #[inline]
 pub(crate) fn unzigzag(v: u64) -> i64 {
-    ((v >> 1) as i64) ^ -((v & 1) as i64)
+    // The sign's mask, all ones for an odd `v`: the algorithm's wrap.
+    ((v >> 1) ^ (v & 1).wrapping_neg()) as i64
 }
 
 // ---------------------------------------------------------------- values
@@ -459,14 +500,22 @@ fn decode_at(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
     let tag = *buf
         .get(*pos)
         .ok_or_else(|| Error::Corrupt("missing value tag".into()))?;
-    *pos += 1;
+    // One past a byte the slice holds: at most its length.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *pos += 1;
+    }
     match tag {
         TAG_NULL => Ok(Value::Null),
         TAG_BOOL => {
             let b = *buf
                 .get(*pos)
                 .ok_or_else(|| Error::Corrupt("missing bool".into()))?;
-            *pos += 1;
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos += 1;
+            }
             Ok(Value::Bool(b != 0))
         }
         TAG_INT => Ok(Value::Int(unzigzag(get_uvarint(buf, pos)?))),
@@ -521,6 +570,7 @@ fn decode_at(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
             let mut entries = Vec::with_capacity(n.min(1 << 16));
             let mut at = 0u32;
             for _ in 0..n {
+                // Wrapping by design: the encoder's `wrapping_sub` steps.
                 at = at.wrapping_add(get_within(buf, pos, u32::MAX as u64)? as u32);
                 // Within its dimension, where every write and
                 // `sparse::parse` put an entry: past it the bytes are
@@ -553,6 +603,8 @@ fn decode_list(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
     let n = get_uvarint(buf, pos)? as usize;
     let mut items = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
+        // Under MAX_DEPTH, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
         items.push(decode_at(buf, pos, depth + 1)?);
     }
     Ok(Value::List(items))
@@ -587,6 +639,8 @@ fn decode_object(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
     let mut members = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
         let k = decode_str(buf, pos)?;
+        // Under MAX_DEPTH, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
         members.push((k, decode_at(buf, pos, depth + 1)?));
     }
     Ok(Value::Object(members))
@@ -638,7 +692,11 @@ pub fn skip_field(buf: &[u8], pos: &mut usize) -> Result<()> {
 #[inline(always)]
 pub fn skip_passing(buf: &[u8], pos: &mut usize) -> Result<()> {
     if buf.get(*pos) == Some(&TAG_NULL) {
-        *pos += 1;
+        // Past the byte `get` found: at most the slice's length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *pos += 1;
+        }
         return Ok(());
     }
     skip_field(buf, pos)
@@ -651,7 +709,11 @@ fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<
         None if FIELD => return Ok(()),
         None => return Err(Error::Corrupt("missing value tag".into())),
     };
-    *pos += 1;
+    // One past a byte the slice holds: at most its length.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *pos += 1;
+    }
     match tag {
         TAG_NULL => Ok(()),
         // Its byte looked for, as the decoder does: stepped over unseen, a
@@ -699,6 +761,8 @@ fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<
             }
             let n = get_uvarint(buf, pos)?;
             for _ in 0..n {
+                // Under MAX_DEPTH, tested above.
+                #[allow(clippy::arithmetic_side_effects)]
                 skip_at(buf, pos, depth + 1)?;
             }
             Ok(())
@@ -711,6 +775,8 @@ fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<
             for _ in 0..n {
                 let k = get_uvarint(buf, pos)? as usize;
                 take(buf, pos, k)?;
+                // Under MAX_DEPTH, tested above.
+                #[allow(clippy::arithmetic_side_effects)]
                 skip_at(buf, pos, depth + 1)?;
             }
             Ok(())
@@ -747,8 +813,12 @@ pub fn decode_path_into(buf: &[u8], mut at: usize, keys: &str, slot: &mut Value)
         if depth >= MAX_DEPTH {
             return Err(too_deep());
         }
-        depth += 1;
-        at += 1;
+        // A level under MAX_DEPTH, just tested; past the tag `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            depth += 1;
+            at += 1;
+        }
         let n = get_uvarint(buf, &mut at)?;
         let mut found = false;
         for _ in 0..n {
@@ -770,7 +840,11 @@ pub fn decode_path_into(buf: &[u8], mut at: usize, keys: &str, slot: &mut Value)
     }
     match (buf.get(at), slot) {
         (Some(&TAG_TEXT), Value::Text(s)) => {
-            at += 1;
+            // Past the tag `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                at += 1;
+            }
             decode_text_into(buf, &mut at, s)
         }
         (_, slot) => {
@@ -854,7 +928,11 @@ fn type_at(buf: &[u8], pos: &mut usize, lists: usize) -> Result<DataType> {
     let tag = *buf
         .get(*pos)
         .ok_or_else(|| Error::Corrupt("missing type tag".into()))?;
-    *pos += 1;
+    // Past the tag `get` found: at most the slice's length.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *pos += 1;
+    }
     Ok(match tag {
         TAG_BOOL => DataType::Bool,
         TAG_INT => DataType::Int,
@@ -865,6 +943,8 @@ fn type_at(buf: &[u8], pos: &mut usize, lists: usize) -> Result<DataType> {
         TAG_VECTOR => DataType::Vector(get_usize(buf, pos)?, VecPrec::F32),
         TAG_VECTOR_F16 => DataType::Vector(get_usize(buf, pos)?, VecPrec::F16),
         TAG_LIST if lists >= MAX_DEPTH => return Err(too_deep()),
+        // Under MAX_DEPTH, tested by the arm before.
+        #[allow(clippy::arithmetic_side_effects)]
         TAG_LIST => DataType::List(Box::new(type_at(buf, pos, lists + 1)?)),
         TAG_SPARSE => DataType::Sparse(get_usize(buf, pos)?),
         TAG_JSON => DataType::Json,
@@ -905,7 +985,9 @@ pub fn decode_str(buf: &[u8], pos: &mut usize) -> Result<String> {
         .to_string())
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 

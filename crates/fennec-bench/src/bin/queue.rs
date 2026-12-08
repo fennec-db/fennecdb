@@ -31,6 +31,9 @@
 //!
 //! `JOBS=200000` runs it over fewer jobs.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 

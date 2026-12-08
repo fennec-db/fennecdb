@@ -186,6 +186,8 @@ pub fn quick_vector(items: &[Value]) -> Option<Vec<f32>> {
 /// exact pass scalar, 8 instructions a component: 6 150
 /// (docs/design/crates.md#limits, *What it costs*). A vector a `put` is
 /// given is tested in its copy into the document ([`held_copy`]).
+// SIMD kernels: NEON's and SSE2's checks of a vector's components.
+#[allow(unsafe_code)]
 #[inline]
 pub fn held(v: &[f32], prec: VecPrec) -> bool {
     #[cfg(any(
@@ -228,6 +230,8 @@ use tops as lanes;
 /// the test 249 more, and 978 on x86-64, where the test alone was 6 150 and
 /// the clone's `memcpy` 384 turns of musl's `rep movsq`. Elsewhere the
 /// test, then the copy.
+// SIMD kernels: NEON's and SSE2's checks of a vector's components.
+#[allow(unsafe_code)]
 pub fn held_copy(src: &[f32], prec: VecPrec) -> Option<Vec<f32>> {
     #[cfg(any(
         all(
@@ -277,6 +281,8 @@ pub fn held_copy(src: &[f32], prec: VecPrec) -> Option<Vec<f32>> {
 /// them, where the exact pass, four components to a register, takes
 /// sixteen instructions for sixteen. A test holds both to the exact pass:
 /// `held_and_its_copy_answer_as_each_component_does`.
+// SIMD kernels: NEON's loads of the components' top bytes.
+#[allow(unsafe_code)]
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "neon",
@@ -396,6 +402,8 @@ mod tops {
 /// x86-64's, and the release builds ask for no more (no `target-cpu`). A
 /// test holds it to the exact pass:
 /// `held_and_its_copy_answer_as_each_component_does`.
+// SIMD kernels: the components' halves, loaded and stored.
+#[allow(unsafe_code)]
 #[cfg(target_arch = "x86_64")]
 mod halves {
     use super::VecPrec;
@@ -491,6 +499,8 @@ mod halves {
 /// x86-64, 8 a component. The browser module, built for size, vectorises
 /// nothing on its own, and there the lanes are written out, as
 /// `vector::simd` writes the distances.
+// SIMD kernels: wasm32's `v128` loads of the components.
+#[allow(unsafe_code)]
 #[inline]
 fn each_held(v: &[f32], prec: VecPrec) -> bool {
     let below = match prec {

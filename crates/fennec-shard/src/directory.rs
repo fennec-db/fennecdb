@@ -241,8 +241,12 @@ impl Lineage {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Node {
     pub addr: String,
-    /// The node's `--admin-token`. Never leaves the router.
-    pub token: String,
+    /// The node's `--admin-token`. Never leaves the router, and is wiped
+    /// as it is let go: a directory read again, a node removed. The
+    /// directory's own `nodes` keeps it as a database keeps a document, in
+    /// its file and its memory, for as long as the router runs
+    /// (docs/design/security.md#secrets-wiped-from-memory).
+    pub token: fennec_http::crypto::Secret,
     /// Where the node runs: a tenant lives in one region, and its replica
     /// is kept in the same one. Empty: the unnamed region, one region like
     /// any other, which every node of a directory that names none is in.
@@ -526,9 +530,9 @@ impl Directory {
         };
         let mut nodes = BTreeMap::new();
         let select = format!("get nodes select {}", node_fields(&g).join(", "));
-        for (id, row) in rows(&g, "nodes", &select)? {
+        for (id, mut row) in rows(&g, "nodes", &select)? {
             ids.nodes.insert(id, text(&row[0]));
-            nodes.insert(text(&row[0]), node_of(&row));
+            nodes.insert(text(&row[0]), node_of(&mut row));
         }
         let (mut tenants, mut homes) = (HashMap::new(), HashMap::new());
         let mut failed_over = Vec::new();
@@ -1593,7 +1597,7 @@ impl Directory {
         let params = [
             Value::Text(name.into()),
             Value::Text(node.addr.clone()),
-            Value::Text(node.token.clone()),
+            Value::Text(node.token.as_str().into()),
             named(&node.region),
             named(&node.zone),
         ];
@@ -1800,21 +1804,21 @@ fn write(db: &Arc<RwLock<Database>>) -> std::sync::RwLockWriteGuard<'_, Database
 fn apply(
     ids: &mut HashMap<DocId, String>,
     batch: ChangeBatch,
-    mut edit: impl FnMut(&str, Option<&[Value]>),
+    mut edit: impl FnMut(&str, Option<&mut [Value]>),
 ) {
     for id in batch.dels {
         if let Some(k) = ids.remove(&id) {
             edit(&k, None);
         }
     }
-    for row in batch.puts.rows {
+    for mut row in batch.puts.rows {
         let key = text(&row.values[0]);
         if let Some(old) = ids.insert(row.id, key.clone()) {
             if old != key {
                 edit(&old, None);
             }
         }
-        edit(&key, Some(&row.values));
+        edit(&key, Some(&mut row.values));
     }
 }
 
@@ -1846,10 +1850,19 @@ fn tenant_fields(db: &Database) -> Vec<&'static str> {
     fields
 }
 
-fn node_of(row: &[Value]) -> Node {
+/// A node from its row, its token taken out of the row rather than copied:
+/// the text the engine read is the node's [`Secret`](fennec_http::crypto::Secret)
+/// then, wiped as it is let go, and the row is freed holding none of it --
+/// a standby router reads its nodes' rows at every write its primary makes
+/// to them.
+fn node_of(row: &mut [Value]) -> Node {
+    let token = match row.get_mut(2) {
+        Some(Value::Text(t)) => std::mem::take(t),
+        _ => String::new(),
+    };
     Node {
         addr: text(&row[1]),
-        token: text(&row[2]),
+        token: token.into(),
         region: row.get(3).map(text).unwrap_or_default(),
         zone: row.get(4).map(text).unwrap_or_default(),
     }
@@ -1990,6 +2003,24 @@ fn hook_set_of(values: &[Value]) -> HookSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node's token is taken out of the row the engine read, never
+    /// copied: the block the engine decoded it into is the node's `Secret`,
+    /// and the row keeps an empty text.
+    #[test]
+    fn a_nodes_token_is_moved_out_of_its_row() {
+        let token = String::from("a node's admin token, of thirty-two bytes and more");
+        let at = token.as_ptr();
+        let mut row = vec![
+            Value::Text("n1".into()),
+            Value::Text("http://127.0.0.1:1".into()),
+            Value::Text(token),
+        ];
+        let node = node_of(&mut row);
+        assert_eq!(node.token.as_ptr(), at);
+        assert!(matches!(&row[2], Value::Text(t) if t.is_empty()));
+        assert_eq!(node.addr, "http://127.0.0.1:1");
+    }
 
     /// A database whose `readers` is the one an earlier build wrote, with
     /// no `lineage`, holding one replica's record.

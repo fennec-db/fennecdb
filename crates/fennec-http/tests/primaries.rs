@@ -216,7 +216,11 @@ fn a_length_no_message_of_its_kind_reaches_is_refused_by_its_bound() {
 /// the head's bound, the server's own (`http::MAX_HEADER_BYTES`): read on,
 /// a replica's memory grew with every byte a stand-in sent it. The
 /// stand-in writes until its writes fail -- the replica gone -- and that
-/// is long before the 64 MiB it would write to a reader with no bound.
+/// is long before the 256 MiB it would write to a reader with no bound.
+/// What it wrote by then is the 64 KiB read and what the two sockets held
+/// unread, which is the system's: Windows' loopback grows a receive window
+/// to 16 MiB, and a merge group's run wrote 17 301 504 bytes before its
+/// writes failed (run 48050757131), past the 16 MiB this once allowed.
 #[test]
 fn a_head_without_an_end_is_refused_at_its_bound() {
     for (case, start) in [
@@ -230,7 +234,7 @@ fn a_head_without_an_end_is_refused_at_its_bound() {
             let chunk = vec![b'a'; 64 << 10];
             let mut total = 0;
             let _ = s.write_all(start);
-            while total < 64 << 20 {
+            while total < 256 << 20 {
                 if s.write_all(&chunk).is_err() {
                     break;
                 }
@@ -253,8 +257,8 @@ fn a_head_without_an_end_is_refused_at_its_bound() {
             .unwrap_or_else(|_| panic!("{case}: the stand-in never stopped writing"));
         let total = sent.load(Ordering::SeqCst);
         assert!(
-            total < 16 << 20,
-            "{case}: the replica read {total} bytes of a head"
+            total < 64 << 20,
+            "{case}: the stand-in wrote {total} bytes before the replica let go"
         );
     }
 }

@@ -89,6 +89,9 @@
 //! Built `--no-default-features`, it has fennecdb's systems alone and none
 //! of the rivals' crates.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 #[path = "../register.rs"]
@@ -2528,6 +2531,8 @@ fn bytes_of(v: &str) -> Option<u64> {
 
 /// The process's major faults so far (`getrusage`), `rusage`'s layout on
 /// Linux and macOS alike: two `timeval`s and fourteen longs.
+// `getrusage`: the process's major page faults.
+#[allow(unsafe_code)]
 fn major_faults() -> u64 {
     #[repr(C)]
     struct Rusage {

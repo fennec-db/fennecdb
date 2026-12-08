@@ -12,6 +12,9 @@
 //! started with `--mcp`, the p50 and p99 of 3 000 round trips, each MCP
 //! request a 2026-07-28 one with the headers its binding mirrors.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 

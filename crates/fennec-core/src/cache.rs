@@ -16,6 +16,9 @@
 //! as readily as any other -- and nothing is held from one call to the
 //! next: other processes take and give back memory all the while.
 
+// The system's memory and the process's page faults, asked of the system.
+#![allow(unsafe_code)]
+
 /// The bytes of memory the page cache could hold of a file now: what the
 /// machine has, less what the processes hold and the kernel keeps for
 /// itself -- on Linux the smaller of the system's `MemAvailable` and what

@@ -27,7 +27,14 @@ finding a regression test in its own crate. `fennecql` and `http` hold
 every expression tree a statement holds to the limit, its places found by
 `targets::roots`, which takes every variant and field of `Statement` and
 what it holds apart: one the language gains does not compile there until
-it is walked or named `_`, and a place walked owes its test.
+it is walked or named `_`, and a place walked owes its test. [A parser's
+arithmetic](../docs/design/conventions.md#arithmetic) is held to clippy's
+`arithmetic_side_effects`, denied at a parser module's top or on a mixed
+one's reading functions (that file lists the parsers still owed it): each
+sum bounded by a check before it and said so under its own statement's
+allow, never a loop's or a function's, or checked into the reader's
+refusal, never saturated or wrapped where a wrap is wrong data; a new
+parser takes the deny.
 
 **[Every `unsafe` block says why it is sound.](../docs/design/conventions.md#unsafe-code)**
 A `// SAFETY:` comment above each `unsafe` block and `unsafe impl`, or above
@@ -38,7 +45,14 @@ own. Clippy's `undocumented_unsafe_blocks` and rustc's
 `unsafe_op_in_unsafe_fn`, denied in the root Cargo.toml's
 `[workspace.lints]`, which every crate takes, hold it where code compiles;
 `tools/lints_check.py` (CI's fmt job) reads every `.rs` file whatever its
-`cfg`. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
+`cfg`. [Unsafe code is only where it is
+allowed](../docs/design/conventions.md#where-unsafe-code-is-allowed): each
+library's and binary's root denies rustc's `unsafe_code` (forbids it in a
+crate with none; fennec-ffi and fennec-wasm, C ABIs, allow it there), the
+module or item holding a site allows it under a `//` comment saying what
+for, and `tools/unsafe_count.py` (CI's fmt job) holds that whatever the
+`cfg`, and each crate's count of sites and allows to its table, which a
+new one changes. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
 ASan](../docs/design/conventions.md#sanitizers) (`make sanitize`, CI's
 `sanitize`, no required check, never a merge group's): every unsafe site
 they hold is reached by one, and a new site owes its test. [Miri
@@ -60,6 +74,17 @@ meets its block to another implementation's, each test's count of cases
 held. `SECURITY.md` is held to the tree the same way, by
 `tools/security_md_check.py` (CI's fmt job): a flag, path, link or primitive
 it names that is gone fails, and so does any kind of check counting zero.
+[A secret's bytes are wiped as what holds them is
+dropped](../docs/design/security.md#secrets-wiped-from-memory), by
+`crypto::wipe` alone -- volatile stores, which no optimizer drops as dead,
+then a compiler fence; never a `zeroize` crate -- through `Sha256`'s
+`Drop`, the key types' and `crypto::Secret`'s, the type for one held as
+text: a value keeping a key, a token or a hook's secret past the request
+that brought it is one of them, never `Copy`, a buffer one is read,
+decoded or written into wiped before it is freed and made with room for
+it where it would grow; `tests/wipe.rs` reads each holder's block as the
+allocator takes it back, a release build's too, and the lib tests'
+allocator (`crypto::freed`) every block of bytes a path lets go.
 
 **[A file is made by `fennec_core::fs`'s helpers, its owner's alone](../docs/design/durability.md#files-modes)**
 -- `private` on the open of a file its operator names, which goes through

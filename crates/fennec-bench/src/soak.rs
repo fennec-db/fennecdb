@@ -6878,6 +6878,8 @@ fn figures_onto(doings: &Doings, v: &mut Vec<(&str, String)>) {
     }
 }
 
+// `getloadavg`: the machine's load.
+#[allow(unsafe_code)]
 fn load_average() -> (f64, f64) {
     extern "C" {
         fn getloadavg(loadavg: *mut f64, nelem: i32) -> i32;

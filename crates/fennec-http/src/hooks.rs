@@ -419,9 +419,11 @@ fn standby_holds(feed: Option<&Feed>, upto: u64) -> bool {
 /// can match it. Refused where the randomness cannot be read, and the
 /// server with it.
 pub(crate) fn stand_in() -> std::result::Result<HmacKey, String> {
-    let seed = crate::crypto::system_random(32)
+    let mut seed = crate::crypto::system_random(32)
         .ok_or("the hooks' stand-in key needs the system's randomness, which could not be read")?;
-    Ok(HmacKey::new(&seed))
+    let key = HmacKey::new(&seed);
+    crate::crypto::wipe(&mut seed);
+    Ok(key)
 }
 
 /// A MAC against a signature sent, in constant time: every comparison
@@ -467,10 +469,18 @@ pub(crate) fn hook_of(
     let mut keys = [stand_in.clone(), stand_in.clone()];
     let mut short = false;
     for (slot, f) in keys.iter_mut().zip(&rest[..files]) {
-        let raw = secret(f).map_err(|_| "could not read a secret file it names")?;
+        let mut raw = secret(f).map_err(|_| "could not read a secret file it names")?;
         let written = written(&raw);
         short |= crate::too_short(written.len());
-        *slot = HmacKey::new(&secret_of(scheme, written)?);
+        let key = secret_of(scheme, written).map(|mut s| {
+            let key = HmacKey::new(&s);
+            crate::crypto::wipe(&mut s);
+            key
+        });
+        // The secret as its file or its `PUT` gave it, and decoded: the
+        // key holds what a MAC needs, and wipes it as it drops.
+        crate::crypto::wipe(&mut raw);
+        *slot = key?;
     }
     let mut opts = rest[files..].iter();
     let (mut keep, mut tolerance, mut key, mut ceiling) = (None, None, None, None);

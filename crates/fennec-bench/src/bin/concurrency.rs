@@ -44,6 +44,9 @@
 //! lock's wait in it: p50, p99, the longest, and how many waited past
 //! 50 ms. `long` runs that part alone, `long lock` or `long pin` one way.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 use fennec_core::prelude::*;
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};

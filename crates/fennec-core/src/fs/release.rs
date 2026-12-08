@@ -32,6 +32,9 @@
 //! -- at the process's end, or at the next mount after a power cut -- and
 //! nothing reopens it: no name leads to it.
 
+// A file let go of in steps: `fstatfs`, `mmap` and a thread of its own.
+#![allow(unsafe_code)]
+
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
