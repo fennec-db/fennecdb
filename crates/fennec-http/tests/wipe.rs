@@ -1,18 +1,19 @@
 //! A secret's bytes are gone from the block that held it by the time the
-//! allocator takes the block back (`crypto::wipe`): what an HMAC key, a
-//! sealing key, a file's key, a secret held as text and a follower's token
-//! leave in their blocks as they are dropped. An allocator of this binary's
-//! own copies a block out as it is handed back, before the system frees it:
-//! the one place a freed block may be read.
+//! allocator takes the block back (`crypto::wipe`): what a hash, an HMAC
+//! key, a sealing key, a file's frames, a secret held as text and a
+//! follower's token leave in their blocks as they are dropped. An allocator
+//! of this binary's own copies a block out as it is handed back, before the
+//! system frees it: the one place a freed block may be read.
 //!
-//! The case that matters is a release build. `__rust_dealloc` is a free to
-//! the optimizer, so a plain store into the block just before it is a dead
-//! store, which a release build drops: run so (`cargo test --release -p
-//! fennec-http --test wipe`) with `wipe`'s volatile stores made plain ones,
-//! every case but the control fails, the key's bytes handed back as they
-//! were (docs/design/security.md#secrets-wiped-from-memory). A debug build
-//! makes every store, so there it holds that each holder wipes at all: a
-//! `Drop` taken away fails its case in either.
+//! What it holds is that each holder wipes at all: a `Drop` taken away, or
+//! a holder keeping its secret in a plain `String`, fails its case in any
+//! build. Not that the optimizer kept the stores: no test inside the
+//! program sees a dead store go, since the read that looks at the block is
+//! what makes a store before it live. With `wipe`'s volatile stores made
+//! plain ones every case passes here in a release build too; a release
+//! build's machine code, read with the system's allocator, has no plain
+//! store left before the free and every volatile one
+//! (docs/design/security.md#secrets-wiped-from-memory).
 
 use fennec_http::crypto::{HmacKey, Secret, Sha256};
 use fennec_http::replication::Upstream;

@@ -321,10 +321,12 @@ impl Word for usize {
 /// not carry it on: how every crate wipes a secret (the `zeroize` pattern,
 /// written here: no dependency). Volatile stores, which the optimizer must
 /// make as written, where plain ones to a block about to be freed, or to a
-/// value nothing reads again, are dead stores it drops: a release build
-/// dropped every one (`tests/wipe.rs`). Then a compiler fence, so that
-/// none is moved past what frees the memory. A `u64` at a time where the
-/// run is aligned to one, a word at a time at its ends.
+/// value nothing reads again, are dead stores it may drop: a release build
+/// made an `HmacKey`'s drop the free alone with plain ones, and makes its
+/// 28 stores of eight bytes with these (docs/design/security.md). Then a
+/// compiler fence, so that none is moved past what frees the memory. A
+/// `u64` at a time where the run is aligned to one, a word at a time at its
+/// ends.
 pub fn wipe<W: Word>(words: &mut [W]) {
     // SAFETY: `align_to_mut` asks that the middle's bytes be `u64`s and
     // that what is written there leave `W`s: every bit pattern is a `u64`,
