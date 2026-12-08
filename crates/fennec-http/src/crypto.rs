@@ -325,9 +325,12 @@ impl Word for usize {
 /// not carry it on: how every crate wipes a secret (the `zeroize` pattern,
 /// written here: no dependency). Volatile stores, which the optimizer must
 /// make as written, where plain ones to a block about to be freed, or to a
-/// value nothing reads again, are dead stores it may drop: a release build
-/// made an `HmacKey`'s drop the free alone with plain ones, and makes its
-/// 28 stores of eight bytes with these (docs/design/security.md). Then a
+/// value nothing reads again, are dead stores it may drop: the first build
+/// of this, the wipe inlined into each drop, made an `HmacKey`'s drop the
+/// free alone with plain ones and its 28 stores of eight bytes with these.
+/// Out of line as it is now, plain ones are kept too, which nothing
+/// promises of the next compiler or of what it inlines
+/// (docs/design/security.md). Then a
 /// compiler fence, so that none is moved past what frees the memory. A
 /// `u64` at a time where the run is aligned to one, a word at a time at its
 /// ends.
@@ -1008,6 +1011,149 @@ impl RsaKey {
 #[cfg(windows)]
 #[path = "crypto/windows.rs"]
 mod os;
+
+/// The lib tests' allocator: `System`'s, which, while a test looks for a
+/// secret ([`freed::holding`]), searches each block of bytes handed back --
+/// freed, or left behind by a `realloc` that moved what it held -- for the
+/// secret's bytes before the system has the block again. It reads what a
+/// holder leaves in every block it lets go, wherever in the code the block
+/// was made, where `tests/wipe.rs` reads the one block a case names: a
+/// sidecar's text, a parsed body's, a text grown past its room.
+///
+/// Only a block of bytes is read (aligned to one: a `String`'s, a
+/// `Vec<u8>`'s, where a secret's bytes are), and every one is made zeroed,
+/// the room a `realloc` adds to one zeroed too, so that each byte read was
+/// written: a byte never written is no value to read, nor a struct's
+/// padding, which a block of another type holds.
+#[cfg(test)]
+pub(crate) mod freed {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
+    use std::sync::Mutex;
+
+    /// The longest secret looked for.
+    const MOST: usize = 64;
+    static SOUGHT: [AtomicU8; MOST] = [const { AtomicU8::new(0) }; MOST];
+    /// The length of the secret looked for, 0 while none is.
+    static LEN: AtomicUsize = AtomicUsize::new(0);
+    /// The blocks handed back holding it since the look began.
+    static FOUND: AtomicUsize = AtomicUsize::new(0);
+    /// One look at a time: the allocator is the process's.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    struct Looking;
+
+    /// Counts the block at `p` of `l` if it is one of bytes holding the
+    /// secret looked for.
+    ///
+    /// # Safety
+    ///
+    /// `p` is a block of `l` this allocator made, not yet handed back.
+    unsafe fn look(p: *const u8, l: Layout) {
+        let n = LEN.load(SeqCst);
+        if n == 0 || l.align() != 1 || l.size() < n {
+            return;
+        }
+        let mut sought = [0u8; MOST];
+        for (s, a) in sought.iter_mut().zip(&SOUGHT).take(n) {
+            *s = a.load(SeqCst);
+        }
+        // SAFETY: `p` is a live block of `l.size()` bytes (the caller's),
+        // each written: zeroed as it was made and as it grew (`alloc`,
+        // `realloc`), whatever was written over that since.
+        let block = unsafe { std::slice::from_raw_parts(p, l.size()) };
+        if block.windows(n).any(|w| w == &sought[..n]) {
+            FOUND.fetch_add(1, SeqCst);
+        }
+    }
+
+    // SAFETY: every block is `System`'s, made, resized and freed with the
+    // layout the caller gives, as `GlobalAlloc` asks; a block is read and
+    // copied inside its size before it is freed.
+    unsafe impl GlobalAlloc for Looking {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            // SAFETY: `l` is the caller's, of a nonzero size.
+            unsafe {
+                if l.align() == 1 {
+                    System.alloc_zeroed(l)
+                } else {
+                    System.alloc(l)
+                }
+            }
+        }
+
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+            // SAFETY: `l` is the caller's, of a nonzero size.
+            unsafe { System.alloc_zeroed(l) }
+        }
+
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            // SAFETY: `p` is a block this allocator made with `l`, handed
+            // back by the caller: read before `System` frees it.
+            unsafe {
+                look(p, l);
+                System.dealloc(p, l)
+            }
+        }
+
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+            if l.align() == 1 && LEN.load(SeqCst) != 0 {
+                // While a look is on, a block of bytes resized is made anew
+                // and the old one handed back through `dealloc`: one a move
+                // leaves behind is let go like any.
+                // SAFETY: `size` is nonzero and within `isize` (the
+                // caller's contract), and an alignment of 1 is a power of
+                // two; `p` holds `l.size()` bytes and the new block `size`,
+                // apart, and `p` is handed back once.
+                unsafe {
+                    let new = System.alloc_zeroed(Layout::from_size_align_unchecked(size, 1));
+                    if !new.is_null() {
+                        std::ptr::copy_nonoverlapping(p, new, l.size().min(size));
+                        self.dealloc(p, l);
+                    }
+                    return new;
+                }
+            }
+            // SAFETY: the caller's block, layout and size, as `realloc`
+            // takes them; the room added is inside the block it answered.
+            unsafe {
+                let new = System.realloc(p, l, size);
+                if l.align() == 1 && !new.is_null() && size > l.size() {
+                    new.add(l.size()).write_bytes(0, size - l.size());
+                }
+                new
+            }
+        }
+    }
+
+    #[global_allocator]
+    static LOOKING: Looking = Looking;
+
+    /// How many blocks of bytes handed back while `f` ran, on any thread,
+    /// held `secret`: 0 where every holder wiped it as it let it go.
+    pub(crate) fn holding(secret: &[u8], f: impl FnOnce()) -> usize {
+        assert!(
+            (1..=MOST).contains(&secret.len()),
+            "a secret of 1 to 64 bytes"
+        );
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        struct Off;
+        impl Drop for Off {
+            fn drop(&mut self) {
+                LEN.store(0, SeqCst);
+            }
+        }
+        for (a, b) in SOUGHT.iter().zip(secret) {
+            a.store(*b, SeqCst);
+        }
+        FOUND.store(0, SeqCst);
+        LEN.store(secret.len(), SeqCst);
+        let off = Off;
+        f();
+        drop(off);
+        FOUND.load(SeqCst)
+    }
+}
 
 #[cfg(test)]
 mod tests {

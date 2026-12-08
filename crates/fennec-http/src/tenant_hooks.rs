@@ -63,7 +63,7 @@
 //! as it was and its events refused ([`hooks::Hook::delivery`]), its
 //! listings saying it is not armed ([`Store::armed`]).
 
-use crate::crypto::{HmacKey, Secret};
+use crate::crypto::{wipe_text, HmacKey, Secret};
 use crate::hooks::{self, Check, Hook, Scheme, CEILING};
 use crate::http::Request;
 use crate::instance::{self, Binding};
@@ -395,12 +395,23 @@ impl Store {
         }
     }
 
-    /// The sidecar's text for a set of `version`, `json` as exported, bound to `bound`.
-    fn text(bound: Binding, version: u64, json: &str) -> String {
-        format!(
-            "{LAYOUT} {} {} {}\nversion {version:016x}\n{json}\n",
+    /// The sidecar's text for a set of `version`, `json` as exported, bound
+    /// to `bound`: every secret of the set, wiped as it is let go, made in
+    /// one block with room for all of it -- a `format!`'s grew, each block
+    /// it left freed with what it held.
+    fn text(bound: Binding, version: u64, json: &str) -> Secret {
+        use std::fmt::Write;
+        // The head: three numbers of 39 digits at the most (a Windows
+        // binding's), the version's 16 and the words between.
+        let mut text = String::with_capacity(LAYOUT.len() + 160 + json.len());
+        let _ = write!(
+            text,
+            "{LAYOUT} {} {} {}\nversion {version:016x}\n",
             bound.0, bound.1, bound.2
-        )
+        );
+        text.push_str(json);
+        text.push('\n');
+        text.into()
     }
 
     /// Writes `name`'s sidecar beside and renames it into place, synced: a
@@ -594,7 +605,8 @@ impl Store {
         if instance::same(bound, now) {
             return;
         }
-        let text = Self::text(now, set.version, &exported(&set));
+        let json: Secret = exported(&set).into();
+        let text = Self::text(now, set.version, &json);
         match self.write(name, &text) {
             Ok(()) => {
                 if let Some(e) = self.write_map().get_mut(name) {
@@ -687,7 +699,7 @@ impl Store {
         body: &[u8],
         open: u64,
     ) -> Result<u64, Refused> {
-        let given = self.given(hook, &object(body)?, false)?;
+        let given = self.given(hook, &object(body)?.0, false)?;
         let (mut hooks, mut kept) = self.others(name, hook);
         let max_body = self.max_body.load(Ordering::Relaxed);
         let (h, k) = self.made(hook, given, &hooks, now_ms(), max_body, false)?;
@@ -763,7 +775,8 @@ impl Store {
     fn set_of(&self, body: &[u8], max_body: usize) -> Result<Option<Set>, Refused> {
         let mut version = None;
         let mut listed = None;
-        for (k, v) in object(body)? {
+        let parsed = object(body)?;
+        for (k, v) in &parsed.0 {
             match (k.as_str(), v) {
                 ("version", Value::Null) => {}
                 ("version", Value::Text(t)) => {
@@ -786,13 +799,13 @@ impl Store {
         }
         let mut hooks: Vec<Hook> = Vec::new();
         let mut kept = Vec::new();
-        for (hook, v) in listed.unwrap_or_default() {
+        for (hook, v) in listed.into_iter().flatten() {
             let Value::Object(fields) = v else {
                 return Err(Refused(400, format!("hook `{hook}`: an object")));
             };
-            let given = self.given(&hook, &fields, true)?;
+            let given = self.given(hook, fields, true)?;
             let set_ms = given.set_ms.unwrap_or_else(now_ms);
-            let (h, k) = self.made(&hook, given, &hooks, set_ms, max_body, true)?;
+            let (h, k) = self.made(hook, given, &hooks, set_ms, max_body, true)?;
             hooks.push(h);
             kept.push(k);
         }
@@ -1011,11 +1024,31 @@ struct Given {
     set_ms: Option<i64>,
 }
 
-fn object(body: &[u8]) -> Result<Vec<(String, Value)>, Refused> {
+/// A body's or a sidecar's JSON object, parsed: each text in it -- a
+/// hook's secrets among them -- wiped as it is let go, however its reading
+/// ends. Read by reference: a secret a hook keeps is its own copy
+/// ([`Secret`]).
+struct Parsed(Vec<(String, Value)>);
+
+impl Drop for Parsed {
+    fn drop(&mut self) {
+        fn wiped(v: &mut Value) {
+            match v {
+                Value::Text(t) => wipe_text(t),
+                Value::List(items) => items.iter_mut().for_each(wiped),
+                Value::Object(m) => m.iter_mut().for_each(|(_, v)| wiped(v)),
+                _ => {}
+            }
+        }
+        self.0.iter_mut().for_each(|(_, v)| wiped(v));
+    }
+}
+
+fn object(body: &[u8]) -> Result<Parsed, Refused> {
     let text =
         std::str::from_utf8(body).map_err(|_| Refused(400, "the body is not UTF-8".into()))?;
     match fennec_core::json::parse_json(text) {
-        Ok(Value::Object(m)) => Ok(m),
+        Ok(Value::Object(m)) => Ok(Parsed(m)),
         _ => Err(Refused(400, "the body is a JSON object".into())),
     }
 }
@@ -1035,9 +1068,23 @@ fn said_short(name: &str, hook: &str) {
     );
 }
 
-/// `set` as `hook-secrets` answers it, and its sidecar holds it.
+/// `set` as `hook-secrets` answers it, and its sidecar holds it: made in
+/// one block with room for all of it, as a sidecar's text is
+/// ([`Store::text`]), since it holds every secret of the set.
 fn exported(set: &Set) -> String {
-    let mut out = String::from("{\"version\":");
+    // A byte of a text takes six escaped at the most (`\u00XX`); the rest
+    // is words of the layout: an option's name fewer than 32 bytes, a
+    // hook's scheme, brackets and time fewer than 96, the head's 64.
+    let texts = |t: &str| 6 * t.len() + 3;
+    let room = (set.hooks.iter().zip(&set.kept))
+        .map(|(h, k)| {
+            96 + texts(&h.name)
+                + k.secrets.iter().map(|s| texts(s)).sum::<usize>()
+                + k.opts.iter().map(|(_, v)| 32 + texts(v)).sum::<usize>()
+        })
+        .sum::<usize>();
+    let mut out = String::with_capacity(64 + room);
+    out.push_str("{\"version\":");
     push_version(&mut out, Some(set.version));
     out.push_str(",\"hooks\":{");
     for (i, (h, k)) in set.hooks.iter().zip(&set.kept).enumerate() {
@@ -1136,4 +1183,69 @@ pub fn put_away_beside(file: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::freed;
+
+    /// A hook's secret as its sender shows it: 32 bytes or more, so that
+    /// no warning is said of it.
+    const SECRET: &str = "the orders hook's secret, as GitHub shows it";
+
+    /// No block of bytes a node lets go holds a tenant hook's secret: not
+    /// the sidecar's text a hook's `PUT` writes, nor the one a set bound
+    /// to its tenant's file again writes, nor the JSON a set is read from
+    /// at a node's start, nor what a set leaves as the node lets it go --
+    /// each wiped as what holds it drops. Every block of bytes freed while
+    /// each step runs is read ([`freed::holding`]); the sidecar is read
+    /// here between them.
+    #[test]
+    fn no_block_a_node_lets_go_holds_a_hooks_secret() {
+        let dir = std::env::temp_dir().join(format!(
+            "fennec-tenant-hooks-freed-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("acme.fennec");
+        std::fs::write(&file, b"a tenant's file").unwrap();
+        let body =
+            |hook: &str| format!("{{\"scheme\":\"github\",\"secrets\":[\"{SECRET} of {hook}\"]}}");
+        let (orders, refunds) = (body("orders"), body("refunds"));
+        let bound = || {
+            let text = std::fs::read_to_string(dir.join("acme.hooks")).unwrap();
+            text.lines().next().unwrap_or("").to_string()
+        };
+        let held = |f: &dyn Fn()| freed::holding(SECRET.as_bytes(), f);
+
+        let store = Store::open(&dir).unwrap();
+        let mut found = held(&|| {
+            store
+                .put_hook("acme", "orders", orders.as_bytes(), 1)
+                .unwrap();
+            // A second hook: the set before it let go, the first hook's
+            // secret copied into the set after.
+            store
+                .put_hook("acme", "refunds", refunds.as_bytes(), 1)
+                .unwrap();
+        });
+        // The tenant's file is another now, as an image taken makes it: the
+        // set is bound to it again, its sidecar written anew.
+        let before = bound();
+        let new = dir.join("acme.fennec.new");
+        std::fs::write(&new, b"another file").unwrap();
+        std::fs::rename(&new, &file).unwrap();
+        found += held(&|| store.rebind("acme", 1));
+        assert_ne!(bound(), before, "the sidecar was written again");
+        found += freed::holding(SECRET.as_bytes(), move || drop(store));
+        // A node's start: the sidecar read.
+        found += held(&|| {
+            let again = Store::open(&dir).unwrap();
+            assert!(again.armed("acme", "orders") && again.armed("acme", "refunds"));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, 0, "blocks let go holding a hook's secret");
+    }
 }

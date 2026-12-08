@@ -1888,8 +1888,9 @@ pub fn settle_history(
 pub struct Replication {
     /// `None` for a server that keeps its feed for `/_changes` alone
     /// (`--cdc`): no replica is fed. Never an empty token, which an empty
-    /// `Bearer` would match.
-    token: Option<String>,
+    /// `Bearer` would match. Wiped as it is let go: a tenant's is a copy of
+    /// its node's, made at each open and dropped as the tenant closes.
+    token: Option<crate::crypto::Secret>,
     feed: Option<Arc<Feed>>,
     follower: Option<Arc<Follower>>,
     streams: Mutex<Vec<Stream>>,
@@ -1911,7 +1912,7 @@ impl Replication {
         follower: Option<Arc<Follower>>,
     ) -> Arc<Replication> {
         Arc::new(Replication {
-            token: token.filter(|t| !t.is_empty()),
+            token: token.filter(|t| !t.is_empty()).map(Into::into),
             feed,
             follower,
             streams: Mutex::new(Vec::new()),

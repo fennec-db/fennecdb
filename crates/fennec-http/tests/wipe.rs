@@ -1,22 +1,25 @@
 //! A secret's bytes are gone from the block that held it by the time the
 //! allocator takes the block back (`crypto::wipe`): what a hash, an HMAC
-//! key, a sealing key, a secret held as text and a follower's token leave
-//! in their blocks as they are dropped, every byte of each written. An allocator
-//! of this binary's own copies a block out as it is handed back, before the
-//! system frees it: the one place a freed block may be read.
+//! key, a sealing key, a secret held as text, a follower's token and a
+//! server's replication token leave in their blocks as they are dropped,
+//! every byte of each written. An allocator of this binary's own copies a
+//! block out as it is handed back, before the system frees it: the one
+//! place a freed block may be read. (The lib tests' allocator,
+//! `crypto::freed`, searches every block of bytes let go instead, for what
+//! a path leaves behind: a tenant hook's secrets.)
 //!
 //! What it holds is that each holder wipes at all: a `Drop` taken away, or
 //! a holder keeping its secret in a plain `String`, fails its case in any
 //! build. Not that the optimizer kept the stores: no test inside the
 //! program sees a dead store go, since the read that looks at the block is
 //! what makes a store before it live. With `wipe`'s volatile stores made
-//! plain ones every case passes here in a release build too; a release
-//! build's machine code, read with the system's allocator, has no plain
-//! store left before the free and every volatile one
-//! (docs/design/security.md#secrets-wiped-from-memory).
+//! plain ones every case passes here in a release build too, and the
+//! machine code keeps them as well while `wipe` and the drops are out of
+//! line: the volatile stores are what keeps them whatever the compiler
+//! inlines (docs/design/security.md#secrets-wiped-from-memory).
 
 use fennec_http::crypto::{HmacKey, Secret, Sha256};
-use fennec_http::replication::Upstream;
+use fennec_http::replication::{Replication, Upstream};
 use fennec_http::seal::Key;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -153,5 +156,17 @@ fn a_followers_token_is_wiped_as_it_drops() {
     let at = token.as_ptr();
     let upstream = Upstream::new("http://127.0.0.1:1", token).unwrap();
     let seen = freed(at, move || drop(upstream));
+    assert!(!seen.is_empty() && zeros(&seen), "{seen:02x?}");
+}
+
+/// A server's replication token is a [`Secret`]: a tenant's is a copy of
+/// its node's, made at each open and wiped as the tenant's replication is
+/// let go -- closed, moved or evicted.
+#[test]
+fn a_replication_token_is_wiped_as_it_drops() {
+    let token = String::from("a node's replication token, of thirty-two bytes and more");
+    let at = token.as_ptr();
+    let repl = Replication::new(Some(token), None, None);
+    let seen = freed(at, move || drop(repl));
     assert!(!seen.is_empty() && zeros(&seen), "{seen:02x?}");
 }
