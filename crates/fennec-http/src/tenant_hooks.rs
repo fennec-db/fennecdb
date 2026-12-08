@@ -781,7 +781,7 @@ impl Store {
                 ("version", Value::Null) => {}
                 ("version", Value::Text(t)) => {
                     version = Some(
-                        u64::from_str_radix(&t, 16)
+                        u64::from_str_radix(t, 16)
                             .ok()
                             .filter(|v| *v != 0 && t.len() == 16)
                             .ok_or_else(|| Refused(400, "`version` is 16 hex digits".into()))?,

@@ -912,11 +912,11 @@ release profile), `wipe` inlined into every drop, made an `HmacKey`'s drop
 the free alone with plain stores, and with these its 28 stores of eight
 bytes and then the free. Out of line as `wipe` and the drops are now
 (*What it weighs*), a release build keeps plain stores too: a review made
-them plain and read `Sha256`'s drop, `wipe` and `HmacKey::new` (aarch64,
-LTO), every store there, as it kept the loops a sealing key's and a text's
-drop make -- a `memset` for the middle, bytes at the ends. Nothing promises
-that of the next compiler, nor of what it chooses to inline: the volatile
-stores are what holds it. The fence keeps none of them by itself: with
+them plain and found every store still in `Sha256`'s drop, `wipe` and
+`HmacKey::new` (aarch64, LTO), as the first build had kept the loops a
+sealing key's and a text's drop make -- a `memset` for the middle, bytes at
+the ends. Nothing promises that of the next compiler, nor of what it
+chooses to inline: the volatile stores are what holds it. The fence keeps none of them by itself: with
 plain stores and the fence, the drop of a 32-byte key in a program of its
 own was the free alone as well. Wiped through it:
 
