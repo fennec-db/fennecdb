@@ -1231,7 +1231,7 @@ tests' and examples'), with the allows each crate's table row counts:
 |---|---|---|---|
 | fennec-core | 99, 4, 7 | 19, 14, 5 | 34 |
 | fennec-ffi | 87, 33, 0 | 52, 0, 0 | 1 (root) |
-| fennec-http | 36, 2, 0 | 25, 11, 2 | 14 |
+| fennec-http | 47, 7, 1 | 28, 13, 3 | 17 |
 | fennec-wasm | 27, 7, 0 | 0 | 1 (root) |
 | fennec-fuzz | 19, 8, 1 | 0 | 5 |
 | fennec-server | 10, 0, 0 | 13, 0, 0 | 3 |
@@ -1243,8 +1243,8 @@ tests' and examples'), with the allows each crate's table row counts:
 | fennec-wire | 3, 0, 0 | 2, 0, 0 | 2 |
 | fennec-ql, fennec-tls | 0 (forbidden) | 0 | 0 |
 
-442 blocks, 90 `unsafe fn`s and 17 `unsafe impl`s in all; the blocks and
-impls are the 459 `tools/lints_check.py` holds to their comments. The
+456 blocks, 97 `unsafe fn`s and 19 `unsafe impl`s in all; the blocks and
+impls are the 475 `tools/lints_check.py` holds to their comments. The
 places allowed (`python3 tools/unsafe_count.py --list` prints each with its
 comment): whole files -- fennec-core's `fs.rs`, `fs/release.rs`,
 `fs/windows.rs`, `fs/windows/map.rs`, `cache.rs` and
@@ -1261,8 +1261,10 @@ tops` and `mod halves`, and `vector.rs`'s `dot`, `l2_sq`, `prefetch`,
 `dots4`, `l2s4`, `dots4_hf`, `l2s4_hf`, `distance_hf`, `distance_hh`,
 `dot_i8`, `l2_i8`, `row` and `fill_restored`; fennec-abi's two `mod
 record`s (Unix's, Windows'); fennec-http's `accept.rs` `widen`,
-`open_files` and `ended`, `conn.rs`'s `shut_reading`, `lease.rs`'s `mod
-boot` and its test of it, `replication.rs`'s `OnceBox` and its `Drop`, and
+`open_files` and `ended`, `conn.rs`'s `shut_reading`, `crypto.rs`'s
+`wiped` (a secret's wipe) and the lib tests' allocator `mod freed`,
+`lease.rs`'s `mod boot` and its test of it, `seal.rs`'s test of a file's
+frames dropped in place, `replication.rs`'s `OnceBox` and its `Drop`, and
 a Windows test of `tenants.rs`; fennec-shard's `upstream.rs` `shut`,
 `peek_now`, `answered_or_gone`, `readable`, `zeroed` and a test's `deaf`;
 fennec-wire's `proto.rs` `zeroed` and a test's `fixed_buffer`;

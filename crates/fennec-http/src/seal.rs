@@ -844,6 +844,9 @@ mod tests {
     /// version 1 file's the key itself: dropped in place, their `key` is
     /// read back where the drop left it. Read alone: the frames' kind
     /// leaves bytes beside it unwritten (`tests/wipe.rs` reads whole blocks).
+    // A value dropped in place and its field read back where the drop
+    // left it.
+    #[allow(unsafe_code)]
     #[test]
     fn frames_wipe_their_key_as_they_drop() {
         let mut slot = std::mem::MaybeUninit::new(Frames::v1(&key(0x5a)));

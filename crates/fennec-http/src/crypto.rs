@@ -345,6 +345,9 @@ pub fn wipe<W: Word>(words: &mut [W]) {
 /// [`wipe`]'s body, which a hash's drop inlines: there it is 14 stores of
 /// eight bytes, where four calls of `wipe` added 111 instructions to a
 /// 64-byte hash's 6 642, 224 to a MAC's 10 201 and 3.5% to PBKDF2.
+// A wipe: volatile stores into the words it is handed, which the
+// optimizer may not drop as dead.
+#[allow(unsafe_code)]
 #[inline(always)]
 fn wiped<W: Word>(words: &mut [W]) {
     // SAFETY: `align_to_mut` asks that the middle's bytes be `u64`s and
@@ -1024,6 +1027,9 @@ mod os;
 /// the room a `realloc` adds to one zeroed too, so that each byte read was
 /// written: a byte never written is no value to read, nor a struct's
 /// padding, which a block of another type holds.
+// The lib tests' allocator: a `GlobalAlloc` over `System`'s that reads
+// each block of bytes handed back.
+#[allow(unsafe_code)]
 #[cfg(test)]
 pub(crate) mod freed {
     use std::alloc::{GlobalAlloc, Layout, System};
