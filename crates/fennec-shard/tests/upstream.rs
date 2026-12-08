@@ -297,7 +297,7 @@ fn setup_in(tag: &str, idle_timeout: Option<Duration>, reset: bool, front: Front
         let (addr, token) = (relay.addr.clone(), "adm".to_string());
         let placed = Node {
             addr,
-            token,
+            token: token.into(),
             region: region.unwrap_or_default().to_string(),
             ..Node::default()
         };

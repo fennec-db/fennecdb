@@ -53,6 +53,26 @@ impl Default for Sha256 {
     }
 }
 
+/// A hash's state, wiped as it is dropped ([`wipe`]), every byte of it:
+/// what it was fed may be a secret -- an HMAC key's padded block, after
+/// which `h` is as good as the key ([`HmacKey`]), a password, SCRAM's
+/// client key -- and `buf` keeps a last block's bytes past `finish`. Every
+/// hash's, whatever it hashed, as `ct_eq` takes every comparison of a
+/// secret: a rule with no exceptions is one nobody has to weigh. Fourteen
+/// stores of eight bytes beside a block's 64 rounds, made in one function
+/// every drop calls: inlined, the wipes of the states a value holds grew
+/// each place it is dropped, the server by kilobytes (`Drop` of `Secret`,
+/// `seal::Key` and `seal::Frames` the same).
+impl Drop for Sha256 {
+    #[inline(never)]
+    fn drop(&mut self) {
+        wiped(&mut self.h);
+        wiped(&mut self.buf);
+        wiped(core::slice::from_mut(&mut self.len));
+        wiped(core::slice::from_mut(&mut self.total));
+    }
+}
+
 impl Sha256 {
     pub fn new() -> Sha256 {
         Sha256 {
@@ -173,6 +193,11 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; SHA256_LEN] {
 /// in 0.73-0.78 us, where the HMAC alone took 1.28-1.36 with the key's
 /// blocks hashed each time (`make shard-bench ARGS=latency`'s `entry`
 /// part).
+///
+/// Its two states are as good as the key -- whoever holds them MACs any
+/// message -- and are wiped as they drop (`Sha256`'s `Drop`): a clone's
+/// too, and the copies [`HmacKey::mac`] hashes on, each a `Sha256` of its
+/// own.
 #[derive(Clone)]
 pub struct HmacKey {
     inner: Sha256,
@@ -183,7 +208,9 @@ impl HmacKey {
     pub fn new(key: &[u8]) -> HmacKey {
         let mut k = [0u8; BLOCK];
         if key.len() > BLOCK {
-            k[..SHA256_LEN].copy_from_slice(&sha256(key));
+            let mut digest = sha256(key);
+            k[..SHA256_LEN].copy_from_slice(&digest);
+            wipe(&mut digest);
         } else {
             k[..key.len()].copy_from_slice(key);
         }
@@ -197,6 +224,11 @@ impl HmacKey {
         inner.update(&ipad);
         let mut outer = Sha256::new();
         outer.update(&opad);
+        // The key and its padded blocks, which no MAC reads again: the two
+        // states hold what one needs.
+        wipe(&mut k);
+        wipe(&mut ipad);
+        wipe(&mut opad);
         HmacKey { inner, outer }
     }
 
@@ -226,6 +258,9 @@ pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iters: u32) -> [u8; SHA256_LE
             out[i] ^= u[i];
         }
     }
+    // The last round's MAC, from which every later one follows: wiped, as
+    // the password's key is as it drops. `out` is the caller's to wipe.
+    wipe(&mut u);
     out
 }
 
@@ -251,6 +286,146 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
         d |= x ^ y;
     }
     core::hint::black_box(d) == 0
+}
+
+// -------------------------------------------------------------------- wiping
+
+/// What [`wipe`] zeros: an unsigned integer, every bit pattern of which is
+/// a value and none of which is padding, so that a run of them may be
+/// written as `u64`s. Sealed: a type with a pattern that is no value
+/// (`bool`, `char`, a reference) is not one.
+pub trait Word: Copy + word::Sealed {
+    const ZERO: Self;
+}
+
+mod word {
+    pub trait Sealed {}
+    impl Sealed for u8 {}
+    impl Sealed for u32 {}
+    impl Sealed for u64 {}
+    impl Sealed for usize {}
+}
+
+impl Word for u8 {
+    const ZERO: u8 = 0;
+}
+impl Word for u32 {
+    const ZERO: u32 = 0;
+}
+impl Word for u64 {
+    const ZERO: u64 = 0;
+}
+impl Word for usize {
+    const ZERO: usize = 0;
+}
+
+/// Overwrites `words` with zeros as what holds a secret lets it go -- a
+/// key, a token, a hook's secret, a step of a derivation -- so that a core
+/// dump, a page swapped out or a block the allocator hands out again does
+/// not carry it on: how every crate wipes a secret (the `zeroize` pattern,
+/// written here: no dependency). Volatile stores, which the optimizer must
+/// make as written, where plain ones to a block about to be freed, or to a
+/// value nothing reads again, are dead stores it may drop: the first build
+/// of this, the wipe inlined into each drop, made an `HmacKey`'s drop the
+/// free alone with plain ones and its 28 stores of eight bytes with these.
+/// Out of line as it is now, plain ones are kept too, which nothing
+/// promises of the next compiler or of what it inlines
+/// (docs/design/security.md). Then a compiler fence, so that none is moved
+/// past what frees the memory. A `u64` at a time where the run is aligned
+/// to one, a word at a time at its ends.
+///
+/// Out of line: inlined, its alignment's arithmetic and loops at each
+/// place a function wipes a buffer grew the server by 1 664 bytes of code.
+/// `Sha256`'s drop alone takes the body inlined ([`wiped`]).
+#[inline(never)]
+pub fn wipe<W: Word>(words: &mut [W]) {
+    wiped(words)
+}
+
+/// [`wipe`]'s body, which a hash's drop inlines: there it is 14 stores of
+/// eight bytes, where four calls of `wipe` added 111 instructions to a
+/// 64-byte hash's 6 642, 224 to a MAC's 10 201 and 3.5% to PBKDF2.
+#[inline(always)]
+fn wiped<W: Word>(words: &mut [W]) {
+    // SAFETY: `align_to_mut` asks that the middle's bytes be `u64`s and
+    // that what is written there leave `W`s: every bit pattern is a `u64`,
+    // and a `W` (`u8`, `u32`, `u64` or `usize`, sealed) has no padding and
+    // no pattern that is no value.
+    let (head, middle, tail) = unsafe { words.align_to_mut::<u64>() };
+    for w in middle {
+        // SAFETY: `w` is a `&mut u64`: valid for a write, and aligned.
+        unsafe { core::ptr::write_volatile(w, 0) };
+    }
+    for w in head.iter_mut().chain(tail) {
+        // SAFETY: `w` is a `&mut W`: valid for a write, and aligned.
+        unsafe { core::ptr::write_volatile(w, W::ZERO) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// A text's bytes wiped ([`wipe`]) and the text left empty: a secret held
+/// as a `String`, as its holder lets it go. Its whole capacity: a text cut
+/// short in place (`truncate`) keeps what it held past its length.
+#[inline(never)]
+pub fn wipe_text(text: &mut String) {
+    let mut bytes = core::mem::take(text).into_bytes();
+    bytes.resize(bytes.capacity(), 0);
+    wipe(&mut bytes);
+}
+
+/// A secret held as text -- a node's admin token, the token a replica
+/// shows its primary, a hook's secret -- wiped as it is dropped
+/// ([`wipe_text`]), a clone's as the clone is. What it holds is read as a
+/// `str` (`Deref`), never shown: `Debug` writes `Secret(..)`, and no
+/// `Display` is there to put it in a log line by mistake. Two are equal by
+/// [`ct_eq`].
+#[derive(Clone, Default)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Secret {
+    fn from(text: String) -> Secret {
+        Secret(text)
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(text: &str) -> Secret {
+        Secret(text.to_string())
+    }
+}
+
+impl core::ops::Deref for Secret {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq for Secret {
+    fn eq(&self, other: &Secret) -> bool {
+        ct_eq(self.0.as_bytes(), other.0.as_bytes())
+    }
+}
+
+impl Eq for Secret {}
+
+impl core::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+impl Drop for Secret {
+    #[inline(never)]
+    fn drop(&mut self) {
+        wipe_text(&mut self.0);
+    }
 }
 
 // -------------------------------------------------------------------- base64
@@ -283,7 +458,18 @@ pub fn b64_encode(data: &[u8]) -> String {
 }
 
 pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    decode64(s, b'+', b'/')
+}
+
+/// base64 in the alphabet whose last two digits are `d62` and `d63`. What
+/// it decodes may be a key (a JWKS's `k`, a hook's `whsec_` secret): the
+/// bytes are made in a block with room for all of them, so none is freed
+/// with part of one as it grows, and wiped where the text is refused
+/// half-way.
+fn decode64(s: &str, d62: u8, d63: u8) -> Option<Vec<u8>> {
+    // Four digits make three bytes, and the one, two or three after them
+    // two at the most.
+    let mut out = Vec::with_capacity(s.len() / 4 * 3 + 2);
     let mut acc = 0u32;
     let mut bits = 0u32;
     for c in s.bytes() {
@@ -294,9 +480,12 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
             b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
+            _ if c == d62 => 62,
+            _ if c == d63 => 63,
+            _ => {
+                wipe(&mut out);
+                return None;
+            }
         } as u32;
         acc = (acc << 6) | v;
         bits += 6;
@@ -322,7 +511,10 @@ pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
     if s.contains(['+', '/', '=']) {
         return None;
     }
-    b64_decode(&s.replace('-', "+").replace('_', "/"))
+    // In its own alphabet, where the standard one's text was made first:
+    // two copies of a JWKS's key freed as they were, and two blocks a
+    // token's part.
+    decode64(s, b'-', b'_')
 }
 
 // -------------------------------------------------------- ChaCha20-Poly1305
@@ -818,6 +1010,149 @@ impl RsaKey {
 #[cfg(windows)]
 #[path = "crypto/windows.rs"]
 mod os;
+
+/// The lib tests' allocator: `System`'s, which, while a test looks for a
+/// secret ([`freed::holding`]), searches each block of bytes handed back --
+/// freed, or left behind by a `realloc` that moved what it held -- for the
+/// secret's bytes before the system has the block again. It reads what a
+/// holder leaves in every block it lets go, wherever in the code the block
+/// was made, where `tests/wipe.rs` reads the one block a case names: a
+/// sidecar's text, a parsed body's, a text grown past its room.
+///
+/// Only a block of bytes is read (aligned to one: a `String`'s, a
+/// `Vec<u8>`'s, where a secret's bytes are), and every one is made zeroed,
+/// the room a `realloc` adds to one zeroed too, so that each byte read was
+/// written: a byte never written is no value to read, nor a struct's
+/// padding, which a block of another type holds.
+#[cfg(test)]
+pub(crate) mod freed {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
+    use std::sync::Mutex;
+
+    /// The longest secret looked for.
+    const MOST: usize = 64;
+    static SOUGHT: [AtomicU8; MOST] = [const { AtomicU8::new(0) }; MOST];
+    /// The length of the secret looked for, 0 while none is.
+    static LEN: AtomicUsize = AtomicUsize::new(0);
+    /// The blocks handed back holding it since the look began.
+    static FOUND: AtomicUsize = AtomicUsize::new(0);
+    /// One look at a time: the allocator is the process's.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    struct Looking;
+
+    /// Counts the block at `p` of `l` if it is one of bytes holding the
+    /// secret looked for.
+    ///
+    /// # Safety
+    ///
+    /// `p` is a block of `l` this allocator made, not yet handed back.
+    unsafe fn look(p: *const u8, l: Layout) {
+        let n = LEN.load(SeqCst);
+        if n == 0 || l.align() != 1 || l.size() < n {
+            return;
+        }
+        let mut sought = [0u8; MOST];
+        for (s, a) in sought.iter_mut().zip(&SOUGHT).take(n) {
+            *s = a.load(SeqCst);
+        }
+        // SAFETY: `p` is a live block of `l.size()` bytes (the caller's),
+        // each written: zeroed as it was made and as it grew (`alloc`,
+        // `realloc`), whatever was written over that since.
+        let block = unsafe { std::slice::from_raw_parts(p, l.size()) };
+        if block.windows(n).any(|w| w == &sought[..n]) {
+            FOUND.fetch_add(1, SeqCst);
+        }
+    }
+
+    // SAFETY: every block is `System`'s, made, resized and freed with the
+    // layout the caller gives, as `GlobalAlloc` asks; a block is read and
+    // copied inside its size before it is freed.
+    unsafe impl GlobalAlloc for Looking {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            // SAFETY: `l` is the caller's, of a nonzero size.
+            unsafe {
+                if l.align() == 1 {
+                    System.alloc_zeroed(l)
+                } else {
+                    System.alloc(l)
+                }
+            }
+        }
+
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+            // SAFETY: `l` is the caller's, of a nonzero size.
+            unsafe { System.alloc_zeroed(l) }
+        }
+
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            // SAFETY: `p` is a block this allocator made with `l`, handed
+            // back by the caller: read before `System` frees it.
+            unsafe {
+                look(p, l);
+                System.dealloc(p, l)
+            }
+        }
+
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+            if l.align() == 1 && LEN.load(SeqCst) != 0 {
+                // While a look is on, a block of bytes resized is made anew
+                // and the old one handed back through `dealloc`: one a move
+                // leaves behind is let go like any.
+                // SAFETY: `size` is nonzero and within `isize` (the
+                // caller's contract), and an alignment of 1 is a power of
+                // two; `p` holds `l.size()` bytes and the new block `size`,
+                // apart, and `p` is handed back once.
+                unsafe {
+                    let new = System.alloc_zeroed(Layout::from_size_align_unchecked(size, 1));
+                    if !new.is_null() {
+                        std::ptr::copy_nonoverlapping(p, new, l.size().min(size));
+                        self.dealloc(p, l);
+                    }
+                    return new;
+                }
+            }
+            // SAFETY: the caller's block, layout and size, as `realloc`
+            // takes them; the room added is inside the block it answered.
+            unsafe {
+                let new = System.realloc(p, l, size);
+                if l.align() == 1 && !new.is_null() && size > l.size() {
+                    new.add(l.size()).write_bytes(0, size - l.size());
+                }
+                new
+            }
+        }
+    }
+
+    #[global_allocator]
+    static LOOKING: Looking = Looking;
+
+    /// How many blocks of bytes handed back while `f` ran, on any thread,
+    /// held `secret`: 0 where every holder wiped it as it let it go.
+    pub(crate) fn holding(secret: &[u8], f: impl FnOnce()) -> usize {
+        assert!(
+            (1..=MOST).contains(&secret.len()),
+            "a secret of 1 to 64 bytes"
+        );
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        struct Off;
+        impl Drop for Off {
+            fn drop(&mut self) {
+                LEN.store(0, SeqCst);
+            }
+        }
+        for (a, b) in SOUGHT.iter().zip(secret) {
+            a.store(*b, SeqCst);
+        }
+        FOUND.store(0, SeqCst);
+        LEN.store(secret.len(), SeqCst);
+        let off = Off;
+        f();
+        drop(off);
+        FOUND.load(SeqCst)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1326,6 +1661,46 @@ mod tests {
             ran += 1;
         }
         assert_eq!(ran, 1);
+    }
+
+    /// `wipe` zeros the run it is given, every byte of it, at every
+    /// offset and length -- the bytes before an aligned `u64`, the `u64`s,
+    /// the bytes after -- and nothing beside it; and a run of `u32`s.
+    #[test]
+    fn wipe_zeros_the_run_it_is_given_and_nothing_beside() {
+        for at in 0..9 {
+            for len in 0..41 {
+                let mut buf = [0xa5u8; 64];
+                wipe(&mut buf[at..at + len]);
+                for (i, b) in buf.iter().enumerate() {
+                    let inside = (at..at + len).contains(&i);
+                    assert_eq!(
+                        *b,
+                        if inside { 0 } else { 0xa5 },
+                        "at {at} len {len} byte {i}"
+                    );
+                }
+            }
+        }
+        let mut words = [u32::MAX; 9];
+        wipe(&mut words[1..8]);
+        assert_eq!(words, [u32::MAX, 0, 0, 0, 0, 0, 0, 0, u32::MAX]);
+        let mut text = String::from("a token");
+        text.truncate(3);
+        wipe_text(&mut text);
+        assert!(text.is_empty());
+    }
+
+    /// A `Secret` shows nothing of itself, is equal to one of the same
+    /// bytes alone, and reads as its text.
+    #[test]
+    fn a_secret_shows_nothing_and_reads_as_its_text() {
+        let s = Secret::from("a token");
+        assert_eq!(format!("{s:?}"), "Secret(..)");
+        assert!(s == Secret::from("a token") && s == s.clone());
+        assert!(s != Secret::from("a tokem") && s != Secret::from("a toke"));
+        assert_eq!(s.as_str(), "a token");
+        assert_eq!(&*s, "a token");
     }
 
     /// `ct_eq` answers as `==` does, whatever the lengths and wherever the

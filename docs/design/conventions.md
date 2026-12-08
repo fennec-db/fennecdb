@@ -1430,7 +1430,9 @@ both legs run on any host, CI's x86-64 runner and a Mac alike:
   caller hands beside the JSON; fennec-wasm's exports, called natively as a
   page calls them, each buffer `fennec_alloc`'s own
   (`a_pages_buffers_go_through_the_exports`, whose loads adopt an image's
-  index, `store::adopt_shares`); and fennec-ffi's C ABI, each function at
+  index, `store::adopt_shares`); fennec-http's wipe, its run of `u64`s and
+  each holder's drop (`--lib` and `--test wipe`, the tests named `wipe`);
+  and fennec-ffi's C ABI, each function at
   its edges (`tests/bounds.rs`, as under ASan), `fennec_open` at what it
   refuses before it opens a file.
 - **aarch64-unknown-linux-gnu**, built with `-Ctarget-feature=+crc`:
@@ -1450,8 +1452,8 @@ no clock, no variable of the machine's -- but fennec-ffi's, which see the
 clock (`-Zmiri-disable-isolation`): the native library asks the time a
 schema is compared at.
 
-*What it reaches*, of the 459 `unsafe` blocks and impls `tools/lints_check.py`
-counts, 284 outside tests, examples, benchmarks and the fuzzer, found as
+*What it reaches*, of the 475 `unsafe` blocks and impls `tools/lints_check.py`
+counts, 287 outside tests, examples, benchmarks and the fuzzer, found as
 the sanitized tests' sites were, by a probe never committed (each site
 said its number the first time a process reached it):
 
@@ -1467,6 +1469,7 @@ said its number the first time a process reached it):
 | fennec-ffi `lib.rs` | 32 | 31. Not `fennec_open`'s write of its handle, which follows an open: the file is locked (`F_SETLK`) and mapped. Its read of the path and its write of the answer are reached by what it refuses first. |
 | fennec-ffi `jni.rs` | 55 | 12, by its unit tests over a function table of their own. The rest need a JVM. |
 | fennec-abi `lock.rs` | 8 | 0: `fcntl`, `flock`, kernel32. |
+| fennec-http `crypto.rs` | 3 | 3: `wipe`'s view of a run as `u64`s and its two volatile stores (`crypto::wiped`), at every offset and length (`crypto::tests::wipe_zeros_the_run_it_is_given_and_nothing_beside`), through a file's frames dropped in place (`seal::tests::frames_wipe_their_key_as_they_drop`) and through each holder's drop, read back by `tests/wipe.rs`'s own allocator, whose first form read a block's unwritten bytes, which Miri refused. |
 | fennec-http, fennec-server, fennec-shard, fennec-wire, fennec-import, the shell | 61 | 0: sockets, `poll`, `getrandom`, signals, ACLs, the user switch. Seven call nothing outside Rust and are not run either: the box a feed sets once and reads with no lock (`OnceBox` in `fennec-http/src/replication.rs`, three), in a crate the run does not take, and the buffer a message's or an answer's length allocates (`zeroed` in `fennec-wire/src/proto.rs` and `fennec-shard/src/upstream.rs`), whose one test each builds 20 MiB a byte at a time and asks the allocator for a gibibyte or a petabyte, which an interpreter would take. |
 
 *What it leaves out* is named in `tools/miri.sh`, each test with its

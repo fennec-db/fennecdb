@@ -729,7 +729,7 @@ fn open(upstream: &Upstream, places: &str) -> io::Result<Receiver> {
         "POST /_replication/tenants?sums=1 HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n\
          Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
         crate::dial::authority(&upstream.addr),
-        upstream.token,
+        upstream.token.as_str(),
         places.len()
     );
     // Head and body in one write: over TLS, one plaintext.

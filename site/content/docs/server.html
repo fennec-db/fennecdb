@@ -196,7 +196,12 @@ proxy was reached by:</p>
 
 <details class="deep"><summary>Tokens, JWTs and the audit log</summary>
 <p><code>--http-token</code> is the server's own token: whoever sends it reads
-and writes everything. The comparison is constant time. Listening on a
+and writes everything. The comparison is constant time. A key or a secret
+the server keeps past a request -- an HS256 secret, a sealing key, a
+webhook's secret, a token for another node -- is overwritten with zeros as
+the server lets it go, so the memory it frees holds none of them; one still
+held is in the process's memory as the data is, which swap and a core dump
+reach. Listening on a
 non-loopback address with no token is refused outright; it can be opened
 deliberately with <code>--insecure</code>.</p>
 

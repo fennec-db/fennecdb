@@ -103,13 +103,23 @@ fn corrupt(msg: &str) -> io::Error {
 /// under the file's key, makes no key.
 pub const FILE_KEYS: &[u8] = b"fennecdb sealed file keys, version 3";
 
-/// A 256-bit key, and what version 3 files' keys are made under.
+/// A 256-bit key, and what version 3 files' keys are made under. Both
+/// wiped as it is dropped ([`crypto::wipe`]), a clone's too: an archiver's,
+/// a backup's and a node's archive each hold one.
 #[derive(Clone)]
 pub struct Key {
     /// The key itself: versions 1 and 2 sealed their frames under it.
     raw: [u8; 32],
     /// What version 3 files' keys are made under ([`FILE_KEYS`]).
     files: [u8; 32],
+}
+
+impl Drop for Key {
+    #[inline(never)]
+    fn drop(&mut self) {
+        crypto::wipe(&mut self.raw);
+        crypto::wipe(&mut self.files);
+    }
 }
 
 /// A version 3 file's own key, from its id.
@@ -129,8 +139,10 @@ impl Key {
     /// whoever reads the key opens every archive and backup it sealed, and
     /// seals files that open as theirs.
     pub fn from_file(path: &Path) -> io::Result<Key> {
-        let text = std::fs::read_to_string(path)?;
-        let key = Key::from_hex(text.trim()).ok_or_else(|| {
+        let mut text = std::fs::read_to_string(path)?;
+        let key = Key::from_hex(text.trim());
+        crypto::wipe_text(&mut text);
+        let key = key.ok_or_else(|| {
             corrupt(&format!(
                 "{}: a key is 64 hexadecimal digits (`fennec key` writes one)",
                 path.display()
@@ -147,17 +159,31 @@ impl Key {
             return None;
         }
         let mut k = [0u8; 32];
-        for (i, b) in k.iter_mut().enumerate() {
-            *b = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
-        }
-        Some(Key::of(k))
+        let read = k.iter_mut().enumerate().all(|(i, b)| {
+            let digits = text.get(i * 2..i * 2 + 2);
+            (digits.and_then(|d| u8::from_str_radix(d, 16).ok()))
+                .map(|v| *b = v)
+                .is_some()
+        });
+        let key = read.then(|| Key::of(k));
+        crypto::wipe(&mut k);
+        key
     }
 
     /// A new key from the system's randomness, as hexadecimal; `None`
     /// without it.
     pub fn generate() -> Option<String> {
-        let k = crypto::system_random(32)?;
-        Some(k.iter().map(|b| format!("{b:02x}")).collect())
+        let mut k = crypto::system_random(32)?;
+        // Written into one text, never a `format!` a byte: each would be a
+        // block freed with a byte of the key in it.
+        let mut hex = String::with_capacity(64);
+        for b in &k {
+            for d in [b >> 4, b & 15] {
+                hex.push(char::from_digit(u32::from(d), 16).unwrap_or('0'));
+            }
+        }
+        crypto::wipe(&mut k);
+        Some(hex)
     }
 }
 
@@ -325,9 +351,18 @@ impl Binding {
 /// and its place.
 #[derive(Clone)]
 pub struct Frames {
+    /// Wiped as it is dropped, a clone's too: a version 3 file's own key,
+    /// or in versions 1 and 2 the key itself.
     key: [u8; 32],
     kind: Kind,
     index: u64,
+}
+
+impl Drop for Frames {
+    #[inline(never)]
+    fn drop(&mut self) {
+        crypto::wipe(&mut self.key);
+    }
 }
 
 #[derive(Clone)]
@@ -803,6 +838,24 @@ mod tests {
 
     fn key(b: u8) -> Key {
         Key::of([b; 32])
+    }
+
+    /// A file's frames wipe the key they seal under as they drop -- in a
+    /// version 1 file's the key itself: dropped in place, their `key` is
+    /// read back where the drop left it. Read alone: the frames' kind
+    /// leaves bytes beside it unwritten (`tests/wipe.rs` reads whole blocks).
+    #[test]
+    fn frames_wipe_their_key_as_they_drop() {
+        let mut slot = std::mem::MaybeUninit::new(Frames::v1(&key(0x5a)));
+        let at = slot.as_mut_ptr();
+        // SAFETY: `slot` holds a `Frames`, dropped once here and never used
+        // as one after.
+        unsafe { std::ptr::drop_in_place(at) };
+        // SAFETY: `key` is a field of the value `slot` held, its 32 bytes
+        // written as the value was made and again by its drop's wipe, read
+        // through no reference where the drop left them.
+        let left = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*at).key)) };
+        assert_eq!(left, [0; 32]);
     }
 
     fn hex(s: &str) -> Vec<u8> {

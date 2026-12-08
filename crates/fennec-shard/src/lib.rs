@@ -787,8 +787,8 @@ const SILENT_ASKED_AGAIN: u64 = 1;
 /// node said last of its data token ([`Router::open_node`]).
 pub(crate) struct Marked {
     /// The admin token the marks were made from: a node given another is
-    /// marked again.
-    token: String,
+    /// marked again. Wiped as it is let go.
+    token: fennec_http::crypto::Secret,
     past: Arc<str>,
     local: Arc<str>,
     /// [`OPEN_UNKNOWN`], or the second of [`open_clock`] the node was asked
@@ -807,7 +807,7 @@ impl Marked {
     fn new(token: &str) -> Marked {
         let marks = fennec_http::audit::router_marks(token);
         Marked {
-            token: token.to_string(),
+            token: token.into(),
             past: marks.past.into(),
             local: marks.local.into(),
             open: std::sync::atomic::AtomicU64::new(OPEN_UNKNOWN),
@@ -6570,7 +6570,7 @@ impl Router {
         // image the same.
         let mut bytes = 0;
         let mut put = || -> Outcome<std::io::Result<(u16, Vec<u8>)>> {
-            let bearer = format!("Bearer {}", src.token);
+            let bearer = format!("Bearer {}", src.token.as_str());
             let asked = [("Authorization", bearer.as_str())];
             let image = match self.pool.send(&src.addr, "GET", &file, &asked, b"") {
                 Ok(a) if a.status == 200 => a.body_reader(),
