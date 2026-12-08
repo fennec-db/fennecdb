@@ -994,7 +994,11 @@ HS256 token's first check, whose key it no longer makes (5 866
 instructions fewer: 10 250 against `hmac_sha256`'s 16 116 before); a token
 checked once is found by its text after (`Access::verified`). End to end
 against main, `make instr-compare EXAMPLE=rows MODES=scoped,token` (8
-identities a build, 7 rounds, aarch64): END_TO_END.
+identities a build, 7 rounds, aarch64): a read under a scoped HS256
+token, one of 1 000 subjects in turn, 30 516 instructions against 30 495
+(+0.07%, inside 2 SE, ±146), and one under the server's token 24 946
+against 24 904 (+0.17%, inside 2 SE, ±69): the allocator's draw, nothing
+a request pays.
 
 *What it weighs*: fennec-server's code 3 168 bytes more for x86-64 and the
 stripped file 4 120 (`make size-report BASE=origin/main BIN=fennec-server
