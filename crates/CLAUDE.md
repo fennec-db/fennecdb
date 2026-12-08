@@ -27,7 +27,13 @@ finding a regression test in its own crate. `fennecql` and `http` hold
 every expression tree a statement holds to the limit, its places found by
 `targets::roots`, which takes every variant and field of `Statement` and
 what it holds apart: one the language gains does not compile there until
-it is walked or named `_`, and a place walked owes its test.
+it is walked or named `_`, and a place walked owes its test. [A parser's
+arithmetic](../docs/design/conventions.md#arithmetic) is held to clippy's
+`arithmetic_side_effects`, denied at a parser module's top or on a mixed
+one's reading functions (that file lists the parsers still owed it): each
+sum bounded by a check before it and said so, or checked into the reader's
+refusal, never saturated or wrapped where a wrap is wrong data; a new
+parser takes the deny.
 
 **[Every `unsafe` block says why it is sound.](../docs/design/conventions.md#unsafe-code)**
 A `// SAFETY:` comment above each `unsafe` block and `unsafe impl`, or above

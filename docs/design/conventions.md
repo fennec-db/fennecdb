@@ -900,6 +900,107 @@ sync's messages through the native library and the browser module, and
 IndexedDB's chunks; nor is each target held to a count of runs since its
 code last changed.
 
+## Arithmetic
+
+*Why.* A parser of untrusted bytes counts with what it read: a length, an
+offset, a count of items. In a release build `+`, `-` and `*` on integers
+wrap silently, so a length read off the wire or a file near `2^64` adds to
+an offset and comes out small and valid-looking, and the read goes on over
+the wrong bytes. Rust's cryptocurrency clients learned it as a bug class of
+its own, and hold their parsers to clippy's `arithmetic_side_effects`.
+Here the `fuzz` profile checks overflow (`overflow-checks = true`), so the
+fuzzer finds an overflow its inputs reach, as it found `pos + len` in a
+replay and `n * 4` in a vector's read ([fuzzing](#fuzzing)); the release
+profile does not, so a release binary meets any other one silently.
+
+*The rule.* The parsers of untrusted bytes hold their arithmetic to
+`arithmetic_side_effects`: denied at a module's top where the module is a
+parser (`codec.rs`, `schema.rs`, fennec-http's `http.rs`), on each reading
+function where the module mixes reading with other work (the store's frame
+and image-index readers: `uvarint`, `index_entry`, `adopt_in_turn`,
+`adopt_index`, `replay_noting`, `replay_mapped`, `read_fields_in`,
+`read_vector_into`). Each finding is resolved by what is true of it, never
+by a blanket allow:
+
+- *Bounded.* A sum of values held below a limit a check before it set:
+  the plain operator, the check and the bound said beside it, under an
+  `#[allow]` as narrow as reads well -- the statement, the loop, or a small
+  function whose every sum shares the bound. Most are a place in a slice
+  stepping past a byte the reader just found there, at most the slice's
+  length, which `isize::MAX` bounds; `codec::byte` and `codec::eat` read a
+  byte and step past it in one place, and `codec::deeper` adds a level only
+  under `MAX_DEPTH`, so the codec's and the schema's readers hold no allow
+  of their own. Where a rewrite with no arithmetic reads as well, it is
+  taken: a trailer's `content[at - 1]` is `content[..at].last()`, a hex
+  digit `to_digit(16)`, an image index's last four bytes
+  `split_last_chunk`.
+- *Checked.* An operation hostile bytes can overflow becomes `checked_*`
+  and the reader's own refusal (`Error::Corrupt` naming the place, or the
+  HTTP status): never `saturating_*` or `wrapping_*` where a wrap would be
+  wrong data. A saturating one stays only where saturation is the meaning:
+  a judgment's budget of work (`judge_after`), which a file past `2^60`
+  bytes would have wrapped to almost none.
+- *Wrapping by design.* A wrap that is the algorithm's is `wrapping_*`,
+  said so: the zigzag's sign mask (`codec::unzigzag`).
+
+Each `checked_*` a hostile input reaches has a test that builds the input
+by hand and asserts the refusal. An open whose change counter, read off the
+image's head, and the writes after the image sum past `2^64` -- or to
+`u64::MAX`, which leaves the next write no number -- is refused as damage
+(`tests/damage.rs`,
+`a_change_counter_leaving_no_number_is_refused_where_a_file_is_opened`):
+before, the sum wrapped, the open went on from a counter of 0, below every
+change number the file had given, and a replica or a cursor past it read
+nothing new; at `u64::MAX` the next write's number wrapped. A mapped
+record's place and length are summed checked
+(`store::tests::a_mapped_record_summing_past_2_64_is_outside_the_file`):
+the engine frames a record inside the file before it hands it over, so no
+file reaches it, but the sum panicked in a debug build and in a release one
+came out as an end before the start. A chunked body's room under
+`max_body` is a checked subtraction rather than one the loop's earlier
+chunks bound.
+
+*The survey* (clippy 0.1.100, `cargo clippy --workspace --
+-W clippy::arithmetic_side_effects`, libraries and binaries, each site
+once), by the module each fuzz target drives:
+
+| Module | Target | Findings | Held here |
+|---|---|---:|---|
+| fennec-http `http.rs` | `http` | 30 | 23 bounded, 1 checked, 6 rewritten |
+| `codec.rs` | `codec` | 27 | 26 bounded, 1 wrapping by design |
+| `schema.rs` | `codec`, `image` | 28 | 27 bounded, 1 rewritten |
+| `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
+| `engine.rs`, its 32 readers | `image`, `tail` | 115 of 285 | 1 checked, 1 saturating; 113 left |
+| `store/in_turn.rs` | (a compact's) | 65 | left |
+| `times.rs` | `times` | 43 | left |
+| `json.rs` | `json` | 63 | left |
+| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
+| fennec-import `sqlite.rs` | `sqlite` | 110 | left |
+| fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
+| fennec-ql `lexer.rs` | `fennecql` | 121 | left |
+| fennec-tls `end_point.rs` | `certificate` | 0 | -- |
+
+767 in all, past the 300 one pull request was to take: this one held the
+file format's value and schema readers, the store's frame and image-index
+readers and the HTTP framing (139 sites), and the change counter's sum. The
+engine's record readers (`record_at`, `head_at`, `judge_after` and the
+rest of the walk, the survey, `load_records`) read so far as bounded by
+the framing's own checks -- a head's length is `checked_add`ed to its
+place before anything is sliced (`head_at`), a record's held to what is
+left (`record_at`, `framed_at`, `surveyed`) -- and take their deny, with
+each function's bound said, in the next one, beside `times`, `json`, the
+stream's readers, the SQLite reader, the wire and the lexer. Not a finding
+of this lint, and left with them: a cast that truncates (`as usize` of a
+`u64` length on wasm32, clippy's `cast_possible_truncation`), and a
+varint's tenth byte, whose bits past the 64th are dropped rather than
+refused -- an encoding no writer makes, which reads as a value a shorter
+one also writes.
+
+*Later.* With every parser held, the release profile's `overflow-checks`
+is the next step: a panic where a wrap would have gone on, caught as a
+connection's panic is. Its cost on the gate's workloads and the binaries'
+sizes is measured first, in a pull request of its own.
+
 ## Unsafe code
 
 Every `unsafe` block and `unsafe impl` says why it is sound, in a `//
