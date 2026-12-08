@@ -9,6 +9,9 @@
 //! through the client, sits below the server, which runs the importer's
 //! `--follow` in its own process (`fennec-server --follow`).
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 pub mod client;
 pub mod proto;
 

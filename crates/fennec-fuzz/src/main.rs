@@ -24,6 +24,9 @@
 //! 4 on a smoke past its cap of CPU time, naming the run it reached.
 //! `reproduce` exits 65 where the recipe makes no input of its hash.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 use fennec_fuzz::targets::TARGETS;
 use fennec_fuzz::{Outcome, USAGE};
 use std::os::raw::c_void;
@@ -44,6 +47,8 @@ use std::time::Duration;
 /// `hashmap_random_keys` calls through its `weak!` macro, a symbol of
 /// `extern_weak` linkage the static link resolves to this definition, so
 /// no flag exports it.
+// Bytes written through the pointer the system's randomness was handed.
+#[allow(unsafe_code)]
 fn fixed_bytes(buf: *mut u8, len: usize) {
     for i in 0..len {
         // SAFETY: the `len` bytes at `buf` std handed to be filled.
@@ -55,6 +60,8 @@ fn fixed_bytes(buf: *mut u8, len: usize) {
 /// # Safety
 ///
 /// `bytes` holds `count` bytes to be written, as the system's call takes.
+// The system's randomness replaced (`#[no_mangle]`), so that a run repeats.
+#[allow(unsafe_code)]
 #[cfg(target_vendor = "apple")]
 #[no_mangle]
 pub unsafe extern "C" fn CCRandomGenerateBytes(bytes: *mut c_void, count: usize) -> i32 {
@@ -65,6 +72,8 @@ pub unsafe extern "C" fn CCRandomGenerateBytes(bytes: *mut c_void, count: usize)
 /// # Safety
 ///
 /// `buf` holds `len` bytes to be written, as the system's call takes.
+// The system's randomness replaced (`#[no_mangle]`), so that a run repeats.
+#[allow(unsafe_code)]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[no_mangle]
 pub unsafe extern "C" fn getrandom(buf: *mut c_void, len: usize, _flags: u32) -> isize {

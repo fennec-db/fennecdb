@@ -193,6 +193,8 @@ pub fn l2_sq(a: &[f32], b: &[f32]) -> f32 {
     s
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -200,6 +202,8 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     unsafe { neon::dot(a, b) }
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 pub fn l2_sq(a: &[f32], b: &[f32]) -> f32 {
@@ -251,6 +255,8 @@ fn distances4(metric: Metric, q: &[f32], t: [&[f32]; 4]) -> [f32; 4] {
 }
 
 /// Asks for the cache line at `p` ahead of its use.
+// A prefetch hint.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
 fn prefetch(p: *const u8) {
@@ -273,6 +279,8 @@ fn distances4_hf(metric: Metric, q: &[f32], t: [&[u16]; 4]) -> [f32; 4] {
     }
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 fn dots4(q: &[f32], t: [&[f32]; 4]) -> [f32; 4] {
@@ -280,6 +288,8 @@ fn dots4(q: &[f32], t: [&[f32]; 4]) -> [f32; 4] {
     unsafe { neon::dots4(q, t) }
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 fn l2s4(q: &[f32], t: [&[f32]; 4]) -> [f32; 4] {
@@ -287,6 +297,8 @@ fn l2s4(q: &[f32], t: [&[f32]; 4]) -> [f32; 4] {
     unsafe { neon::l2s4(q, t) }
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 fn dots4_hf(q: &[f32], t: [&[u16]; 4]) -> [f32; 4] {
@@ -294,6 +306,8 @@ fn dots4_hf(q: &[f32], t: [&[u16]; 4]) -> [f32; 4] {
     unsafe { neon::dots4_hf(q, t) }
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 fn l2s4_hf(q: &[f32], t: [&[u16]; 4]) -> [f32; 4] {
@@ -1125,6 +1139,8 @@ fn distance_hh(metric: Metric, a: &[u16], b: &[u16]) -> f32 {
     }
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 fn distance_hf(metric: Metric, a: &[u16], b: &[f32]) -> f32 {
@@ -1138,6 +1154,8 @@ fn distance_hf(metric: Metric, a: &[u16], b: &[f32]) -> f32 {
     }
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 fn distance_hh(metric: Metric, a: &[u16], b: &[u16]) -> f32 {
@@ -1178,6 +1196,8 @@ fn l2_i8(code: &[i8], q: &[f32], scale: f32) -> f32 {
     strip8!(code, q, |x: i8| x as f32 * scale, ident, diff_sq, 0)
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 fn dot_i8(code: &[i8], q: &[f32]) -> f32 {
@@ -1185,6 +1205,8 @@ fn dot_i8(code: &[i8], q: &[f32]) -> f32 {
     unsafe { neon::dot_codes(code, q) }
 }
 
+// A SIMD kernel: NEON's, which the build has.
+#[allow(unsafe_code)]
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
 fn l2_i8(code: &[i8], q: &[f32], scale: f32) -> f32 {
@@ -1784,6 +1806,8 @@ impl<T> Rows<T> {
 
 #[cfg(target_family = "wasm")]
 impl<T: Copy> RowsOf<T> for Rows<T> {
+    // A row read unchecked from the chunk it was pushed into.
+    #[allow(unsafe_code)]
     #[inline(always)]
     fn row(&self, i: usize, width: usize) -> &[T] {
         assert!(i < self.rows);
@@ -6270,6 +6294,8 @@ impl VectorIndex {
         self.fill_in_turn(read, lookup, unit)
     }
 
+    // `set_len` over the arena a restore filled.
+    #[allow(unsafe_code)]
     #[cfg(not(target_family = "wasm"))]
     fn fill_restored(&mut self, read: &Read<'_>, lookup: &Lookup<'_>) -> bool {
         let (count, dim) = (read.docs.len(), self.dim);

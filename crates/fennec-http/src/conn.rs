@@ -480,6 +480,8 @@ mod open {
     }
 
     /// The read side of every open connection shut, and their wakers.
+    // A descriptor borrowed as a `TcpStream` to shut it, never closed.
+    #[allow(unsafe_code)]
     #[cfg(any(unix, windows))]
     pub(super) fn shut_reading() -> Vec<Waker> {
         use super::sock::FromRawFd;

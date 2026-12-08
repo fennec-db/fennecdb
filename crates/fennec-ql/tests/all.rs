@@ -4,6 +4,9 @@
 //! The files apart (Cargo.toml) read the process's own counts, or run
 //! without the indexes.
 
+// No unsafe code, in the crate or its tests and examples: forbidden, so nothing allows it.
+#![forbid(unsafe_code)]
+
 // Write-bound statements' syntax, and their refusal where statements run.
 #[cfg(feature = "statements")]
 mod bound;

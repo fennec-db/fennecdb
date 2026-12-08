@@ -5022,6 +5022,8 @@ pub struct Lists {
 #[cfg(not(target_arch = "wasm32"))]
 type Bound = (Option<SchemaCell>, Vec<(usize, Held)>);
 
+// The `ManuallyDrop` fields dropped once, here.
+#[allow(unsafe_code)]
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Lists {
     // Out of line: a crate dropping one calls it.

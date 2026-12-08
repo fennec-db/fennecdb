@@ -678,6 +678,8 @@ pub fn f32_into(out: &mut String, x: f32) {
     float_into(out, x.to_bits() as u64, 23, 8);
 }
 
+// ASCII digits read back as a `str` unchecked.
+#[allow(unsafe_code)]
 fn float_into(out: &mut String, bits: u64, mbits: u32, ebits: u32) {
     let mantissa = bits & ((1 << mbits) - 1);
     let exponent = (bits >> mbits) as u32 & ((1 << ebits) - 1);

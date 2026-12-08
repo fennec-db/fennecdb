@@ -587,11 +587,15 @@ struct Map {
     len: usize,
 }
 
+// The times file's mapped pages, sent to another thread.
 // SAFETY: the pages are the file's, read-only, reached only through
 // `word`'s loads, and unmapped once, by the drop.
+#[allow(unsafe_code)]
 unsafe impl Send for Map {}
+// The times file's mapped pages, shared between threads.
 // SAFETY: as above; every access is a volatile load of an aligned word,
 // and nothing of the process stores into the pages.
+#[allow(unsafe_code)]
 unsafe impl Sync for Map {}
 
 extern "C" {
@@ -599,6 +603,8 @@ extern "C" {
     fn munmap(addr: *mut u8, len: usize) -> i32;
 }
 
+// `mmap`: the times file's pages, read-only.
+#[allow(unsafe_code)]
 impl Map {
     fn new(file: &File, len: usize) -> io::Result<Map> {
         use std::os::fd::AsRawFd;
@@ -637,6 +643,8 @@ impl Map {
     }
 }
 
+// A volatile load of a word of the mapped pages.
+#[allow(unsafe_code)]
 impl Words for Map {
     const LIVE: bool = true;
     fn word(&self, at: usize) -> u64 {
@@ -668,6 +676,8 @@ impl Words for Still<'_> {
     }
 }
 
+// `munmap`: the times file's pages let go of.
+#[allow(unsafe_code)]
 impl Drop for Map {
     fn drop(&mut self) {
         // SAFETY: what `mmap` made, unmapped once; every reference into it

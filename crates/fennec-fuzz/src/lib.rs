@@ -14,6 +14,9 @@
 //! each week for half an hour. A build without them (`cargo test`) runs every
 //! target over its seeds and a few hundred of their mutations.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 pub mod cover;
 pub mod guard;
 pub mod mutate;

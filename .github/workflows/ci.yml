@@ -141,6 +141,16 @@ jobs:
       - name: Every crate takes the workspace's lints, and every unsafe block says why it is sound, whatever its cfg
         run: python3 tools/test_lints_check.py
 
+      # docs/design/conventions.md#where-unsafe-code-is-allowed: every
+      # crate's library and binaries deny unsafe code at their root and
+      # allow it only on the module or item that holds it, saying what for,
+      # which a build holds only for the cfg it compiles; this reads every
+      # file, and holds each crate's count of unsafe blocks, fns, impls and
+      # allows to the table in tools/unsafe_count.py, so a new one is in
+      # the diff. The tests' last case is the check over the repository.
+      - name: Unsafe code is only where a module or an item allows it, and each crate's count is the table's
+        run: python3 tools/test_unsafe_count.py
+
       # The compiler CI tests with is the one that ships: rust-toolchain.toml
       # names an exact release, and every Dockerfile's rust image is that
       # release, by digest, the toolchain file kept in the build; the images

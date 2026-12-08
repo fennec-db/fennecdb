@@ -8,6 +8,9 @@
 //! let stmt = parse_one(r#"get docs where year >= 2020 near embed [0.1, 0.2] limit 5"#).unwrap();
 //! ```
 
+// No unsafe code, in the crate or its tests and examples: forbidden, so nothing allows it.
+#![forbid(unsafe_code)]
+
 mod join;
 pub mod lexer;
 pub mod parser;

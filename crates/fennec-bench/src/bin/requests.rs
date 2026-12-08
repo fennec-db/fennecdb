@@ -20,6 +20,9 @@
 //! them. Its writes commit with `synchronous_commit = off`, as
 //! fennec-server's reach the disk within `--sync 250`.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 #[path = "../record.rs"]

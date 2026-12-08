@@ -4761,6 +4761,8 @@ mod tests {
     /// made a file. The refusal does not rest on it: it holds on every
     /// system so a directory restores on any Windows, and a name alone is
     /// the device on every one, `nul` asserted so.
+    // `GetFullPathNameW`: what Windows makes of a name.
+    #[allow(unsafe_code)]
     #[cfg(windows)]
     #[test]
     fn what_windows_makes_of_a_device_s_name() {

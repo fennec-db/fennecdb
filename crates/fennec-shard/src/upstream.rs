@@ -427,6 +427,8 @@ impl Flight {
         None
     }
 
+    // A descriptor borrowed as a `TcpStream` to shut it, never closed.
+    #[allow(unsafe_code)]
     #[cfg(unix)]
     fn shut(&self) {
         use std::os::fd::FromRawFd;
@@ -1901,6 +1903,8 @@ fn answer_waiting(s: &TcpStream) -> bool {
 /// A `recv` of `MSG_PEEK | MSG_DONTWAIT`: one system call, where
 /// `set_nonblocking`, `peek` and `set_nonblocking` again are three (0.31
 /// us against 0.74 on an M1). The crate takes no `libc`.
+// `recv` with `MSG_PEEK`: whether the node's answer or its end waits.
+#[allow(unsafe_code)]
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn peek_now(s: &TcpStream) -> io::Result<usize> {
     use std::os::fd::AsRawFd;
@@ -2002,6 +2006,8 @@ mod sys {
 /// written to nobody and counted by its status. Taken for gone instead, a
 /// half-closed client was answered nothing while its claim took a job; a
 /// reset alone says the client can read nothing more.
+// `poll`: the node's connection and the client's, watched together.
+#[allow(unsafe_code)]
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn answered_or_gone<S: Wire>(
     node: &mut S,
@@ -2155,6 +2161,8 @@ fn looked(client: &Client) -> io::Result<Peer> {
 
 /// Whether `s` has something to read -- bytes, its end, its reset --
 /// within `within`: `Ok(false)` past it, the `poll`'s own failure an error.
+// `poll`: whether the connection is readable within a time.
+#[allow(unsafe_code)]
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn readable(s: &TcpStream, within: Duration) -> io::Result<bool> {
     use std::os::fd::AsRawFd;
@@ -2460,6 +2468,8 @@ fn body_of<S: Wire>(
 /// answer broken off at its three bytes. Either way a lying length costs
 /// the pages its bytes reach, and a node that keeps sending grows the
 /// router's memory as any large answer does, which was so before.
+// A zeroed allocation a read fills, asked of the allocator.
+#[allow(unsafe_code)]
 fn zeroed(len: usize) -> io::Result<Vec<u8>> {
     if len == 0 {
         return Ok(Vec::new());
@@ -3257,6 +3267,8 @@ mod tests {
     /// queue made short (`listen` again, which both systems take: 1, since
     /// macOS reads 0 as the most it allows) and filled, so that the next
     /// SYN is dropped. The connections that filled it, kept open.
+    // `listen` with a backlog of one.
+    #[allow(unsafe_code)]
     fn deaf() -> (TcpListener, Vec<TcpStream>) {
         use std::os::fd::AsRawFd;
         extern "C" {

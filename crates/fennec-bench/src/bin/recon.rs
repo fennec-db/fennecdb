@@ -17,6 +17,9 @@
 //! to compare in turns); `FENNECBENCH_TRANSFERS` the journal's transfers,
 //! a multiple of 1 000 (500 000 unless set; `make bench-smoke` runs a few).
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 

@@ -93,6 +93,9 @@
 //! medians as site/build.py takes them, and each figure a page quotes
 //! (`QUOTED`).
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../record.rs"]
 mod record;
 

@@ -103,6 +103,8 @@ impl SyncPolicy {
 /// before the line saying the server listens: a supervisor that sends
 /// SIGTERM as soon as it reads that line would otherwise stop it by the
 /// default action, with no final sync. Windows: the console's events.
+// `signal`: SIGINT's and SIGTERM's handlers.
+#[allow(unsafe_code)]
 #[cfg(not(windows))]
 pub fn install_signal_handlers() {
     // libc's `signal` function, declared directly so as not to add a

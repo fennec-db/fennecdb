@@ -296,6 +296,8 @@ const INDEX_SHARE: usize = 16_384;
 /// do not read as `ends` says, or the ids would leave the dense array a
 /// quarter empty or put one in the sparse map -- read in turn then, as
 /// `insert` would place them. In turn a million documents took 4.8 ms.
+// `set_len` over the slots every share wrote.
+#[allow(unsafe_code)]
 #[cfg(not(target_arch = "wasm32"))]
 fn adopt_shares(
     docs: &[u8],

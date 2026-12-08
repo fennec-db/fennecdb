@@ -21,6 +21,9 @@
 //! would keep the program from starting at all, where it should start and
 //! map each handover anew.
 
+// The file mapped on Windows: its section, placeholder and views.
+#![allow(unsafe_code)]
+
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;

@@ -66,6 +66,9 @@
 //! the machine has been idle for minutes: a fanless laptop slows to a third
 //! under minutes of load on every core, and a side run hot is not measured.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 #[path = "../record.rs"]

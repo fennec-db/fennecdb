@@ -171,6 +171,8 @@ impl Moment {
 /// rather than hand the lease a moment of another clock -- read in turn
 /// from two clocks, a lease is measured across both, and a timebase guessed
 /// at 1 / 1 on Apple silicon, ticks of 125 / 3 ns, made one 41.7 times as long.
+// The boot clock: `clock_gettime`, or Apple's continuous time.
+#[allow(unsafe_code)]
 #[cfg(not(windows))]
 mod boot {
     /// `clock_gettime(CLOCK_BOOTTIME)`: `CLOCK_MONOTONIC` and the time spent
@@ -1116,6 +1118,8 @@ mod tests {
     /// (`unshare --time --boottime <s>`, which CI runs this in). And it goes
     /// on at `Instant`'s rate, read from below: a sleep never ends early,
     /// and the boot clock's reads lie around `Instant`'s.
+    // The boot clock read by the same calls as `Instant`'s, beside it.
+    #[allow(unsafe_code)]
     #[test]
     fn the_boot_clock_is_the_systems_and_runs_as_instant_does() {
         #[cfg(any(target_os = "linux", target_os = "android"))]

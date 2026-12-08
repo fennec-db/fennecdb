@@ -30,6 +30,9 @@
 //! it also leases each node the tenants it places there, and fails a node
 //! over once its lease has certainly lapsed ([`lease`]).
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 pub mod directory;
 pub mod exit;
 pub mod fanout;

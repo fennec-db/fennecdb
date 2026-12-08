@@ -10,6 +10,9 @@
 //! own randomness on Windows is another call, `ProcessPrng`
 //! (bcryptprimitives.dll), since Rust 1.78.
 
+// The system's randomness: `BCryptGenRandom`.
+#![allow(unsafe_code)]
+
 use std::ffi::c_void;
 
 /// bcrypt.h's: the system's preferred generator, no algorithm handle.

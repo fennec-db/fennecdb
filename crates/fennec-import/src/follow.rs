@@ -2489,6 +2489,8 @@ mod tests {
     /// that runs `fennec import --follow`'s follower, its main one. libc's
     /// calls are declared here, as the crates declare what they take of
     /// it, to add no dependency.
+    // A signal to a thread, interrupting its read: `pthread_kill`.
+    #[allow(unsafe_code)]
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     mod interrupt {
         use std::os::unix::thread::{JoinHandleExt, RawPthread};

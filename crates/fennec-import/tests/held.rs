@@ -3,6 +3,9 @@
 //! long it took. Counted a thread at a time, so the binary's other tests,
 //! each on a thread of its own, count nowhere in it.
 
+// A counting allocator: the test's heap bytes.
+#![allow(unsafe_code)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
