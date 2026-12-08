@@ -1270,10 +1270,16 @@ impl Schema {
                 self.fields[pos].ty.name()
             )));
         }
-        if keys.split('.').any(str::is_empty) {
-            return Err(Error::Query(format!("`{name}`: a path's keys are names")));
+        let mut n = 0;
+        // `n` counts the path's keys, at most its length.
+        #[allow(clippy::arithmetic_side_effects)]
+        for k in keys.split('.') {
+            if k.is_empty() {
+                return Err(Error::Query(format!("`{name}`: a path's keys are names")));
+            }
+            n += 1;
         }
-        if keys.split('.').count() > MAX_PATH_KEYS {
+        if n > MAX_PATH_KEYS {
             return Err(Error::Query(format!(
                 "`{name}`: a path names at most {MAX_PATH_KEYS} keys past its field"
             )));
@@ -1492,6 +1498,9 @@ impl Schema {
         out
     }
 
+    /// No sum wraps: `*pos` steps past bytes `get` found at it, at most the
+    /// slice's length; lengths are read by the codec, which holds its own.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn decode(buf: &[u8], pos: &mut usize) -> Result<Schema> {
         let name = decode_str(buf, pos)?;
         let n = get_uvarint(buf, pos)? as usize;
@@ -1501,15 +1510,18 @@ impl Schema {
         let mut composites = Vec::new();
         for at in 0..n {
             let fname = decode_str(buf, pos)?;
-            if eat(buf, pos, TAG_DROPPED) {
+            if buf.get(*pos) == Some(&TAG_DROPPED) {
+                *pos += 1;
                 dropped.push(at);
                 continue;
             }
             // Nameless, as it is written: a field's type is never this tag.
-            if fname.is_empty() && eat(buf, pos, TAG_COMPOSITES) {
+            if fname.is_empty() && buf.get(*pos) == Some(&TAG_COMPOSITES) {
+                *pos += 1;
                 let ended = || Error::Corrupt("schema ended early".into());
                 for _ in 0..get_uvarint(buf, pos)? {
-                    let unique = byte(buf, pos).ok_or_else(ended)? != 0;
+                    let unique = *buf.get(*pos).ok_or_else(ended)? != 0;
+                    *pos += 1;
                     let parts = get_uvarint(buf, pos)? as usize;
                     // As many as `check_composite` lets a `create` make: one
                     // of none was taken, and the plan of the first `get`
@@ -1524,35 +1536,45 @@ impl Schema {
                     let mut keys = Vec::with_capacity(parts);
                     for _ in 0..parts {
                         let k = decode_str(buf, pos)?;
-                        let desc = byte(buf, pos).ok_or_else(ended)? != 0;
+                        let desc = *buf.get(*pos).ok_or_else(ended)? != 0;
+                        *pos += 1;
                         keys.push((k, desc));
                     }
                     composites.push(Composite { keys, unique });
                 }
                 continue;
             }
-            let collate = match eat(buf, pos, TAG_COLLATED) {
-                true => {
-                    let c = byte(buf, pos)
+            let collate = match buf.get(*pos) {
+                Some(&TAG_COLLATED) => {
+                    let c = *buf
+                        .get(*pos + 1)
                         .ok_or_else(|| Error::Corrupt("schema ended early".into()))?;
+                    *pos += 2;
                     Some(
                         Collation::from_code(c)
                             .ok_or_else(|| Error::Corrupt(format!("unknown collation {c}")))?,
                     )
                 }
-                false => None,
+                _ => None,
             };
-            let nocase = eat(buf, pos, TAG_NOCASE);
-            let beside = match eat(buf, pos, TAG_BESIDE) {
-                true => match decode_index(buf, pos)? {
-                    IndexKind::Text(spec) => Some(spec),
-                    _ => return Err(Error::Corrupt("an index beside a field's own".into())),
-                },
-                false => None,
+            let nocase = buf.get(*pos) == Some(&TAG_NOCASE);
+            *pos += nocase as usize;
+            let beside = match buf.get(*pos) {
+                Some(&TAG_BESIDE) => {
+                    *pos += 1;
+                    match decode_index(buf, pos)? {
+                        IndexKind::Text(spec) => Some(spec),
+                        _ => return Err(Error::Corrupt("an index beside a field's own".into())),
+                    }
+                }
+                _ => None,
             };
             let ty = decode_type(buf, pos)?;
-            let required =
-                byte(buf, pos).ok_or_else(|| Error::Corrupt("schema ended early".into()))? != 0;
+            let required = *buf
+                .get(*pos)
+                .ok_or_else(|| Error::Corrupt("schema ended early".into()))?
+                != 0;
+            *pos += 1;
             let index = decode_index(buf, pos)?;
             if let Some(why) = out_of_range(&fname, &ty, &index) {
                 return Err(Error::Corrupt(why));
@@ -1704,14 +1726,20 @@ const TEXT_ACCENTS: u8 = 2;
 const TEXT_FLAGS: u8 = TEXT_CHARS | TEXT_ACCENTS;
 
 /// An index's kind as [`encode_index`] wrote it.
+///
+/// No sum wraps: `*pos` steps past a byte `get` found at it, at most the
+/// slice's length; numbers are read by the codec, which holds its own.
+#[allow(clippy::arithmetic_side_effects)]
 fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
     let ended = || Error::Corrupt("schema ended early".into());
-    let kind = byte(buf, pos).ok_or_else(ended)?;
+    let kind = *buf.get(*pos).ok_or_else(ended)?;
+    *pos += 1;
     Ok(match kind {
         0 => IndexKind::None,
         1 | 8 => IndexKind::Hash { unique: kind == 8 },
         2 | 5 => {
-            let metric = Metric::from_code(byte(buf, pos).ok_or_else(ended)?)?;
+            let metric = Metric::from_code(*buf.get(*pos).ok_or_else(ended)?)?;
+            *pos += 1;
             let mut spec = VectorIndexSpec {
                 metric,
                 m: get_usize(buf, pos)?,
@@ -1720,7 +1748,8 @@ fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
                 quant: Quant::None,
             };
             if kind == 5 {
-                let c = byte(buf, pos).ok_or_else(ended)?;
+                let c = *buf.get(*pos).ok_or_else(ended)?;
+                *pos += 1;
                 spec.quant = Quant::from_code(c).ok_or_else(|| unknown("quantization", c))?;
             }
             IndexKind::Vector(spec.resolved())
@@ -1729,7 +1758,8 @@ fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
             let flags = match kind {
                 7 => TEXT_CHARS,
                 11 => {
-                    let f = byte(buf, pos).ok_or_else(ended)?;
+                    let f = *buf.get(*pos).ok_or_else(ended)?;
+                    *pos += 1;
                     if f & !TEXT_FLAGS != 0 {
                         return Err(unknown("text index options", f));
                     }
