@@ -949,9 +949,9 @@ image's head, and the writes after the image sum past `2^64` -- or to
 `u64::MAX`, which leaves the next write no number -- is refused as damage
 (`tests/damage.rs`,
 `a_change_counter_leaving_no_number_is_refused_where_a_file_is_opened`):
-before, the sum wrapped, the open went on from a counter of 0, below every
-change number the file had given, and a replica or a cursor past it read
-nothing new; at `u64::MAX` the next write's number wrapped. A mapped
+before, the sum panicked in a debug build and in a release one wrapped,
+the open going on from a counter of 0, below every change number the file
+had given; at `u64::MAX` the next write's number wrapped. A mapped
 record's place and length are summed checked
 (`store::tests::a_mapped_record_summing_past_2_64_is_outside_the_file`):
 the engine frames a record inside the file before it hands it over, so no
