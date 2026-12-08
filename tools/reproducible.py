@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""A release's builds and archives the same bytes wherever the tag is
+built (docs/design/crates.md#reproducible-builds):
+
+    python3 tools/reproducible.py rustflags [FLAG...]
+    python3 tools/reproducible.py tar OUT DIR
+    python3 tools/reproducible.py zip OUT DIR
+
+`rustflags` prints what a release build hands cargo as
+CARGO_ENCODED_RUSTFLAGS (flags apart by 0x1f, a path with a space in it
+one flag): the caller's own -- CARGO_ENCODED_RUSTFLAGS where it is set,
+RUSTFLAGS' words else, as cargo reads them -- then a
+--remap-path-prefix for this checkout (to /fennecdb) and for CARGO_HOME
+(to /cargo), then each FLAG. A panic's file:line:col is a string in a
+stripped binary, and rustc writes the path it read the file at: the
+workspace's crates relative to the checkout (cargo runs rustc from it),
+the registry's under $CARGO_HOME/registry/src/ -- the build machine's
+paths, which made the bytes the builder's. Mapped, a registry crate's file
+reads /cargo/registry/src/index.crates.io-<hash>/<crate>-<version>/....
+Cargo's own `trim-paths` is not stable in 1.100.0, and a flag in
+.cargo/config.toml would reach developers' builds and the perf gate's:
+the release's builds alone take these, CI's build job too, which holds
+them (docs/design/crates.md#reproducible-builds).
+
+`tar` packs the folder DIR as OUT, `.tar.gz` or `.tar.xz`, the folder's
+name its one top entry; `zip` the same as a zip. Whatever the files' times,
+owners, modes and the order a directory lists them in, the same files give
+the same bytes: entries sorted by name, a folder before what it holds;
+owner and group 0, no names; every time SOURCE_DATE_EPOCH, or where that is
+not set the commit's (`git log -1 --format=%ct` here, the tag's commit in a
+release's checkout); a folder or a file with its owner's x bit 0755, any
+other 0644; gzip at level 9 with no name and no time, xz at preset 9, a
+zip's entries deflated at 9. A link or any file but a regular one and a
+folder is refused, never followed. The compressed bytes are zlib's and
+liblzma's of the Python that runs this: a release's are the runner's
+(docs/design/crates.md#reproducible-builds).
+"""
+
+import gzip
+import io
+import lzma
+import os
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+SEP = "\x1f"
+
+
+class Refused(Exception):
+    pass
+
+
+# ------------------------------------------------------------- rustflags
+
+def cargo_home(env):
+    home = env.get("CARGO_HOME")
+    if home:
+        return os.path.abspath(home)
+    return os.path.join(os.path.expanduser("~"), ".cargo")
+
+
+def remaps(root, home):
+    """`--remap-path-prefix` flags for the checkout and CARGO_HOME, each as
+    given and as it resolves; the longest last, since rustc applies the
+    last that matches and CARGO_HOME may lie inside the checkout."""
+    pairs = {}
+    for path, to in ((root, "/fennecdb"), (home, "/cargo")):
+        for p in (os.path.abspath(path), os.path.realpath(path)):
+            pairs[p] = to
+    return [f"--remap-path-prefix={p}={to}" for p, to in sorted(pairs.items(), key=lambda kv: len(kv[0]))]
+
+
+def rustflags(extra, env=None, root=ROOT):
+    env = os.environ if env is None else env
+    if "CARGO_ENCODED_RUSTFLAGS" in env:
+        base = [f for f in env["CARGO_ENCODED_RUSTFLAGS"].split(SEP) if f]
+    else:
+        base = env.get("RUSTFLAGS", "").split()
+    # The caller's first, kept as they were (windows-zip.sh's +crt-static);
+    # a remap they carry already -- this output, exported -- is not said
+    # twice.
+    return SEP.join(base + [f for f in remaps(root, cargo_home(env)) if f not in base] + list(extra))
+
+
+# -------------------------------------------------------------- archives
+
+def epoch(env=None, root=ROOT):
+    env = os.environ if env is None else env
+    said = env.get("SOURCE_DATE_EPOCH")
+    if said is None:
+        try:
+            said = subprocess.run(["git", "-C", root, "log", "-1", "--format=%ct"], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError) as e:
+            raise Refused(f"no SOURCE_DATE_EPOCH, and no commit to take its time from ({e})")
+    if not said.isdigit():
+        raise Refused(f"SOURCE_DATE_EPOCH is {said!r}, not seconds since 1970")
+    return int(said)
+
+
+def entries(top):
+    """(name in the archive, path, is a folder, is executable) for the
+    folder `top` and everything under it, sorted, each folder before what
+    it holds."""
+    base = os.path.basename(os.path.normpath(top))
+    out = []
+
+    def walk(path, name):
+        st = os.lstat(path)
+        if stat.S_ISDIR(st.st_mode):
+            out.append((name + "/", path, True, True))
+            for child in sorted(os.listdir(path)):
+                walk(os.path.join(path, child), name + "/" + child)
+        elif stat.S_ISREG(st.st_mode):
+            out.append((name, path, False, bool(st.st_mode & stat.S_IXUSR)))
+        else:
+            raise Refused(f"{path} is no regular file or folder: an archive holds none")
+
+    walk(top, base)
+    return out
+
+
+def mode(folder, executable):
+    return 0o755 if folder or executable else 0o644
+
+
+def pack_tar(out, top, when):
+    if out.endswith(".tar.gz"):
+        def opened(raw):
+            return gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw, mtime=0)
+    elif out.endswith(".tar.xz"):
+        def opened(raw):
+            return lzma.LZMAFile(raw, "wb", preset=9)
+    else:
+        raise Refused(f"{out}: a tarball is .tar.gz or .tar.xz")
+    listed = entries(top)
+    with open(out + ".part", "wb") as raw, opened(raw) as packed, \
+            tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for name, path, folder, executable in listed:
+            info = tarfile.TarInfo(name.rstrip("/"))
+            info.type = tarfile.DIRTYPE if folder else tarfile.REGTYPE
+            info.mode = mode(folder, executable)
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            info.mtime = when
+            if folder:
+                tar.addfile(info)
+            else:
+                with open(path, "rb") as f:
+                    data = f.read()
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    os.replace(out + ".part", out)
+
+
+def pack_zip(out, top, when):
+    # A zip's time is the DOS clock's: two-second steps, from 1980.
+    t = time.gmtime(max(when, 315532800))
+    stamp = (t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec - t.tm_sec % 2)
+    listed = entries(top)
+    with open(out + ".part", "wb") as raw, zipfile.ZipFile(raw, "w") as z:
+        for name, path, folder, executable in listed:
+            info = zipfile.ZipInfo(name, stamp)
+            info.create_system = 3
+            if folder:
+                info.external_attr = (stat.S_IFDIR | mode(True, True)) << 16 | 0x10
+                z.writestr(info, b"")
+            else:
+                info.external_attr = (stat.S_IFREG | mode(False, executable)) << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with open(path, "rb") as f:
+                    z.writestr(info, f.read(), compresslevel=9)
+    os.replace(out + ".part", out)
+
+
+def main(argv):
+    try:
+        if argv[:1] == ["rustflags"]:
+            sys.stdout.write(rustflags(argv[1:]))
+            return 0
+        if argv[:1] in (["tar"], ["zip"]) and len(argv) == 3:
+            out, top = argv[1], argv[2]
+            if not os.path.isdir(top):
+                raise Refused(f"{top} is no folder")
+            (pack_tar if argv[0] == "tar" else pack_zip)(out, top, epoch())
+            return 0
+    except (Refused, OSError) as e:
+        print(f"reproducible: {e}", file=sys.stderr)
+        return 1
+    print(__doc__.split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

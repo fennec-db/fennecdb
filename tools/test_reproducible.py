@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""tools/reproducible.py over trees made here: the same files packed from
+two trees written in another order, an hour of mtimes apart, under other
+modes and other owners, are the same bytes as a tarball, an xz tarball and
+a zip, and each entry says what the rule says (sorted, owner 0, the
+epoch's time, 0755 or 0644, gzip with no name or time); a link refused.
+The rustflags a release build takes: the caller's first, the checkout and
+CARGO_HOME mapped, the longest last. Last, the callers: each release build
+and archive goes through the helper, and each release build is --locked.
+
+    python3 tools/test_reproducible.py
+"""
+
+import contextlib
+import gzip
+import importlib.util
+import io
+import os
+import pathlib
+import re
+import subprocess
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    made = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(made)
+    return made
+
+
+rp = module("reproducible", HERE / "reproducible.py")
+wc = module("workflow_check", HERE / "workflow_check.py")
+
+EPOCH = 1765000000
+FILES = {"fennec": (b"\x7fELF a binary", True), "README.md": (b"# read me\n", False),
+         "collate/und.bin": (b"\0\1\2", False), "LICENSE": (b"MIT\n", False)}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def tree(self, name, order, when, umask_like, exe_mode):
+        """FILES under <dir>/<name>/stage, written in `order`, every time
+        `when`, plain files `umask_like`, executables `exe_mode`."""
+        top = pathlib.Path(self.dir.name) / name / "stage"
+        for rel in order:
+            data, exe = FILES[rel]
+            p = top / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+            p.chmod(exe_mode if exe else umask_like)
+        for p in [top, *top.rglob("*")]:
+            os.utime(p, (when, when))
+        return str(top)
+
+    def pack(self, kind, top, out, env=None):
+        out = os.path.join(self.dir.name, out)
+        when = rp.epoch({"SOURCE_DATE_EPOCH": str(EPOCH)} if env is None else env)
+        if kind == "zip":
+            rp.pack_zip(out, top, when)
+        else:
+            rp.pack_tar(out, top, when)
+        return pathlib.Path(out).read_bytes()
+
+
+def owned_by(uid):
+    """os.lstat, its files said to be `uid`'s and group `uid`'s."""
+    real = os.lstat
+
+    def lstat(path, *a, **k):
+        st = real(path, *a, **k)
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, uid, uid,
+                               st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+    return mock.patch("os.lstat", lstat)
+
+
+class Archives(Case):
+    def test_the_same_files_are_the_same_bytes(self):
+        a = self.tree("a", ["fennec", "README.md", "collate/und.bin", "LICENSE"], 1700000000, 0o644, 0o755)
+        b = self.tree("b", ["LICENSE", "collate/und.bin", "README.md", "fennec"], 1700003600, 0o664, 0o700)
+        for kind, out in (("tar", "x.tar.gz"), ("tar", "x.tar.xz"), ("zip", "x.zip")):
+            with self.subTest(out=out):
+                with owned_by(1000):
+                    first = self.pack(kind, a, "a-" + out)
+                with owned_by(4242):
+                    second = self.pack(kind, b, "b-" + out)
+                self.assertEqual(first, second)
+                # Another epoch is another archive: the time is the epoch's.
+                self.assertNotEqual(first, self.pack(kind, a, "c-" + out, {"SOURCE_DATE_EPOCH": str(EPOCH + 2)}))
+
+    def test_each_entry_says_the_rule(self):
+        top = self.tree("a", list(FILES), 1700000000, 0o664, 0o700)
+        with owned_by(4242):
+            data = self.pack("tar", top, "x.tar.gz")
+        # gzip: no name (FLG 0), no time (MTIME 0), level 9 (XFL 2).
+        self.assertEqual(data[:10], b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff")
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data))) as tar:
+            members = tar.getmembers()
+        self.assertEqual([m.name for m in members],
+                         ["stage", "stage/LICENSE", "stage/README.md", "stage/collate",
+                          "stage/collate/und.bin", "stage/fennec"])
+        for m in members:
+            with self.subTest(name=m.name):
+                self.assertEqual((m.uid, m.gid, m.uname, m.gname, m.mtime), (0, 0, "", "", EPOCH))
+                want = 0o755 if m.isdir() or m.name.endswith("fennec") else 0o644
+                self.assertEqual(m.mode, want)
+        with zipfile.ZipFile(io.BytesIO(self.pack("zip", top, "x.zip"))) as z:
+            infos = z.infolist()
+        self.assertEqual([i.filename for i in infos],
+                         ["stage/", "stage/LICENSE", "stage/README.md", "stage/collate/",
+                          "stage/collate/und.bin", "stage/fennec"])
+        for i in infos:
+            with self.subTest(name=i.filename):
+                self.assertEqual(i.date_time, (2025, 12, 6, 5, 46, 40))
+                want = 0o40755 if i.is_dir() else 0o100755 if i.filename.endswith("fennec") else 0o100644
+                self.assertEqual(i.external_attr >> 16, want)
+
+    def test_the_time_is_the_commits_where_no_epoch_is_given(self):
+        try:
+            ct = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%ct"], check=True,
+                                capture_output=True, text=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("no git checkout here")
+        self.assertEqual(rp.epoch({}), int(ct))
+        for bad in ("", "soon", "-1"):
+            with self.subTest(bad=bad), self.assertRaises(rp.Refused):
+                rp.epoch({"SOURCE_DATE_EPOCH": bad})
+
+    def test_a_link_is_refused_and_nothing_is_left(self):
+        top = self.tree("a", list(FILES), 1700000000, 0o644, 0o755)
+        os.symlink("README.md", os.path.join(top, "link"))
+        with self.assertRaises(rp.Refused) as e:
+            self.pack("tar", top, "x.tar.gz")
+        self.assertIn("no regular file", str(e.exception))
+        self.assertEqual(sorted(os.listdir(self.dir.name)), ["a"])
+
+    def test_main(self):
+        top = self.tree("a", list(FILES), 1700000000, 0o644, 0o755)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": str(EPOCH)}):
+            self.assertEqual(rp.main(["tar", os.path.join(self.dir.name, "x.tar.gz"), top]), 0)
+            self.assertEqual(rp.main(["tar", os.path.join(self.dir.name, "x.tgz"), top]), 1)
+            self.assertEqual(rp.main(["zip", os.path.join(self.dir.name, "y.zip"), top + "-not"]), 1)
+            self.assertEqual(rp.main(["tar"]), 2)
+        self.assertIn("is no folder", err.getvalue())
+
+
+class Rustflags(unittest.TestCase):
+    def flags(self, env, extra=()):
+        # Paths that resolve to themselves: macOS's /home is a link.
+        with mock.patch("os.path.realpath", lambda p: p):
+            return rp.rustflags(list(extra), env, "/work/fennecdb").split(rp.SEP)
+
+    def test_the_callers_first_the_paths_mapped_the_extra_last(self):
+        got = self.flags({"RUSTFLAGS": " -C  target-feature=+crt-static ", "CARGO_HOME": "/home/u/.cargo"},
+                         ["-C", "strip=none"])
+        self.assertEqual(got, ["-C", "target-feature=+crt-static",
+                               "--remap-path-prefix=/work/fennecdb=/fennecdb",
+                               "--remap-path-prefix=/home/u/.cargo=/cargo", "-C", "strip=none"])
+        # cargo reads CARGO_ENCODED_RUSTFLAGS before RUSTFLAGS, a space and all.
+        got = self.flags({"CARGO_ENCODED_RUSTFLAGS": "-L\x1f/a b", "RUSTFLAGS": "-C x", "CARGO_HOME": "/c"})
+        self.assertEqual(got[:2], ["-L", "/a b"])
+        self.assertNotIn("x", got)
+
+    def test_the_longest_last_since_the_last_match_wins(self):
+        got = self.flags({"CARGO_HOME": "/work/fennecdb/.cargo"})
+        self.assertEqual(got, ["--remap-path-prefix=/work/fennecdb=/fennecdb",
+                               "--remap-path-prefix=/work/fennecdb/.cargo=/cargo"])
+
+    def test_a_path_through_a_link_is_mapped_as_given_and_as_it_resolves(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(os.path.realpath(d), "cargo")
+            os.mkdir(real)
+            os.symlink(real, os.path.join(d, "link"))
+            got = rp.rustflags([], {"CARGO_HOME": os.path.join(d, "link")}, d).split(rp.SEP)
+        self.assertIn(f"--remap-path-prefix={os.path.join(os.path.abspath(d), 'link')}=/cargo", got)
+        self.assertIn(f"--remap-path-prefix={real}=/cargo", got)
+
+    def test_cargo_home_is_the_homes_where_not_set_and_said_once(self):
+        with mock.patch.dict(os.environ, {"HOME": "/home/v", "USERPROFILE": "/home/v"}):
+            got = self.flags({})
+        self.assertIn("--remap-path-prefix=" + os.path.join("/home/v", ".cargo") + "=/cargo", got)
+        again = self.flags({"CARGO_ENCODED_RUSTFLAGS": rp.rustflags([], {"CARGO_HOME": "/c"}, "/work/fennecdb"),
+                            "CARGO_HOME": "/c"})
+        self.assertEqual(len(again), len(set(again)))
+
+
+class Callers(unittest.TestCase):
+    """Each release build and archive goes through the helper, the flags and
+    the packing never copied, and each release build is --locked."""
+
+    def read(self, rel):
+        return (ROOT / rel).read_text(encoding="utf-8")
+
+    def runs(self, workflow, job):
+        jobs = wc.read(self.read(".github/workflows/" + workflow))["jobs"]
+        return "\n".join(str(s["run"]) for s in wc.steps(jobs[job]) if "run" in s)
+
+    def test_each_place_calls_it(self):
+        for text, what in ((self.runs("release.yml", "binaries"), 'tools/reproducible.py tar "dist/${stage}.tar.gz"'),
+                           (self.runs("release.yml", "wasm"), "tools/reproducible.py tar"),
+                           (self.runs("release.yml", "wasm"), 'make wasm CARGO="cargo --locked"'),
+                           (self.read("tools/symbols.sh"), "tools/reproducible.py rustflags"),
+                           (self.read("tools/symbols.sh"), "tools/reproducible.py tar"),
+                           (self.read("tools/linux-ffi.sh"), "tools/reproducible.py rustflags"),
+                           (self.read("tools/linux-ffi.sh"), "tools/reproducible.py tar"),
+                           (self.read("tools/windows-zip.sh"), "tools/reproducible.py zip"),
+                           (self.runs("ci.yml", "build"), "tools/reproducible.py rustflags"),
+                           (self.runs("ci.yml", "build"), "tools/strip_check.py --same --build-id")):
+            with self.subTest(what=what):
+                self.assertIn(what, text)
+        # No archive a release attaches is packed by hand: tar -c and bsdtar
+        # are the old tags' fallback alone.
+        for rel in ("tools/symbols.sh", "tools/linux-ffi.sh", "tools/windows-zip.sh"):
+            code = "\n".join(ln for ln in self.read(rel).splitlines() if not ln.lstrip().startswith("#"))
+            with self.subTest(rel=rel):
+                self.assertNotRegex(code, r"\btar (--[a-z-]+=?\S* )*-[a-z]*c|tar\.exe|tarfile")
+
+    def test_every_release_build_is_locked(self):
+        texts = {rel: self.read(rel) for rel in ("tools/symbols.sh", "tools/linux-ffi.sh", "tools/image-cargo.sh")}
+        texts["ci.yml build"] = self.runs("ci.yml", "build")
+        for name, text in texts.items():
+            lines = [ln for ln in text.splitlines()
+                     if re.match(r"\s*([A-Z_]+=\S*\s+)*cargo (build|rustc)\b", ln)]
+            with self.subTest(name=name):
+                self.assertTrue(lines)
+                for ln in lines:
+                    self.assertIn("--locked", ln)
+
+
+if __name__ == "__main__":
+    unittest.main()
