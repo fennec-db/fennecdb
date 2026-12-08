@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/strip_check.py` with `tools/test_strip_check.py`, `tools/symbols.sh`, `tools/version.py` with `tools/test_version.py`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/strip_check.py` with `tools/test_strip_check.py`, `tools/symbols.sh`, `tools/version.py` with `tools/test_version.py`, `tools/osv_check.py` with `tools/test_osv_check.py` and `tools/audit-ignore.json`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -156,7 +156,24 @@ where a run has it in part; an asset added or renamed gets its pattern in
 the same pull request (`tools/test_size_check.py` holds the patterns to
 `release-verify.sh --assets`, one each). A ceiling is raised by a pull
 request that writes the measurement the failure prints and says what the
-bytes buy, never by taking the check out of a run.
+bytes buy, never by taking the check out of a run. A release publishes
+nothing past the audit of its packages' dependencies
+([audit](../docs/design/integrations.md#audit-of-the-published-packages-dependencies)):
+`audit.yml`, called, reads the tag's tree for known advisories -- an npm
+package as a user of it installs it, its manifest cut to its dependencies
+and its peers and resolved with no lockfile, never `--omit=dev` over its
+own, which leaves out a peer that is a devDependency too; its dev
+dependencies on a line that counts them and fails nothing -- in
+`release.yml`, where `publish` and `image-push` wait for it, and in
+`packages.yml`, where the five jobs sending a registry a package do,
+`homebrew`, `image-latest` and `github-latest` sending none; by the tool
+and `tools/audit-ignore.json` of the commit the workflow runs from, the
+tag held to its form in the job's first step. It is no job of `ci.yml`,
+where an advisory's day would fail every unrelated change. One that stops
+a release is the owner's to decide -- the dependency moved, or a dated
+entry in the list with its reason -- never `audit` taken out of a `needs:`
+(`tools/test_release_verify.py` holds both graphs, `tools/test_osv_check.py`
+the lines and the step's commands).
 
 **[A workflow runs actions pinned by commit, and a job that writes builds
 nothing.](../docs/design/integrations.md#workflows)** Every `uses:` names a

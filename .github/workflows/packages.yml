@@ -25,7 +25,9 @@ name: packages
 # on every change, Maven Central's and pub.dev's in their jobs below. Each
 # registry takes a token when its
 # secret is set -- NPM_TOKEN, PYPI_API_TOKEN -- and this workflow's OIDC
-# identity otherwise (trusted publishing). RELEASING.md has both.
+# identity otherwise (trusted publishing). RELEASING.md has both. And
+# nothing goes to one before the packages' dependencies have been audited
+# for known advisories (`audit`, below).
 #
 # Dispatched by hand with a tag, it builds the packages from that tag with
 # the workflow as it is on the branch it runs from: a release published
@@ -43,6 +45,33 @@ permissions:
   contents: read
 
 jobs:
+  # The packages' dependencies, audited again at the publish (audit.yml,
+  # called: its one job, which reads alone). release.yml audited them at the
+  # tag, before the draft; the draft then waits for its notes' read, days
+  # where it must, and an advisory published in between is met here, before
+  # a registry keeps what it is given. The five jobs that send a package --
+  # `pypi`, `npm`, `nuget`, `maven`, `pub` -- wait for it, PyPI's too, whose
+  # package has no dependency today: a release's packages go out together.
+  # `homebrew`, `image-latest` and `github-latest` do not: they send no
+  # package, each points at the published release's own files, which hold
+  # nothing the audit reads, and `github-latest` must not wait -- it takes
+  # Latest back from a candidate published as one
+  # (tools/test_release_verify.py holds both lists to the jobs).
+  #
+  # The tag's tree is audited, by the tool and the ignore list of the commit
+  # this workflow runs from: the tag's at a publish, the branch's at a
+  # dispatch. So a release it stops is the owner's to decide: an entry in
+  # tools/audit-ignore.json with its reason and its date, on main, and
+  # `gh workflow run packages.yml --ref main -f tag=vX.Y.Z` (every registry
+  # passes over what it has); or the dependency moved, in the next version
+  # (RELEASING.md, step 4).
+  audit:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/audit.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+
   build:
     name: build and check
     runs-on: ubuntu-latest
@@ -79,7 +108,7 @@ jobs:
 
   pypi:
     name: PyPI
-    needs: build
+    needs: [build, audit]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -110,7 +139,7 @@ jobs:
 
   npm:
     name: npm
-    needs: build
+    needs: [build, audit]
     runs-on: ubuntu-latest
     environment:
       name: npm
@@ -217,7 +246,7 @@ jobs:
 
   nuget:
     name: NuGet
-    needs: nuget-pack
+    needs: [nuget-pack, audit]
     runs-on: ubuntu-latest
     environment:
       name: nuget
@@ -267,6 +296,7 @@ jobs:
   # the job says so and stops, and the other registries go on.
   maven:
     name: Maven Central
+    needs: audit
     runs-on: ubuntu-latest
     environment:
       name: maven
@@ -413,6 +443,7 @@ jobs:
   # writes; without PUB_CREDENTIALS the job says so and stops.
   pub:
     name: pub.dev
+    needs: audit
     runs-on: ubuntu-latest
     environment:
       name: pub

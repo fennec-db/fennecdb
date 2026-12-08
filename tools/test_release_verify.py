@@ -851,6 +851,128 @@ class Assets(unittest.TestCase):
         self.assertEqual(len(self.listed("v1.0.0-rc.1")), 24)
 
 
+AUDIT = "./.github/workflows/audit.yml"
+STATUS = re.compile(r"\b(always|failure|cancelled)\s*\(")
+
+
+def waits_for(jobs, name, seen=None):
+    """Every job a job waits for, through `needs:`, to the run's start."""
+    seen = set() if seen is None else seen
+    needs = jobs[name].get("needs", [])
+    for n in [str(needs)] if isinstance(needs, str) else [str(x) for x in needs]:
+        if n not in seen:
+            seen.add(n)
+            waits_for(jobs, n, seen)
+    return seen
+
+
+def past_the_audit(doc, sends_nothing=()):
+    """The jobs of a workflow that publish -- one holding a write, or one
+    naming an environment, where its secrets are -- and could start with the
+    audit failed or still running: (job, why). A job in `sends_nothing` is
+    passed over. A job waits for the audit where it or a job it waits for
+    names `audit` in `needs:`, the one job calling audit.yml, with no `if:`
+    on the way that runs a job past a failed one."""
+    jobs, top, found = doc["jobs"], doc.get("permissions"), []
+    audit = [name for name, job in jobs.items() if str(job.get("uses", "")) == AUDIT]
+    if audit != ["audit"]:
+        return [("audit", f"the one job calling {AUDIT}: found {audit}")]
+    if "needs" in jobs["audit"] or "if" in jobs["audit"]:
+        found.append(("audit", "waits for a job or runs on a condition: it starts with the run, always"))
+    for name, job in jobs.items():
+        publishes = wc.writes(job["permissions"] if "permissions" in job else top) or "environment" in job
+        if not publishes or name in sends_nothing:
+            continue
+        chain = waits_for(jobs, name)
+        if "audit" not in chain:
+            found.append((name, "does not wait for `audit`"))
+        for link in sorted(chain | {name}):
+            if "audit" in waits_for(jobs, link) and STATUS.search(str(jobs[link].get("if", ""))):
+                found.append((name, f"`{link}` runs past a failed job it waits for (`if: {jobs[link]['if']}`)"))
+    return found
+
+
+class Audit(unittest.TestCase):
+    """A release runs the audit of what it publishes before it publishes:
+    release.yml at the tag, where nothing is written past a failed audit,
+    and packages.yml at the publish, where no registry is sent a package
+    past one (docs/design/integrations.md, "Audit of the published
+    packages' dependencies"). GitHub skips a job whose `needs:` failed, and
+    whatever waits for that one, unless an `if:` says otherwise."""
+
+    # packages.yml's jobs that write or read a secret and send no package:
+    # each points at the published release's own files, which hold nothing
+    # the audit reads, and the last must not wait at all.
+    SENDS_NOTHING = {
+        "homebrew": "the formula names the release's binaries by checksum",
+        "image-latest": "moves the image's `latest` to a list ghcr.io holds already",
+        "github-latest": "takes GitHub's Latest back from a candidate published as one, within its run's minute",
+    }
+
+    def workflow(self, name):
+        return wc.read((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+
+    def changed(self, name, change):
+        """A workflow's text read after one change to it, which must apply."""
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        old, new = change
+        self.assertEqual(text.count(old), 1, (name, old))
+        return wc.read(text.replace(old, new))
+
+    def test_release_writes_nothing_before_the_audit(self):
+        doc = self.workflow("release.yml")
+        self.assertEqual(past_the_audit(doc), [])
+        # The four that write, by name: a job renamed or added is read above.
+        writers = sorted(n for n, j in doc["jobs"].items() if wc.writes(j.get("permissions", doc.get("permissions"))))
+        self.assertEqual(writers, ["image-latest", "image-push", "manifest", "publish"])
+        for writer in writers:
+            self.assertIn("audit", waits_for(doc["jobs"], writer), writer)
+        self.assertEqual({k: str(v) for k, v in doc["jobs"]["audit"]["permissions"].items()}, {"contents": "read"})
+
+    def test_packages_sends_no_registry_a_package_before_the_audit(self):
+        doc = self.workflow("packages.yml")
+        self.assertEqual(past_the_audit(doc, self.SENDS_NOTHING), [])
+        self.assertEqual({k: str(v) for k, v in doc["jobs"]["audit"]["with"].items()},
+                         {"tag": "${{ github.event.inputs.tag || github.event.release.tag_name }}"})
+        self.assertEqual({k: str(v) for k, v in doc["jobs"]["audit"]["permissions"].items()}, {"contents": "read"})
+        for name in ("pypi", "npm", "nuget", "maven", "pub"):
+            self.assertIn("audit", waits_for(doc["jobs"], name), name)
+        # A job let off is one that is there, publishes, and does not wait.
+        for name in self.SENDS_NOTHING:
+            self.assertIn((name, "does not wait for `audit`"), past_the_audit(doc), name)
+
+    def test_a_job_that_publishes_past_the_audit_is_named(self):
+        cases = (
+            ("release.yml", ("needs: [image, sizes, audit]", "needs: [image, sizes]"), (), "image-push"),
+            ("release.yml", ("linux-packages, sizes, audit]", "linux-packages, sizes]"), (), "publish"),
+            ("packages.yml", ("    needs: [build, audit]\n    runs-on: ubuntu-latest\n    environment:\n      name: npm",
+                              "    needs: build\n    runs-on: ubuntu-latest\n    environment:\n      name: npm"), self.SENDS_NOTHING, "npm"),
+            ("packages.yml", ("    name: pub.dev\n    needs: audit\n", "    name: pub.dev\n"), self.SENDS_NOTHING, "pub"),
+            ("packages.yml", ("    name: Maven Central\n    needs: audit\n", "    name: Maven Central\n"), self.SENDS_NOTHING, "maven"),
+            ("packages.yml", ("    needs: [nuget-pack, audit]", "    needs: nuget-pack"), self.SENDS_NOTHING, "nuget"),
+            ("packages.yml", ("    name: PyPI\n    needs: [build, audit]", "    name: PyPI\n    needs: build"), self.SENDS_NOTHING, "pypi"),
+        )
+        for name, change, let_off, job in cases:
+            with self.subTest(workflow=name, job=job):
+                got = past_the_audit(self.changed(name, change), let_off)
+                self.assertIn((job, "does not wait for `audit`"), got)
+        # A job waiting for it and running whatever became of it.
+        got = past_the_audit(self.changed("release.yml", ("    name: image (push)\n", "    name: image (push)\n    if: ${{ !cancelled() }}\n")))
+        self.assertEqual([job for job, _ in got], ["image-push", "manifest", "image-latest"])
+        for _, why in got:
+            self.assertEqual(why, "`image-push` runs past a failed job it waits for (`if: ${{ !cancelled() }}`)")
+        # A new job that writes, waiting for nothing; and the audit itself
+        # gone, renamed, or waiting.
+        got = past_the_audit(self.changed("packages.yml", ("\n  build:\n", "\n  crates-io:\n    runs-on: ubuntu-latest\n    permissions:\n"
+                                                           "      id-token: write\n    steps:\n      - run: echo\n\n  build:\n")), self.SENDS_NOTHING)
+        self.assertEqual(got, [("crates-io", "does not wait for `audit`")])
+        for name in ("release.yml", "packages.yml"):
+            got = past_the_audit(self.changed(name, (f"    uses: {AUDIT}\n", "    uses: ./.github/workflows/other.yml\n")), self.SENDS_NOTHING)
+            self.assertEqual(got, [("audit", f"the one job calling {AUDIT}: found []")], name)
+        got = past_the_audit(self.changed("release.yml", (f"    uses: {AUDIT}\n", f"    needs: sizes\n    uses: {AUDIT}\n")))
+        self.assertEqual(got, [("audit", "waits for a job or runs on a condition: it starts with the run, always")])
+
+
 # The one form a release's tag takes: vX.Y.Z, or vX.Y.Z-rc.N for a
 # candidate, N from 1. release.yml's jobs, swift-binary.yml's (the
 # version, without its `v`) and perf-release.yml's (its `base`) hold it in
@@ -895,6 +1017,15 @@ class TagForm(unittest.TestCase):
         self.assertGreater(len(jobs), 10)
         for name, job in jobs.items():
             with self.subTest(job=name):
+                if "uses" in job:
+                    # A job calling a workflow has no step of its own: the
+                    # tag goes to audit.yml, the one workflow called, through
+                    # `with:`, and that workflow's job holds it first (below).
+                    self.assertEqual((name, str(job["uses"])), ("audit", AUDIT))
+                    self.assertEqual({k: str(v) for k, v in job["with"].items()},
+                                     {"tag": "${{ github.event.inputs.tag || github.ref_name }}"})
+                    self.assertNotIn("steps", job)
+                    continue
                 first = wc.steps(job)[0]
                 self.assertEqual(str(first.get("name")), "The tag is a release's")
                 run = str(first["run"])
@@ -907,6 +1038,41 @@ class TagForm(unittest.TestCase):
                     got = self.bash(run, TAG=tag)
                     self.assertEqual(got.returncode, 1, tag)
                     self.assertIn(f"::error::the tag asked for is no release's: {WORDS}", got.stdout)
+
+    def test_the_audit_holds_the_tag_it_is_handed_first(self):
+        # audit.yml is called by release.yml and packages.yml with the tag
+        # whose packages they publish, and dispatched with one or none. The
+        # tag reaches its job as one variable, held in the first step, and
+        # the checkout after it, by a tag's ref alone; no tag (a pull
+        # request, the weekly run) is the run's own commit, and passes.
+        text = (ROOT / ".github" / "workflows" / "audit.yml").read_text(encoding="utf-8")
+        named = [line.strip() for line in text.splitlines() if "inputs." in line and not line.lstrip().startswith("#")]
+        ref = "${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || '' }}"
+        self.assertEqual(named, ["TAG: ${{ inputs.tag }}", f"ref: {ref}"])
+        doc = self.workflow("audit.yml")
+        for event in ("workflow_call", "workflow_dispatch"):
+            self.assertEqual(list(doc["on"][event]["inputs"]), ["tag"], event)
+        self.assertEqual(list(doc["jobs"]), ["audit"])
+        first, tree, own = wc.steps(doc["jobs"]["audit"])[:3]
+        self.assertEqual(str(first.get("name")), "The tag is a release's")
+        self.assertEqual({k: str(v) for k, v in first["env"].items()}, {"TAG": "${{ inputs.tag }}"})
+        run = str(first["run"])
+        self.assertIn(f"re='{TAG_FORM}'", run)
+        self.assertIn(WORDS, run)
+        for tag in TAKEN + ("",):
+            got = self.bash(run, TAG=tag)
+            self.assertEqual((got.returncode, got.stdout), (0, ""), (tag, got.stderr))
+        for tag in [t for t in REFUSED if t] + [h for ok in TAKEN[:2] for h in HOLES if h for h in [h.replace("{ok}", ok)]]:
+            with self.subTest(tag=tag):
+                got = self.bash(run, TAG=tag)
+                self.assertEqual((got.returncode, got.stdout),
+                                 (1, f"::error::the tag asked for is no release's: {WORDS}\n"), tag)
+        # The tree audited is the tag's; the tool and its list, under
+        # workflow/, are the run's own commit's, whatever the tag.
+        self.assertTrue(str(tree["uses"]).startswith("actions/checkout@"))
+        self.assertEqual({k: str(v) for k, v in tree["with"].items()}, {"ref": ref, "persist-credentials": "false"})
+        self.assertTrue(str(own["uses"]).startswith("actions/checkout@"))
+        self.assertEqual({k: str(v) for k, v in own["with"].items()}, {"path": "workflow", "persist-credentials": "false"})
 
     def test_swift_binarys_jobs_hold_it_and_the_branch_first(self):
         # The version without its `v`, on the one branch release-verify.sh
