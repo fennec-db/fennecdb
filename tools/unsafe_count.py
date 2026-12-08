@@ -182,11 +182,12 @@ def allows(src):
 
 
 def roots(files, crate):
-    """The crate's library and binaries' roots among `files`."""
+    """The crate's library and binaries' roots among `files`: Cargo takes a
+    binary from `src/bin/<name>.rs` and from `src/bin/<name>/main.rs`."""
     pre = f"crates/{crate}/src/"
     return sorted(
         p for p in files
-        if p in (pre + "lib.rs", pre + "main.rs") or re.fullmatch(re.escape(pre) + r"bin/[^/]+\.rs", p)
+        if p in (pre + "lib.rs", pre + "main.rs") or re.fullmatch(re.escape(pre) + r"bin/[^/]+(?:\.rs|/main\.rs)", p)
     )
 
 

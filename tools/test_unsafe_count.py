@@ -165,9 +165,15 @@ class Said(unittest.TestCase):
 class Roots(unittest.TestCase):
     def test_every_root_denies(self):
         held = DENY + "// Calls.\n#[allow(unsafe_code)]\nfn f() { unsafe { x() } }\n"
-        files = {"src/lib.rs": "fn a() {}\n", "src/main.rs": held, "src/bin/b.rs": "fn main() {}\n"}
+        files = {
+            "src/lib.rs": "fn a() {}\n", "src/main.rs": held, "src/bin/b.rs": "fn main() {}\n",
+            "src/bin/c/main.rs": "mod d;\nfn main() {}\n", "src/bin/c/d.rs": "fn e() {}\n",
+        }
         problems = crate(files)
-        self.assertEqual(sorted(p.split(":")[0] for p in problems), ["crates/x/src/bin/b.rs", "crates/x/src/lib.rs"])
+        self.assertEqual(
+            sorted(p.split(":")[0] for p in problems),
+            ["crates/x/src/bin/b.rs", "crates/x/src/bin/c/main.rs", "crates/x/src/lib.rs"],
+        )
 
     def test_a_root_wide_allow_is_refused_beside_a_deny(self):
         src = DENY + "// All of it.\n#![allow(unsafe_code)]\nfn a() { unsafe { x() } }\n"
