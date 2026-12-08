@@ -101,14 +101,28 @@ esac
 # (2 min 15 s and 1 min 37 s, beside three other builds on four cores).
 # The flags go in CARGO_ENCODED_RUSTFLAGS, a path with a space in it one
 # flag, which cargo takes before any config's: .cargo/config.toml names
-# rustflags for wasm32 alone, no target a release builds here.
+# rustflags for wasm32 alone, no target a release builds here. ring's C
+# is compiled with debug information naming its sources, which the
+# symbols keep and a Linux build id hashes: the same maps reach the C
+# compiler as CFLAGS_<target>, which cc adds to any CFLAGS -- but not
+# MSVC's cl, which has no -ffile-prefix-map.
 keep='-C strip=none'
-[ $family != windows ] || keep=
+cflags=
+cvar=CFLAGS_$(echo "$target" | tr - _)
+if [ $family != windows ]; then
+    cflags=$("$py" tools/reproducible.py cflags)
+else
+    keep=
+fi
 # shellcheck disable=SC2086 # two words, or none
 CARGO_ENCODED_RUSTFLAGS=$("$py" tools/reproducible.py rustflags $keep)
 export CARGO_ENCODED_RUSTFLAGS
 build() {
-    cargo build --locked --profile "$1" --target "$target" -p "$2"
+    if [ -n "$cflags" ]; then
+        env "$cvar=$cflags" cargo build --locked --profile "$1" --target "$target" -p "$2"
+    else
+        cargo build --locked --profile "$1" --target "$target" -p "$2"
+    fi
 }
 # rustup installs what rust-toolchain.toml asks for once, here: two cargo
 # runs starting at once each tried, and one failed renaming the download.

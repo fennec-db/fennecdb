@@ -2957,17 +2957,20 @@ jobs:
       # crate from the registry -- is a difference between the two, and so
       # is anything else the build takes from where it ran
       # (docs/design/crates.md#reproducible-builds). Every build is
-      # --locked, and the profile's take the release's rustflags
-      # (tools/reproducible.py), which `--same` holds them to; `make small`
-      # is no release's and is built as it was.
+      # --locked, and the profile's take the release's rustflags and C
+      # flags (tools/reproducible.py), as `--same` holds them to; `make
+      # small` is no release's and is built as it was.
       - name: Build fennec and fennec-server as the profile does and as a release does, twice, and make small
         run: |
           t=x86_64-unknown-linux-musl
           git worktree add --detach "$RUNNER_TEMP/elsewhere" HEAD
           flags=$(python3 tools/reproducible.py rustflags)
-          CARGO_ENCODED_RUSTFLAGS=$flags cargo build --locked --profile cli --target $t -p fennec-cli > "$RUNNER_TEMP/fennec.log" 2>&1 &
+          cflags=$(python3 tools/reproducible.py cflags)
+          CFLAGS_x86_64_unknown_linux_musl=$cflags CARGO_ENCODED_RUSTFLAGS=$flags \
+            cargo build --locked --profile cli --target $t -p fennec-cli > "$RUNNER_TEMP/fennec.log" 2>&1 &
           fennec=$!
-          CARGO_ENCODED_RUSTFLAGS=$flags cargo build --locked --release --target $t -p fennec-server > "$RUNNER_TEMP/fennec-server.log" 2>&1 &
+          CFLAGS_x86_64_unknown_linux_musl=$cflags CARGO_ENCODED_RUSTFLAGS=$flags \
+            cargo build --locked --release --target $t -p fennec-server > "$RUNNER_TEMP/fennec-server.log" 2>&1 &
           server=$!
           CARGO_TARGET_DIR="$RUNNER_TEMP/small" make small TARGET=$t > "$RUNNER_TEMP/small.log" 2>&1 &
           small=$!

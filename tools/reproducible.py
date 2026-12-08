@@ -3,6 +3,7 @@
 built (docs/design/crates.md#reproducible-builds):
 
     python3 tools/reproducible.py rustflags [FLAG...]
+    python3 tools/reproducible.py cflags
     python3 tools/reproducible.py tar OUT DIR
     python3 tools/reproducible.py zip OUT DIR
 
@@ -21,6 +22,15 @@ Cargo's own `trim-paths` is not stable in 1.100.0, and a flag in
 .cargo/config.toml would reach developers' builds and the perf gate's:
 the release's builds alone take these, CI's build job too, which holds
 them (docs/design/crates.md#reproducible-builds).
+
+`cflags` prints the same two maps for a C compiler, `-ffile-prefix-map`,
+which GCC and clang read: ring compiles its C with debug information
+(`-g3`, Apple's `-gfull`) naming its sources under $CARGO_HOME, which the
+binary that ships does not hold but the symbols the release keeps do, and
+the linker hashes into a Linux binary's build id. The release's builds
+hand it to cc as CFLAGS_<target>, which cc adds to CFLAGS; never to MSVC's
+cl, which has no such flag. cc reads the variable by words: a path with a
+space in it is refused.
 
 `tar` packs the folder DIR as OUT, `.tar.gz` or `.tar.xz`, the folder's
 name its one top entry; `zip` the same as a zip. Whatever the files' times,
@@ -64,15 +74,29 @@ def cargo_home(env):
     return os.path.join(os.path.expanduser("~"), ".cargo")
 
 
-def remaps(root, home):
-    """`--remap-path-prefix` flags for the checkout and CARGO_HOME, each as
-    given and as it resolves; the longest last, since rustc applies the
-    last that matches and CARGO_HOME may lie inside the checkout."""
+def maps(root, home):
+    """(path, prefix) for the checkout and CARGO_HOME, each as given and as
+    it resolves; the longest last, since rustc, GCC and clang each apply
+    the last that matches and CARGO_HOME may lie inside the checkout."""
     pairs = {}
     for path, to in ((root, "/fennecdb"), (home, "/cargo")):
         for p in (os.path.abspath(path), os.path.realpath(path)):
             pairs[p] = to
-    return [f"--remap-path-prefix={p}={to}" for p, to in sorted(pairs.items(), key=lambda kv: len(kv[0]))]
+    return sorted(pairs.items(), key=lambda kv: len(kv[0]))
+
+
+def remaps(root, home):
+    return [f"--remap-path-prefix={p}={to}" for p, to in maps(root, home)]
+
+
+def cflags(env=None, root=ROOT):
+    env = os.environ if env is None else env
+    out = []
+    for p, to in maps(root, cargo_home(env)):
+        if len(p.split()) != 1:
+            raise Refused(f"{p!r} has a space in it, and cc reads CFLAGS by words")
+        out.append(f"-ffile-prefix-map={p}={to}")
+    return " ".join(out)
 
 
 def rustflags(extra, env=None, root=ROOT):
@@ -182,6 +206,9 @@ def main(argv):
     try:
         if argv[:1] == ["rustflags"]:
             sys.stdout.write(rustflags(argv[1:]))
+            return 0
+        if argv == ["cflags"]:
+            sys.stdout.write(cflags())
             return 0
         if argv[:1] in (["tar"], ["zip"]) and len(argv) == 3:
             out, top = argv[1], argv[2]

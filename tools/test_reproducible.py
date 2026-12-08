@@ -195,6 +195,16 @@ class Rustflags(unittest.TestCase):
         self.assertEqual(len(again), len(set(again)))
 
 
+class Cflags(unittest.TestCase):
+    def test_the_same_maps_for_the_c_compiler(self):
+        with mock.patch("os.path.realpath", lambda p: p):
+            got = rp.cflags({"CARGO_HOME": "/work/fennecdb/.cargo"}, "/work/fennecdb")
+            self.assertEqual(got, "-ffile-prefix-map=/work/fennecdb=/fennecdb "
+                                  "-ffile-prefix-map=/work/fennecdb/.cargo=/cargo")
+            with self.assertRaises(rp.Refused):
+                rp.cflags({"CARGO_HOME": "/home/a b/.cargo"}, "/work/fennecdb")
+
+
 class Callers(unittest.TestCase):
     """Each release build and archive goes through the helper, the flags and
     the packing never copied, and each release build is --locked."""
@@ -212,6 +222,8 @@ class Callers(unittest.TestCase):
                            (self.runs("release.yml", "wasm"), 'make wasm CARGO="cargo --locked"'),
                            (self.read("tools/symbols.sh"), "tools/reproducible.py rustflags"),
                            (self.read("tools/symbols.sh"), "tools/reproducible.py tar"),
+                           (self.read("tools/symbols.sh"), "tools/reproducible.py cflags"),
+                           (self.runs("ci.yml", "build"), "tools/reproducible.py cflags"),
                            (self.read("tools/linux-ffi.sh"), "tools/reproducible.py rustflags"),
                            (self.read("tools/linux-ffi.sh"), "tools/reproducible.py tar"),
                            (self.read("tools/windows-zip.sh"), "tools/reproducible.py zip"),
@@ -231,7 +243,7 @@ class Callers(unittest.TestCase):
         texts["ci.yml build"] = self.runs("ci.yml", "build")
         for name, text in texts.items():
             lines = [ln for ln in text.splitlines()
-                     if re.match(r"\s*([A-Z_]+=\S*\s+)*cargo (build|rustc)\b", ln)]
+                     if re.match(r"\s*(env \"[^\"]*\" )?([A-Za-z0-9_]+=\S*\s+)*cargo (build|rustc)\b", ln)]
             with self.subTest(name=name):
                 self.assertTrue(lines)
                 for ln in lines:
