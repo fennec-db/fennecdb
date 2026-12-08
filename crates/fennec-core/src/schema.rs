@@ -1551,9 +1551,8 @@ impl Schema {
                 false => None,
             };
             let ty = decode_type(buf, pos)?;
-            let required = byte(buf, pos)
-                .ok_or_else(|| Error::Corrupt("schema ended early".into()))?
-                != 0;
+            let required =
+                byte(buf, pos).ok_or_else(|| Error::Corrupt("schema ended early".into()))? != 0;
             let index = decode_index(buf, pos)?;
             if let Some(why) = out_of_range(&fname, &ty, &index) {
                 return Err(Error::Corrupt(why));

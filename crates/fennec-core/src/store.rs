@@ -3593,7 +3593,12 @@ mod tests {
             }
         }
         // Within the file, the same call reads: an empty record, no frame.
-        assert_eq!(Store::new().replay_mapped(&base, 60, 0, &mut |_| {}).unwrap(), 0);
+        assert_eq!(
+            Store::new()
+                .replay_mapped(&base, 60, 0, &mut |_| {})
+                .unwrap(),
+            0
+        );
     }
 
     /// limits.html's "document payload": a write takes a payload of
