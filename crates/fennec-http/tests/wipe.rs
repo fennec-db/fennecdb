@@ -1,7 +1,7 @@
 //! A secret's bytes are gone from the block that held it by the time the
 //! allocator takes the block back (`crypto::wipe`): what a hash, an HMAC
-//! key, a sealing key, a file's frames, a secret held as text and a
-//! follower's token leave in their blocks as they are dropped. An allocator
+//! key, a sealing key, a secret held as text and a follower's token leave
+//! in their blocks as they are dropped, every byte of each written. An allocator
 //! of this binary's own copies a block out as it is handed back, before the
 //! system frees it: the one place a freed block may be read.
 //!
@@ -17,7 +17,7 @@
 
 use fennec_http::crypto::{HmacKey, Secret, Sha256};
 use fennec_http::replication::Upstream;
-use fennec_http::seal::{Frames, Key};
+use fennec_http::seal::Key;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
@@ -122,16 +122,9 @@ fn a_sealing_key_is_wiped_as_it_drops() {
     let key = Key::from_hex(HEX).unwrap();
     let seen = boxed(key.clone());
     assert!(zeros(&seen), "{seen:02x?}");
-    // A file's frames hold the key they seal under, the key itself in a
-    // version 1 file's.
-    let seen = boxed(Frames::v1(&key));
-    let raw: Vec<u8> = (0..32)
-        .map(|i| u8::from_str_radix(&HEX[i * 2..i * 2 + 2], 16).unwrap())
-        .collect();
-    assert!(
-        !seen.windows(raw.len()).any(|w| w == raw.as_slice()),
-        "{seen:02x?}"
-    );
+    // A file's frames are seal.rs's `frames_wipe_their_key_as_they_drop`:
+    // their kind leaves bytes of the block unwritten, which no read here
+    // may take.
 }
 
 #[test]

@@ -59,13 +59,17 @@ impl Default for Sha256 {
 /// client key -- and `buf` keeps a last block's bytes past `finish`. Every
 /// hash's, whatever it hashed, as `ct_eq` takes every comparison of a
 /// secret: a rule with no exceptions is one nobody has to weigh. Fourteen
-/// stores of eight bytes beside a block's 64 rounds.
+/// stores of eight bytes beside a block's 64 rounds, made in one function
+/// every drop calls: inlined, the wipes of the states a value holds grew
+/// each place it is dropped, the server by kilobytes (`Drop` of `Secret`,
+/// `seal::Key` and `seal::Frames` the same).
 impl Drop for Sha256 {
+    #[inline(never)]
     fn drop(&mut self) {
-        wipe(&mut self.h);
-        wipe(&mut self.buf);
-        wipe(core::slice::from_mut(&mut self.len));
-        wipe(core::slice::from_mut(&mut self.total));
+        wiped(&mut self.h);
+        wiped(&mut self.buf);
+        wiped(core::slice::from_mut(&mut self.len));
+        wiped(core::slice::from_mut(&mut self.total));
     }
 }
 
@@ -327,7 +331,20 @@ impl Word for usize {
 /// compiler fence, so that none is moved past what frees the memory. A
 /// `u64` at a time where the run is aligned to one, a word at a time at its
 /// ends.
+///
+/// Out of line: inlined, its alignment's arithmetic and loops at each
+/// place a function wipes a buffer grew the server by 1 664 bytes of code.
+/// `Sha256`'s drop alone takes the body inlined ([`wiped`]).
+#[inline(never)]
 pub fn wipe<W: Word>(words: &mut [W]) {
+    wiped(words)
+}
+
+/// [`wipe`]'s body, which a hash's drop inlines: there it is 14 stores of
+/// eight bytes, where four calls of `wipe` added 111 instructions to a
+/// 64-byte hash's 6 642, 224 to a MAC's 10 201 and 3.5% to PBKDF2.
+#[inline(always)]
+fn wiped<W: Word>(words: &mut [W]) {
     // SAFETY: `align_to_mut` asks that the middle's bytes be `u64`s and
     // that what is written there leave `W`s: every bit pattern is a `u64`,
     // and a `W` (`u8`, `u32`, `u64` or `usize`, sealed) has no padding and
@@ -347,6 +364,7 @@ pub fn wipe<W: Word>(words: &mut [W]) {
 /// A text's bytes wiped ([`wipe`]) and the text left empty: a secret held
 /// as a `String`, as its holder lets it go. Its whole capacity: a text cut
 /// short in place (`truncate`) keeps what it held past its length.
+#[inline(never)]
 pub fn wipe_text(text: &mut String) {
     let mut bytes = core::mem::take(text).into_bytes();
     bytes.resize(bytes.capacity(), 0);
@@ -395,20 +413,6 @@ impl PartialEq for Secret {
 
 impl Eq for Secret {}
 
-/// As its text hashes, so that a map keyed by secrets is asked by a `&str`
-/// (`Borrow`): the verified tokens' cache.
-impl core::hash::Hash for Secret {
-    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.0.as_str().hash(state);
-    }
-}
-
-impl core::borrow::Borrow<str> for Secret {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
 impl core::fmt::Debug for Secret {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Secret(..)")
@@ -416,6 +420,7 @@ impl core::fmt::Debug for Secret {
 }
 
 impl Drop for Secret {
+    #[inline(never)]
     fn drop(&mut self) {
         wipe_text(&mut self.0);
     }
@@ -1542,18 +1547,15 @@ mod tests {
     }
 
     /// A `Secret` shows nothing of itself, is equal to one of the same
-    /// bytes alone, and is found in a map by its text.
+    /// bytes alone, and reads as its text.
     #[test]
-    fn a_secret_shows_nothing_and_is_found_by_its_text() {
+    fn a_secret_shows_nothing_and_reads_as_its_text() {
         let s = Secret::from("a token");
         assert_eq!(format!("{s:?}"), "Secret(..)");
-        assert!(s == Secret::from("a token"));
+        assert!(s == Secret::from("a token") && s == s.clone());
         assert!(s != Secret::from("a tokem") && s != Secret::from("a toke"));
         assert_eq!(s.as_str(), "a token");
-        let mut m = std::collections::HashMap::new();
-        m.insert(s.clone(), 1);
-        assert_eq!(m.get("a token"), Some(&1));
-        assert_eq!(m.get("a tokem"), None);
+        assert_eq!(&*s, "a token");
     }
 
     /// `ct_eq` answers as `==` does, whatever the lengths and wherever the

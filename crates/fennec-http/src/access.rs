@@ -188,7 +188,7 @@
 //! token's value.
 
 use crate::crypto::{
-    b64url_decode, b64url_encode, ct_eq, wipe, wipe_text, HmacKey, P256Key, RsaKey, Secret,
+    b64url_decode, b64url_encode, ct_eq, wipe, wipe_text, HmacKey, P256Key, RsaKey,
 };
 use fennec_core::named::Definition;
 use fennec_core::prelude::*;
@@ -249,10 +249,9 @@ pub struct Access {
     /// in 32-bit limbs), an ES256 one 145, an HS256 token's with its parses
     /// 2.9, a token found here 0.5 (`make jwt-bench`).
     /// Emptied when the keys change, since a key taken out must take its
-    /// tokens with it; `exp` and `nbf` are asked on every request. Each
-    /// token is a [`Secret`]: one kept past its request, wiped as the cache
-    /// lets it go.
-    verified: [Mutex<HashMap<Secret, Claims>>; SHARDS],
+    /// tokens with it; `exp` and `nbf` are asked on every request. A token
+    /// kept past its request is wiped as the cache lets it go ([`forget`]).
+    verified: [Mutex<HashMap<Box<str>, Claims>>; SHARDS],
     /// [`Demands::role_claim`], shared with each [`Scope`] for `/_whoami`
     /// to read the roles by: a reference count a request, where the name
     /// copied was an allocation.
@@ -430,6 +429,17 @@ impl std::ops::Deref for Verified {
 const SHARDS: usize = 16;
 /// Tokens a shard keeps, emptied when full.
 const KEPT: usize = 256;
+
+/// Empties a shard of the verified tokens, each token's text wiped as it
+/// is let go: a JWT is good to whoever holds it until its `exp`. Kept as a
+/// boxed text and wiped here rather than held as a `Secret`: a map keyed by
+/// a type of its own was 956 more bytes of the server's code, a drain in
+/// place of `clear` 444.
+fn forget(kept: &mut HashMap<Box<str>, Claims>) {
+    for (token, _) in kept.drain() {
+        wipe(&mut token.into_boxed_bytes());
+    }
+}
 
 fn shard(token: &str) -> usize {
     // The signature's last characters are as random as it is.
@@ -974,7 +984,7 @@ impl Access {
         });
         self.demands = demands;
         for v in &self.verified {
-            v.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            forget(&mut v.lock().unwrap_or_else(|e| e.into_inner()));
         }
         self
     }
@@ -1053,7 +1063,7 @@ impl Access {
                 };
                 *self.keys.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(keys);
                 for v in &self.verified {
-                    v.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    forget(&mut v.lock().unwrap_or_else(|e| e.into_inner()));
                 }
             }
             Err(e) => {
@@ -1374,7 +1384,7 @@ impl Access {
         if Arc::ptr_eq(keys, &current) {
             drop(current);
             if kept.len() >= KEPT {
-                kept.clear();
+                forget(&mut kept);
             }
             kept.insert(token.into(), claims.clone());
         }

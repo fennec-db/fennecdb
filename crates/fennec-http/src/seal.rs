@@ -115,6 +115,7 @@ pub struct Key {
 }
 
 impl Drop for Key {
+    #[inline(never)]
     fn drop(&mut self) {
         crypto::wipe(&mut self.raw);
         crypto::wipe(&mut self.files);
@@ -358,6 +359,7 @@ pub struct Frames {
 }
 
 impl Drop for Frames {
+    #[inline(never)]
     fn drop(&mut self) {
         crypto::wipe(&mut self.key);
     }
@@ -836,6 +838,24 @@ mod tests {
 
     fn key(b: u8) -> Key {
         Key::of([b; 32])
+    }
+
+    /// A file's frames wipe the key they seal under as they drop -- in a
+    /// version 1 file's the key itself: dropped in place, their `key` is
+    /// read back where the drop left it. Read alone: the frames' kind
+    /// leaves bytes beside it unwritten (`tests/wipe.rs` reads whole blocks).
+    #[test]
+    fn frames_wipe_their_key_as_they_drop() {
+        let mut slot = std::mem::MaybeUninit::new(Frames::v1(&key(0x5a)));
+        let at = slot.as_mut_ptr();
+        // SAFETY: `slot` holds a `Frames`, dropped once here and never used
+        // as one after.
+        unsafe { std::ptr::drop_in_place(at) };
+        // SAFETY: `key` is a field of the value `slot` held, its 32 bytes
+        // written as the value was made and again by its drop's wipe, read
+        // through no reference where the drop left them.
+        let left = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*at).key)) };
+        assert_eq!(left, [0; 32]);
     }
 
     fn hex(s: &str) -> Vec<u8> {
