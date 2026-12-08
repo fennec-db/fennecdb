@@ -157,9 +157,15 @@ mkdir -p "$tree" "$target" "$records" "$out"
 
 rsync -rlc --delete "$context/" "$tree/"
 
+# --locked, as every release build: a Cargo.lock that does not match the
+# manifests fails the build rather than being written again. The paths a
+# panic names are this stage's, the same for whoever builds the image --
+# /work/src, which rustc is handed relative, and the image's
+# /usr/local/cargo -- so the build takes no remap
+# (docs/design/crates.md#reproducible-builds).
 cd "$tree"
 CARGO_TARGET_DIR=$target RUSTC_WRAPPER=$self FENNEC_IMAGE_RECORDS=$records \
-    cargo build --message-format=json-render-diagnostics "$@" > "$units"
+    cargo build --locked --message-format=json-render-diagnostics "$@" > "$units"
 
 # ------------------------------------------------------------------ check
 cd "$context"

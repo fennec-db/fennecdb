@@ -47,13 +47,26 @@ dist=$(cd "$dist" && pwd)
 sh tools/symbols.sh "$version" "$target" "$work/$stage" "$dist"
 cp LICENSE README.md CONTRIBUTING.md "$work/$stage/"
 
-# Windows' own tar (libarchive's bsdtar), which writes a zip by its name's
-# suffix, and not Git's, which writes none.
-windows=${SYSTEMROOT:-C:\\Windows}
-bsdtar=$(cygpath -u "$windows")/System32/tar.exe
-(cd "$work" && "$bsdtar" -a -c -f "$stage.zip" "$stage")
+# Packed by tools/reproducible.py, as the tarballs are: sorted, every
+# entry dated by the commit, 0755 or 0644, deflated at 9 -- the same files,
+# the same bytes. Windows' own tar (libarchive's bsdtar), which packed it
+# before, has no option for a time: it writes each file's own, as the
+# builder's time zone reads it, again in an extra field (0x5455) beside
+# its owner's ids (0x7875), in the order the directory lists them. Each
+# file's time set by hand, TZ pinned and the names listed, it could be
+# made to agree; one helper for every archive keeps nothing of that to get
+# right. Python 3 is `python` on a Windows runner, whose `python3` may be
+# the store's stand-in, which runs nothing (tools/symbols.sh).
+py=
+for p in python3 python; do
+    if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' 2>/dev/null; then
+        py=$p
+        break
+    fi
+done
+[ -n "$py" ] || { echo "windows-zip: no Python 3" >&2; exit 1; }
 rm -f "$dist/$stage.zip"
-mv "$work/$stage.zip" "$dist/$stage.zip"
+"$py" tools/reproducible.py zip "$dist/$stage.zip" "$work/$stage"
 
 echo "$stage.zip  $(wc -c <"$dist/$stage.zip" | tr -d ' ') bytes"
 for b in fennec.exe fennec-server.exe; do

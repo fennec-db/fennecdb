@@ -43,6 +43,15 @@
 # addr2line. RUSTFLAGS, where the caller sets them (the Windows zip's
 # +crt-static), are kept, the flag added after them; CARGO_TARGET_DIR is
 # where the build goes, as cargo takes it.
+#
+# The same bytes wherever the tag is built
+# (docs/design/crates.md#reproducible-builds): the build is --locked, a
+# Cargo.lock that does not match the manifests failing it rather than
+# being written again, and takes the release's rustflags
+# (tools/reproducible.py rustflags), the checkout and CARGO_HOME mapped to
+# /fennecdb and /cargo, so a panic's path names no build machine's folder;
+# and the archive is packed by the same helper, sorted, owned by no one,
+# dated by the commit.
 
 set -eu
 
@@ -90,15 +99,16 @@ esac
 # The two at once, each profile holding a lock of its own: one after the
 # other they were 3 min 52 s of CI's build job, which waited on them alone
 # (2 min 15 s and 1 min 37 s, beside three other builds on four cores).
+# The flags go in CARGO_ENCODED_RUSTFLAGS, a path with a space in it one
+# flag, which cargo takes before any config's: .cargo/config.toml names
+# rustflags for wasm32 alone, no target a release builds here.
+keep='-C strip=none'
+[ $family != windows ] || keep=
+# shellcheck disable=SC2086 # two words, or none
+CARGO_ENCODED_RUSTFLAGS=$("$py" tools/reproducible.py rustflags $keep)
+export CARGO_ENCODED_RUSTFLAGS
 build() {
-    if [ $family = windows ]; then
-        cargo build --profile "$1" --target "$target" -p "$2"
-    elif [ -n "${RUSTFLAGS:-}" ]; then
-        RUSTFLAGS="$RUSTFLAGS -C strip=none" cargo build --profile "$1" --target "$target" -p "$2"
-    else
-        cargo build --profile "$1" --target "$target" -p "$2" \
-            --config "target.$target.rustflags=['-C', 'strip=none']"
-    fi
+    cargo build --locked --profile "$1" --target "$target" -p "$2"
 }
 # rustup installs what rust-toolchain.toml asks for once, here: two cargo
 # runs starting at once each tried, and one failed renaming the download.
@@ -176,25 +186,6 @@ if [ $family = linux ] && command -v addr2line >/dev/null 2>&1; then
 fi
 
 # One archive, the same bytes from the same files: sorted, owned by no one,
-# dated by the commit (SOURCE_DATE_EPOCH), or 0.
-"$py" - "$work" "$name" "$dist/$name.tar.xz" <<'EOF'
-import os, sys, tarfile
-work, name, out = sys.argv[1:]
-when = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
-
-def norm(info):
-    info.uid = info.gid = 0
-    info.uname = info.gname = ""
-    info.mtime = when
-    info.mode = 0o755 if info.isdir() or info.mode & 0o100 else 0o644
-    return info
-
-with tarfile.open(out, "w:xz", preset=9, format=tarfile.PAX_FORMAT) as tar:
-    for top, dirs, files in os.walk(os.path.join(work, name)):
-        dirs.sort()
-        rel = os.path.relpath(top, work).replace(os.sep, "/")
-        tar.add(top, arcname=rel, recursive=False, filter=norm)
-        for f in sorted(files):
-            tar.add(os.path.join(top, f), arcname=rel + "/" + f, filter=norm)
-EOF
+# dated by the commit (SOURCE_DATE_EPOCH, or the commit's own time).
+"$py" tools/reproducible.py tar "$dist/$name.tar.xz" "$syms"
 echo "$name.tar.xz  $(wc -c <"$dist/$name.tar.xz" | tr -d ' ') bytes"
