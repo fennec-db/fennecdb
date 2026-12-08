@@ -918,16 +918,26 @@ profile does not, so a release binary meets any other one silently.
 parser (`codec.rs`, `schema.rs`, fennec-http's `http.rs`), on each reading
 function where the module mixes reading with other work (the store's frame
 and image-index readers: `uvarint`, `index_entry`, `adopt_in_turn`,
-`adopt_index`, `replay_noting`, `replay_mapped`, `read_fields_in`,
-`read_vector_into`). Each finding is resolved by what is true of it, never
-by a blanket allow:
+`adopt_shares`, `adopt_index`, `frames_fit`, `payload`, `replay_noting`,
+`replay_mapped`, `read_fields_in`, `read_vector_into`). Each finding is
+resolved by what is true of it, never by a blanket allow:
 
 - *Bounded.* A sum of values held below a limit a check before it set:
   the plain operator, the check and the bound said beside it, under an
-  `#[allow]` as narrow as reads well -- the statement, the loop, or a small
-  function whose every sum shares the bound. Most are a place in a slice
-  stepping past a byte the reader just found there, at most the slice's
-  length, which `isize::MAX` bounds, or a level added under `MAX_DEPTH`.
+  `#[allow]` on that statement alone -- a `let`, a call, an `if` whose
+  body only refuses, a block around an assignment, or a match arm whose
+  guard is the bound; a function's only where the sum is its one
+  (`Schema::width`). An allow over a loop or a function covered sums of
+  other bounds and left the body unlinted: the review added `id + len as
+  u64` in `replay_noting`'s loop, `n * 24 + *pos` in `Schema::decode` and
+  `b.len() * 3 + 7` in `percent_decode`, and clippy passed. Held a
+  statement at a time, a sum added in each of 21 of the functions those
+  allows covered fails it. The attributes and blocks change no code: on
+  x86_64 fennec-core's readers are main's instruction for instruction,
+  but where a sum became checked (`replay_mapped`, its refusal moved) or
+  a rewrite was taken (`adopt_index`, 8 fewer). Most are a place in a slice stepping past
+  a byte the reader just found there, at most the slice's length, which
+  `isize::MAX` bounds, or a level added under `MAX_DEPTH`.
   Helpers that read a byte and stepped past it, and added a level or
   refused it, read better and cost the browser module 533 bytes (`make
   size-report`: `skip_at` +147, `decode_index` +100, `type_at` +63): the
@@ -941,9 +951,12 @@ by a blanket allow:
   HTTP status): never `saturating_*` or `wrapping_*` where a wrap would be
   wrong data. A saturating one stays only where saturation is the meaning:
   a judgment's budget of work (`judge_after`), which a file past `2^60`
-  bytes would have wrapped to almost none.
+  bytes would have wrapped to almost none, and an open's change counter,
+  whose `u64::MAX` -- the sum's or past it -- is the refusal's own mark.
 - *Wrapping by design.* A wrap that is the algorithm's is `wrapping_*`,
-  said so: the zigzag's sign mask (`codec::unzigzag`).
+  said so: the zigzag's sign mask (`codec::unzigzag`), and a sparse
+  vector's index steps (`TAG_SPARSE`), which the encoder takes with
+  `wrapping_sub` so that entries out of order round-trip.
 
 Each `checked_*` a hostile input reaches has a test that builds the input
 by hand and asserts the refusal. An open whose change counter, read off the
@@ -953,7 +966,22 @@ image's head, and the writes after the image sum past `2^64` -- or to
 `a_change_counter_leaving_no_number_is_refused_where_a_file_is_opened`):
 before, the sum panicked in a debug build and in a release one wrapped,
 the open going on from a counter of 0, below every change number the file
-had given; at `u64::MAX` the next write's number wrapped. A mapped
+had given; at `u64::MAX` the next write's number wrapped. The sum is
+saturated where the walk sets the counter and a counter at `u64::MAX`
+refused as the walk ends: checked where it was set, the refusal's way out,
+with the walk's tables still held, laid `load_from`'s loop out anew on
+x86_64 -- 10 instructions a record, `file-open` +0.95% in CI's `perf
+(instructions)`, where aarch64 had read -0.54% -- and as it is the loop is
+main's but for its stack slots' order, three instructions more an open.
+No write takes the counter there either: a block, a record written out of
+one and a replica's applied record whose last change number would reach
+`u64::MAX` are refused before the file holds any of it (`engine::numbered`;
+`a_write_leaving_the_counter_no_number_is_refused`), the block put back.
+Refused at the open alone, a file one write took to `u64::MAX` was refused
+at its next open, and the write after it wrapped the counter. Its cost,
+counted by the gate's program on aarch64: 6 instructions a block --
+`core-put` +0.04%, `core-insert` +0.07%, `http-put` +0.04%, the other
+writes +0.01 to +0.03% -- and `file-open` 3 instructions an open. A mapped
 record's place and length are summed checked
 (`store::tests::a_mapped_record_summing_past_2_64_is_outside_the_file`):
 the engine frames a record inside the file before it hands it over, so no
@@ -968,7 +996,7 @@ once), by the module each fuzz target drives:
 
 | Module | Target | Findings | Held here |
 |---|---|---:|---|
-| fennec-http `http.rs` | `http` | 30 | 23 bounded, 1 checked, 6 rewritten |
+| fennec-http `http.rs` | `http` | 30 | 20 bounded (main's four `at + step` one now), 1 checked, 6 rewritten |
 | `codec.rs` | `codec` | 27 | 26 bounded, 1 wrapping by design |
 | `schema.rs` | `codec`, `image` | 28 | 28 bounded |
 | `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
@@ -980,9 +1008,13 @@ once), by the module each fuzz target drives:
 | fennec-import `sqlite.rs` | `sqlite` | 110 | left |
 | fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | left |
+| `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
+| `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
+| `history.rs`, `History::parse` and `continues` | `image` | 3 | left |
+| `sparse.rs`'s `parse` | (a sparse vector given as text) | 8 of 43 | left |
 | fennec-tls `end_point.rs` | `certificate` | 0 | -- |
 
-767 in all, past the 300 one pull request was to take: this one held the
+804 in all, past the 300 one pull request was to take: this one held the
 file format's value and schema readers, the store's frame and image-index
 readers and the HTTP framing (137 sites), and the change counter's sum. The
 engine's record readers (`record_at`, `head_at`, `judge_after` and the
@@ -991,7 +1023,15 @@ the framing's own checks -- a head's length is `checked_add`ed to its
 place before anything is sliced (`head_at`), a record's held to what is
 left (`record_at`, `framed_at`, `surveyed`) -- and take their deny, with
 each function's bound said, in the next one, beside `times`, `json`, the
-stream's readers, the SQLite reader, the wire and the lexer. Not a finding
+stream's readers, the SQLite reader, the wire and the lexer, and the rest
+of what the `image` target reaches: the graph record's reader
+(`graph_varint`, `Read::varint`, `Read::lists_in_shares`, `Cursor::take`,
+`restore_graph`, `build_restored`, `fill_restored`), a named statement's
+and a schedule's decoders (`engine/stored.rs`), the history record's
+(`History::parse`), and a sparse vector's text (`sparse::parse`). Each
+read here so far is bounded -- a count held to a quarter of the body
+before nodes are added to it (`restore_graph`), a place past a length it
+was held to -- and takes its deny with the rest. Not a finding
 of this lint, and left with them: a cast that truncates (`as usize` of a
 `u64` length on wasm32, clippy's `cast_possible_truncation`), and a
 varint's tenth byte, whose bits past the 64th are dropped rather than

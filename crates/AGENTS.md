@@ -31,7 +31,8 @@ it is walked or named `_`, and a place walked owes its test. [A parser's
 arithmetic](../docs/design/conventions.md#arithmetic) is held to clippy's
 `arithmetic_side_effects`, denied at a parser module's top or on a mixed
 one's reading functions (that file lists the parsers still owed it): each
-sum bounded by a check before it and said so, or checked into the reader's
+sum bounded by a check before it and said so under its own statement's
+allow, never a loop's or a function's, or checked into the reader's
 refusal, never saturated or wrapped where a wrap is wrong data; a new
 parser takes the deny.
 
