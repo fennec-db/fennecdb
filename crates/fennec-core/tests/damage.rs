@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 const LEVELS: usize = 100_000;
 const REC_DATA: u8 = 3;
+const REC_SEQ: u8 = 6;
 const REC_NEXTID: u8 = 7;
 const REC_BLOCK: u8 = 9;
 const REC_SPILL: u8 = 10;
@@ -87,6 +88,120 @@ fn made(schema: &str, row: &str) -> (Vec<Vec<u8>>, u32) {
         .expect("the row's data record");
     let cid = get_uvarint(data, &mut 1).unwrap() as u32;
     (records[..before].to_vec(), cid)
+}
+
+/// A file of `records` after an image's head holding change counter
+/// `counter`, and nothing in the image: every record is a write after it.
+fn counted(counter: u64, records: &[Vec<u8>]) -> Vec<u8> {
+    let mut head = vec![REC_SEQ];
+    head.extend_from_slice(&counter.to_le_bytes());
+    head.extend_from_slice(&0u64.to_le_bytes());
+    let mut all = vec![head];
+    all.extend(records.iter().cloned());
+    file(&all)
+}
+
+/// What an open says of a counter that leaves the next write no number.
+const NO_NUMBER: &str = "the change counter leaves no number for the next write";
+
+/// What a write is told that would leave the counter at `u64::MAX`.
+const SPENT: &str = "the change counter has no number left for these writes";
+
+/// A change counter read off a file's head, which the writes after the
+/// image add to, refused where it leaves the next write no change number:
+/// near `u64::MAX` the sum wrapped -- the open went on from a counter of 0,
+/// below every number the file gave, and a replica or a cursor past it read
+/// nothing new -- and at it the next write's wrapped. The largest counter
+/// that leaves one reads.
+#[test]
+fn a_change_counter_leaving_no_number_is_refused_where_a_file_is_opened() {
+    let (create, cid) = made("create collection c (n int)", "put c {n: 1}");
+    let mut n = Vec::new();
+    fennec_core::codec::encode_value(&mut n, &Value::Int(7));
+    // Two writes after the head: the create and a put.
+    let mut records = create.clone();
+    records.push(put_record(cid, 1, &n));
+    let dir = std::env::temp_dir().join(format!("fennecdb-damage-seq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("counted.fennec");
+    for counter in [u64::MAX - 1, u64::MAX - 2, u64::MAX] {
+        let bytes = counted(counter, &records);
+        match Database::new().load(&bytes) {
+            Err(Error::Corrupt(m)) => assert_eq!(m, NO_NUMBER),
+            other => panic!("{counter}: {:?}", other.map(|_| ())),
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        match fennec_core::fs::open(&path) {
+            Err(Error::Corrupt(m)) => assert_eq!(m, NO_NUMBER),
+            other => panic!("{counter}, mapped: {:?}", other.map(|_| ())),
+        }
+    }
+    let bytes = counted(u64::MAX - 3, &records);
+    let mut db = Database::new();
+    db.load(&bytes).unwrap();
+    assert_eq!(db.change_seq(), u64::MAX - 1);
+    std::fs::write(&path, &bytes).unwrap();
+    let db = fennec_core::fs::open(&path).unwrap();
+    assert_eq!(db.change_seq(), u64::MAX - 1);
+    let rows = query(&db, "get c").unwrap();
+    assert_eq!(rows.rows().map(|r| r.rows.len()), Some(1), "{rows:?}");
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A write whose change number would reach `u64::MAX` is refused before
+/// any of it reaches the file, so no write leaves a file the open above
+/// refuses: the counter stops at `u64::MAX - 1`, which opens. Unrefused,
+/// a write took the counter to `u64::MAX` and the next open refused the
+/// file the database had written, and the write after it overflowed the
+/// counter -- a panic in a debug build, a counter of 0 in a release one.
+/// A schema change is refused alike, the collection not made.
+#[test]
+fn a_write_leaving_the_counter_no_number_is_refused() {
+    let (create, cid) = made("create collection c (n int)", "put c {n: 1}");
+    let mut n = Vec::new();
+    fennec_core::codec::encode_value(&mut n, &Value::Int(7));
+    let mut records = create.clone();
+    records.push(put_record(cid, 1, &n));
+    let dir = std::env::temp_dir().join(format!("fennecdb-damage-spent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("spent.fennec");
+    let run = |db: &mut Database, sql: &str| db.execute(&fennec_ql::parse_one(sql).unwrap());
+    let count = |db: &Database| {
+        let rows = query(db, "get c").unwrap();
+        rows.rows().map(|r| r.rows.len()).unwrap()
+    };
+    // Two writes after the head: the database opens at `u64::MAX - 2`.
+    std::fs::write(&path, counted(u64::MAX - 4, &records)).unwrap();
+    let mut db = fennec_core::fs::open(&path).unwrap();
+    assert_eq!(db.change_seq(), u64::MAX - 2);
+    run(&mut db, "put c {n: 2}").unwrap();
+    assert_eq!(db.change_seq(), u64::MAX - 1);
+    for sql in ["put c {n: 3}", "put c [{n: 3}, {n: 4}]", "put c {n: 3}"] {
+        match run(&mut db, sql) {
+            Err(Error::Query(m)) => assert_eq!(m, SPENT, "{sql}"),
+            other => panic!("{sql}: {other:?}"),
+        }
+        assert_eq!(db.change_seq(), u64::MAX - 1, "{sql}");
+        assert_eq!(count(&db), 2, "{sql}");
+    }
+    drop(db);
+    // The file the writes left opens, as the last of them left it.
+    let mut db = fennec_core::fs::open(&path).unwrap();
+    assert_eq!(db.change_seq(), u64::MAX - 1);
+    assert_eq!(count(&db), 2);
+    match run(&mut db, "create collection d (n int)") {
+        Err(Error::Query(m)) => assert_eq!(m, SPENT),
+        other => panic!("create: {other:?}"),
+    }
+    assert!(matches!(query(&db, "get d"), Err(Error::NotFound(_))));
+    assert_eq!(db.change_seq(), u64::MAX - 1);
+    drop(db);
+    let db = fennec_core::fs::open(&path).unwrap();
+    assert_eq!(db.change_seq(), u64::MAX - 1);
+    assert_eq!(count(&db), 2);
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn file(records: &[Vec<u8>]) -> Vec<u8> {

@@ -495,7 +495,9 @@ pub fn judge_after(bytes: &[u8], x: usize, framed: Option<usize>, laid: Laid) ->
         x,
         floor: laid.durable.min(x).saturating_sub(CLAIM_SLACK),
         zeros,
-        budget: (n.saturating_sub(x) as u64).saturating_mul(16) + (64 << 20),
+        budget: (n.saturating_sub(x) as u64)
+            .saturating_mul(16)
+            .saturating_add(64 << 20),
         base: usize::MAX,
         prefix: vec![0],
     };
@@ -1732,6 +1734,37 @@ fn unmade_collection(cid: u64) -> Error {
     Error::Corrupt(format!(
         "a record names collection {cid}, an id no create gives"
     ))
+}
+
+/// A file whose change counter, with the writes after its image counted,
+/// reaches `u64::MAX` or would pass it: no change number is left for the
+/// next write, and no write leaves the counter there ([`numbered`]).
+#[cold]
+#[inline(never)]
+fn past_counter() -> Error {
+    Error::Corrupt("the change counter leaves no number for the next write".into())
+}
+
+/// The change number a record of `writes` writes ends at, the counter at
+/// `seq`: refused where it would reach `u64::MAX` -- or pass it, the sum
+/// wrapping -- before any of the record reaches the file. An open refuses
+/// a counter there ([`past_counter`]), so a write that took it would leave
+/// a file no open reads, and the next write's number would wrap.
+#[inline(always)]
+fn numbered(seq: u64, writes: u64) -> Result<u64> {
+    match seq.checked_add(writes) {
+        Some(at) if at < u64::MAX => Ok(at),
+        _ => Err(counter_spent()),
+    }
+}
+
+/// What a write is told whose change numbers would take the counter to
+/// `u64::MAX` ([`numbered`]): a limit, refused before the file holds any
+/// of it.
+#[cold]
+#[inline(never)]
+fn counter_spent() -> Error {
+    Error::Query("the change counter has no number left for these writes".into())
 }
 
 /// The record at `*pos` -- `[kind][collection][length][body]`, its claim
@@ -8442,7 +8475,12 @@ impl Database {
         // state: the ring is emptied and the horizon is set to the counter.
         // A cursor sitting exactly here (a quiet restart) gets an empty
         // answer; everything else is reseeded.
-        self.changes.reset(seq_base + seq_seen);
+        //
+        // Saturating, a counter at `u64::MAX` refused as the load ends:
+        // added, a counter read near it wrapped past it with the writes
+        // after it counted, and the change numbers began again below those
+        // the file gave; at it, the next write's had nowhere to go.
+        self.changes.reset(seq_base.saturating_add(seq_seen));
         // Each id index laid out as main's and cut (`Store::rebuild_ids`):
         // a file replayed write by write spans every id it ever gave, from
         // 1, where its first half holds none of them.
@@ -8462,7 +8500,14 @@ impl Database {
         #[cfg(not(target_arch = "wasm32"))]
         self.forget_landed();
         self.defer_links = false;
-        Ok(whole)
+        // Here rather than where the counter is set: the refusal's way out
+        // there, with the walk's tables still held, cost `file-open` 10
+        // instructions a record on x86_64 (+0.95%), its loop's registers
+        // laid out anew.
+        match self.changes.seq() {
+            u64::MAX => Err(past_counter()),
+            _ => Ok(whole),
+        }
     }
 
     /// A schema change of the file -- a record of its own, or one of a
@@ -9014,6 +9059,10 @@ impl Database {
             b.heads.push((rec, cid, b.frames.len()));
             return Ok(());
         }
+        // Short of `u64::MAX`, as a block's ([`Self::land`]).
+        let Ok(seq) = numbered(self.changes.seq(), 1) else {
+            return Err(self.spent_alone());
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let claim = {
             let at = *self.appended.get_mut();
@@ -9022,12 +9071,23 @@ impl Database {
         #[cfg(target_arch = "wasm32")]
         let claim = 0;
         let frame = framed_claiming(rec, cid, payload, claim);
-        let seq = self.changes.seq() + 1;
         let r = self.sink_mut().record(seq, &frame);
         self.storage(r)?;
         *self.appended.get_mut() += frame.len() as u64;
         self.dirty = true;
         Ok(())
+    }
+
+    /// [`counter_spent`] for a write out of a block, whose change is in
+    /// memory already: writes stop as at a storage error, the file holding
+    /// none of it ([`Self::fail`]). Out of line: inlined, it was 132
+    /// instructions of `wal`.
+    #[cold]
+    #[inline(never)]
+    fn spent_alone(&mut self) -> Error {
+        let e = counter_spent();
+        self.fail(&e);
+        e
     }
 
     /// Pushes the writes to disk. After a storage error it does not try
@@ -9482,7 +9542,8 @@ impl Database {
             g.at = k;
             let db = &mut *g.db;
             let came = &bytes[h.start..h.end];
-            let seq = db.changes.seq() + h.writes as u64;
+            // Short of `u64::MAX`, which its primary refused already.
+            let seq = numbered(db.changes.seq(), h.writes as u64)?;
             #[cfg(not(target_arch = "wasm32"))]
             let at = *db.appended.get_mut();
             // Its claim this file's: the primary's says how far the
@@ -10182,7 +10243,9 @@ impl Database {
         // through: a block that lands after it would be a write the tenant's
         // next primary never sees.
         self.fenced()?;
-        let seq = self.changes.seq() + b.heads.len() as u64;
+        // Its last change number short of `u64::MAX` ([`numbered`]): a
+        // check and a branch a block, its refusal putting the block back.
+        let seq = numbered(self.changes.seq(), b.heads.len() as u64)?;
         #[cfg(not(target_arch = "wasm32"))]
         let at = *self.appended.get_mut();
         // How far the file was durable as the record goes in, asked once:
