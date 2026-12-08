@@ -60,6 +60,15 @@ meets its block to another implementation's, each test's count of cases
 held. `SECURITY.md` is held to the tree the same way, by
 `tools/security_md_check.py` (CI's fmt job): a flag, path, link or primitive
 it names that is gone fails, and so does any kind of check counting zero.
+[A secret's bytes are wiped as what holds them is
+dropped](../docs/design/security.md#secrets-wiped-from-memory), by
+`crypto::wipe` alone -- volatile stores, which no optimizer drops as dead,
+then a compiler fence; never a `zeroize` crate -- through `Sha256`'s
+`Drop`, the key types' and `crypto::Secret`'s, the type for one held as
+text: a value keeping a key, a token or a hook's secret past the request
+that brought it is one of them, never `Copy`, a buffer one is read or
+decoded into wiped before it is freed, and `tests/wipe.rs` reads each
+holder's block as the allocator takes it back, a release build's too.
 
 **[A file is made by `fennec_core::fs`'s helpers, its owner's alone](../docs/design/durability.md#files-modes)**
 -- `private` on the open of a file its operator names, which goes through

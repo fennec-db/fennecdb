@@ -419,7 +419,14 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
   system drops them rather than swapping them, and a default Linux core dump
   leaves out shared file mappings. Only an archive or a backup can be sealed
   (`--key-file`), never the file a server serves: the disk's own encryption
-  covers that one, and swap and core dumps are the host's to protect.
+  covers that one, and swap and core dumps are the host's to protect. A key
+  or a secret kept past a request -- a sealing key, an HS256 key, a
+  webhook's secret, a token for a node or a primary -- is wiped as it is let
+  go (`crypto::wipe`), so memory the process freed holds none of them; while
+  held it is as reachable as the rest, and so is what is not wiped: the
+  tokens given as flags or variables, held as long as the process runs, a
+  request's own bytes, and ring's keys under TLS
+  ([what is wiped and what is not](docs/design/security.md#secrets-wiped-from-memory)).
 - **On a shared machine, the files are their user's: other users read none,
   that user and root read all.** On Linux and macOS every file
   `fennec-server` and `fennec` make -- a database, its sync log and lock, a
