@@ -11,6 +11,9 @@
 //! Every returned buffer is `[u32 length (LE)][contents]`. Once the caller
 //! has read the contents it must call `fennec_free(ptr, 4 + length)`.
 
+// The crate is the browser's C ABI: `#[no_mangle]` exports reading the page's buffers.
+#![allow(unsafe_code)]
+
 use fennec_core::collate;
 use fennec_core::engine::Kept;
 use fennec_core::json;

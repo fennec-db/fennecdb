@@ -6,6 +6,9 @@
 //! is the same code on both. And the TLS key's warning, which a Unix reads
 //! from a mode and Windows from a DACL ([`warn_if_open`]).
 
+// Windows' socket calls: `CancelIoEx`, and a `SOCKET` borrowed as a stream.
+#![allow(unsafe_code)]
+
 use std::ffi::c_void;
 use std::net::TcpStream;
 use std::os::windows::io::{AsRawSocket, FromRawSocket};

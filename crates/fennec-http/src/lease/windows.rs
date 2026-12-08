@@ -13,6 +13,9 @@
 //! before Windows 10, measures the lease on `Instant` throughout, as a Linux
 //! kernel without a boot clock does; one that has it is held to it.
 
+// The boot clock on Windows: `QueryInterruptTimePrecise`, found as the process runs.
+#![allow(unsafe_code)]
+
 use std::ffi::c_void;
 use std::sync::OnceLock;
 

@@ -17,6 +17,9 @@
 //! timer's handler, saying the run it reached rather than keeping one
 //! input of many that slowed ([`cap`]).
 
+// The guard's signal handlers, its capped allocator and their system calls.
+#![allow(unsafe_code)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};

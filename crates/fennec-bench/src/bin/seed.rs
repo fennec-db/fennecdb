@@ -19,6 +19,9 @@
 //! to compare in turns); `SEED_ROWS` and `SEED_RATE` change the shape's
 //! size and the writes' rate.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 

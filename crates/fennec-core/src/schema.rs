@@ -1,3 +1,10 @@
+//! A collection's schema: declared, checked, written and read back, and
+//! read beside a document's bytes. What it reads off a file is counted with
+//! no sum that can wrap: every one is bounded by a check before it, said
+//! beside it, or checked (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
+
 use crate::case::CaseFold;
 use crate::codec::*;
 use crate::collate::{Collation, TextOrder};
@@ -769,7 +776,10 @@ pub fn ttl_text(ms: u64) -> String {
     ];
     for (unit, n) in units {
         if ms.is_multiple_of(n) {
-            return format!("{}{unit}", ms / n);
+            // A unit's milliseconds, a constant above zero.
+            #[allow(clippy::arithmetic_side_effects)]
+            let count = ms / n;
+            return format!("{count}{unit}");
         }
     }
     format!("{ms}ms")
@@ -908,8 +918,13 @@ pub fn reclaim(dropped: &[usize], buf: &[u8], out: &mut Vec<u8>) -> bool {
         }
         match dropped.get(gap) == Some(&at) {
             true => {
-                gap += 1;
-                changed |= pos - from != 1 || buf[from] != TAG_NULL;
+                // `gap` indexes `dropped`, and the skip moved `pos` on from
+                // `from`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    gap += 1;
+                    changed |= pos - from != 1 || buf[from] != TAG_NULL;
+                }
                 out.push(TAG_NULL);
             }
             false => {
@@ -917,7 +932,11 @@ pub fn reclaim(dropped: &[usize], buf: &[u8], out: &mut Vec<u8>) -> bool {
                 kept = out.len();
             }
         }
-        at += 1;
+        // At most the last dropped place, below the schema's width.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            at += 1;
+        }
     }
     match pos < buf.len() {
         // Past the last dropped place every value is kept, copied whole
@@ -953,8 +972,12 @@ pub fn reclaims(dropped: &[usize], buf: &[u8]) -> bool {
     while at <= last && pos < buf.len() {
         match dropped.get(gap) == Some(&at) {
             true if buf[pos] == TAG_NULL => {
-                gap += 1;
-                pos += 1;
+                // `gap` indexes `dropped`, and `pos` the byte just read.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    gap += 1;
+                    pos += 1;
+                }
                 ends_dropped = true;
             }
             true => return true,
@@ -965,7 +988,11 @@ pub fn reclaims(dropped: &[usize], buf: &[u8]) -> bool {
                 ends_dropped = false;
             }
         }
-        at += 1;
+        // At most the last dropped place, below the schema's width.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            at += 1;
+        }
     }
     ends_dropped && pos >= buf.len()
 }
@@ -979,7 +1006,12 @@ pub fn place(dropped: &[usize], pos: usize) -> usize {
         if d > at {
             break;
         }
-        at += 1;
+        // A place of the schema's and a step each dropped one: at most its
+        // width.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            at += 1;
+        }
     }
     at
 }
@@ -1255,7 +1287,11 @@ impl Schema {
             if k.is_empty() {
                 return Err(Error::Query(format!("`{name}`: a path's keys are names")));
             }
-            n += 1;
+            // The path's keys, at most its length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                n += 1;
+            }
         }
         if n > MAX_PATH_KEYS {
             return Err(Error::Query(format!(
@@ -1301,6 +1337,8 @@ impl Schema {
     }
 
     /// The places a document holds: its fields and the dropped ones.
+    // Two `Vec`s' lengths, each at most `isize::MAX`: the sum never wraps.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn width(&self) -> usize {
         self.fields.len() + self.dropped.len()
     }
@@ -1318,13 +1356,21 @@ impl Schema {
             // one (`skip_passing`). No other collection's read enters it.
             while at < want {
                 skip_passing(buf, &mut pos)?;
-                at += 1;
+                // Below `want`, a place of the schema's.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    at += 1;
+                }
             }
             let v = match pos < buf.len() {
                 true => decode_value(buf, &mut pos)?,
                 false => crate::value::Value::Null,
             };
-            at += 1;
+            // A place of the schema's: at most its width.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                at += 1;
+            }
             fields.push((f.name.clone(), v));
         }
         Ok(crate::value::Document { id, fields })
@@ -1353,13 +1399,21 @@ impl Schema {
             let want = self.place(i);
             while at < want {
                 skip_passing(buf, &mut pos)?;
-                at += 1;
+                // Below `want`, a place of the schema's.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    at += 1;
+                }
             }
             if pos >= buf.len() {
                 return Err(places_moved(&self.name));
             }
             let v = decode_value(buf, &mut pos)?;
-            at += 1;
+            // A place of the schema's: at most its width.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                at += 1;
+            }
             fields.push((f.name.clone(), v));
         }
         match pos == buf.len() {
@@ -1400,8 +1454,11 @@ impl Schema {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         encode_str(&mut out, &self.name);
-        let extra = !self.composites.is_empty() as usize;
-        put_uvarint(&mut out, (self.width() + extra) as u64);
+        // The composites' place, after the schema's own: below what memory
+        // holds, plus one.
+        #[allow(clippy::arithmetic_side_effects)]
+        let places = self.width() + !self.composites.is_empty() as usize;
+        put_uvarint(&mut out, places as u64);
         let mut fields = self.fields.iter();
         for at in 0..self.width() {
             // A dropped place where it stands, nameless, behind a type tag
@@ -1477,17 +1534,29 @@ impl Schema {
         for at in 0..n {
             let fname = decode_str(buf, pos)?;
             if buf.get(*pos) == Some(&TAG_DROPPED) {
-                *pos += 1;
+                // Past the byte `get` found: at most the slice's length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    *pos += 1;
+                }
                 dropped.push(at);
                 continue;
             }
             // Nameless, as it is written: a field's type is never this tag.
             if fname.is_empty() && buf.get(*pos) == Some(&TAG_COMPOSITES) {
-                *pos += 1;
+                // Past the byte `get` found: at most the slice's length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    *pos += 1;
+                }
                 let ended = || Error::Corrupt("schema ended early".into());
                 for _ in 0..get_uvarint(buf, pos)? {
                     let unique = *buf.get(*pos).ok_or_else(ended)? != 0;
-                    *pos += 1;
+                    // Past the byte `get` found: at most the slice's length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        *pos += 1;
+                    }
                     let parts = get_uvarint(buf, pos)? as usize;
                     // As many as `check_composite` lets a `create` make: one
                     // of none was taken, and the plan of the first `get`
@@ -1503,7 +1572,11 @@ impl Schema {
                     for _ in 0..parts {
                         let k = decode_str(buf, pos)?;
                         let desc = *buf.get(*pos).ok_or_else(ended)? != 0;
-                        *pos += 1;
+                        // Past the byte `get` found: at most the slice's length.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            *pos += 1;
+                        }
                         keys.push((k, desc));
                     }
                     composites.push(Composite { keys, unique });
@@ -1512,10 +1585,17 @@ impl Schema {
             }
             let collate = match buf.get(*pos) {
                 Some(&TAG_COLLATED) => {
+                    // The byte after the tag `get` found: at most the
+                    // slice's length.
+                    #[allow(clippy::arithmetic_side_effects)]
                     let c = *buf
                         .get(*pos + 1)
                         .ok_or_else(|| Error::Corrupt("schema ended early".into()))?;
-                    *pos += 2;
+                    // Past the two bytes `get` found: at most the slice's length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        *pos += 2;
+                    }
                     Some(
                         Collation::from_code(c)
                             .ok_or_else(|| Error::Corrupt(format!("unknown collation {c}")))?,
@@ -1524,10 +1604,18 @@ impl Schema {
                 _ => None,
             };
             let nocase = buf.get(*pos) == Some(&TAG_NOCASE);
-            *pos += nocase as usize;
+            // Past the tag where `get` found it: at most the slice's length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos += nocase as usize;
+            }
             let beside = match buf.get(*pos) {
                 Some(&TAG_BESIDE) => {
-                    *pos += 1;
+                    // Past the byte `get` found: at most the slice's length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        *pos += 1;
+                    }
                     match decode_index(buf, pos)? {
                         IndexKind::Text(spec) => Some(spec),
                         _ => return Err(Error::Corrupt("an index beside a field's own".into())),
@@ -1540,7 +1628,11 @@ impl Schema {
                 .get(*pos)
                 .ok_or_else(|| Error::Corrupt("schema ended early".into()))?
                 != 0;
-            *pos += 1;
+            // Past the byte `get` found: at most the slice's length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos += 1;
+            }
             let index = decode_index(buf, pos)?;
             if let Some(why) = out_of_range(&fname, &ty, &index) {
                 return Err(Error::Corrupt(why));
@@ -1695,13 +1787,21 @@ const TEXT_FLAGS: u8 = TEXT_CHARS | TEXT_ACCENTS;
 fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
     let ended = || Error::Corrupt("schema ended early".into());
     let kind = *buf.get(*pos).ok_or_else(ended)?;
-    *pos += 1;
+    // Past the byte `get` found: at most the slice's length.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *pos += 1;
+    }
     Ok(match kind {
         0 => IndexKind::None,
         1 | 8 => IndexKind::Hash { unique: kind == 8 },
         2 | 5 => {
             let metric = Metric::from_code(*buf.get(*pos).ok_or_else(ended)?)?;
-            *pos += 1;
+            // Past the byte `get` found: at most the slice's length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos += 1;
+            }
             let mut spec = VectorIndexSpec {
                 metric,
                 m: get_usize(buf, pos)?,
@@ -1711,7 +1811,11 @@ fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
             };
             if kind == 5 {
                 let c = *buf.get(*pos).ok_or_else(ended)?;
-                *pos += 1;
+                // Past the byte `get` found: at most the slice's length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    *pos += 1;
+                }
                 spec.quant = Quant::from_code(c).ok_or_else(|| unknown("quantization", c))?;
             }
             IndexKind::Vector(spec.resolved())
@@ -1721,7 +1825,11 @@ fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
                 7 => TEXT_CHARS,
                 11 => {
                     let f = *buf.get(*pos).ok_or_else(ended)?;
-                    *pos += 1;
+                    // Past the byte `get` found: at most the slice's length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        *pos += 1;
+                    }
                     if f & !TEXT_FLAGS != 0 {
                         return Err(unknown("text index options", f));
                     }
@@ -1761,7 +1869,9 @@ fn unknown(what: &str, byte: u8) -> Error {
     Error::Corrupt(m)
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 

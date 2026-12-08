@@ -8,6 +8,9 @@
 //! times are the server's own (`EXPLAIN ANALYZE`), in memory (`work_mem` of
 //! 1 GB) and on one core, as fennecdb's are.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 use fennec_core::prelude::*;
 use postgres::{Client, NoTls};
 use std::cell::Cell;

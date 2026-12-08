@@ -27,6 +27,8 @@ pub fn crc32c(crc: u32, bytes: &[u8]) -> u32 {
 }
 
 /// The register carried over `bytes`, neither end inverted.
+// The CPU's CRC32 instructions.
+#[allow(unsafe_code)]
 #[inline]
 fn raw(state: u32, bytes: &[u8]) -> u32 {
     #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]

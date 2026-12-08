@@ -14,6 +14,9 @@
 //! A file is opened under its `<file>.lock` ([`held`]): refused while a
 //! server, an agent's session, an app or another shell has it open.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[cfg(feature = "backup")]
 mod backup;
 mod exit;
@@ -819,6 +822,8 @@ fn kind(s: &Statement) -> Kind {
 /// is read as typed; bracketed paste, the terminal marking a paste's ends,
 /// would need the terminal out of its line mode. A terminal hands a line at
 /// a time to a read, so stdin's own buffer holds nothing past it.
+// `poll`: whether more of a paste waits on stdin.
+#[allow(unsafe_code)]
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn pending() -> bool {
     #[repr(C)]

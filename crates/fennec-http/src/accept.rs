@@ -305,6 +305,8 @@ const BACKLOG: i32 = 1024;
 /// `kern.ipc.somaxconn`, 128 on macOS. Winsock answers a second `listen` and
 /// keeps the queue (fennec-server's `tests/windows.rs`): std's 128 there.
 /// Past the queue Linux drops a handshake, its client trying again in 1 s.
+// `listen` again: the backlog widened.
+#[allow(unsafe_code)]
 pub fn widen(listener: &std::net::TcpListener) {
     #[cfg(unix)]
     {
@@ -341,6 +343,8 @@ fn most_held() -> usize {
 
 /// The process's soft limit on open descriptors (`RLIMIT_NOFILE`), where
 /// this build knows the call's numbers: the crate takes no `libc`.
+// `getrlimit`: how many files the process may open.
+#[allow(unsafe_code)]
 #[cfg(any(
     target_vendor = "apple",
     all(
@@ -647,6 +651,8 @@ impl FailSpawns {
 /// ended (`a_refusal_ends_the_connection_after_its_answer` waited out its
 /// 30 s on Windows CI), so its TCP state is asked (`SIO_TCP_INFO`, Windows
 /// 10 1703): closed or in `TIME_WAIT`, or none left to ask.
+// `WSAIoctl`: a socket's TCP state on Windows.
+#[allow(unsafe_code)]
 #[doc(hidden)]
 #[cfg(windows)]
 pub fn ended(c: &TcpStream) -> bool {

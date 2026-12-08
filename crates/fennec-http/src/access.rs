@@ -187,7 +187,9 @@
 //! nothing of them, as before. A refusal is 401 naming the check, never the
 //! token's value.
 
-use crate::crypto::{b64url_decode, b64url_encode, ct_eq, hmac_sha256, P256Key, RsaKey};
+use crate::crypto::{
+    b64url_decode, b64url_encode, ct_eq, wipe, wipe_text, HmacKey, P256Key, RsaKey,
+};
 use fennec_core::named::Definition;
 use fennec_core::prelude::*;
 #[cfg(test)]
@@ -247,7 +249,8 @@ pub struct Access {
     /// in 32-bit limbs), an ES256 one 145, an HS256 token's with its parses
     /// 2.9, a token found here 0.5 (`make jwt-bench`).
     /// Emptied when the keys change, since a key taken out must take its
-    /// tokens with it; `exp` and `nbf` are asked on every request.
+    /// tokens with it; `exp` and `nbf` are asked on every request. A token
+    /// kept past its request is wiped as the cache lets it go ([`forget`]).
     verified: [Mutex<HashMap<Box<str>, Claims>>; SHARDS],
     /// [`Demands::role_claim`], shared with each [`Scope`] for `/_whoami`
     /// to read the roles by: a reference count a request, where the name
@@ -427,6 +430,17 @@ const SHARDS: usize = 16;
 /// Tokens a shard keeps, emptied when full.
 const KEPT: usize = 256;
 
+/// Empties a shard of the verified tokens, each token's text wiped as it
+/// is let go: a JWT is good to whoever holds it until its `exp`. Kept as a
+/// boxed text and wiped here rather than held as a `Secret`: a map keyed by
+/// a type of its own was 956 more bytes of the server's code, a drain in
+/// place of `clear` 444.
+fn forget(kept: &mut HashMap<Box<str>, Claims>) {
+    for (token, _) in kept.drain() {
+        wipe(&mut token.into_boxed_bytes());
+    }
+}
+
 fn shard(token: &str) -> usize {
     // The signature's last characters are as random as it is.
     let b = token.as_bytes();
@@ -474,8 +488,11 @@ struct Jwk {
 }
 
 enum KeyKind {
-    /// HS256.
-    Hmac(Vec<u8>),
+    /// HS256: the secret's padded blocks hashed once, so a token's check is
+    /// two compressions and a MAC, where one made from the secret each time
+    /// was four; and no copy of the secret is held, the key wiped as it
+    /// drops (a JWKS read again lets the old one go).
+    Hmac(HmacKey),
     /// RS256.
     Rsa(RsaKey),
     /// ES256.
@@ -513,7 +530,25 @@ fn read_jwks(text: &str) -> std::result::Result<Vec<Jwk>, String> {
             .0;
         &t[open..=open + close]
     };
-    let docs = fennec_core::json::parse_documents(list).map_err(|e| format!("a JWKS file: {e}"))?;
+    let mut docs =
+        fennec_core::json::parse_documents(list).map_err(|e| format!("a JWKS file: {e}"))?;
+    let keys = jwks_keys(&docs);
+    // Its texts, an HS256 key's `k` among them: wiped before they are
+    // freed, whatever the file was found to hold.
+    for (_, v) in docs.iter_mut().flatten() {
+        if let Value::Text(t) = v {
+            wipe_text(t);
+        }
+    }
+    let keys = keys?;
+    if keys.is_empty() {
+        return Err("no HS256, RS256 or ES256 key in the JWKS file".into());
+    }
+    Ok(keys)
+}
+
+/// The keys `docs`, a JWKS file's, hold.
+fn jwks_keys(docs: &[Vec<(String, Value)>]) -> std::result::Result<Vec<Jwk>, String> {
     let mut keys = Vec::new();
     for d in docs {
         let text = |k: &str| match d.iter().find(|(n, _)| n == k) {
@@ -533,11 +568,11 @@ fn read_jwks(text: &str) -> std::result::Result<Vec<Jwk>, String> {
         let p256 = text("crv") == Some("P-256");
         let kind = match text("kty") {
             Some("oct") if alg.is_none_or(|a| a == "HS256") => {
-                let k = bytes("k")?;
-                if k.len() < 32 {
-                    return Err(SHORT.into());
-                }
-                KeyKind::Hmac(k)
+                let mut k = bytes("k")?;
+                let short = k.len() < 32;
+                let key = (!short).then(|| HmacKey::new(&k));
+                wipe(&mut k);
+                KeyKind::Hmac(key.ok_or(SHORT)?)
             }
             Some("RSA") if alg.is_none_or(|a| a == "RS256") => KeyKind::Rsa(
                 RsaKey::new(&bytes("n")?, &bytes("e")?)
@@ -550,9 +585,6 @@ fn read_jwks(text: &str) -> std::result::Result<Vec<Jwk>, String> {
             _ => continue,
         };
         keys.push(Jwk { kid, kind });
-    }
-    if keys.is_empty() {
-        return Err("no HS256, RS256 or ES256 key in the JWKS file".into());
     }
     Ok(keys)
 }
@@ -811,7 +843,7 @@ impl Access {
         }
         let key = Jwk {
             kid: None,
-            kind: KeyKind::Hmac(secret.to_vec()),
+            kind: KeyKind::Hmac(HmacKey::new(secret)),
         };
         Access::with(vec![key], None, policy)
     }
@@ -819,8 +851,11 @@ impl Access {
     /// The keys of the JWKS file at `path`, read again as it changes.
     pub fn from_jwks(path: &std::path::Path, policy: &str) -> std::result::Result<Access, String> {
         let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let keys = read_jwks(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut text =
+            std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let keys = read_jwks(&text);
+        wipe_text(&mut text);
+        let keys = keys.map_err(|e| format!("{}: {e}", path.display()))?;
         let source = Source {
             path: path.to_path_buf(),
             looked: AtomicU64::new(0),
@@ -949,7 +984,7 @@ impl Access {
         });
         self.demands = demands;
         for v in &self.verified {
-            v.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            forget(&mut v.lock().unwrap_or_else(|e| e.into_inner()));
         }
         self
     }
@@ -1003,7 +1038,7 @@ impl Access {
         // is, a rotation renamed in under a new time and met by such an
         // error was taken a minute late: its new key's tokens refused, a
         // key it took out verifying, all that minute.
-        let text = match std::fs::read_to_string(&src.path) {
+        let mut text = match std::fs::read_to_string(&src.path) {
             Ok(text) => text,
             Err(e) => {
                 if seen.unread != Some(modified) {
@@ -1017,7 +1052,9 @@ impl Access {
                 return;
             }
         };
-        match read_jwks(&text) {
+        let read = read_jwks(&text);
+        wipe_text(&mut text);
+        match read {
             Ok(keys) => {
                 *seen = Seen {
                     read: modified,
@@ -1026,7 +1063,7 @@ impl Access {
                 };
                 *self.keys.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(keys);
                 for v in &self.verified {
-                    v.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    forget(&mut v.lock().unwrap_or_else(|e| e.into_inner()));
                 }
             }
             Err(e) => {
@@ -1093,7 +1130,7 @@ impl Access {
         let (kid, secret) = keys
             .iter()
             .find_map(|k| match &k.kind {
-                KeyKind::Hmac(s) => Some((k.kid.as_deref(), s)),
+                KeyKind::Hmac(key) => Some((k.kid.as_deref(), key)),
                 KeyKind::Rsa(_) | KeyKind::Ec(_) => None,
             })
             .ok_or(
@@ -1107,7 +1144,7 @@ impl Access {
         head.push('}');
         let head = b64url_encode(head.as_bytes());
         let body = b64url_encode(claims.as_bytes());
-        let sig = hmac_sha256(secret, format!("{head}.{body}").as_bytes());
+        let sig = secret.mac(&[format!("{head}.{body}").as_bytes()]);
         Ok(format!("{head}.{body}.{}", b64url_encode(&sig)))
     }
 
@@ -1310,7 +1347,7 @@ impl Access {
             .filter(|k| kid.is_none() || k.kid.as_deref() == kid)
             .inspect(|_| named = true)
             .any(|k| match (&k.kind, alg) {
-                (KeyKind::Hmac(s), "HS256") => ct_eq(&given, &hmac_sha256(s, signed.as_bytes())),
+                (KeyKind::Hmac(key), "HS256") => ct_eq(&given, &key.mac(&[signed.as_bytes()])),
                 (KeyKind::Rsa(r), "RS256") => r.verify_sha256(signed.as_bytes(), &given),
                 (KeyKind::Ec(e), "ES256") => e.verify_sha256(signed.as_bytes(), &given),
                 _ => false,
@@ -1347,7 +1384,7 @@ impl Access {
         if Arc::ptr_eq(keys, &current) {
             drop(current);
             if kept.len() >= KEPT {
-                kept.clear();
+                forget(&mut kept);
             }
             kept.insert(token.into(), claims.clone());
         }
@@ -4522,6 +4559,7 @@ mod held {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::hmac_sha256;
 
     const SECRET: &[u8] = b"a secret of more than thirty-two bytes, as HS256 wants";
 
@@ -4689,7 +4727,7 @@ mod tests {
     fn a_token_signed_elsewhere_verifies() {
         let key = Jwk {
             kid: None,
-            kind: KeyKind::Hmac(b"your-256-bit-secret".to_vec()),
+            kind: KeyKind::Hmac(HmacKey::new(b"your-256-bit-secret")),
         };
         // It names no `exp`, which a server takes only when told to.
         let a = Access::with(vec![key], None, "")

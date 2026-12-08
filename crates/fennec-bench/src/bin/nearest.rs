@@ -22,6 +22,9 @@
 //! `ORDERS=50000` and `CLAIMS=100` (each claimer's) shrink it; the default is
 //! 300 000 orders, of which the rounds lease about 80 000 between them.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 

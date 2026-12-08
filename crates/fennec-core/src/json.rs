@@ -78,6 +78,8 @@ fn needs_escape(w: u64) -> bool {
 
 /// `n` in decimal: `to_string` allocated a `String` for every int a row
 /// held, and copied it.
+// ASCII digits read back as a `str` unchecked.
+#[allow(unsafe_code)]
 pub fn int_into(out: &mut String, n: i64) {
     // `i64::MIN`'s 19 digits and its sign.
     let mut text = [0u8; 20];

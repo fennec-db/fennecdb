@@ -59,6 +59,9 @@
 //! to free with `fennec_free_string`. JSON writes a NUL as `\u0000`, so an
 //! answer never holds one.
 
+// The crate is the native C ABI (fennec.h): `#[no_mangle]` exports reading the caller's pointers.
+#![allow(unsafe_code)]
+
 use fennec_abi::held::Writing;
 use fennec_abi::lock::FileLock;
 use fennec_abi::Refused;

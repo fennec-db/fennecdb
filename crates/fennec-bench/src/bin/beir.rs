@@ -17,6 +17,9 @@
 //! afterwards and timed, and `near` over it -- alone, and fused with
 //! `match` -- is scored the same way.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../record.rs"]
 mod record;
 
