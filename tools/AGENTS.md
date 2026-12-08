@@ -39,11 +39,13 @@ link, has none. What ships is the profile's build, byte for byte but for
 a Linux binary's build id, which CI's build job holds on every change
 (`--same`). A release's Linux binaries and archives are the same bytes
 from any checkout under any `CARGO_HOME`: every release build `--locked`
-under `tools/reproducible.py rustflags`, ring's C under its `cflags` (the
-checkout and `CARGO_HOME` mapped, never in `.cargo/config.toml`), every
-archive packed by it, never by hand, and CI's build job builds the
-release's two again from another checkout and `CARGO_HOME`, held equal
-build id and all (`--same --build-id`; `tools/test_reproducible.py`).
+(the AAR's, the XCFrameworks' and the module's too), the binaries' and the
+C library's under `tools/reproducible.py rustflags`, ring's C under its
+`cflags` (the checkout and `CARGO_HOME` mapped, never in
+`.cargo/config.toml`), every archive packed by it, never by hand, and
+CI's build job builds the release's two again from another checkout and
+`CARGO_HOME`, held equal build id and all (`--same --build-id`;
+`tools/test_reproducible.py`).
 
 ### Integrations and deploy
 

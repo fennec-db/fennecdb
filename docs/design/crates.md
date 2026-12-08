@@ -1686,10 +1686,10 @@ a link of its own, has none, its build id not theirs. What ships is the
 profile's build, byte for byte but for a Linux binary's build id, which
 CI's build job holds on every change (`--same`), and a release's Linux
 binaries, their symbols and its archives are the same bytes from any
-checkout under any `CARGO_HOME`: every release build `--locked` under
-`tools/reproducible.py`'s rustflags, every archive that helper's packing,
-CI's build job building the release's two again from another checkout
-(`--same --build-id`, [below](#reproducible-builds)).
+checkout under any `CARGO_HOME`: every release build `--locked`, the
+binaries' under `tools/reproducible.py`'s rustflags, every archive that
+helper's packing, CI's build job building the release's two again from
+another checkout (`--same --build-id`, [below](#reproducible-builds)).
 
 Before this, every profile inherited `strip = true` and nothing said what
 each artifact was built with, nothing checked that what shipped was
@@ -1964,23 +1964,44 @@ cc adds to any `CFLAGS` -- never to MSVC's `cl`, which has no such flag. GCC
 `FILE` symbol by the source's base name alone, so the symbol table held no
 path of its own.
 
-**What a debugger needs.** The symbols a release ships are symbol tables
-and no line tables ([above](#the-symbols)), so nothing in them names a
-source file. A panic's message names `/cargo/...` for a registry crate:
-the same file under your own `$CARGO_HOME/registry/src/`. A build made
-with line tables under these flags finds its sources by
-`set substitute-path /fennecdb <checkout>` and
-`set substitute-path /cargo ~/.cargo` in gdb, or
-`settings set target.source-map /fennecdb <checkout> /cargo ~/.cargo` in
-lldb.
+**What a debugger needs.** The symbols a release ships hold no line
+table of the workspace's crates or the registry's Rust crates, which the
+profile builds with no debug information ([above](#the-symbols)), but
+they keep those of the objects linked in already built: a Linux
+`fennec.debug` of CI's build job (run 48060383659, at 352387b3) has 27
+compile units of ring's C, under
+`/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ring-0.17.14/`, 8 of
+the standard library's, under `/rustc/<commit>/library/` (the commit
+`rustc -vV` prints; rustup's `rust-src` component holds those files under
+the sysroot's `lib/rustlib/src/rust/library/`), and 228 of rustup's musl
+(`llvm-dwarfdump --debug-info`). A panic's message names `/cargo/...` for
+a registry crate: the same file under your own `$CARGO_HOME/registry/src/`.
+A debugger finds ring's C, and a build made with line tables under these
+flags its own crates too, with `/cargo` mapped to your `CARGO_HOME` and
+`/fennecdb` to your checkout, each an absolute path: neither debugger
+expands `~` (gdb takes `~/.cargo` and finds no file, lldb refuses the
+whole line, "the replacement path doesn't exist"), so the shell spells
+them out --
+`gdb -ex "set substitute-path /cargo ${CARGO_HOME:-$HOME/.cargo}" -ex "set substitute-path /fennecdb $PWD" ...`
+or
+`lldb -o "settings set target.source-map /cargo ${CARGO_HOME:-$HOME/.cargo} /fennecdb $PWD" ...`
+from the checkout. Each listed line 61 of ring's `montgomery.c` from that
+`fennec.debug` (gdb 15.1 in `ubuntu:24.04`, lldb-1703 on macOS), and with
+`~/.cargo` neither did.
 
 **`--locked`.** Every release build is: `tools/symbols.sh`,
 `tools/linux-ffi.sh`, the image's (the root `Dockerfile` hands it to
 `tools/image-cargo.sh`, which does not force it: `deploy/test/image_cargo.py`
-builds workspaces of its own whose lock cargo writes), `release.yml`'s
-`make wasm CARGO="cargo --locked"` and CI's build job. A `Cargo.lock` that
-does not match the manifests fails the build rather than being written
+builds workspaces of its own whose lock cargo writes), the AAR's
+(`integrations/kotlin/build-aar.sh`, from `release.yml`'s `android` job and
+`packages.yml`'s Maven), the XCFrameworks' (`integrations/swift/build-xcframework.sh`,
+from `swift-binary.yml`), the module's (`make wasm CARGO="cargo --locked"`
+in `release.yml` and in `packages.yml` for npm) and every build of CI's
+build job, `make small` and the release test among them. A `Cargo.lock`
+that does not match the manifests fails the build rather than being written
 again, so what a release links is what the lock names at the tag.
+`tools/test_reproducible.py` reads each of those scripts and jobs and
+fails on a cargo or `make` build in them without it.
 
 **The archives.** One helper packs every archive a release builds:
 `tools/reproducible.py tar OUT DIR` (`.tar.gz`, `.tar.xz`) and `zip`, from
@@ -2042,7 +2063,7 @@ binary held a string naming the checkout, the `CARGO_HOME` or the
 maps, the same two builds were the same binaries but the build id, as
 above.
 
-In CI's build job (run 48058008782, at 0d1febe0) the second checkout's
+In CI's build job (run 48058008782, at c38b5213) the second checkout's
 `fennec` and `fennec-server` were the first's byte for byte, build id and
 all, and so were the symbols' archive (1 280 704 bytes) and the tarball
 `release.yml` packs (SHA-256 `de0accdc...`). The job took 349 s and its
