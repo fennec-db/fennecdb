@@ -927,10 +927,12 @@ by a blanket allow:
   `#[allow]` as narrow as reads well -- the statement, the loop, or a small
   function whose every sum shares the bound. Most are a place in a slice
   stepping past a byte the reader just found there, at most the slice's
-  length, which `isize::MAX` bounds; `codec::byte` and `codec::eat` read a
-  byte and step past it in one place, and `codec::deeper` adds a level only
-  under `MAX_DEPTH`, so the codec's and the schema's reads of a tag or a
-  level hold no allow of their own. Where a rewrite with no arithmetic reads as well, it is
+  length, which `isize::MAX` bounds, or a level added under `MAX_DEPTH`.
+  Helpers that read a byte and stepped past it, and added a level or
+  refused it, read better and cost the browser module 533 bytes (`make
+  size-report`: `skip_at` +147, `decode_index` +100, `type_at` +63): the
+  code keeps its shapes and says the bound.
+  Where a rewrite with no arithmetic reads as well and costs nothing, it is
   taken: a trailer's `content[at - 1]` is `content[..at].last()`, a hex
   digit `to_digit(16)`, an image index's last four bytes
   `split_last_chunk`.
@@ -968,7 +970,7 @@ once), by the module each fuzz target drives:
 |---|---|---:|---|
 | fennec-http `http.rs` | `http` | 30 | 23 bounded, 1 checked, 6 rewritten |
 | `codec.rs` | `codec` | 27 | 26 bounded, 1 wrapping by design |
-| `schema.rs` | `codec`, `image` | 28 | 27 bounded, 1 rewritten |
+| `schema.rs` | `codec`, `image` | 28 | 28 bounded |
 | `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
 | `engine.rs`, its 32 readers | `image`, `tail` | 115 of 285 | 1 checked, 1 saturating; 113 left |
 | `store/in_turn.rs` | (a compact's) | 65 | left |
@@ -982,7 +984,7 @@ once), by the module each fuzz target drives:
 
 767 in all, past the 300 one pull request was to take: this one held the
 file format's value and schema readers, the store's frame and image-index
-readers and the HTTP framing (139 sites), and the change counter's sum. The
+readers and the HTTP framing (137 sites), and the change counter's sum. The
 engine's record readers (`record_at`, `head_at`, `judge_after` and the
 rest of the walk, the survey, `load_records`) read so far as bounded by
 the framing's own checks -- a head's length is `checked_add`ed to its
