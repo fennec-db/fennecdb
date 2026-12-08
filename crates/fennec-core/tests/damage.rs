@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 const LEVELS: usize = 100_000;
 const REC_DATA: u8 = 3;
+const REC_SEQ: u8 = 6;
 const REC_NEXTID: u8 = 7;
 const REC_BLOCK: u8 = 9;
 const REC_SPILL: u8 = 10;
@@ -87,6 +88,63 @@ fn made(schema: &str, row: &str) -> (Vec<Vec<u8>>, u32) {
         .expect("the row's data record");
     let cid = get_uvarint(data, &mut 1).unwrap() as u32;
     (records[..before].to_vec(), cid)
+}
+
+/// A file of `records` after an image's head holding change counter
+/// `counter`, and nothing in the image: every record is a write after it.
+fn counted(counter: u64, records: &[Vec<u8>]) -> Vec<u8> {
+    let mut head = vec![REC_SEQ];
+    head.extend_from_slice(&counter.to_le_bytes());
+    head.extend_from_slice(&0u64.to_le_bytes());
+    let mut all = vec![head];
+    all.extend(records.iter().cloned());
+    file(&all)
+}
+
+/// A change counter read off a file's head, which the writes after the
+/// image add to, refused where it leaves the next write no change number:
+/// near `u64::MAX` the sum wrapped -- the open went on from a counter of 0,
+/// below every number the file gave, and a replica or a cursor past it read
+/// nothing new -- and at it the next write's wrapped. The largest counter
+/// that leaves one reads.
+#[test]
+fn a_change_counter_leaving_no_number_is_refused_where_a_file_is_opened() {
+    let (create, cid) = made("create collection c (n int)", "put c {n: 1}");
+    let mut n = Vec::new();
+    fennec_core::codec::encode_value(&mut n, &Value::Int(7));
+    // Two writes after the head: the create and a put.
+    let mut records = create.clone();
+    records.push(put_record(cid, 1, &n));
+    let dir = std::env::temp_dir().join(format!("fennecdb-damage-seq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("counted.fennec");
+    for counter in [u64::MAX - 1, u64::MAX - 2, u64::MAX] {
+        let says = format!(
+            "the change counter reads {counter} and 2 writes follow it: \
+             no change number is left for the next"
+        );
+        let bytes = counted(counter, &records);
+        match Database::new().load(&bytes) {
+            Err(Error::Corrupt(m)) => assert_eq!(m, says),
+            other => panic!("{counter}: {:?}", other.map(|_| ())),
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        match fennec_core::fs::open(&path) {
+            Err(Error::Corrupt(m)) => assert_eq!(m, says),
+            other => panic!("{counter}, mapped: {:?}", other.map(|_| ())),
+        }
+    }
+    let bytes = counted(u64::MAX - 3, &records);
+    let mut db = Database::new();
+    db.load(&bytes).unwrap();
+    assert_eq!(db.change_seq(), u64::MAX - 1);
+    std::fs::write(&path, &bytes).unwrap();
+    let db = fennec_core::fs::open(&path).unwrap();
+    assert_eq!(db.change_seq(), u64::MAX - 1);
+    let rows = query(&db, "get c").unwrap();
+    assert_eq!(rows.rows().map(|r| r.rows.len()), Some(1), "{rows:?}");
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn file(records: &[Vec<u8>]) -> Vec<u8> {

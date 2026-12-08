@@ -3577,6 +3577,25 @@ mod tests {
     use crate::schema::Field;
     use crate::value::DataType;
 
+    /// A mapped record whose place and length sum past 2^64 is outside the
+    /// file, refused before a byte is read: added unchecked, the sum
+    /// panicked in a debug build, and in a release one wrapped to an end
+    /// before the start, which `get` refused only as an empty range.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_mapped_record_summing_past_2_64_is_outside_the_file() {
+        let base: Base = std::sync::Arc::new(vec![0u8; 64]);
+        for (at, len) in [(u64::MAX - 1, 4), (4, u64::MAX), (u64::MAX, u64::MAX)] {
+            let mut store = Store::new();
+            match store.replay_mapped(&base, at, len, &mut |_| {}) {
+                Err(Error::Corrupt(m)) => assert_eq!(m, "data record outside the mapped file"),
+                other => panic!("{at} + {len}: {other:?}"),
+            }
+        }
+        // Within the file, the same call reads: an empty record, no frame.
+        assert_eq!(Store::new().replay_mapped(&base, 60, 0, &mut |_| {}).unwrap(), 0);
+    }
+
     /// limits.html's "document payload": a write takes a payload of
     /// `u32::MAX` bytes and refuses one more, a query error naming the
     /// bound; a frame read off a file or a primary's record past it is
