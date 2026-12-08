@@ -1,3 +1,10 @@
+//! A collection's schema: declared, checked, written and read back, and
+//! read beside a document's bytes. What it reads off a file is counted with
+//! no sum that can wrap: every one is bounded by a check before it, said
+//! beside it, or checked (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
+
 use crate::case::CaseFold;
 use crate::codec::*;
 use crate::collate::{Collation, TextOrder};
@@ -769,7 +776,10 @@ pub fn ttl_text(ms: u64) -> String {
     ];
     for (unit, n) in units {
         if ms.is_multiple_of(n) {
-            return format!("{}{unit}", ms / n);
+            // A unit's milliseconds, a constant above zero.
+            #[allow(clippy::arithmetic_side_effects)]
+            let count = ms / n;
+            return format!("{count}{unit}");
         }
     }
     format!("{ms}ms")
@@ -890,6 +900,10 @@ pub fn split_path(name: &str) -> Option<(&str, &str)> {
 /// nested past [`MAX_DEPTH`] or cut short. Copied as it is, such a
 /// document is refused where it is read, in the same words, after the
 /// compact as before it, and the compact is never refused for it.
+///
+/// No sum wraps: `gap` indexes `dropped`, `at` is at most its last place,
+/// below a schema's count of fields, and a skip moves `pos` on alone.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn reclaim(dropped: &[usize], buf: &[u8], out: &mut Vec<u8>) -> bool {
     out.clear();
     let Some(&last) = dropped.last() else {
@@ -944,6 +958,9 @@ pub fn reclaim(dropped: &[usize], buf: &[u8], out: &mut Vec<u8>) -> bool {
 /// instructions. `false` where it cannot be read so far, which `reclaim`
 /// copies as it is; `true` may still meet a value it cannot read past it,
 /// which `reclaim` tells.
+///
+/// No sum wraps, as in [`reclaim`]: and `pos` steps past a byte it read.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn reclaims(dropped: &[usize], buf: &[u8]) -> bool {
     let Some(&last) = dropped.last() else {
         return false;
@@ -972,7 +989,10 @@ pub fn reclaims(dropped: &[usize], buf: &[u8]) -> bool {
 
 /// Where the field at `pos` is in a document, past the `dropped` places
 /// before it (ascending): what the store and the schema both work out.
+///
+/// `at` is at most `pos` and a step each place of `dropped`: no sum wraps.
 #[inline]
+#[allow(clippy::arithmetic_side_effects)]
 pub fn place(dropped: &[usize], pos: usize) -> usize {
     let mut at = pos;
     for &d in dropped {
@@ -1250,14 +1270,10 @@ impl Schema {
                 self.fields[pos].ty.name()
             )));
         }
-        let mut n = 0;
-        for k in keys.split('.') {
-            if k.is_empty() {
-                return Err(Error::Query(format!("`{name}`: a path's keys are names")));
-            }
-            n += 1;
+        if keys.split('.').any(str::is_empty) {
+            return Err(Error::Query(format!("`{name}`: a path's keys are names")));
         }
-        if n > MAX_PATH_KEYS {
+        if keys.split('.').count() > MAX_PATH_KEYS {
             return Err(Error::Query(format!(
                 "`{name}`: a path names at most {MAX_PATH_KEYS} keys past its field"
             )));
@@ -1301,6 +1317,8 @@ impl Schema {
     }
 
     /// The places a document holds: its fields and the dropped ones.
+    // Two `Vec`s' lengths, each at most `isize::MAX`: the sum never wraps.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn width(&self) -> usize {
         self.fields.len() + self.dropped.len()
     }
@@ -1308,6 +1326,8 @@ impl Schema {
     /// The values of a document's payload as its fields', a dropped place
     /// passed over and a field the payload ends before -- one added after
     /// it was written -- `null`.
+    // `at` counts the places walked, at most the schema's width.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn read_doc(&self, id: crate::value::DocId, buf: &[u8]) -> Result<crate::value::Document> {
         let mut fields = Vec::with_capacity(self.fields.len());
         let (mut pos, mut at) = (0, 0);
@@ -1342,6 +1362,8 @@ impl Schema {
     /// field` ends early, and no write sends one. A loop of its own rather
     /// than `read_doc` telling it where the payload ended: that was 9
     /// instructions more on every document every read decodes.
+    // `at` counts the places walked, at most the schema's width.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn read_written(
         &self,
         id: crate::value::DocId,
@@ -1400,8 +1422,11 @@ impl Schema {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         encode_str(&mut out, &self.name);
-        let extra = !self.composites.is_empty() as usize;
-        put_uvarint(&mut out, (self.width() + extra) as u64);
+        // The composites' place, after the schema's own: below what memory
+        // holds, plus one.
+        #[allow(clippy::arithmetic_side_effects)]
+        let places = self.width() + !self.composites.is_empty() as usize;
+        put_uvarint(&mut out, places as u64);
         let mut fields = self.fields.iter();
         for at in 0..self.width() {
             // A dropped place where it stands, nameless, behind a type tag
@@ -1476,18 +1501,15 @@ impl Schema {
         let mut composites = Vec::new();
         for at in 0..n {
             let fname = decode_str(buf, pos)?;
-            if buf.get(*pos) == Some(&TAG_DROPPED) {
-                *pos += 1;
+            if eat(buf, pos, TAG_DROPPED) {
                 dropped.push(at);
                 continue;
             }
             // Nameless, as it is written: a field's type is never this tag.
-            if fname.is_empty() && buf.get(*pos) == Some(&TAG_COMPOSITES) {
-                *pos += 1;
+            if fname.is_empty() && eat(buf, pos, TAG_COMPOSITES) {
                 let ended = || Error::Corrupt("schema ended early".into());
                 for _ in 0..get_uvarint(buf, pos)? {
-                    let unique = *buf.get(*pos).ok_or_else(ended)? != 0;
-                    *pos += 1;
+                    let unique = byte(buf, pos).ok_or_else(ended)? != 0;
                     let parts = get_uvarint(buf, pos)? as usize;
                     // As many as `check_composite` lets a `create` make: one
                     // of none was taken, and the plan of the first `get`
@@ -1502,45 +1524,36 @@ impl Schema {
                     let mut keys = Vec::with_capacity(parts);
                     for _ in 0..parts {
                         let k = decode_str(buf, pos)?;
-                        let desc = *buf.get(*pos).ok_or_else(ended)? != 0;
-                        *pos += 1;
+                        let desc = byte(buf, pos).ok_or_else(ended)? != 0;
                         keys.push((k, desc));
                     }
                     composites.push(Composite { keys, unique });
                 }
                 continue;
             }
-            let collate = match buf.get(*pos) {
-                Some(&TAG_COLLATED) => {
-                    let c = *buf
-                        .get(*pos + 1)
+            let collate = match eat(buf, pos, TAG_COLLATED) {
+                true => {
+                    let c = byte(buf, pos)
                         .ok_or_else(|| Error::Corrupt("schema ended early".into()))?;
-                    *pos += 2;
                     Some(
                         Collation::from_code(c)
                             .ok_or_else(|| Error::Corrupt(format!("unknown collation {c}")))?,
                     )
                 }
-                _ => None,
+                false => None,
             };
-            let nocase = buf.get(*pos) == Some(&TAG_NOCASE);
-            *pos += nocase as usize;
-            let beside = match buf.get(*pos) {
-                Some(&TAG_BESIDE) => {
-                    *pos += 1;
-                    match decode_index(buf, pos)? {
-                        IndexKind::Text(spec) => Some(spec),
-                        _ => return Err(Error::Corrupt("an index beside a field's own".into())),
-                    }
-                }
-                _ => None,
+            let nocase = eat(buf, pos, TAG_NOCASE);
+            let beside = match eat(buf, pos, TAG_BESIDE) {
+                true => match decode_index(buf, pos)? {
+                    IndexKind::Text(spec) => Some(spec),
+                    _ => return Err(Error::Corrupt("an index beside a field's own".into())),
+                },
+                false => None,
             };
             let ty = decode_type(buf, pos)?;
-            let required = *buf
-                .get(*pos)
+            let required = byte(buf, pos)
                 .ok_or_else(|| Error::Corrupt("schema ended early".into()))?
                 != 0;
-            *pos += 1;
             let index = decode_index(buf, pos)?;
             if let Some(why) = out_of_range(&fname, &ty, &index) {
                 return Err(Error::Corrupt(why));
@@ -1694,14 +1707,12 @@ const TEXT_FLAGS: u8 = TEXT_CHARS | TEXT_ACCENTS;
 /// An index's kind as [`encode_index`] wrote it.
 fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
     let ended = || Error::Corrupt("schema ended early".into());
-    let kind = *buf.get(*pos).ok_or_else(ended)?;
-    *pos += 1;
+    let kind = byte(buf, pos).ok_or_else(ended)?;
     Ok(match kind {
         0 => IndexKind::None,
         1 | 8 => IndexKind::Hash { unique: kind == 8 },
         2 | 5 => {
-            let metric = Metric::from_code(*buf.get(*pos).ok_or_else(ended)?)?;
-            *pos += 1;
+            let metric = Metric::from_code(byte(buf, pos).ok_or_else(ended)?)?;
             let mut spec = VectorIndexSpec {
                 metric,
                 m: get_usize(buf, pos)?,
@@ -1710,8 +1721,7 @@ fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
                 quant: Quant::None,
             };
             if kind == 5 {
-                let c = *buf.get(*pos).ok_or_else(ended)?;
-                *pos += 1;
+                let c = byte(buf, pos).ok_or_else(ended)?;
                 spec.quant = Quant::from_code(c).ok_or_else(|| unknown("quantization", c))?;
             }
             IndexKind::Vector(spec.resolved())
@@ -1720,8 +1730,7 @@ fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
             let flags = match kind {
                 7 => TEXT_CHARS,
                 11 => {
-                    let f = *buf.get(*pos).ok_or_else(ended)?;
-                    *pos += 1;
+                    let f = byte(buf, pos).ok_or_else(ended)?;
                     if f & !TEXT_FLAGS != 0 {
                         return Err(unknown("text index options", f));
                     }
@@ -1761,7 +1770,9 @@ fn unknown(what: &str, byte: u8) -> Error {
     Error::Corrupt(m)
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 

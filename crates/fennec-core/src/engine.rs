@@ -495,7 +495,9 @@ pub fn judge_after(bytes: &[u8], x: usize, framed: Option<usize>, laid: Laid) ->
         x,
         floor: laid.durable.min(x).saturating_sub(CLAIM_SLACK),
         zeros,
-        budget: (n.saturating_sub(x) as u64).saturating_mul(16) + (64 << 20),
+        budget: (n.saturating_sub(x) as u64)
+            .saturating_mul(16)
+            .saturating_add(64 << 20),
         base: usize::MAX,
         prefix: vec![0],
     };
@@ -1731,6 +1733,17 @@ impl Rec<'_> {
 fn unmade_collection(cid: u64) -> Error {
     Error::Corrupt(format!(
         "a record names collection {cid}, an id no create gives"
+    ))
+}
+
+/// A file whose change counter, with the writes after its image counted,
+/// leaves no change number for the next write: one no write makes.
+#[cold]
+#[inline(never)]
+fn past_counter(base: u64, writes: u64) -> Error {
+    Error::Corrupt(format!(
+        "the change counter reads {base} and {writes} writes follow it: \
+         no change number is left for the next"
     ))
 }
 
@@ -8440,7 +8453,16 @@ impl Database {
         // state: the ring is emptied and the horizon is set to the counter.
         // A cursor sitting exactly here (a quiet restart) gets an empty
         // answer; everything else is reseeded.
-        self.changes.reset(seq_base + seq_seen);
+        //
+        // Checked, and short of `u64::MAX`: a counter read near it wrapped
+        // past it with the writes after it counted, and the change numbers
+        // began again below those the file gave; at it, the next write's
+        // had nowhere to go, as `store::written_id` refuses `DocId::MAX`.
+        let seq = seq_base
+            .checked_add(seq_seen)
+            .filter(|&s| s < u64::MAX)
+            .ok_or_else(|| past_counter(seq_base, seq_seen))?;
+        self.changes.reset(seq);
         // Each id index laid out as main's and cut (`Store::rebuild_ids`):
         // a file replayed write by write spans every id it ever gave, from
         // 1, where its first half holds none of them.

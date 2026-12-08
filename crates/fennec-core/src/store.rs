@@ -226,10 +226,15 @@ impl Snapshot {
 /// the id index asking its slot first, a million documents took 9.5 ms.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
+#[deny(clippy::arithmetic_side_effects)]
 fn uvarint(bytes: &[u8], p: &mut usize) -> Option<u64> {
     match bytes.get(*p) {
         Some(&b) if b < 0x80 => {
-            *p += 1;
+            // One past a byte the slice holds: at most its length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *p += 1;
+            }
             Some(b as u64)
         }
         _ => get_uvarint(bytes, p).ok(),
@@ -242,6 +247,7 @@ fn uvarint(bytes: &[u8], p: &mut usize) -> Option<u64> {
 /// describe such a record.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
+#[deny(clippy::arithmetic_side_effects)]
 fn index_entry(
     docs: &[u8],
     p: &mut usize,
@@ -267,6 +273,7 @@ fn index_entry(
 /// An image's index from `p` on, a document after another: the id index
 /// it gives the record `len` bytes at `at`, and its last id.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 fn adopt_in_turn(
     docs: &[u8],
     mut p: usize,
@@ -281,7 +288,10 @@ fn adopt_in_turn(
     let (mut id, mut end) = (0, 0);
     for _ in 0..count {
         let (pos, n) = index_entry(docs, &mut p, &mut id, &mut end, len)?;
-        fresh.push_above(id, Loc::mapped(at + pos, n as u32));
+        // Within the record, which the file holds: `pos` is at most `len`.
+        #[allow(clippy::arithmetic_side_effects)]
+        let place = at + pos;
+        fresh.push_above(id, Loc::mapped(place, n as u32));
     }
     (p == docs.len()).then_some((fresh, id))
 }
@@ -296,7 +306,15 @@ const INDEX_SHARE: usize = 16_384;
 /// do not read as `ends` says, or the ids would leave the dense array a
 /// quarter empty or put one in the sparse map -- read in turn then, as
 /// `insert` would place them. In turn a million documents took 4.8 ms.
+///
+/// No sum wraps: `marks` holds the one it starts with and one a share,
+/// `count` is held to a third of the documents' bytes before a quarter is
+/// added to it, each share's first id below the next one's and a share's
+/// documents' ids past its first ([`index_entry`] steps up), a slot below
+/// its share's length, and a payload's place within the record, which the
+/// file holds.
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::arithmetic_side_effects)]
 fn adopt_shares(
     docs: &[u8],
     from: usize,
@@ -1863,9 +1881,13 @@ pub(crate) fn frame_fits(len: usize) -> Result<()> {
 /// of its body, so a shorter body's all fit. One compare a record, where
 /// one a frame would be 100 000 instructions more an open of 100 000 rows.
 /// A frame that does not read is left to the walk, which refuses it.
+///
+/// No sum wraps: `pos` steps past a byte it read, and by a length held to
+/// what is left.
 #[cfg(target_pointer_width = "64")]
 #[cold]
 #[inline(never)]
+#[allow(clippy::arithmetic_side_effects)]
 pub(crate) fn frames_fit(bytes: &[u8]) -> Result<()> {
     let mut pos = 0;
     while pos < bytes.len() {
@@ -2434,7 +2456,12 @@ impl Store {
         }
     }
 
+    ///
+    /// No sum wraps: a location is made only where its payload stands, in
+    /// the mapped file ([`Self::replay_mapped`], [`Self::adopt_index`]) or
+    /// a segment ([`Self::land_frame`]), so its end is at most their length.
     #[inline]
+    #[allow(clippy::arithmetic_side_effects)]
     fn payload(&self, loc: Loc) -> Result<&[u8]> {
         if loc.seg & MAPPED != 0 {
             // A store over a file has one, and in the browser one over the
@@ -2637,6 +2664,7 @@ impl Store {
     /// [`Self::read_fields`], each value it passes stepped over by
     /// [`crate::codec::skip_passing`] where `PASS` says.
     #[inline(always)]
+    #[deny(clippy::arithmetic_side_effects)]
     fn read_fields_in<const PASS: bool>(
         &self,
         id: DocId,
@@ -2651,6 +2679,9 @@ impl Store {
         // paths' values there -- and are left as they are.
         let mut pos = 0usize;
         let mut at = 0usize;
+        // `at` counts places up to the last one asked for; `pos` steps past
+        // a byte or a point's 17 that `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
         for (i, &want) in places.iter().enumerate() {
             // Past the payload's end nothing is skipped: a field added
             // after the document was written is not in it, and reads as
@@ -2734,6 +2765,7 @@ impl Store {
         }
     }
 
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn read_vector_into(
         &self,
         id: DocId,
@@ -2753,7 +2785,11 @@ impl Store {
             Some(&crate::codec::TAG_VECTOR_F16) => true,
             _ => return Ok(false),
         };
-        pos += 1;
+        // Past the tag `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 1;
+        }
         let n = crate::codec::get_uvarint(buf, &mut pos)? as usize;
         // Its bytes counted without overflowing, as the codec counts them
         // (`codec::decode_value`): `n * 4` of a count near 2^62 overflowed
@@ -2798,6 +2834,7 @@ impl Store {
     /// have put it in, with the bookkeeping `append` does: framed afresh
     /// into a `Vec` of its own first, then copied again, a record at a time,
     /// it was 17 of a 25 ms load of 100 000 x 128 read into memory.
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn replay_noting(
         &mut self,
         bytes: &[u8],
@@ -2810,6 +2847,11 @@ impl Store {
         }
         let mut pos = 0usize;
         let mut count = 0usize;
+        // No sum wraps: `pos` steps past a byte it read and by a length held
+        // to what is left, a frame counted a byte at least; an id is never
+        // `DocId::MAX` (`written_id`); the bytes counted are the store's,
+        // and a frame's place is within the record, which the file holds.
+        #[allow(clippy::arithmetic_side_effects)]
         while pos < bytes.len() {
             let start = pos;
             let op = bytes[pos];
@@ -2899,6 +2941,7 @@ impl Store {
     /// the file and nothing is copied, so a record is read from pages the
     /// operating system brings in, and can drop again, rather than from
     /// memory the process holds.
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn replay_mapped(
         &mut self,
         base: &Base,
@@ -2907,8 +2950,11 @@ impl Store {
         note: &mut dyn FnMut(DocId),
     ) -> Result<usize> {
         let file: &[u8] = (**base).as_ref();
-        let bytes = file
-            .get(at as usize..(at + len) as usize)
+        // Checked: a record's place and length near 2^64 wrapped past the
+        // file's end to a stretch inside it.
+        let bytes = at
+            .checked_add(len)
+            .and_then(|end| file.get(usize::try_from(at).ok()?..usize::try_from(end).ok()?))
             .ok_or_else(|| Error::Corrupt("data record outside the mapped file".into()))?;
         // A frame's length held to a location's before one is cut to it.
         #[cfg(target_pointer_width = "64")]
@@ -2917,6 +2963,9 @@ impl Store {
         }
         let mut pos = 0usize;
         let mut count = 0usize;
+        // No sum wraps, as in `replay_noting`: and a payload's place in the
+        // file is within the record, which the file holds.
+        #[allow(clippy::arithmetic_side_effects)]
         while pos < bytes.len() {
             let start = pos;
             let op = bytes[pos];
@@ -3072,6 +3121,7 @@ impl Store {
     /// records already, another length, ids not ascending, a payload past
     /// the record's end, bytes left over -- and the caller walks it.
     #[cfg(not(target_arch = "wasm32"))]
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn adopt_index(&mut self, base: &Base, at: u64, len: u64, index: &[u8]) -> bool {
         if !self.index.is_empty() || self.base.is_some() || self.total_bytes != 0 {
             return false;
@@ -3081,16 +3131,17 @@ impl Store {
         let (docs, ends) = match index.first() {
             Some(&FRAMES_MARK) => (index, &[][..]),
             Some(&FRAMES_SPLIT) => {
-                let Some(at) = index.len().checked_sub(4) else {
+                let Some((index, &k)) = index.split_last_chunk::<4>() else {
                     return false;
                 };
-                let k =
-                    u32::from_le_bytes([index[at], index[at + 1], index[at + 2], index[at + 3]]);
-                let Some(from) = (k as usize).checked_mul(24).and_then(|t| at.checked_sub(t))
+                let k = u32::from_le_bytes(k);
+                let Some(from) = (k as usize)
+                    .checked_mul(24)
+                    .and_then(|t| index.len().checked_sub(t))
                 else {
                     return false;
                 };
-                (&index[..from], &index[from..at])
+                index.split_at(from)
             }
             _ => return false,
         };
@@ -3118,7 +3169,10 @@ impl Store {
         self.index = fresh;
         self.total_bytes = len as usize;
         self.dead_bytes = dead as usize;
-        self.next_id = self.next_id.max(last + 1);
+        // The last id read, never `DocId::MAX` (`index_entry`).
+        #[allow(clippy::arithmetic_side_effects)]
+        let next = last + 1;
+        self.next_id = self.next_id.max(next);
         self.base = Some((base.clone(), vec![(at, len)]));
         true
     }

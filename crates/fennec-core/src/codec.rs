@@ -178,7 +178,7 @@ pub fn f32s(raw: &[u8]) -> Vec<f32> {
 
 /// The byte at `*pos`, `*pos` moved past it.
 #[inline(always)]
-fn byte(buf: &[u8], pos: &mut usize) -> Option<u8> {
+pub(crate) fn byte(buf: &[u8], pos: &mut usize) -> Option<u8> {
     let b = *buf.get(*pos)?;
     // One past a byte the slice holds: at most its length.
     #[allow(clippy::arithmetic_side_effects)]
@@ -186,6 +186,17 @@ fn byte(buf: &[u8], pos: &mut usize) -> Option<u8> {
         *pos += 1;
     }
     Some(b)
+}
+
+/// Whether the byte at `*pos` is `tag`, `*pos` moved past it if it is.
+#[inline(always)]
+pub(crate) fn eat(buf: &[u8], pos: &mut usize, tag: u8) -> bool {
+    let mut past = *pos;
+    let is = byte(buf, &mut past) == Some(tag);
+    if is {
+        *pos = past;
+    }
+    is
 }
 
 /// `depth`, a level down, or the refusal past [`MAX_DEPTH`].
@@ -669,9 +680,7 @@ pub fn skip_field(buf: &[u8], pos: &mut usize) -> Result<()> {
 /// dropped place as any value (`Database::query_json`).
 #[inline(always)]
 pub fn skip_passing(buf: &[u8], pos: &mut usize) -> Result<()> {
-    let mut past = *pos;
-    if byte(buf, &mut past) == Some(TAG_NULL) {
-        *pos = past;
+    if eat(buf, pos, TAG_NULL) {
         return Ok(());
     }
     skip_field(buf, pos)
