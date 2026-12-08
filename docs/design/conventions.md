@@ -929,8 +929,8 @@ by a blanket allow:
   stepping past a byte the reader just found there, at most the slice's
   length, which `isize::MAX` bounds; `codec::byte` and `codec::eat` read a
   byte and step past it in one place, and `codec::deeper` adds a level only
-  under `MAX_DEPTH`, so the codec's and the schema's readers hold no allow
-  of their own. Where a rewrite with no arithmetic reads as well, it is
+  under `MAX_DEPTH`, so the codec's and the schema's reads of a tag or a
+  level hold no allow of their own. Where a rewrite with no arithmetic reads as well, it is
   taken: a trailer's `content[at - 1]` is `content[..at].last()`, a hex
   digit `to_digit(16)`, an image index's last four bytes
   `split_last_chunk`.
