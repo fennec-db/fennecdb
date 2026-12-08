@@ -1684,7 +1684,12 @@ renames it (`tools/symbols.sh`) -- each tied to its binary by build id,
 UUID or PDB GUID and age before its job ends; the image's `fennec-server`,
 a link of its own, has none, its build id not theirs. What ships is the
 profile's build, byte for byte but for a Linux binary's build id, which
-CI's build job holds on every change (`--same`).
+CI's build job holds on every change (`--same`), and a release's Linux
+binaries, their symbols and its archives are the same bytes from any
+checkout under any `CARGO_HOME`: every release build `--locked` under
+`tools/reproducible.py`'s rustflags, every archive that helper's packing,
+CI's build job building the release's two again from another checkout
+(`--same --build-id`, [below](#reproducible-builds)).
 
 Before this, every profile inherited `strip = true` and nothing said what
 each artifact was built with, nothing checked that what shipped was
@@ -1705,7 +1710,7 @@ and `/PDBALTPATH:%_PDB%` and writes a PDB beside every build.
 
 | Artifact | Built by | Profile, `panic` | What strips it | What is left |
 | --- | --- | --- | --- | --- |
-| `fennec` in the four tarballs (`x86_64`/`aarch64-unknown-linux-musl`, `aarch64`/`x86_64-apple-darwin`) | `release.yml`'s `binaries` through `tools/symbols.sh` | `cli`, `abort` | Linux: `objcopy --strip-all` of the build that kept its symbols; macOS: `rust-objcopy --strip-all`, as rustc strips | ELF: the section headers, `.comment`, the build id, and x86_64's `.dynsym` (a static PIE); Mach-O: its imports and `__mh_execute_header`, `LC_UUID`; the panic messages' paths |
+| `fennec` in the four tarballs (`x86_64`/`aarch64-unknown-linux-musl`, `aarch64`/`x86_64-apple-darwin`) | `release.yml`'s `binaries` through `tools/symbols.sh` | `cli`, `abort` | Linux: `objcopy --strip-all` of the build that kept its symbols; macOS: `rust-objcopy --strip-all`, as rustc strips | ELF: the section headers, `.comment`, the build id, and x86_64's `.dynsym` (a static PIE); Mach-O: its imports and `__mh_execute_header`, `LC_UUID`; the panic messages' paths, the checkout and `CARGO_HOME` mapped to `/fennecdb` and `/cargo` ([below](#reproducible-builds)) |
 | `fennec-server` in the four tarballs | the same | `release`, `unwind` | the same | the same, and the unwind tables a connection's panic needs |
 | the `.deb` and `.rpm` (amd64, arm64) | `tools/linux-packages.sh`, from the musl tarballs | -- | nothing: the tarball's two files, unpacked, nothing rebuilt | as the tarball's |
 | `fennec.exe`, `fennec-server.exe` in the two Windows zips | `tools/windows-zip.sh` through `tools/symbols.sh`, `+crt-static` | `cli`, `abort`; `release`, `unwind` | nothing to strip: the link writes the PDB apart | a CodeView record naming `fennec.pdb` or `fennec_server.pdb` by its name alone, with its GUID and age; no COFF symbol table |
@@ -1882,6 +1887,184 @@ its files hold (a `none` line for the AAR's `classes.jar`); and the draft
 six symbols assets, each in `SHA256SUMS` and `tools/release-verify.sh
 --assets`. A symbols file not tied to its binary fails that build step,
 naming the binary and the two ids, and nothing is published.
+
+## Reproducible builds
+
+**A release's Linux binaries and archives are the same bytes wherever the
+tag is built.** Its `fennec` and `fennec-server` for `x86_64` and
+`aarch64-unknown-linux-musl`, their tarballs and their symbols' archives
+come out byte for byte the same from a checkout at any path under any
+`CARGO_HOME`, given the tag and the environment the release builds in
+(below): a user rebuilds them and holds them to `SHA256SUMS` (the install
+page's recipe, `site/content/docs/install.html#rebuilding`), where before
+the checksums and the attestations said only who built what. Every other
+archive a release builds is packed the same way, and the C library and
+the module take the same flags or need none, but no job compares two
+builds of those.
+
+**What made them the builder's.** A panic's `file:line:col` is a string in
+a stripped binary, and rustc writes the path it read the file at: the
+workspace's crates relative to the checkout, which cargo runs rustc from,
+and the registry's under `$CARGO_HOME/registry/src/`. v0.2.0's x86_64
+`fennec` holds 89 strings naming `/home/runner/.cargo/registry/src/...`
+(rustls, ring, rustls-webpki, rustls-pki-types, untrusted), its
+`fennec-server` 78, and the Mac's `/Users/runner/...` (87 and 73, `strings
+-a | grep -c`). No build was `--locked`. The tarballs were `tar -czf`: the
+directory's order, the files' own times and the runner's owner, gzip's
+name and time in its header; the Windows zip `bsdtar`, which writes a
+file's time as the builder's time zone reads it, again in an extra field,
+and its owner's ids.
+
+**The paths, mapped.** `tools/reproducible.py rustflags` gives a release
+build `--remap-path-prefix=<checkout>=/fennecdb` and
+`--remap-path-prefix=<CARGO_HOME>=/cargo`, each as given and as it
+resolves through a link, the longest last: rustc applies the last that
+matches, and a `CARGO_HOME` may lie inside the checkout. A registry crate's
+file then reads
+`/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/<crate>-<version>/...`
+(the index's directory is a hash of its URL, the same for everyone), the
+standard library's stay `/rustc/<commit>/library/...` as rustup ships them,
+and its own registry crates (`addr2line`, `gimli`) were `/cargo/registry/...`
+already. No `rust-src` is installed (`rust-toolchain.toml` names none), so
+no local copy of the standard library's sources is named either. Cargo's own
+`trim-paths` would say this in the profile, but Cargo 1.100.0 refuses it
+("feature `trim-paths` is required ... not stabilized in this version"), and
+a nightly is no release's compiler ([toolchain](#toolchain)); rustc's
+`--remap-path-prefix` is stable. The flags reach the release's builds
+alone, through `CARGO_ENCODED_RUSTFLAGS` -- not `.cargo/config.toml`, which
+every developer's build and the perf gate's would take, and not
+`RUSTFLAGS`, which splits a path with a space in it: `tools/symbols.sh`
+(every target's binaries, Windows' through `tools/windows-zip.sh`),
+`tools/linux-ffi.sh` and CI's build job's builds of the profile.
+`CARGO_ENCODED_RUSTFLAGS` is read before any config's rustflags, and
+`.cargo/config.toml` names some for wasm32 alone: the module takes none,
+and needs none -- `strings` of v0.2.0's `fennec.wasm`, built with no
+remap, names no path of the build machine's (its crates are the
+workspace's, relative, and the standard library's, `/rustc/...` and
+`/rust/deps/...`). The image's build stage has fixed paths of its own, `/work/src`
+handed to rustc relative and the image's `/usr/local/cargo`, the same for
+whoever builds it, and takes no remap. Cargo 1.100 hashes rustflags into a
+unit's directory and not into `-C metadata`, so the symbols' names, and the
+order of the functions they sort, are those of a build with none: the
+profile's build under these flags is still what ships (`--same`, above).
+
+**ring's C, mapped too.** ring compiles its C with debug information
+(`-g3`; Apple's `-gfull`), which names its sources under `$CARGO_HOME`. The
+binary that ships holds none of it, but the symbols the release keeps do,
+and the linker hashes them into a Linux binary's build id: two builds of
+the release's aarch64 binaries in `ubuntu:24.04`, from two checkouts under
+two `CARGO_HOME`s and two `RUSTUP_HOME`s, were the same bytes but the 20 of
+the build id, and their `fennec.debug` 93 strings apart (`strings -a |
+sort -u`, `diff`), every one a path of ring's under one `CARGO_HOME` or the
+other. So the C compiler takes the same maps, `-ffile-prefix-map`
+(`tools/reproducible.py cflags`), handed to cc as `CFLAGS_<target>`, which
+cc adds to any `CFLAGS` -- never to MSVC's `cl`, which has no such flag. GCC
+13 leaves the map and `-I` out of `DW_AT_producer`: one C file compiled with
+`-g3` under two paths, each mapped, gave one object. GCC names a C object's
+`FILE` symbol by the source's base name alone, so the symbol table held no
+path of its own.
+
+**What a debugger needs.** The symbols a release ships are symbol tables
+and no line tables ([above](#the-symbols)), so nothing in them names a
+source file. A panic's message names `/cargo/...` for a registry crate:
+the same file under your own `$CARGO_HOME/registry/src/`. A build made
+with line tables under these flags finds its sources by
+`set substitute-path /fennecdb <checkout>` and
+`set substitute-path /cargo ~/.cargo` in gdb, or
+`settings set target.source-map /fennecdb <checkout> /cargo ~/.cargo` in
+lldb.
+
+**`--locked`.** Every release build is: `tools/symbols.sh`,
+`tools/linux-ffi.sh`, `tools/image-cargo.sh`, `release.yml`'s `make wasm
+CARGO="cargo --locked"` and CI's build job. A `Cargo.lock` that does not
+match the manifests fails the build rather than being written again, so
+what a release links is what the lock names at the tag.
+
+**The archives.** One helper packs every archive a release builds:
+`tools/reproducible.py tar OUT DIR` (`.tar.gz`, `.tar.xz`) and `zip`, from
+`release.yml` (the tarballs, the web bundle), `tools/symbols.sh` (the
+symbols), `tools/linux-ffi.sh` (the C library) and `tools/windows-zip.sh`
+(the zip). The folder is the one top entry; entries are sorted by name, a
+folder before what it holds; owner and group 0 with no names; every time
+`SOURCE_DATE_EPOCH`, or where that is not set the commit's (`git log -1
+--format=%ct`, in a release's checkout the tag's commit); a folder, or a
+file whose owner may run it, 0755, any other 0644; gzip at level 9 with no
+name and a time of 0, xz at preset 9, a zip's files deflated at 9 under the
+DOS clock's form of the same time, its attributes Unix modes. Nothing of the
+files' own times, owners or umask, nor of the order a directory lists
+them, reaches the bytes; a link is refused. The Windows zip left `bsdtar`
+for it: `bsdtar` has no option for a time, and could agree only with each
+file's time set by hand, `TZ` pinned and the names listed -- one helper
+for every archive keeps nothing of that to get right; the zip's layout is
+what it was, the folder of its name and the five files. Python's `tarfile`
+and `zipfile` write the same headers on every runner; the compressed bytes
+are zlib's and liblzma's as the runner's Python links them, which is part
+of the environment a rebuild needs. Release asset names are unchanged.
+
+**The environment.** The bytes are the tag's sources, `Cargo.lock`'s
+crates and the compiler `rust-toolchain.toml` pins, and also what the
+release's runner brings: Ubuntu 24.04's `musl-gcc` (GCC 13), which
+compiles ring's C, binutils' `objcopy` and linker, and Python's zlib. A
+rebuild on that image -- the recipe on the install page runs
+`ubuntu:24.04` -- is the same bytes; another distribution's compiler may
+compile ring's C otherwise. Where the toolchain lives does not reach the
+bytes: the two builds above had two `RUSTUP_HOME`s.
+
+**CI holds it, on every change.** The build job builds the release's two
+again from a worktree of the same commit at `$RUNNER_TEMP/elsewhere` with
+a `CARGO_HOME` of its own, the crates fetched again into it, beside the
+first build from the workspace under `~/.cargo`: `tools/strip_check.py
+--same --build-id` holds each pair to one file, build id and all -- the
+linker's hash of its whole output, symbol table included, so a path in
+the symbols the release keeps fails it too -- their two symbols' archives
+are compared with `cmp`, and so is the tarball `release.yml` packs, made
+from each checkout's files and binaries at their own times. Where it fails,
+the next step prints the strings each unstripped build holds alone.
+`tools/test_reproducible.py` (fmt job) packs the same files from two trees
+written in another order, an hour of mtimes apart, under other modes and
+other owners, into one tarball, one xz tarball and one zip, holds every
+entry to the rule, and holds each caller to the helper and `--locked`;
+taking out the sorting, the epoch, gzip's time or name, the owner's or the
+mode's normalisation, or the remaps' order, fails it.
+
+**Measured.** In `ubuntu:24.04` on an arm64 Mac's Docker, at 933542c2,
+the release's aarch64 build (`tools/symbols.sh`, the two at once, then the
+tarball as `release.yml` packs it) from `/src/fennecdb` under
+`/root/.cargo` and `/root/.rustup`, and again from
+`/build/a/much/longer/checkout/path/fennecdb` under
+`/opt/another/cargo-home` and `/var/lib/another/rustup-home`: `fennec`
+(4 405 704 bytes), `fennec-server` (7 301 368), the tarball (6 447 887) and
+the symbols' archive (1 192 644) were one file each (`cmp`), and neither
+binary held a string naming the checkout, the `CARGO_HOME` or the
+`RUSTUP_HOME` it was built in; `symbols.sh` took 88 and 93 s. Before the C
+maps, the same two builds were the same binaries but the build id, as
+above. CI's build job took 240 to 263 s before the second
+checkout, its build step 159 to 164 s (five runs on 12-08, main's
+95a1c1d8 among them, four builds and `make small` on four cores); its
+`fennec` was 5 192 656 bytes and `fennec-server` 8 547 152 at 95a1c1d8, 89
+and 78 strings of each naming `/home/runner/.cargo` as v0.2.0's do. The
+second checkout's two builds are cold every run -- their target directory
+and `CARGO_HOME` are new by design -- as the first symbols build's already
+was; the profile's builds are warm from the cache once main has saved it
+under the new key (v3).
+
+**What is not yet.** The Windows binaries: a PE's link writes its PDB's
+GUID and age, and the PDB is not the same twice ([above](#what-moved-the-measurements)).
+The Mac's: two builds of `fennec` (`cli`, `aarch64-apple-darwin`, Apple
+clang 17) from two checkouts under two `CARGO_HOME`s here, under the
+release's rustflags, were the same 3 951 376 bytes but the 16 of
+`LC_UUID` and the 32 of the code signature that hash the page holding it.
+A rebuild in the same checkout gave the same UUID, so it is the paths
+ld64 hashes into it with the debug map: the objects', in the target
+directory, and ring's C sources'. ring's C under the helper's `cflags`
+alone, or ld64's `-oso_prefix` alone (the debug map's object paths made
+relative), moved the UUIDs and did not make them one; both together made
+the two builds one file. The Mac's builds take the C maps now, and
+`-Wl,-oso_prefix,<checkout>/` would be the rest, with the dSYM's tie
+(`dsymutil` reading objects by relative paths) to hold again: left for
+the Mac's turn. Two runners' builds of a real release compared, and the
+image (its layers' times, Alpine's packages unpinned). These are after
+1.0.
 
 ## Toolchain
 

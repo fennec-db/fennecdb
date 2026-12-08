@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/strip_check.py` with `tools/test_strip_check.py`, `tools/symbols.sh`, `tools/version.py` with `tools/test_version.py`, `tools/osv_check.py` with `tools/test_osv_check.py` and `tools/audit-ignore.json`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/strip_check.py` with `tools/test_strip_check.py`, `tools/symbols.sh`, `tools/reproducible.py` with `tools/test_reproducible.py`, `tools/version.py` with `tools/test_version.py`, `tools/osv_check.py` with `tools/test_osv_check.py` and `tools/audit-ignore.json`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -37,7 +37,13 @@ information, which moves the code, nor a profile, which renames it
 GUID and age before its job ends; the image's `fennec-server`, another
 link, has none. What ships is the profile's build, byte for byte but for
 a Linux binary's build id, which CI's build job holds on every change
-(`--same`).
+(`--same`). A release's Linux binaries and archives are the same bytes
+from any checkout under any `CARGO_HOME`: every release build `--locked`
+under `tools/reproducible.py rustflags`, ring's C under its `cflags` (the
+checkout and `CARGO_HOME` mapped, never in `.cargo/config.toml`), every
+archive packed by it, never by hand, and CI's build job builds the
+release's two again from another checkout and `CARGO_HOME`, held equal
+build id and all (`--same --build-id`; `tools/test_reproducible.py`).
 
 ### Integrations and deploy
 

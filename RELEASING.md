@@ -229,16 +229,20 @@ nothing reaches a registry before the notes have had a read.
    attached unattested, with a warning, and step 6 fails on them, so such
    a fix ships in the next version, a candidate's or a patch's. **A
    published release whose file went out without its attestation stays
-   unverifiable for good**: a rebuild at the tag is not the same bytes,
-   and `publish` gives a published release only the files it has no asset
-   of, so nothing can put an attested file under that name, and step 6
+   unverifiable for good**: a rebuild at the tag is not the same bytes --
+   but for the Linux tarballs and their symbols
+   ([crates.md](docs/design/crates.md#reproducible-builds)); the Mac's, the
+   Windows zips, the image and `SHA256SUMS` are not -- and `publish` gives
+   a published release only the files it has no asset of, so nothing can
+   put an attested file under that name, and step 6
    fails on that release as long as it stands. Its fix ships in the next
    version. A draft is still mended: a dispatch at the tag replaces its
    files and `SHA256SUMS` with attested ones. The Homebrew formula, `install.sh`,
    `install.ps1` and the packages name the release's files by checksum, and a
-   rebuild is not byte for byte the first build: a replaced tarball would fail
-   every `brew install` and every sum already taken. To change what a
-   published release holds, release a new version.
+   rebuild is not byte for byte the first build but for the Linux tarballs:
+   a replaced Mac tarball or Windows zip would fail every `brew install` and
+   every sum already taken. To change what a published release holds,
+   release a new version.
 
    **A power cut.** Every release needs the last run of
    `linux-power-cut.yml` green, as its Linux binaries are every release's:

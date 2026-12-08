@@ -803,9 +803,16 @@ that writes runs only what it lists, never a build, and a job naming no
 it writes `SHA256SUMS`, and never replacing a published asset; `manifest`
 attesting the image; RELEASING.md's `tools/release-verify.sh` verifying
 each attestation against `release.yml` at the tag's ref (`verified`); and
-npm's, PyPI's and NuGet's trusted publishing. *Not defended*: an
+npm's, PyPI's and NuGet's trusted publishing; a release's Linux binaries,
+their symbols and its tarballs, the same bytes rebuilt from the tag at any
+path under any `CARGO_HOME` on the release's Ubuntu 24.04, so anyone can
+hold them to `SHA256SUMS` (`tools/reproducible.py`, CI's build job
+building the release's two again from another checkout:
+[crates.md](crates.md#reproducible-builds)). *Not defended*: an
 attestation names the workflow, the ref and the commit, not that the
-source is what its reviewers read, and no build is reproducible; the
+source is what its reviewers read; the Windows and macOS binaries, the
+image and the mobile libraries are not reproducible, and no release is
+yet rebuilt on a second runner and compared before it is published; the
 installers check a sum, not an attestation, which is the user's to verify
 (`gh attestation verify`); the binaries and the Windows zip are unsigned;
 the desktop app's lines in `SHA256SUMS` are signed by nothing.

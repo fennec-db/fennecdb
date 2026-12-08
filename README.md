@@ -194,7 +194,10 @@ them. The `.deb` and `.rpm` are attached to
 each release after 0.1.11, for amd64 and arm64, with their checksums in
 `SHA256SUMS`. [Install](https://fennecdb.com/docs/install) has each of them,
 and the tarball, the image and the language packages too; the tap's formula is
-[`packaging/homebrew`](packaging/homebrew).
+[`packaging/homebrew`](packaging/homebrew). From the release after 0.2.0 the
+Linux tarballs are reproducible: built again from the tag they are the same
+bytes, which their lines in `SHA256SUMS` check
+([rebuilding a release](https://fennecdb.com/docs/install#rebuilding)).
 
 **The studio app** (beta), fennec studio as an app with its own server for
 each file, on macOS with Apple silicon, Windows and Linux (x64 and arm64;
