@@ -57,7 +57,7 @@ TLS_TREE = {
     "shlex@2.0.1",
     "subtle@2.6.1",
     "untrusted@0.9.0",
-    "webpki-roots@1.0.11",
+    "webpki-roots@1.0.12",
     "zeroize@1.9.0",
 }
 # What aarch64-pc-windows-msvc's tree adds, ring's windows-sys there --

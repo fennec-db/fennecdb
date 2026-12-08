@@ -26,7 +26,9 @@ on:
 # in a name -- reaches every job as TAG, through `env:`, and the job's first
 # step holds it to a release's form before anything uses it, a checkout
 # among them: it is never spliced into a script, where it would run as the
-# job (tools/workflow_check.py refuses that). The form is one: vX.Y.Z, or
+# job (tools/workflow_check.py refuses that). `audit`, which has no step of
+# its own, hands it to audit.yml through `with:`, whose job holds it the
+# same way in its first step. The form is one: vX.Y.Z, or
 # vX.Y.Z-rc.N for a candidate, N from 1, as swift-binary.yml's jobs and
 # tools/release-verify.sh and release-latest.sh take it
 # (tools/test_release_verify.py holds each to it).
@@ -683,10 +685,11 @@ jobs:
   #
   # After `sizes`: a release whose assets are not all built and under their
   # ceilings pushes no image either, so a run stopped there has written
-  # nothing anywhere. `manifest` waits for `publish` in any case.
+  # nothing anywhere; and after `audit`, for the same. `manifest` waits for
+  # `publish` in any case.
   image-push:
     name: image (push)
-    needs: [image, sizes]
+    needs: [image, sizes, audit]
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -1012,6 +1015,29 @@ jobs:
             python3 tools/size_check.py --release dist --some --summary "$GITHUB_STEP_SUMMARY"
           fi
 
+  # The packages' dependencies, audited for known advisories at the tag,
+  # before anything is written (audit.yml, called: its one job, which reads
+  # alone): each npm package as a user installs it, the Go module, the NuGet
+  # package, Kotlin's and Dart's. It needs nothing, so it has its answer in
+  # the release's first minutes, and `publish` and `image-push` wait for it:
+  # a high or critical advisory outside tools/audit-ignore.json stops the
+  # release with no draft, no Go module's tag and no image, as `sizes` does.
+  # Nothing ran it at a release before: it ran weekly and on a change to a
+  # manifest, so a release could tag packages whose dependency had gained an
+  # advisory since Monday. packages.yml runs it again at the publish, which
+  # may be days later. A stopped release is the owner's to decide: the
+  # dependency moved, or an entry in the list with its reason and its date,
+  # on main, and the next tag (RELEASING.md, step 3;
+  # docs/design/integrations.md#audit-of-the-published-packages-dependencies).
+  # The tag's tree is audited by this run's own commit's tool and list, as
+  # `sizes` holds the files to its ceilings.
+  audit:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/audit.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
+
   # The one job writing to the repository: the release and its assets, and
   # the Go module's tag, pushed with the checkout's token. It builds nothing:
   # what it attaches is the artifacts of the jobs above, which read alone.
@@ -1020,7 +1046,7 @@ jobs:
   # run's signing certificate, `attestations` stores what it signed.
   publish:
     name: publish the release
-    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages, sizes]
+    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages, sizes, audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write

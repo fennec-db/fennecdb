@@ -191,28 +191,177 @@ from a case can be held to it.
 ## Audit of the published packages' dependencies
 
 The `audit` workflow (`.github/workflows/audit.yml`) reads what `packages.yml`
-publishes for known advisories. It is not a job of `ci.yml` and not a
-merge-queue check: an advisory with no fix yet would block every unrelated
-change, so it runs on a pull request that touches a manifest, a lockfile, the
-workflow or `tools/osv_check.py`, weekly (Monday, where a new advisory is
-found and read) and by hand.
+publishes for known advisories. It runs on a pull request that touches a
+manifest, a lockfile, the workflow or `tools/osv_check.py`, weekly (Monday,
+where a new advisory is found and read), by hand, and **at a release, before
+anything is published** (below).
 
-- `npm audit --omit=dev` for `@fennecdb/web`, `react`, `cloudflare` and
-  `langchain` (web has no lockfile and no dependency; its audit is of the one
-  npm resolves in a copy). Its JSON is read by `osv_check.py --npm-audit`,
-  failing on high and critical advisories not in the ignore list, and on a
-  file that is not a report: npm writes a failure of its own as JSON too
-  (`{"error": ...}` with no lockfile, a `message` where the registry did not
-  answer) and exits 1 for it as for a finding, so the exit says nothing, and
-  such a file, holding no `vulnerabilities`, was read as clean. The step
-  prints for each directory how many packages npm audited and how many
-  `--omit=dev` left out: every package the lockfile flags dev, a peer that
-  is a devDependency too (`react`, `@langchain/core`) and its tree among
-  them. The report does not record the flag, so the line is its count read
-  under the step's own `--omit=dev`, to which `test_osv_check.py` holds the
-  workflow's command. None of the four has a runtime dependency, so on
-  2026-12-04 it audited 0 of 0, 48, 91 and 12 packages, and asked the registry
-  nothing.
+It is not a job of `ci.yml` and not a merge-queue check. An advisory is
+published on its own day, not by a change: as a job of `ci.yml` it would
+turn every pull request red the day one came out, and the queue with it, for
+work that touched no dependency, until someone moved the dependency or wrote
+the ignore entry. What must not go out past an advisory is a package, so the
+audit is held where a package goes out.
+
+**A release runs it twice, and publishes nothing past a failed one.** Until
+2026-12-07 nothing ran it when a release was cut: `release.yml` and
+`packages.yml` never named it, so a release could publish packages whose
+dependency had gained an advisory since the Monday before. `audit.yml` is now
+called by both (`workflow_call`):
+
+- `release.yml`, at the tag: its `audit` job waits for nothing, so it has its
+  answer in the run's first minutes (its job took 37 to 69 seconds in the
+  six runs from 2026-11-23 to 12-07), and `publish` and `image-push` wait for
+  it as they wait for `sizes`. A run it stops has written nothing: no draft,
+  no Go module's tag (`integrations/go/vX.Y.Z`, which is the Go SDK's
+  release), no image; `manifest` and `image-latest` wait for those two.
+- `packages.yml`, at the publish: the draft waits for its notes' read, days
+  where it must, and an advisory published in between is met here. The five
+  jobs that send a package to a registry wait for it -- `pypi`, `npm`,
+  `nuget`, `maven`, `pub`; PyPI's package has no dependency, and waits so
+  that a release's packages go out together. `homebrew`, `image-latest` and
+  `github-latest` do not wait: they send no package, each points at the
+  published release's own files, which hold nothing the audit reads, and
+  `github-latest` must not wait at all -- it takes GitHub's Latest back from
+  a candidate published as one, within the minute its run takes.
+
+Each caller hands it the release's tag (`with: tag:`), held to the tag's one
+form in the job's first step, as `release.yml`'s jobs hold theirs. The tree
+audited is the tag's; the tool, its tests and the ignore list are the
+commit's the workflow runs from, checked out beside it under `workflow/`, as
+`packages.yml` takes its ceilings. They are the same commit in the tag's own
+run and at a publish. They differ where a workflow is dispatched from a
+branch for a tag, which is how a release's packages are sent again
+(`gh workflow run packages.yml --ref main -f tag=vX.Y.Z`): a tag from before
+a change to the tool is read by the tool the workflow's steps are written
+for, and the list is the owner's decisions as they stand on that branch.
+`audit.yml` takes the same `tag` by dispatch, to read what `packages.yml`'s
+audit will say of a draft before it is published.
+
+**What a release does when it fails** is the owner's decision, and one of
+two, each a pull request:
+
+- *The dependency moves*: a range that no longer admits the version the
+  advisory names, or the dependency gone.
+- *The advisory is accepted for now*: an entry in `tools/audit-ignore.json`
+  with the reason it does not reach a user, or what waits on a fix, and an
+  expiry.
+
+At the tag, either lands on `main` and the release takes the next tag (the
+next candidate, or the next patch number): a tag is never moved, and a
+dispatch of `release.yml` from `main` for the stopped tag would attach its
+files unattested ([provenance](#provenance)). At the publish, the GitHub
+release is already public and its registries are not: an ignore entry on
+`main` and `packages.yml` dispatched from `main` for the tag sends them, by
+`main`'s list over the tag's manifests; a dependency that must move ships in
+the next version, and the stopped one never reaches the registries. Where the
+advisory is of the newest version a peer's range admits and its fix is
+released since, nothing of ours changes: the run is started again and
+resolves the fixed version. Never by taking `audit` out of a `needs:`:
+`tools/test_release_verify.py` holds both graphs -- every job of
+`release.yml` that writes, and every job of `packages.yml` that writes or
+names an environment but the three above, waits for the one job calling
+`audit.yml`, with no `if:` on the way that runs a job past a failed one --
+and `ci.yml`'s fmt job runs it on every change.
+
+No run of `release.yml` or `packages.yml` has made the call yet: either
+would publish, so the first is the next tag's. What stands for it is a
+rehearsal on a scratch branch, since deleted (2026-12-07): a workflow
+calling `audit.yml` as they do, once for the run's own commit and once with
+`tag: v0.2.0`, and two jobs of one `echo` standing where `publish` and
+`manifest` stand, the first waiting for the audit and the second for the
+first. In run 47915806840 both audits were green -- the commit's in 52
+seconds, v0.2.0's tree, checked out at `refs/tags/v0.2.0` and read by the
+branch's tool, in 67 -- and the job standing for `publish` started once the
+audit had ended. In run 47916162361, on a commit giving `@fennecdb/react` a
+peer of `ws` 8.17.0, the audit failed in its npm step, and both jobs after
+it were skipped.
+
+What each ecosystem's audit reads:
+
+- **npm, the gate: what a user of the package installs.** For
+  `@fennecdb/web`, `react`, `cloudflare` and `langchain`, the package's
+  `package.json` is cut to what npm resolves for whoever installs it -- its
+  `dependencies`, `optionalDependencies` and `peerDependencies`
+  (`osv_check.py --npm-manifest`) -- and resolved in a copy with no lockfile
+  (`npm install --package-lock-only --ignore-scripts`: no package's code is
+  run), since a published package carries none and a user gets the newest
+  version each range admits, as the Dart packages are read below. `npm audit
+  --json` of that tree is read by `osv_check.py --npm-audit`, failing on high
+  and critical advisories not in the ignore list, and on a file that is not
+  a report: npm writes a failure of its own as JSON too (`{"error": ...}`
+  with no lockfile, a `message` where the registry did not answer) and exits
+  1 for it as for a finding, so the exit says nothing, and such a file,
+  holding no `vulnerabilities`, was read as clean. It prints for each
+  directory how many packages a user installs and how many of them npm
+  counts as peers, and refuses a report that counts a dev package: that one
+  was made from the package's own manifest. The step reads all four before
+  it fails.
+- **npm, the dev line: the package's own lockfile**, dev dependencies and
+  all (`osv_check.py --npm-audit-dev` over `npm audit --json` in a copy of
+  the package's two files; `web`, which has neither a dependency nor a
+  lockfile, from the one npm resolves). Its advisories of every severity are
+  counted, named once each, the gravest first, and fail nothing; npm's own
+  failure there fails nothing either, and the line says the lockfile went
+  unread. A test runner's advisory reaches no user of the package, so it
+  must not stop a release; it is still ours to move, and the weekly run
+  shows it, in the job's summary beside the gate's lines. The ignore list is
+  not read for it.
+
+  **What `--omit=dev` left out.** Until 2026-12-07 the one npm audit was
+  `npm audit --omit=dev` over the package's own lockfile. npm's `--omit=dev`
+  leaves out every package the lockfile flags `dev`, and keeps a peer: a
+  package reached through a peer range alone is flagged `peer` and audited
+  (measured: a scratch package whose one peer is `ws` 8.17.0 fails under
+  `--omit=dev`, and passes under `--omit=peer`). But npm reads a name that is
+  in both `peerDependencies` and `devDependencies` as a dev edge -- the
+  devDependencies are loaded last and replace the peer edge -- so the
+  lockfile flags it, and its whole tree, `dev`. Both packages with a peer a
+  user installs name it as a devDependency too, to be tested against:
+  `react` in `@fennecdb/react`, `@langchain/core` in `@fennecdb/langchain`.
+  And none of the four has a runtime dependency. So the gate audited 0
+  packages of each (0 of 0, 48, 91 and 12 on 2026-12-04, asking the registry
+  nothing), and a `react` or a `@langchain/core` with an advisory would have
+  passed it: the same scratch package naming `ws` 8.17.0 as a peer and a
+  devDependency passes `--omit=dev` with its four advisories, three of them
+  high. A peer marked optional npm does not install; the four packages' only
+  one is `@fennecdb/web`, ours, audited as itself.
+
+  **Measured** (2026-12-07; each line is the step's own, in run
+  47915806840 under npm 11.19.1 and, the same, run by hand under 11.19.0):
+
+  | package | a user installs | high or critical | its lockfile | advisories there |
+  |---|---|---|---|---|
+  | `@fennecdb/web` | 0 packages | 0 | 0 packages | 0 |
+  | `@fennecdb/react` | 1 (`react` 19.3.1, a peer) | 0 | 48, all dev | 0 |
+  | `@fennecdb/cloudflare` | 0 (its one peer is optional) | 0 | 91, all dev | 1 high, in 3 packages |
+  | `@fennecdb/langchain` | 12 (`@langchain/core` 1.5.2 and its eleven, peers) | 0 | 12, all dev | 0 |
+
+  The one advisory is `ws` GHSA-37g9-w4hg-h9qr (8.0.0 to 8.22.2, fixed in
+  8.23.0), under `miniflare` under `wrangler`, which `@fennecdb/cloudflare`'s
+  tests run: no user of the package installs it, and a lockfile's move takes
+  it out. Had dev dependencies been the gate, that advisory would have
+  stopped every release until then. Made to fail on purpose (run
+  47916162361: `integrations/react/package.json` given `ws` 8.17.0 as a
+  peer), the step exits 1 at `npm integrations/react: 2 packages a user
+  installs audited (2 peer), 3 high or critical outside the ignore list`,
+  after reading the other three packages, and the dev line beside it counts
+  four advisories and fails nothing. The job ends there, as it did before:
+  a release stopped by npm's step has not yet read Go's, NuGet's, Kotlin's
+  or Dart's.
+
+  **Rejected.** *Auditing the lockfile with the peers' flags mended* (the
+  package's manifest without its devDependencies, its lockfile kept): it
+  audits the version of a peer our tests were last run against, which no
+  user is handed, and passes over a newer one a user's install resolves.
+  v0.2.0's tree shows the difference: its `@fennecdb/langchain` lockfile
+  holds a `zod` under `@langchain/core` with a high advisory
+  (GHSA-mrhx-c7xc-m3w5), on the dev line, while what a user of that release
+  installs today resolves a later `zod` and is clean at the gate.
+  *Failing on dev dependencies too*: above. *A job of `ci.yml`*: above.
+  *One audit job per registry, each publish waiting for its own*: five
+  results to read at a release for one decision, and a release whose npm
+  packages went out and whose NuGet package did not.
 - `govulncheck` (v1.9.0, `-format json`, on the newest Go: `go 1.22` in
   `go.mod` is the oldest a user may build with, and a standard-library fix is
   theirs to take). The Go module has no `require`, so what it audits is the
@@ -230,15 +379,18 @@ found and read) and by hand.
   unaudited; HTTP calls are retried three times. A binary scanner with a
   pinned checksum would add a download for two dependencies.
 - PyPI's package has no runtime dependencies, so nothing is audited there.
-- Test-only dependencies are not shipped and not audited; Dependabot reads
-  them.
+- Test-only dependencies of the other ecosystems are not shipped and not
+  audited; Dependabot reads them, as it reads npm's.
 
 `tools/audit-ignore.json` is the one ignore list: each entry has an advisory
 id (GHSA, OSV, GO or CVE), the package, a reason and an expiry date, and
 every tool above reads it (npm, govulncheck, NuGet and OSV alike). An entry
 past its expiry, or missing a field, fails the run, so an ignore is a dated
-decision to revisit. It starts empty. `tools/test_osv_check.py` holds the
-parsing and the list's rules.
+decision to revisit: a release's run too, which an entry gone stale stops
+until it is renewed or its advisory fixed. It starts empty.
+`tools/test_osv_check.py` holds the parsing, the list's rules, both npm
+lines and the workflow's npm step to the commands the lines are true of; the
+audit's job runs it first, from the workflow's own commit.
 
 **A dev lock file's override says what it holds up.** Dependabot reads every
 lock file, dev scope too (`integrations/grafana`, `examples/analytics` and
@@ -264,6 +416,70 @@ no callback call, and `chrome-launcher`'s `kill()` waits for that callback.
 `site/lighthouse`'s lock file is edited by hand, as in 702268d5: `npm
 install --package-lock-only` there also drops 14 entries it flags
 `extraneous`, which `npm ci` does not install.
+
+Two more, of 2026-12-08. `npm ci` holds each one way: with the entry gone
+it refuses the lock file ("Missing: i18next@19.9.2 from lock file",
+"Missing: ws@8.21.0 from lock file"). The other way it holds nothing. A
+lock file that keeps the copy beside the entry -- main's of that day under
+Grafana's new `package.json`, which is what a merge taking the other side's
+lock file leaves -- passes `npm ci`, which installs the copy (1 169
+packages where the lock file here gives 1 168), and `npm install
+--package-lock-only` changes no line of it: npm 11.19.0 re-resolves no
+nested copy a lock file already holds for an override written since, and
+`npm update i18next` and `npm dedupe` keep it too. So Grafana's lock file
+lost the nine lines of `node_modules/i18next-pseudo/node_modules/i18next`
+by hand and nothing else -- that command is a fixed point on what is left,
+and `npm ci` takes it -- where `integrations/cloudflare`'s, whose ws is a
+hoisted copy, moved by the command alone. And `tools/overrides_check.py`
+(CI's fmt job, each pull request and merge group) holds what `npm ci` does
+not: every tracked `package.json`'s overrides against the lock file beside
+it, a name an entry gives a version being that version in every copy the
+entry binds -- every copy in the file for an entry at the top, under a
+parent every copy its dependencies and theirs reach by node's walk up
+`node_modules`, as npm hands a parent's rule down its subtree. Main's lock
+file put back under either entry fails it, by the copy's place and version
+(19 versions in eight `package.json` when it was written). It reads an
+exact version, a caret range and `$name`, and refuses any other spelling
+rather than pass it unread; an entry that binds no copy passes.
+
+i18next GHSA-6jcc-5g8w-32mx (`< 26.3.4`) reached Grafana's plugin as 19.9.2
+under `i18next-pseudo` 2.2.1, the newest there is, of 2021, which asks
+`^19.1.0`; `@grafana/i18n` asks for it at 13.2.2 and still at 13.3.2, its
+newest. The plugin takes
+`"i18next-pseudo": {"i18next": "^26.3.6"}`, the range `@grafana/i18n` asks
+of its own, so the tree holds one i18next: `i18next-pseudo`'s code imports
+`./utils` and nothing else -- it names i18next in `index.d.ts` alone, for
+the type `PostProcessorModule`, which 26 exports -- and `@grafana/i18n`
+hands the module to the i18next it imports itself, 26, so the 19.9.2 beneath
+was a copy nothing loaded. ws GHSA-37g9-w4hg-h9qr (`< 8.23.0`) stayed at
+8.21.0 in `integrations/cloudflare`, the exact pin of the miniflare under
+wrangler 4.156.0. wrangler 4.171.0 is the first whose miniflare asks 8.23.1,
+and was four days old: it brings a workerd whose install script CI runs, and
+it was held to the week [a crate waits](crates.md#zero-dependencies), by
+hand, npm having no setting for it in this tree. So
+`"miniflare@5.20261023.3-beta": {"ws": "8.23.1"}`, the version the
+miniflare under wrangler 4.171.0 pins, two minors on and declaring the
+engines and peers 8.21.0 does, the tarball seven lock files here already
+hold: scoped to
+the one miniflare, the entry does nothing under another, so it holds no
+later one's ws back, and goes with the next wrangler taken. An upgrade and
+no override where one exists: zod 3.25.76 left `studio/` and `web/browser/`
+with puppeteer-core 25.16.0, whose chromium-bidi asks zod 4.
+
+**What no override moves is dismissed, with this as its reason.**
+react-router 6.30.6 in Grafana's plugin (GHSA-x8j4-g9rr-8j87 and
+GHSA-7m2v-44vx-v55w, patched in 7.18.3; before them GHSA-337j-9hxr-rhxg and
+GHSA-wrjc-x8rr-h8h6, 7.18.0) is `react-router-dom-v5-compat` 6.30.6's exact
+pin, that package's newest, asked (`^6.26.1`) by `@grafana/ui` at 13.2.2 and
+still at 13.3.2, its newest; 6.x has no patched release. Of the 55 names
+v5-compat imports from `react-router`, 7.18.3 exports 49 -- not `json`,
+`defer`, `AbortedDeferredError`, `UNSAFE_useRouteId`, `UNSAFE_useRoutesImpl`
+nor `UNSAFE_logV6DeprecationWarnings` -- so an override to 7 is a
+`@grafana/ui` that does not load, and a green run of the plugin's suite,
+which imports no router, would not say so. Nothing of it ships:
+`react-router` and `@grafana/ui` are webpack externals
+(`.config/bundler/externals.ts`), the plugin's source imports neither
+router, and the copy a user runs is their Grafana's.
 
 ## Grafana
 
