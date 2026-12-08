@@ -208,7 +208,7 @@ struct Target {
     node: String,
     /// The node's address and admin token; `None` for a placement on a
     /// node the directory no longer has.
-    at: Option<(String, String)>,
+    at: Option<(String, fennec_http::crypto::Secret)>,
 }
 
 /// What asking one tenant came to.

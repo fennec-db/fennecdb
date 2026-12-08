@@ -110,3 +110,9 @@ path = "tests/auto_compact_places.rs"
 [[test]]
 name = "message_peak"
 path = "tests/message_peak.rs"
+
+# Apart: its allocator reads each block it is handed back that a case
+# watches, before the system frees it.
+[[test]]
+name = "wipe"
+path = "tests/wipe.rs"

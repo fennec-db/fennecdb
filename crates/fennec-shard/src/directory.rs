@@ -241,8 +241,9 @@ impl Lineage {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Node {
     pub addr: String,
-    /// The node's `--admin-token`. Never leaves the router.
-    pub token: String,
+    /// The node's `--admin-token`. Never leaves the router, and is wiped
+    /// as it is let go: a directory read again, a node removed.
+    pub token: fennec_http::crypto::Secret,
     /// Where the node runs: a tenant lives in one region, and its replica
     /// is kept in the same one. Empty: the unnamed region, one region like
     /// any other, which every node of a directory that names none is in.
@@ -1593,7 +1594,7 @@ impl Directory {
         let params = [
             Value::Text(name.into()),
             Value::Text(node.addr.clone()),
-            Value::Text(node.token.clone()),
+            Value::Text(node.token.as_str().into()),
             named(&node.region),
             named(&node.zone),
         ];
@@ -1849,7 +1850,7 @@ fn tenant_fields(db: &Database) -> Vec<&'static str> {
 fn node_of(row: &[Value]) -> Node {
     Node {
         addr: text(&row[1]),
-        token: text(&row[2]),
+        token: text(&row[2]).into(),
         region: row.get(3).map(text).unwrap_or_default(),
         zone: row.get(4).map(text).unwrap_or_default(),
     }

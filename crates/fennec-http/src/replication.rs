@@ -2661,7 +2661,9 @@ pub struct Upstream {
     /// What the stream hangs off: nothing for a file, `/t/<tenant>` for one
     /// tenant of a node that replicates its tenants.
     pub(crate) base: String,
-    pub(crate) token: String,
+    /// Wiped as it is dropped: a tenant's follower is let go as the tenant
+    /// moves, and its clones with it.
+    pub(crate) token: crate::crypto::Secret,
     /// The stream is an archiver's or a backup's (`archive=1`): no
     /// promotion takes a write from it, so the primary's hooks do not wait
     /// for it ([`Feed::standby_sent`]).
@@ -2713,7 +2715,7 @@ impl Upstream {
             url: url.trim_end_matches('/').to_string(),
             addr,
             base,
-            token,
+            token: token.into(),
             archiving: false,
         })
     }
@@ -2776,7 +2778,7 @@ impl Upstream {
             if self.archiving { "&archive=1" } else { "" },
             if reading { "&reader=1" } else { "" },
             crate::dial::authority(&self.addr),
-            self.token
+            self.token.as_str()
         );
         s.write_all(request.as_bytes())?;
         s.flush()?;

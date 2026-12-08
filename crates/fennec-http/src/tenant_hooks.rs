@@ -63,7 +63,7 @@
 //! as it was and its events refused ([`hooks::Hook::delivery`]), its
 //! listings saying it is not armed ([`Store::armed`]).
 
-use crate::crypto::HmacKey;
+use crate::crypto::{HmacKey, Secret};
 use crate::hooks::{self, Check, Hook, Scheme, CEILING};
 use crate::http::Request;
 use crate::instance::{self, Binding};
@@ -174,8 +174,9 @@ pub struct Set {
 struct Kept {
     /// When it was set, in milliseconds.
     set_ms: i64,
-    /// Its secrets as its sender shows them.
-    secrets: Vec<String>,
+    /// Its secrets as its sender shows them, wiped as a set that held
+    /// them is let go.
+    secrets: Vec<Secret>,
     /// Its options as given: the option word and its value, one word.
     opts: Vec<(&'static str, String)>,
 }
@@ -348,8 +349,11 @@ impl Store {
 
     /// The sidecar read and held to the file it names, or why not.
     fn read(&self, name: &str) -> Result<Entry, Unread> {
-        let text = std::fs::read_to_string(self.path(name))
-            .map_err(|_| Unread::Unread("could not be read"))?;
+        // Every secret of the set, wiped as it is let go, whichever way
+        // the read ends.
+        let text: Secret = std::fs::read_to_string(self.path(name))
+            .map_err(|_| Unread::Unread("could not be read"))?
+            .into();
         let mut lines = text.splitn(3, '\n');
         let mut first = lines.next().unwrap_or("").split(' ');
         if first.next() != Some(LAYOUT) {
@@ -625,7 +629,9 @@ impl Store {
                 format!("a tenant holds {MOST_HOOKS} hooks at most"),
             ));
         }
-        let json = exported(&set);
+        // Every secret of the set, as its sidecar holds them: wiped as it is
+        // let go, written or refused.
+        let json: Secret = exported(&set).into();
         if json.len() > MOST_BYTES {
             return Err(Refused(
                 400,
@@ -851,10 +857,10 @@ impl Store {
                     })?)
                 }
                 ("secrets", Value::List(items)) => {
-                    let texts: Option<Vec<String>> = items
+                    let texts: Option<Vec<Secret>> = items
                         .iter()
                         .map(|i| match i {
-                            Value::Text(t) => Some(t.to_string()),
+                            Value::Text(t) => Some(Secret::from(t.as_str())),
                             _ => None,
                         })
                         .collect();
@@ -1000,7 +1006,7 @@ fn refusing(name: &str, set: &Set) {
 /// A hook's fields as a `PUT` or an installed set gives them.
 struct Given {
     scheme: Scheme,
-    secrets: Vec<String>,
+    secrets: Vec<Secret>,
     opts: Vec<(&'static str, String)>,
     set_ms: Option<i64>,
 }

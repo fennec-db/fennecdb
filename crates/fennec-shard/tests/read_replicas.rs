@@ -2830,7 +2830,7 @@ fn a_tenant_and_its_read_replica_from_before_lineages_are_bound_to_one() {
     for (name, region, port) in [("eu1", "eu", eu1), ("us1", "us", us1)] {
         let n = fennec_shard::directory::Node {
             addr: format!("127.0.0.1:{port}"),
-            token: format!("adm-{tag}-{name}"),
+            token: format!("adm-{tag}-{name}").into(),
             region: region.into(),
             ..Default::default()
         };
@@ -2931,7 +2931,7 @@ fn a_read_replica_placed_before_readers_were_marked_is_told_so() {
     for (name, region, port) in [("eu1", "eu", eu1), ("us1", "us", us1)] {
         let n = fennec_shard::directory::Node {
             addr: format!("127.0.0.1:{port}"),
-            token: format!("adm-{tag}-{name}"),
+            token: format!("adm-{tag}-{name}").into(),
             region: region.into(),
             ..Default::default()
         };
@@ -3403,7 +3403,7 @@ fn a_read_replica_not_caught_up_is_bound_once_it_is() {
     for (name, addr, region) in [("eu1", &to_eu1.addr, "eu"), ("us1", &to_us1.addr, "us")] {
         let n = fennec_shard::directory::Node {
             addr: addr.clone(),
-            token: format!("adm-{tag}-{name}"),
+            token: format!("adm-{tag}-{name}").into(),
             region: region.into(),
             ..Default::default()
         };
@@ -3463,7 +3463,7 @@ fn a_lineage_backfilled_late_writes_over_none_recorded_since() {
     let mut dir = Directory::in_memory();
     let n = fennec_shard::directory::Node {
         addr: link.addr.clone(),
-        token: format!("adm-{tag}-eu1"),
+        token: format!("adm-{tag}-eu1").into(),
         region: "eu".into(),
         ..Default::default()
     };

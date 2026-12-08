@@ -53,6 +53,22 @@ impl Default for Sha256 {
     }
 }
 
+/// A hash's state, wiped as it is dropped ([`wipe`]), every byte of it:
+/// what it was fed may be a secret -- an HMAC key's padded block, after
+/// which `h` is as good as the key ([`HmacKey`]), a password, SCRAM's
+/// client key -- and `buf` keeps a last block's bytes past `finish`. Every
+/// hash's, whatever it hashed, as `ct_eq` takes every comparison of a
+/// secret: a rule with no exceptions is one nobody has to weigh. Fourteen
+/// stores of eight bytes beside a block's 64 rounds.
+impl Drop for Sha256 {
+    fn drop(&mut self) {
+        wipe(&mut self.h);
+        wipe(&mut self.buf);
+        wipe(core::slice::from_mut(&mut self.len));
+        wipe(core::slice::from_mut(&mut self.total));
+    }
+}
+
 impl Sha256 {
     pub fn new() -> Sha256 {
         Sha256 {
@@ -173,6 +189,11 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; SHA256_LEN] {
 /// in 0.73-0.78 us, where the HMAC alone took 1.28-1.36 with the key's
 /// blocks hashed each time (`make shard-bench ARGS=latency`'s `entry`
 /// part).
+///
+/// Its two states are as good as the key -- whoever holds them MACs any
+/// message -- and are wiped as they drop (`Sha256`'s `Drop`): a clone's
+/// too, and the copies [`HmacKey::mac`] hashes on, each a `Sha256` of its
+/// own.
 #[derive(Clone)]
 pub struct HmacKey {
     inner: Sha256,
@@ -183,7 +204,9 @@ impl HmacKey {
     pub fn new(key: &[u8]) -> HmacKey {
         let mut k = [0u8; BLOCK];
         if key.len() > BLOCK {
-            k[..SHA256_LEN].copy_from_slice(&sha256(key));
+            let mut digest = sha256(key);
+            k[..SHA256_LEN].copy_from_slice(&digest);
+            wipe(&mut digest);
         } else {
             k[..key.len()].copy_from_slice(key);
         }
@@ -197,6 +220,11 @@ impl HmacKey {
         inner.update(&ipad);
         let mut outer = Sha256::new();
         outer.update(&opad);
+        // The key and its padded blocks, which no MAC reads again: the two
+        // states hold what one needs.
+        wipe(&mut k);
+        wipe(&mut ipad);
+        wipe(&mut opad);
         HmacKey { inner, outer }
     }
 
@@ -226,6 +254,9 @@ pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iters: u32) -> [u8; SHA256_LE
             out[i] ^= u[i];
         }
     }
+    // The last round's MAC, from which every later one follows: wiped, as
+    // the password's key is as it drops. `out` is the caller's to wipe.
+    wipe(&mut u);
     out
 }
 
@@ -251,6 +282,127 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
         d |= x ^ y;
     }
     core::hint::black_box(d) == 0
+}
+
+// -------------------------------------------------------------------- wiping
+
+/// What [`wipe`] zeros: an unsigned integer, every bit pattern of which is
+/// a value and none of which is padding, so that a run of them may be
+/// written as `u64`s. Sealed: a type with a pattern that is no value
+/// (`bool`, `char`, a reference) is not one.
+pub trait Word: Copy + word::Sealed {
+    const ZERO: Self;
+}
+
+mod word {
+    pub trait Sealed {}
+    impl Sealed for u8 {}
+    impl Sealed for u32 {}
+    impl Sealed for u64 {}
+    impl Sealed for usize {}
+}
+
+impl Word for u8 {
+    const ZERO: u8 = 0;
+}
+impl Word for u32 {
+    const ZERO: u32 = 0;
+}
+impl Word for u64 {
+    const ZERO: u64 = 0;
+}
+impl Word for usize {
+    const ZERO: usize = 0;
+}
+
+/// Overwrites `words` with zeros as what holds a secret lets it go -- a
+/// key, a token, a hook's secret, a step of a derivation -- so that a core
+/// dump, a page swapped out or a block the allocator hands out again does
+/// not carry it on: how every crate wipes a secret (the `zeroize` pattern,
+/// written here: no dependency). Volatile stores, which the optimizer must
+/// make as written, where plain ones to a block about to be freed, or to a
+/// value nothing reads again, are dead stores it drops: a release build
+/// dropped every one (`tests/wipe.rs`). Then a compiler fence, so that
+/// none is moved past what frees the memory. A `u64` at a time where the
+/// run is aligned to one, a word at a time at its ends.
+pub fn wipe<W: Word>(words: &mut [W]) {
+    // SAFETY: `align_to_mut` asks that the middle's bytes be `u64`s and
+    // that what is written there leave `W`s: every bit pattern is a `u64`,
+    // and a `W` (`u8`, `u32`, `u64` or `usize`, sealed) has no padding and
+    // no pattern that is no value.
+    let (head, middle, tail) = unsafe { words.align_to_mut::<u64>() };
+    for w in middle {
+        // SAFETY: `w` is a `&mut u64`: valid for a write, and aligned.
+        unsafe { core::ptr::write_volatile(w, 0) };
+    }
+    for w in head.iter_mut().chain(tail) {
+        // SAFETY: `w` is a `&mut W`: valid for a write, and aligned.
+        unsafe { core::ptr::write_volatile(w, W::ZERO) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// A text's bytes wiped ([`wipe`]) and the text left empty: a secret held
+/// as a `String`, as its holder lets it go. Its whole capacity: a text cut
+/// short in place (`truncate`) keeps what it held past its length.
+pub fn wipe_text(text: &mut String) {
+    let mut bytes = core::mem::take(text).into_bytes();
+    bytes.resize(bytes.capacity(), 0);
+    wipe(&mut bytes);
+}
+
+/// A secret held as text -- a node's admin token, the token a replica
+/// shows its primary, a hook's secret -- wiped as it is dropped
+/// ([`wipe_text`]), a clone's as the clone is. What it holds is read as a
+/// `str` (`Deref`), never shown: `Debug` writes `Secret(..)`, and no
+/// `Display` is there to put it in a log line by mistake. Two are equal by
+/// [`ct_eq`].
+#[derive(Clone, Default)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Secret {
+    fn from(text: String) -> Secret {
+        Secret(text)
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(text: &str) -> Secret {
+        Secret(text.to_string())
+    }
+}
+
+impl core::ops::Deref for Secret {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq for Secret {
+    fn eq(&self, other: &Secret) -> bool {
+        ct_eq(self.0.as_bytes(), other.0.as_bytes())
+    }
+}
+
+impl Eq for Secret {}
+
+impl core::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe_text(&mut self.0);
+    }
 }
 
 // -------------------------------------------------------------------- base64
@@ -283,7 +435,18 @@ pub fn b64_encode(data: &[u8]) -> String {
 }
 
 pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    decode64(s, b'+', b'/')
+}
+
+/// base64 in the alphabet whose last two digits are `d62` and `d63`. What
+/// it decodes may be a key (a JWKS's `k`, a hook's `whsec_` secret): the
+/// bytes are made in a block with room for all of them, so none is freed
+/// with part of one as it grows, and wiped where the text is refused
+/// half-way.
+fn decode64(s: &str, d62: u8, d63: u8) -> Option<Vec<u8>> {
+    // Four digits make three bytes, and the one, two or three after them
+    // two at the most.
+    let mut out = Vec::with_capacity(s.len() / 4 * 3 + 2);
     let mut acc = 0u32;
     let mut bits = 0u32;
     for c in s.bytes() {
@@ -294,9 +457,12 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
             b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
+            _ if c == d62 => 62,
+            _ if c == d63 => 63,
+            _ => {
+                wipe(&mut out);
+                return None;
+            }
         } as u32;
         acc = (acc << 6) | v;
         bits += 6;
@@ -322,7 +488,10 @@ pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
     if s.contains(['+', '/', '=']) {
         return None;
     }
-    b64_decode(&s.replace('-', "+").replace('_', "/"))
+    // In its own alphabet, where the standard one's text was made first:
+    // two copies of a JWKS's key freed as they were, and two blocks a
+    // token's part.
+    decode64(s, b'-', b'_')
 }
 
 // -------------------------------------------------------- ChaCha20-Poly1305

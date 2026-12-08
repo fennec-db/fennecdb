@@ -19,7 +19,9 @@
 //! (`channel_binding`). A whole sign-in is held to `connect_timeout`; no
 //! word of a server not proven to be the server is shown ([`Client`]).
 
-use crate::crypto::{b64_decode, b64_encode, ct_eq, hmac_sha256, nonce, pbkdf2_sha256, sha256};
+use crate::crypto::{
+    b64_decode, b64_encode, ct_eq, hmac_sha256, nonce, pbkdf2_sha256, sha256, wipe,
+};
 use crate::proto::{put_cstr, read_message, Message, Writer, MAX_MESSAGE, PROTOCOL_V3};
 use fennec_core::error::{Error, Result};
 use std::io::{self as stdio, BufRead, BufReader, ErrorKind, Read, Write};
@@ -1410,15 +1412,20 @@ impl Scram {
         }
         let without_proof = format!("c={},r={snonce}", b64_encode(&header));
         let auth = format!("{},{server_first},{without_proof}", self.first_bare);
-        let salted = pbkdf2_sha256(password.as_bytes(), &salt, iterations);
-        let client_key = hmac_sha256(&salted, b"Client Key");
+        let mut salted = pbkdf2_sha256(password.as_bytes(), &salt, iterations);
+        let mut client_key = hmac_sha256(&salted, b"Client Key");
         let sig = hmac_sha256(&sha256(&client_key), auth.as_bytes());
         let proof: Vec<u8> = client_key.iter().zip(sig).map(|(a, b)| a ^ b).collect();
-        let server_key = hmac_sha256(&salted, b"Server Key");
+        let mut server_key = hmac_sha256(&salted, b"Server Key");
         let server_final = format!(
             "v={}",
             b64_encode(&hmac_sha256(&server_key, auth.as_bytes()))
         );
+        // Each signs in as the password does, or passes for the server:
+        // wiped, as the exchange needs them no more.
+        wipe(&mut salted);
+        wipe(&mut client_key);
+        wipe(&mut server_key);
         Ok((
             format!("{without_proof},p={}", b64_encode(&proof)),
             ServerFinal(server_final),
