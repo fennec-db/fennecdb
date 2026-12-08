@@ -160,7 +160,9 @@ impl Key {
         let mut k = [0u8; 32];
         let read = k.iter_mut().enumerate().all(|(i, b)| {
             let digits = text.get(i * 2..i * 2 + 2);
-            (digits.and_then(|d| u8::from_str_radix(d, 16).ok())).map(|v| *b = v).is_some()
+            (digits.and_then(|d| u8::from_str_radix(d, 16).ok()))
+                .map(|v| *b = v)
+                .is_some()
         });
         let key = read.then(|| Key::of(k));
         crypto::wipe(&mut k);

@@ -188,7 +188,7 @@
 //! token's value.
 
 use crate::crypto::{
-    b64url_decode, b64url_encode, ct_eq, wipe, wipe_text, HmacKey, P256Key, RsaKey,
+    b64url_decode, b64url_encode, ct_eq, wipe, wipe_text, HmacKey, P256Key, RsaKey, Secret,
 };
 use fennec_core::named::Definition;
 use fennec_core::prelude::*;
@@ -249,8 +249,10 @@ pub struct Access {
     /// in 32-bit limbs), an ES256 one 145, an HS256 token's with its parses
     /// 2.9, a token found here 0.5 (`make jwt-bench`).
     /// Emptied when the keys change, since a key taken out must take its
-    /// tokens with it; `exp` and `nbf` are asked on every request.
-    verified: [Mutex<HashMap<Box<str>, Claims>>; SHARDS],
+    /// tokens with it; `exp` and `nbf` are asked on every request. Each
+    /// token is a [`Secret`]: one kept past its request, wiped as the cache
+    /// lets it go.
+    verified: [Mutex<HashMap<Secret, Claims>>; SHARDS],
     /// [`Demands::role_claim`], shared with each [`Scope`] for `/_whoami`
     /// to read the roles by: a reference count a request, where the name
     /// copied was an allocation.

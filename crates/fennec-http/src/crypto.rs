@@ -395,6 +395,20 @@ impl PartialEq for Secret {
 
 impl Eq for Secret {}
 
+/// As its text hashes, so that a map keyed by secrets is asked by a `&str`
+/// (`Borrow`): the verified tokens' cache.
+impl core::hash::Hash for Secret {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.as_str().hash(state);
+    }
+}
+
+impl core::borrow::Borrow<str> for Secret {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl core::fmt::Debug for Secret {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Secret(..)")
@@ -1497,6 +1511,49 @@ mod tests {
             ran += 1;
         }
         assert_eq!(ran, 1);
+    }
+
+    /// `wipe` zeros the run it is given, every byte of it, at every
+    /// offset and length -- the bytes before an aligned `u64`, the `u64`s,
+    /// the bytes after -- and nothing beside it; and a run of `u32`s.
+    #[test]
+    fn wipe_zeros_the_run_it_is_given_and_nothing_beside() {
+        for at in 0..9 {
+            for len in 0..41 {
+                let mut buf = [0xa5u8; 64];
+                wipe(&mut buf[at..at + len]);
+                for (i, b) in buf.iter().enumerate() {
+                    let inside = (at..at + len).contains(&i);
+                    assert_eq!(
+                        *b,
+                        if inside { 0 } else { 0xa5 },
+                        "at {at} len {len} byte {i}"
+                    );
+                }
+            }
+        }
+        let mut words = [u32::MAX; 9];
+        wipe(&mut words[1..8]);
+        assert_eq!(words, [u32::MAX, 0, 0, 0, 0, 0, 0, 0, u32::MAX]);
+        let mut text = String::from("a token");
+        text.truncate(3);
+        wipe_text(&mut text);
+        assert!(text.is_empty());
+    }
+
+    /// A `Secret` shows nothing of itself, is equal to one of the same
+    /// bytes alone, and is found in a map by its text.
+    #[test]
+    fn a_secret_shows_nothing_and_is_found_by_its_text() {
+        let s = Secret::from("a token");
+        assert_eq!(format!("{s:?}"), "Secret(..)");
+        assert!(s == Secret::from("a token"));
+        assert!(s != Secret::from("a tokem") && s != Secret::from("a toke"));
+        assert_eq!(s.as_str(), "a token");
+        let mut m = std::collections::HashMap::new();
+        m.insert(s.clone(), 1);
+        assert_eq!(m.get("a token"), Some(&1));
+        assert_eq!(m.get("a tokem"), None);
     }
 
     /// `ct_eq` answers as `==` does, whatever the lengths and wherever the
