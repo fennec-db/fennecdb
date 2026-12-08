@@ -330,10 +330,9 @@ impl Word for usize {
 /// free alone with plain ones and its 28 stores of eight bytes with these.
 /// Out of line as it is now, plain ones are kept too, which nothing
 /// promises of the next compiler or of what it inlines
-/// (docs/design/security.md). Then a
-/// compiler fence, so that none is moved past what frees the memory. A
-/// `u64` at a time where the run is aligned to one, a word at a time at its
-/// ends.
+/// (docs/design/security.md). Then a compiler fence, so that none is moved
+/// past what frees the memory. A `u64` at a time where the run is aligned
+/// to one, a word at a time at its ends.
 ///
 /// Out of line: inlined, its alignment's arithmetic and loops at each
 /// place a function wipes a buffer grew the server by 1 664 bytes of code.

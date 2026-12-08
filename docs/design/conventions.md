@@ -1167,7 +1167,7 @@ no clock, no variable of the machine's -- but fennec-ffi's, which see the
 clock (`-Zmiri-disable-isolation`): the native library asks the time a
 schema is compared at.
 
-*What it reaches*, of the 468 `unsafe` blocks and impls `tools/lints_check.py`
+*What it reaches*, of the 475 `unsafe` blocks and impls `tools/lints_check.py`
 counts, 287 outside tests, examples, benchmarks and the fuzzer, found as
 the sanitized tests' sites were, by a probe never committed (each site
 said its number the first time a process reached it):

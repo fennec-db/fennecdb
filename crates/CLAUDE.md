@@ -66,9 +66,11 @@ dropped](../docs/design/security.md#secrets-wiped-from-memory), by
 then a compiler fence; never a `zeroize` crate -- through `Sha256`'s
 `Drop`, the key types' and `crypto::Secret`'s, the type for one held as
 text: a value keeping a key, a token or a hook's secret past the request
-that brought it is one of them, never `Copy`, a buffer one is read or
-decoded into wiped before it is freed, and `tests/wipe.rs` reads each
-holder's block as the allocator takes it back, a release build's too.
+that brought it is one of them, never `Copy`, a buffer one is read,
+decoded or written into wiped before it is freed and made with room for
+it where it would grow; `tests/wipe.rs` reads each holder's block as the
+allocator takes it back, a release build's too, and the lib tests'
+allocator (`crypto::freed`) every block of bytes a path lets go.
 
 **[A file is made by `fennec_core::fs`'s helpers, its owner's alone](../docs/design/durability.md#files-modes)**
 -- `private` on the open of a file its operator names, which goes through
