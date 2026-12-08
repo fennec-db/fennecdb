@@ -16,6 +16,9 @@
 //! built, for the flag's refusal; a service runs as the account it is
 //! given.
 
+// Becoming a user: `setgroups`, `setgid`, `setuid` and what they set, read back.
+#![allow(unsafe_code)]
+
 #[cfg(unix)]
 use std::path::{Component, Path, PathBuf};
 

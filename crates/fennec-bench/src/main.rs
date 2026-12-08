@@ -26,6 +26,9 @@
 //!
 //! `cargo run --release -p fennec-bench -- [N] [DIM]`
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 use fennec_core::prelude::*;
 use fennec_core::vector::{dot, normalized};
 use postgres::{Client, NoTls};

@@ -10,6 +10,9 @@
 //! the event, so the handler stores the flag and the syncer does the rest,
 //! as a signal's handler leaves it on Unix.
 
+// Windows' console events and session: `SetConsoleCtrlHandler`, `ProcessIdToSessionId`.
+#![allow(unsafe_code)]
+
 use super::SHUTDOWN;
 use fennec_core::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};

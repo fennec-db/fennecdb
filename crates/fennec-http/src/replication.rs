@@ -261,6 +261,8 @@ struct OnceBox<T>(
     std::marker::PhantomData<OnceLock<Box<T>>>,
 );
 
+// A `Box` held as an atomic pointer, set once.
+#[allow(unsafe_code)]
 #[cfg(all(unix, target_pointer_width = "64"))]
 impl<T> OnceBox<T> {
     const fn new() -> Self {
@@ -290,6 +292,8 @@ impl<T> OnceBox<T> {
     }
 }
 
+// A `Box` held as an atomic pointer, set once.
+#[allow(unsafe_code)]
 #[cfg(all(unix, target_pointer_width = "64"))]
 impl<T> Drop for OnceBox<T> {
     fn drop(&mut self) {

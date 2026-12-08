@@ -10,6 +10,9 @@
 //! Every call takes a handle std opened, never a path, so a long path is
 //! std's `\\?\` one wherever it is used.
 
+// Windows' file calls: a handle's identity, rename, delete and volume.
+#![allow(unsafe_code)]
+
 #[cfg(target_pointer_width = "64")]
 mod map;
 #[cfg(target_pointer_width = "64")]

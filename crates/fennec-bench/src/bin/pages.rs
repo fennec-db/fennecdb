@@ -17,6 +17,9 @@
 //! the bench prints the parse cache's hit rate and the mean time of the
 //! request's `cache` phase, the lookup or the parse.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 

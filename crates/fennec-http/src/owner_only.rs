@@ -20,6 +20,9 @@
 //! loaded user32 or gdi32 would no longer be told of a logoff or the
 //! system's shutdown (docs/design/windows.md, decision 4).
 
+// A file its owner's alone on Windows: the token's user and a DACL.
+#![allow(unsafe_code)]
+
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io;

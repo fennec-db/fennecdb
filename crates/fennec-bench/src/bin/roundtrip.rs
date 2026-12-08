@@ -26,6 +26,9 @@
 //!               [--records 100000] [--ops 20000] [--image fennecdb-timing]
 //!               [--measure read,update,scan1,scan50,scan100]
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 #[path = "../record.rs"]
@@ -95,6 +98,8 @@ extern "C" {
     fn getrusage(who: i32, usage: *mut Rusage) -> i32;
 }
 
+// `getrusage`: the process's own CPU time.
+#[allow(unsafe_code)]
 fn rusage() -> Rusage {
     let mut r = Rusage::default();
     // SAFETY: the struct is a whole `struct rusage` of 64-bit Linux and macOS

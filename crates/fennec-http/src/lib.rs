@@ -28,6 +28,9 @@
 //! below the prefix, so a client's base URL is the only thing that changes.
 //! See [`tenants`] for why a file per tenant.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 /// Writes a line to stderr and never panics. `eprintln!` panics when stderr
 /// is gone -- a closed pipe, a log collector that restarted -- and a server
 /// thread that dies that way while logging a sync error, or while shutting

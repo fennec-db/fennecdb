@@ -21,6 +21,9 @@
 //! crate's [`Error`]. The backend can be changed here -- BoringSSL, as Bun
 //! takes it, is weighed against rustls -- without touching a caller.
 
+// No unsafe code, in the crate or its tests and examples: forbidden, so nothing allows it.
+#![forbid(unsafe_code)]
+
 mod end_point;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};

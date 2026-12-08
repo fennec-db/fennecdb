@@ -3032,6 +3032,8 @@ mod tests {
     /// A socket's send or receive buffer set to 64 KiB, which stops the
     /// system growing it, and the fill below quick. libc's `setsockopt`,
     /// declared here as the crates declare what they take of it.
+    // `setsockopt`: a socket's buffer fixed for the test.
+    #[allow(unsafe_code)]
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn fixed_buffer(sock: &impl std::os::fd::AsRawFd, send: bool) {
         extern "C" {

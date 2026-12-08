@@ -54,6 +54,9 @@
 //! must agree to Redis's 0.1 mm of output, and from the points as written
 //! to what the cells move two points by, 0.67 m at most at the equator.
 
+// No unsafe code but where a module or an item allows it, saying what for.
+#![deny(unsafe_code)]
+
 #[path = "../http.rs"]
 mod http;
 

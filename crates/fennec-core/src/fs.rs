@@ -4,6 +4,9 @@
 //! byte image. A write = append to the file. Open = a single replay pass.
 //! No separate WAL + data file pair, no checkpoint, no buffer pool of its own.
 
+// The mapped file and the file system's calls: `mmap`, `madvise`, `fcntl`, a clone.
+#![allow(unsafe_code)]
+
 use crate::engine::{Database, Durability, ImageOut, Sink, MAGIC};
 use crate::error::Result;
 use std::fs::{File, OpenOptions};
