@@ -3056,8 +3056,8 @@ impl Store {
             match op {
                 OP_PUT => {
                     written_id(id)?;
-                    // The frame, held to what is left: a tally of the store's bytes,
-                    // at most `isize::MAX`.
+                    // The frame, held to what is left, in a tally of the
+                    // store's bytes: at most `isize::MAX`.
                     #[allow(clippy::arithmetic_side_effects)]
                     {
                         self.total_bytes += pos + plen - start;

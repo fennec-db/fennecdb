@@ -108,9 +108,10 @@ pub fn f16_from_f32(v: f32) -> u16 {
         if exp < -10 {
             return sign; // below even the f16 subnormal range: +-0
         }
-        let m = mant | 0x0080_0000; // implicit 1
-                                    // `exp` is -10..=0 here: `shift` is 14..=24, and neither the mask
-                                    // nor the half below leaves a `u32`.
+        // The implicit 1.
+        let m = mant | 0x0080_0000;
+        // `exp` is -10..=0 here: `shift` is 14..=24, and neither the mask
+        // nor the half below leaves a `u32`.
         #[allow(clippy::arithmetic_side_effects)]
         let shift = (14 - exp) as u32;
         let mut h = (m >> shift) as u16;
