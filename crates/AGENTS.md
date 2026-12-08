@@ -38,7 +38,14 @@ own. Clippy's `undocumented_unsafe_blocks` and rustc's
 `unsafe_op_in_unsafe_fn`, denied in the root Cargo.toml's
 `[workspace.lints]`, which every crate takes, hold it where code compiles;
 `tools/lints_check.py` (CI's fmt job) reads every `.rs` file whatever its
-`cfg`. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
+`cfg`. [Unsafe code is only where it is
+allowed](../docs/design/conventions.md#where-unsafe-code-is-allowed): each
+library's and binary's root denies rustc's `unsafe_code` (forbids it in a
+crate with none; fennec-ffi and fennec-wasm, C ABIs, allow it there), the
+module or item holding a site allows it under a `//` comment saying what
+for, and `tools/unsafe_count.py` (CI's fmt job) holds that whatever the
+`cfg`, and each crate's count of sites and allows to its table, which a
+new one changes. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
 ASan](../docs/design/conventions.md#sanitizers) (`make sanitize`, CI's
 `sanitize`, no required check, never a merge group's): every unsafe site
 they hold is reached by one, and a new site owes its test. [Miri

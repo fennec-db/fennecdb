@@ -1,6 +1,6 @@
 # Conventions
 
-The long form of the test and docs conventions [CLAUDE.md](../../CLAUDE.md) lists under *Conventions*: where tests live and which run alone, a test that fails on one run, a browser's launch and a page's reload, the clock, ports, what a change a user meets owes the docs, the fuzzing of every parser of untrusted bytes, why each `unsafe` block is sound and the sanitized and interpreted tests that hold it, and how a secret is compared and a primitive held to its vectors. They hold no invariant of the code, so [README.md](README.md#the-original-order) does not number them. Each section below is a bullet moved word for word from CLAUDE.md, which keeps its rule in a sentence or two; those on test binaries, fuzzing, unsafe code and secrets are now kept by [crates/CLAUDE.md](../../crates/CLAUDE.md).
+The long form of the test and docs conventions [CLAUDE.md](../../CLAUDE.md) lists under *Conventions*: where tests live and which run alone, a test that fails on one run, a browser's launch and a page's reload, the clock, ports, what a change a user meets owes the docs, the fuzzing of every parser of untrusted bytes, why each `unsafe` block is sound and where unsafe code is allowed, the sanitized and interpreted tests that hold it, and how a secret is compared and a primitive held to its vectors. They hold no invariant of the code, so [README.md](README.md#the-original-order) does not number them. Each section below is a bullet moved word for word from CLAUDE.md, which keeps its rule in a sentence or two; those on test binaries, fuzzing, unsafe code and secrets are now kept by [crates/CLAUDE.md](../../crates/CLAUDE.md).
 
 ## Test binaries
 
@@ -998,6 +998,136 @@ there. And `fennec_schema` read its text as UTF-8 before it looked at the
 mode, where fennec.h says `FENNEC_SCHEMA_DESCRIBE` leaves it unread: it
 answers the description first now. Each has its test, the first and last
 aborting on the standard library's precondition checks before the fix.
+
+### Where unsafe code is allowed
+
+The two lints above say why each site is sound; neither says where a site
+may be. Before 2026-12-08 nothing kept `unsafe` out of a crate or a module
+that had none, and nothing said how much there was. Rust's cryptocurrency
+clients -- Zebra, Reth, Solana's and Sui's validators -- keep theirs to
+named places, forbidding it in the crates that need none, so that a
+reviewer meets every new one; this takes that.
+
+- **A crate that holds no unsafe code forbids it.** fennec-ql (its
+  library, its test binary and its `corpus` example) and fennec-tls write
+  `#![forbid(unsafe_code)]` at their root: a forbid cannot be allowed
+  again further in, so a module there cannot opt out. Each was read whole,
+  tests and examples included; neither holds a site.
+- **Every other crate's library and binaries deny it at their root** --
+  `src/lib.rs`, `src/main.rs`, each of fennec-bench's `src/bin/*.rs` --
+  with `#![deny(unsafe_code)]`, and allow it only on the module or the item
+  that holds unsafe code, each `#[allow(unsafe_code)]` under a `//` comment
+  saying what the code is for. rustc's `unsafe_code` is a lint of the
+  compiler, so every build refuses a new `unsafe` block, `unsafe fn`,
+  `unsafe impl` or `#[no_mangle]` anywhere else, clippy's run or not.
+- **The two C ABI crates allow it at their root.** fennec-ffi and
+  fennec-wasm are their exports: every one `#[no_mangle]`, which the lint
+  counts as unsafe code, most reading the pointers the caller hands them.
+  An allow on each of fennec-wasm's 21 exports and fennec-ffi's 25 would
+  say the same thing 46 times; their root says it once, and their counts
+  hold them.
+
+An allow is a file's own `#![allow(unsafe_code)]` where the file is about
+what its unsafe code does -- a platform's calls (`fs.rs`, `cache.rs`,
+`owner_only.rs`, `user.rs`, the `windows.rs` files, the randomness of
+`crypto/unix.rs`), the mapped file, a counting allocator in a test of heap
+bytes, the fuzzer's guard and coverage hooks -- and the item's otherwise:
+the function, `impl` or inline module holding the site, in a module about
+something else. So a 20 000-line `engine.rs` allows one `Drop` and not
+itself, and `vector.rs` its ten NEON entry points, a prefetch, a row read
+unchecked and a `set_len` rather than the HNSW graph around them. Tests and examples are
+crate roots of their own, compiled by no root's deny -- about 95 of them,
+the perf gate's `fennec-http/examples/gate.rs` among them -- and their
+unsafe code is counting allocators, `getrusage`, a pty, a console's
+events and the C ABI called as an app calls it: they are counted, below,
+not denied. A test module a library takes in by `#[path]`
+(fennec-import's `tests/held.rs`) is the library's, and allows its own.
+A workspace-wide `unsafe_code = "deny"` in `[workspace.lints.rust]` was
+the shorter way and was not taken: it reaches every target, gate.rs too,
+which only its owner changes, and the ~95 roots' allows would have been
+churn for what the count already holds.
+
+Where a module held one or two system calls the preference was to move
+them into the module holding that platform's calls rather than allow a
+new place. None was moved: `times.rs`'s `mmap` of its ring is sound by
+`times.rs`'s own invariants (the file's length, set by its writer under
+the lock), which a move to `fs.rs` would have taken away from it;
+`accept.rs`'s `ended` (`WSAIoctl`) is a test's question kept beside the
+refusal it asks about; fennec-cli's `pending` (`poll` on stdin) and
+fennec-server's Unix `install_signal_handlers` have no module of their
+platform's calls in their crate but one about another subject. Each is an
+item's allow instead, the narrowest there is.
+
+`tools/unsafe_count.py`, in CI's fmt job through
+`tools/test_unsafe_count.py`, holds the rest. The compiler sees only the
+`cfg` a build keeps, and no build CI makes keeps every one -- an Android
+phone's, Windows' release -- so it reads every `.rs` file under
+`crates/`, as `tools/lints_check.py` does (`lints_check.mask`), and refuses
+a site of a library or binary that no allow reaches: an Android build or
+Windows' release would. It refuses an allow with no comment beside it, an
+allow on a module declared by name (`#[allow(unsafe_code)] mod x;`, whose
+file it cannot see into: the file says it), a root that does not deny, a
+root-wide allow outside the two ABI crates, and a crate with none that
+does not forbid. And it counts each crate's unsafe blocks, `unsafe fn`s,
+`unsafe impl`s and allows, tests and examples included, and holds them to
+its table, `COUNTS`: a pull request that adds a site or a place changes
+its crate's row in the same diff. A kind the table has no column for --
+an `unsafe trait`, an `unsafe extern` block, `#[unsafe(no_mangle)]`, none
+of which the tree holds -- is refused until it has one; a function
+pointer's type (`unsafe extern "C" fn(..)`) is no unsafe code and is not
+counted.
+
+At 2026-12-08 (blocks, fns, impls; the library's and binaries', then the
+tests' and examples'), with the allows each crate's table row counts:
+
+| crate | library and binaries | tests and examples | allows |
+|---|---|---|---|
+| fennec-core | 99, 4, 7 | 19, 14, 5 | 34 |
+| fennec-ffi | 87, 33, 0 | 52, 0, 0 | 1 (root) |
+| fennec-http | 36, 2, 0 | 25, 11, 2 | 14 |
+| fennec-wasm | 27, 7, 0 | 0 | 1 (root) |
+| fennec-fuzz | 19, 8, 1 | 0 | 5 |
+| fennec-server | 10, 0, 0 | 13, 0, 0 | 3 |
+| fennec-abi | 8, 0, 0 | 0 | 2 |
+| fennec-shard | 7, 0, 0 | 15, 7, 1 | 6 |
+| fennec-import | 6, 4, 1 (`held.rs`) | 0 | 2 |
+| fennec-cli | 3, 0, 0 | 8, 0, 0 | 2 |
+| fennec-bench | 3, 0, 0 | 0 | 3 |
+| fennec-wire | 3, 0, 0 | 2, 0, 0 | 2 |
+| fennec-ql, fennec-tls | 0 (forbidden) | 0 | 0 |
+
+442 blocks, 90 `unsafe fn`s and 17 `unsafe impl`s in all; the blocks and
+impls are the 459 `tools/lints_check.py` holds to their comments. The
+places allowed (`python3 tools/unsafe_count.py --list` prints each with its
+comment): whole files -- fennec-core's `fs.rs`, `fs/release.rs`,
+`fs/windows.rs`, `fs/windows/map.rs`, `cache.rs` and
+`store/id_floor_tests.rs`; fennec-http's `conn/windows.rs`,
+`crypto/unix.rs`, `crypto/windows.rs`, `lease/windows.rs` and
+`owner_only.rs`; fennec-server's `durability/windows.rs` and `user.rs`;
+fennec-cli's `stop.rs`; fennec-fuzz's `cover.rs` and `guard.rs`;
+fennec-import's `tests/held.rs`; and the roots of fennec-ffi and
+fennec-wasm. Items -- in fennec-core, `crc.rs`'s `raw`, `engine.rs`'s
+`Drop for Lists`, `json.rs`'s `int_into`, `num.rs`'s `float_into`,
+`store.rs`'s `adopt_shares`, `times.rs`'s `Map` (its two `unsafe impl`s
+and three `impl`s), `value.rs`'s `held`, `held_copy`, `each_held`, `mod
+tops` and `mod halves`, and `vector.rs`'s `dot`, `l2_sq`, `prefetch`,
+`dots4`, `l2s4`, `dots4_hf`, `l2s4_hf`, `distance_hf`, `distance_hh`,
+`dot_i8`, `l2_i8`, `row` and `fill_restored`; fennec-abi's two `mod
+record`s (Unix's, Windows'); fennec-http's `accept.rs` `widen`,
+`open_files` and `ended`, `conn.rs`'s `shut_reading`, `lease.rs`'s `mod
+boot` and its test of it, `replication.rs`'s `OnceBox` and its `Drop`, and
+a Windows test of `tenants.rs`; fennec-shard's `upstream.rs` `shut`,
+`peek_now`, `answered_or_gone`, `readable`, `zeroed` and a test's `deaf`;
+fennec-wire's `proto.rs` `zeroed` and a test's `fixed_buffer`;
+fennec-import's `follow.rs` test `mod interrupt`; fennec-server's
+`durability.rs` `install_signal_handlers`; fennec-cli's `pending`;
+fennec-fuzz's `fixed_bytes` and its two `#[no_mangle]` stand-ins for the
+system's randomness; and fennec-bench's `rusage`, `major_faults` and
+`load_average`.
+
+They are attributes the compiler reads and drops: no byte of a binary and
+no instruction changed with them, which CI's size job on the pull request
+that added them showed (its figures are the base's).
 
 A mapping's bytes are a `&[u8]` (`fs::Mapping::as_ref`), so two things
 must hold of them while a slice lives: no byte of it is on a page past the

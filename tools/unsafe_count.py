@@ -10,12 +10,12 @@ items that hold unsafe code, each `#[allow(unsafe_code)]` under a comment
 saying what the code is for; a crate that holds none forbids it
 (`#![forbid(unsafe_code)]`), and so nothing in it can allow it. A new
 `unsafe` anywhere else fails to compile -- where a build compiles it. The
-compiler sees only the code its `cfg` keeps, and CI's builds keep x86_64
-Linux's, wasm32's, Apple's on aarch64 and part of Windows': so this reads
-every file, whatever its `cfg`, and refuses an unsafe block, `unsafe fn` or
-`unsafe impl` of a crate's library or binaries that no allow reaches --
-one around it, or the file's own `#![allow(unsafe_code)]` -- as a build
-for an Android phone or Windows' release would.
+compiler sees only the code its `cfg` keeps, and no build CI makes keeps
+every one: so this reads every file, whatever its `cfg`, and refuses an
+unsafe block, `unsafe fn` or `unsafe impl` of a crate's library or
+binaries that no allow reaches -- one around it, or the file's own
+`#![allow(unsafe_code)]` -- as a build for an Android phone or Windows'
+release would.
 
 And it counts them, crate by crate, tests and examples included, and holds
 the count to `COUNTS`: a pull request that adds one, or a place that allows
