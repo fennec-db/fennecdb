@@ -340,8 +340,10 @@ What each ecosystem's audit reads:
   The one advisory is `ws` GHSA-37g9-w4hg-h9qr (8.0.0 to 8.22.2, fixed in
   8.23.0), under `miniflare` under `wrangler`, which `@fennecdb/cloudflare`'s
   tests run: no user of the package installs it, and a lockfile's move takes
-  it out (an override did on 2026-12-08, wrangler 4.171.0 on 2026-12-10: the
-  line has read 133 packages, all dev, 0 advisories since). Had dev
+  it out: an override did on 2026-12-08 (the line then read 91 packages,
+  all dev, 0 advisories), and wrangler 4.171.0 did on 2026-12-10, the
+  override gone (133 packages, all dev, 0 advisories). The table is the
+  2026-12-07 reading, before either. Had dev
   dependencies been the gate, that advisory would have
   stopped every release until then. Made to fail on purpose (run
   47916162361: `integrations/react/package.json` given `ws` 8.17.0 as a
