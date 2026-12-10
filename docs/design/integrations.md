@@ -340,7 +340,9 @@ What each ecosystem's audit reads:
   The one advisory is `ws` GHSA-37g9-w4hg-h9qr (8.0.0 to 8.22.2, fixed in
   8.23.0), under `miniflare` under `wrangler`, which `@fennecdb/cloudflare`'s
   tests run: no user of the package installs it, and a lockfile's move takes
-  it out. Had dev dependencies been the gate, that advisory would have
+  it out (an override did on 2026-12-08, wrangler 4.171.0 on 2026-12-10: the
+  line has read 133 packages, all dev, 0 advisories since). Had dev
+  dependencies been the gate, that advisory would have
   stopped every release until then. Made to fail on purpose (run
   47916162361: `integrations/react/package.json` given `ws` 8.17.0 as a
   peer), the step exits 1 at `npm integrations/react: 2 packages a user
@@ -438,7 +440,8 @@ entry binds -- every copy in the file for an entry at the top, under a
 parent every copy its dependencies and theirs reach by node's walk up
 `node_modules`, as npm hands a parent's rule down its subtree. Main's lock
 file put back under either entry fails it, by the copy's place and version
-(19 versions in eight `package.json` when it was written). It reads an
+(19 versions in eight `package.json` when it was written, 18 in seven once
+the Cloudflare entry went). It reads an
 exact version, a caret range and `$name`, and refuses any other spelling
 rather than pass it unread; an entry that binds no copy passes.
 
@@ -465,6 +468,24 @@ the one miniflare, the entry does nothing under another, so it holds no
 later one's ws back, and goes with the next wrangler taken. An upgrade and
 no override where one exists: zod 3.25.76 left `studio/` and `web/browser/`
 with puppeteer-core 25.16.0, whose chromium-bidi asks zod 4.
+
+The ws entry went on 2026-12-10 with wrangler 4.171.0, then a week old: its
+miniflare, 5.20261201.0-beta, pins ws 8.23.1 itself, the one ws the lock
+file holds now that nothing moves it. The entry was taken out by hand, as it has to
+be: under a miniflare no lock file holds it binds no copy, which
+`overrides_check.py` passes, and kept it would say something is still
+held up. The lock file is `npm install --save-dev wrangler@4.171.0
+--package-lock-only --ignore-scripts --before=2026-12-03T20:07:08Z` (a
+week before), and the week reaches the tree beneath: without the date,
+form-data, which `@types/node-fetch` asks `^4.0.4` of under the `cloudflare`
+SDK wrangler has declared since 4.165.0, resolves 4.0.7, two days old; with
+it, 4.0.6. The tree went from 91 packages to 133, 43 of them new and
+blake3-wasm gone, every version a week old or more: workerd 1.20261201.1
+and its five platform packages 8.9 days (workerd's `install.js`, which
+CI's `npm ci` runs, is 1.20261023.1's but for its version strings),
+miniflare, `@cloudflare/workers-utils` and wrangler 7.0, the rest older.
+`allowScripts` names that workerd and esbuild 0.28.2, the one the lock file
+already held, where it had named wrangler 4.144's.
 
 **What no override moves is dismissed, with this as its reason.**
 react-router 6.30.6 in Grafana's plugin (GHSA-x8j4-g9rr-8j87 and
