@@ -442,8 +442,10 @@ they read (at any depth, a scoped token's rules ANDed into them among
 them) was written since the stream's change, where a row of one reached
 its `@ttl` since they were answered, or, where an inner `get` reads the
 time anywhere it makes its list -- its filter, an `order` key, an item, a
-group key, `having` (`access::reads_time`; the filter's `now()` alone was
-asked, and `order now() - at limit 5` moved its list unseen) -- a second
+group key, `having`, a ranking's vector or text (`access::reads_time`; the
+filter's `now()` alone was asked, and `order now() - at limit 5` moved its
+list unseen, and then no ranking's, so a `match` whose text was worked out
+from `now()` ranked other rows first as the time passed, unseen) -- a second
 after the read answering them ended (`sse::CLOCK_EVERY`). Such lists were
 answered at every look as first built, and every write anywhere wakes
 every stream: a write to any collection ran them again. The second was

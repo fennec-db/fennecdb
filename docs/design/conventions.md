@@ -755,10 +755,18 @@ what asks a select for what it needs of it by name rather than walking
 the places it holds: the engine's run of it, the checks of its shape
 (`picked_among`'s, `pinnable`'s) and access's `fields::hold`, which
 guards each use of a withheld field clause by clause, rewriting some;
-a field a select gains meets those as its feature is written. And
-`reads_time`, taken apart, asks no ranking's vector or text, for no
-reason written either: a `now()` there does not count as the inner `get`
-reading the time, and asking would change what a stream answers again.
+a field a select gains meets those as its feature is written.
+`reads_time`, taken apart, first asked no ranking's vector or text, for
+no reason written either: a `match` whose text a function worked out from
+`now()` ranked other rows first as the time passed, and the stream holding
+it in an inner `get` was answered again only at a write to what it read.
+It asks each now, `near`'s vector, `match`'s text and `rerank`'s vector
+taken apart as `holds_get` takes them, `fuse` named `_` with its numbers
+(`an_inner_get_ranking_by_the_time_is_answered_as_time_passes`, fennec-http's
+`tests/changes.rs`: such a list answered again each second, one ranked by
+no clock only as its stream opened; with the rankings named `_` again, it
+fails waiting for the first). A stream asks it once, as it opens, so a
+stream's look pays nothing for it.
 
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an

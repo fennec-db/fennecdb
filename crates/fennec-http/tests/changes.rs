@@ -1614,6 +1614,71 @@ fn lists_reading_the_time_are_due_a_second_after_their_answer_ended() {
     }
 }
 
+/// An inner `get` ranking by the time -- its `match` text worked out from
+/// `now()` -- is answered again each second as one whose filter reads the
+/// time is, and one ranking by no clock only as it opens: `reads_time`
+/// asked no ranking, and such a list stood as the time moved what it
+/// ranks first. Each ranking's text is counted as it is worked out
+/// (`clocked`, `fixed`), both streams on one server, the one reading no
+/// clock opened first: once the other was answered three times more, the
+/// first has been due by the clock for two seconds, were it reading it.
+#[test]
+fn an_inner_get_ranking_by_the_time_is_answered_as_time_passes() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let worked: Arc<[AtomicUsize; 2]> = Default::default();
+    let mut db = Database::new();
+    for sql in [
+        "create collection notes (title text @text)",
+        "create collection board (msg text)",
+        r#"put notes [{title: "a1"}, {title: "b1"}]"#,
+        r#"put board [{msg: "a1"}, {msg: "c1"}]"#,
+    ] {
+        db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+    }
+    for (k, name) in ["clocked", "fixed"].into_iter().enumerate() {
+        let worked = Arc::clone(&worked);
+        let text = move |args: &[Value]| {
+            worked[k].fetch_add(1, SeqCst);
+            Ok(args[1].clone())
+        };
+        db.registry_mut().register_fn(name, Arc::new(text)).unwrap();
+    }
+    let h = serve(
+        db,
+        Config {
+            stream_keepalive: Duration::from_secs(60),
+            ..Config::default()
+        },
+    );
+    let open = |ranking: &str| {
+        let mut s = Sub::open(
+            h.port,
+            &format!("/board/changes?where=msg+in+(get+notes+select+title+match+title+{ranking})"),
+        );
+        let (name, data) = s.next_within(Duration::from_secs(10)).expect("seed");
+        assert_eq!(name, "seed", "{data}");
+        assert_eq!(msgs(&data, "rows"), [(1, "a1".into())], "{data}");
+        s
+    };
+    let _fixed = open("fixed(0,+%22a1%22)");
+    let fixed = worked[1].load(SeqCst);
+    let _clocked = open("clocked(now(),+%22a1%22)");
+    let clocked = worked[0].load(SeqCst);
+    let by = Instant::now() + Duration::from_secs(30);
+    while worked[0].load(SeqCst) < clocked + 3 {
+        assert!(
+            Instant::now() < by,
+            "the list ranked by the time was not answered again"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        worked[1].load(SeqCst),
+        fixed,
+        "the list ranked by no clock was answered again"
+    );
+}
+
 /// A poll's tag names the images the database adopted: one adopted at
 /// the very change a tag names replaced what the read answered, with no
 /// write the change ring shows, and the tag sent back is answered again,

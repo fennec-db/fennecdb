@@ -2970,12 +2970,14 @@ fn reached(e: &Expr, reads: &mut Vec<String>, clock: &mut bool) {
 }
 
 /// Whether an inner `get` reads the time anywhere its list is made: its
-/// filter, an `order` key, an item of its list, a group key or `having`.
-/// Each moves the list with no write -- `order now() - at limit 5` the
-/// rows it keeps, `select bucket(now(), 1d)` the values -- where the
-/// filter's `now()` alone was asked. Taken apart as fennec-core's
+/// filter, an `order` key, an item of its list, a group key, `having`, or
+/// a ranking's vector or text. Each moves the list with no write --
+/// `order now() - at limit 5` the rows it keeps, `select bucket(now(),
+/// 1d)` the values, a `near` or a `match` worked out from the time the
+/// rows it ranks first -- where the filter's `now()` alone was asked, and
+/// then none of a ranking's. Taken apart as fennec-core's
 /// `Select::each_tree` takes it, with no `..`: a field the select gains
-/// does not compile here until it is asked or named `_`.
+/// does not compile here until it is asked or named `_`, nor a ranking's.
 fn reads_time(sel: &Select) -> bool {
     let Select {
         order,
@@ -2983,25 +2985,25 @@ fn reads_time(sel: &Select) -> bool {
         aggregate,
         group,
         having,
+        near,
+        matcher,
+        rerank,
         // Its filters, a facet's and each `lookup` level's: asked by
         // `Select::calls_now`.
         filter: _,
         facets: _,
         lookup: _,
-        // A ranking's vector or text: not asked, as it was not before the
-        // select was taken apart here (docs/design/conventions.md).
-        near: _,
-        matcher: _,
-        rerank: _,
         // A highlight's tags, which move no row of the list.
         marks: _,
+        // The ranking `near`'s and `match`'s ranks make: its `k` and its
+        // candidates, numbers.
+        fuse: _,
         // Names, counts and flags: no expression.
         collection: _,
         project: _,
         limit: _,
         offset: _,
         count: _,
-        fuse: _,
         require: _,
         flat: _,
     } = sel;
@@ -3015,11 +3017,38 @@ fn reads_time(sel: &Select) -> bool {
              collate: _,
          }| expr.as_ref(),
     );
+    let ranks = near.iter().map(
+        |Near {
+             vector,
+             field: _,
+             ef: _,
+             exact: _,
+             metric: _,
+         }| vector,
+    );
+    let mut ranks = ranks
+        .chain(matcher.iter().map(
+            |Match {
+                 query,
+                 field: _,
+                 within: _,
+                 fuzzy: _,
+                 prefix: _,
+             }| query,
+        ))
+        .chain(rerank.iter().map(
+            |Rerank {
+                 vector,
+                 field: _,
+                 candidates: _,
+             }| vector,
+        ));
     sel.calls_now()
         || keys.any(now)
         || (computed.iter().chain(aggregate)).any(item)
         || group.iter().any(now)
         || having.as_ref().is_some_and(now)
+        || ranks.any(now)
 }
 
 /// The fields a filter pins to one value: the `field = value` terms of its
@@ -4712,8 +4741,8 @@ mod tests {
     /// `holds_get` and `reads_time`, taken apart as fennec-core's
     /// `each_tree` takes a select, ask the places they say, one at a time:
     /// an inner `get` is found wherever an expression stands but a filter,
-    /// and `now()` wherever the list is made -- a ranking's vector or text
-    /// and a highlight's tags not among them, nor a level's `having`.
+    /// and `now()` wherever the list is made, a ranking's vector or text
+    /// among them -- a highlight's tags not, nor a level's `having`.
     #[test]
     fn holds_get_and_reads_time_ask_the_places_they_say() {
         use fennec_core::query::Facet;
@@ -4774,9 +4803,9 @@ mod tests {
         // (place, holds_get, reads_time)
         let places: [(&str, Put, bool, bool); 13] = [
             ("where", |s, e| s.filter = Some(e), false, true),
-            ("near", near, true, false),
-            ("match", matcher, true, false),
-            ("rerank", rerank, true, false),
+            ("near", near, true, true),
+            ("match", matcher, true, true),
+            ("rerank", rerank, true, true),
             ("a highlight's tag", mark, true, false),
             ("a disjunctive facet's filter", facet, false, true),
             ("having", |s, e| s.having = Some(e), true, true),
