@@ -1796,11 +1796,21 @@ impl<'a> Depends<'_, 'a> {
         Ok(())
     }
 
+    /// An order key taken apart with no `..`, as `Select::each_tree` takes
+    /// it: a field a key gains does not compile here until what it reads
+    /// is recorded or it is named `_`.
     fn sorts(&mut self, s: &crate::schema::Schema, order: &[Sort]) -> Result<()> {
-        for o in order {
-            match &o.expr {
+        // A direction and a collation, which name nothing.
+        for Sort {
+            expr,
+            field,
+            asc: _,
+            collate: _,
+        } in order
+        {
+            match expr {
                 Some(e) => self.expr(s, e)?,
-                None => self.field(s, &o.field),
+                None => self.field(s, field),
             }
         }
         Ok(())

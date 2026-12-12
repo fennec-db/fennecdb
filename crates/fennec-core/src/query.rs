@@ -1290,6 +1290,7 @@ impl Select {
             rerank: _,
             marks: _,
             facets: _,
+            // Names, counts and a flag: no expression.
             collection: _,
             project: _,
             limit: _,
@@ -2055,9 +2056,12 @@ impl Lookup {
         !self.aggregate.is_empty() || !self.group.is_empty()
     }
 
-    /// The expressions of its aggregating list, its keys and `having`.
+    /// The expressions of its aggregating list, its keys and `having`. A
+    /// column is taken apart with no `..`, as [`Select::each_tree`] takes
+    /// it: `max_param`, `reads_vectors` and `named`'s `Depends` reach a
+    /// level's list through here alone.
     pub fn list_exprs(&self) -> impl Iterator<Item = &Expr> {
-        (self.aggregate.iter().map(|c| &c.expr))
+        (self.aggregate.iter().map(|Column { expr, name: _ }| expr))
             .chain(&self.group)
             .chain(&self.having)
     }
@@ -3424,13 +3428,58 @@ impl Select {
     }
 
     /// Whether an `in (get ...)` is in its filter or a `lookup` level's.
+    /// Taken apart as [`Select::each_tree`] takes it, with no `..`: a
+    /// field the select or a level gains does not compile here until it is
+    /// asked or named `_`.
     pub fn has_subquery(&self) -> bool {
+        let Select {
+            filter,
+            lookup,
+            // A disjunctive facet's filter is terms of the `where`, asked
+            // there.
+            facets: _,
+            // No filter of rows: an inner `get` is answered in a filter
+            // alone, and refused anywhere else it is met (`eval`).
+            near: _,
+            matcher: _,
+            rerank: _,
+            order: _,
+            aggregate: _,
+            group: _,
+            having: _,
+            computed: _,
+            marks: _,
+            collection: _,
+            project: _,
+            limit: _,
+            offset: _,
+            count: _,
+            fuse: _,
+            require: _,
+            flat: _,
+        } = self;
         let opt = |e: &Option<Expr>| e.as_ref().is_some_and(Expr::has_subquery);
-        opt(&self.filter)
-            || self
-                .lookup
-                .as_ref()
-                .is_some_and(|l| l.chain().any(|s| opt(&s.filter)))
+        let level = |l: &Lookup| {
+            let Lookup {
+                filter,
+                // No filter of rows, as the select's.
+                aggregate: _,
+                group: _,
+                having: _,
+                order: _,
+                // The level below: `chain`.
+                next: _,
+                collection: _,
+                on: _,
+                parent: _,
+                project: _,
+                limit: _,
+                offset: _,
+                required: _,
+            } = l;
+            opt(filter)
+        };
+        opt(filter) || lookup.as_ref().is_some_and(|l| l.chain().any(level))
     }
 
     /// Each count of its own that is a parameter -- its `limit` or
@@ -3475,35 +3524,143 @@ impl Select {
 
     /// Whether a filter of its own or of a `lookup` level calls `now()`
     /// ([`Expr::fold_now`]); an inner `get`'s is asked where it is
-    /// answered.
+    /// answered. Taken apart as [`Select::each_tree`] takes it, with no
+    /// `..`: a field the select or a level gains does not compile here
+    /// until it is asked or named `_`.
     pub fn calls_now(&self) -> bool {
+        let Select {
+            filter,
+            facets,
+            // Walked last, through `self`: bound here, its address was
+            // worked out before the facets were asked and held across them.
+            lookup: _,
+            // No filter of rows: `now()` is folded in a filter alone, for
+            // an index to read the range, and read as it is met elsewhere.
+            near: _,
+            matcher: _,
+            rerank: _,
+            order: _,
+            aggregate: _,
+            group: _,
+            having: _,
+            computed: _,
+            marks: _,
+            collection: _,
+            project: _,
+            limit: _,
+            offset: _,
+            count: _,
+            fuse: _,
+            require: _,
+            flat: _,
+        } = self;
         let opt = |e: &Option<Expr>| e.as_ref().is_some_and(Expr::calls_now);
-        opt(&self.filter)
-            || self.facets.iter().any(|f| f.rest.as_ref().is_some_and(opt))
-            || self
-                .lookup
-                .as_ref()
-                .is_some_and(|l| l.chain().any(|s| opt(&s.filter)))
+        let rest = |f: &Facet| {
+            let Facet {
+                rest,
+                field: _,
+                top: _,
+                ranges: _,
+                disjunctive: _,
+            } = f;
+            rest.as_ref().is_some_and(opt)
+        };
+        let level = |l: &Lookup| {
+            let Lookup {
+                filter,
+                // No filter of rows, as the select's.
+                aggregate: _,
+                group: _,
+                having: _,
+                order: _,
+                // The level below: `chain`.
+                next: _,
+                collection: _,
+                on: _,
+                parent: _,
+                project: _,
+                limit: _,
+                offset: _,
+                required: _,
+            } = l;
+            opt(filter)
+        };
+        opt(filter)
+            || facets.iter().any(rest)
+            || (self.lookup.as_ref()).is_some_and(|l| l.chain().any(level))
     }
 
     /// Calls `f` on each filter it holds, its own and each `lookup`
-    /// level's, with the collection the filter is over.
+    /// level's, with the collection the filter is over. Taken apart as
+    /// [`Select::each_tree`] takes it, with no `..`: a filter the select or
+    /// a level gains does not compile here until `f` is called on it or it
+    /// is named `_` -- what is ANDed into each, a token's rules among it,
+    /// would not reach it.
     pub fn each_filter_mut(
         &mut self,
         f: &mut dyn FnMut(&str, &mut Option<Expr>) -> Result<()>,
     ) -> Result<()> {
-        f(&self.collection, &mut self.filter)?;
+        let Select {
+            collection,
+            filter,
+            facets,
+            // Walked last, through `self`: bound here, its reference was a
+            // local held across the calls before it, 4 bytes of the module.
+            lookup: _,
+            // No filter of rows: each reads the rows the filters let
+            // through.
+            near: _,
+            matcher: _,
+            rerank: _,
+            order: _,
+            aggregate: _,
+            group: _,
+            having: _,
+            computed: _,
+            marks: _,
+            project: _,
+            limit: _,
+            offset: _,
+            count: _,
+            fuse: _,
+            require: _,
+            flat: _,
+        } = self;
+        f(collection, filter)?;
         // A disjunctive facet's filter is the query's, short of its own
         // conditions: what holds the query holds it.
-        for facet in &mut self.facets {
-            if let Some(rest) = &mut facet.rest {
-                f(&self.collection, rest)?;
+        for Facet {
+            rest,
+            field: _,
+            top: _,
+            ranges: _,
+            disjunctive: _,
+        } in facets
+        {
+            if let Some(rest) = rest {
+                f(collection, rest)?;
             }
         }
         let mut level = self.lookup.as_mut();
-        while let Some(l) = level {
-            f(&l.collection, &mut l.filter)?;
-            level = l.next.as_deref_mut();
+        while let Some(Lookup {
+            collection,
+            filter,
+            next,
+            // No filter of rows, as the select's.
+            aggregate: _,
+            group: _,
+            having: _,
+            order: _,
+            on: _,
+            parent: _,
+            project: _,
+            limit: _,
+            offset: _,
+            required: _,
+        }) = level
+        {
+            f(collection, filter)?;
+            level = next.as_deref_mut();
         }
         Ok(())
     }
@@ -4559,30 +4716,45 @@ mod tests {
 
     /// Every place a select holds an expression, in the order
     /// [`Select::each_tree`] meets them, and whether the walks beside it
-    /// ask it: (place, `lists_held`, `max_param`, `reads_vectors`).
-    const PLACES: [(&str, bool, bool, bool); 22] = [
-        ("near", false, true, true),
-        ("match", false, true, false),
-        ("rerank", false, true, false),
-        ("a highlight's pre", true, true, false),
-        ("a highlight's post", true, true, false),
-        ("a disjunctive facet's filter", true, false, false),
-        ("where", true, true, true),
-        ("having", true, true, true),
-        ("group", true, true, true),
-        ("an aggregate", true, true, true),
-        ("order", true, true, true),
-        ("a computed column", true, true, true),
-        ("lookup's where", true, true, true),
-        ("lookup's having", true, true, true),
-        ("lookup's group", true, true, true),
-        ("lookup's aggregate", true, true, true),
-        ("lookup's order", true, false, false),
-        ("the next lookup's where", true, true, true),
-        ("the next lookup's having", true, true, true),
-        ("the next lookup's group", true, true, true),
-        ("the next lookup's aggregate", true, true, true),
-        ("the next lookup's order", true, false, false),
+    /// ask it: (place, `lists_held`, `max_param`, `reads_vectors`, a
+    /// filter -- `calls_now` and `each_filter_mut` --, `has_subquery`).
+    const PLACES: [(&str, bool, bool, bool, bool, bool); 22] = [
+        ("near", false, true, true, false, false),
+        ("match", false, true, false, false, false),
+        ("rerank", false, true, false, false, false),
+        ("a highlight's pre", true, true, false, false, false),
+        ("a highlight's post", true, true, false, false, false),
+        (
+            "a disjunctive facet's filter",
+            true,
+            false,
+            false,
+            true,
+            false,
+        ),
+        ("where", true, true, true, true, true),
+        ("having", true, true, true, false, false),
+        ("group", true, true, true, false, false),
+        ("an aggregate", true, true, true, false, false),
+        ("order", true, true, true, false, false),
+        ("a computed column", true, true, true, false, false),
+        ("lookup's where", true, true, true, true, true),
+        ("lookup's having", true, true, true, false, false),
+        ("lookup's group", true, true, true, false, false),
+        ("lookup's aggregate", true, true, true, false, false),
+        ("lookup's order", true, false, false, false, false),
+        ("the next lookup's where", true, true, true, true, true),
+        ("the next lookup's having", true, true, true, false, false),
+        ("the next lookup's group", true, true, true, false, false),
+        (
+            "the next lookup's aggregate",
+            true,
+            true,
+            true,
+            false,
+            false,
+        ),
+        ("the next lookup's order", true, false, false, false, false),
     ];
 
     /// A select holding `at(i)` at the `i`th of [`PLACES`], and beside
@@ -4687,24 +4859,82 @@ mod tests {
     /// does, and a vector found where `reads_vectors` looks.
     #[test]
     fn the_walks_beside_each_tree_ask_the_places_they_say() {
-        let only = |i: usize, e: Expr| {
-            every_place(&|j| {
-                if j == i {
-                    e.clone()
-                } else {
-                    Expr::Lit(Value::Null)
-                }
-            })
-        };
-        for (i, &(place, listed, counted, vectors)) in PLACES.iter().enumerate() {
+        for (i, &(place, listed, counted, vectors, ..)) in PLACES.iter().enumerate() {
             let listing = Expr::InParam(Box::new(Expr::Field("n".into())), 0);
-            let refused = only(i, listing).lists_held(&[Value::Int(1)]).is_err();
+            let refused = only_at(i, listing).lists_held(&[Value::Int(1)]).is_err();
             assert_eq!(refused, listed, "lists_held at {place}");
-            let n = only(i, Expr::Param(6)).max_param();
+            let n = only_at(i, Expr::Param(6)).max_param();
             assert_eq!(n, if counted { 7 } else { 0 }, "max_param at {place}");
-            let read = only(i, Expr::Lit(Value::Vector(vec![0.5]))).reads_vectors();
+            let read = only_at(i, Expr::Lit(Value::Vector(vec![0.5]))).reads_vectors();
             assert_eq!(read, vectors, "reads_vectors at {place}");
         }
+    }
+
+    /// [`every_place`] holding `e` at the `i`th of [`PLACES`] and `null`
+    /// at every other.
+    fn only_at(i: usize, e: Expr) -> Select {
+        every_place(&|j| {
+            if j == i {
+                e.clone()
+            } else {
+                Expr::Lit(Value::Null)
+            }
+        })
+    }
+
+    /// The walks of a select's filters, taken apart as `each_tree` is,
+    /// ask the places [`PLACES`] says, one place at a time: `now()` found
+    /// where `calls_now` looks and an inner `get` where `has_subquery`
+    /// does; and `each_filter_mut` hands over each filter once, over its
+    /// collection, a disjunctive facet's with nothing left of the `where`
+    /// and a level's none among them.
+    #[test]
+    fn the_walks_of_the_filters_ask_the_places_they_say() {
+        let get = Expr::InSelect(
+            Box::new(Expr::Field("n".into())),
+            Box::new(Select {
+                collection: "d".into(),
+                project: Some(vec!["n".into()]),
+                ..Select::default()
+            }),
+        );
+        for (i, &(place, .., filter, inner)) in PLACES.iter().enumerate() {
+            let now = only_at(i, Expr::Call("now".into(), vec![])).calls_now();
+            assert_eq!(now, filter, "calls_now at {place}");
+            assert_eq!(
+                only_at(i, get.clone()).has_subquery(),
+                inner,
+                "has_subquery at {place}"
+            );
+        }
+        let mut sel = every_place(&|i| Expr::Lit(Value::Int(i as i64)));
+        let mut handed = Vec::new();
+        sel.each_filter_mut(&mut |collection, f| {
+            handed.push((collection.to_string(), f.clone()));
+            Ok(())
+        })
+        .unwrap();
+        let place = |c: &str, i: usize| (c.to_string(), Some(Expr::Lit(Value::Int(i as i64))));
+        let filters = (PLACES.iter().enumerate()).filter(|(_, p)| p.4);
+        let names: Vec<_> = filters.map(|(i, p)| (i, p.0)).collect();
+        assert_eq!(
+            names,
+            [
+                (5, "a disjunctive facet's filter"),
+                (6, "where"),
+                (12, "lookup's where"),
+                (17, "the next lookup's where")
+            ]
+        );
+        let empty = ("a".to_string(), None);
+        let wanted = [
+            place("a", 6),
+            place("a", 5),
+            empty,
+            place("c", 12),
+            place("c", 17),
+        ];
+        assert_eq!(handed, wanted);
     }
 
     /// An `and` chain made a term at a time is as deep as its terms and
