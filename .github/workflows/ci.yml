@@ -145,9 +145,10 @@ jobs:
       # crate's library and binaries deny unsafe code at their root and
       # allow it only on the module or item that holds it, saying what for,
       # which a build holds only for the cfg it compiles; this reads every
-      # file, and holds each crate's count of unsafe blocks, fns, impls and
-      # allows to the table in tools/unsafe_count.py, so a new one is in
-      # the diff. The tests' last case is the check over the repository.
+      # file, and holds each crate's count of unsafe blocks, fns, impls,
+      # exports and allows to the table in tools/unsafe_count.py, so a new
+      # one is in the diff. The tests' last case is the check over the
+      # repository.
       - name: Unsafe code is only where a module or an item allows it, and each crate's count is the table's
         run: python3 tools/test_unsafe_count.py
 
