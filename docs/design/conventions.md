@@ -594,8 +594,10 @@ a few bytes at a time as a slow client sends them), `json`
 (`json::parse_json`, `parse`, a page's documents and a query's parameters,
 and what parses written back and read as itself), `fennecql` (`parse` and
 `parse_exact` over the repository's FennecQL corpus,
-`tools/fennecql_corpus.py --list`), `codec` (a value's and a type's
-encoding decoded, skipped, read by a path and as a document's fields, and
+`tools/fennecql_corpus.py --list`, and each text as a query string's
+lists, `parse_select_list`, `parse_group_list` and `parse_facet_list`),
+`codec` (a value's and a type's encoding decoded, skipped, read by a path
+and as a document's fields, and
 a value read written back as its bytes), `image` (a `.fennec` file opened
 read into memory and mapped as a server opens it -- an image's data record
 taken from the index it wrote of its frames, `Store::adopt_index`, in shares
@@ -1116,7 +1118,7 @@ once), by the module each fuzz target drives:
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | 116 bounded, 5 rewritten (a test's `i + 1`, into 3 inlined helpers) |
-| fennec-ql `parser.rs`, `join.rs` | `fennecql` | 123 + 13 | left |
+| fennec-ql `parser.rs`, `join.rs` | `fennecql` | 123 + 13 (and 1 without `statements`) | 135 bounded (`past_params`' two `i + 1` one now), 1 checked, 1 rewritten |
 | `vector.rs`, the graph record's reader | `image` | 32 of 210 (the 29 and `steps_into`'s, `steps_any`'s and `fill_in_turn`'s) | 30 bounded (one by a refusal), 2 rewritten |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 (and 1 without `statements`) | 4 bounded (5) |
 | `history.rs`, `History::parse` and `continues` | `image` | 3 | 3 bounded |
@@ -1180,10 +1182,10 @@ passed (`Window::bytes`); as a `let` before the `if`, it moved 2
 instructions on aarch64.
 
 Left for the next one: `num.rs` (below) and FennecQL's parser
-(`parser.rs`, `join.rs`). Not a finding of this lint, and left with
-them: a cast that truncates (`as usize` of a `u64` length on wasm32,
-clippy's `cast_possible_truncation`), and a varint's tenth byte, whose
-bits past the 64th are dropped rather than refused -- an encoding no
+(`parser.rs`, `join.rs`; held since, below). Not a finding of this lint,
+and left with them: a cast that truncates (`as usize` of a `u64` length on
+wasm32, clippy's `cast_possible_truncation`), and a varint's tenth byte,
+whose bits past the 64th are dropped rather than refused -- an encoding no
 writer makes, which reads as a value a shorter one also writes.
 
 The JSON reader and FennecQL's lexer took their deny after it (184 sites),
@@ -1402,6 +1404,85 @@ no reader's: the feed's ring as a write pushes to it (`Feed::push`,
 `note`), a sender's messages and pace, the backoffs, deadlines and
 counters of a loop, a startup packet's length and a clock's microseconds
 -- 35 sites in fennec-http, 6 in the wire.
+
+FennecQL's parser took its deny after them (137 sites: 123 in
+`parser.rs` and 1 more without `statements`, 13 in `join.rs`), each
+module at its top: `parser.rs` is a parser whole, its tests' module
+allowing it as the lexer's does, and `join.rs` lays out a statement's
+`from` as the parser read it, every function of it reading that tree.
+135 are bounded, none by a check added: a place among the tokens a few on
+from one a `get` or a `peek` found -- the last token is `Eof`, which
+`skip` never steps past -- or back over a token just stepped past; a
+level of the tree under `MAX_EXPR_DEPTH`, each step down tested before it
+is taken (`deepen`, `parenthesized`, `sink`, `stand`, a run of `-`s,
+`filter`'s `case`), a `lookup` chain under `MAX_LOOKUP_DEPTH`, a subquery
+under `MAX_SUBQUERY_DEPTH`; a table's place below their count, which a
+join holds to 9; or a count of what the text holds: brackets, `-`s, a
+table's keys, vectors. Two of those counts held to no bound in main:
+a listing (`parse_one_listing`, a `put`'s documents handed on as written)
+counted its vectors and those a document gave in a `u32` each, and 2^32
+vectors no document gave -- a text of 16 GiB -- wrapped them equal, the
+listing taken for whole and each document handed another's numbers as
+written; it counts the vectors no document gave in one `usize` now, as
+the tokens are counted
+(`parser::tests::a_listing_counts_its_vectors_past_2_32`). 1 is checked:
+a `>` where a value stands was read for PostgreSQL's `->>` by the token
+before it, and a query string's list begins with one at place 0 --
+`?select=>` or `?group=>`, two bytes -- where main panicked, a debug
+build at the subtraction and a release one indexing `usize::MAX`, the
+request's thread ended. The token before is `checked_sub`'s, none at
+place 0, and the `>` refused as no value
+(`a_gt_where_a_list_begins_is_no_value`); the `fennecql` target reads
+every text as the three lists now, which the fuzzer reached only through
+the `http` target's query strings. 1 is rewritten: `regex_like`'s last
+byte, `b.last()` matched by its pattern.
+
+Each sum keeps main's expression under its own statement's allow. A read
+a token ahead in an `if`'s condition whose body reads on is a `let` in a
+block of the condition, after the test before it (`create index`'s
+`to_tsvector`, `count(distinct`, `filter (where`, `in (get`, a filter's
+table in `relate`), and `put`'s loop's `match` holds one allow over its
+scrutinee's `self.i + 1` and an arm's `self.i += 1`, each a place past a
+token found there. Taken back as they moved the code: a helper holding
+the read a token ahead, inlined always, as the lexer's are (`after`),
+which laid out anew the functions reading through it whatever its shape
+(`select_list` 12 instructions more on x86_64 and 33 on aarch64); the
+listing's counts as two `usize`s, which grew `Parser` by 8 bytes and moved
+every field after them; `pairs`' count taken off as a subtraction of the
+bool (3 instructions more on x86_64); `relate`'s test as a `let` before
+the `if` (aarch64's `relate` laid out anew, 2 instructions fewer but a
+value its loop held in a register reloaded from the stack after its
+calls, and 4 bytes off it in the browser module); and two comparisons of an `Option`, the token
+before a `>` and `regex_like`'s last byte, which the browser module made
+through `PartialEq` out of line (`eq` 46 bytes, `primary` 34 more,
+`compared` 12). As it is, fennec-ql's release assembly (`cargo rustc -p
+fennec-ql --release --lib --target <t> -- --emit asm`, this tree's and
+main's, labels, local symbols and symbols' hashes blanked, a closure's
+index in its name renamed) is main's in 402 of 411 functions on
+x86_64-apple-darwin and aarch64-apple-darwin, and the other 9 take fewer
+instructions or as many: `past_params` 6 and 5 fewer (its `$n` summed
+once), `primary` 1 fewer on both (the token before a `>` by its pattern),
+`pairs` 1 fewer on both, `parse_one_listing` the same and 1 fewer (its
+test of one count against 0), and `parse`, `reading`,
+`parse_select_list`, `parse_group_list` and `parse_facet_list` the same
+instructions, a `Noting`'s fields stored in another order: 87
+516 to 87 508 instructions on x86_64, 77 478 to 77 470 on aarch64. The
+browser module (`cargo build -p fennec-wasm --target
+wasm32-unknown-unknown --profile wasm`) is 878 103 to 878 071 bytes, its
+code section main's size -- `primary` 2 bytes more, the place before
+checked, and `get` 2 fewer -- and its data 32 bytes fewer, the two
+panics' places gone; `gzip -9` +18, `brotli -q 11` +149. It is held by a
+test reading every text of the corpus's `kinds.txt` and eight that reach
+arms it holds few of, cut at every character, head and tail, through
+every reader -- `parse`, `parse_exact`, a listing, a query string's three
+lists, the shell's `reading` -- in a test build, whose overflow checks
+panic at a sum past its bound
+(`parser::tests::a_text_cut_anywhere_is_read_or_refused_by_every_reader`):
+it fails where `skip` steps past `Eof` (an index out of bounds), where
+`key_operand` gives back a level it did not take (`attempt to subtract
+with overflow`) and where the token before a `>` is read at place 0.
+FennecQL's corpus reads alike (`make fennecql-corpus`: 13 851 texts, 41
+553 readings against main; 8 845 frozen at v0.2.0, 26 535 readings).
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a
