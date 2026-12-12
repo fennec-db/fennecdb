@@ -51,12 +51,21 @@ const TORN: bool = cfg!(panic = "unwind");
 ///
 /// One pass over the bytes, space allowed around every part: written with
 /// `split` and `trim` it was 1.5 KB of the browser module.
+///
+/// `at` is never past the text's length and 3: a step past a byte that
+/// may be missing (`{`, `:`, `}`, `/`) is taken at most three times before
+/// a token brings it back to the length.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn parse(s: &str) -> Result<(u32, Vec<(u32, f32)>)> {
     let b = s.as_bytes();
     let mut at = 0;
     let space = |at: &mut usize| {
         while *at < b.len() && b[*at].is_ascii_whitespace() {
-            *at += 1;
+            // Past a byte the text holds: at most its length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *at += 1;
+            }
         }
     };
     // A whole number, or a decimal one when `num` is set, and where it ends.
@@ -70,7 +79,11 @@ pub fn parse(s: &str) -> Result<(u32, Vec<(u32, f32)>)> {
             && (b[*at].is_ascii_digit()
                 || num && matches!(b[*at], b'.' | b'-' | b'+' | b'e' | b'E'))
         {
-            *at += 1;
+            // Past a byte the text holds.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *at += 1;
+            }
         }
         // ASCII was scanned, so both ends are boundaries; `get` rather than
         // an index keeps a panic's formatting out of the browser module.
@@ -85,15 +98,25 @@ pub fn parse(s: &str) -> Result<(u32, Vec<(u32, f32)>)> {
     };
     // A weight past a float's range, refused in its own words.
     let mut past = None;
-    at += 1;
+    // Past the `{`, or one past the length at most (above).
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        at += 1;
+    }
     space(&mut at);
     if ok && b.get(at) != Some(&b'}') {
         loop {
             let i = uint(token(&mut at, false));
             ok &= b.get(at) == Some(&b':');
-            at += 1;
+            // At most the length, as the token left it, and one.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                at += 1;
+            }
             let v = crate::num::read_f64(token(&mut at, true));
             match (i, v) {
+                // 1 at least, by the guard.
+                #[allow(clippy::arithmetic_side_effects)]
                 (Some(i), Ok(v)) if ok && i >= 1 && i <= u32::MAX as u64 => {
                     entries.push((i as u32 - 1, v as f32));
                 }
@@ -106,14 +129,25 @@ pub fn parse(s: &str) -> Result<(u32, Vec<(u32, f32)>)> {
             if !ok || b.get(at) != Some(&b',') {
                 break;
             }
-            at += 1;
+            // Past the `,` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                at += 1;
+            }
         }
     }
     ok &= b.get(at) == Some(&b'}');
-    at += 1;
+    // The second and third steps past what may be missing (above).
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        at += 1;
+    }
     space(&mut at);
     ok &= b.get(at) == Some(&b'/');
-    at += 1;
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        at += 1;
+    }
     let dim = uint(token(&mut at, false)).filter(|d| ok && at == b.len() && *d >= 1);
     let bad = |why: &str| Error::Type(format!("sparse vector `{s}`: {why}"));
     if let Some(range) = past {
@@ -180,6 +214,7 @@ fn by_index(entries: &[(u32, f32)]) -> Vec<(u32, f32)> {
 }
 
 /// A whole number of digits alone, surrounding space allowed.
+#[deny(clippy::arithmetic_side_effects)]
 fn uint(s: &str) -> Option<u64> {
     let s = s.trim();
     if s.is_empty() || s.len() > 19 {
@@ -190,7 +225,12 @@ fn uint(s: &str) -> Option<u64> {
         if !b.is_ascii_digit() {
             return None;
         }
-        n = n * 10 + (b - b'0') as u64;
+        // 19 digits at most, refused past that: under 10^19, and `u64`
+        // holds 1.8 * 10^19. `b` is a digit.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n = n * 10 + (b - b'0') as u64;
+        }
     }
     Some(n)
 }

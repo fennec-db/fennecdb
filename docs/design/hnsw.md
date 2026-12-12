@@ -55,7 +55,13 @@ the rest; summing side by side gained it nothing there, and would have cost
 a time by whichever thread is free, each writing its nodes' slots where they
 stand (`fill_restored`) rather than reading a vector, copying it into a
 batch and pushing it: 100 000 x 128 opens in 16.5 ms against 21.8, x 768 in
-42 against 61, any share from 256 to 4 096 nodes the same. The mapped
+42 against 61, any share from 256 to 4 096 nodes the same. A share is
+`FILL_SHARE` nodes or the graph's count, whichever is fewer, so its slots
+are at most the arena's checked length: `FILL_SHARE * dim` alone passed a
+32-bit `usize` (armv7's library) from 2^22 dimensions on, and a
+`vector<4194304>` field's open panicked
+([conventions.md](conventions.md#arithmetic)). A graph of no node, whose
+share that would make 0, is filled in turn, over nothing. The mapped
 file's pages it reads are most of what is left of that; `MADV_WILLNEED` took
 off 3%. The browser fills in turn: the shares were 1.3 KB brotli of its
 module for the same load. Each document's node is a `DocMap` (`store.rs`),
@@ -85,7 +91,8 @@ Natively a graph of `LISTS_SHARED` (8 192) nodes or more has its level-0
 lists decoded `LIST_SHARE` (2 048) nodes at a time on every core, once a
 walk over the lists' widths has found where each share starts, and its
 levels above beside them on a thread of their own (`lists_in_shares`), each
-share held to end where the next starts: in turn they were 2.6 ms of an
+share held to end where the next starts and the walk refusing a share that
+starts past the record, which would fail to take its lists: in turn they were 2.6 ms of an
 8.6 ms open at 100 000 x 128, a stretch no other core worked in, and are 1.3
 -- the walk 0.7 of it. Below 8 192 nodes the threads cost more than they share: a
 graph of 1 000 opened in 0.197 ms that way against 0.166 in turn. Each width

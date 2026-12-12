@@ -65,8 +65,11 @@ fn io(e: impl std::fmt::Display) -> Error {
 /// import`'s terminal: an `ErrorResponse`, a column's name, a cell that
 /// failed to parse -- up to a gigabyte, escape sequences and all. Only the
 /// first `cap` bytes and a few more are read: a gigabyte's cell is not.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn peer_text(b: &[u8], cap: usize) -> String {
     let head = String::from_utf8_lossy(&b[..b.len().min(cap.saturating_add(4))]);
+    // At most `head`'s length, a `String`'s: below `isize::MAX`.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut out = String::with_capacity(head.len().min(cap) + 24);
     for c in head.chars() {
         if out.len() >= cap {
@@ -679,25 +682,35 @@ impl Url {
 /// naming the part it is in and none of its text: a password's. Read by
 /// bytes, so a `%` before a character of several bytes is that refusal,
 /// where slicing the text there panicked.
+#[deny(clippy::arithmetic_side_effects)]
 fn decode(s: &str, part: &str) -> Result<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' {
-            let hex = |at: usize| b.get(at).and_then(|&d| (d as char).to_digit(16));
-            let (Some(hi), Some(lo)) = (hex(i + 1), hex(i + 2)) else {
+            let hex = |d: &u8| (*d as char).to_digit(16);
+            let (Some(hi), Some(lo)) = (b[i..].get(1).and_then(hex), b[i..].get(2).and_then(hex))
+            else {
                 return Err(Error::Query(format!(
                     "the connection string's {part} holds a `%` not followed by two hex \
                      digits: a `%` itself is written %25"
                 )));
             };
             out.push((hi << 4 | lo) as u8);
-            i += 3;
+            // Past the `%` and its two digits just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 3;
+            }
             continue;
         }
         out.push(b[i]);
-        i += 1;
+        // Past the byte just read: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
@@ -723,19 +736,33 @@ pub struct QueryResult {
 }
 
 /// One field from an `ErrorResponse` body.
+#[deny(clippy::arithmetic_side_effects)]
 fn field(m: &Message, key: u8) -> Option<String> {
     let mut pos = 0;
     while pos < m.body.len() && m.body[pos] != 0 {
         let k = m.body[pos];
-        pos += 1;
+        // Past the byte just read: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 1;
+        }
         let start = pos;
         while pos < m.body.len() && m.body[pos] != 0 {
-            pos += 1;
+            // Past the byte just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                pos += 1;
+            }
         }
         if k == key {
             return Some(String::from_utf8_lossy(&m.body[start..pos]).into_owned());
         }
-        pos += 1;
+        // Past the NUL, or one past the body's end: at most its length
+        // and 1.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 1;
+        }
     }
     None
 }
@@ -750,6 +777,7 @@ fn field(m: &Message, key: u8) -> Option<String> {
 /// libpq stopped showing the error that answers its TLS request for that
 /// reason (CVE-2024-10977), and an unverified connection's later errors
 /// are the same stranger's.
+#[deny(clippy::arithmetic_side_effects)]
 fn server_error(m: &Message, proven: bool) -> Error {
     let code = field(m, b'C')
         .filter(|c| {
@@ -813,18 +841,21 @@ fn sqlstate_words(code: &str) -> &'static str {
 /// negative: read as one, a server's `0xFFFF` became `usize::MAX` and the
 /// `Vec::with_capacity` sized by it panicked, where as a `u16` it is at most
 /// 65 535 columns' room and the body, too short for them, an error.
+#[deny(clippy::arithmetic_side_effects)]
 fn be_count(b: &[u8], at: usize) -> usize {
-    u16::from_be_bytes([b[at], b[at + 1]]) as usize
+    u16::from_be_bytes(*b[at..].first_chunk().unwrap()) as usize
 }
 
+#[deny(clippy::arithmetic_side_effects)]
 fn be_i32(b: &[u8], at: usize) -> i32 {
-    i32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    i32::from_be_bytes(*b[at..].first_chunk().unwrap())
 }
 
 /// `RowDescription` -> columns.
 ///
 /// For each column: name, table oid (4), column number (2), type oid (4),
 /// type length (2), type modifier (4), format (2) -- 18 bytes after the name.
+#[deny(clippy::arithmetic_side_effects)]
 fn row_description(m: &Message) -> Result<Vec<FieldDesc>> {
     let short = || Error::Corrupt("postgres: RowDescription too short".into());
     if m.body.len() < 2 {
@@ -836,24 +867,37 @@ fn row_description(m: &Message) -> Result<Vec<FieldDesc>> {
     for _ in 0..n {
         let start = pos;
         while pos < m.body.len() && m.body[pos] != 0 {
-            pos += 1;
+            // Past the byte just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                pos += 1;
+            }
         }
         let name = String::from_utf8_lossy(&m.body[start..pos]).into_owned();
-        pos += 1;
-        if pos + 18 > m.body.len() {
-            return Err(short());
+        // Past the NUL, or one past the body's end: at most its length and 1.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 1;
         }
+        let Some(rest) = m.body.get(pos..).and_then(|r| r.first_chunk::<18>()) else {
+            return Err(short());
+        };
         out.push(FieldDesc {
             name,
-            oid: be_i32(&m.body, pos + 6),
-            typmod: be_i32(&m.body, pos + 12),
+            oid: be_i32(rest, 6),
+            typmod: be_i32(rest, 12),
         });
-        pos += 18;
+        // Past the 18 bytes just read: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 18;
+        }
     }
     Ok(out)
 }
 
 /// `DataRow` -> cells.
+#[deny(clippy::arithmetic_side_effects)]
 fn data_row(m: &Message) -> Result<Vec<Option<String>>> {
     let short = || Error::Corrupt("postgres: DataRow too short".into());
     if m.body.len() < 2 {
@@ -863,19 +907,26 @@ fn data_row(m: &Message) -> Result<Vec<Option<String>>> {
     let mut pos = 2;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        if pos + 4 > m.body.len() {
+        let Some(word) = m.body.get(pos..).and_then(|r| r.first_chunk()) else {
             return Err(short());
+        };
+        let len = i32::from_be_bytes(*word);
+        // Past the 4 bytes just read: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 4;
         }
-        let len = be_i32(&m.body, pos);
-        pos += 4;
         if len < 0 {
             out.push(None);
             continue;
         }
-        let end = pos + len as usize;
-        let cell = m.body.get(pos..end).ok_or_else(short)?;
+        let cell = m.body[pos..].get(..len as usize).ok_or_else(short)?;
         out.push(Some(String::from_utf8_lossy(cell).into_owned()));
-        pos = end;
+        // Past the cell just read: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += cell.len();
+        }
     }
     Ok(out)
 }
@@ -1373,6 +1424,7 @@ impl Scram {
     /// what the server made the verifier of where its own did -- every ASCII
     /// password, and every other one SASLprep leaves as it is (NFKC, no
     /// space but U+0020, no character it maps to nothing), signs in alike.
+    #[deny(clippy::arithmetic_side_effects)]
     fn last(&self, server_first: &str, password: &str) -> Result<(String, ServerFinal)> {
         let (mut snonce, mut salt, mut iterations) = (None, None, None);
         for kv in server_first.split(',') {
@@ -1426,6 +1478,8 @@ impl Scram {
         wipe(&mut salted);
         wipe(&mut client_key);
         wipe(&mut server_key);
+        #[cfg(test)]
+        tests::left(&[&salted, &client_key, &server_key]);
         Ok((
             format!("{without_proof},p={}", b64_encode(&proof)),
             ServerFinal(server_final),
@@ -1437,6 +1491,7 @@ impl ServerFinal {
     /// Whether the server's last message is the one expected, compared as
     /// every signature is (`ct_eq`): one made fresh each exchange gives a
     /// guess nothing to grow, but the rule has no exceptions to tell apart.
+    #[deny(clippy::arithmetic_side_effects)]
     fn verify(&self, got: &str) -> Result<()> {
         if !ct_eq(got.as_bytes(), self.0.as_bytes()) {
             return Err(Error::Query(
@@ -1452,6 +1507,7 @@ impl ServerFinal {
 /// however many digits it has, is refused naming the range before PBKDF2
 /// runs, and what brings a server's within it: the role's password set
 /// again, its verifier made under another `scram_iterations`.
+#[deny(clippy::arithmetic_side_effects)]
 fn scram_iterations(v: &str) -> Result<u32> {
     if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
         return Err(scram_unparsed());
@@ -1497,6 +1553,7 @@ fn no_password() -> Error {
 
 /// The SASL mechanisms an `AuthenticationSASL` offers: names, each ended by
 /// a zero byte, the list by an empty one.
+#[deny(clippy::arithmetic_side_effects)]
 fn mechanisms(body: &[u8]) -> Vec<String> {
     body.split(|&b| b == 0)
         .take_while(|m| !m.is_empty())
@@ -1831,6 +1888,7 @@ impl Client {
     /// bytes besides its text, where a null one costs the server 4, so a
     /// gigabyte of nulls was six of memory, and rows were kept with no
     /// bound at all. Past either the answer is refused in words, not cut.
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn query(&mut self, sql: &str) -> Result<QueryResult> {
         self.send_query(sql)?;
         let mut out = QueryResult::default();
@@ -1842,7 +1900,11 @@ impl Client {
                 b'T' => out.columns = row_description(&m)?,
                 b'D' => {
                     let row = data_row(&m)?;
-                    kept = kept.saturating_add(24 + 24 * row.len() + m.body.len());
+                    // A row's cells a `u16`'s count (`be_count`), and its
+                    // body `MAX_MESSAGE` at most (`proto::read_message`).
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let size = 24 + 24 * row.len() + m.body.len();
+                    kept = kept.saturating_add(size);
                     if out.rows.len() >= QUERY_ROWS || kept > MAX_MESSAGE {
                         return Err(Error::Query(format!(
                             "postgres: a query's answer past {QUERY_ROWS} rows or \
@@ -1958,6 +2020,7 @@ pub fn lsn_text(lsn: u64) -> String {
 }
 
 /// The other way round; `None` when it is not one.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn parse_lsn(s: &str) -> Option<u64> {
     let (hi, lo) = s.trim().split_once('/')?;
     let hi = u32::from_str_radix(hi, 16).ok()?;
@@ -1999,6 +2062,7 @@ impl WalStream {
     /// The wait is never a read that can time out halfway through a
     /// message, which would leave the rest of it to be taken for the start
     /// of the next one (`Conn::readable`).
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn next(&mut self, wait: Duration) -> Result<Option<Wal>> {
         if self.client.stream.buffer().is_empty() {
             match self.client.stream.get_mut().readable(wait) {
@@ -2233,11 +2297,15 @@ impl Write for Until<'_> {
 }
 
 /// The body of a `CopyData` on a replication stream.
+#[deny(clippy::arithmetic_side_effects)]
 fn wal_message(b: &[u8]) -> Result<Wal> {
     let short = || Error::Corrupt("postgres: short replication message".into());
     let u64_at = |at: usize| -> Result<u64> {
-        let bytes = b.get(at..at + 8).ok_or_else(short)?;
-        Ok(u64::from_be_bytes(bytes.try_into().map_err(|_| short())?))
+        let bytes = b
+            .get(at..)
+            .and_then(|b| b.first_chunk())
+            .ok_or_else(short)?;
+        Ok(u64::from_be_bytes(*bytes))
     };
     match b.first() {
         // 'w', start (8), end (8), send time (8), data
@@ -2315,6 +2383,7 @@ impl CopyOut {
     /// it. The server's silence past [`TIMEOUT`] is an error too, as a
     /// read's timeout was. A line longer than [`MAX_MESSAGE`] is refused,
     /// where it was kept growing for as long as the server sent no newline.
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn next_line_until(&mut self, stop: &AtomicBool) -> Result<Option<Vec<u8>>> {
         let too_long = |limit: usize| {
             Error::Corrupt(format!(
@@ -2324,18 +2393,37 @@ impl CopyOut {
         loop {
             let unseen = &self.buf[self.scanned..];
             if let Some(i) = unseen.iter().position(|&b| b == b'\n') {
-                self.looked += i as u64 + 1;
+                // A tally of the bytes that came, each looked at once:
+                // 2^64 of them never come.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.looked += i as u64 + 1;
+                }
+                // A place in the buffer past `scanned`.
+                #[allow(clippy::arithmetic_side_effects)]
                 let end = self.scanned + i;
+                // `pos` is at most `scanned`, which `end` is past.
+                #[allow(clippy::arithmetic_side_effects)]
                 if end - self.pos > self.limit {
                     return Err(too_long(self.limit));
                 }
                 let line = self.buf[self.pos..end].to_vec();
-                self.pos = end + 1;
+                // Past the newline at `end`: at most the buffer's length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.pos = end + 1;
+                }
                 self.scanned = self.pos;
                 return Ok(Some(line));
             }
-            self.looked += unseen.len() as u64;
+            // A tally of the bytes that came, as above.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.looked += unseen.len() as u64;
+            }
             self.scanned = self.buf.len();
+            // `pos` is at most the buffer's length.
+            #[allow(clippy::arithmetic_side_effects)]
             if self.buf.len() - self.pos > self.limit {
                 return Err(too_long(self.limit));
             }
@@ -2350,7 +2438,11 @@ impl CopyOut {
             }
             if self.pos > 0 {
                 self.buf.drain(..self.pos);
-                self.scanned -= self.pos;
+                // `pos` is at most `scanned`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.scanned -= self.pos;
+                }
                 self.pos = 0;
             }
             let m = self.watched(stop)?;
@@ -2372,6 +2464,7 @@ impl CopyOut {
     }
 
     /// The next message, read through [`Watched`].
+    #[deny(clippy::arithmetic_side_effects)]
     fn watched(&mut self, stop: &AtomicBool) -> Result<Message> {
         let mut r = Watched {
             stream: &mut self.client.stream,
@@ -2461,6 +2554,20 @@ impl Read for Watched<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// What SCRAM's keys held as [`Scram::last`] wiped them, on a test's
+        /// thread.
+        static LEFT: RefCell<Vec<[u8; 32]>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Notes what each of SCRAM's keys holds where [`Scram::last`] wiped
+    /// it: each is a `[u8; 32]` on the stack, no block an allocator takes
+    /// back, and no test may read a frame once its function returned.
+    pub(super) fn left(keys: &[&[u8; 32]]) {
+        let _ = LEFT.try_with(|l| l.borrow_mut().extend(keys.iter().map(|k| **k)));
+    }
 
     /// A connection string read with no variable of libpq's, whatever this
     /// process's environment exports.
@@ -2811,6 +2918,25 @@ mod tests {
         }
     }
 
+    /// A cell or a column whose bytes run past the body -- a cell of
+    /// `i32::MAX` bytes with 3 of them, a column with 17 of the 18 bytes
+    /// after its name -- is the message's error: its place is read with no
+    /// sum, and the body's bytes are what it is held to.
+    #[test]
+    fn a_cell_or_a_column_past_the_body_is_an_error() {
+        let short = |e: Error| matches!(e, Error::Corrupt(_));
+        let mut body = 1i16.to_be_bytes().to_vec();
+        body.extend_from_slice(&i32::MAX.to_be_bytes());
+        body.extend_from_slice(b"abc");
+        assert!(short(data_row(&Message { tag: b'D', body }).unwrap_err()));
+        let mut body = 1i16.to_be_bytes().to_vec();
+        put_cstr(&mut body, "embed");
+        body.extend_from_slice(&[0; 17]);
+        assert!(short(
+            row_description(&Message { tag: b'T', body }).unwrap_err()
+        ));
+    }
+
     #[test]
     fn replication_messages_are_parsed() {
         let mut w = vec![b'w'];
@@ -2972,6 +3098,25 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.to_string().contains("invalid SCRAM"), "{e}");
+    }
+
+    /// SCRAM's salted password, client key and server key -- the first two
+    /// sign in as the password does, the last passes for the server -- are
+    /// wiped once the client-final message and the signature to expect are
+    /// made: each noted zero as its wipe ran ([`left`]), against RFC 7677's
+    /// server half, where a wipe taken out leaves its key in the note. That
+    /// no other copy is left on the stack nothing holds
+    /// (docs/design/security.md#secrets-wiped-from-memory, *Not defended*).
+    #[test]
+    fn scram_wipes_its_keys_once_it_has_the_proof() {
+        LEFT.with(|l| l.borrow_mut().clear());
+        let scram = Scram::new("user", "rOprNGfwEbeRWgbNEkqO");
+        let server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,\
+                            s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
+        scram.last(server_first, "pencil").unwrap();
+        let left = LEFT.with(|l| l.take());
+        assert_eq!(left.len(), 3, "the salted password and two keys");
+        assert!(left.iter().all(|k| *k == [0; 32]), "{left:02x?}");
     }
 
     /// The iteration count a server asks for is SCRAM_MIN_ITERATIONS to

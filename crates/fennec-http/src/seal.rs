@@ -167,6 +167,8 @@ impl Key {
         });
         let key = read.then(|| Key::of(k));
         crypto::wipe(&mut k);
+        #[cfg(test)]
+        crypto::left::note(&[&k]);
         key
     }
 
@@ -859,6 +861,36 @@ mod tests {
         // through no reference where the drop left them.
         let left = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*at).key)) };
         assert_eq!(left, [0; 32]);
+    }
+
+    /// `Key::from_hex` wipes the bytes it read the digits into, once the
+    /// key holds them: noted after the three runs the key's `files` MAC
+    /// wipes as it is made (`crypto::left`), and zero, where a wipe taken
+    /// out leaves the key in its note.
+    #[test]
+    fn a_key_read_from_hex_wipes_the_bytes_it_read() {
+        let text = "8f0c5e2a91d4b7360c1fe2a95b8d4c73e1a06f9d2b45c8e7a3f1d06b9c4e2a51";
+        let mut read = None;
+        let noted = crypto::left::noted(|| read = Key::from_hex(text));
+        assert_eq!(read.map(|k| k.raw.to_vec()), Some(hex(text)));
+        assert_eq!(noted.len(), 4, "the MAC key's three runs, the bytes");
+        assert!(noted.iter().flatten().all(|b| *b == 0), "{noted:02x?}");
+    }
+
+    /// `Key::generate` -- `fennec key` -- wipes the random bytes it wrote
+    /// the key's hex from: no block of bytes let go while it ran holds
+    /// them (`crypto::freed`), the system's randomness given
+    /// (`crypto::given_randomness`) so the key is known before it is made.
+    #[test]
+    fn a_generated_key_wipes_the_random_bytes_it_was_made_of() {
+        const DRAWN: [u8; 32] = *b"the system's randomness, given..";
+        let mut made = None;
+        let found = crypto::given_randomness(DRAWN, || {
+            crypto::freed::holding(&DRAWN, || made = Key::generate())
+        });
+        // The key is the bytes given: the look sought the bytes it held.
+        assert_eq!(made.as_deref().map(hex), Some(DRAWN.to_vec()));
+        assert_eq!(found, 0, "a block let go holding the key's bytes");
     }
 
     fn hex(s: &str) -> Vec<u8> {

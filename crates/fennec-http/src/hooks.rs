@@ -1897,6 +1897,59 @@ mod tests {
         assert_eq!(h.get("stripe").unwrap().secrets, 1);
     }
 
+    /// The stand-in key's seed, the system's randomness, is wiped once the
+    /// key is made of it: no block of bytes let go while it is made holds
+    /// the seed (`crypto::freed`), the randomness given
+    /// (`crypto::given_randomness`) so that the seed is known.
+    #[test]
+    fn the_stand_ins_seed_is_wiped_once_its_key_is_made() {
+        const SEED: [u8; 32] = *b"a stand-in's seed, as it's given";
+        let mut made = None;
+        let found = crate::crypto::given_randomness(SEED, || {
+            crate::crypto::freed::holding(&SEED, || made = stand_in().ok())
+        });
+        // The key is the seed's: the look sought what it was made of.
+        let mac = |k: &HmacKey| k.mac(&[b"an event"]);
+        assert_eq!(made.as_ref().map(mac), Some(mac(&HmacKey::new(&SEED))));
+        assert_eq!(found, 0, "a block let go holding the stand-in's seed");
+    }
+
+    /// A hook's secret file's bytes are wiped once the hook's key is made
+    /// of them: no block of bytes let go as the hook is made holds the text
+    /// the file gave (`crypto::freed`).
+    #[test]
+    fn a_hooks_secret_file_is_wiped_once_its_key_is_made() {
+        // A secret of this case's own: the cases run at once, and a look
+        // finds a block another lets go as well.
+        let secret = format!(
+            "whsec_{}",
+            crate::crypto::b64_encode(b"a hook's secret file, its own text")
+        );
+        let stand_in = HmacKey::new(b"stand-in");
+        let file = |_: &str| Ok(secret.as_bytes().to_vec());
+        let found = crate::crypto::freed::holding(secret.as_bytes(), || {
+            let words = ["h", "standard", "/run/secret"];
+            drop(hook_of(&words, &[], &file, CEILING, &stand_in, false).unwrap());
+        });
+        assert_eq!(found, 0, "a block let go holding the secret file's text");
+    }
+
+    /// A `standard` hook's key, decoded from the base64 after `whsec_`, is
+    /// wiped once the hook's MAC key is made of it: no block of bytes let
+    /// go as the hook is made holds the decoded key (`crypto::freed`).
+    #[test]
+    fn a_hooks_whsec_key_is_wiped_once_its_mac_key_is_made() {
+        const KEY: &[u8] = b"a standard hook's own key, decoded";
+        let secret = format!("whsec_{}", crate::crypto::b64_encode(KEY));
+        let stand_in = HmacKey::new(b"stand-in");
+        let file = |_: &str| Ok(secret.as_bytes().to_vec());
+        let found = crate::crypto::freed::holding(KEY, || {
+            let words = ["h", "standard", "/run/secret"];
+            drop(hook_of(&words, &[], &file, CEILING, &stand_in, false).unwrap());
+        });
+        assert_eq!(found, 0, "a block let go holding the decoded key");
+    }
+
     /// A `v0` or a `v1a` signature alone is no `v1`; nine are refused.
     #[test]
     fn only_v1_is_read_and_eight_at_most() {

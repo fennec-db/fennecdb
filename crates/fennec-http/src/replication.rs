@@ -1085,6 +1085,7 @@ impl Feed {
     /// flush: no record a follower applied is durable, so sendable, before
     /// its time is its primary's. After the apply, never in `push`: a
     /// primary's write runs the code it ran before.
+    #[deny(clippy::arithmetic_side_effects)]
     pub(crate) fn sent_times(&self, first: u64, landed: Option<usize>, times: &[u64]) {
         let mut g = lock(&self.ring);
         let r = &mut *g;
@@ -1093,8 +1094,18 @@ impl Feed {
         let (mut held, mut start) = (0, None);
         for c in r.chunks.iter().rev() {
             let k = c.lasts.partition_point(|&l| l < first);
-            held += c.lasts.len() - k;
-            start = Some(if k > 0 { c.lasts[k - 1] + 1 } else { c.first });
+            // `k` is at most the records the chunk holds, and `held` counts
+            // records the ring holds: at most `isize::MAX`.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                held += c.lasts.len() - k;
+            }
+            // `k` is above 0, and a write's change number is never
+            // `u64::MAX`, which leaves the next write none
+            // (`engine::numbered`).
+            #[allow(clippy::arithmetic_side_effects)]
+            let starts = if k > 0 { c.lasts[k - 1] + 1 } else { c.first };
+            start = Some(starts);
             if k > 0 {
                 break;
             }
@@ -1117,9 +1128,18 @@ impl Feed {
                 let last = c.lasts[k];
                 debug_assert!(last > durable, "write {last} was sendable before its time");
                 if last > durable {
-                    c.times[k] = times[top - 1 - j];
+                    // `j` is below `held`, which is at most `top`: tested
+                    // above.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        c.times[k] = times[top - 1 - j];
+                    }
                 }
-                j += 1;
+                // Below `held`, tested above.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    j += 1;
+                }
             }
         }
     }
@@ -1143,12 +1163,18 @@ impl Feed {
     }
 
     /// Whether every write after `cursor` is still kept.
+    #[deny(clippy::arithmetic_side_effects)]
     pub(crate) fn serves(&self, cursor: u64) -> bool {
         let r = lock(&self.ring);
-        cursor == r.seq || cursor < r.seq && r.chunks.front().is_some_and(|c| c.first <= cursor + 1)
+        // A reader's word, added to only below the ring's last change.
+        #[allow(clippy::arithmetic_side_effects)]
+        let kept = cursor == r.seq
+            || cursor < r.seq && r.chunks.front().is_some_and(|c| c.first <= cursor + 1);
+        kept
     }
 
     /// The durable records after `cursor`, up to about `max` bytes.
+    #[deny(clippy::arithmetic_side_effects)]
     pub(crate) fn next(&self, cursor: u64, epoch: u64, max: usize) -> Next {
         let r = lock(&self.ring);
         if r.closed {
@@ -1160,6 +1186,8 @@ impl Feed {
         if cursor >= r.durable {
             return Next::Nothing;
         }
+        // Below the ring's last durable change, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
         let first = cursor + 1;
         let Some(at) = r
             .chunks
@@ -1173,6 +1201,9 @@ impl Feed {
         // whole; it takes an image.
         let c = &r.chunks[at];
         let k0 = c.lasts.partition_point(|&l| l < first);
+        // `k0` is above 0, and a write's change number is never `u64::MAX`
+        // (`engine::numbered`).
+        #[allow(clippy::arithmetic_side_effects)]
         let starts = if k0 == 0 {
             c.first
         } else {
@@ -1187,15 +1218,24 @@ impl Feed {
         'chunks: for (i, c) in r.chunks.iter().enumerate().skip(at) {
             let mut k = if i == at { k0 } else { 0 };
             while k < c.ends.len() && c.lasts[k] <= r.durable {
+                // `k` is above 0.
+                #[allow(clippy::arithmetic_side_effects)]
                 let start = if k == 0 { 0 } else { c.ends[k - 1] };
                 let end = c.ends[k];
+                // A record's ends run up, and `out` and the chunk's bytes
+                // are each at most `isize::MAX`.
+                #[allow(clippy::arithmetic_side_effects)]
                 if !out.is_empty() && out.len() + (end - start) > max {
                     break 'chunks;
                 }
                 out.extend_from_slice(&c.data[start..end]);
                 times.push(c.times[k]);
                 last = c.lasts[k];
-                k += 1;
+                // Below the chunk's records, tested above.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    k += 1;
+                }
             }
             if k < c.ends.len() {
                 break;
@@ -1212,6 +1252,7 @@ impl Feed {
     /// holding the write after it, which a cursor inside a block's record
     /// starts before -- the reader passes over what it has had -- where a
     /// replica is sent an image. `Behind` names the first write kept.
+    #[deny(clippy::arithmetic_side_effects)]
     pub(crate) fn changes_after(&self, cursor: u64, max: usize) -> Tail {
         let r = lock(&self.ring);
         if r.closed {
@@ -1223,7 +1264,12 @@ impl Feed {
         if cursor >= r.durable {
             return Tail::Nothing;
         }
+        // Below the ring's last durable change, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
         let first = cursor + 1;
+        // The ring's last change number is never `u64::MAX`, which leaves
+        // the next write none (`engine::numbered`).
+        #[allow(clippy::arithmetic_side_effects)]
         let oldest = r.chunks.front().map_or(r.seq + 1, |c| c.first);
         if first < oldest {
             return Tail::Behind(oldest);
@@ -1252,8 +1298,15 @@ impl Feed {
                     break 'chunks;
                 }
                 if bytes.is_empty() {
-                    *from = if k == 0 { c.first } else { c.lasts[k - 1] + 1 };
+                    // `k` is above 0, and a write's change number is never
+                    // `u64::MAX`.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        *from = if k == 0 { c.first } else { c.lasts[k - 1] + 1 };
+                    }
                 }
+                // `k` is above 0.
+                #[allow(clippy::arithmetic_side_effects)]
                 let start = if k == 0 { 0 } else { c.ends[k - 1] };
                 bytes.extend_from_slice(&c.data[start..c.ends[k]]);
                 lasts.push(c.lasts[k]);
@@ -1349,6 +1402,7 @@ impl Feed {
     /// applies a record whole; otherwise from the record holding the write
     /// after it, as `/_changes` reads. Read with no lock held, the file
     /// mapped as far as it is long.
+    #[deny(clippy::arithmetic_side_effects)]
     pub(crate) fn file_tail(&self, cursor: u64, exact: bool) -> Option<FileTail> {
         let f = self.file.get()?;
         let path = &f.path;
@@ -1375,6 +1429,8 @@ impl Feed {
         let from = from
             .filter(|p| tail_before(bytes, p.at.pos) == Some(p.tail))
             .map(|p| p.at);
+        // Below the feed's first change, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
         let at = fennec_core::engine::tail_find_from(bytes, from, cursor + 1).ok()??;
         reached(f, at, bytes, epoch, file_n);
         if exact && at.seq != cursor {
@@ -2798,6 +2854,7 @@ impl Upstream {
 /// Past an answer's head: nothing where it is the stream's 200, the
 /// refusal in its own words otherwise -- `who`'s, 64 KiB of them read at
 /// most, shown as a peer's words are ([`peer_words`]).
+#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn answered(
     r: &mut impl Read,
     status: u16,
@@ -2841,6 +2898,7 @@ pub fn peer_words(bytes: &[u8]) -> String {
 /// node's refusal whole, whose sentence runs past [`SHOWN`] to what an
 /// operator does about it -- cut at 200, a failover's refusal of a copy of
 /// another lineage lost its last 113 bytes and the `force` it names.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn peer_words_within(bytes: &[u8], most: usize) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut chars = text.chars();
@@ -2972,6 +3030,7 @@ impl Receiver {
         Arc::clone(&self.conn)
     }
 
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn receive(&mut self) -> io::Result<Message> {
         let (tag, len) = kind_head(&mut self.r, primary_sends)?;
         if tag == b'I' {
@@ -3010,6 +3069,7 @@ pub(crate) fn take_image(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> io:
 /// Over a `dyn Read`, one type of its own whatever the stream: as a `dyn
 /// Read` for the check, each type copying from was a reader's every
 /// method made again, some 2.5 KB of fennec-server's code a type.
+#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::Result<()>, u64) {
     /// The stream, the image's `left` bytes of it alone, copied into
     /// `out` as they are read; `ended` where it ran out before them.
@@ -3030,7 +3090,11 @@ pub(crate) fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::
                 self.ended = true;
                 return Ok(0);
             }
-            self.left -= n as u64;
+            // A read fills `most` bytes at the most, which is at most `left`.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.left -= n as u64;
+            }
             self.out.write_all(&buf[..n])?;
             Ok(n)
         }
@@ -3046,7 +3110,9 @@ pub(crate) fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::
     let left = copied.left;
     if copied.ended {
         // Taken slower than a sender holds an image to, the cut is said to
-        // be its end ([`Pace`]), which the sender's log says too.
+        // be its end ([`Pace`]), which the sender's log says too. `left`
+        // only went down from `len`.
+        #[allow(clippy::arithmetic_side_effects)]
         let (got, took) = (len - left, began.elapsed());
         let mut words = format!("an image cut short of its {len} bytes");
         if !Pace::kept(got, took) {
@@ -3069,6 +3135,7 @@ pub(crate) fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::
 
 /// An image's `len` bytes off `r`, read and let go of: a stream read for
 /// its messages alone ([`read_answer`] with no copy).
+#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn passed_over(r: &mut impl Read, len: u64) -> io::Result<()> {
     if io::copy(&mut r.take(len), &mut io::sink())? < len {
         return Err(io::Error::new(
@@ -3097,6 +3164,7 @@ enum Arrived {
 /// as it drops. A copy whose sink has no file takes it in memory, grown as
 /// it comes: the fuzzer's, and a test's -- a server's copy is a file's, a
 /// tenant's too.
+#[deny(clippy::arithmetic_side_effects)]
 fn arrived(
     r: &mut dyn Read,
     len: u64,
@@ -3127,6 +3195,7 @@ fn arrived(
 
 /// A primary's message, from its kind and its body: a replica's, an
 /// archiver's and a backup's reading alike.
+#[deny(clippy::arithmetic_side_effects)]
 fn decode(tag: u8, body: Vec<u8>) -> io::Result<Message> {
     let bad = || io::Error::other("the primary sent a message it should not");
     Ok(match tag {
@@ -3195,6 +3264,7 @@ fn decode(tag: u8, body: Vec<u8>) -> io::Result<Message> {
 /// which hands it what a stand-in at a primary's address could send, and a
 /// copy mapped as a server's is.
 #[doc(hidden)]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn read_answer(r: &mut impl BufRead, copy: Option<&mut Database>) -> (usize, io::Error) {
     let mut n = 0;
     match read_each(r, &mut n, copy) {
@@ -3203,6 +3273,7 @@ pub fn read_answer(r: &mut impl BufRead, copy: Option<&mut Database>) -> (usize,
     }
 }
 
+#[deny(clippy::arithmetic_side_effects)]
 fn read_each(
     r: &mut impl BufRead,
     n: &mut usize,
@@ -3216,7 +3287,12 @@ fn read_each(
         if tag == b'I' {
             let Some(copy) = copy.as_deref_mut() else {
                 passed_over(r, len)?;
-                *n += 1;
+                // One a message read, its 9-byte head at least: 2^64 of
+                // them are more bytes than a stream carries.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    *n += 1;
+                }
                 continue;
             };
             let Some((seq, lineage)) = promised.take() else {
@@ -3225,14 +3301,22 @@ fn read_each(
                 ));
             };
             let image = arrived(r, len, &lineage, copy.image_side())?;
-            *n += 1;
+            // One a message read, as above.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *n += 1;
+            }
             let fresh = loaded(image, copy.is_mapped(), seq)?;
             fresh.adopt_by(copy).map_err(io::Error::other)?;
             copy.follow(lineage).map_err(io::Error::other)?;
             continue;
         }
         let message = decode(tag, kind_body(r, tag, len)?)?;
-        *n += 1;
+        // One a message read, as above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *n += 1;
+        }
         if copy.is_none() {
             continue;
         }
@@ -3433,6 +3517,8 @@ struct Lag {
     span: u64,
 }
 
+// Every stamp here is the primary's word, read off its stream.
+#[deny(clippy::arithmetic_side_effects)]
 impl Lag {
     /// A new connection's hello, read at `heard` by this clock before any
     /// image, stamped `stamp` by the primary's, and taken in at `now`, an
@@ -3465,7 +3551,11 @@ impl Lag {
             false => least(self.floor, self.before),
         };
         self.stale = self.before.is_some();
-        self.floor = Some(heard as i128 - stamp as i128);
+        // Two `u64`s apart: an `i128` holds it.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.floor = Some(heard as i128 - stamp as i128);
+        }
         self.samples = 1;
         self.span = heard;
         self.owed = None;
@@ -3526,6 +3616,8 @@ impl Lag {
     /// two samples after it are held -- a stream busy since has sent none,
     /// and a clock stepped meanwhile is followed at the second.
     fn side_by_side(&mut self, at: u64, stamp: u64) {
+        // Two `u64`s apart: an `i128` holds it.
+        #[allow(clippy::arithmetic_side_effects)]
         let across = at as i128 - stamp as i128;
         let since = at.abs_diff(self.span);
         if self.floor.is_none() || since >= SKEW_SPAN_MS {
@@ -3536,7 +3628,11 @@ impl Lag {
             (self.floor, self.samples, self.span) = (None, 0, at);
         }
         self.floor = least(self.floor, Some(across));
-        self.samples = (self.samples + 1).min(2);
+        // At most 2: no place sets it higher.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.samples = (self.samples + 1).min(2);
+        }
         if self.stale && self.samples == 2 {
             (self.before, self.stale) = (None, false);
         }
@@ -3548,7 +3644,11 @@ impl Lag {
         let Some(floor) = least(self.floor, self.before) else {
             return 0;
         };
-        (at as i128 - floor - self.current as i128).clamp(0, u64::MAX as i128) as u64
+        // `floor` is two `u64`s apart, and the sum three `u64`s at the most
+        // apart: an `i128` holds it.
+        #[allow(clippy::arithmetic_side_effects)]
+        let age = (at as i128 - floor - self.current as i128).clamp(0, u64::MAX as i128) as u64;
+        age
     }
 
     /// The lag at `at`, `quiet` since the stream was last heard: as the
@@ -3761,6 +3861,7 @@ impl Follower {
         }
     }
 
+    #[deny(clippy::arithmetic_side_effects)]
     fn session(&self, force_image: &mut bool) -> io::Result<()> {
         let (since, history) = {
             let g = self.db.read().unwrap_or_else(|e| e.into_inner());
@@ -3859,7 +3960,12 @@ impl Follower {
                 feed.set_lineage(&g.history().lineage);
                 feed.start(g.change_seq());
             }
-            lock(&self.state).images += 1;
+            // One an image taken, each its head and its bytes read: 2^64 of
+            // them never come.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                lock(&self.state).images += 1;
+            }
             *force_image = false;
         } else {
             let _changing = Changing(&self.db, "took its primary's history");
@@ -3919,6 +4025,10 @@ impl Follower {
                     // the times, the flush, the fsync -- fails the copy.
                     let _changing = Changing(&self.db, "landed its primary's writes");
                     let mut g = crate::held::write(&self.db);
+                    // The copy's change counter is never `u64::MAX`: an open
+                    // refuses it, and a write that would leave it there
+                    // (`engine::numbered`).
+                    #[allow(clippy::arithmetic_side_effects)]
                     if first != g.change_seq() + 1 {
                         *force_image = true;
                         return Err(io::Error::other(format!(
@@ -4195,6 +4305,7 @@ impl Heard {
 /// before it replaces anything, where a `debug_assert` stood, a panic in a
 /// debug build that a peer's bytes reached. The follower's path and the
 /// `stream` fuzz target's ([`read_answer`]).
+#[deny(clippy::arithmetic_side_effects)]
 fn loaded(image: Arrived, mapped: bool, seq: u64) -> io::Result<Loaded> {
     let loaded = match image {
         Arrived::Side(mut side) => {
@@ -4288,6 +4399,7 @@ pub(crate) fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
 /// its newline came: a stand-in sending a line with no end grew a
 /// replica's memory with every byte, for as long as it sent one in each
 /// `SILENCE`.
+#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn read_head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>)> {
     use crate::http::{Line, MAX_HEADER_BYTES};
     let mut left = MAX_HEADER_BYTES;
@@ -4374,6 +4486,7 @@ pub(crate) fn read_message(r: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
 /// with every tenant it holds, `fennec archive` and `fennec backup`, which
 /// abort on a panic too -- and a stand-in sends what it likes, the length
 /// its kind allows.
+#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn read_kind(
     r: &mut impl Read,
     longest: fn(u8) -> Option<u64>,
@@ -4385,6 +4498,7 @@ pub(crate) fn read_kind(
 /// [`read_kind`]'s first half: a message's kind and its length, held to
 /// the bound `longest` gives its kind, its body not read -- an image's,
 /// which is taken as it comes ([`take_image`]).
+#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn kind_head(
     r: &mut impl Read,
     longest: fn(u8) -> Option<u64>,
@@ -4408,6 +4522,7 @@ pub(crate) fn kind_head(
 
 /// [`read_kind`]'s second half: the body of a `tag` message of `len` bytes,
 /// read into memory as it comes.
+#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn kind_body(r: &mut impl Read, tag: u8, len: u64) -> io::Result<Vec<u8>> {
     let kind = tag as char;
     let cut = |e: io::Error| match e.kind() {
@@ -4436,8 +4551,13 @@ pub(crate) fn kind_body(r: &mut impl Read, tag: u8, len: u64) -> io::Result<Vec<
 /// `body` made `to` bytes long, zeroed past what it held, the allocator
 /// asked for no more than that and its refusal an error in words: a
 /// `kind` message of `len` bytes, and the bytes asked for.
+#[deny(clippy::arithmetic_side_effects)]
 fn grown(body: &mut Vec<u8>, to: usize, kind: char, len: usize) -> io::Result<()> {
-    body.try_reserve_exact(to - body.len()).map_err(|_| {
+    // `kind_body` grows `body` and never shrinks it: `to` is at least its
+    // length.
+    #[allow(clippy::arithmetic_side_effects)]
+    let more = to - body.len();
+    body.try_reserve_exact(more).map_err(|_| {
         io::Error::new(
             io::ErrorKind::OutOfMemory,
             format!(
@@ -4450,6 +4570,11 @@ fn grown(body: &mut Vec<u8>, to: usize, kind: char, len: usize) -> io::Result<()
     Ok(())
 }
 
+/// The eight bytes at `at`, which the caller found `b` holds.
+// A place with 8 bytes past it in a slice: below `isize::MAX`. Taken as
+// `b[at..].first_chunk()`, the sum's way out, it was two instructions more
+// a call on x86_64, and `decode` two more a message.
+#[allow(clippy::arithmetic_side_effects)]
 pub(crate) fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
