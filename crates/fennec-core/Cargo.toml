@@ -81,6 +81,10 @@ collate = []
 # `statements` turns this on, and the server, the shell and the native
 # library name that.
 statements = []
+# The fuzzer's ways in that would move the code beside them (`tz::asked`),
+# named by crates/fennec-fuzz alone, so that no binary anyone ships is built
+# with them: a build of one package takes only its own features.
+fuzz = []
 
 [[test]]
 name = "all"

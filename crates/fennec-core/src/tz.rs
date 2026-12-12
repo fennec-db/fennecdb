@@ -601,6 +601,13 @@ pub fn add_chunk(b: &[u8]) -> bool {
 /// whose clock reads the time, and the start of a quarter hour's, an
 /// hour's, a day's, a week's, a month's and a year's bucket. `None` where
 /// the table holds no zone of that name; what each answers otherwise.
+///
+/// Built for the fuzzer alone (the `fuzz` feature): beside them it is a
+/// second caller of what `zone_of` and `bucket` inline, each their one
+/// caller -- `Table::find`, `Zone::first_at_or_after` -- and the compiler
+/// made each a call of its own, natively and in the browser module (168
+/// bytes); pinned inline, the helpers they inline moved out in turn.
+#[cfg(feature = "fuzz")]
 #[doc(hidden)]
 pub fn asked(table: &[u8], name: &str, times: &[i64]) -> Option<Vec<i64>> {
     const MINUTE: i64 = 60_000;

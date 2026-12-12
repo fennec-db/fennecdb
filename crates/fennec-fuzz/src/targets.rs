@@ -113,7 +113,9 @@ pub static TARGETS: &[Target] = &[
         name: "tz",
         about: "fennec_core::tz: the zone table the browser module is handed by the page (add_chunk) read, a zone found by its name, and asked at three times and both ends of an i64 what bucket and a schedule ask: its offset, the stretch of one offset around the time, the first instant reading it, and a quarter hour's, an hour's, a day's, a week's, a month's and a year's bucket",
         max_len: 64 << 10,
-        smoke: 100_000,
+        // The median of the other ten's CPU time under ASan on a Mac in one
+        // run, 16.7 s; 200 000 took 19.6 s there (docs/design/conventions.md).
+        smoke: 200_000,
         seeds: tz_seeds,
         dictionary: TZ_TOKENS,
         run: tz,

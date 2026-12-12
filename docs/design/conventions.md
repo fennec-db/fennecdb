@@ -872,6 +872,8 @@ every Mac, not on both -- and the counts were set from CI's runner, about
 30 s each under ASan; `certificate`'s, 300 000, from its CPU time under ASan
 on a Mac beside the six's own smokes in the same run (19.8 s, where theirs
 took 13.2 to 29.5 s, 20.2 at the median), until CI's smoke says its own;
+`tz`'s, 200 000, likewise from the other ten's in one run at a load near 3
+(6.2 to 36.4 s, 16.7 at the median; its 200 000 took 19.6 s);
 `stream`'s from a plain build's CPU time beside
 `http`'s (3.9 s for 120 000 runs of each on a Mac), then measured under
 ASan on the pinned nightly once it adopted the images it accepts: 34.8 s
@@ -1377,9 +1379,23 @@ The browser module (`cargo build -p fennec-wasm --target
 wasm32-unknown-unknown --profile wasm`, as `make wasm`) is 878 259 bytes
 against main's 878 103, `gzip -9` +48 and `brotli -q 11` +111: `far` 129
 bytes, `zone_of` 56 and `When::instant` 38 more, `read` 59 and `exact` 18
-fewer (`clinger` is native alone). Left: the zone table has no fuzz
-target, the native one built in and the browser's fetched from the page's
-own server, as `tools/tz/gen.py` wrote it.
+fewer (`clinger` is native alone). Its fuzz target, `tz`, came after
+([fuzzing](#fuzzing)): its seeds reach the three checked sums, a rule's
+start 2^62 seconds on, a transition 2^63 - 1 seconds on and the times kept
+from near `i64::MAX`, each read as no zone, and every run asks both ends of
+an `i64`, where a rule's change is `PAST`. Eleven minutes of it under ASan
+on the Makefile's `FUZZ_NIGHTLY` (`fennec-fuzz run tz --seconds 660`, on a
+Mac beside builds and tests, at a load of 6 to 18: 3 342 283 runs, 352
+inputs kept, 1 760 edges) found nothing. Its way in, `tz::asked`, is built for the fuzzer
+alone, behind fennec-core's `fuzz` feature: compiled beside `zone_of` and
+`bucket` it was a second caller of `Table::find` and
+`Zone::first_at_or_after`, which they inline as their one caller's, and
+the compiler made each a call, natively and in the browser module (168
+bytes); pinned inline, `Table::zone`, then `Table::rule`, moved out in
+turn. A package's build takes only its own features, and fennec-fuzz
+alone names it: built without it, fennec-core's release assembly is,
+function for function, what it was before `asked` (aarch64 and x86_64),
+and the browser module the same bytes.
 
 The graph record's reader, the times file and a sparse vector's text took
 their deny in a pull request of their own (84 sites). In `vector.rs` each
