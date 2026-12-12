@@ -749,6 +749,280 @@ fn a_restore_or_a_backup_never_writes_over_a_database_unasked() {
     assert_eq!(verify.status.code(), Some(2), "{}", text(&verify.stderr));
 }
 
+/// Every name under `dir`, a subdirectory's as `sub/name`, sorted.
+#[cfg(any(feature = "backup", feature = "import"))]
+fn listed(dir: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut todo = vec![PathBuf::new()];
+    while let Some(sub) = todo.pop() {
+        for e in std::fs::read_dir(dir.join(&sub)).unwrap() {
+            let e = e.unwrap();
+            let name = sub.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                todo.push(name.clone());
+            }
+            names.push(name.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    names.sort();
+    names
+}
+
+/// A backup, a restore and an import into a name with nothing at it ask
+/// their source first, and take the name's lock only once nothing there
+/// refused them: a source that refuses -- a primary not there, an archive
+/// with no image or without the change or the moment asked for, a sealed
+/// backup that does not open, a tenant's line with no image, a SQLite file
+/// or a PostgreSQL not there -- leaves the directory as it found it. Taken
+/// first, the lock made `<file>.lock` beside no file each time, and a lock
+/// file is never removed: removed, a process that opened it before the
+/// removal and locked it after would hold a lock no later opener sees
+/// (docs/design/engine.md#single-writer).
+#[cfg(any(feature = "backup", feature = "import"))]
+#[test]
+fn a_write_its_source_refuses_leaves_no_lock_file() {
+    let d = Dir::new("source-refused");
+    let mut cases: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut case =
+        |what, args: &[&str]| cases.push((what, args.iter().map(|a| a.to_string()).collect()));
+    #[cfg(feature = "backup")]
+    {
+        let empty = d.file("empty-archive");
+        std::fs::create_dir(&empty).unwrap();
+        // An image at change 2, taken now, and no write after it.
+        let archive = d.file("archive");
+        let mut db = fennec_core::prelude::Database::new();
+        for q in [
+            "create collection notes (body text)",
+            r#"put notes {body: "archived"}"#,
+        ] {
+            db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+        }
+        fennec_http::archive::Archive::with_key(&archive, None)
+            .unwrap()
+            .add_image(db.change_seq(), &db.snapshot())
+            .unwrap();
+        // A sealed file's head and nothing a key opens.
+        let sealed = d.file("sealed.backup");
+        let mut bytes = fennec_http::seal::MAGIC.to_vec();
+        bytes.extend([0u8; 56]);
+        std::fs::write(&sealed, bytes).unwrap();
+        let key = d.file("backup.key");
+        std::fs::write(&key, format!("{}\n", "ab".repeat(32))).unwrap();
+        // A node's root whose one tenant's line holds nothing.
+        let root = d.file("root");
+        std::fs::create_dir_all(Path::new(&root).join("acme")).unwrap();
+        let tenants = d.file("tenants");
+        std::fs::create_dir(&tenants).unwrap();
+        let b = d.file("b.fennec");
+        let r = d.file("r.fennec");
+        case(
+            "a backup from a primary not there",
+            &["backup", "http://127.0.0.1:9", &b, "--token", "t"],
+        );
+        case(
+            "a restore from an archive with no image",
+            &["restore", &empty, &r],
+        );
+        case(
+            "a restore to a change the archive does not hold",
+            &["restore", &archive, &r, "--to-change", "99"],
+        );
+        case(
+            "a restore to a moment before the archive began",
+            &["restore", &archive, &r, "--to", "2000-01-01T00:00:00Z"],
+        );
+        case(
+            "a sealed backup the key does not open",
+            &["restore", &sealed, &r, "--key-file", &key],
+        );
+        case(
+            "a tenant whose line holds no image",
+            &["restore", "--tenants", &root, &tenants],
+        );
+    }
+    #[cfg(feature = "import")]
+    {
+        let i = d.file("i.fennec");
+        let none = d.file("none.sqlite");
+        case(
+            "an import of a SQLite file not there",
+            &["import", &none, "--table", "t", "--file", &i],
+        );
+        case(
+            "an import from a PostgreSQL not there",
+            &[
+                "import",
+                "postgres://u@127.0.0.1:9/db",
+                "--table",
+                "t",
+                "--file",
+                &i,
+            ],
+        );
+    }
+    // Each judged alone: what one left is said, then taken away -- no other
+    // process has this directory -- so the next meets the directory as the
+    // first did.
+    let before = listed(&d.0);
+    let mut left = Vec::new();
+    for (what, args) in &cases {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = fennec(&args);
+        assert_eq!(out.status.code(), Some(1), "{what}: {}", text(&out.stderr));
+        let made: Vec<String> = listed(&d.0)
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .collect();
+        for n in &made {
+            let at = d.0.join(n);
+            let _ = std::fs::remove_file(&at).or_else(|_| std::fs::remove_dir_all(&at));
+        }
+        if !made.is_empty() {
+            left.push(format!("{what}: {made:?}"));
+        }
+    }
+    assert!(left.is_empty(), "left beside no file:\n{}", left.join("\n"));
+}
+
+/// Asked first, the source does not take the lock's place: a name with
+/// nothing at it whose lock another process holds -- here this test's,
+/// as a shell's or an app's open holds it the moment before it makes its
+/// file -- is refused once the source is open, naming the holder, and
+/// nothing is made at it: a restore's, a tenant's in `restore --tenants`,
+/// an import's.
+#[cfg(any(feature = "backup", feature = "import"))]
+#[test]
+fn a_name_held_with_nothing_at_it_is_refused_once_its_source_is_asked() {
+    let d = Dir::new("held-nothing");
+    let me = format!("pid {})", std::process::id());
+    #[cfg(feature = "backup")]
+    {
+        let mut db = fennec_core::prelude::Database::new();
+        for q in [
+            "create collection notes (body text)",
+            r#"put notes {body: "archived"}"#,
+        ] {
+            db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+        }
+        let archive = d.file("archive");
+        fennec_http::archive::Archive::with_key(&archive, None)
+            .unwrap()
+            .add_image(db.change_seq(), &db.snapshot())
+            .unwrap();
+        let r = d.file("r.fennec");
+        let held = fennec_abi::lock::hold(&r).unwrap();
+        refused(&fennec(&["restore", &archive, &r]), &r, &me, "restore");
+        assert!(!Path::new(&r).exists(), "the restore made its file");
+        drop(held);
+
+        let root = d.file("root");
+        fennec_http::archive::Archive::of_tenant(Path::new(&root).join("acme"), None, "acme")
+            .unwrap()
+            .add_image(db.change_seq(), &db.snapshot())
+            .unwrap();
+        let tenants = d.file("tenants");
+        std::fs::create_dir(&tenants).unwrap();
+        let acme = Path::new(&tenants).join("acme.fennec");
+        let held = fennec_abi::lock::hold(&acme).unwrap();
+        let out = fennec(&["restore", "--tenants", &root, &tenants]);
+        let why = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{why}");
+        assert!(why.contains("it is open already"), "{why}");
+        assert!(!acme.exists(), "the tenant's file made");
+        drop(held);
+    }
+    #[cfg(feature = "import")]
+    {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fennec-import/tests/sqlite-files/names.sqlite");
+        let source = source.to_str().unwrap();
+        let i = d.file("i.fennec");
+        let held = fennec_abi::lock::hold(&i).unwrap();
+        let out = fennec(&["import", source, "--table", "comments", "--file", &i]);
+        refused(&out, &i, &me, "import");
+        assert!(!Path::new(&i).exists(), "the import made its file");
+        drop(held);
+        // Let go, the same import writes it.
+        let out = fennec(&["import", source, "--table", "comments", "--file", &i]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    }
+}
+
+/// While a backup into a name with nothing at it asks its primary, it holds
+/// no lock: a shell opens the name meanwhile and writes it, where the
+/// backup's lock refused the shell before. The backup then meets the file
+/// under the lock as one there before -- refused, exit 2 -- and the shell's
+/// database stays as the shell left it, never written over unasked. The
+/// window is the test's: a relay between the backup and its primary holds
+/// the primary's answer until the shell is done.
+#[cfg(feature = "backup")]
+#[test]
+fn a_file_made_while_a_backup_asks_its_primary_is_never_written_over() {
+    let Some(bin) = server_bin() else {
+        eprintln!("passed over: no fennec-server built beside the shell");
+        return;
+    };
+    let d = Dir::new("backup-window");
+    let primary = Server::spawn(
+        &bin,
+        &[
+            "--file",
+            &d.file("primary.fennec"),
+            "--replication-token",
+            "repl",
+        ],
+    );
+    let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let via = format!("http://{}", relay.local_addr().unwrap());
+    let to = primary.addr.clone();
+    let (asked, asking) = std::sync::mpsc::channel();
+    let (go, going) = std::sync::mpsc::channel::<()>();
+    let relayed = std::thread::spawn(move || {
+        let (mut backup, _) = relay.accept().unwrap();
+        let mut server = TcpStream::connect(&to).unwrap();
+        let (mut from, mut into) = (backup.try_clone().unwrap(), server.try_clone().unwrap());
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut into);
+        });
+        asked.send(server.try_clone().unwrap()).unwrap();
+        // The primary's answer, held until the shell is done.
+        going.recv().unwrap();
+        let _ = std::io::copy(&mut server, &mut backup);
+    });
+    let out = d.file("out.fennec");
+    let backup = Command::new(BIN)
+        .args(["backup", &via, &out, "--token", "repl"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let upstream = asking.recv().unwrap();
+    for q in [
+        "create collection notes (body text)",
+        r#"put notes {body: "made meanwhile"}"#,
+    ] {
+        let wrote = fennec(&[&out, "-c", q]);
+        assert_eq!(wrote.status.code(), Some(0), "{q}: {}", text(&wrote.stderr));
+    }
+    let made = std::fs::read(&out).unwrap();
+    go.send(()).unwrap();
+    let done = backup.wait_with_output().unwrap();
+    let why = text(&done.stderr);
+    assert_eq!(done.status.code(), Some(2), "{why}");
+    assert!(why.contains("is there already"), "{why}");
+    assert_eq!(
+        std::fs::read(&out).unwrap(),
+        made,
+        "the shell's file written over"
+    );
+    // The stream the backup left: cut, so the relay ends.
+    let _ = upstream.shutdown(std::net::Shutdown::Both);
+    relayed.join().unwrap();
+    primary.stop();
+}
+
 /// A name a power cut left half swapped -- the database's file gone, side
 /// files beside it -- is met by `restore` and `backup` without `--force` as
 /// the database's open meets it: a swap's image that reads whole is the
