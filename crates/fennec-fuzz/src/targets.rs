@@ -552,6 +552,12 @@ fn fennecql(data: &[u8]) {
     for read in [fennec_ql::parse(&text), fennec_ql::parse_exact(&text)] {
         read.iter().flatten().for_each(trees_held);
     }
+    // A query string's lists, each read from its first token as no
+    // statement is: a `>` there was read at the place before 0
+    // (docs/design/conventions.md#arithmetic).
+    let _ = fennec_ql::parse_select_list(&text);
+    let _ = fennec_ql::parse_group_list(&text);
+    let _ = fennec_ql::parse_facet_list(&text);
 }
 
 /// The database a request is routed over: a collection of each kind of

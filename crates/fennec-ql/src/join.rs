@@ -11,6 +11,15 @@
 //! SQL would have refused it if another table had one too; and the key a
 //! table is read by is its column in `on`, which the engine holds to an
 //! index as a `lookup`'s.
+//!
+//! Every function here reads the tree the parser made of a statement's
+//! `from`, and counts with no sum that can wrap: a table's place below
+//! their count, held to 9, a count of terms each a node of the parser's
+//! tree, or a level within the `room` the parser gives, at most one past
+//! `MAX_EXPR_DEPTH`. Each bound is said beside its sum
+//! (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use fennec_core::query::{
     label_of, CmpOp, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
@@ -138,12 +147,17 @@ impl From {
         };
         let ((ta, ra), (tb, rb)) = (self.owner(a), self.owner(b));
         let (a, b) = ((ra, ta.is_none()), (rb, tb.is_none()));
+        // `x` and `y` are tables' places, below their count.
         let pair = match (ta, tb) {
+            #[allow(clippy::arithmetic_side_effects)]
             (Some(x), Some(y)) if x == j && y + 1 == j => (a, b),
+            #[allow(clippy::arithmetic_side_effects)]
             (Some(x), Some(y)) if y == j && x + 1 == j => (b, a),
             (Some(x), None) if x == j => (a, b),
             (None, Some(y)) if y == j => (b, a),
+            #[allow(clippy::arithmetic_side_effects)]
             (Some(x), None) if x + 1 == j => (b, a),
+            #[allow(clippy::arithmetic_side_effects)]
             (None, Some(y)) if y + 1 == j => (a, b),
             (Some(x), Some(y)) if (x == j) != (y == j) => {
                 return Err(
@@ -196,7 +210,13 @@ fn joined(terms: Vec<Expr>, room: usize) -> Result<Option<Expr>, &'static str> {
     let n = terms.len();
     let mut chain = 0;
     for (i, t) in terms.iter().enumerate() {
-        chain = chain.max(t.depth_within(room + 1) + n - i.max(1));
+        // `room` one past `MAX_EXPR_DEPTH` at most, a depth within one
+        // more, and `n` terms, each a node of the parser's tree: `i` is
+        // below `n`, and `n` past 0 where there is a term.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            chain = chain.max(t.depth_within(room + 1) + n - i.max(1));
+        }
     }
     if chain <= room {
         let mut out = None;
@@ -209,6 +229,8 @@ fn joined(terms: Vec<Expr>, room: usize) -> Result<Option<Expr>, &'static str> {
         return Ok(out);
     }
     match balanced(terms) {
+        // `room` one past `MAX_EXPR_DEPTH` at most.
+        #[allow(clippy::arithmetic_side_effects)]
         Some(e) if e.depth_within(room + 1) > room => Err(TOO_DEEP),
         out => Ok(out),
     }
@@ -280,7 +302,10 @@ pub(crate) fn relate(
     }
     let mut rest = terms(sel.filter.take());
     for j in 1..n {
+        // `j` past 0: the join of table `j`.
+        #[allow(clippy::arithmetic_side_effects)]
         let left = from.joins[j - 1].left;
+        #[allow(clippy::arithmetic_side_effects)]
         let on = match from.joins[j - 1].on.take() {
             Some(e) => terms(Some(e)),
             // A comma: the key is among the `where`'s terms.
@@ -298,6 +323,8 @@ pub(crate) fn relate(
         for t in on {
             if let Some(((child, cb), (parent, pb))) = from.key(&t, j)? {
                 names.push((j, child.clone(), cb));
+                // `j` past 0: the table before it.
+                #[allow(clippy::arithmetic_side_effects)]
                 names.push((j - 1, parent.clone(), pb));
                 keys[j].0.push(child);
                 keys[j].1.push(parent);
@@ -322,6 +349,8 @@ pub(crate) fn relate(
         if keys[j].0.is_empty() {
             return Err(KEY);
         }
+        // `j` a table's place, below their count.
+        #[allow(clippy::arithmetic_side_effects)]
         if left && j + 1 < n && !from.joins[j].left {
             return Err(
                 "an inner JOIN after a LEFT JOIN drops the rows it kept with nulls: \
@@ -344,7 +373,15 @@ pub(crate) fn relate(
             );
         }
         let l = m.trailing_zeros() as usize % 32;
-        if l == 0 || !from.joins[l - 1].left {
+        // The join read in a block of the condition, after the test before
+        // it: the whole test in a `let` before the `if` laid `relate` out
+        // anew on aarch64.
+        if l == 0 || {
+            // `l` past 0, the test before: the join of table `l`.
+            #[allow(clippy::arithmetic_side_effects)]
+            let join = &from.joins[l - 1];
+            !join.left
+        } {
             filters[l].push(t);
             continue;
         }
@@ -600,6 +637,8 @@ fn semi(
     room: usize,
 ) -> Result<Expr, &'static str> {
     // Qualified, so that the driving table's strip places it.
+    // `table` 0 or 1, of the two its callers read.
+    #[allow(clippy::arithmetic_side_effects)]
     let t = &from.tables[1 - table];
     let at = t.alias.as_deref().unwrap_or(&t.collection);
     in_get(
@@ -851,16 +890,20 @@ fn flat(
             from.strip(f, None);
         }
         let (on, parent) = std::mem::take(&mut keys[j]);
-        next = Some(Box::new(Lookup {
-            collection: from.tables[j].collection.clone(),
-            on,
-            parent,
-            project: projects[j].take(),
-            filter,
-            required: !from.joins[j - 1].left,
-            next,
-            ..Lookup::default()
-        }));
+        // `j` past 0: the join of table `j`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            next = Some(Box::new(Lookup {
+                collection: from.tables[j].collection.clone(),
+                on,
+                parent,
+                project: projects[j].take(),
+                filter,
+                required: !from.joins[j - 1].left,
+                next,
+                ..Lookup::default()
+            }));
+        }
     }
     sel.lookup = next.map(|l| *l);
     sel.project = projects[0].take();
