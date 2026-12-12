@@ -181,7 +181,13 @@ where an advisory's day would fail every unrelated change. One that stops
 a release is the owner's to decide -- the dependency moved, or a dated
 entry in the list with its reason -- never `audit` taken out of a `needs:`
 (`tools/test_release_verify.py` holds both graphs, `tools/test_osv_check.py`
-the lines and the step's commands).
+the lines and the step's commands), nor its job let past a step: no
+`continue-on-error` or `if:` on it or a step, each ecosystem's step there
+ending in the line its exit is (`audit_lets_through`). A package npm could
+not resolve is a `not audited` line with npm's reason, and the step reads
+the next before it fails (`--npm-unresolved`; the test runs the step). The
+Go module goes out with its tag, behind the tag's audit: the publish's can
+fail on it but not stop it, and a fix is the next patch's tag.
 
 **[A workflow runs actions pinned by commit, and a job that writes builds
 nothing.](../docs/design/integrations.md#workflows)** Every `uses:` names a
