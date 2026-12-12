@@ -373,8 +373,8 @@ impl Timing {
             return Err(cut());
         }
         *p = body.len();
-        // The op and a part of the body: past `isize::MAX` by no more
-        // than one.
+        // The op's byte and a part of the body, which `isize::MAX`
+        // bounds.
         #[allow(clippy::arithmetic_side_effects)]
         let mut kept = Vec::with_capacity(1 + tail.len());
         kept.push(op);
