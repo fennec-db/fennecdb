@@ -120,7 +120,7 @@ defended](#not-defended).
 | 39 | [Another local user](#another-local-user) | a co-tenant on the host; a second process | `crates/fennec-abi/src/lock.rs::hold`, `crates/fennec-core/src/fs.rs::private`, `crates/fennec-core/src/fs.rs::create_private`, `crates/fennec-core/src/fs.rs::create_like`, `crates/fennec-core/src/fs.rs::create_dir_private`, `crates/fennec-core/src/fs.rs::still_named`, `crates/fennec-http/src/owner_only.rs::restrict`, `tools/file_create_check.py::check` | `crates/fennec-abi/src/lock.rs::another_process_is_refused_while_one_holds_it`, `crates/fennec-abi/src/lock.rs::a_lock_file_is_made_its_owners_alone_or_as_its_database`, `crates/fennec-core/src/fs.rs::files_are_made_their_owners_alone_and_keep_their_mode`, `crates/fennec-core/src/fs.rs::a_link_at_a_side_files_name_is_never_followed`, `crates/fennec-http/tests/modes.rs::files_are_made_their_owners_alone_and_keep_their_mode`, `crates/fennec-cli/tests/lock.rs::what_the_program_makes_is_its_owners_alone_and_keeps_its_mode`, `crates/fennec-http/tests/tenant_hooks.rs::a_tenants_secrets_are_set_listed_and_exported_by_its_admin_alone`, `crates/fennec-cli/tests/tokens.rs::a_new_key_is_its_owner_s_alone` |
 | 40 | [Secrets kept out of logs](#secrets-kept-out-of-logs) | whoever reads the logs or a trace collector | `crates/fennec-http/src/audit.rs::refusal`, `crates/fennec-http/src/audit.rs::hook_refused`, `crates/fennec-http/src/statements.rs::shape` | `crates/fennec-server/tests/hooks.rs::a_stripe_event_is_taken_once_by_its_key`, `crates/fennec-server/tests/hooks.rs::a_short_secret_is_warned_of_and_taken`, `crates/fennec-server/tests/tracing.rs::a_durable_write_is_traced_through_the_lock_the_disk_and_the_replicas`; no test that a refused token's value is never logged |
 | 41 | [The system's randomness](#the-systems-randomness) | anyone predicting or forcing a nonce used twice | `crates/fennec-http/src/crypto.rs::system_random`, `crates/fennec-http/src/crypto/unix.rs::fill`, `crates/fennec-http/src/crypto/windows.rs::fill`, `crates/fennec-http/src/crypto.rs::id_u64` | `crates/fennec-http/src/crypto.rs::no_randomness_refuses_nonces_and_names_ids`, `crates/fennec-http/src/crypto.rs::randomness_needs_no_descriptor`, `crates/fennec-http/src/seal.rs::no_randomness_refuses_a_seal`, `crates/fennec-http/src/seal.rs::frames_sealed_back_to_back_take_their_own_nonces`; no test of `fill` answering nothing, nor of the `/dev/urandom` fallback |
-| 42 | [Secrets wiped from memory](#secrets-wiped-from-memory) | whoever reads what the process let go: a core dump, swap, a block handed out again | `crates/fennec-http/src/crypto.rs::wipe`, `crates/fennec-http/src/crypto.rs::Sha256::drop`, `crates/fennec-http/src/crypto.rs::Secret`, `crates/fennec-http/src/seal.rs::Key::drop`, `crates/fennec-http/src/seal.rs::Frames::drop`, `crates/fennec-http/src/tenant_hooks.rs::Parsed` | `crates/fennec-http/tests/wipe.rs::a_hash_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::an_hmac_key_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_sealing_key_is_wiped_as_it_drops`, `crates/fennec-http/src/seal.rs::frames_wipe_their_key_as_they_drop`, `crates/fennec-http/tests/wipe.rs::a_secret_held_as_text_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_followers_token_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_replication_token_is_wiped_as_it_drops`, `crates/fennec-http/src/tenant_hooks.rs::no_block_a_node_lets_go_holds_a_hooks_secret`, `crates/fennec-shard/src/directory.rs::a_nodes_token_is_moved_out_of_its_row`; no test that the optimizer kept the stores, which a test reading the block cannot see (the first, inlined build's machine code was read), nor of the wipes a function makes of its own buffers but a tenant hook's |
+| 42 | [Secrets wiped from memory](#secrets-wiped-from-memory) | whoever reads what the process let go: a core dump, swap, a block handed out again | `crates/fennec-http/src/crypto.rs::wipe`, `crates/fennec-http/src/crypto.rs::Sha256::drop`, `crates/fennec-http/src/crypto.rs::Secret`, `crates/fennec-http/src/seal.rs::Key::drop`, `crates/fennec-http/src/seal.rs::Frames::drop`, `crates/fennec-http/src/tenant_hooks.rs::Parsed` | `crates/fennec-http/tests/wipe.rs::a_hash_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::an_hmac_key_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_sealing_key_is_wiped_as_it_drops`, `crates/fennec-http/src/seal.rs::frames_wipe_their_key_as_they_drop`, `crates/fennec-http/tests/wipe.rs::a_secret_held_as_text_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_followers_token_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_replication_token_is_wiped_as_it_drops`, `crates/fennec-http/src/tenant_hooks.rs::no_block_a_node_lets_go_holds_a_hooks_secret`, `crates/fennec-shard/src/directory.rs::a_nodes_token_is_moved_out_of_its_row`, `crates/fennec-http/tests/wipe.rs::a_text_nothing_wipes_is_found_as_it_is_let_go`, `crates/fennec-http/tests/wipe.rs::a_verified_tokens_text_is_wiped_as_the_cache_lets_it_go`, `crates/fennec-http/tests/wipe.rs::no_block_a_jwks_files_read_lets_go_holds_its_text`, `crates/fennec-http/tests/wipe.rs::no_block_a_jwks_files_read_again_lets_go_holds_its_text`, `crates/fennec-http/tests/wipe.rs::no_block_a_jwks_files_read_lets_go_holds_its_k_as_parsed`, `crates/fennec-http/tests/wipe.rs::no_block_a_jwks_files_read_lets_go_holds_its_key_decoded`, `crates/fennec-http/tests/wipe.rs::no_block_a_key_files_read_lets_go_holds_its_text`, `crates/fennec-http/tests/wipe.rs::base64_refused_half_way_wipes_what_it_had_decoded`, `crates/fennec-http/src/hooks.rs::a_hooks_secret_file_is_wiped_once_its_key_is_made`, `crates/fennec-http/src/hooks.rs::a_hooks_whsec_key_is_wiped_once_its_mac_key_is_made`, `crates/fennec-http/src/hooks.rs::the_stand_ins_seed_is_wiped_once_its_key_is_made`, `crates/fennec-http/src/seal.rs::a_generated_key_wipes_the_random_bytes_it_was_made_of`, `crates/fennec-http/src/seal.rs::a_key_read_from_hex_wipes_the_bytes_it_read`, `crates/fennec-http/src/crypto.rs::an_hmac_keys_making_wipes_the_blocks_it_made`, `crates/fennec-http/src/crypto.rs::pbkdf2_wipes_its_last_rounds_mac`, `crates/fennec-wire/src/client.rs::scram_wipes_its_keys_once_it_has_the_proof`; no test that the optimizer kept the stores, which a test reading the block cannot see (the first, inlined build's machine code was read), nor that a run a function wipes on its stack left no other copy there: its case reads the run where the wipe ran (`crypto::left`) |
 
 ## Not defended
 
@@ -1001,21 +1001,56 @@ left as they were and `exported` grown each made it fail.
 `directory::tests::a_nodes_token_is_moved_out_of_its_row` holds that a
 node's token is the block the engine read it into, never a copy. That
 holds that each holder wipes at all -- a `Drop` taken away, or a token
-kept in a plain `String`, fails its case in any build. The wipes a
-function makes of its own buffers beyond a tenant hook's --
-`access::forget`, a JWKS file's texts and its `k`, a hook's secret file
-and its `whsec_` key, the stand-in's seed, SCRAM's keys, `Key::from_hex`
-and `Key::generate` -- are read, not tested. Nor can a test hold that the
-optimizer kept the stores: reading the block is what makes a store before
-it live, so with plain stores every case passes in a release build too,
-and out of line the machine code keeps plain stores as well (above). The
-volatile stores are what holds it, read in the machine code of the first,
-inlined build for an `HmacKey`, a `seal::Key` and a `Secret` dropped from
-a box (`objdump -d` of a scratch example with the three drops
+kept in a plain `String`, fails its case in any build.
+
+Each wipe a function makes of a buffer of its own is held by a case that
+fails with that wipe taken out, each wipe taken out in turn when the
+cases were written (their pull request lists what failed). A block of bytes it
+lets go is looked for by the secret it held: while a case of
+`tests/wipe.rs` looks (`holding`), the binary's allocator searches every
+block of bytes handed back, as `crypto::freed` does, for a key file's text
+(`Key::from_file`), a JWKS file's text at its first read and as it is read
+again, its `k` as parsed and as decoded (the file escapes `k`'s first
+digit, so that the file's text and the parsed one are told apart), a
+verified token's text as the cache lets it go (`access::forget`) and what
+base64 had decoded of a text it refused half-way; `crypto::freed` searches
+for a hook's secret file's bytes and its `whsec_` key decoded (`hook_of`),
+the stand-in's seed and `Key::generate`'s bytes -- the two the system's
+randomness makes, which a test build gives the test's own bytes for
+(`crypto::given_randomness`), so that the key is known before it is made.
+Each case looks for a secret no other case makes: a look counts every
+block let go on any thread, the cases of a binary run at once, and a JWKS
+case sharing its key with another found the file text the other let go as
+its look ran, three times in seventeen runs.
+A run on the stack -- `HmacKey::new`'s key block, two pads and digest,
+PBKDF2's last round's MAC, `Key::from_hex`'s bytes, SCRAM's salted
+password, client and server keys -- is no block any allocator takes back
+(SCRAM's exchange, its three wipes taken out, let go 8 blocks of bytes of
+32 or more, none holding a key, where the same look found a block that
+held one), and no test may read a frame once its function returned: a test build
+notes each such run right after its wipe (`crypto::left`, fennec-wire's
+`tests::left`, a line under `#[cfg(test)]` beside each wipe, none in a
+release), and the case holds the note to zeros. That holds that the wipe is
+there and zeros the run it names, not that no copy of the run is left
+elsewhere on the stack, which nothing holds (*Not defended*). What is read
+and not tested is what no test inside the program can see. A test cannot
+hold that the optimizer kept the stores: reading the block is what makes a
+store before it live, so with plain stores every case passes in a release
+build too, and out of line the machine code keeps plain stores as well
+(above). The volatile stores are what holds it, read in the machine code
+of the first, inlined build for an `HmacKey`, a `seal::Key` and a `Secret`
+dropped from a box (`objdump -d` of a scratch example with the three drops
 `#[no_mangle]`).
-Miri interprets all three (`tools/miri.sh`, the tests named `wipe`): the
-view of a run as `u64`s and the stores through it, and the allocator's
-read.
+Miri interprets fennec-http's cases named `wipe` (`tools/miri.sh`): the
+view of a run as `u64`s and the stores through it, the allocators' reads,
+and every case of that crate above that reads no file; those that read
+one -- a key file's, a JWKS file's -- are named without it, since Miri,
+isolated, refuses a program the machine's files. fennec-wire's SCRAM case
+is in none of the run's legs: the one `unsafe` its path reaches is
+fennec-http's `wipe`, interpreted there at every offset and length, and the
+rest of it -- the exchange's parsing, fennec-http's hashing, the note -- is
+safe code: a leg of fennec-wire's own would interpret no `unsafe` the run
+does not already.
 
 *What it costs*, in instructions an op on aarch64 (`proc_pid_rusage`, the
 median of 15 rounds, a release build against the same one with `wipe`

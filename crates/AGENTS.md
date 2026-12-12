@@ -90,7 +90,12 @@ that brought it is one of them, never `Copy`, a buffer one is read,
 decoded or written into wiped before it is freed and made with room for
 it where it would grow; `tests/wipe.rs` reads each holder's block as the
 allocator takes it back, a release build's too, and the lib tests'
-allocator (`crypto::freed`) every block of bytes a path lets go.
+allocator (`crypto::freed`) every block of bytes a path lets go. Each
+wipe, a holder's or one a function makes of a buffer of its own, owes a
+case that fails with it taken out: a block looked for by a secret no
+other case makes, a run on the stack noted where it was wiped
+(`crypto::left`, fennec-wire's `client::tests::left`, in a test build
+alone).
 
 **[A file is made by `fennec_core::fs`'s helpers, its owner's alone](../docs/design/durability.md#files-modes)**
 -- `private` on the open of a file its operator names, which goes through
