@@ -767,6 +767,7 @@ struct Receiver<R = BufReader<crate::dial::Stream>> {
 /// The fuzzer's `stream` target (`crates/fennec-fuzz`) hands it what a
 /// stand-in at a node's address could send.
 #[doc(hidden)]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn read_answer(r: &mut impl BufRead) -> (usize, io::Error) {
     let mut n = 0;
     match read_each(r, &mut n) {
@@ -775,13 +776,19 @@ pub fn read_answer(r: &mut impl BufRead) -> (usize, io::Error) {
     }
 }
 
+#[deny(clippy::arithmetic_side_effects)]
 fn read_each(r: &mut impl BufRead, n: &mut usize) -> io::Result<std::convert::Infallible> {
     let (status, length) = read_head(r)?;
     replication::answered(r, status, length, "node")?;
     let mut rx = Receiver { r, unread: 0 };
     loop {
         rx.receive()?;
-        *n += 1;
+        // One a message read, its 9-byte head at least: 2^64 of them are
+        // more bytes than a stream carries.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *n += 1;
+        }
     }
 }
 
@@ -789,12 +796,14 @@ impl<R: BufRead> Receiver<R> {
     /// The image the last hello announced, copied into `out` as it comes
     /// and checked as it streams (`replication::take_image`); what it left
     /// unread, refused part way, is passed over before the next message.
+    #[deny(clippy::arithmetic_side_effects)]
     fn take_image(&mut self, out: &mut dyn io::Write) -> io::Result<()> {
         let (taken, left) = replication::taken_of(&mut self.r, self.unread, out);
         self.unread = left;
         taken
     }
 
+    #[deny(clippy::arithmetic_side_effects)]
     fn receive(&mut self) -> io::Result<NodeMessage> {
         let bad = || io::Error::other("the node sent a message it should not");
         if self.unread > 0 {
@@ -875,7 +884,10 @@ impl<R: BufRead> Receiver<R> {
                 NodeMessage::Writes {
                     name,
                     first: u64_at(w, 0),
-                    times: (0..n).map(|i| u64_at(w, 16 + 8 * i)).collect(),
+                    times: (16..records_at)
+                        .step_by(8)
+                        .map(|at| u64_at(w, at))
+                        .collect(),
                     records: w[records_at..].to_vec(),
                 }
             }
@@ -888,7 +900,10 @@ impl<R: BufRead> Receiver<R> {
             }
             b'G' => {
                 let (name, at) = named(&body)?;
-                let when = body.get(at..at + 8).map(|_| u64_at(&body, at));
+                let when = body
+                    .get(at..)
+                    .and_then(|b| b.first_chunk())
+                    .map(|t| u64::from_le_bytes(*t));
                 NodeMessage::Gone(name, when)
             }
             b'K' => NodeMessage::Alive,
