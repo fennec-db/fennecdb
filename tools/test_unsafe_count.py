@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tools/unsafe_count.py: what it counts and what it does not, which
-unsafe code an allow reaches, what a crate's root must say, and the table
-held to the sources; then the repository's own files.
+unsafe code an allow reaches, what an allow's comment says, what a crate's
+root must say, and the table held to the sources; then the repository's
+own files.
 
     python3 tools/test_unsafe_count.py
 """
@@ -63,7 +64,51 @@ class Counted(unittest.TestCase):
     def test_a_kind_with_no_column_is_named(self):
         self.assertEqual(kinds("unsafe trait T {}\n"), [None])
         problems = crate({"src/lib.rs": DENY + "// A trait.\n#[allow(unsafe_code)]\nunsafe trait T {}\n"})
-        self.assertTrue(any("no block, fn or impl" in p for p in problems), problems)
+        self.assertTrue(any("no block, fn, impl or export" in p for p in problems), problems)
+        # The other two the lint refuses with no `unsafe` written, read once each.
+        src = "#[link_section = \".x\"]\nstatic A: u8 = 0;\n#[unsafe(link_section = \".y\")]\nstatic B: u8 = 0;\nglobal_asm!(\"nop\");\n"
+        self.assertEqual(kinds(src), [None, None, None])
+        self.assertEqual(kinds("#[unsafe(naked)]\nfn f() {}\n"), [None])
+
+
+class Exports(unittest.TestCase):
+    def test_each_spelling_is_one(self):
+        src = (
+            "#[no_mangle]\npub extern \"C\" fn a() {}\n#[export_name = \"b\"]\npub extern \"C\" fn b() {}\n"
+            "#[unsafe(no_mangle)]\npub extern \"C\" fn c() {}\n#[unsafe(export_name = \"d\")]\npub static D: u8 = 0;\n"
+            "#[cfg_attr(target_os = \"linux\", no_mangle)]\npub extern \"C\" fn e() {}\n"
+            "macro_rules! m { ($n:ident) => { #[ no_mangle ] pub extern \"C\" fn $n() {} } }\n"
+        )
+        self.assertEqual(kinds(src), ["exports"] * 6)
+
+    def test_comments_strings_and_other_names_are_not_read(self):
+        src = (
+            "// #[no_mangle]\n/// #[export_name = \"x\"]\n/* #[unsafe(no_mangle)] */\n"
+            "#[doc = \"#[no_mangle]\"]\n#[allow(no_mangle_generic_items)]\nfn f() { let no_mangle = 1; }\n"
+        )
+        self.assertEqual(kinds(src), [])
+
+    def test_a_file_with_no_unsafe_written_is_read(self):
+        files = {"src/lib.rs": DENY, "tests/hook.rs": "#[no_mangle]\npub extern \"C\" fn hook() {}\n"}
+        self.assertEqual(crate(files, {"x": (0, 0, 0, 1, 0)}), [])
+
+    def test_a_new_one_changes_an_abi_crates_row(self):
+        files = {"src/lib.rs": "// The C ABI.\n#![allow(unsafe_code)]\n#[no_mangle]\npub extern \"C\" fn a() {}\n#[no_mangle]\npub extern \"C\" fn b() {}\n"}
+        self.assertEqual(crate(files, {"x": (0, 0, 0, 2, 1)}, abi={"x"}), [])
+        self.assertIn("exports 1 -> 2", crate(files, {"x": (0, 0, 0, 1, 1)}, abi={"x"})[0])
+
+    def test_an_allow_reaches_it_from_below_or_above(self):
+        below = DENY + "// A hook.\n#[allow(unsafe_code)]\n#[no_mangle]\npub extern \"C\" fn a() {}\n"
+        above = DENY + "#[no_mangle]\n// A hook.\n#[allow(unsafe_code)]\npub extern \"C\" fn a() {}\n"
+        self.assertEqual(crate({"src/lib.rs": below}), [])
+        self.assertEqual(crate({"src/lib.rs": above}), [])
+        problems = crate({"src/lib.rs": DENY + "#[no_mangle]\npub extern \"C\" fn a() {}\n"})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("src/lib.rs:3: unsafe code no `#[allow(unsafe_code)]` reaches", problems[0])
+
+    def test_a_crate_whose_only_unsafe_code_is_exports_denies_it(self):
+        src = DENY + "// A hook.\n#[allow(unsafe_code)]\n#[no_mangle]\npub extern \"C\" fn a() {}\n"
+        self.assertEqual(crate({"src/lib.rs": src}, {"x": (0, 0, 0, 1, 1)}), [])
 
 
 class Reached(unittest.TestCase):
@@ -125,7 +170,7 @@ class Reached(unittest.TestCase):
             "tests/all.rs": "fn t() { unsafe { x() } }\n",
             "examples/e.rs": "unsafe impl Send for X {}\n",
         }
-        self.assertEqual(crate(files, {"x": (1, 0, 1, 0)}), [])
+        self.assertEqual(crate(files, {"x": (1, 0, 1, 0, 0)}), [])
 
     def test_a_file_a_library_takes_by_path_is_held(self):
         files = {
@@ -157,6 +202,29 @@ class Said(unittest.TestCase):
         self.assertEqual(crate({"src/lib.rs": src}), [])
         self.assertEqual([c for _, _, c, _ in uc.allows(src)], ["getrandom."])
 
+    def test_a_safety_paragraph_is_not_the_saying(self):
+        # times.rs's `unsafe impl`s: clippy reads SAFETY right above the
+        # attributes, so what the code is for goes above it.
+        src = DENY + (
+            "// The mapped pages, sent to another thread.\n// SAFETY: read-only, and\n"
+            "// unmapped once.\n#[allow(unsafe_code)]\nunsafe impl Send for Map {}\n"
+        )
+        self.assertEqual(crate({"src/lib.rs": src}), [])
+        self.assertEqual([c for _, _, c, _ in uc.allows(src)], ["The mapped pages, sent to another thread."])
+        after = DENY + "// safety: read-only.\n//\n// The pages, sent.\n#[allow(unsafe_code)]\nunsafe impl Send for Map {}\n"
+        self.assertEqual([c for _, _, c, _ in uc.allows(after)], ["The pages, sent."])
+
+    def test_a_safety_comment_alone_says_nothing(self):
+        for said in ("// SAFETY: plain data,\n// read-only.\n#[allow(unsafe_code)]", "#[allow(unsafe_code)] // SAFETY: plain data."):
+            problems = crate({"src/lib.rs": DENY + said + "\nunsafe impl Send for X {}\n"})
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("has no `//` comment", problems[0])
+        self.assertIn("only a SAFETY one", crate({"src/lib.rs": DENY + "// SAFETY: plain.\n#[allow(unsafe_code)]\nunsafe impl Send for X {}\n"})[0])
+
+    def test_a_saying_of_several_lines_is_read_whole(self):
+        src = DENY + "/// Docs.\n// A wipe: volatile stores, which the\n// optimizer keeps.\n#[allow(unsafe_code)]\nfn f() { unsafe { x() } }\n"
+        self.assertEqual([c for _, _, c, _ in uc.allows(src)], ["A wipe: volatile stores, which the optimizer keeps."])
+
     def test_an_allow_among_other_lints_is_one(self):
         src = DENY + "// Calls.\n#[allow(dead_code, unsafe_code)]\nfn f() { unsafe { x() } }\n"
         self.assertEqual(crate({"src/lib.rs": src}), [])
@@ -184,25 +252,29 @@ class Roots(unittest.TestCase):
         self.assertTrue(any("root takes" in p for p in crate({"src/lib.rs": src})))
 
     def test_a_crate_with_none_forbids(self):
-        self.assertTrue(any("forbid" in p for p in crate({"src/lib.rs": DENY}, {"x": (0, 0, 0, 0)})))
+        self.assertTrue(any("forbid" in p for p in crate({"src/lib.rs": DENY}, {"x": (0, 0, 0, 0, 0)})))
         forbid = "// None.\n#![forbid(unsafe_code)]\n"
-        self.assertEqual(crate({"src/lib.rs": forbid}, {"x": (0, 0, 0, 0)}), [])
+        self.assertEqual(crate({"src/lib.rs": forbid}, {"x": (0, 0, 0, 0, 0)}), [])
 
 
 class Table(unittest.TestCase):
     def test_a_new_one_changes_the_row(self):
         src = DENY + "// Calls.\n#[allow(unsafe_code)]\nfn f() { unsafe { x() }; unsafe { y() } }\n"
-        problems = crate({"src/lib.rs": src}, {"x": (1, 0, 0, 1)})
-        self.assertEqual(problems, ["tools/unsafe_count.py: x's row is (1, 0, 0, 1), its sources hold (2, 0, 0, 1) (blocks 1 -> 2)"])
+        problems = crate({"src/lib.rs": src}, {"x": (1, 0, 0, 0, 1)})
+        self.assertEqual(problems, ["tools/unsafe_count.py: x's row is (1, 0, 0, 0, 1), its sources hold (2, 0, 0, 0, 1) (blocks 1 -> 2)"])
 
     def test_a_new_allow_changes_the_row(self):
         src = DENY + "// Calls.\n#[allow(unsafe_code)]\nfn f() { unsafe { x() } }\n// More.\n#[allow(unsafe_code)]\nfn g() {}\n"
-        self.assertIn("allows 1 -> 2", crate({"src/lib.rs": src}, {"x": (1, 0, 0, 1)})[0])
+        self.assertIn("allows 1 -> 2", crate({"src/lib.rs": src}, {"x": (1, 0, 0, 0, 1)})[0])
+
+    def test_a_row_has_a_column_for_each_kind(self):
+        tree = {"crates/x/Cargo.toml": TOML, "crates/x/src/lib.rs": "// None.\n#![forbid(unsafe_code)]\n"}
+        self.assertIn("x's row has 4 columns", uc.check(tree, {"x": (0, 0, 0, 0)}, set())[0][0])
 
     def test_a_crate_needs_its_row_and_a_row_its_crate(self):
         tree = {"crates/x/Cargo.toml": TOML, "crates/x/src/lib.rs": DENY}
         self.assertIn("COUNTS has no row for x", uc.check(tree, {}, set())[0][0])
-        problems = uc.check(tree, {"x": (0, 0, 0, 0), "gone": (0, 0, 0, 0)}, set())[0]
+        problems = uc.check(tree, {"x": (0, 0, 0, 0, 0), "gone": (0, 0, 0, 0, 0)}, set())[0]
         self.assertIn("COUNTS has a row for gone, which is no crate", problems[-1])
 
 
