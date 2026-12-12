@@ -15,7 +15,13 @@
 //! is its batch, which `load::run` puts by its bytes as well as its rows
 //! (`fennec_import::BATCH_BYTES`).
 //!
+//! What it reads is counted with no sum that can wrap: every one is
+//! bounded by a check before it, said beside it, or rewritten with none
+//! (docs/design/conventions.md#arithmetic).
+//!
 //! Reference: <https://www.sqlite.org/fileformat2.html>
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use crate::pg::{peer_text, SHOWN};
 use crate::{Column, Source};
@@ -51,7 +57,11 @@ fn varint(b: &[u8], pos: &mut usize) -> Result<i64> {
     let mut v: u64 = 0;
     for i in 0..9 {
         let byte = *b.get(*pos).ok_or_else(|| corrupt("truncated varint"))?;
-        *pos += 1;
+        // Past the byte just read: at most the slice's length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *pos += 1;
+        }
         if i == 8 {
             return Ok(((v << 8) | byte as u64) as i64);
         }
@@ -65,24 +75,31 @@ fn varint(b: &[u8], pos: &mut usize) -> Result<i64> {
 
 fn be16(b: &[u8], at: usize) -> Result<usize> {
     let s = b
-        .get(at..at + 2)
+        .get(at..)
+        .and_then(|s| s.first_chunk())
         .ok_or_else(|| corrupt("the page is shorter than expected"))?;
-    Ok(u16::from_be_bytes([s[0], s[1]]) as usize)
+    Ok(u16::from_be_bytes(*s) as usize)
 }
 
 fn be32(b: &[u8], at: usize) -> Result<u32> {
     let s = b
-        .get(at..at + 4)
+        .get(at..)
+        .and_then(|s| s.first_chunk())
         .ok_or_else(|| corrupt("the page is shorter than expected"))?;
-    Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    Ok(u32::from_be_bytes(*s))
 }
 
 /// An n-byte signed big-endian integer.
 fn be_int(b: &[u8], pos: &mut usize, n: usize) -> Result<i64> {
     let s = b
-        .get(*pos..*pos + n)
+        .get(*pos..)
+        .and_then(|s| s.get(..n))
         .ok_or_else(|| corrupt("truncated record body"))?;
-    *pos += n;
+    // Past the `n` bytes just read: at most the slice's length.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *pos += n;
+    }
     let mut v: i64 = if s[0] & 0x80 != 0 { -1 } else { 0 };
     for &byte in s {
         v = (v << 8) | byte as i64;
@@ -122,7 +139,12 @@ fn decode_text(b: &[u8], enc: Encoding, grown: &mut usize) -> String {
                 .collect()
         }
     };
-    *grown += s.capacity().saturating_sub(b.len());
+    // What the row's texts hold past their bytes, which memory holds with
+    // them: at most `isize::MAX`.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *grown += s.capacity().saturating_sub(b.len());
+    }
     s
 }
 
@@ -173,11 +195,11 @@ impl Pager {
             return Err(corrupt(format!("invalid page size {page_size}")));
         }
         // A byte: at most 255 of a page of 512 at least.
-        let reserved = head[20] as usize;
-        if page_size - reserved < MIN_USABLE {
+        #[allow(clippy::arithmetic_side_effects)]
+        let usable = page_size - head[20] as usize;
+        if usable < MIN_USABLE {
             return Err(corrupt(format!(
-                "a page's usable part is {} bytes, under SQLite's {MIN_USABLE}",
-                page_size - reserved
+                "a page's usable part is {usable} bytes, under SQLite's {MIN_USABLE}"
             )));
         }
         let encoding = match u32::from_be_bytes([head[56], head[57], head[58], head[59]]) {
@@ -194,13 +216,15 @@ impl Pager {
             file,
             len,
             page_size,
-            usable: page_size - reserved,
+            usable,
             encoding,
             spare: Vec::new(),
         })
     }
 
     /// How many whole pages the file holds: no page past them is read.
+    // A page is 512 bytes at least (`open`).
+    #[allow(clippy::arithmetic_side_effects)]
     fn pages(&self) -> u64 {
         self.len / self.page_size as u64
     }
@@ -212,6 +236,9 @@ impl Pager {
         if n == 0 {
             return Err(corrupt("there is no page 0"));
         }
+        // `n` is 1 at least and a `u32`, and a page 2^16 bytes at most:
+        // below 2^48.
+        #[allow(clippy::arithmetic_side_effects)]
         let at = (n as u64 - 1) * self.page_size as u64;
         self.file
             .seek(SeekFrom::Start(at))
@@ -244,11 +271,17 @@ impl Pager {
     /// The payload length that fits inside the page on a table leaf.
     fn local_len(&self, p: usize) -> usize {
         let u = self.usable;
+        // `u` is `MIN_USABLE`, 480, at least and 2^16 at most (`open`).
+        #[allow(clippy::arithmetic_side_effects)]
         let x = u - 35;
         if p <= x {
             return p;
         }
+        // As above: `m` is 35 at least, and below `x`.
+        #[allow(clippy::arithmetic_side_effects)]
         let m = ((u - 12) * 32 / 255) - 23;
+        // `p` is past `x`, so past `m`; `u - 4` is 476 at least.
+        #[allow(clippy::arithmetic_side_effects)]
         let k = m + (p - m) % (u - 4);
         if k <= x {
             k
@@ -272,15 +305,15 @@ impl Pager {
         self.held_to_file(total)?;
         let total = total as usize;
         let local = self.local_len(total);
-        let head = page
-            .get(at..at + local)
-            .ok_or_else(|| corrupt("the cell payload does not fit the page"))?;
+        let short = || corrupt("the cell payload does not fit the page");
+        let cell = page.get(at..).ok_or_else(short)?;
+        let head = cell.get(..local).ok_or_else(short)?;
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(head);
         if local == total {
             return Ok(out);
         }
-        let first = be32(page, at + local)?;
+        let first = be32(cell, local)?;
         let mut spare = std::mem::take(&mut self.spare);
         let chained = self.chain(reached, &mut spare, &mut out, first, total);
         self.spare = spare;
@@ -299,6 +332,8 @@ impl Pager {
         mut next: u32,
         total: usize,
     ) -> Result<()> {
+        // `usable` is 480 at least (`open`).
+        #[allow(clippy::arithmetic_side_effects)]
         let per_page = self.usable - 4;
         while out.len() < total {
             if next == 0 {
@@ -306,8 +341,10 @@ impl Pager {
             }
             reached.reach(next, self.pages())?;
             self.read_into(next, spare)?;
+            // `out` is short of `total`, tested above.
+            #[allow(clippy::arithmetic_side_effects)]
             let take = (total - out.len()).min(per_page);
-            out.extend_from_slice(&spare[4..4 + take]);
+            out.extend_from_slice(&spare[4..][..take]);
             next = be32(spare, 0)?;
         }
         if next != 0 {
@@ -364,7 +401,11 @@ impl Reached {
             )));
         }
         if self.bits.is_empty() {
-            self.bits = vec![0; (pages as usize + 1).div_ceil(64)];
+            // The file's length over 512 at least: below 2^55.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.bits = vec![0; (pages as usize + 1).div_ceil(64)];
+            }
         }
         let (word, bit) = (page_no as usize / 64, 1u64 << (page_no % 64));
         if self.bits[word] & bit != 0 {
@@ -438,7 +479,11 @@ impl Walk {
         loop {
             if self.cell < self.cells {
                 let i = self.cell;
-                self.cell += 1;
+                // Below `cells`, tested above.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.cell += 1;
+                }
                 return self.leaf_cell(pager, i).map(Some);
             }
             let Some(page_no) = self.stack.pop() else {
@@ -448,22 +493,34 @@ impl Walk {
             self.page_no = page_no;
             let h = header_at(page_no);
             let kind = *self.page.get(h).ok_or_else(|| corrupt("no page header"))?;
+            // `h` is 100 at most (`header_at`).
+            #[allow(clippy::arithmetic_side_effects)]
             let ncells = be16(&self.page, h + 3)?;
             match kind {
                 LEAF_TABLE => {
-                    self.cells_apart(pager, h + 8, ncells, true)?;
+                    // `h` is 100 at most.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let ptrs = h + 8;
+                    self.cells_apart(pager, ptrs, ncells, true)?;
                     self.cell = 0;
                     self.cells = ncells;
                 }
                 INTERIOR_TABLE => {
+                    // `h` is 100 at most.
+                    #[allow(clippy::arithmetic_side_effects)]
                     let ptrs = h + 12;
                     self.cells_apart(pager, ptrs, ncells, false)?;
                     let pages = pager.pages();
+                    // `h` is 100 at most.
+                    #[allow(clippy::arithmetic_side_effects)]
                     let rightmost = be32(&self.page, h + 8)?;
                     self.reached.reach(rightmost, pages)?;
                     self.stack.push(rightmost);
                     // Pushed last to first, so `pop` yields rowid order.
                     for i in (0..ncells).rev() {
+                        // Below `ptrs + 2 * ncells`, which `cells_apart`
+                        // held to the page.
+                        #[allow(clippy::arithmetic_side_effects)]
                         let at = be16(&self.page, ptrs + i * 2)?;
                         let child = be32(&self.page, at)?;
                         self.reached.reach(child, pages)?;
@@ -489,6 +546,8 @@ impl Walk {
     /// another, or pointing into it, read the same bytes as rows again.
     fn cells_apart(&mut self, pager: &Pager, ptrs: usize, ncells: usize, leaf: bool) -> Result<()> {
         let p = self.page_no;
+        // `ptrs` is 112 at most, and `ncells` a `u16`'s.
+        #[allow(clippy::arithmetic_side_effects)]
         let area = ptrs + 2 * ncells;
         let usable = pager.usable;
         if area > usable {
@@ -504,6 +563,8 @@ impl Walk {
             ))
         };
         for i in 0..ncells {
+            // Below `area`: `i` is below `ncells`.
+            #[allow(clippy::arithmetic_side_effects)]
             let at = be16(&self.page, ptrs + 2 * i)?;
             if at < area || at >= usable {
                 return Err(outside(i));
@@ -523,9 +584,18 @@ impl Walk {
                 }
                 varint(&self.page, &mut end)?;
                 let local = pager.local_len(total as usize);
-                end += local + if (local as u64) < total { 4 } else { 0 };
+                // A place in the page and a payload's part in it, each 2^16
+                // at most.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    end += local + if (local as u64) < total { 4 } else { 0 };
+                }
             } else {
-                end += 4;
+                // Below the page's usable part, tested above.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    end += 4;
+                }
                 varint(&self.page, &mut end)?;
             }
             if end > usable {
@@ -542,6 +612,9 @@ impl Walk {
 
     /// The leaf's cell `i`, its payload read now.
     fn leaf_cell(&mut self, pager: &mut Pager, i: usize) -> Result<Cell> {
+        // A cell pointer of the leaf, which `cells_apart` held to its page:
+        // `i` is below its cells.
+        #[allow(clippy::arithmetic_side_effects)]
         let at = be16(&self.page, header_at(self.page_no) + 8 + 2 * i)?;
         let mut pos = at;
         let total = varint(&self.page, &mut pos)? as u64;
@@ -557,7 +630,11 @@ fn take(bits: &mut [u64], from: usize, to: usize) -> bool {
     let mut i = from;
     while i < to {
         let (word, bit) = (i / 64, i % 64);
+        // `bit` is below 64, and `i` below `to`.
+        #[allow(clippy::arithmetic_side_effects)]
         let n = (64 - bit).min(to - i);
+        // `n` is 1 to 63 here: `1 << n` is 2 at least.
+        #[allow(clippy::arithmetic_side_effects)]
         let mask = if n == 64 {
             !0
         } else {
@@ -567,7 +644,11 @@ fn take(bits: &mut [u64], from: usize, to: usize) -> bool {
             return false;
         }
         bits[word] |= mask;
-        i += n;
+        // `n` is at most `to - i`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += n;
+        }
     }
     true
 }
@@ -612,22 +693,32 @@ fn value(
         6 => Value::Int(be_int(b, pos, 8)?),
         7 => {
             let s = b
-                .get(*pos..*pos + 8)
+                .get(*pos..)
+                .and_then(|s| s.first_chunk())
                 .ok_or_else(|| corrupt("the float body is short"))?;
-            *pos += 8;
-            Value::Float(f64::from_be_bytes([
-                s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-            ]))
+            // Past the 8 bytes just read: at most the slice's length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos += 8;
+            }
+            Value::Float(f64::from_be_bytes(*s))
         }
         8 => Value::Int(0),
         9 => Value::Int(1),
         10 | 11 => return Err(corrupt(format!("reserved serial type {serial}"))),
         n if n >= 12 => {
+            // 12 at least, the guard.
+            #[allow(clippy::arithmetic_side_effects)]
             let len = ((n - 12) / 2) as usize;
             let s = b
-                .get(*pos..*pos + len)
+                .get(*pos..)
+                .and_then(|s| s.get(..len))
                 .ok_or_else(|| corrupt("the value body is short"))?;
-            *pos += len;
+            // Past the `len` bytes just read: at most the slice's length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos += len;
+            }
             if n % 2 == 0 {
                 Value::Bytes(s.to_vec())
             } else {
@@ -791,6 +882,8 @@ fn parse_create(sql: &str) -> Result<Vec<Decl>> {
             }
             continue;
         }
+        // At most `MAX_COLUMNS`, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
         let place = decls.len() + 1;
         let (name, quoted, rest) = take_name(part);
         if name.is_empty() && !quoted {
@@ -835,12 +928,14 @@ fn parse_create(sql: &str) -> Result<Vec<Decl>> {
             .collect();
         for (i, d) in decls.iter_mut().enumerate() {
             if d.unnamed {
-                let given = format!("column{}", i + 1);
+                // A place in a `Vec`: below `isize::MAX`.
+                #[allow(clippy::arithmetic_side_effects)]
+                let place = i + 1;
+                let given = format!("column{place}");
                 if named.contains(&given) {
                     return Err(corrupt(format!(
-                        "column {} has an empty name, and `{given}`, the name it would be \
-                         given, is another column's: rename one in SQLite first",
-                        i + 1
+                        "column {place} has an empty name, and `{given}`, the name it would be \
+                         given, is another column's: rename one in SQLite first"
                     )));
                 }
                 d.name = given;
@@ -858,7 +953,10 @@ fn create_body(sql: &str) -> Result<(&str, &str)> {
     let open = outside_quotes(sql, b'(').ok_or_else(|| corrupt("there is no CREATE TABLE body"))?;
     let inner = balanced_body(&sql[open..])
         .ok_or_else(|| corrupt("the CREATE TABLE parenthesis does not close"))?;
-    Ok((inner, &sql[open + inner.len() + 2..]))
+    // The body and its two parentheses, which `sql` holds from `open`.
+    #[allow(clippy::arithmetic_side_effects)]
+    let options = open + inner.len() + 2;
+    Ok((inner, &sql[options..]))
 }
 
 /// Whether a `CREATE TABLE` text declares the table `WITHOUT ROWID`: its
@@ -869,7 +967,8 @@ fn without_rowid(sql: &str) -> bool {
         return false;
     };
     let t = tokens(options);
-    (0..t.len()).any(|k| word(&t, k, "WITHOUT") && word(&t, k + 1, "ROWID"))
+    t.windows(2)
+        .any(|w| word(w, 0, "WITHOUT") && word(w, 1, "ROWID"))
 }
 
 /// The first byte `c` outside a quote.
@@ -910,34 +1009,54 @@ fn strip_comments(sql: &str) -> std::borrow::Cow<'_, str> {
     let mut kept = 0;
     while i < b.len() {
         let x = b[i];
+        // Each `i += 1` steps past the byte just read: at most the length.
         match quote {
             Some(q) => {
                 if x == q {
                     quote = None;
                 }
-                i += 1;
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
             }
             None => match x {
                 b'\'' | b'"' | b'`' => {
                     quote = Some(x);
-                    i += 1;
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                 }
                 b'[' => {
                     quote = Some(b']');
-                    i += 1;
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                 }
-                b'-' if b.get(i + 1) == Some(&b'-') => {
+                b'-' if sql[i..].starts_with("--") => {
                     out.push_str(&sql[kept..i]);
                     out.push(' ');
-                    i = sql[i..].find('\n').map_or(b.len(), |n| i + n);
+                    // A place `find` found in `sql[i..]`: at most the length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i = sql[i..].find('\n').map_or(b.len(), |n| i + n);
+                    }
                     kept = i;
                 }
-                b'/' if b.get(i + 1) == Some(&b'*') => {
+                b'/' if sql[i..].starts_with("/*") => {
                     out.push_str(&sql[kept..i]);
                     out.push(' ');
-                    i = sql[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+                    // Past the `/*` just found, and past the `*/` found
+                    // after it: at most the length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i = sql[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+                    }
                     kept = i;
                 }
+                #[allow(clippy::arithmetic_side_effects)]
                 _ => i += 1,
             },
         }
@@ -964,9 +1083,16 @@ fn balanced_body(s: &str) -> Option<&str> {
             None => match c {
                 b'\'' | b'"' | b'`' => quote = Some(c),
                 b'[' => quote = Some(b']'),
+                // One a byte read: at most the length.
+                #[allow(clippy::arithmetic_side_effects)]
                 b'(' => depth += 1,
                 b')' => {
-                    depth -= 1;
+                    // 1 at least: the text opens with `(`, and the walk
+                    // ends where it comes back to 0.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        depth -= 1;
+                    }
                     if depth == 0 {
                         return Some(&s[1..i]);
                     }
@@ -992,7 +1118,11 @@ fn split_top(s: &str) -> impl Iterator<Item = &str> {
         }
         while i < b.len() {
             let c = b[i];
-            i += 1;
+            // Past the byte just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
             match quote {
                 Some(q) => {
                     if c == q {
@@ -1002,9 +1132,13 @@ fn split_top(s: &str) -> impl Iterator<Item = &str> {
                 None => match c {
                     b'\'' | b'"' | b'`' => quote = Some(c),
                     b'[' => quote = Some(b']'),
+                    // One a byte read: at most the length.
+                    #[allow(clippy::arithmetic_side_effects)]
                     b'(' => depth += 1,
                     b')' => depth = depth.saturating_sub(1),
                     b',' if depth == 0 => {
+                        // `i` is past the comma just read.
+                        #[allow(clippy::arithmetic_side_effects)]
                         let part = &s[start..i - 1];
                         start = i;
                         return Some(part);
@@ -1028,13 +1162,14 @@ fn first_word(s: &str) -> &str {
 fn unquote(s: &str) -> String {
     let s = s.trim();
     let b = s.as_bytes();
-    if b.len() >= 2 {
-        let (open, close) = (b[0], b[b.len() - 1]);
+    if let &[open, .., close] = b {
         let pair = matches!(
             (open, close),
             (b'"', b'"') | (b'\'', b'\'') | (b'`', b'`') | (b'[', b']')
         );
         if pair {
+            // Two bytes long at least, the pattern's.
+            #[allow(clippy::arithmetic_side_effects)]
             let inner = &s[1..s.len() - 1];
             // A quote is escaped by doubling it in SQL.
             return match open {
@@ -1069,13 +1204,21 @@ fn take_name(s: &str) -> (String, bool, &str) {
             while i < b.len() {
                 if b[i] == q {
                     // A doubled quote: an escape, keep going.
-                    if q != b']' && i + 1 < b.len() && b[i + 1] == q {
-                        i += 2;
+                    if q != b']' && b[i..].starts_with(&[q, q]) {
+                        // Past the two quotes just read: at most the length.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 2;
+                        }
                         continue;
                     }
-                    return (unquote(&s[..=i]), true, &s[i + 1..]);
+                    return (unquote(&s[..=i]), true, &s[i..][1..]);
                 }
-                i += 1;
+                // Past the byte just read: at most the length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
             }
             (unquote(s), true, "")
         }
@@ -1101,16 +1244,30 @@ fn take_type(s: &str) -> (String, &str) {
     // import of such a schema never ending.
     while let Some(c) = s[i..].chars().next() {
         if c == '(' {
-            depth += 1;
-            i += 1;
+            // One a byte read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                depth += 1;
+            }
+            // Past the `(` just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
             continue;
         }
         if c == ')' {
             depth = depth.saturating_sub(1);
-            i += 1;
+            // Past the `)` just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
             continue;
         }
         if depth == 0 && !c.is_whitespace() {
+            // A place `find` found in `s[i..]`: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
             let word_end = s[i..]
                 .find(|c: char| c.is_whitespace() || c == '(')
                 .map(|k| i + k)
@@ -1123,7 +1280,11 @@ fn take_type(s: &str) -> (String, &str) {
             i = word_end;
             continue;
         }
-        i += c.len_utf8();
+        // Past the character just read: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += c.len_utf8();
+        }
     }
     (s[..end].to_string(), &s[end..])
 }
@@ -1153,7 +1314,11 @@ fn tokens(s: &str) -> Vec<Tok<'_>> {
     let mut i = 0;
     while let Some(c) = s[i..].chars().next() {
         if c.is_whitespace() {
-            i += c.len_utf8();
+            // Past the character just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += c.len_utf8();
+            }
             continue;
         }
         match c {
@@ -1162,33 +1327,51 @@ fn tokens(s: &str) -> Vec<Tok<'_>> {
                 out.push(Tok::Quoted(unquote(&s[i..end])));
                 i = end;
             }
-            'x' | 'X' if b.get(i + 1) == Some(&b'\'') => {
+            'x' | 'X' if b[i..].get(1) == Some(&b'\'') => {
+                // The quote the guard found: below the length.
+                #[allow(clippy::arithmetic_side_effects)]
                 let end = quoted_end(b, i + 1);
                 // The digits end before the closing quote, or with the text
                 // where none closes them -- never inside a character.
+                // `end` is past the quote at `i + 1`.
+                #[allow(clippy::arithmetic_side_effects)]
                 let digits = if end > i + 2 && b[end - 1] == b'\'' {
                     end - 1
                 } else {
                     end
                 };
-                out.push(Tok::Blob(&s[i + 2..digits]));
+                // Past the `x'`, at most `digits`.
+                #[allow(clippy::arithmetic_side_effects)]
+                let blob = &s[i + 2..digits];
+                out.push(Tok::Blob(blob));
                 i = end;
             }
             '(' => match balanced_body(&s[i..]) {
                 Some(inner) => {
                     out.push(Tok::Group(inner));
-                    i += inner.len() + 2;
+                    // The body and its two parentheses, which `s[i..]`
+                    // holds.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += inner.len() + 2;
+                    }
                 }
                 None => {
-                    out.push(Tok::Group(&s[i + 1..]));
+                    out.push(Tok::Group(&s[i..][1..]));
                     i = s.len();
                 }
             },
             '+' | '-' | ',' | ')' | ']' => {
                 out.push(Tok::Mark(c));
-                i += 1;
+                // Past the mark just read: at most the length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
             }
             _ => {
+                // A place `find` found in `s[i..]`: at most the length.
+                #[allow(clippy::arithmetic_side_effects)]
                 let end = s[i..]
                     .find(|c: char| c.is_whitespace() || "(),'\"`[]".contains(c))
                     .map_or(s.len(), |n| i + n);
@@ -1204,16 +1387,29 @@ fn tokens(s: &str) -> Vec<Tok<'_>> {
 /// one, as SQL writes it, but in `[...]`, which has no escape.
 fn quoted_end(b: &[u8], at: usize) -> usize {
     let close = if b[at] == b'[' { b']' } else { b[at] };
+    // Past the quote just read: at most the length.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut i = at + 1;
     while i < b.len() {
         if b[i] == close {
-            if close != b']' && b.get(i + 1) == Some(&close) {
-                i += 2;
+            if close != b']' && b[i..].starts_with(&[close, close]) {
+                // Past the two quotes just read: at most the length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 2;
+                }
                 continue;
             }
-            return i + 1;
+            // Past the quote just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            let past = i + 1;
+            return past;
         }
-        i += 1;
+        // Past the byte just read: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
     }
     b.len()
 }
@@ -1243,29 +1439,33 @@ fn constraints(tail: &str, aff: Affinity) -> Constraints {
     let t = tokens(tail);
     let mut c = Constraints::default();
     for k in 0..t.len() {
-        if word(&t, k, "PRIMARY") && word(&t, k + 1, "KEY") {
+        // The tokens from `k` on, and the one before it.
+        let (before, at) = (t[..k].last(), &t[k..]);
+        if word(at, 0, "PRIMARY") && word(at, 1, "KEY") {
             c.primary_key = true;
-            c.descending = word(&t, k + 2, "DESC");
+            c.descending = word(at, 2, "DESC");
         }
-        if word(&t, k, "COLLATE") {
+        if word(at, 0, "COLLATE") {
             // The last `COLLATE` is the one SQLite keeps.
-            c.nocase = match t.get(k + 1) {
+            c.nocase = match at.get(1) {
                 Some(Tok::Word(n)) => n.eq_ignore_ascii_case("NOCASE"),
                 Some(Tok::Quoted(n)) => n.eq_ignore_ascii_case("NOCASE"),
                 _ => false,
             };
         }
-        if word(&t, k, "AS") && matches!(t.get(k + 1), Some(Tok::Group(_))) {
+        if word(at, 0, "AS") && matches!(at.get(1), Some(Tok::Group(_))) {
             // `VIRTUAL` unless it says `STORED`, SQLite's default.
-            c.generated = Some(if word(&t, k + 2, "STORED") {
+            c.generated = Some(if word(at, 2, "STORED") {
                 Generated::Stored
             } else {
                 Generated::Virtual
             });
         }
         // Not a foreign key's `ON DELETE SET DEFAULT`.
-        if word(&t, k, "DEFAULT") && !(k > 0 && word(&t, k - 1, "SET")) {
-            c.default = Some(default_of(&t[k + 1..], aff));
+        if word(at, 0, "DEFAULT")
+            && !matches!(before, Some(Tok::Word(x)) if x.eq_ignore_ascii_case("SET"))
+        {
+            c.default = Some(default_of(&at[1..], aff));
         }
     }
     c
@@ -1276,8 +1476,10 @@ fn constraints(tail: &str, aff: Affinity) -> Constraints {
 /// `CONSTRAINT`'s name or not.
 fn table_primary_key(part: &str) -> Option<String> {
     let t = tokens(part);
-    let k = (0..t.len()).find(|&k| word(&t, k, "PRIMARY") && word(&t, k + 1, "KEY"))?;
-    let Some(Tok::Group(cols)) = t.get(k + 2) else {
+    let k = t
+        .windows(2)
+        .position(|w| word(w, 0, "PRIMARY") && word(w, 1, "KEY"))?;
+    let Some(Tok::Group(cols)) = t[k..].get(2) else {
         return None;
     };
     let mut cols = split_top(cols);
@@ -1322,7 +1524,7 @@ fn default_of(t: &[Tok], aff: Affinity) -> Absent {
 fn written(t: &[Tok]) -> String {
     let mut out = String::new();
     for (k, x) in t.iter().enumerate() {
-        if k > 0 && !matches!(t[k - 1], Tok::Mark('+' | '-')) {
+        if k > 0 && !matches!(t[..k].last(), Some(Tok::Mark('+' | '-'))) {
             out.push(' ');
         }
         match x {
@@ -1446,11 +1648,18 @@ fn number(w: &str) -> Option<Number> {
     let run = |i: &mut usize, digit: fn(&u8) -> bool| {
         let from = *i;
         while *i < b.len()
-            && (digit(&b[*i]) || (b[*i] == b'_' && *i > from && b.get(*i + 1).is_some_and(digit)))
+            && (digit(&b[*i]) || (b[*i] == b'_' && *i > from && b[*i..].get(1).is_some_and(digit)))
         {
-            *i += 1;
+            // Past the byte just read: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *i += 1;
+            }
         }
-        *i - from
+        // `i` went up from `from`.
+        #[allow(clippy::arithmetic_side_effects)]
+        let ran = *i - from;
+        ran
     };
     let text = || w.replace('_', "");
     if let [b'0', b'x' | b'X', ..] = b {
@@ -1465,17 +1674,33 @@ fn number(w: &str) -> Option<Number> {
     let mut n = run(&mut i, u8::is_ascii_digit);
     let mut float = false;
     if b.get(i) == Some(&b'.') {
-        i += 1;
-        n += run(&mut i, u8::is_ascii_digit);
+        // Past the `.` just found: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
+        // Digits read, a byte each: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n += run(&mut i, u8::is_ascii_digit);
+        }
         float = true;
     }
     if n == 0 {
         return None;
     }
     if matches!(b.get(i), Some(b'e' | b'E')) {
-        i += 1;
-        if matches!(b.get(i), Some(b'+' | b'-')) {
+        // Past the `e` just found: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
             i += 1;
+        }
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            // Past the sign just found: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         if run(&mut i, u8::is_ascii_digit) == 0 {
             return None;
@@ -1565,7 +1790,7 @@ fn negated(v: Value) -> Value {
 fn cast(g: &str, aff: Affinity, depth: usize) -> Option<Value> {
     let t = tokens(g);
     let at = (0..t.len()).rev().find(|&k| word(&t, k, "AS"))?;
-    let named = written(&t[at + 1..]);
+    let named = written(&t[at..][1..]);
     // A cast to no type is NUMERIC's, where a column of none has no
     // affinity (`sqlite3AffinityType`'s start).
     let to = if named.trim().is_empty() {
@@ -1803,16 +2028,23 @@ impl Table {
             )));
         }
         let rowid_alias = stored.iter().position(|d| d.rowid_alias);
+        // A `Vec`'s length: below `isize::MAX`.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut absent = vec![0; stored.len() + 1];
         for (i, d) in stored.iter().enumerate().rev() {
             // A copy is as long as its default: a `String`'s and a
-            // `Vec`'s clone are allocated to their length.
-            absent[i] = absent[i + 1]
-                + match &d.absent {
-                    Absent::Value(Value::Text(t)) => t.len(),
-                    Absent::Value(Value::Bytes(b)) => b.len(),
-                    _ => 0,
-                };
+            // `Vec`'s clone are allocated to their length. `i` is below
+            // `absent`'s last place, and the sum is the lengths of defaults
+            // memory holds: at most `isize::MAX`.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                absent[i] = absent[i + 1]
+                    + match &d.absent {
+                        Absent::Value(Value::Text(t)) => t.len(),
+                        Absent::Value(Value::Bytes(b)) => b.len(),
+                        _ => 0,
+                    };
+            }
         }
         Ok(Table {
             name: name.to_string(),
@@ -1834,7 +2066,10 @@ impl Table {
     fn row(&self, cell: &Cell, enc: Encoding) -> Result<(Vec<Value>, usize)> {
         let mut grown = 0;
         let mut values = record(&cell.payload, enc, self.stored.len(), &mut grown)?;
-        // `record` reads at most a value a stored column.
+        // `record` reads at most a value a stored column. The sizes of what
+        // memory holds at once: the payload, what its texts grew by and
+        // the defaults the table keeps.
+        #[allow(clippy::arithmetic_side_effects)]
         let held = cell.payload.len() + grown + self.absent[values.len()];
         for d in &self.stored[values.len()..] {
             values.push(d.absent.read(&self.name, &d.name, cell.rowid)?);
@@ -1993,7 +2228,12 @@ pub fn count_rows(path: impl AsRef<Path>, table: &str) -> Result<u64> {
     let mut n = 0u64;
     // The record body is not decoded; only the cells are counted.
     while walk.next(&mut pager)?.is_some() {
-        n += 1;
+        // A cell a count, each bytes of its own of a page reached once: at
+        // most the file's length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n += 1;
+        }
     }
     Ok(n)
 }
@@ -2254,12 +2494,18 @@ fn sample_types(pager: &mut Pager, root: u32, table: &Table, limit: usize) -> Re
         for (s, v) in seen.iter_mut().zip(&values) {
             *s = s.join(Seen::of(v));
         }
-        n += 1;
+        // Below `limit`, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n += 1;
+        }
     }
     Ok(seen)
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 
