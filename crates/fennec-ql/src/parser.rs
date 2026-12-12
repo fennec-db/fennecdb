@@ -987,7 +987,9 @@ fn not_a_value(e: &Expr) -> Option<String> {
 /// people search for.
 fn regex_like(t: &str) -> bool {
     let b = t.as_bytes();
-    (b.len() > 1 && (b[0] == b'^' || b.last() == Some(&b'$')))
+    // The last byte by its pattern, with no sum: compared as an
+    // `Option<&u8>`, the browser module called `PartialEq`'s out of line.
+    (b.len() > 1 && (b[0] == b'^' || matches!(b.last(), Some(b'$'))))
         || b.windows(2)
             .any(|w| w[0] == b'.' && matches!(w[1], b'*' | b'+'))
 }
@@ -6427,11 +6429,14 @@ impl Parser {
             Tok::LParen => (Tok::LParen, Tok::RParen),
             _ => (Tok::LBracket, Tok::RBracket),
         };
-        // A place among the tokens, one on; the body holds no sum.
-        #[allow(clippy::arithmetic_side_effects)]
         if open == Tok::LParen
-            && matches!(self.toks.get(self.i + 1).map(|t| &t.tok),
+            && {
+                // A place among the tokens, one on.
+                #[allow(clippy::arithmetic_side_effects)]
+                let next = self.toks.get(self.i + 1).map(|t| &t.tok);
+                matches!(next,
                 Some(Tok::Ident(k)) if k.eq_ignore_ascii_case("get") || k.eq_ignore_ascii_case("select"))
+            }
         {
             return self.subquery(left);
         }

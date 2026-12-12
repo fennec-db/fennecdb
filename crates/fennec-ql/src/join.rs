@@ -373,10 +373,15 @@ pub(crate) fn relate(
             );
         }
         let l = m.trailing_zeros() as usize % 32;
-        // `l` past 0 where it is read: the join of table `l`.
-        #[allow(clippy::arithmetic_side_effects)]
-        let inner = l == 0 || !from.joins[l - 1].left;
-        if inner {
+        // The join read in a block of the condition, after the test before
+        // it: the whole test in a `let` before the `if` laid `relate` out
+        // anew on aarch64.
+        if l == 0 || {
+            // `l` past 0, the test before: the join of table `l`.
+            #[allow(clippy::arithmetic_side_effects)]
+            let join = &from.joins[l - 1];
+            !join.left
+        } {
             filters[l].push(t);
             continue;
         }
