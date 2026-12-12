@@ -220,6 +220,8 @@ curl -s node:8080/_admin/tenants/acme/digest -H "Authorization: Bearer $ADMIN"</
   <li><b>It reads every document,</b> with no lock held: writes go on beside
     it. About 0.1 s for 100 000 rows of half a kilobyte — not something to
     scrape every few seconds.</li>
+  <li><b>A replica does it on its own,</b> every hour, at a change its
+    primary names (<a href="#replica-compares">below</a>).</li>
   <li><b>A move does it for you.</b> The router compares a moving tenant's
     two copies before it points at the new one, and undoes a move whose
     copies differ (<a href="sharding-tenants.html#moving-a-tenant">Moving a
@@ -238,6 +240,61 @@ to be compared. Schemas, indexes and named statements are not in it. It
 tells a copy gone wrong by accident; it is not keyed, so it is no proof
 against someone who means two copies to sum alike.</p>
 </details>
+
+<h3 id="replica-compares">A replica compares itself</h3>
+
+<p>Every hour a replica asks its primary for its digest and compares it
+with its own at the change the primary's answer names — not at whatever
+change each happens to stand at. The replica's follower, the only thing
+that writes it, pins the copy the moment it lands that change, between two
+of the primary's writes, and the comparison reads the pin while the
+follower applies on. <code>--replica-compare &lt;secs&gt;</code> sets how
+often; <code>0</code> turns it off.</p>
+
+<pre data-lang="bash"># what a replica holding other rows than its primary logs (one line)
+error: this replica differs from its primary http://primary:8080 at change 41873:
+  the primary holds 1204 rows, digest 1f0c..., this replica 1204 rows, digest 9a3e...;
+  "notes": 1204 rows, digest 5d0c9e8f1a2b3c4d there, 1204 rows, digest 77e1... here.
+  Nothing is repaired: re-seed this replica from its primary
+
+# the last comparison, in the replica's status
+curl -s replica:8081/_replication/status -H "Authorization: Bearer $REPL"
+# {..., "compared": {"seq": 41873, "at_ms": 1765584000000, "result": "equal"}}
+# result: equal, differs, skipped, or unanswered (an older primary)
+
+# and counted
+fennec_replica_comparisons_total 24
+fennec_replica_comparisons_skipped_total 3
+fennec_replica_comparisons_mismatched_total 0</pre>
+
+<ul>
+  <li><b>What it finds.</b> A replica that stands at its primary's
+    position holding other rows — a write applied wrong, a compaction on
+    either side that lost a row. Its position, its history and each
+    record's checksum say nothing of either.</li>
+  <li><b>Skipped, not failed.</b> A replica already past the named change
+    when the answer comes, or not reaching it within five minutes, skips
+    that comparison and asks again a period later: one beside a busy
+    primary skips more often than one beside a quiet one.</li>
+  <li><b>A difference is reported, never repaired.</b> The replica goes on
+    following. To repair it, re-seed it: stop it, move its file (and the
+    <code>&lt;file&gt;.sync</code> beside it) out of the way, and start it
+    again with the same flags. A replica that starts empty is sent an image
+    of its primary (<a href="#positions-and-histories">above</a>).</li>
+  <li><b>What it costs.</b> The replica reads every document of its own
+    copy, beside its follower, every hour; its writes are applied as
+    before. The primary walks its copy for the answer, one walk at a time
+    however many replicas ask, and one walk for all of them where it stands
+    still: it keeps the last digest it made for the change it stands at.
+    About 0.1 s for 100 000 rows of half a kilobyte, on each side.</li>
+  <li><b>An older primary.</b> A 0.2.0 primary answers 404; the replica
+    says so once in its log, and asks no more until it restarts.</li>
+  <li><b>A node's copies.</b> On a <code>--dir</code> node each tenant's
+    copy is compared in turn, a line naming its tenant, its last comparison
+    in <code>/t/&lt;tenant&gt;/_replication/status</code>, and the counts
+    summed across them as <code>fennec_copies_comparisons_total</code>,
+    <code>_skipped_total</code> and <code>_mismatched_total</code>.</li>
+</ul>
 
 <h2 id="read-your-writes">Reading your own writes</h2>
 
@@ -1010,6 +1067,8 @@ reference</a>); <code>/t/&lt;tenant&gt;/_replication/promote</code> is a 404.</p
 
 <pre data-lang="http">GET  /_replication?since=&lt;change&gt;&amp;history=&lt;id&gt;   the stream a replica is fed
 GET  /_replication/status                          role, position, replicas, lag
+GET  /_replication/digest                          what the copy holds, summed, for a
+                                                   replica comparing itself with it
 POST /_replication/promote                         a replica's promotion
 POST /_replication/tenants                         on a --dir node: every tenant's writes
                                                    over one stream (fennec archive --tenants)
@@ -1074,6 +1133,7 @@ lag as 2.8.</p>
 <tbody>
 <tr><td><code>--replication-token &lt;value&gt;</code></td><td>turns replication on; needs <code>--file</code>, and <code>--http</code> to feed replicas. Also read from <code>FENNEC_REPLICATION_TOKEN</code>. 32 bytes at least where <code>--http</code> is past loopback (<a href="/docs/server#token-length">Security</a>)</td></tr>
 <tr><td><code>--replica-of http://host:port</code></td><td>follows that primary into <code>--file</code>; needs the token. <code>https://host:port</code> follows it over TLS</td></tr>
+<tr><td><code>--replica-compare &lt;secs&gt;</code></td><td>how often a replica compares its digest with its primary's at one change (<a href="#replica-compares">A replica compares itself</a>); default 3600, <code>0</code> turns it off</td></tr>
 <tr><td><code>--tls-ca &lt;pem&gt;</code></td><td>the CAs an <code>https://</code> primary is held to, in place of Mozilla's roots; also a flag of <code>fennec backup</code> and <code>fennec archive</code></td></tr>
 <tr><td><code>--promote</code></td><td>opens a replica's file to take writes, forking its history</td></tr>
 <tr><td><code>--replication-buffer &lt;MiB&gt;</code></td><td>writes kept for replicas that fall behind, and for <code>/_changes</code>; default 64</td></tr>

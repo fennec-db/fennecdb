@@ -460,6 +460,9 @@ Covers `crates/fennec-server/`.
 *Durability*
 - Every way a server stops is the one shutdown.
 
+*Replication and archives*
+- A replica compares its digest with its primary's at one change.
+
 *Integrations and deploy*
 - Started as root, a server becomes its user before it touches a file.
 

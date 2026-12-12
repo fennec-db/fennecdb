@@ -1317,13 +1317,107 @@ its own change. A move compares its two copies with it before its flip
 ([tenants.md](tenants.md#a-moves-copies-compared)).
 
 **Not in this change.** A replica comparing its digest with its
-primary's on a schedule: the two stand at one change only while the
-primary takes no write, so a comparison has to ask both at a change they
-both hold -- the primary's pin taken when the copy reports reaching it,
-or the copy's digest kept at the change the primary named -- which needs
-a design of its own. And the harnesses -- `make chaos`'s oracle, the
-soak -- which read both copies' rows whole and can move to the route
-later.
+primary's on a schedule, which came after it ([A replica compares
+itself](#a-replica-compares-itself)). And the harnesses -- `make chaos`'s
+oracle, the soak -- which read both copies' rows whole and can move to the
+route later.
+
+## A replica compares itself
+
+A replica is held by its position alone -- its lineage, its change and
+each record's sum -- and two ways leave one at its primary's position
+holding other rows: an `apply` that lands a record wrong, and a compaction,
+on either side, that drops a row. Neither said anything; an operator
+comparing two `/_digest` answers by hand at one change would have found
+it. So every `--replica-compare` seconds (default 3600, 0 off) a replica
+compares itself with its primary at one change (`fennec-server`'s
+`compare.rs`, the follower's half in `fennec-http`'s
+`replication/standing.rs`).
+
+**At one change, the primary's.** The replica asks `GET
+/_replication/digest`, which answers `/_digest`'s document -- `{version,
+lineage, seq, collections}` -- at the change S the primary stood at. The
+replica is pinned at exactly S by its follower: the follower is its only
+writer (a replica sweeps nothing and runs no schedule), so between two of
+its primary's records nothing else moves it. A comparison waiting for S
+is an atomic the follower loads once a message (`Standing::at`, 0 where
+none waits); where one waits, the message's records are walked to the one
+that ends at S (`engine::records_through`, counting each record's writes
+as `writes_in` does, through `writes_of`: a third caller of `writes_in`
+had LTO stop inlining it into `Feed::push`), those up to it landed, the
+copy pinned (`pin_digest`, under the write lock the follower holds), and
+the rest landed. A copy standing at S as the answer comes is pinned at
+once under the read lock; one standing past S, or landing past it inside
+a record, is passed over (`Stood::Past`), counted as skipped, and asked
+again a period later; one that does not reach S within the period, or
+five minutes, is skipped too, so a node's round is not held up by one
+copy behind. The pin is walked on the comparison's own thread with no
+lock held, the follower applying on.
+
+**What is compared.** The answer's `version` against this build's (a
+router's rule: no two answers of different versions), its lineage against
+the copy's at the pin, then each collection's rows and sum. A difference
+is an error line -- the change, both copies' rows and the wrapping sum of
+their collections' digests, and each collection that differs with its
+rows and digest on each side, 20 at most named -- counted
+(`fennec_replica_comparisons_mismatched_total`, and in
+`fennec_replica_comparisons_total`) and kept as the last comparison in
+`/_replication/status` (`"compared": {seq, at_ms, result}`). Nothing is
+repaired: what re-seeds a copy -- its file moved aside, an image taken at
+its next start -- loses what the copy held, which an operator decides.
+
+**On the primary, one walk at a time.** `Replication` keeps the last
+digest a replica's ask made by (history, change) and the lock one walk
+holds (`digest::Kept`): replicas asking at a quiet change cost it one
+walk; asking at many, one after another, never one each at once. The
+first look is under the read lock alone, the second under the walk's lock,
+so the ones that waited take what the walk made.
+
+**Which token.** The replica holds the replication token, which reads
+every row through the stream already, so `/_replication/digest` takes it
+and learns nothing new. Not `/_digest` taking it beside `--http-token`, as
+first planned: a 0.2.0 primary answers that path 401 wherever it has an
+`--http-token` -- the token is asked before the route -- which a replica
+cannot tell from a wrong token, and a tenant's `/t/<t>/_digest` would have
+needed the node to ask the replication token on a second path. Under
+`/_replication` a tenant's path asks that token already (`route_tenant`),
+the route lands in `replication::answer` beside the status, and 0.2.0
+answers it `404 {"error": "path `/_replication/digest`"}`, on a file and a
+tenant alike. A replica that meets a 404 says so once and asks no more
+until it restarts; it follows on.
+
+**A node's copies.** A `--dir` node's tenants follow through the same
+`Follower`, so they are compared too: one thread a node, each open copy
+in turn a round (`Tenants::followers`), a line naming its tenant, its
+last comparison in `/t/<t>/_replication/status`, and the counts summed as
+`fennec_copies_comparisons_*` -- a tenant's follower is let go as it
+closes, so per-copy counters would run backwards. Left: an app's replica
+(`fennec_abi::sync`, the browser), out of scope, and a router's directory
+replica, whose binary does not start the comparisons; its primary answers
+the route.
+
+**Weighed and not taken.**
+
+- *A digest note carried in the stream at S.* The primary would write a
+  message holding its digest at a change into every replica's stream, and
+  each replica compare as it applies past it. The primary would walk on its
+  own schedule whether or not a replica listens, a stream message every
+  release and every reader of the stream -- an archive, `fennec archive`,
+  a 0.2.0 replica, which stops in words on a message it does not know --
+  would have to take; and a copy behind its buffer, sent an image, misses
+  the note. Asked by the replica, the primary walks only when asked, at
+  most once a change, and nothing on the stream changes.
+- *A replica that pauses applying while it walks.* The pin is what lets
+  the walk run with no lock: 100 000 rows of 560 bytes walk in 0.09-0.10
+  s, a 900 MB file's in seconds, and a replica paused that long falls that
+  far behind -- in `fennec_replica_lag_seconds`, and in what a failover
+  promoting it loses. The pin costs the follower a copy of the id indexes,
+  12 bytes a row, under the lock it holds anyway.
+- *Comparing on every apply.* A digest kept at every write was measured
+  for #825 at 8.6% of a put's instructions ([Made on demand](#a-state-digest));
+  a replica keeping one at every apply would pay as much on each record it
+  lands, and a primary to compare with would have to keep its own. Once a
+  period on a pin costs the apply path one atomic load a message.
 
 ## A write's time
 

@@ -618,7 +618,12 @@ will, and promotes a single server's replica
 (`/_replication/promote`); in a `--replicas` region every node and
 archiver holds the same token. Until #678 (G14 F1) the token promoted a
 tenant's copy past the lease's fence at `/t/<t>/_replication/promote`,
-v0.1.5 to v0.2.0. [replication.md](replication.md#replication).
+v0.1.5 to v0.2.0. It also reads `GET /_replication/digest` (a tenant's
+`/t/<t>/_replication/digest`), what a replica compares itself with: each
+collection's rows and a sum of their hashes, which the stream it reads
+whole tells already -- it learns nothing new, and asks one walk at a time
+of the primary ([replication.md](replication.md#a-replica-compares-itself)).
+[replication.md](replication.md#replication).
 
 ### PostgreSQL dialed
 
