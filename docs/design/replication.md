@@ -1442,7 +1442,7 @@ text grew 28 480 bytes (arm64 release, symbols compared with the base's
 build): the comparison's steps kept out of line, which inlined into its
 thread's closure took 7.5 KB more, no sort of the followers or of the
 names (5.8 KB), the answer read through the stream's own reader (3.3 KB).
-Naming the change before the walk took 3 968 bytes more of text, 4 316
+Naming the change before the walk took 3 968 bytes more of text, 4 328
 with the unwind tables: the head written as the walk starts, its
 `Fennec-Seq` read and the wait begun from it, the body read a buffer at a
 time (`read_to_end` through a `Take` was 1.5 KB more).
