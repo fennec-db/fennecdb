@@ -13,15 +13,19 @@
 #   RECIPES_GOLDEN where golden/ is            (default beside this script; run-tests.sh points it
 #                  into the checkout, so that an update is written there and not into a copy)
 #   RECIPES_PAGES  site/content/docs          (the pages the golden is held to; none: not checked)
-#   WRANGLER       a wrangler to run the Worker with; under CI one is installed,
-#                  pinned, where there is none, and without one the Worker's
-#                  section is left out
+#   WRANGLER       a wrangler to run the Worker with; under CI one is installed
+#                  where there is none, the one RECIPES_CLOUDFLARE's lock file
+#                  holds, and without one the Worker's section is left out
+#   RECIPES_CLOUDFLARE integrations/cloudflare, whose package.json and
+#                  package-lock.json that wrangler is installed from (default
+#                  beside this checkout's examples/; run-tests.sh names it)
 #
 # Under CI a tool that is missing fails the run. Elsewhere its recipe is skipped.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 export FENNEC_SERVER=${FENNEC_SERVER:-$here/../../target/debug/fennec-server}
 golden=${RECIPES_GOLDEN:-$here/golden}
+cloudflare=${RECIPES_CLOUDFLARE:-$here/../../integrations/cloudflare}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
@@ -92,12 +96,21 @@ fi
 
 echo "== functions"
 if [ -z "${WRANGLER:-}" ] && ! has wrangler && [ -n "${CI:-}" ]; then
-    # 4.149.0 is what integrations/cloudflare's lockfile resolves, which that job's
-    # tests run the example Worker under in CI (its package.json says ^4.144.0, and
-    # site.yml pins 4.135.0 for the deploy action, which only has to serve assets).
-    npm install --prefix "$tmp/wrangler" --no-audit --no-fund --loglevel=error wrangler@4.149.0 >&2
+    # The wrangler integrations/cloudflare's lock file holds, which that job's
+    # tests run the example Worker under, and the tree it locks beneath it:
+    # `npm ci` of a copy of that package.json and lock file, so the two cannot
+    # drift (4.149.0, written here when the lock file held it, stayed through
+    # its 4.156 and 4.171). Not `npm install wrangler@<that version>`: with no
+    # lock file it resolves wrangler's ranges afresh, to a package of today
+    # where the lock file's tree waited a week (the audit section of
+    # docs/design/integrations.md). site.yml pins its own for the deploy
+    # action, which only has to serve assets.
+    mkdir "$tmp/wrangler"
+    cp "$cloudflare/package.json" "$cloudflare/package-lock.json" "$tmp/wrangler/"
+    (cd "$tmp/wrangler" && npm ci --no-audit --no-fund --loglevel=error) >&2
     WRANGLER="$tmp/wrangler/node_modules/.bin/wrangler"
     export WRANGLER
+    echo "wrangler $(WRANGLER_SEND_METRICS=false "$WRANGLER" --version), from $cloudflare/package-lock.json"
 fi
 if [ -z "${WRANGLER:-}" ] && ! has wrangler; then
     echo "wrangler not found -- the Worker's section is left out"

@@ -176,7 +176,8 @@ run_recipes() {
     has node || { missing node "recipes"; return; }
     w=$(npm_example recipes)
     (cd "$w" && FENNEC_SERVER="${RECIPES_FENNEC_SERVER:-$root/target/debug/fennec-server}" \
-        RECIPES_GOLDEN="$root/examples/recipes/golden" RECIPES_PAGES="$root/site/content/docs" sh ci.sh)
+        RECIPES_GOLDEN="$root/examples/recipes/golden" RECIPES_PAGES="$root/site/content/docs" \
+        RECIPES_CLOUDFLARE="$root/integrations/cloudflare" sh ci.sh)
 }
 
 run_python() {
