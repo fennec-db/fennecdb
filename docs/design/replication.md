@@ -1260,7 +1260,11 @@ made. The maps' hash is keyed at random natively and a word at a time in
 the browser; the sync log's (`synclog::hash`) is behind `std-fs` and
 mixes a word by a multiply and a rotate alone. A third would be one more
 to keep alike everywhere. `engine::digest::tests::a_rows_hash_is_the_same_everywhere`
-pins two rows' hashes, and the answer carries `"version": 1`: a router
+pins two rows' hashes. The browser module leaves the digest out: nothing
+there asks it, and compiled in it moved no code byte -- 878 103 bytes
+either way -- but reordered the module's functions, gzip 364 340 against
+364 309 and brotli 301 350 against 301 222, past the 5 bytes of brotli
+the budget had left. The answer carries `"version": 1`: a router
 compares two nodes' digests across an upgrade, so what is hashed changes
 only with that number, and answers of two versions are not compared.
 

@@ -19,6 +19,10 @@
 //! each `put` would hash its document and take the old row's out, which a
 //! file would have to keep and an open rebuild (`docs/design/replication.md`,
 //! *A state digest*, measures what that costs a write).
+//!
+//! Not in the browser module: nothing there asks it, and compiled in it
+//! moved no code byte but reordered the module's functions, 55 bytes more
+//! under brotli, past what its budget had left.
 
 use super::Database;
 use crate::codec::{skip_field, skip_passing, TAG_NULL};
@@ -195,9 +199,9 @@ mod tests {
     }
 
     /// The hash of a row is the same wherever it is made: its value here
-    /// is the value on every target CI builds -- x86_64 and aarch64, and
-    /// the browser module's wasm32, whose `u64` arithmetic and
-    /// little-endian reads are the same -- and on every release after,
+    /// is the value on every target CI tests -- x86_64 and aarch64, whose
+    /// `u64` arithmetic and little-endian reads wasm32 shares, its
+    /// sketches hashed by this function -- and on every release after,
     /// since a router compares two nodes' digests across an upgrade.
     #[test]
     fn a_rows_hash_is_the_same_everywhere() {
