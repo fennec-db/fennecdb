@@ -148,7 +148,10 @@ pub fn once(
     let ours: Vec<(String, u64, u64)> = match pin.digest() {
         Ok(d) => d.into_iter().map(|(n, d)| (n, d.rows, d.sum)).collect(),
         Err(e) => {
-            fennec_http::log!("{of}replica compare: this copy does not read at change {}: {e}", theirs.seq);
+            fennec_http::log!(
+                "{of}replica compare: this copy does not read at change {}: {e}",
+                theirs.seq
+            );
             return None;
         }
     };
@@ -289,11 +292,20 @@ mod tests {
         run(&mut db, "create collection notes (title text, n int)");
         run(&mut db, "create collection empty (x int)");
         for i in (1..=6).rev() {
-            run(&mut db, &format!(r#"put notes {{id: {i}, title: "t{i}", n: {i}}}"#));
+            run(
+                &mut db,
+                &format!(r#"put notes {{id: {i}, title: "t{i}", n: {i}}}"#),
+            );
         }
         let db = Arc::new(RwLock::new(db));
-        let f = Follower::new("http://127.0.0.1:9", "t".into(), Arc::clone(&db), None, false)
-            .unwrap();
+        let f = Follower::new(
+            "http://127.0.0.1:9",
+            "t".into(),
+            Arc::clone(&db),
+            None,
+            false,
+        )
+        .unwrap();
         (db, f)
     }
 
@@ -307,7 +319,11 @@ mod tests {
                 out.push(',');
             }
             let sum = change(name, d.sum);
-            let _ = write!(out, r#""{name}":{{"rows":{},"digest":"{sum:016x}"}}"#, d.rows);
+            let _ = write!(
+                out,
+                r#""{name}":{{"rows":{},"digest":"{sum:016x}"}}"#,
+                d.rows
+            );
         }
         out.push_str("}}");
         out.into_bytes()
@@ -331,20 +347,29 @@ mod tests {
         assert_eq!((last.seq, last.outcome), (at, Outcome::Equal));
 
         let other = answer(&db, at, |c, s| if c == "notes" { s ^ 1 } else { s });
-        assert_eq!(once("", &f, wait, || Ok((200, other))), Some(Outcome::Differs));
+        assert_eq!(
+            once("", &f, wait, || Ok((200, other))),
+            Some(Outcome::Differs)
+        );
         assert_eq!(comparisons(), [made + 2, skipped, mismatched + 1]);
         assert_eq!(f.last_compared().unwrap().outcome, Outcome::Differs);
 
         // The primary's change named, the copy past it: never pinned where
         // it stands, whose rows are not the primary's at that change.
         let behind = answer(&db, at - 1, |_, s| s);
-        assert_eq!(once("", &f, wait, || Ok((200, behind))), Some(Outcome::Skipped));
+        assert_eq!(
+            once("", &f, wait, || Ok((200, behind))),
+            Some(Outcome::Skipped)
+        );
         assert_eq!(comparisons(), [made + 2, skipped + 1, mismatched + 1]);
         let last = f.last_compared().unwrap();
         assert_eq!((last.seq, last.outcome), (at, Outcome::Skipped));
 
         assert_eq!(
-            differences(&[("a".into(), 1, 2)], &[("a".into(), 1, 3), ("b".into(), 0, 0)]),
+            differences(
+                &[("a".into(), 1, 2)],
+                &[("a".into(), 1, 3), ("b".into(), 0, 0)]
+            ),
             "\"a\": 1 rows, digest 0000000000000002 there, 1 rows, digest 0000000000000003 here; \
              \"b\": no such collection there, 0 rows, digest 0000000000000000 here"
         );

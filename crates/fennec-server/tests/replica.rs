@@ -283,7 +283,10 @@ fn caught_up(replica: &Server, primary: &Server) -> u64 {
     let want = seq_of(primary);
     let deadline = Instant::now() + Duration::from_secs(30);
     while seq_of(replica) != want {
-        assert!(Instant::now() < deadline, "the replica stayed behind {want}");
+        assert!(
+            Instant::now() < deadline,
+            "the replica stayed behind {want}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     want
@@ -335,7 +338,9 @@ fn a_replica_compares_equal_with_its_primary_compacted_or_not() {
     let mut p = primary.http();
     p.run("create collection notes (title text, n int, gone text)");
     for i in (1..=40).rev() {
-        p.run(&format!(r#"put notes {{id: {i}, title: "t{i}", n: {i}, gone: "g{i}"}}"#));
+        p.run(&format!(
+            r#"put notes {{id: {i}, title: "t{i}", n: {i}, gone: "g{i}"}}"#
+        ));
     }
     let replica = replica_of(rf, &primary, "1");
     caught_up(&replica, &primary);
@@ -344,7 +349,9 @@ fn a_replica_compares_equal_with_its_primary_compacted_or_not() {
     p.run("alter collection notes drop field gone");
     p.run("alter collection notes add field more int");
     for i in [44, 41, 43, 42] {
-        p.run(&format!(r#"put notes {{id: {i}, title: "t{i}", more: {i}}}"#));
+        p.run(&format!(
+            r#"put notes {{id: {i}, title: "t{i}", more: {i}}}"#
+        ));
     }
     p.run("compact");
     let at = caught_up(&replica, &primary);
@@ -371,7 +378,11 @@ fn a_replica_whose_copy_changed_underneath_says_so_and_follows_on() {
     let mut p = primary.http();
     p.run("create collection notes (title text)");
     for i in 1..=5 {
-        let title = if i == 3 { "marker-aaaa".to_string() } else { format!("t{i}") };
+        let title = if i == 3 {
+            "marker-aaaa".to_string()
+        } else {
+            format!("t{i}")
+        };
         p.run(&format!(r#"put notes {{title: "{title}"}}"#));
     }
     let replica = replica_of(rf, &primary, "0");
@@ -392,7 +403,10 @@ fn a_replica_whose_copy_changed_underneath_says_so_and_follows_on() {
 
     let replica = replica_of(rf, &primary, "1");
     assert!(
-        replica.logged("error: this replica differs from its primary", Duration::from_secs(60)),
+        replica.logged(
+            "error: this replica differs from its primary",
+            Duration::from_secs(60)
+        ),
         "{}",
         replica.log.lock().unwrap()
     );
@@ -447,7 +461,10 @@ fn older_primary() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                 }
                 let (status, body) = if first.starts_with("GET /_replication/digest ") {
                     kept.lock().unwrap().push(token);
-                    ("404 Not Found", r#"{"error":"path `/_replication/digest`"}"#)
+                    (
+                        "404 Not Found",
+                        r#"{"error":"path `/_replication/digest`"}"#,
+                    )
                 } else {
                     (
                         "401 Unauthorized",
@@ -475,7 +492,10 @@ fn older_primary() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
 fn a_replica_told_0_asks_nothing_and_an_older_primary_is_said_once() {
     let (port, asked) = older_primary();
     let upstream = format!("http://127.0.0.1:{port}");
-    let (off, on) = (tmp("compare-old", "off.fennec"), tmp("compare-old", "on.fennec"));
+    let (off, on) = (
+        tmp("compare-old", "off.fennec"),
+        tmp("compare-old", "on.fennec"),
+    );
     let replica = |file: &std::path::Path, token: &str, every: &str| {
         start(&[
             "--file",
@@ -500,12 +520,21 @@ fn a_replica_told_0_asks_nothing_and_an_older_primary_is_said_once() {
         ["token-of-the-replica-told-1"],
         "asked by the replica told 0, or twice"
     );
-    let a = asking
-        .http()
-        .with_token("token-of-the-replica-told-1")
-        .ask("GET", "/_replication/status", "");
+    let a = asking.http().with_token("token-of-the-replica-told-1").ask(
+        "GET",
+        "/_replication/status",
+        "",
+    );
     assert_eq!(a.status, 200, "{}", a.body);
     assert!(a.body.contains(r#""result":"unanswered""#), "{}", a.body);
     assert_eq!(quiet.http().ask("GET", "/_health", "").status, 200);
-    assert_eq!(asking.log.lock().unwrap().matches("answers no digest").count(), 1);
+    assert_eq!(
+        asking
+            .log
+            .lock()
+            .unwrap()
+            .matches("answers no digest")
+            .count(),
+        1
+    );
 }

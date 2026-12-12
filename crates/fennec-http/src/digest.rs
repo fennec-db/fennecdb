@@ -95,7 +95,8 @@ impl Kept {
             return Ok(body);
         }
         #[cfg(test)]
-        self.looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.looked
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _walk = self.walking.lock().unwrap_or_else(|e| e.into_inner());
         // Looked at again under the walk's lock: one made while this one
         // waited for it is where the database stands still.
@@ -172,7 +173,11 @@ mod tests {
     fn replicas_asking_at_a_quiet_change_cost_one_walk() {
         const ASKING: usize = 8;
         let mut db = Database::new();
-        for q in ["create collection c (x int)", "put c {x: 1}", "put c {x: 2}"] {
+        for q in [
+            "create collection c (x int)",
+            "put c {x: 1}",
+            "put c {x: 2}",
+        ] {
             db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
         }
         let db = Arc::new(RwLock::new(db));

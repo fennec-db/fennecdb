@@ -2197,34 +2197,33 @@ impl Replication {
             "Connections to the primary made again after one was lost.",
         );
         out.sample("fennec_replica_reconnects_total", &[], st.reconnects);
-        comparisons_counted(out, "fennec_replica");
+        if !f.is_compared() {
+            return;
+        }
+        comparisons_counted(
+            out,
+            [
+                "fennec_replica_comparisons_total",
+                "fennec_replica_comparisons_skipped_total",
+                "fennec_replica_comparisons_mismatched_total",
+            ],
+        );
     }
 }
 
 /// The comparisons with a primary at one change (`--replica-compare`) as
-/// `prefix`'s families: a file's replica's, and a node's copies' summed.
-pub(crate) fn comparisons_counted(out: &mut crate::metrics::Text, prefix: &str) {
-    let [made, skipped, mismatched] = comparisons();
-    for (name, n, help) in [
-        (
-            "comparisons_total",
-            made,
-            "Comparisons of a replica's digest with its primary's at one change (--replica-compare).",
-        ),
-        (
-            "comparisons_skipped_total",
-            skipped,
-            "Comparisons passed over: the replica stood past the change its primary named, or did not reach it within a period.",
-        ),
-        (
-            "comparisons_mismatched_total",
-            mismatched,
-            "Comparisons that found a replica holding other rows than its primary at one change: re-seed it.",
-        ),
-    ] {
-        let name = format!("{prefix}_{name}");
-        out.family(&name, "counter", help);
-        out.sample(&name, &[], n);
+/// the families `names` -- made, skipped, mismatched -- a file's replica's
+/// and a node's copies' summed, each name written out whole for the scan
+/// of the names the code declares (`tests/api_golden.rs`).
+pub(crate) fn comparisons_counted(out: &mut crate::metrics::Text, names: [&str; 3]) {
+    let helps = [
+        "Comparisons of a replica's digest with its primary's at one change (--replica-compare).",
+        "Comparisons passed over: the replica stood past the change its primary named, or did not reach it within a period.",
+        "Comparisons that found a replica holding other rows than its primary at one change: re-seed it.",
+    ];
+    for ((name, help), n) in names.iter().zip(helps).zip(comparisons()) {
+        out.family(name, "counter", help);
+        out.sample(name, &[], n);
     }
 }
 

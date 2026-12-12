@@ -43,6 +43,9 @@ pub(crate) struct Standing {
     last: Mutex<Option<Compared>>,
     /// Set once the primary answered no digest: it is asked no more.
     unasked: AtomicBool,
+    /// Whether the copy is compared at all: its counts shown only then, a
+    /// router's directory replica, which none compares, showing none.
+    on: AtomicBool,
 }
 
 #[derive(Default)]
@@ -234,6 +237,17 @@ impl Follower {
         *lock(&self.standing.last)
     }
 
+    /// Marks the copy compared with its primary (`--replica-compare`):
+    /// its scrape shows the counts.
+    pub fn comparing(&self) {
+        self.standing.on.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::comparing`] marked it.
+    pub fn is_compared(&self) -> bool {
+        self.standing.on.load(Ordering::Relaxed)
+    }
+
     /// Whether the primary is still asked: not once it answered no digest.
     pub fn asks_digest(&self) -> bool {
         !self.standing.unasked.load(Ordering::SeqCst)
@@ -298,8 +312,14 @@ mod tests {
         db.follow(primary.history().lineage.clone()).unwrap();
         db.apply(records).unwrap();
         let db = Arc::new(RwLock::new(db));
-        let f = Follower::new("http://127.0.0.1:9", "t".into(), Arc::clone(&db), None, false)
-            .unwrap();
+        let f = Follower::new(
+            "http://127.0.0.1:9",
+            "t".into(),
+            Arc::clone(&db),
+            None,
+            false,
+        )
+        .unwrap();
         (db, f)
     }
 
@@ -318,7 +338,11 @@ mod tests {
         run(&mut p, "put c {x: 5}");
         let (bytes, ends) = tap.0.lock().unwrap().clone();
         let tail = &bytes[from..];
-        let ends: Vec<usize> = ends.iter().filter(|&&e| e > from).map(|e| e - from).collect();
+        let ends: Vec<usize> = ends
+            .iter()
+            .filter(|&&e| e > from)
+            .map(|e| e - from)
+            .collect();
         assert_eq!(ends.len(), 3);
         let through = |upto| records_through(tail, first, upto).unwrap();
         assert_eq!(through(first), Some(ends[0]));

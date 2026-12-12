@@ -683,6 +683,21 @@ const OPS: &[Op] = &[
         ..DEFAULT
     },
     Op {
+        path: "/_replication/digest",
+        at: FILE | TENANT | ROUTER,
+        id: "replicationDigest",
+        tag: "Replication",
+        summary: "What the copy holds, summed, at its change: what a replica compares itself with (--replica-compare). The answer of /_digest, to the replication token, which reads every row through the stream already",
+        flag: "--replication-token",
+        auth: Auth::Replication,
+        answer: Answer::Json(
+            200,
+            OBJECT,
+            "{version, lineage, seq, collections: {<collection>: {rows, digest}}}",
+        ),
+        ..DEFAULT
+    },
+    Op {
         path: "/_digest",
         at: FILE,
         id: "digest",

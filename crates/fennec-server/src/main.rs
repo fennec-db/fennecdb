@@ -1614,9 +1614,15 @@ fn main() {
                 f.start("fennec-replica".into())
                     .map_err(|e| format!("could not start the replica thread: {e}"))?;
                 fennec_http::log!("following: {url}");
+                if !compare_every.is_zero() {
+                    f.comparing();
+                }
                 let one = Arc::clone(&f);
-                compare::start(compare_every, Box::new(move || vec![(String::new(), Arc::clone(&one))]))
-                    .map_err(|e| format!("could not start the comparisons' thread: {e}"))?;
+                compare::start(
+                    compare_every,
+                    Box::new(move || vec![(String::new(), Arc::clone(&one))]),
+                )
+                .map_err(|e| format!("could not start the comparisons' thread: {e}"))?;
                 Some(f)
             }
         };
