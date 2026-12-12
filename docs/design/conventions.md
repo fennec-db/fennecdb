@@ -1008,7 +1008,7 @@ once), by the module each fuzz target drives:
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | left |
 | fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
-| fennec-ql `lexer.rs` | `fennecql` | 121 | 119 bounded, 2 rewritten (a string's run, the number arm's guard) |
+| fennec-ql `lexer.rs` | `fennecql` | 121 | 116 bounded, 5 rewritten (a test's `i + 1`, into 3 inlined helpers) |
 | `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
 | `history.rs`, `History::parse` and `continues` | `image` | 3 | left |
@@ -1039,10 +1039,10 @@ varint's tenth byte, whose bits past the 64th are dropped rather than
 refused -- an encoding no writer makes, which reads as a value a shorter
 one also writes.
 
-The JSON reader and FennecQL's lexer took their deny after it (184
-sites), each at its module's top: `json.rs` writes JSON too, and its
-writer's eleven sums -- a reserve, a digit's place, a level's count -- are
-as plainly bounded, so the module is held whole, a reading function added
+The JSON reader and FennecQL's lexer took their deny after it (184 sites),
+each at its module's top: `json.rs` writes JSON too, and its writer's
+eleven sums -- a reserve, a digit's place, a level's count -- are as
+plainly bounded, so the module is held whole, a reading function added
 later with it. Every sum is bounded and none checked, as no text reaches
 past its own length: a place stepping past what a test found there -- a
 byte, a character, a word `expect_word` matched, the three bytes of a
@@ -1051,28 +1051,37 @@ backslash, `member_at` past a `:` it does not look at), a level under
 `MAX_JSON_DEPTH`, or a count of what the text holds: the lexer's
 characters, braces and lists, a kept list's numbers, the shell gate's
 brackets, which the shell feeds what its buffer holds, making the gate
-anew with it (`Reader::keep`). A sum in an `if`'s or a `while`'s test
-whose body sums on is a `let` of its own, the same expression
-(`lex_with`'s comment and escape tests, a number's fraction); a string's
-run steps by the `i + 1` its escape test reads; and the number arm no
-longer asks for the digit after a `-` that the arm for a lone `-` asked
-for first. Both are held by a test reading every cut of texts that reach
-every arm, head and tail, through every reader -- in a test build, whose
-overflow checks panic at a sum past its bound
+anew with it (`Reader::keep`). A sum in the test of an `if` or a `while`
+whose body sums on -- `lex_with`'s `i + 1` in a comment's, an escape's, a
+string run's, a number's and its fraction's -- is taken into a helper
+holding it alone, inlined always (`byte_after`, `after_is`,
+`digit_after`): moved into a `let` instead, the same expression, the tests
+laid `tokenize`'s loop out anew on x86_64, its registers reassigned in the
+four functions holding it (-11 to +1 instructions each), and as closures,
+which the browser module kept out of line, they were 103 bytes of it. As
+it is, fennec-core and fennec-ql are main's instruction for instruction on
+x86_64 and aarch64 (each crate's release assembly built with this tree's
+file and with main's: fennec-core's 2 959 and 2 967 functions alike,
+fennec-ql's 411), and the browser module is 22 bytes more, in the
+fraction's and the escape's tests (`cargo build -p fennec-wasm --profile
+wasm`, 877 962 against 877 940 bytes). Both are held by a test reading
+every cut of texts that reach every arm, head and tail, through every
+reader -- in a test build, whose overflow checks panic at a sum past its
+bound
 (`json::tests::a_text_cut_anywhere_is_read_or_refused_by_every_reader`,
 `lexer::tests::a_text_cut_anywhere_is_lexed_or_refused_every_way`). They
 fail where `skip_value`'s arm ending a value at a close at depth 0 is
 dropped (`[7, [0.5]]` read again at 0 and 2: `attempt to subtract with
-overflow`), where a name's dot reads on with no byte after it (`a.` at
-the text's end: an index out of bounds), and where a kept list's slot
-counts one number more (a slice past `nums`); main's code passes them, as
-nothing here was reached. FennecQL's corpus reads alike (`make
-fennecql-corpus`: 13 833 texts, 41 499 readings against main, 8 845
-frozen at v0.2.0). Not a finding of this lint, and left: a list kept as
-written (`lexer::Kept`) counts its numbers in its slot's low 32 bits and
-its place among the lists in the high 32, so a list keeping 2^32 numbers,
-or the 2^32nd list -- a text of 12 GiB or more -- would carry into the
-other half.
+overflow`), where a name's dot reads on with no byte after it (`a.` at the
+text's end) or `byte_after` takes a last backslash for an escape (an index
+out of bounds), and where a kept list's slot counts one number more (a
+slice past `nums`); main's code passes them, as nothing here was reached.
+FennecQL's corpus reads alike (`make fennecql-corpus`: 13 833 texts, 41
+499 readings against main, 8 845 frozen at v0.2.0). Not a finding of this
+lint, and left: a list kept as written (`lexer::Kept`) counts its numbers
+in its slot's low 32 bits and its place among the lists in the high 32, so
+a list keeping 2^32 numbers, or the 2^32nd list -- a text of 12 GiB or
+more -- would carry into the other half.
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a

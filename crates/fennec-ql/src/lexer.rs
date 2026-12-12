@@ -388,6 +388,34 @@ fn subtracts(last: Option<&Token>) -> bool {
     }
 }
 
+/// Whether `b` holds a byte after `i`, and which: a test of the lexer's
+/// `if` or `while`, whose body sums on, taken out of it so that it holds
+/// no sum of its own. Every caller's `i` is at most the text's length, so
+/// each holds its one sum bounded. Inlined always: moved into a `let`
+/// instead, the same expression, the tests laid `tokenize`'s loop out
+/// anew on x86_64, and as closures, which the browser module kept out of
+/// line, they were 103 bytes of it. So, the lexer is main's instruction
+/// for instruction on x86_64 and aarch64, and the module 22 bytes more.
+#[inline(always)]
+#[allow(clippy::arithmetic_side_effects)]
+fn byte_after(b: &[u8], i: usize) -> bool {
+    i + 1 < b.len()
+}
+
+/// [`byte_after`]: the byte after `i` is `want`.
+#[inline(always)]
+#[allow(clippy::arithmetic_side_effects)]
+fn after_is(b: &[u8], i: usize, want: u8) -> bool {
+    b.get(i + 1) == Some(&want)
+}
+
+/// [`byte_after`]: the byte after `i` is a digit.
+#[inline(always)]
+#[allow(clippy::arithmetic_side_effects)]
+fn digit_after(b: &[u8], i: usize) -> bool {
+    b.get(i + 1).is_some_and(u8::is_ascii_digit)
+}
+
 pub fn tokenize(src: &str) -> Result<Vec<Token>> {
     lex::<false>(src, false)
 }
@@ -1055,11 +1083,8 @@ fn lex_with(
             }
             continue;
         }
-        // comment: -- to end of line, # is accepted too. `i` under the
-        // text's length.
-        #[allow(clippy::arithmetic_side_effects)]
-        let comment = c == '#' || (c == '-' && next_is(i + 1, b'-'));
-        if comment {
+        // comment: -- to end of line, # is accepted too
+        if c == '#' || (c == '-' && after_is(b, i, b'-')) {
             while i < b.len() && b[i] != b'\n' {
                 // Under the length the loop's test holds it to.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -1396,11 +1421,7 @@ fn lex_with(
                     if i >= b.len() {
                         return Err(Error::Query(format!("position {start}: {UNTERMINATED}")));
                     }
-                    // `i` under the text's length, the test above refusing
-                    // at its end.
-                    #[allow(clippy::arithmetic_side_effects)]
-                    let escape = b[i] == b'\\' && i + 1 < b.len();
-                    if escape {
+                    if b[i] == b'\\' && byte_after(b, i) {
                         // To the byte the test found after the backslash.
                         #[allow(clippy::arithmetic_side_effects)]
                         {
@@ -1444,14 +1465,12 @@ fn lex_with(
                     // A run of plain characters at once, a backslash that
                     // ends the text among them.
                     let run = i;
-                    while i < b.len() && b[i] != quote {
+                    while i < b.len() && b[i] != quote && !(b[i] == b'\\' && byte_after(b, i)) {
                         // Under the length the loop's test holds `i` to.
                         #[allow(clippy::arithmetic_side_effects)]
-                        let next = i + 1;
-                        if b[i] == b'\\' && next < b.len() {
-                            break;
+                        {
+                            i += 1;
                         }
-                        i = next;
                     }
                     s.push_str(src.get(run..i).unwrap_or_default());
                 }
@@ -1460,8 +1479,7 @@ fn lex_with(
                     _ => Tok::Single(s),
                 }
             }
-            // A `-` the arm for one alone left has a digit after it.
-            c if c.is_ascii_digit() || c == '-' => {
+            c if c.is_ascii_digit() || (c == '-' && digit_after(b, i)) => {
                 let s = i;
                 if b[i] == b'-' {
                     // Past the `-` the arm matched at `i`.
@@ -1478,11 +1496,7 @@ fn lex_with(
                         i += 1;
                     }
                 }
-                // `i` at most the text's length, where the loop above
-                // stops.
-                #[allow(clippy::arithmetic_side_effects)]
-                let fraction = next_is(i, b'.') && digit_at(i + 1);
-                if fraction {
+                if next_is(i, b'.') && digit_after(b, i) {
                     is_float = true;
                     // Past the dot `next_is` found.
                     #[allow(clippy::arithmetic_side_effects)]
