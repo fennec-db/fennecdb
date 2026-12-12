@@ -329,12 +329,23 @@ fn an_archiver_stopped_goes_on_and_one_behind_takes_an_image() {
     assert_eq!(rows(&db, "get c"), rows(&p.db.read().unwrap(), "get c"));
 
     // Between the two images the archive holds no write: a restore there
-    // says so rather than inventing one.
-    let err = Archive::new(&arch)
-        .unwrap()
-        .restore(&d.join("gap.fennec"), Target::Change(stopped_at + 5))
-        .unwrap_err();
+    // says so rather than inventing one -- in its plan, before its file is
+    // begun, which `fennec restore` asks before it takes the lock of a name
+    // with nothing at it. Found as the writes were copied, it left
+    // `gap.fennec.restoring`, and the CLI `gap.fennec.lock`, beside no
+    // database.
+    let a = Archive::new(&arch).unwrap();
+    let err = a.plan(Target::Change(stopped_at + 5)).unwrap_err();
     assert!(err.to_string().contains("lacks change"), "{err}");
+    let gap = d.join("gap.fennec");
+    let err = a.restore(&gap, Target::Change(stopped_at + 5)).unwrap_err();
+    assert!(err.to_string().contains("lacks change"), "{err}");
+    let left: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("gap.fennec"))
+        .collect();
+    assert!(left.is_empty(), "left beside no database: {left:?}");
 }
 
 #[test]

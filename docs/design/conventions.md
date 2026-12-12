@@ -997,12 +997,15 @@ profile does not, so a release binary meets any other one silently.
 
 *The rule.* The parsers of untrusted bytes hold their arithmetic to
 `arithmetic_side_effects`: denied at a module's top where the module is a
-parser (`codec.rs`, `schema.rs`, fennec-http's `http.rs`), on each reading
-function where the module mixes reading with other work (the store's frame
-and image-index readers: `uvarint`, `index_entry`, `adopt_in_turn`,
-`adopt_shares`, `adopt_index`, `frames_fit`, `payload`, `replay_noting`,
-`replay_mapped`, `read_fields_in`, `read_vector_into`). Each finding is
-resolved by what is true of it, never by a blanket allow:
+parser (`codec.rs`, `schema.rs`, `json.rs`, fennec-http's `http.rs`,
+fennec-ql's `lexer.rs`, a compact's reader `store/in_turn.rs`), on each
+reading function where the module mixes reading with other work (the
+store's frame and image-index readers: `uvarint`, `index_entry`,
+`adopt_in_turn`, `adopt_shares`, `adopt_index`, `frames_fit`, `payload`,
+`replay_noting`, `replay_mapped`, `read_fields_in`, `read_vector_into`;
+the engine's record readers, the named statements' and the history's
+decoders, listed below). Each finding is resolved by what is true of it,
+never by a blanket allow:
 
 - *Bounded.* A sum of values held below a limit a check before it set:
   the plain operator, the check and the bound said beside it, under an
@@ -1070,7 +1073,28 @@ the engine frames a record inside the file before it hands it over, so no
 file reaches it, but the sum panicked in a debug build and in a release one
 came out as an end before the start. A chunked body's room under
 `max_body` is a checked subtraction rather than one the loop's earlier
-chunks bound.
+chunks bound. A land naming one spill twice is refused as its parts are
+read (`engine::land_parts`), by a load and by a walk of the file's tail
+(`engine::tests::a_land_naming_a_spill_twice_is_refused`): main opened a
+file of a create and a spilled delete whose land named the spill twice at
+change 3, two writes in it, and the tail's walk sent a replica the delete
+twice in its block. The load's count of the tail's writes, which the
+change counter is made of, was then held only to the land's names times
+the spill's frames, which a file of tens of gigabytes takes past 2^64.
+A land names its spills where the block wrote them, in turn
+(`handover::land_record`), so one naming a spill at or before the one
+named before it is no writer's: refused, each spill counts once, and the
+count is at most the file's length. Named out of that order, main replayed
+the spills in the land's: a land naming two puts of one row, `n = 1` then
+`n = 2`, the other way round opened at change 3 with `n = 1`, the earlier
+write over the later, and the tail's walk sent them to a replica in that
+order (`a_land_naming_spills_out_of_their_order_is_refused`). Refused
+where the land's parts are read, a function of its own, rather than
+where a land takes its spills: taken out of the list there as it was
+named (`swap_remove`), a spill laid `load_records`' loop out anew --
+`load_from` 57 instructions longer on x86_64, its registers moved
+throughout -- and the land's check costs `land_parts` 28 instructions
+(x86_64) and 22 (aarch64), run once a land.
 
 *The survey* (clippy 0.1.100, `cargo clippy --workspace --
 -W clippy::arithmetic_side_effects`, libraries and binaries, each site
@@ -1082,45 +1106,156 @@ once), by the module each fuzz target drives:
 | `codec.rs` | `codec` | 27 | 26 bounded, 1 wrapping by design |
 | `schema.rs` | `codec`, `image` | 28 | 28 bounded |
 | `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
-| `engine.rs`, its 32 readers | `image`, `tail` | 115 of 285 | 1 checked, 1 saturating; 113 left |
-| `store/in_turn.rs` | (a compact's) | 65 | left |
+| `engine.rs`, its 40 readers | `image`, `tail` | 128 of 280 | 125 bounded (one by a refusal), 3 rewritten; the counter's 1 checked, 1 saturating |
+| `store/in_turn.rs` | (a compact's) | 65 | 65 bounded |
 | `times.rs` | `times` | 43 | left |
-| `json.rs` | `json` | 63 | left |
+| `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
+| `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | left (`clinger`'s digit counts wrap: below) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
-| fennec-ql `lexer.rs` | `fennecql` | 121 | left |
+| fennec-ql `lexer.rs` | `fennecql` | 121 | 116 bounded, 5 rewritten (a test's `i + 1`, into 3 inlined helpers) |
+| fennec-ql `parser.rs`, `join.rs` | `fennecql` | 123 + 13 | left |
 | `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
-| `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
-| `history.rs`, `History::parse` and `continues` | `image` | 3 | left |
+| `engine/stored.rs`, its decoders | `image` | 4 of 11 (and 1 without `statements`) | 4 bounded (5) |
+| `history.rs`, `History::parse` and `continues` | `image` | 3 | 3 bounded |
 | `sparse.rs`'s `parse` | (a sparse vector given as text) | 8 of 43 | left |
 | fennec-tls `end_point.rs` | `certificate` | 0 | -- |
 
-804 in all, past the 300 one pull request was to take: this one held the
+804 in all, past the 300 one pull request was to take: the first held the
 file format's value and schema readers, the store's frame and image-index
-readers and the HTTP framing (137 sites), and the change counter's sum. The
-engine's record readers (`record_at`, `head_at`, `judge_after` and the
-rest of the walk, the survey, `load_records`) read so far as bounded by
-the framing's own checks -- a head's length is `checked_add`ed to its
-place before anything is sliced (`head_at`), a record's held to what is
-left (`record_at`, `framed_at`, `surveyed`) -- and take their deny, with
-each function's bound said, in the next one, beside `times`, `json` and
-the lexer, and the rest of what the `image` target reaches: the graph record's reader
-(`graph_varint`, `Read::varint`, `Read::lists_in_shares`, `Cursor::take`,
-`restore_graph`, `build_restored`, `fill_restored`), a named statement's
-and a schedule's decoders (`engine/stored.rs`), the history record's
-(`History::parse`), and a sparse vector's text (`sparse::parse`). Each
-read here so far is bounded -- a count held to a quarter of the body
-before nodes are added to it (`restore_graph`), a place past a length it
-was held to -- and takes its deny with the rest. Not a finding
+readers and the HTTP framing (137 sites), and the change counter's sum.
+
+The second held 200 more, every one bounded by what the readers check
+before they add: the engine's record readers -- the walk (`record_at`,
+`whole_record`, `framed_at`, `Rec::framed`, `records_from`), the judgment
+of damage (`head_at`, `whole_head`, `judge_after` and `Judging`'s sums,
+`torn_mark`), the survey of a mapped file and a read one (`survey`,
+`surveyed`, `Window::bytes`, `reader_survey`), the open (`load_records`,
+`load_schema`, `load_block`, `load_data`, `Database::restore_graph`), the tail's
+walk (`tail_step`, `tail_read`, `writes_in`, `writes_of`, `frames_in`,
+`landed_block`, `ChangeWalk`), a replica's apply (`apply_records`,
+`land_applied`, `apply_schema`, `apply_frames`), the archive's and the
+follower's (`check_records`, `check_reader`, `claimed_into`,
+`checked_claim`, `plain_image`, `Rec::claimed_at`), each denied on its
+function or its `impl`, readers with no finding among them (`each_inner`,
+`land_parts`, `tail_find`, `tail_walk`, `plain_records`, `zero_tail`,
+`Walk`, `changes_in`, `repoint_at`); the named statements' and schedules' decoders
+(`stored::decode`, `decode_mark`, `Timing::decode` in both builds), the
+history's (`History::parse`, `continues`); and `store/in_turn.rs`, denied
+at its top. Most are a place past a byte just read or a length held to
+what is left (`frames_in`, `framed_at`), a claim's width of 1 to 4 bytes
+and the sum's 4 (`record_at`'s trailer), a head that fits ending past its
+claim and sum (`Judging::sum`, `claim`, `whole_head`), a count of records
+or writes each a byte of the bytes at least (`check_records`,
+`writes_in`, `survey`), or, in a compact's reader, a `u32` place and a
+`u32` length summed in a 64-bit build (`Region::frame`) and at most 256
+buckets of 16 MiB or one record (`through_scratch`'s scratch file, below
+2^41). One was bounded only by a refusal: a load's count of the tail's
+writes (`load_records`' `seq_seen`, the change counter's part) held to the
+file's bytes needs each spill counted once, and a land naming one spill
+twice -- which no writer makes, each spill named by the block that wrote
+it -- was replayed and counted once for each name (above). Rewritten, with
+no sum left: the zeros a judgment's bytes end in, taken off by a slice's
+pattern (`judge_after`: `while let [rest @ .., 0]`), and a test's reader
+slicing `[at..][..n]` (`reader_survey`). Every other site keeps main's
+expression under its allow, and the code is main's: fennec-core's release
+assembly (`cargo rustc --release --lib --features statements -- --emit
+asm`, both trees, registers, stack slots and labels blanked) differs in
+no function on x86_64 or aarch64 but `land_parts` (the land's check),
+`judge_after` on aarch64 (2 instructions more a judgment, before its
+loop), `Window::bytes` on x86_64 (two instructions in another order) and
+`reader_survey`'s closure (10 and 11 fewer). Four shapes that read the
+same moved the code and were taken back: a sum named once by a `let` and
+used twice (`Region::frame`'s `at + p`, which grew `compact_live` by 12
+instructions on x86_64, and `Judging::sum`'s, `sum_to`'s and
+`claimed_into`'s), a fixed-width slice as `[at..][..8]` (`plain_image`, 7
+more), a slot taken before its push (`load_data`, 26 fewer, its layout
+moved), and a `checked_sub` stepping back over the zeros (`judge_after`,
+19 more on x86_64: a bounds check its loop had not needed). A sum in an
+`if`'s condition whose body does more than refuse is a `let` in a block
+of the condition, so that it is still asked only where the test before it
+passed (`Window::bytes`); as a `let` before the `if`, it moved 2
+instructions on aarch64.
+
+Left for the next one: `times`, `num.rs` (below), and the rest of what
+the `image` target
+reaches: the graph record's reader (`graph_varint`, `Read::varint`,
+`Read::lists_in_shares`, `Cursor::take`, `VectorIndex::restore_graph`,
+`build_restored`, `fill_restored`) and a sparse vector's text
+(`sparse::parse`). Each read here so far is bounded -- a count held to a
+quarter of the body before nodes are added to it (`restore_graph`), a
+place past a length it was held to -- and takes its deny with the rest.
+Not a finding
 of this lint, and left with them: a cast that truncates (`as usize` of a
 `u64` length on wasm32, clippy's `cast_possible_truncation`), and a
 varint's tenth byte, whose bits past the 64th are dropped rather than
 refused -- an encoding no writer makes, which reads as a value a shorter
 one also writes.
 
+The JSON reader and FennecQL's lexer took their deny after it (184 sites),
+each at its module's top: `json.rs` writes JSON too, and its writer's
+eleven sums -- a reserve, a digit's place, a level's count -- are as
+plainly bounded, so the module is held whole, a reading function added
+later with it. Every sum is bounded and none checked, as no text reaches
+past its own length: a place stepping past what a test found there -- a
+byte, a character, a word `expect_word` matched, the three bytes of a
+`<->` -- a byte past the text's end at most (`skip_value` past a final
+backslash, `member_at` past a `:` it does not look at), a level under
+`MAX_JSON_DEPTH`, or a count of what the text holds: the lexer's
+characters, braces and lists, a kept list's numbers, the shell gate's
+brackets, which the shell feeds what its buffer holds, making the gate
+anew with it (`Reader::keep`). A sum in the test of an `if` or a `while`
+whose body sums on -- `lex_with`'s `i + 1` in a comment's, an escape's, a
+string run's, a number's and its fraction's -- is taken into a helper
+holding it alone, inlined always (`byte_after`, `after_is`,
+`digit_after`): moved into a `let` instead, the same expression, the tests
+laid `tokenize`'s loop out anew on x86_64, its registers reassigned in the
+four functions holding it (-11 to +1 instructions each), and as closures,
+which the browser module kept out of line, they were 103 bytes of it. As
+it is, fennec-core and fennec-ql are main's instruction for instruction on
+x86_64 and aarch64 (each crate's release assembly built with this tree's
+file and with main's: fennec-core's 2 959 and 2 967 functions alike,
+fennec-ql's 411), and the browser module is 22 bytes more, in the
+fraction's and the escape's tests (`cargo build -p fennec-wasm --profile
+wasm`, 877 962 against 877 940 bytes). Both are held by a test reading
+every cut of texts that reach every arm, head and tail, through every
+reader -- in a test build, whose overflow checks panic at a sum past its
+bound
+(`json::tests::a_text_cut_anywhere_is_read_or_refused_by_every_reader`,
+`lexer::tests::a_text_cut_anywhere_is_lexed_or_refused_every_way`). They
+fail where `skip_value`'s arm ending a value at a close at depth 0 is
+dropped (`[7, [0.5]]` read again at 0 and 2: `attempt to subtract with
+overflow`), where a name's dot reads on with no byte after it (`a.` at the
+text's end) or `byte_after` takes a last backslash for an escape (an index
+out of bounds), and where a kept list's slot counts one number more (a
+slice past `nums`); main's code passes them, as nothing here was reached.
+FennecQL's corpus reads alike (`make fennecql-corpus`: 13 833 texts, 41
+499 readings against main, 8 845 frozen at v0.2.0). What the two hand on
+is not held yet, and the survey had no row for it until this one's review:
+the numbers they find are read by `num.rs` (`clinger`, `parse_i64`,
+`read_f64`, `hides_rounding`, the general path's `convert` and `exact`
+under them: 100 of its 136 sites, the other 36 its writer's), the lexer's
+tokens by fennec-ql's `parser.rs` and `join.rs`. One of those sums wraps on
+a text. Natively, `clinger` counts a number's fraction digits down in an
+`i32` (`e10`) and its significant digits in a `u32` (`sig`), a digit at a
+time, and sends a number of more than 19 digits to the general path only
+after the loop: `[0.`, 2^32 + 4 zeros and `1]` reads as `[1e-5]` in a
+release build, where the general path refuses it as below a float's range,
+and a test build panics from 2^31 + 1 fraction digits; `sig` wraps past
+2^32 significant digits the same way. `fennec-server` does not reach it,
+a body held to 64 MiB and an image's import to 1 GiB; the router reaches
+it only from its admin's ask, past a `--max-body` raised to 4 GiB, and a
+caller of the native library or the crate with a text that long. It is
+held with `num.rs`'s deny, where its cost on the path every vector's
+numbers take is measured. Not a finding of this lint, and left: a list
+kept as written (`lexer::Kept`) counts its numbers in its slot's low 32
+bits and its place among the lists in the high 32, so a list keeping 2^32
+numbers, or the 2^32nd list -- a text of 8 GiB or more -- would carry into
+the other half.
+
 The stream's readers, the SQLite reader and the PostgreSQL client's took
-theirs after it (175 sites). `sqlite.rs` and the wire's framing
+theirs next (175 sites). `sqlite.rs` and the wire's framing
 (`proto.rs`) are parsers whole, the SQLite reader's `CREATE TABLE` text
 and defaults with its pages and records, and deny it at their top;
 fennec-http's `replication.rs` and `node_archive.rs` and the wire's
