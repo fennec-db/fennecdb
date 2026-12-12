@@ -30,7 +30,13 @@ anything, the swap finished -- 409 at a create or an install, the copy
 promoted -- or refused as the open is, 500 in its words, what it kept kept
 (`half_swapped`), a promotion taking the tenant's lock for it only where
 something is beside the name (`fs::anything_beside`), so one of a name the
-node never held leaves no lock file, which nothing removes; a router has
+node never held leaves no lock file, which nothing removes -- as `fennec
+backup`, `restore` (`--tenants` too) and `import` (`--follow` too) into a
+name with nothing at it ask their source first, `--force` or not
+(`held::anything_at`, `Archive::plan`, `follow::ask`), a file made
+meanwhile refused -- where an install
+refused as it takes its image keeps its own, the lock holding
+`.importing` from its first byte; a router has
 no `--force` for it -- a move fails, a
 failover leaves the tenant where it is placed, each saying the node's
 words, and an operator renames or removes what the node kept. An install's image goes

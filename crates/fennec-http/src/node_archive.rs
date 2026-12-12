@@ -1012,6 +1012,23 @@ fn restore_line(
     to: crate::archive::Target,
     key: Option<&Key>,
 ) -> Restoring {
+    let failed = |e: io::Error| Restoring::Failed(format!("{}: {e}", line.label));
+    // What the line's archive refuses -- no image to start from, a moment
+    // it does not hold, a segment that does not read, a write in none, an
+    // image its key does not open (`Archive::plan`) -- is asked before the
+    // file's lock where nothing is at its name: taken first, the refusal
+    // left `<tenant>.fennec.lock` beside no file in the directory restored
+    // into, and a lock file is never removed
+    // (docs/design/engine.md#single-writer). Where something is there, the
+    // lock comes first, as the look below asks under it.
+    let at = fennec_core::fs::resolved(file);
+    let planned = match file.symlink_metadata().is_ok() || fennec_core::fs::anything_beside(&at) {
+        true => None,
+        false => match line.archive(key).and_then(|a| Ok((a.plan(to)?, a))) {
+            Ok(planned) => Some(planned),
+            Err(e) => return failed(e),
+        },
+    };
     // Under the file's lock, asked and renamed in place, as a node installs
     // a tenant: a node serving `out` that made the name meanwhile, or a
     // shell over it, would have the file renamed from under it.
@@ -1038,9 +1055,13 @@ fn restore_line(
         Ok(Some(taken)) => return there(file, &format!("{}; ", taken.said(&file.display()))),
         Err(e) => return Restoring::Failed(e.to_string()),
     }
-    match line.archive(key).and_then(|a| a.restore(file, to)) {
+    let restored = match planned {
+        Some((plan, a)) => a.restore_planned(file, plan),
+        None => line.archive(key).and_then(|a| a.restore(file, to)),
+    };
+    match restored {
         Ok(r) => Restoring::Restored(r.seq, line.label.clone()),
-        Err(e) => Restoring::Failed(format!("{}: {e}", line.label)),
+        Err(e) => failed(e),
     }
 }
 

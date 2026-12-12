@@ -49,6 +49,7 @@ impl History {
     /// so it proves nothing: under it only an empty database is a prefix.
     /// A database at a change past the point where its history's successor
     /// forked off holds a write this one does not.
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn continues(&self, id: u64, seq: u64, now: u64) -> bool {
         if seq > now {
             return false;
@@ -58,6 +59,8 @@ impl History {
         }
         match self.lineage.iter().position(|e| e.0 == id) {
             None => false,
+            // The entry after one found among them, if there is one.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(k) => seq <= self.lineage.get(k + 1).map_or(now, |e| e.1),
         }
     }
@@ -92,14 +95,22 @@ impl History {
         Self::parse(bytes).ok_or_else(|| Error::Corrupt("history record".into()))
     }
 
+    #[deny(clippy::arithmetic_side_effects)]
     fn parse(bytes: &[u8]) -> Option<History> {
         let (&following, _) = bytes.split_first()?;
         let mut pos = 1;
         let n = get_uvarint(bytes, &mut pos).ok()?;
         let mut lineage = Vec::new();
         for _ in 0..n {
+            // `pos` past what was read, at most the bytes' length, and 8
+            // past it: `isize::MAX` bounds it.
+            #[allow(clippy::arithmetic_side_effects)]
             let id = u64::from_le_bytes(bytes.get(pos..pos + 8)?.try_into().ok()?);
-            pos += 8;
+            // Past the id just read.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                pos += 8;
+            }
             lineage.push((id, get_uvarint(bytes, &mut pos).ok()?));
         }
         Some(History {
