@@ -3996,16 +3996,39 @@ release. It ends 0 built, 2 not.
 builds under this tree's files)`: on a pull request that changes a file
 the script lays over the base and the native build reads
 (`rust-toolchain.toml`, `crates/fennec-bench/src/**`, the two examples),
-the script or `env-check.sh`, which it reads; weekly, for what comes with
-time -- a release published since, the runner's image, the registry the
-base's locked crates come from --; and by dispatch, which takes another
-release (`base`) or other families (`families`). The base is the newest
-published release, GitHub's Latest (no draft, no pre-release:
-`packages.yml`'s `github-latest` keeps it there), which is what
-RELEASING.md's night takes as `BASE=<the previous tag>` and, on main, the
-release `compat.yml` holds this tree to; the script's own default names
-v0.2.0, and the job passes the release it found whatever the default
-says. `tools/test_night_ab.py` holds the workflow's paths to the script's
+the script or `env-check.sh`, which it reads, or `tools/release-bins.sh`,
+which names the release; weekly, for what comes with time -- a release
+published since, the runner's image, the registry the base's locked
+crates come from --; and by dispatch, which takes another release
+(`base`) or other families (`families`).
+
+The base is the last release by the one rule `compat.yml` holds this tree
+to it by: `tools/release-bins.sh --tag latest`, which prints the tag
+`latest` resolves to and does nothing else -- the newest published
+release in version order up to this tree's version, no draft, no
+pre-release, and none tagged at this commit, so a release's own commit is
+built against the release before it, which is what RELEASING.md's night
+takes as `BASE=<the previous tag>`. A dispatch's `base` goes through the
+same call, held to a tag's shape there. GitHub's Latest flag is no part
+of it: the job as #790 added it read the flag (`gh release view`), which
+`packages.yml`'s `github-latest` keeps on the newest release, while
+compat's pick was by version order, so the two named one release only while the flag was on
+the newest and the commit no release's own -- a `github-latest` that
+failed, or a hand's edit, left the two measuring against different
+releases and neither said so. The script's own default names v0.2.0, and
+the job passes the release it found whatever the default says; it stays,
+since `run-ab.sh` reads `BASE` in every mode, `--plan` and the run
+itself among them, which use no network (the pre-flight's window is the
+one that may), so a default asked of GitHub would make each of them ask.
+`tools/test_release_bins.sh` holds the rule to a list of releases as `gh
+release list --json tagName,isDraft,isPrerelease` gives one
+(`RELEASES_JSON`, read in place of asking): a draft, a pre-release, a
+release above the tree, one tagged at HEAD and the Latest flag on an
+older one each passed over, X.Y.Z compared as numbers (v0.2.10 above
+v0.2.9), a named tag printed as given, and a `gh` that fails or a list
+with no release up to the tree the script's failure with nothing
+printed; each of those, taken out of the script one at a time, fails it.
+`tools/test_night_ab.py` holds the workflow's paths to the script's
 list, read off the script's own words: a file added to what is laid with
 no path naming it fails there. The job's summary is the compiler's
 errors, each with the file and the line it names, and the script's lines
@@ -4018,12 +4041,15 @@ script's status reaches the step through the pipe to `tee` by `set -o
 pipefail` alone -- without it a base that did not build ends 0, green
 under a summary that says it did not build --, and the release built is
 the one the step found by `BASE=$base` alone. The test runs the script
-under `bash -e` in its toy repository, a toy `gh` answering for GitHub:
-2 where a step of the base's build fails, with the compiler's two lines,
-the step and the files laid in the summary; the release `gh` names built,
-and not the script's default, which the toy repository does not hold; a
-dispatch's release taken with `gh` not asked; a `gh` that fails, or a
-name that is no tag's, the step's failure with nothing built. A look that
+under `bash -e` in its toy repository, `tools/release-bins.sh` naming the
+release and a toy `gh` answering for GitHub: 2 where a step of the base's
+build fails, with the compiler's two lines, the step and the files laid
+in the summary; the release `release-bins.sh` names built -- not one above
+the tree's version, not the one GitHub's Latest is on, and on a release's
+own commit the one before --, and not the script's default, which the toy
+repository does not hold; a dispatch's release taken with `gh` not asked;
+a `gh` that fails, a list with no release up to the tree, or a name that
+is no tag's, the step's failure with nothing built. A look that
 finds the base's binaries missing ends, alone, on `the lines above say
 what failed`: the pre-flight's own remedy there, `run --preflight where
 the network may be used`, sent the reader of a red job to the thing the
@@ -4063,11 +4089,7 @@ night's: the server built once more natively and twice in a container,
 on every pull request that changes a bench, for three files that change
 with the image. A file that builds on Linux and not on the night's Mac.
 The candidate's side, which is this tree and `ci.yml`'s. Anything
-measured. That its release is `compat.yml`'s: GitHub's Latest here, the
-highest version up to this tree's there (`tools/release-bins.sh`, which
-has no way to say the tag without fetching the release), so a flag left
-on an older release builds the older base, and on a release's own commit
-the base is that release, where compat takes the one before.
+measured.
 
 *Rejected.* A job in `ci.yml`: its `pull_request` and `merge_group`
 triggers take no path filter, so every pull request would build a
@@ -4079,7 +4101,14 @@ on a release's tag, a check of a release and not of a change. Running
 `--preflight` itself: both sides, both images of each, BEIR's download
 and its vectors, for the half that had no job. The cargo commands
 written out in the workflow: a second list of what the base is built
-from, which the first would leave behind the day it changed.
+from, which the first would leave behind the day it changed. GitHub's
+Latest flag as the one rule, `compat.yml` reading it too: a patch cut
+from `release/X.Y` would be held to the newest minor the flag is on, not
+to the release its tree follows, a run on a release's commit after its
+publish to the release itself, and the flag is state a job moves and can
+fail to, where the version order is read off the releases and the tree.
+The version order copied into the workflow: a second copy of the rule,
+which the first would leave behind the day it changed.
 
 Not done by the script: the rivals; a build on another machine or by
 another compiler than this tree's; the `superseded.tsv` lines and the

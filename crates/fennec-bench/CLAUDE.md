@@ -47,7 +47,9 @@ engine, their `http.rs`) must build against the release before:
 `night-base.yml` builds the base on the pull request that changes one,
 by the pre-flight's own steps (`run-ab.sh --build-base`), its paths held
 to the script's list (`tools/test_night_ab.py`), so a file added to what
-is laid gets a path there. [What a connection or an
+is laid gets a path there; its base is the release `tools/release-bins.sh
+--tag latest` names, by the one rule `compat.yml` holds this tree to,
+never GitHub's Latest flag nor a second copy of the rule. [What a connection or an
 open tenant costs](../../docs/design/benchmarks.md#capacity) (`make
 capacity-bench`) is read from the server's `/proc` and cgroup, never
 `docker stats`, its clients in a container on a network of their own,

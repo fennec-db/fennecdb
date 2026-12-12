@@ -3,12 +3,22 @@
 # side of tools/compat-matrix.sh (docs/design/compatibility.md#the-compatibility-matrix):
 #
 #   tools/release-bins.sh TAG OUT_DIR [TARGET]
+#   tools/release-bins.sh --tag TAG
 #
 # TAG is a release's tag (v0.2.0), or `latest`: the published release, not a
 # draft nor a pre-release, highest in version order up to this tree's
 # version, and not one tagged at this commit, so a release's own run is held
 # to the one before it (asked of GitHub with `gh`; a `gh` that fails stops
-# the script, never read as "no release").
+# the script, never read as "no release"). That is the one rule for "the last
+# release": `--tag` prints the tag TAG names by it, a named one held to a
+# tag's shape, and does nothing else -- no download, no build, no target --
+# so night-base.yml builds its base from the release compat.yml holds this
+# tree to (docs/design/benchmarks.md#the-bases-build). GitHub's Latest flag
+# is no part of it: a flag left on an older release moves neither.
+# RELEASES_JSON names a file holding `gh release list --json
+# tagName,isDraft,isPrerelease`'s output, read in place of asking GitHub, as
+# OLD_ASSETS_DIR stands in for the release's files (tools/test_release_bins.sh
+# holds the rule to its cases by one).
 #
 # `fennec-server` and `fennec` come from the release's own tarball,
 # `fennec-<TAG>-<TARGET>.tar.gz`, held to its line of the release's
@@ -40,68 +50,43 @@
 
 set -euo pipefail
 
-TAG=${1:?usage: tools/release-bins.sh TAG OUT_DIR [TARGET]}
-OUT=${2:?usage: tools/release-bins.sh TAG OUT_DIR [TARGET]}
+USAGE="usage: tools/release-bins.sh TAG OUT_DIR [TARGET], or tools/release-bins.sh --tag TAG"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 REPO=${GITHUB_REPOSITORY:-fennec-db/fennecdb}
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/fennec-release-bins.XXXXXX")
-SERVER_PID=
-
-cleanup() {
-    if [ -n "$SERVER_PID" ]; then
-        kill "$SERVER_PID" 2>/dev/null || true
-        wait "$SERVER_PID" 2>/dev/null || true
-    fi
-    rm -rf "$WORK"
-}
-# EXIT cleans up; a signal ends the script, whose EXIT trap then runs
-# (cleaning up on the signal and going on would build a router after a ^C).
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 die() {
     echo "release-bins: $*" >&2
     exit 1
 }
 
-# The target as release.yml names its tarballs, as install.sh's
-# detect_target works it out (Linux's builds are musl's).
-here=
-case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) here=aarch64-apple-darwin ;;
-    Darwin-x86_64)
-        if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
-            here=aarch64-apple-darwin
+# The release $1 names, into RELEASE (a variable, not printed: a function
+# run in `$(...)` runs without `set -e` in bash). `latest` is resolved by
+# the rule above; any name is then held to a tag's shape.
+release_of() {
+    RELEASE=$1
+    if [ "$RELEASE" = latest ]; then
+        local tree listed here_tags from=$REPO
+        # sed quits at the first line, no pipe left to close early under pipefail.
+        tree=$(sed -n 's/^version = "\(.*\)"/\1/p;/^version = /q' "$ROOT/Cargo.toml") ||
+            die "could not read this tree's version in $ROOT/Cargo.toml"
+        # Asked once, its failure the script's: inside `for t in $(gh ...)` a
+        # failing gh was an empty list, read as "no published release".
+        if [ -n "${RELEASES_JSON:-}" ]; then
+            from=$RELEASES_JSON
+            listed=$(cat "$RELEASES_JSON") || die "could not read the releases in $RELEASES_JSON"
         else
-            here=x86_64-apple-darwin
+            listed=$(gh release list -R "$REPO" --exclude-drafts --exclude-pre-releases \
+                --limit 200 --json tagName,isDraft,isPrerelease) ||
+                die "gh could not list $REPO's releases"
         fi
-        ;;
-    Linux-x86_64 | Linux-amd64) here=x86_64-unknown-linux-musl ;;
-    Linux-aarch64 | Linux-arm64) here=aarch64-unknown-linux-musl ;;
-    *) die "no release tarball runs on $(uname -s) $(uname -m)" ;;
-esac
-TARGET=${3:-$here}
-[ "$TARGET" = "$here" ] ||
-    die "$TARGET's binaries do not run here ($here): install.sh installs this machine's"
-
-if [ "$TAG" = latest ]; then
-    [ -z "${OLD_ASSETS_DIR:-}" ] ||
-        die "OLD_ASSETS_DIR holds one release's files: name its tag in place of \`latest\`"
-    # sed quits at the first line, no pipe left to close early under pipefail.
-    tree=$(sed -n 's/^version = "\(.*\)"/\1/p;/^version = /q' "$ROOT/Cargo.toml")
-    # Asked once, its failure the script's: inside `for t in $(gh ...)` a
-    # failing gh was an empty list, read as "no published release".
-    listed=$(gh release list -R "$REPO" --exclude-drafts --exclude-pre-releases \
-        --limit 200 --json tagName,isDraft,isPrerelease) ||
-        die "gh could not list $REPO's releases"
-    # A release cut at this very commit is this tree: the run on its tag is
-    # held to the release before it.
-    here_tags=$(git -C "$ROOT" tag --points-at HEAD)
-    # Version order, not the list's (creation dates: a patch of an older
-    # minor made after a newer minor would come first): X.Y.Z compared as
-    # numbers, a pre-release below its release, and never above this tree.
-    TAG=$(printf '%s' "$listed" | python3 -I -c '
+        # A release cut at this very commit is this tree: the run on its tag is
+        # held to the release before it.
+        here_tags=$(git -C "$ROOT" tag --points-at HEAD) ||
+            die "git could not say which tags $ROOT's HEAD carries"
+        # Version order, not the list's (creation dates: a patch of an older
+        # minor made after a newer minor would come first): X.Y.Z compared as
+        # numbers, a pre-release below its release, and never above this tree.
+        RELEASE=$(printf '%s' "$listed" | python3 -I -c '
 import json, re, sys
 
 tree, here = sys.argv[1], set(sys.argv[2].split())
@@ -127,18 +112,70 @@ for r in json.load(sys.stdin):
     if k is not None and k <= top and (best is None or k > best[0]):
         best = (k, t)
 print(best[1] if best else "")
-' "$tree" "$here_tags") || die "could not read $REPO's releases"
-    [ -n "$TAG" ] || die "no published release up to this tree's version, $tree"
-    echo "release-bins: the newest published release up to $tree is $TAG"
+' "$tree" "$here_tags") || die "could not read $from's releases"
+        [ -n "$RELEASE" ] || die "no published release up to this tree's version, $tree"
+        echo "release-bins: the newest published release up to $tree is $RELEASE" >&2
+    fi
+    case $RELEASE in
+        v[0-9]*) ;;
+        *) die "\"$RELEASE\" is not a release's tag (v0.2.0)" ;;
+    esac
+    case ${RELEASE#v} in
+        *[!0-9A-Za-z.+-]*) die "\"$RELEASE\" is not a release's tag (v0.2.0)" ;;
+    esac
+}
+
+if [ "${1:-}" = --tag ]; then
+    [ $# -eq 2 ] || { echo "$USAGE" >&2; exit 2; }
+    release_of "$2"
+    printf '%s\n' "$RELEASE"
+    exit 0
 fi
-case $TAG in
-    v[0-9]*) ;;
-    *) die "\"$TAG\" is not a release's tag (v0.2.0)" ;;
+TAG=${1:?$USAGE}
+OUT=${2:?$USAGE}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/fennec-release-bins.XXXXXX")
+SERVER_PID=
+
+cleanup() {
+    if [ -n "$SERVER_PID" ]; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
+    rm -rf "$WORK"
+}
+# EXIT cleans up; a signal ends the script, whose EXIT trap then runs
+# (cleaning up on the signal and going on would build a router after a ^C).
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The target as release.yml names its tarballs, as install.sh's
+# detect_target works it out (Linux's builds are musl's).
+here=
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) here=aarch64-apple-darwin ;;
+    Darwin-x86_64)
+        if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+            here=aarch64-apple-darwin
+        else
+            here=x86_64-apple-darwin
+        fi
+        ;;
+    Linux-x86_64 | Linux-amd64) here=x86_64-unknown-linux-musl ;;
+    Linux-aarch64 | Linux-arm64) here=aarch64-unknown-linux-musl ;;
+    *) die "no release tarball runs on $(uname -s) $(uname -m)" ;;
 esac
+TARGET=${3:-$here}
+[ "$TARGET" = "$here" ] ||
+    die "$TARGET's binaries do not run here ($here): install.sh installs this machine's"
+
+if [ "$TAG" = latest ]; then
+    [ -z "${OLD_ASSETS_DIR:-}" ] ||
+        die "OLD_ASSETS_DIR holds one release's files: name its tag in place of \`latest\`"
+fi
+release_of "$TAG"
+TAG=$RELEASE
 VERSION=${TAG#v}
-case $VERSION in
-    *[!0-9A-Za-z.+-]*) die "\"$TAG\" is not a release's tag (v0.2.0)" ;;
-esac
 NAME=fennec-$TAG-$TARGET.tar.gz
 
 # The release's files, in a directory of their own laid out as GitHub serves
