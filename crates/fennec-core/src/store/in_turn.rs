@@ -985,18 +985,22 @@ impl Region<'_> {
         }
         // A `u32` place, a head of 21 bytes at most and a `u32`'s length.
         #[allow(clippy::arithmetic_side_effects)]
-        let (head_end, end) = (at + p, at + p + len);
+        let end = at + p + len;
         if end > dest.len() {
             return Err(unlike_written());
         }
-        dest[at..head_end].copy_from_slice(&held[..p]);
+        // Inside `end`, held to `dest` above.
+        #[allow(clippy::arithmetic_side_effects)]
+        dest[at..at + p].copy_from_slice(&held[..p]);
         self.sum = crc32c(self.sum, &held[..p]);
         // The head was read in `buf` from `pos`.
         #[allow(clippy::arithmetic_side_effects)]
         {
             self.pos += p;
         }
-        let payload = &mut dest[head_end..end];
+        // Inside `end`, held to `dest` above.
+        #[allow(clippy::arithmetic_side_effects)]
+        let payload = &mut dest[at + p..end];
         // `pos` is a place in `buf`, and `n` at most what it has past it.
         #[allow(clippy::arithmetic_side_effects)]
         let n = payload.len().min(self.buf.len() - self.pos);

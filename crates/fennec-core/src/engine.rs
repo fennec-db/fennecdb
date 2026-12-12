@@ -395,9 +395,20 @@ type LandParts<'a> = (Vec<(u64, u64)>, &'a [u8]);
 fn land_parts(body: &[u8]) -> Result<LandParts<'_>> {
     let mut p = 0;
     let n = get_uvarint(body, &mut p)? as usize;
-    let mut named = Vec::with_capacity(n.min(body.len()));
+    let mut named: Vec<(u64, u64)> = Vec::with_capacity(n.min(body.len()));
     for _ in 0..n {
         let at = get_uvarint(body, &mut p)?;
+        // Its spills in the order the block wrote them into the file, each
+        // once (`handover::land_record`): one named at or before the one
+        // named before it is no writer's. Taken twice, a spill's writes
+        // were replayed and counted twice -- the load's count of the
+        // tail's writes, which the change counter is made of, no longer
+        // held to the file's bytes.
+        if named.last().is_some_and(|&(last, _)| at <= last) {
+            return Err(Error::Corrupt(
+                "a land names a spill twice, or out of the order it was written in".into(),
+            ));
+        }
         named.push((at, get_uvarint(body, &mut p)?));
     }
     let rest = body
@@ -418,7 +429,7 @@ pub fn landed_block(spilled: &[&[u8]], land: &[u8]) -> Result<Vec<u8>> {
     }
     let (_, rest) = land_parts(r.body)?;
     // The spills' bodies and the land's: stretches of one file apart, each
-    // spill named once ([`unheld_spill`]), at most the file's length.
+    // spill named once ([`land_parts`]), at most the file's length.
     #[allow(clippy::arithmetic_side_effects)]
     let mut body = Vec::with_capacity(spilled.iter().map(|s| s.len()).sum::<usize>() + rest.len());
     for s in spilled {
@@ -490,12 +501,13 @@ const CLAIM_SLACK: usize = 16 * CLAIM_UNIT as usize;
 pub fn judge_after(bytes: &[u8], x: usize, framed: Option<usize>, laid: Laid) -> After {
     let n = bytes.len();
     // Where the zeros the bytes end in start: a loop, where an iterator's
-    // `take_while` was 118 bytes of the browser module, stepping back from
-    // the end while the byte before is a zero.
-    let mut zeros = n;
-    while let Some(z) = zeros.checked_sub(1).filter(|&z| bytes[z] == 0) {
-        zeros = z;
+    // `take_while` was 118 bytes of the browser module, taking a zero off
+    // their end while they end in one.
+    let mut kept = bytes;
+    while let [rest @ .., 0] = kept {
+        kept = rest;
     }
+    let zeros = kept.len();
     let mut j = Judging {
         bytes,
         laid,
@@ -614,15 +626,17 @@ impl Judging<'_> {
         // A head that fits ([`head_at`]) at `r` ends past its varints and
         // a length holding the claim and the sum: its sum starts after it.
         #[allow(clippy::arithmetic_side_effects)]
-        let (s, span) = (end - SUM, end - SUM - r);
+        let s = end - SUM;
         let want = u32::from_le_bytes(self.bytes[s..end].try_into().ok()?);
-        let got = match r >= self.base && span > 4 * STRIDE {
+        // `s - r`, each time, the record's bytes before its sum (above).
+        #[allow(clippy::arithmetic_side_effects)]
+        let got = match r >= self.base && s - r > 4 * STRIDE {
             true => {
                 let (front, whole) = (self.sum_to(r)?, self.sum_to(s)?);
-                crate::crc::crc32c_after(whole, front, span as u64)
+                crate::crc::crc32c_after(whole, front, (s - r) as u64)
             }
             false => {
-                self.budget = self.budget.checked_sub(span as u64)?;
+                self.budget = self.budget.checked_sub((s - r) as u64)?;
                 crc32c(0, &self.bytes[r..s])
             }
         };
@@ -642,20 +656,22 @@ impl Judging<'_> {
             // `k`: the next stride ends `k` strides past the base at most,
             // at `i` at most.
             #[allow(clippy::arithmetic_side_effects)]
-            let last = self.prefix.len() - 1;
-            #[allow(clippy::arithmetic_side_effects)]
-            let from = self.base + last * STRIDE;
+            let from = self.base + (self.prefix.len() - 1) * STRIDE;
             self.budget = self.budget.checked_sub(STRIDE as u64)?;
             #[allow(clippy::arithmetic_side_effects)]
-            let next = crc32c(self.prefix[last], &self.bytes[from..from + STRIDE]);
+            let next = crc32c(
+                self.prefix[self.prefix.len() - 1],
+                &self.bytes[from..from + STRIDE],
+            );
             self.prefix.push(next);
         }
         // `k` strides from the base, at most `i`.
         #[allow(clippy::arithmetic_side_effects)]
         let from = self.base + k * STRIDE;
         #[allow(clippy::arithmetic_side_effects)]
-        let rest = i - from;
-        self.budget = self.budget.checked_sub(rest as u64)?;
+        {
+            self.budget = self.budget.checked_sub((i - from) as u64)?;
+        }
         Some(crc32c(self.prefix[k], &self.bytes[from..i]))
     }
 
@@ -1101,15 +1117,14 @@ fn tail_step(bytes: &[u8], from: usize) -> Result<Option<TailRecord<'_>>> {
                 let (named, _) = land_parts(r.body)?;
                 let mut bodies = Vec::with_capacity(named.len());
                 for (at, len) in named {
-                    // Taken out as it is named: named again, it is refused
-                    // as one the file does not hold ([`unheld_spill`]).
-                    let Some(i) = spills
+                    let Some(&(s, n)) = spills
                         .iter()
-                        .position(|s| s.0 as u64 == at && s.1 as u64 == len)
+                        .find(|s| s.0 as u64 == at && s.1 as u64 == len)
                     else {
-                        return Err(unheld_spill());
+                        return Err(Error::Corrupt(
+                            "a land names a spill the file does not hold".into(),
+                        ));
                     };
-                    let (s, n) = spills.swap_remove(i);
                     // A spill's body, read from these bytes: it ends inside
                     // them.
                     #[allow(clippy::arithmetic_side_effects)]
@@ -1578,16 +1593,18 @@ pub fn claimed_into(
         }
         *checked = true;
         // Its sum held: its claim, `c..sum_at`, was read, 1 to 4 bytes of
-        // it by its kind's width (`record_at`).
+        // it by its kind's width (`record_at`), and the sum's 4 after it.
         #[allow(clippy::arithmetic_side_effects)]
-        let (w, end) = (r.sum_at - c, r.sum_at - c + SUM);
+        let w = r.sum_at - c;
         if claim_width(claim) <= w {
             let mut trailer = [0u8; CLAIM_MAX + SUM];
             trailer[..w].copy_from_slice(&claim.to_le_bytes()[..w]);
             let sum = crc32c(head, &trailer[..w]);
-            trailer[w..end].copy_from_slice(&sum.to_le_bytes());
+            #[allow(clippy::arithmetic_side_effects)]
+            trailer[w..w + SUM].copy_from_slice(&sum.to_le_bytes());
             out.extend_from_slice(&record[..c]);
-            out.extend_from_slice(&trailer[..end]);
+            #[allow(clippy::arithmetic_side_effects)]
+            out.extend_from_slice(&trailer[..w + SUM]);
             return Ok(());
         }
     }
@@ -1643,23 +1660,30 @@ pub fn plain_image(image: &[u8]) -> Result<Vec<u8>> {
     }
     let mut out = image[..MAGIC.len()].to_vec();
     let mut pos = MAGIC.len();
-    // Where the counter's head ends, and where its length is in it.
-    #[allow(clippy::arithmetic_side_effects)]
-    let (head_end, at) = (MAGIC.len() + REC_SEQ_LEN, MAGIC.len() + 9);
     let counter = image.get(pos) == Some(&REC_SEQ);
     if counter {
+        // `pos` is the signature's length here: the counter's head after
+        // it.
+        #[allow(clippy::arithmetic_side_effects)]
         let h = image
-            .get(pos..head_end)
+            .get(pos..pos + REC_SEQ_LEN)
             .ok_or_else(|| Error::Corrupt("truncated counter header".into()))?;
         out.extend_from_slice(h);
-        pos = head_end;
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += REC_SEQ_LEN;
+        }
     }
     out.extend_from_slice(&plain_records(&image[pos..])?);
     if counter {
-        // `out` holds the signature and the head (above), then the records.
+        // `out` holds the signature and the head (above), then the
+        // records; the head's length is 9 bytes into it.
         #[allow(clippy::arithmetic_side_effects)]
-        let len = (out.len() - head_end) as u64;
-        out[at..][..8].copy_from_slice(&len.to_le_bytes());
+        let at = MAGIC.len() + 9;
+        #[allow(clippy::arithmetic_side_effects)]
+        let len = (out.len() - MAGIC.len() - REC_SEQ_LEN) as u64;
+        #[allow(clippy::arithmetic_side_effects)]
+        out[at..at + 8].copy_from_slice(&len.to_le_bytes());
     }
     Ok(out)
 }
@@ -1871,16 +1895,6 @@ fn unmade_collection(cid: u64) -> Error {
     Error::Corrupt(format!(
         "a record names collection {cid}, an id no create gives"
     ))
-}
-
-/// A land naming a spill no record before it since the last write holds,
-/// or one it named already: no writer names a spill twice
-/// (`handover::land_record`), and taken twice its frames were replayed and
-/// counted twice -- a count of writes no longer held to the file's bytes.
-#[cold]
-#[inline(never)]
-fn unheld_spill() -> Error {
-    Error::Corrupt("a land names a spill the file does not hold, or names one twice".into())
 }
 
 /// A file whose change counter, with the writes after its image counted,
@@ -2986,11 +3000,13 @@ impl Window<'_> {
             return Ok(&[]);
         }
         let end = from.saturating_add(want).min(self.len);
-        // What the window holds ends inside the file: it read no further
-        // than its length (below).
-        #[allow(clippy::arithmetic_side_effects)]
-        let held = self.at + self.buf.len();
-        if from < self.at || end > held {
+        if from < self.at || {
+            // What the window holds ends inside the file: it read no
+            // further than its length (below).
+            #[allow(clippy::arithmetic_side_effects)]
+            let held = self.at + self.buf.len();
+            end > held
+        } {
             // `from` is below the file's length (above), `end` not below
             // `from`.
             #[allow(clippy::arithmetic_side_effects)]
@@ -3019,8 +3035,10 @@ impl Window<'_> {
         // read from it or holding every byte to `end` already: the part of
         // the bytes asked for it holds.
         #[allow(clippy::arithmetic_side_effects)]
-        let (start, stop) = (from - self.at, end.min(self.at + self.buf.len()) - self.at);
-        Ok(&self.buf[start..stop])
+        let have = (end - from).min(self.at + self.buf.len() - from);
+        #[allow(clippy::arithmetic_side_effects)]
+        let part = &self.buf[from - self.at..from - self.at + have];
+        Ok(part)
     }
 }
 
@@ -8478,7 +8496,7 @@ impl Database {
                 REC_CREATE | REC_DROP | REC_ALTER | REC_FIELDS | REC_STATEMENT => {
                     // The writes of the tail's records, each a byte of the file at
                     // least, a spill's counted once, by the land naming it
-                    // ([`unheld_spill`]): at most the file's length.
+                    // ([`land_parts`]): at most the file's length.
                     #[allow(clippy::arithmetic_side_effects)]
                     {
                         seq_seen += tail as u64;
@@ -8499,7 +8517,7 @@ impl Database {
                     )?;
                     // The writes of the tail's records, each a byte of the file at
                     // least, a spill's counted once, by the land naming it
-                    // ([`unheld_spill`]): at most the file's length.
+                    // ([`land_parts`]): at most the file's length.
                     #[allow(clippy::arithmetic_side_effects)]
                     if tail {
                         seq_seen += written;
@@ -8516,7 +8534,7 @@ impl Database {
                     )?;
                     // The writes of the tail's records, each a byte of the file at
                     // least, a spill's counted once, by the land naming it
-                    // ([`unheld_spill`]): at most the file's length.
+                    // ([`land_parts`]): at most the file's length.
                     #[allow(clippy::arithmetic_side_effects)]
                     if tail {
                         seq_seen += frames;
@@ -8529,19 +8547,18 @@ impl Database {
                     let (named, rest) = land_parts(r.body)?;
                     let mut frames = 0;
                     for (at, len) in named {
-                        // Taken out as it is named, as the tail's walk takes
-                        // it ([`tail_step`]).
-                        let Some(i) = spills
+                        let Some(&(_, body_at, _)) = spills
                             .iter()
-                            .position(|s| s.1 as u64 == at && s.2 as u64 == len)
+                            .find(|s| s.1 as u64 == at && s.2 as u64 == len)
                         else {
-                            return Err(unheld_spill());
+                            return Err(Error::Corrupt(
+                                "a land names a spill the file does not hold".into(),
+                            ));
                         };
-                        let (_, body_at, _) = spills.swap_remove(i);
                         // A spill's body, its place and length as the file
                         // holds them, and its writes, each a byte of it at
-                        // least: at most the file's length, a spill named
-                        // once.
+                        // least: at most the file's length, each spill
+                        // named once ([`land_parts`]).
                         #[allow(clippy::arithmetic_side_effects)]
                         {
                             frames += self.load_block(
@@ -8568,7 +8585,7 @@ impl Database {
                     }
                     // The writes of the tail's records, each a byte of the file at
                     // least, a spill's counted once, by the land naming it
-                    // ([`unheld_spill`]): at most the file's length.
+                    // ([`land_parts`]): at most the file's length.
                     #[allow(clippy::arithmetic_side_effects)]
                     if tail {
                         seq_seen += frames;
@@ -9010,10 +9027,11 @@ impl Database {
         let frames = if restored.iter().any(|(n, _, _)| n == name) {
             let i = match touched.iter().position(|(n, _)| n == name) {
                 Some(i) => i,
+                // The one just pushed.
+                #[allow(clippy::arithmetic_side_effects)]
                 None => {
-                    let i = touched.len();
                     touched.push((name.clone(), Vec::new()));
-                    i
+                    touched.len() - 1
                 }
             };
             let ids = &mut touched[i].1;
@@ -21141,11 +21159,11 @@ mod tests {
     }
 
     /// A land naming one spill twice is refused by the load and by a walk
-    /// of the file's tail, as one naming a spill the file does not hold
-    /// is: no writer names a spill more than once (`handover::land_record`,
-    /// each spill a block made). Taken, the load replayed the spill's
-    /// frames once for each name and counted its writes as often -- the
-    /// change counter past the writes the file holds, and a count no
+    /// of the file's tail, as its parts are read ([`land_parts`]): no
+    /// writer names a spill more than once, nor out of the order the block
+    /// wrote them (`handover::land_record`). Taken, the load replayed the
+    /// spill's frames once for each name and counted its writes as often --
+    /// the change counter past the writes the file holds, and a count no
     /// longer held to the file's bytes -- and the walk of the tail sent a
     /// replica the spill's frames that many times in the one block.
     #[cfg(not(target_arch = "wasm32"))]
@@ -21190,7 +21208,7 @@ mod tests {
         // the walk sent the delete twice, its last write 3.
         let twice = landed(2);
         let named = |r: Result<()>| match r {
-            Err(Error::Corrupt(m)) => m.contains("names a spill the file does not hold"),
+            Err(Error::Corrupt(m)) => m.contains("names a spill twice"),
             _ => false,
         };
         assert!(named(Database::new().load(&twice).map(|_| ())));
