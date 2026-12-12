@@ -1404,9 +1404,40 @@ counters of a loop, a startup packet's length and a clock's microseconds
 -- 35 sites in fennec-http, 6 in the wire.
 
 *Later.* With every parser held, the release profile's `overflow-checks`
-is the next step: a panic where a wrap would have gone on, caught as a
-connection's panic is. Its cost on the gate's workloads and the binaries'
-sizes is measured first, in a pull request of its own.
+was to be the next step: a panic where a wrap would have gone on, caught
+as a connection's panic is, once its cost on the gate's workloads and the
+binaries' sizes was measured in a pull request of its own.
+
+*Not in a release build.* That pull request (#822: `overflow-checks =
+true` in `[profile.release]`, which `cli`, `ffi` and `wasm` inherit)
+measured it on arm64, x86_64's jobs cancelled in their queue, and it was
+not taken. The gate's check of CI's `perf (count, arm64)` figures against
+main failed six workloads: `file-open` +6.87%, `core-group` +5.86%,
+`file-compact` +4.37%, `core-json-page` +2.05%, `core-lookup` +1.72%,
+`ql-parse` +1.14%, with `core-near` at +1.00% and the writes from +0.05
+to +0.31%; no heap byte moved. fennec-core holds 1 495 checks then (872
+additions, 320 subtractions, 245 multiplications; `cargo rustc
+--release -p fennec-core --lib --features statements -- --emit asm` on
+aarch64-apple-darwin, 5 148 instructions more of 449 235), but the
+largest moves are where LTO lays code out once functions grow:
+`framed_at` taken out of the open's loop, `decode_at` out of
+`read_fields`, and in `core-group` `codec::encode`'s symbol +5.0 M of its
+own (+75%), where the group map's probe now sits (`hash_one`, `bcmp`,
+called from `Folding::fold` in base), while `encode` is the same with
+checks and without in the crate's assembly before LTO. The rest are
+checks in hot loops (`replay_mapped` 16, `float_into` 15, `pow5` 4,
+`order_rows`' comparator 2). Marking a few sites `wrapping_*` would not
+win that back. The size job read `fennec-server` +102 400 bytes (+1.2%:
+its code +17 344, the rest each check's panic location in `.data.rel.ro`
+and its relocation), `fennec` +73 728, `libfennec_ffi.so` +66 152 and the
+browser module +44 400 raw (+5.1%), +13 584 under brotli (+4.5%), and the
+build job's budgets failed `fennec`, `fennec-server` and `small`.
+fennec-core's own tests pass under the release profile with the checks
+(`cargo test --release -p fennec-core --lib`, 484): no test sum
+overflows. So a release build wraps, and the readers' own checks refuse
+an overflow: `arithmetic_side_effects` on each parser, the `fuzz`
+profile's checks for what its inputs reach, the test profiles' for what
+the tests reach.
 
 ## Unsafe code
 
