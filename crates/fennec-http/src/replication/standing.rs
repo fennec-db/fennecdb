@@ -138,17 +138,20 @@ impl Follower {
         let most = length.map_or(DIGEST_MOST, |n| n.min(DIGEST_MOST));
         let mut body = Vec::new();
         let read = loop {
+            if body.len() == most {
+                break Ok(());
+            }
             let got = match r.fill_buf() {
                 Ok(got) => got,
                 Err(e) => break Err(e),
             };
-            let n = got.len().min(most - body.len());
-            if n == 0 {
+            if got.is_empty() {
                 break match length {
-                    Some(_) if body.len() < most => Err(io::ErrorKind::UnexpectedEof.into()),
-                    _ => Ok(()),
+                    Some(_) => Err(io::ErrorKind::UnexpectedEof.into()),
+                    None => Ok(()),
                 };
             }
+            let n = got.len().min(most - body.len());
             body.extend_from_slice(&got[..n]);
             r.consume(n);
         };
