@@ -443,9 +443,9 @@ parent every copy its dependencies and theirs reach by node's walk up
 `node_modules`, as npm hands a parent's rule down its subtree. Main's lock
 file put back under either entry fails it, by the copy's place and version
 (19 versions in eight `package.json` when it was written, 18 in seven once
-the Cloudflare entry went). It reads an
+the Cloudflare entry went, 16 once dispatch's two did). It reads an
 exact version, a caret range and `$name`, and refuses any other spelling
-rather than pass it unread; an entry that binds no copy passes.
+rather than pass it unread, and an entry that binds no copy (below).
 
 i18next GHSA-6jcc-5g8w-32mx (`< 26.3.4`) reached Grafana's plugin as 19.9.2
 under `i18next-pseudo` 2.2.1, the newest there is, of 2021, which asks
@@ -473,9 +473,9 @@ with puppeteer-core 25.16.0, whose chromium-bidi asks zod 4.
 
 The ws entry went on 2026-12-10 with wrangler 4.171.0, then a week old: its
 miniflare, 5.20261201.0-beta, pins ws 8.23.1 itself, the one ws the lock
-file holds now that nothing moves it. The entry was taken out by hand, as it has to
-be: under a miniflare no lock file holds it binds no copy, which
-`overrides_check.py` passes, and kept it would say something is still
+file holds now that nothing moves it. The entry was taken out by hand:
+under a miniflare no lock file holds it binds no copy, which
+`overrides_check.py` then passed, and kept it would say something is still
 held up. The lock file is `npm install --save-dev wrangler@4.171.0
 --package-lock-only --ignore-scripts --before=2026-12-03T20:07:08Z` (a
 week before), and the week reaches the tree beneath: without the date,
@@ -487,7 +487,30 @@ and its five platform packages 8.9 days (workerd's `install.js`, which
 CI's `npm ci` runs, is 1.20261023.1's but for its version strings),
 miniflare, `@cloudflare/workers-utils` and wrangler 7.0, the rest older.
 `allowScripts` names that workerd and esbuild 0.28.2, the one the lock file
-already held, where it had named wrangler 4.144's.
+already held, where it had named wrangler 4.144's. The recipes'
+Worker (`examples/recipes/ci.sh`, CI's `examples (recipes)`) runs under
+that wrangler, installed by `npm ci` of a copy of the package's
+`package.json` and lock file: a version written in the script, 4.149.0, the
+lock file's when it was written, had stayed through 4.156 and 4.171, and
+`npm install wrangler@<version>` with no lock file resolves the ranges
+beneath it afresh, past the week the lock file's tree waited.
+
+**An override that binds no copy is refused.** Since 2026-12-12
+`overrides_check.py` refuses, by its `package.json` and its key, an entry
+whose name the lock file holds nowhere, a scoped one whose parent it holds
+nowhere -- at the key's version where the key names one, the ws entry's
+shape once its miniflare had gone -- and a child no copy of that parent
+reaches. Such an entry holds nothing back, `npm ci` takes the lock file
+with it or without it, and it says a copy is still held up, so it outlives
+its reason unseen. examples/dispatch's `"tmp": "0.2.7"` and `"uuid":
+"11.1.1"` were the shop's, written for `@lhci/cli`'s tmp 0.1.0 and 0.0.33
+and uuid 8.3.2 (e589e4de, dd18146e), and came with the example's first
+commit into a tree that has held neither at any commit; they went with the
+check, the lock file unchanged, `npm ci --dry-run --ignore-scripts` adding
+the same 352 packages without them as with them. Every other entry in the
+tree binds a copy. An entry written ahead of the copy it would hold is
+refused too: an override is written for a copy a lock file holds, which is
+what an advisory is raised on.
 
 **What no override moves is dismissed, with this as its reason.**
 react-router 6.30.6 in Grafana's plugin (GHSA-x8j4-g9rr-8j87 and
