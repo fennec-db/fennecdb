@@ -1,0 +1,376 @@
+//! A replica compared with its primary at one change, every
+//! `--replica-compare` seconds (`docs/design/replication.md`, *A replica
+//! compares itself*). A copy is otherwise held by its position alone -- its
+//! lineage, its change and each record's sum -- and one that holds other
+//! rows there, an `apply` that landed a record wrong or a compact that
+//! dropped one, says nothing.
+//!
+//! The primary is asked its digest (`GET /_replication/digest`, the
+//! replication token), which names the change S it was made at; the copy
+//! is pinned at exactly S by its follower, its only writer, between two of
+//! its primary's records (`Follower::stand_at`), and walked here, beside
+//! the follower, which applies on meanwhile. A copy standing past S when
+//! the answer comes is passed over, counted, and asked again a period on.
+//! A mismatch is said in an error line and counted, never repaired: what
+//! re-seeds a copy is the operator's. A primary that answers 404 -- 0.2.0,
+//! before the route -- is said once and asked no more until a restart.
+//!
+//! A node's copies of its tenants go through the same follower, compared
+//! one after another a round.
+
+use fennec_core::json::parse;
+use fennec_core::value::Value;
+use fennec_http::replication::{parse_lineage, peer_words, Compared, Follower, Outcome, Stood};
+use std::fmt::Write as _;
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// `--replica-compare`'s default: an hour.
+pub const DEFAULT_EVERY: Duration = Duration::from_secs(3600);
+
+/// The most differing collections an error line names one by one.
+const NAMED: usize = 20;
+
+/// The longest a round waits for a copy behind its primary to reach the
+/// change named: one further behind is passed over, and the copies after
+/// it in a node's round are not held up by it.
+const REACH: Duration = Duration::from_secs(300);
+
+/// The followers a round compares, each named for its lines: a file's
+/// replica's, unnamed, or a node's copies, by tenant.
+pub type Followers = Box<dyn Fn() -> Vec<(String, Arc<Follower>)> + Send>;
+
+/// Starts the comparisons on a thread of their own, a round every
+/// `every`, each copy waited for a period at most, and `REACH`; none at 0.
+pub fn start(every: Duration, followers: Followers) -> io::Result<()> {
+    if every.is_zero() {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .name("fennec-compare".into())
+        .spawn(move || loop {
+            std::thread::sleep(every);
+            round(&followers(), every.min(REACH), |f| f.ask_digest());
+        })?;
+    Ok(())
+}
+
+/// A round: each copy of `followers` compared in turn, `ask` asking its
+/// primary, unless the primary answered no digest before, or the copy
+/// follows no more -- promoted, or refused its primary.
+pub fn round(
+    followers: &[(String, Arc<Follower>)],
+    within: Duration,
+    ask: impl Fn(&Follower) -> io::Result<(u16, Vec<u8>)>,
+) {
+    for (who, f) in followers {
+        if f.asks_digest() && f.running() {
+            once(who, f, within, || ask(f));
+        }
+    }
+}
+
+/// A primary's answer: how it hashes a row, its lineage, the change it is
+/// at, and each collection's rows and digest.
+struct Answer {
+    version: i64,
+    lineage: Option<u32>,
+    seq: u64,
+    collections: Vec<(String, u64, u64)>,
+}
+
+/// One comparison of `f`'s copy with its primary, `ask` asking the
+/// primary's digest, the copy waited for `within` at most to reach the
+/// change it names. How it came out, and `None` where it could not be
+/// made -- the primary unreachable, its answer unread -- said in the log.
+pub fn once(
+    who: &str,
+    f: &Follower,
+    within: Duration,
+    ask: impl FnOnce() -> io::Result<(u16, Vec<u8>)>,
+) -> Option<Outcome> {
+    let of = match who {
+        "" => String::new(),
+        t => format!("tenant `{t}`: "),
+    };
+    let primary = f.primary_url();
+    let (status, body) = match ask() {
+        Ok(a) => a,
+        Err(e) => {
+            fennec_http::log!("{of}replica compare: could not ask {primary} for its digest: {e}");
+            return None;
+        }
+    };
+    let theirs = match status {
+        200 => match read(&body) {
+            Ok(a) => a,
+            Err(why) => {
+                fennec_http::log!("{of}replica compare: {primary}'s digest does not read: {why}");
+                return None;
+            }
+        },
+        404 => {
+            fennec_http::log!(
+                "{of}replica compare: {primary} answers no digest (404: older than this \
+                 replica, 0.2.0 among them): this copy is compared with it no more until \
+                 this server restarts"
+            );
+            return Some(told(f, 0, Outcome::Unanswered));
+        }
+        s => {
+            fennec_http::log!(
+                "{of}replica compare: {primary} answered {s}: {}",
+                peer_words(&body)
+            );
+            return None;
+        }
+    };
+    if theirs.version != i64::from(fennec_http::digest::VERSION) {
+        fennec_http::log!(
+            "{of}replica compare: {primary} hashes a row by version {} and this replica by {}: \
+             not compared",
+            theirs.version,
+            fennec_http::digest::VERSION
+        );
+        return Some(told(f, theirs.seq, Outcome::Skipped));
+    }
+    let (pin, lineage) = match f.stand_at(theirs.seq, within) {
+        Stood::At(pin, lineage) => (pin, lineage),
+        Stood::Past(here) => return Some(told(f, here, Outcome::Skipped)),
+        Stood::Unreached => return Some(told(f, theirs.seq, Outcome::Skipped)),
+    };
+    // One change of two lineages says nothing of their rows: the copy
+    // follows a primary of its own lineage, refusing another's.
+    if lineage != theirs.lineage {
+        return Some(told(f, theirs.seq, Outcome::Skipped));
+    }
+    let ours: Vec<(String, u64, u64)> = match pin.digest() {
+        Ok(d) => d.into_iter().map(|(n, d)| (n, d.rows, d.sum)).collect(),
+        Err(e) => {
+            fennec_http::log!("{of}replica compare: this copy does not read at change {}: {e}", theirs.seq);
+            return None;
+        }
+    };
+    drop(pin);
+    let line = differences(&theirs.collections, &ours);
+    if line.is_empty() {
+        return Some(told(f, theirs.seq, Outcome::Equal));
+    }
+    let (rows_p, sum_p) = whole(&theirs.collections);
+    let (rows_r, sum_r) = whole(&ours);
+    fennec_http::log!(
+        "{of}error: this replica differs from its primary {primary} at change {}: the primary \
+         holds {rows_p} rows, digest {sum_p:016x}, this replica {rows_r} rows, digest \
+         {sum_r:016x}; {line}. Nothing is repaired: re-seed this replica from its primary",
+        theirs.seq
+    );
+    Some(told(f, theirs.seq, Outcome::Differs))
+}
+
+/// `outcome` at change `seq`, told to `f`'s status and counts.
+fn told(f: &Follower, seq: u64, outcome: Outcome) -> Outcome {
+    let at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    f.compared(Compared {
+        seq,
+        at_ms,
+        outcome,
+    });
+    outcome
+}
+
+/// The rows of `collections` and the wrapping sum of their digests: a whole
+/// copy's, as the error line names it.
+fn whole(collections: &[(String, u64, u64)]) -> (u64, u64) {
+    collections.iter().fold((0, 0), |(rows, sum), c| {
+        (rows.saturating_add(c.1), sum.wrapping_add(c.2))
+    })
+}
+
+/// Each collection that differs between the primary's and the copy's, in
+/// words, `NAMED` of them at most; empty where none does.
+fn differences(theirs: &[(String, u64, u64)], ours: &[(String, u64, u64)]) -> String {
+    let side = |c: Option<&(String, u64, u64)>| match c {
+        Some(&(_, rows, sum)) => format!("{rows} rows, digest {sum:016x}"),
+        None => "no such collection".into(),
+    };
+    let mut names: Vec<&str> = theirs.iter().chain(ours).map(|c| c.0.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let (mut out, mut differ) = (String::new(), 0usize);
+    for name in names {
+        let p = theirs.iter().find(|c| c.0 == name);
+        let r = ours.iter().find(|c| c.0 == name);
+        if p.map(|c| (c.1, c.2)) == r.map(|c| (c.1, c.2)) {
+            continue;
+        }
+        differ += 1;
+        if differ > NAMED {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("; ");
+        }
+        let mut quoted = String::new();
+        fennec_core::json::escape_into(&mut quoted, name);
+        let _ = write!(out, "{quoted}: {} there, {} here", side(p), side(r));
+    }
+    if differ > NAMED {
+        let _ = write!(out, "; and {} more", differ - NAMED);
+    }
+    out
+}
+
+/// A primary's answer read (`fennec_http::digest`'s JSON).
+fn read(body: &[u8]) -> Result<Answer, String> {
+    let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
+    let Value::Object(members) = parse(text).map_err(|e| e.to_string())? else {
+        return Err("not an object".into());
+    };
+    let get = |k: &str| members.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+    let count = |v: Option<&Value>, what: &str| match v {
+        Some(&Value::Int(n)) if n >= 0 => Ok(n as u64),
+        _ => Err(format!("no {what}")),
+    };
+    let version = match get("version") {
+        Some(&Value::Int(n)) => n,
+        _ => return Err("no version".into()),
+    };
+    let lineage = match get("lineage") {
+        Some(Value::Text(t)) => Some(parse_lineage(t).ok_or("a lineage that does not read")?),
+        Some(Value::Null) => None,
+        _ => return Err("no lineage".into()),
+    };
+    let seq = count(get("seq"), "seq")?;
+    let Some(Value::Object(cs)) = get("collections") else {
+        return Err("no collections".into());
+    };
+    let mut collections = Vec::with_capacity(cs.len());
+    for (name, c) in cs {
+        let Value::Object(c) = c else {
+            return Err(format!("collection `{name}` is no object"));
+        };
+        let field = |k: &str| c.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+        let rows = count(field("rows"), "rows")?;
+        let sum = match field("digest") {
+            Some(Value::Text(t)) if t.len() == 16 => {
+                u64::from_str_radix(t, 16).map_err(|e| e.to_string())?
+            }
+            _ => return Err(format!("collection `{name}` has no digest")),
+        };
+        collections.push((name.clone(), rows, sum));
+    }
+    Ok(Answer {
+        version,
+        lineage,
+        seq,
+        collections,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fennec_core::prelude::Database;
+    use fennec_http::replication::comparisons;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::RwLock;
+
+    fn run(db: &mut Database, q: &str) {
+        db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+    }
+
+    /// A copy holding rows, and a follower of it, not started: the copy
+    /// stands where it is, its only writer the test.
+    fn copy() -> (Arc<RwLock<Database>>, Arc<Follower>) {
+        let mut db = Database::new();
+        run(&mut db, "create collection notes (title text, n int)");
+        run(&mut db, "create collection empty (x int)");
+        for i in (1..=6).rev() {
+            run(&mut db, &format!(r#"put notes {{id: {i}, title: "t{i}", n: {i}}}"#));
+        }
+        let db = Arc::new(RwLock::new(db));
+        let f = Follower::new("http://127.0.0.1:9", "t".into(), Arc::clone(&db), None, false)
+            .unwrap();
+        (db, f)
+    }
+
+    /// The answer a primary holding what `db` holds gives at `seq`, as
+    /// `fennec_http::digest` writes it, `change` made to its rows' sums.
+    fn answer(db: &RwLock<Database>, seq: u64, change: impl Fn(&str, u64) -> u64) -> Vec<u8> {
+        let g = db.read().unwrap();
+        let mut out = format!(r#"{{"version":1,"lineage":null,"seq":{seq},"collections":{{"#);
+        for (i, (name, d)) in g.digest().unwrap().iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let sum = change(name, d.sum);
+            let _ = write!(out, r#""{name}":{{"rows":{},"digest":"{sum:016x}"}}"#, d.rows);
+        }
+        out.push_str("}}");
+        out.into_bytes()
+    }
+
+    /// The same rows at the same change compare equal; one collection's
+    /// sum another, a difference, counted; an answer at a change the copy
+    /// stands past, passed over and counted. Each kept as the last for the
+    /// status, at its change.
+    #[test]
+    fn a_copy_is_equal_differs_or_passed_over_and_counted() {
+        let (db, f) = copy();
+        let at = db.read().unwrap().change_seq();
+        let wait = Duration::from_secs(60);
+        let [made, skipped, mismatched] = comparisons();
+
+        let same = answer(&db, at, |_, s| s);
+        assert_eq!(once("", &f, wait, || Ok((200, same))), Some(Outcome::Equal));
+        assert_eq!(comparisons(), [made + 1, skipped, mismatched]);
+        let last = f.last_compared().unwrap();
+        assert_eq!((last.seq, last.outcome), (at, Outcome::Equal));
+
+        let other = answer(&db, at, |c, s| if c == "notes" { s ^ 1 } else { s });
+        assert_eq!(once("", &f, wait, || Ok((200, other))), Some(Outcome::Differs));
+        assert_eq!(comparisons(), [made + 2, skipped, mismatched + 1]);
+        assert_eq!(f.last_compared().unwrap().outcome, Outcome::Differs);
+
+        // The primary's change named, the copy past it: never pinned where
+        // it stands, whose rows are not the primary's at that change.
+        let behind = answer(&db, at - 1, |_, s| s);
+        assert_eq!(once("", &f, wait, || Ok((200, behind))), Some(Outcome::Skipped));
+        assert_eq!(comparisons(), [made + 2, skipped + 1, mismatched + 1]);
+        let last = f.last_compared().unwrap();
+        assert_eq!((last.seq, last.outcome), (at, Outcome::Skipped));
+
+        assert_eq!(
+            differences(&[("a".into(), 1, 2)], &[("a".into(), 1, 3), ("b".into(), 0, 0)]),
+            "\"a\": 1 rows, digest 0000000000000002 there, 1 rows, digest 0000000000000003 here; \
+             \"b\": no such collection there, 0 rows, digest 0000000000000000 here"
+        );
+    }
+
+    /// A primary from before the route -- 0.2.0 answers a path under
+    /// `/_replication` it does not know so -- is told once: the copy goes
+    /// on following, and no round asks it again.
+    #[test]
+    fn a_primary_answering_no_digest_is_asked_once() {
+        let (_db, f) = copy();
+        // Following a primary nothing answers for: running, reconnecting.
+        f.start("fennec-replica-test".into()).unwrap();
+        let asked = AtomicUsize::new(0);
+        let old = || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Ok((404, br#"{"error":"path `/_replication/digest`"}"#.to_vec()))
+        };
+        let followers = [(String::new(), Arc::clone(&f))];
+        for _ in 0..3 {
+            round(&followers, Duration::from_secs(60), |_| old());
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(!f.asks_digest());
+        assert_eq!(f.last_compared().unwrap().outcome, Outcome::Unanswered);
+        assert!(f.running(), "the copy stopped following");
+        f.halt();
+    }
+}

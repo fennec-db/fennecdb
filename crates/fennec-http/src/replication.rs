@@ -67,6 +67,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod standing;
+pub use standing::{comparisons, Compared, Outcome, Stood};
+
 /// Default size of a primary's feed. A replica that falls further behind is
 /// sent an image. 64 MiB holds ~20 000 writes of a 768-dimension document,
 /// about a minute of a sustained 300 writes/s.
@@ -1954,6 +1957,9 @@ pub struct Replication {
     feed: Option<Arc<Feed>>,
     follower: Option<Arc<Follower>>,
     streams: Mutex<Vec<Stream>>,
+    /// The last digest made for a replica's comparison, by history and
+    /// change, and the one walk at a time (`/_replication/digest`).
+    kept: crate::digest::Kept,
 }
 
 /// A replica being fed, as the primary's status lists it.
@@ -1976,6 +1982,7 @@ impl Replication {
             feed,
             follower,
             streams: Mutex::new(Vec::new()),
+            kept: crate::digest::Kept::default(),
         })
     }
 
@@ -2093,6 +2100,13 @@ fn answer(
             None
         }
         (Method::Get, ["_replication", "status"]) => Some(status(db, repl)),
+        // What the copy holds, summed, for a replica comparing itself with
+        // it at one change: the replication token reads every row through
+        // the stream already, so it learns nothing new here.
+        (Method::Get, ["_replication", "digest"]) => Some(match repl.kept.json(db) {
+            Ok(body) => Response::json(200, body.to_string()),
+            Err((status, why)) => Response::error(status, &why),
+        }),
         _ => Some(rest(repl, req)),
     }
 }
@@ -2183,6 +2197,34 @@ impl Replication {
             "Connections to the primary made again after one was lost.",
         );
         out.sample("fennec_replica_reconnects_total", &[], st.reconnects);
+        comparisons_counted(out, "fennec_replica");
+    }
+}
+
+/// The comparisons with a primary at one change (`--replica-compare`) as
+/// `prefix`'s families: a file's replica's, and a node's copies' summed.
+pub(crate) fn comparisons_counted(out: &mut crate::metrics::Text, prefix: &str) {
+    let [made, skipped, mismatched] = comparisons();
+    for (name, n, help) in [
+        (
+            "comparisons_total",
+            made,
+            "Comparisons of a replica's digest with its primary's at one change (--replica-compare).",
+        ),
+        (
+            "comparisons_skipped_total",
+            skipped,
+            "Comparisons passed over: the replica stood past the change its primary named, or did not reach it within a period.",
+        ),
+        (
+            "comparisons_mismatched_total",
+            mismatched,
+            "Comparisons that found a replica holding other rows than its primary at one change: re-seed it.",
+        ),
+    ] {
+        let name = format!("{prefix}_{name}");
+        out.family(&name, "counter", help);
+        out.sample(&name, &[], n);
     }
 }
 
@@ -2224,6 +2266,14 @@ fn status(db: &Arc<RwLock<Database>>, repl: &Replication) -> Response {
         if let Some(e) = &st.error {
             out.push_str(",\"error\":");
             fennec_core::json::escape_into(&mut out, e);
+        }
+        if let Some(c) = f.last_compared() {
+            out.push_str(&format!(
+                ",\"compared\":{{\"seq\":{},\"at_ms\":{},\"result\":\"{}\"}}",
+                c.seq,
+                c.at_ms,
+                c.outcome.word()
+            ));
         }
     }
     out.push('}');
@@ -3393,6 +3443,8 @@ pub struct Follower {
     /// so, and no hook's answer waits for it, since no failover promotes
     /// one.
     reading: AtomicBool,
+    /// A comparison with the primary at one change ([`Follower::stand_at`]).
+    standing: standing::Standing,
     /// The look past a socket's reads ([`Follower::halted`]) at which a
     /// test has the halt come: a halt set at that moment, which no event a
     /// test can wait on otherwise marks.
@@ -3693,6 +3745,7 @@ impl Follower {
             expect: Mutex::new(None),
             refused: AtomicBool::new(false),
             reading: AtomicBool::new(false),
+            standing: standing::Standing::default(),
             #[cfg(test)]
             halt_at: Mutex::new(None),
             #[cfg(test)]
@@ -4043,7 +4096,7 @@ impl Follower {
                     // the copy serving what it held, taking nothing more,
                     // and a promotion's halt waiting for a thread gone.
                     let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        g.apply(&records)
+                        self.land(&mut g, first, &records)
                     }));
                     // Each record that landed, the times its primary appended
                     // it at, before the lock goes and before the flush makes
@@ -4189,6 +4242,7 @@ impl Follower {
     /// for the tenant's slot a release holds as it halts.
     pub fn halt(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.standing_halted();
         // What the shutdown answered is kept, not dropped: a cut that
         // reached nothing on Windows once left no word of whether it was
         // refused or answered and lost, and the test waiting for it names

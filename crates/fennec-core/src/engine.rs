@@ -1090,6 +1090,37 @@ fn writes_of(kind: u8, body: &[u8]) -> Result<u64> {
     }
 }
 
+/// Where in `records` -- whole records as a feed carries them, the first
+/// write among them numbered `first` -- the record holding write `upto`
+/// ends, where one ends there: `None` where `upto` is inside a record, past
+/// them all, or after a land (which travels as a block). What a replica
+/// lands before it pins its copy at a change its primary named, the rest
+/// landed after (fennec-http's `Follower`, `docs/design/replication.md`,
+/// *A replica compares itself*). Counts as [`writes_in`] does, through
+/// [`writes_of`]: a third caller of `writes_in` stopped its inlining into
+/// `Feed::push`.
+#[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
+pub fn records_through(records: &[u8], first: u64, upto: u64) -> Result<Option<usize>> {
+    let (mut pos, mut last) = (0, first.saturating_sub(1));
+    while pos < records.len() && last < upto {
+        let r = record_at(records, &mut pos)?;
+        let writes = match r.kind {
+            REC_CREATE | REC_DROP | REC_ALTER | REC_FIELDS | REC_STATEMENT | REC_DATA
+            | REC_BLOCK => writes_of(r.kind, r.body)?,
+            REC_LAND => return Ok(None),
+            _ => 0,
+        };
+        last = last
+            .checked_add(writes)
+            .ok_or_else(|| Error::Corrupt("writes past the change counter".into()))?;
+        if writes > 0 && last == upto {
+            return Ok(Some(pos));
+        }
+    }
+    Ok(None)
+}
+
 /// A write's record as a feed holds it, the writes in it, and where it
 /// ends in the file ([`tail_step`]).
 #[cfg(not(target_arch = "wasm32"))]
