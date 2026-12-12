@@ -50,6 +50,19 @@
 //! drop statement [if exists] <name> | statements | describe statement <name>
 //! call <name> [{p: v, ...} | $1] [as {c: v, ...} | as $2]   -- and SQL's CALL <name>(v, ..., p => v)
 //! ```
+//!
+//! A text is counted with no sum that can wrap. A place among the tokens
+//! is below their count -- the last is `Eof`, which `Parser::skip` never
+//! steps past -- and a sum reading or stepping from it is a few tokens on
+//! at most, or back over tokens just stepped past, which `isize::MAX`
+//! bounds. A level of the tree (`depth`, `parens`, `peak`) is a few past
+//! `MAX_EXPR_DEPTH` at most, every step down checked against it first
+//! (`Parser::deepen`, `sink`, `stand`); a `lookup` chain is held to
+//! `MAX_LOOKUP_DEPTH`, subqueries to `MAX_SUBQUERY_DEPTH`; and a count --
+//! of brackets, `-`s, keys, vectors -- is of tokens the text holds. Each
+//! bound is said beside its sum (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use crate::join::{From, Join, Table};
 use crate::lexer::{tokenize_vectors as tokenize, Tok, Token};
@@ -337,9 +350,12 @@ struct Noting {
     doc: bool,
     /// The lists of numbers a document's field was given, the list's one
     /// token.
-    noted: u32,
-    /// The vectors the parse made of lists of numbers, noted or not.
-    vectors: u32,
+    noted: usize,
+    /// The vectors the parse made of lists of numbers, noted or not. Each
+    /// count is a `usize`, as the tokens are, so that neither passes them:
+    /// a `u32` each, 2^32 vectors no document gave -- a text of 16 GiB --
+    /// wrapped the two equal, and the listing was taken for whole.
+    vectors: usize,
     /// The lists the lexer read as written, each its token's
     /// (`Tok::Values`), taken as the parser meets them: [`parse_exact`]'s.
     listed: crate::lexer::Listed,
@@ -370,9 +386,11 @@ impl Noting {
     /// A list of numbers read into a vector.
     #[inline(always)]
     fn vector(&mut self) {
+        // A count of vectors, each a token of the text.
         #[cfg(not(target_arch = "wasm32"))]
+        #[allow(clippy::arithmetic_side_effects)]
         {
-            self.vectors += self.on as u32;
+            self.vectors += self.on as usize;
         }
     }
 
@@ -809,8 +827,13 @@ pub fn reading(src: &str) -> Reading {
     let (mut chars, mut to) = (0usize, 0usize);
     let mut bytes = |at: usize| -> usize {
         while to < b.len() && (chars < at || b[to] & 0xC0 == 0x80) {
-            chars += usize::from(b[to] & 0xC0 != 0x80);
-            to += 1;
+            // `to` below the text's length, the loop's test, and `chars`
+            // the bytes before it that begin a character, at most `to`.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                chars += usize::from(b[to] & 0xC0 != 0x80);
+                to += 1;
+            }
         }
         to
     };
@@ -966,7 +989,7 @@ fn not_a_value(e: &Expr) -> Option<String> {
 /// people search for.
 fn regex_like(t: &str) -> bool {
     let b = t.as_bytes();
-    (b.len() > 1 && (b[0] == b'^' || b[b.len() - 1] == b'$'))
+    (b.len() > 1 && (b[0] == b'^' || b.last() == Some(&b'$')))
         || b.windows(2)
             .any(|w| w[0] == b'.' && matches!(w[1], b'*' | b'+'))
 }
@@ -1121,6 +1144,20 @@ impl Parser {
     fn peek(&self) -> &Tok {
         &self.toks[self.i].tok
     }
+    /// The token after the one here, `None` past the last: the one sum of
+    /// every read a token ahead, inlined always, as each read was.
+    #[inline(always)]
+    #[allow(clippy::arithmetic_side_effects)]
+    fn after(&self) -> Option<&Tok> {
+        // A place among the tokens, one on: at most their count.
+        self.toks.get(self.i + 1).map(|t| &t.tok)
+    }
+    /// The token before the one here, `None` at the first: no token stands
+    /// before a list a query string gives, and a place before 0 is none.
+    #[inline(always)]
+    fn before(&self) -> Option<&Tok> {
+        self.i.checked_sub(1).map(|k| &self.toks[k].tok)
+    }
     fn at_eof(&self) -> bool {
         matches!(self.peek(), Tok::Eof)
     }
@@ -1146,7 +1183,11 @@ impl Parser {
     /// it: a keyword stepped past was a `String` made and dropped.
     fn skip(&mut self) {
         if !self.at_eof() {
-            self.i += 1;
+            // Past a token that is no `Eof`, which is the last.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.i += 1;
+            }
         }
     }
     fn pos(&self) -> usize {
@@ -1212,6 +1253,8 @@ impl Parser {
     /// was another (`fennec_core::value::quick_vector`), a list read as
     /// written below.
     fn numbers_in_brackets(&mut self) -> Option<Vec<f32>> {
+        // A place among the tokens, one on.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut j = self.i + 1;
         let mut v = Vec::new();
         // A float the `f32` is not: a list of whole `f32`s holding one hides
@@ -1226,11 +1269,20 @@ impl Parser {
                 }
                 _ => return None,
             });
-            match self.toks.get(j + 1)?.tok {
+            // The token after the number `get` found at `j`.
+            #[allow(clippy::arithmetic_side_effects)]
+            let after = self.toks.get(j + 1)?;
+            match after.tok {
+                // Past the number and the `,` `get` found.
+                #[allow(clippy::arithmetic_side_effects)]
                 Tok::Comma => j += 2,
                 Tok::RBracket if rounded && fennec_core::value::whole_f32s(&v) => return None,
                 Tok::RBracket => {
-                    self.i = j + 2;
+                    // Past the number and the `]` `get` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        self.i = j + 2;
+                    }
                     return Some(v);
                 }
                 _ => return None,
@@ -1245,7 +1297,11 @@ impl Parser {
     fn ident(&mut self) -> Result<String> {
         match self.next() {
             Tok::Ident(s) | Tok::Str(s) if s.contains('.') => {
-                self.i -= 1;
+                // Back over the name `next` stepped past.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i -= 1;
+                }
                 self.err(format!("`{s}` is a path; a name holds no dot"))
             }
             Tok::Ident(s) | Tok::Str(s) => Ok(s),
@@ -1386,15 +1442,14 @@ impl Parser {
                 // description, a statement after it as ever.
                 #[cfg(feature = "statements")]
                 let named = self.peek_kw("statement")
-                    && matches!(self.toks.get(self.i + 1).map(|t| &t.tok),
+                    && matches!(self.after(),
                         Some(Tok::Ident(w) | Tok::Str(w)) if !is_command(w));
                 // `describe statement` at the text's end: alone it is the
                 // collection `statement`'s, and a name on the next line
                 // makes it a named statement's.
                 #[cfg(feature = "statements")]
                 {
-                    self.cut |= self.peek_kw("statement")
-                        && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Eof));
+                    self.cut |= self.peek_kw("statement") && matches!(self.after(), Some(Tok::Eof));
                 }
                 #[cfg(feature = "statements")]
                 if named {
@@ -1416,7 +1471,7 @@ impl Parser {
             // where an agent writing SQL by habit would retry blind.
             "join" | "inner" | "left" | "right" | "full" | "cross" => self.err(JOIN),
             // `from users u join orders o`: the alias, then the join.
-            _ if matches!(self.toks.get(self.i + 1).map(|t| &t.tok),
+            _ if matches!(self.after(),
                 Some(Tok::Ident(k)) if k.eq_ignore_ascii_case("join")) =>
             {
                 self.err(JOIN)
@@ -1429,6 +1484,8 @@ impl Parser {
             // `from users u where ...`: a word after a name that ends a
             // statement, as SQL's alias does. (One `format!` for both was 20
             // bytes smaller raw and 322 larger brotli.)
+            // `self.i` past 0, the guard's first test.
+            #[allow(clippy::arithmetic_side_effects)]
             other if self.i > 0 && matches!(self.toks[self.i - 1].tok, Tok::Ident(_)) => {
                 Err(self.alias(other))
             }
@@ -1496,7 +1553,9 @@ impl Parser {
         }
         // The module reads SQL's `create or replace` and routines as main
         // did, and only a named statement's definition in words of its own.
+        // A place among the tokens, two on.
         #[cfg(not(feature = "statements"))]
+        #[allow(clippy::arithmetic_side_effects)]
         if self.peek_kw("or")
             && matches!(self.toks.get(self.i + 2).map(|t| &t.tok),
                 Some(Tok::Ident(w)) if w.eq_ignore_ascii_case("statement"))
@@ -1695,7 +1754,7 @@ impl Parser {
         let mut op = None;
         loop {
             // `to_tsvector('english', body)`: the field, its text indexed.
-            if sql && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::LParen)) {
+            if sql && matches!(self.after(), Some(Tok::LParen)) {
                 if !self.eat_kw("to_tsvector") {
                     return self.err(
                         "an index is over fields, a json field's paths among them, and full \
@@ -1833,6 +1892,8 @@ impl Parser {
                             _ => return self.err(format!("unknown hnsw parameter `{k}`")),
                         }
                     }
+                    // `m` from 2 to 100, the arm above's, or its 16.
+                    #[allow(clippy::arithmetic_side_effects)]
                     if ef && spec.ef_construction < 2 * spec.m {
                         return self.err(BOUNDS);
                     }
@@ -1906,7 +1967,11 @@ impl Parser {
             if self.eat_kw("primary") {
                 self.expect_kw("key")?;
                 primary = Some(self.names()?);
-                keys += 1;
+                // A count of the table's keys, each tokens of its own.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    keys += 1;
+                }
             } else if self.peek_kw("unique") {
                 self.skip();
                 uniques.push(self.names()?);
@@ -1914,7 +1979,11 @@ impl Parser {
                 return self.err(NO_RULE);
             } else {
                 let (field, pk, serial) = self.sql_column()?;
-                keys += pk as usize;
+                // A count of the table's keys, each tokens of its own.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    keys += pk as usize;
+                }
                 if field.name.eq_ignore_ascii_case("id") {
                     id = Some((pk, serial || matches!(field.ty, DataType::Int)));
                 } else {
@@ -1989,8 +2058,7 @@ impl Parser {
     fn sql_column(&mut self) -> Result<(Field, bool, bool)> {
         let name = self.ident()?;
         // A FennecQL type, `vector<384>` or `[text]`, as FennecQL reads it.
-        let fennec = matches!(self.peek(), Tok::LBracket)
-            || matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Lt));
+        let fennec = matches!(self.peek(), Tok::LBracket) || matches!(self.after(), Some(Tok::Lt));
         let (mut ty, mut nocase, mut serial): (DataType, bool, bool);
         (nocase, serial) = (false, false);
         if fennec {
@@ -2384,7 +2452,11 @@ impl Parser {
                 return self.err("a list type nests at most 64 levels");
             }
             self.skip();
-            lists += 1;
+            // Below `MAX_DEPTH`, the test above.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                lists += 1;
+            }
         }
         let mut ty = self.scalar_type()?;
         for _ in 0..lists {
@@ -2530,7 +2602,7 @@ impl Parser {
             "alter"
                 if {
                     self.eat_kw("field");
-                    let next = self.toks.get(self.i + 1).map(|t| &t.tok);
+                    let next = self.after();
                     let at = matches!(next, Some(Tok::At));
                     self.cut |= matches!(next, Some(Tok::Eof));
                     at
@@ -2601,8 +2673,10 @@ impl Parser {
             // consecutive objects are accepted too: put docs {..} {..}, and
             // with commas between them, a list without its brackets.
             loop {
-                match (self.peek(), self.toks.get(self.i + 1).map(|t| &t.tok)) {
+                match (self.peek(), self.after()) {
                     (Tok::LBrace, _) => {}
+                    // Past the `,` here, a `{` after it.
+                    #[allow(clippy::arithmetic_side_effects)]
                     (Tok::Comma, Some(Tok::LBrace)) => self.i += 1,
                     _ => break,
                 }
@@ -2889,8 +2963,14 @@ impl Parser {
             // a vector, the list's one token and nothing else: counted.
             #[cfg(not(target_arch = "wasm32"))]
             if self.noting.on && written && self.noting.doc {
+                // `at` a place among the tokens: one on.
+                #[allow(clippy::arithmetic_side_effects)]
                 let vector = self.i == at + 1 && matches!(self.toks[at].tok, Tok::Vector(_));
-                self.noting.noted += vector as u32;
+                // A count of vectors, each a token of the text.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.noting.noted += vector as usize;
+                }
             }
             if !matches!(self.peek(), Tok::Comma) {
                 break;
@@ -2913,13 +2993,13 @@ impl Parser {
         // of its items (`distinct`). In `in (select distinct ...)` it
         // changes nothing, and is passed over.
         let mut distinct = false;
-        if self.peek_kw("distinct")
+        // The word before `distinct`: the `skip` above stepped past one,
+        // since no `Eof`, the last token, stands before a word.
+        #[allow(clippy::arithmetic_side_effects)]
+        let listed = self.peek_kw("distinct")
             && matches!(&self.toks[self.i - 1].tok, Tok::Ident(w) if w.eq_ignore_ascii_case("select"))
-            && matches!(
-                self.toks.get(self.i + 1).map(|t| &t.tok),
-                Some(Tok::Ident(_) | Tok::Star)
-            )
-        {
+            && matches!(self.after(), Some(Tok::Ident(_) | Tok::Star));
+        if listed {
             self.skip();
             distinct = self.subqueries == 0;
             // Read as a list of one field named `distinct` before SQL was,
@@ -3230,9 +3310,7 @@ impl Parser {
         // by u.city`): a word at the end of the text may be a statement
         // still being typed, which the shell holds back as one beginning
         // no statement, refused where it stands.
-        if let (Tok::Ident(w), Some(Tok::Ident(k))) =
-            (self.peek(), self.toks.get(self.i + 1).map(|t| &t.tok))
-        {
+        if let (Tok::Ident(w), Some(Tok::Ident(k))) = (self.peek(), self.after()) {
             if !among(w, &COMMANDS) && among(k, &["where", "group", "order", "limit", "having"]) {
                 return Err(self.alias(&w.to_ascii_lowercase()));
             }
@@ -3384,6 +3462,9 @@ impl Parser {
     /// line says which (`cut`).
     #[inline(never)]
     fn item_alias(&mut self) -> Option<String> {
+        // A place among the tokens, one on: `after`'s sum, written here as
+        // a borrow of the tokens alone, which `cut`'s assignment needs.
+        #[allow(clippy::arithmetic_side_effects)]
         let after = self.toks.get(self.i + 1).map(|t| &t.tok);
         self.cut |= matches!(after, Some(Tok::Eof));
         let listed = matches!(after, Some(Tok::Comma))
@@ -3582,6 +3663,8 @@ impl Parser {
     /// and which nothing else runs ([`crate::join::sort_is_distance`]).
     #[inline(never)]
     fn distance_key(&mut self) -> Result<Option<Expr>> {
+        // A place among the tokens, two on at most: `k` is 0 to 2.
+        #[allow(clippy::arithmetic_side_effects)]
         let at = |k: usize| self.toks.get(self.i + k).map(|t| t.tok.clone());
         let Some(Tok::Distance(op)) = at(1) else {
             return Ok(None);
@@ -3590,12 +3673,20 @@ impl Parser {
         // A call, a node at an expression's top, its vector under it.
         let (field, vector) = match (first, after) {
             (Some(Tok::Ident(f)), _) => {
-                self.i += 2;
+                // Past the name and the operator found here.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i += 2;
+                }
                 (f, self.key_operand()?)
             }
             (_, Some(Tok::Ident(f))) => {
                 let v = self.key_operand()?;
-                self.i += 2;
+                // Past the operator and the name found after the operand.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i += 2;
+                }
                 (f, v)
             }
             _ => return Ok(None),
@@ -3719,7 +3810,11 @@ impl Parser {
             // clauses after it bind to the next collection down, so nothing
             // belonging to this one can follow.
             if self.eat_kw("lookup") {
-                l.next = Some(Box::new(self.lookup_clause(depth + 1)?));
+                // At most `MAX_LOOKUP_DEPTH`, the test at the top.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    l.next = Some(Box::new(self.lookup_clause(depth + 1)?));
+                }
                 break;
             }
             break;
@@ -3760,7 +3855,11 @@ impl Parser {
     fn key_operand(&mut self) -> Result<Expr> {
         self.deepen()?;
         let out = self.stand().and_then(|_| self.under(1, Self::arith));
-        self.depth -= 1;
+        // The level `deepen` took.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.depth -= 1;
+        }
         out
     }
 
@@ -3810,8 +3909,12 @@ impl Parser {
         let mut depth = 0usize;
         for t in &self.toks[self.i..] {
             match &t.tok {
+                // A count of the tokens, each `(` or `[` one.
+                #[allow(clippy::arithmetic_side_effects)]
                 Tok::LParen | Tok::LBracket => depth += 1,
                 Tok::RParen | Tok::RBracket if depth == 0 => return false,
+                // Past 0, where the arm before returned.
+                #[allow(clippy::arithmetic_side_effects)]
                 Tok::RParen | Tok::RBracket => depth -= 1,
                 Tok::Ident(w) if depth == 0 && w.eq_ignore_ascii_case("from") => return true,
                 Tok::Semi => return false,
@@ -3911,7 +4014,7 @@ impl Parser {
         let mut names = Vec::new();
         loop {
             let at = self.pos();
-            let mark = match (self.peek(), self.toks.get(self.i + 1).map(|t| &t.tok)) {
+            let mark = match (self.peek(), self.after()) {
                 (Tok::Ident(n), Some(Tok::LParen)) => {
                     let low = n.to_ascii_lowercase();
                     matches!(low.as_str(), "highlight" | "snippet").then_some(low)
@@ -3919,7 +4022,11 @@ impl Parser {
                 _ => None,
             };
             if let Some(low) = mark {
-                self.i += 2;
+                // Past the name and the `(` found here.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i += 2;
+                }
                 let mark = self.mark(low == "snippet")?;
                 items.push((Expr::Lit(Value::Null), Some(mark.label()), usize::MAX));
                 out.marks.push(mark);
@@ -4127,6 +4234,10 @@ impl Parser {
     #[cold]
     #[inline(never)]
     fn past_params(&self, i: usize, declared: usize) -> Error {
+        // `$n` is parameter `n - 1`, the lexer's, which refuses `$0`: short
+        // of `usize::MAX`.
+        #[allow(clippy::arithmetic_side_effects)]
+        let n = i + 1;
         if self.def.as_deref().is_some_and(|d| d.bound.is_some()) {
             return self.error(&BOUND_VALUES);
         }
@@ -4139,17 +4250,15 @@ impl Parser {
             }
             Some(Hooked::Body) => {
                 return self.error(&format!(
-                    "`${}`: the statement declares {declared} parameters, each read from the \
-                     event, by name or by place",
-                    i + 1
+                    "`${n}`: the statement declares {declared} parameters, each read from the \
+                     event, by name or by place"
                 ))
             }
             _ => {}
         }
         self.error(&format!(
-            "`${}`: the statement declares {declared} parameters, read by name or by place, and \
-             its claims by name, `$jwt.<claim>`",
-            i + 1
+            "`${n}`: the statement declares {declared} parameters, read by name or by place, and \
+             its claims by name, `$jwt.<claim>`"
         ))
     }
 
@@ -4228,6 +4337,8 @@ impl Parser {
                 ));
             }
             return match d.claims.iter().position(|c| c == claim) {
+                // Two counts of the definition's names, each a token's.
+                #[allow(clippy::arithmetic_side_effects)]
                 Some(k) => Ok(d.params.len() + k),
                 None => self.err(format!(
                     "`${n}` names no claim the statement declares: `claims ({claim} text)`"
@@ -4511,7 +4622,7 @@ impl Parser {
         // PostgreSQL's `after update on orders`: unconsumed, as SQL's
         // words with no FennecQL meaning are.
         if self.peek_kw("on")
-            && matches!(self.toks.get(self.i + 1).map(|t| &t.tok),
+            && matches!(self.after(),
                 Some(Tok::Ident(w)) if !among(w, &["where", "as", "comment", "scans"]))
         {
             return self.err(
@@ -4643,7 +4754,7 @@ impl Parser {
         };
         let when = if self.eat_kw("every") {
             let from = self.i;
-            let (n, unit) = match (self.peek(), self.toks.get(self.i + 1).map(|t| &t.tok)) {
+            let (n, unit) = match (self.peek(), self.after()) {
                 (Tok::Int(n), Some(Tok::Ident(u)))
                     if !among(u, &["as", "in", "comment", "scans"]) =>
                 {
@@ -4667,7 +4778,11 @@ impl Parser {
             };
             match fennec_core::named::period(n, &unit) {
                 Ok(iv) => {
-                    self.i += 2;
+                    // Past the number and its unit, found here.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        self.i += 2;
+                    }
                     When::Every(iv)
                 }
                 Err(why) => {
@@ -4789,7 +4904,7 @@ impl Parser {
     /// Whether the token after this one is the word `kw`.
     #[cfg(feature = "statements")]
     fn next_kw(&self, kw: &str) -> bool {
-        matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Ident(w)) if w.eq_ignore_ascii_case(kw))
+        matches!(self.after(), Some(Tok::Ident(w)) if w.eq_ignore_ascii_case(kw))
     }
 
     /// At `on` past a binding's or a schedule's clauses: whether `hook`
@@ -4798,10 +4913,7 @@ impl Parser {
     /// hook's words, as the plain form leaves `on` open at a line's end.
     #[cfg(feature = "statements")]
     fn hook_after(&mut self) -> bool {
-        let end = matches!(
-            self.toks.get(self.i + 1).map(|t| &t.tok),
-            Some(Tok::Eof) | None
-        );
+        let end = matches!(self.after(), Some(Tok::Eof) | None);
         self.cut |= end;
         end || self.next_kw("hook")
     }
@@ -4814,14 +4926,18 @@ impl Parser {
     #[cold]
     #[inline(never)]
     fn on_hook(&mut self) -> Option<Result<Statement>> {
-        match self.toks.get(self.i + 1).map(|t| &t.tok) {
+        match self.after() {
             Some(Tok::Eof) | None => {
                 self.cut = true;
                 None
             }
             _ if self.next_kw("hook") => None,
             _ => {
-                self.i += 1;
+                // Past `on`, a word after it.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i += 1;
+                }
                 Some(self.err(
                     "`on` names the hook whose events a statement takes: `on hook stripe`, the \
                      path its sender is told, `/_hooks/stripe`",
@@ -4866,12 +4982,21 @@ impl Parser {
         let mut sources = Vec::with_capacity(params.len());
         self.i = paren;
         for _ in &params {
-            self.i += 1;
+            // Past the `(` or the `,` of a list read once already, before
+            // `on`.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.i += 1;
+            }
             let mut source = None;
             self.param(&mut source)?;
             sources.extend(source.map(|(s, _)| s));
         }
-        self.i = on + 2;
+        // Past `on` and `hook`, both found here by the callers.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.i = on + 2;
+        }
         let named = self.i;
         let hook = self.ident()?;
         if !valid_name(&hook) {
@@ -5039,6 +5164,8 @@ impl Parser {
     #[inline(never)]
     fn hooked_field(&mut self, name: String, condition: bool) -> Result<Expr> {
         use fennec_core::named::Source;
+        // Back over the name the caller stepped past.
+        #[allow(clippy::arithmetic_side_effects)]
         if row_field(&name).is_some() {
             self.i -= 1;
             return self.err(hooked_row(&name));
@@ -5064,7 +5191,11 @@ impl Parser {
                  name has no row to be read from"
             }
         };
-        self.i -= 1;
+        // Back over the name the caller stepped past.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.i -= 1;
+        }
         self.err(format!("`{name}`: {why}"))
     }
 
@@ -5099,6 +5230,8 @@ impl Parser {
     #[cold]
     #[inline(never)]
     fn slot(&mut self) -> Result<Expr> {
+        // Back over `slot(`, which `primary` stepped past.
+        #[allow(clippy::arithmetic_side_effects)]
         if !self.def.as_deref().is_some_and(|d| d.scheduled) {
             self.i -= 2;
             return self.err(
@@ -5123,6 +5256,8 @@ impl Parser {
     #[inline(never)]
     fn defined_field(&mut self, name: String) -> Result<Expr> {
         use fennec_core::named::{Binding, Place};
+        // Back over the name `primary` stepped past.
+        #[allow(clippy::arithmetic_side_effects)]
         if row_field(&name).is_some() && self.def.as_deref().is_some_and(|d| d.scheduled) {
             self.i -= 1;
             return self.err(scheduled_row(&name));
@@ -5143,7 +5278,11 @@ impl Parser {
         let (old, field) = match row_field(&name) {
             Some(read) => read,
             _ if condition => {
-                self.i -= 1;
+                // Back over the name `primary` stepped past.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i -= 1;
+                }
                 return self.err(format!(
                     "`{name}`: a bound statement's condition reads the row as written, \
                      `new.<field>`, and as it stood, `old.<field>` -- a bare name has no row to \
@@ -5153,6 +5292,8 @@ impl Parser {
             _ => return Ok(Expr::Field(name)),
         };
         let bound = Binding::events_named(events);
+        // Back over the name `primary` stepped past.
+        #[allow(clippy::arithmetic_side_effects)]
         if old && events & Binding::INSERT != 0 {
             self.i -= 1;
             return self.err(format!(
@@ -5160,6 +5301,8 @@ impl Parser {
                  `{bound}` -- `old.` is read where every event is `set` or `del`"
             ));
         }
+        // Back over the name `primary` stepped past.
+        #[allow(clippy::arithmetic_side_effects)]
         if !old && events & Binding::DEL != 0 {
             self.i -= 1;
             return self.err(format!(
@@ -5186,6 +5329,8 @@ impl Parser {
             .position(|p| p.old == old && p.field == field)
         {
             Some(k) => k,
+            // One place at least, the `push`'s.
+            #[allow(clippy::arithmetic_side_effects)]
             None => {
                 b.places.push(Place { old, field });
                 b.places.len() - 1
@@ -5228,16 +5373,22 @@ impl Parser {
     #[cold]
     #[inline(never)]
     fn pair_named(&mut self, name: &str) -> Result<()> {
+        // Back over the key `pairs` read.
+        #[allow(clippy::arithmetic_side_effects)]
         if row_field(name).is_some() && self.def.as_deref().is_some_and(|d| d.scheduled) {
             self.i -= 1;
             return self.err(scheduled_row(name));
         }
+        // Back over the key `pairs` read.
+        #[allow(clippy::arithmetic_side_effects)]
         if row_field(name).is_some() && self.def.as_deref().is_some_and(|d| d.hooked != Hooked::No)
         {
             self.i -= 1;
             return self.err(hooked_row(name));
         }
         let bound = self.def.as_deref().is_some_and(|d| d.bound.is_some());
+        // Back over the key `pairs` read.
+        #[allow(clippy::arithmetic_side_effects)]
         if bound && row_field(name).is_some() {
             self.i -= 1;
             return self.err(format!(
@@ -5524,13 +5675,19 @@ impl Parser {
         let (mut placed, mut named) = (Vec::new(), Vec::<(String, Expr)>::new());
         while !matches!(self.peek(), Tok::RParen) {
             let at = self.i;
+            // A place among the tokens, two on.
+            #[allow(clippy::arithmetic_side_effects)]
             let by_name = matches!(self.peek(), Tok::Ident(_))
-                && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Eq))
+                && matches!(self.after(), Some(Tok::Eq))
                 && matches!(self.toks.get(self.i + 2).map(|t| &t.tok), Some(Tok::Gt));
             let key = match by_name {
                 true => {
                     let k = self.ident()?;
-                    self.i += 2;
+                    // Past the `=` and the `>` found after the name.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        self.i += 2;
+                    }
                     Some(k)
                 }
                 false => None,
@@ -5599,10 +5756,16 @@ impl Parser {
     /// call's arguments read next: refused where the parser's recursion,
     /// the levels and the `(`s open, reaches the limit.
     fn deepen(&mut self) -> Result<()> {
+        // Levels, each a few past `MAX_EXPR_DEPTH` at most.
+        #[allow(clippy::arithmetic_side_effects)]
         if self.depth + self.parens >= MAX_EXPR_DEPTH {
             return Err(self.error(&TOO_DEEP));
         }
-        self.depth += 1;
+        // Below `MAX_EXPR_DEPTH`, the test above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.depth += 1;
+        }
         Ok(())
     }
 
@@ -5610,14 +5773,24 @@ impl Parser {
     /// scope of its own, one more frame of the parser's recursion
     /// ([`Parser::deepen`]'s bound).
     fn parenthesized(&mut self) -> Result<Expr> {
+        // Levels, each a few past `MAX_EXPR_DEPTH` at most.
+        #[allow(clippy::arithmetic_side_effects)]
         if self.depth + self.parens >= MAX_EXPR_DEPTH {
             return Err(self.error(&TOO_DEEP));
         }
-        self.parens += 1;
+        // Below `MAX_EXPR_DEPTH`, the test above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.parens += 1;
+        }
         let outer = self.scope();
         let out = self.or_expr();
         self.close(outer);
-        self.parens -= 1;
+        // The `(` taken above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.parens -= 1;
+        }
         out
     }
 
@@ -5643,6 +5816,8 @@ impl Parser {
     /// where that takes the tree past the limit. Whatever a scope reads is
     /// read from its start, so what it read is that operand alone.
     fn sink(&mut self, k: usize) -> Result<()> {
+        // Levels, each a few past `MAX_EXPR_DEPTH` at most, and `k` 1 to 3.
+        #[allow(clippy::arithmetic_side_effects)]
         let p = self.peak.max(self.depth.saturating_sub(1)) + k;
         if p > MAX_EXPR_DEPTH {
             return Err(self.error(&TOO_DEEP));
@@ -5670,11 +5845,20 @@ impl Parser {
     /// built over what came before it.
     #[inline(never)]
     fn under(&mut self, k: usize, read: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
-        self.depth += k;
+        // `k` 1 to 3 levels, past a level `sink` or `stand` held to
+        // `MAX_EXPR_DEPTH`: one past it at most.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.depth += k;
+        }
         let outer = self.scope();
         let out = read(self);
         self.close(outer);
-        self.depth -= k;
+        // The levels taken above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.depth -= k;
+        }
         out
     }
 
@@ -5697,7 +5881,11 @@ impl Parser {
             self.counted(&out);
         }
         self.close(outer);
-        self.depth -= 1;
+        // The level `deepen` took.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.depth -= 1;
+        }
         out
     }
 
@@ -5740,7 +5928,11 @@ impl Parser {
         if self.eat_kw("not") {
             self.stand_over()?;
             let out = self.not_expr().map(|e| Expr::Not(Box::new(e)));
-            self.depth -= 1;
+            // The level `stand_over` took.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.depth -= 1;
+            }
             return out;
         }
         self.cmp_expr()
@@ -5826,6 +6018,8 @@ impl Parser {
                 if lq {
                     return Err(self.quoted(at));
                 }
+                // 1 or 2 levels.
+                #[allow(clippy::arithmetic_side_effects)]
                 self.sink(1 + all as usize)?;
                 let e = Expr::InParam(Box::new(left), i);
                 return Ok(if all { Expr::Not(Box::new(e)) } else { e });
@@ -5848,7 +6042,7 @@ impl Parser {
     #[inline(always)]
     fn scalar_ahead(&self) -> bool {
         matches!(self.peek(), Tok::LParen)
-            && matches!(self.toks.get(self.i + 1).map(|t| &t.tok),
+            && matches!(self.after(),
                 Some(Tok::Ident(k)) if k.eq_ignore_ascii_case("select") || k.eq_ignore_ascii_case("get"))
     }
 
@@ -5893,8 +6087,15 @@ impl Parser {
     #[inline(never)]
     fn laid_out(&mut self, sel: &Select, room: usize) {
         let mut m = 0;
+        // `room` at most `MAX_EXPR_DEPTH`, the caller's.
+        #[allow(clippy::arithmetic_side_effects)]
         sel.each_tree(&mut |e| m = m.max(e.depth_within(room + 1)));
-        self.peak = self.peak.max(self.depth + m);
+        // A level and `m`, at most one past `room`: each a few past
+        // `MAX_EXPR_DEPTH` at most.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.peak = self.peak.max(self.depth + m);
+        }
     }
 
     /// The `get` of a subquery, its `get` or `select` next: held to the
@@ -5905,9 +6106,17 @@ impl Parser {
         if self.def.is_some() {
             self.condition_reads_elsewhere()?;
         }
-        self.subqueries += 1;
+        // Below `MAX_SUBQUERY_DEPTH`, `deeper`'s test.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.subqueries += 1;
+        }
         let inner = self.get();
-        self.subqueries -= 1;
+        // The one taken above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.subqueries -= 1;
+        }
         let Statement::Select(sel) = inner? else {
             unreachable!("`get` parses a select")
         };
@@ -5934,7 +6143,10 @@ impl Parser {
         let mut depth = 0usize;
         while depth > 0 || !self.peek_kw("from") {
             match self.next() {
+                // A count of the tokens, each `(` one.
+                #[allow(clippy::arithmetic_side_effects)]
                 Tok::LParen => depth += 1,
+                #[allow(clippy::arithmetic_side_effects)]
                 Tok::RParen if depth > 0 => depth -= 1,
                 Tok::RParen | Tok::Eof => {
                     return Err(self.taught("an `exists` query reads `from` a collection"))
@@ -5949,12 +6161,20 @@ impl Parser {
             alias: self.table_alias()?,
         };
         let outer = std::mem::replace(&mut self.outer, Around::Tables(vec![inner]));
-        self.subqueries += 1;
+        // Below `MAX_SUBQUERY_DEPTH`, `deeper`'s test.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.subqueries += 1;
+        }
         let filter = match self.eat_kw("where") {
             true => self.expr().map(Some),
             false => Ok(None),
         };
-        self.subqueries -= 1;
+        // The one taken above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.subqueries -= 1;
+        }
         let Around::Tables(here) = std::mem::replace(&mut self.outer, outer) else {
             unreachable!("set just before")
         };
@@ -5998,7 +6218,11 @@ impl Parser {
         let room = (MAX_EXPR_DEPTH + 1).saturating_sub(self.depth);
         match crate::join::correlate(&inner, &around, filter, room) {
             Ok(e) => {
-                self.peak = self.peak.max(self.depth.saturating_sub(1) + e.depth());
+                // A level and a tree `room` levels deep at most, `correlate`'s.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.peak = self.peak.max(self.depth.saturating_sub(1) + e.depth());
+                }
                 Ok(e)
             }
             Err(e) => self.err(e),
@@ -6019,12 +6243,11 @@ impl Parser {
         // SQL's `x not in (..)`, `not like`, `not between`: the test, `not`
         // over it -- which no FennecQL text had after an operand.
         let negated = w.eq_ignore_ascii_case("not")
-            && matches!(self.toks.get(self.i + 1).map(|t| &t.tok),
+            && matches!(self.after(),
                 Some(Tok::Ident(k)) if among(k, &["in", "like", "ilike", "between"]));
         // `x not` where the text ends: a test a next line may name, which
         // the shell reads as open where a word of no statement stood.
-        let open = w.eq_ignore_ascii_case("not")
-            && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Eof));
+        let open = w.eq_ignore_ascii_case("not") && matches!(self.after(), Some(Tok::Eof));
         if negated || open {
             self.skip();
         }
@@ -6041,10 +6264,20 @@ impl Parser {
             }
             Expr::Has(Box::new(left), Box::new(right))
         } else if self.eat_kw("in") {
+            // 1 or 2 levels.
+            #[allow(clippy::arithmetic_side_effects)]
             self.sink(1 + neg)?;
-            self.depth += neg;
+            // A level past one `sink` held to `MAX_EXPR_DEPTH`.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.depth += neg;
+            }
             let e = self.in_list(left);
-            self.depth -= neg;
+            // The level taken above.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.depth -= neg;
+            }
             let e = e?;
             let fixed_list = match &e {
                 Expr::In(_, items) => items.iter().all(fixed),
@@ -6062,8 +6295,12 @@ impl Parser {
                 Tok::Ident(w) => w.to_ascii_lowercase(),
                 _ => String::new(),
             };
+            // 1 or 2 levels.
+            #[allow(clippy::arithmetic_side_effects)]
             let mut args = vec![left, self.over(1 + neg, Self::arith)?];
             if self.eat_kw("escape") {
+                // 1 or 2 levels.
+                #[allow(clippy::arithmetic_side_effects)]
                 args.push(self.under(1 + neg, Self::arith)?);
             }
             if lq && args[1..].iter().all(fixed) {
@@ -6074,8 +6311,12 @@ impl Parser {
             // SQL's bounds are both in: `>= low and <= high`, the `and`
             // its own before the boolean's, an operand on each side: two
             // nodes over `left`, the `and` and a comparison.
+            // 2 or 3 levels.
+            #[allow(clippy::arithmetic_side_effects)]
             let low = self.over(2 + neg, Self::arith)?;
             self.expect_kw("and")?;
+            // 2 or 3 levels.
+            #[allow(clippy::arithmetic_side_effects)]
             let high = self.under(2 + neg, Self::arith)?;
             if lq && fixed(&low) && fixed(&high) {
                 return Err(self.quoted(at));
@@ -6110,11 +6351,15 @@ impl Parser {
                 let op = if negated { CmpOp::Eq } else { CmpOp::Ne };
                 return Ok(Expr::Cmp(op, Box::new(left), Box::new(right)));
             } else if self.peek_kw("true") || self.peek_kw("false") {
+                // 1 or 2 levels.
+                #[allow(clippy::arithmetic_side_effects)]
                 self.sink(1 + negated as usize)?;
                 let right = self.primary()?;
                 Expr::Cmp(CmpOp::Eq, Box::new(left), Box::new(right))
             } else {
                 self.expect_kw("null")?;
+                // 1 or 2 levels.
+                #[allow(clippy::arithmetic_side_effects)]
                 self.sink(1 + negated as usize)?;
                 Expr::IsNull(Box::new(left))
             };
@@ -6143,7 +6388,7 @@ impl Parser {
             _ => (Tok::LBracket, Tok::RBracket),
         };
         if open == Tok::LParen
-            && matches!(self.toks.get(self.i + 1).map(|t| &t.tok),
+            && matches!(self.after(),
                 Some(Tok::Ident(k)) if k.eq_ignore_ascii_case("get") || k.eq_ignore_ascii_case("select"))
         {
             return self.subquery(left);
@@ -6193,6 +6438,8 @@ impl Parser {
     #[inline(never)]
     fn any_param(&mut self, op: CmpOp) -> Result<Option<(usize, bool)>> {
         let any = self.peek_kw("any");
+        // A place among the tokens, three on at most: `k` is 1 to 3.
+        #[allow(clippy::arithmetic_side_effects)]
         let tok = |k: usize| self.toks.get(self.i + k).map(|t| &t.tok);
         if !(any || self.peek_kw("all")) || tok(1) != Some(&Tok::LParen) {
             return Ok(None);
@@ -6207,9 +6454,17 @@ impl Parser {
         let ended = (1..=3).any(|k| matches!(tok(k), None | Some(Tok::Eof)));
         let at = self.i;
         if let (Some(all), Some(&Tok::RParen)) = (all, tok(3)) {
-            self.i += 2;
+            // Past the word and the `(` found here.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.i += 2;
+            }
             if let Some(i) = self.list_param()? {
-                self.i += 1;
+                // Past the `)` found three on.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i += 1;
+                }
                 return Ok(Some((i, all)));
             }
             self.i = at;
@@ -6242,6 +6497,8 @@ impl Parser {
                 if ["join", "inner", "left", "right", "full", "cross"]
                     .iter().any(|k| w.eq_ignore_ascii_case(k)))
         };
+        // A place among the tokens, one on.
+        #[allow(clippy::arithmetic_side_effects)]
         let (a, b) = (self.toks.get(self.i), self.toks.get(self.i + 1));
         match a.map(|t| &t.tok) {
             Some(Tok::Comma) => true,
@@ -6253,6 +6510,8 @@ impl Parser {
     }
 
     /// Whether the tokens from `at` to here are a double-quoted text alone.
+    // `at` a place among the tokens: one on.
+    #[allow(clippy::arithmetic_side_effects)]
     fn alone(&self, at: usize) -> bool {
         self.i == at + 1 && matches!(self.toks[at].tok, Tok::Str(_))
     }
@@ -6317,22 +6576,43 @@ impl Parser {
         let mut minus = 0;
         while matches!(self.peek(), Tok::Minus) {
             self.skip();
-            minus += 1;
+            // A count of the tokens, each `-` one.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                minus += 1;
+            }
         }
+        // A level, a few past `MAX_EXPR_DEPTH` at most, and a count of the
+        // tokens.
+        #[allow(clippy::arithmetic_side_effects)]
         if minus > 0 && self.depth + minus > MAX_EXPR_DEPTH + 1 {
             return Err(self.error(&TOO_DEEP));
         }
-        self.depth += minus;
+        // One past `MAX_EXPR_DEPTH` at most, the test above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.depth += minus;
+        }
         let e = self.primary();
-        self.depth -= minus;
+        // The levels taken above.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.depth -= minus;
+        }
         let mut e = e?;
         let mut nodes = 0;
         for _ in 0..minus {
             e = match e {
+                // No `i64::MIN`, the guard's: its negation is an `i64`.
+                #[allow(clippy::arithmetic_side_effects)]
                 Expr::Lit(Value::Int(i)) if i != i64::MIN => Expr::Lit(Value::Int(-i)),
                 Expr::Lit(Value::Float(f)) => Expr::Lit(Value::Float(-f)),
                 e => {
-                    nodes += 1;
+                    // At most `minus`, the loop's count.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        nodes += 1;
+                    }
                     Expr::Arith(
                         ArithOp::Mul,
                         Box::new(Expr::Lit(Value::Int(-1))),
@@ -6342,7 +6622,12 @@ impl Parser {
             };
         }
         if nodes > 0 {
-            self.peak = self.peak.max(self.depth + nodes - 1);
+            // A level and `nodes`, past 0, at most the `minus` the test
+            // above held to `MAX_EXPR_DEPTH`.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.peak = self.peak.max(self.depth + nodes - 1);
+            }
         }
         Ok(e)
     }
@@ -6371,17 +6656,22 @@ impl Parser {
             self.skip();
         } else if name == "count"
             && self.peek_kw("distinct")
-            && !matches!(
-                self.toks.get(self.i + 1).map(|t| &t.tok),
-                Some(Tok::RParen | Tok::Comma)
-            )
+            && !matches!(self.after(), Some(Tok::RParen | Tok::Comma))
         {
             self.skip();
             let ti = self.i;
-            // `distinct` a node under the call, its argument under it.
-            self.depth += 1;
+            // `distinct` a node under the call, its argument under it: one
+            // past the level the call's `stand` held to `MAX_EXPR_DEPTH`.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.depth += 1;
+            }
             let e = self.stand().and_then(|_| self.expr());
-            self.depth -= 1;
+            // The level taken above.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.depth -= 1;
+            }
             args.push(Expr::Call("distinct".into(), vec![e?]));
             if self.alone(ti) {
                 return Err(self.quoted(ti));
@@ -6391,7 +6681,7 @@ impl Parser {
             if matches!(self.peek(), Tok::RParen) || !args.is_empty() && name == "count" {
                 break;
             }
-            let duration = match (self.peek(), self.toks.get(self.i + 1).map(|t| &t.tok)) {
+            let duration = match (self.peek(), self.after()) {
                 (Tok::Int(n), Some(Tok::Ident(u))) if name == "bucket" && args.len() == 1 => {
                     Some(format!("{n}{}", u.to_ascii_lowercase()))
                 }
@@ -6399,7 +6689,11 @@ impl Parser {
             };
             match duration {
                 Some(d) => {
-                    self.i += 2;
+                    // Past the number and its unit, found here.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        self.i += 2;
+                    }
                     args.push(Expr::Lit(Value::Text(d)));
                 }
                 None => {
@@ -6425,22 +6719,39 @@ impl Parser {
         // counts rows.
         if matches!(name.as_str(), "count" | "sum" | "avg" | "min" | "max")
             && self.peek_kw("filter")
-            && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::LParen))
+            && matches!(self.after(), Some(Tok::LParen))
         {
-            self.i += 2;
+            // Past `filter` and the `(` found here.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.i += 2;
+            }
             self.expect_kw("where")?;
             // The `case` stands between the call and its argument: what
             // was read under the call goes a level down -- the deepest
             // level this scope found, one more -- and the condition is read
             // beside the argument, under the `case`.
+            // A level, a few past `MAX_EXPR_DEPTH` at most.
+            #[allow(clippy::arithmetic_side_effects)]
             let under = self.peak + 1;
             if under > MAX_EXPR_DEPTH {
                 return Err(self.error(&TOO_DEEP));
             }
+            // 1 or 2 levels.
+            #[allow(clippy::arithmetic_side_effects)]
             let k = 1 + matches!(args.first(), Some(Expr::Call(d, _)) if d == "distinct") as usize;
-            self.depth += k;
+            // Past the call's level, below `peak` and so below
+            // `MAX_EXPR_DEPTH`, the test above.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.depth += k;
+            }
             let when = self.expr();
-            self.depth -= k;
+            // The levels taken above.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.depth -= k;
+            }
             let when = when?;
             self.expect(Tok::RParen)?;
             let case = |v| Expr::Call("case".into(), vec![when, v]);
@@ -6491,14 +6802,22 @@ impl Parser {
         match &mut self.toks[self.i].tok {
             Tok::Vector(v) => {
                 let v = std::mem::take(v);
-                self.i += 1;
+                // Past the vector found here.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i += 1;
+                }
                 self.noting.vector();
                 return Ok(Expr::Lit(Value::Vector(v)));
             }
             #[cfg(not(target_arch = "wasm32"))]
             Tok::Values(k) => {
                 let v = std::mem::take(&mut self.noting.listed[*k]);
-                self.i += 1;
+                // Past the list found here.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i += 1;
+                }
                 return Ok(Expr::Lit(Value::List(v)));
             }
             _ => {}
@@ -6643,16 +6962,124 @@ impl Parser {
                 }
                 Ok(Expr::Field(name))
             }
-            // PostgreSQL's `meta->>'source'`, lexed `-` and `>`.
-            Tok::Gt if self.toks[self.i - 1].tok == Tok::Minus => self.err(JSON_PATH),
+            // PostgreSQL's `meta->>'source'`, lexed `-` and `>`. A `>` may
+            // stand first, where a query string's list begins (`select=>`),
+            // refused below as no value.
+            Tok::Gt if self.before() == Some(&Tok::Minus) => self.err(JSON_PATH),
             other => self.err(format!("expected a value, found {}", other.describe())),
         }
     }
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
+
+    /// A `>` where a value stands first -- a query string's `select=>` or
+    /// `group=>` -- is no value, refused at its place as any token that is
+    /// none. Main looked at the token before it for PostgreSQL's `->>`,
+    /// the place before place 0, and panicked: a debug build at the
+    /// subtraction, a release one indexing `usize::MAX`, the request's
+    /// thread ended by a query string of two bytes.
+    #[test]
+    fn a_gt_where_a_list_begins_is_no_value() {
+        let refused = |r: Result<()>| r.unwrap_err().to_string();
+        let no_value = "query error: position 0: expected a value, found `>`";
+        assert_eq!(refused(parse_select_list(">").map(drop)), no_value);
+        assert_eq!(refused(parse_group_list(">").map(drop)), no_value);
+        assert_eq!(refused(parse_select_list(">> 1, a").map(drop)), no_value);
+        // After a `-`, PostgreSQL's operator, named as ever.
+        let e = refused(parse_select_list("meta->>'source'").map(drop));
+        assert!(e.ends_with(JSON_PATH), "{e}");
+        let e = refused(parse("get a where meta->>'source' = 'x'").map(drop));
+        assert!(e.ends_with(JSON_PATH), "{e}");
+    }
+
+    /// The counts a listing is judged whole by are counts of tokens, and
+    /// go past 2^32: started where 2^32 - 1 vectors no document gave would
+    /// leave them, one more -- a list inside a document's list -- leaves the
+    /// listing short of whole. Counted in a `u32` each, as main did, the two
+    /// wrapped equal there, a text of 16 GiB at least, and the `put` was
+    /// taken for one whose every vector a document gave: each document
+    /// given another's numbers as written, or a test build's panic.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_listing_counts_its_vectors_past_2_32() {
+        let text = "put a {v: [[1, 2]]}";
+        let (toks, _) = crate::lexer::tokenize_kept(text).unwrap();
+        let noting = Noting {
+            on: true,
+            vectors: u32::MAX as _,
+            ..Noting::off()
+        };
+        let (_, noting) = statements(text, toks, false, noting).unwrap();
+        assert_eq!(noting.vectors as u64, 1 << 32);
+        assert_eq!(noting.noted, 0);
+        // One a document gives is noted, as ever.
+        let (_, listing) = parse_one_listing("put a {v: [1, 2]}, {v: [[3]]}").unwrap();
+        assert!(!listing.whole);
+        let (_, listing) = parse_one_listing("put a {v: [1, 2]}, {w: [3]}").unwrap();
+        assert!(listing.whole);
+    }
+
+    /// Each place the parser reads or steps to is among the tokens, a few
+    /// on at most, each level is held to its limit before it is taken, and
+    /// each count is of tokens (docs/design/conventions.md#arithmetic): a
+    /// text cut anywhere, its head or its tail, is read or refused by
+    /// every reader -- a statement, as written, listed, a query string's
+    /// lists, the shell's -- none panicking, in a test build, whose
+    /// overflow checks panic at a sum past its bound. Every text the
+    /// corpus writes by hand (`kinds.txt`), and texts reaching the arms
+    /// it holds few of. A tail beginning at `>` is the list's start above.
+    #[test]
+    fn a_text_cut_anywhere_is_read_or_refused_by_every_reader() {
+        let kinds = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../integrations/fennecql-corpus/kinds.txt"
+        ))
+        .unwrap();
+        let more = [
+            "select o.id, c.name from orders o left join customers c on c.id = o.customer_id \
+             join items i on i.order_id = o.id where c.id is null and o.n > 1",
+            "select a from t where exists (select 1 from u where u.t_id = t.id and (u.n = 1)) \
+             and x not between 1 and 2 and y not like 'a%' escape '!' and z = any($1) \
+             and w <> all($2) and v not in (select k from w where k > - - -1)",
+            "get t select count(distinct x) filter (where x > 1) as c, bucket(at, 15m), \
+             highlight(f), snippet(f, 3, '..') match f 'a' order v <-> [1, 2.5] limit $1",
+            "get a lookup b on a_id required lookup c on (x, y) = (x, y) where n = 1 limit 2",
+            "create table t (id serial primary key, v vector(3), [[text]] tags, unique (a, b), \
+             primary key (id)); create index on t using hnsw (v vector_l2_ops) \
+             with (m = 16, ef_construction = 64)",
+            "put c {a: [1, 2], b: {c: [0.5]}}, {a: [[3]]} if absent else set {n: n + new.n}",
+            "create statement s($p int) on hook h where event.type = 'x' as put c {n: $p}; \
+             create statement e every 5m as put c {at: slot()}; \
+             create statement b after insert on c where new.n > 1 as set d {m: new.n}; \
+             call f(a => 1, 2); describe statement s; alter collection c alter field f @ttl(1d)",
+            "select count(*) n, sum(x) from t group by n having count(*) > 1 order by 1 desc",
+        ];
+        let read_every_way = |t: &str| {
+            let _ = parse(t);
+            let _ = parse_exact(t);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = parse_one_listing(t);
+            let _ = parse_select_list(t);
+            let _ = parse_group_list(t);
+            let _ = parse_facet_list(t);
+            let _ = reading(t);
+        };
+        let texts = kinds
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .chain(more);
+        for t in texts {
+            for (k, _) in t.char_indices().chain([(t.len(), ' ')]) {
+                read_every_way(&t[..k]);
+                read_every_way(&t[k..]);
+            }
+        }
+    }
 
     /// An `explain` of an `explain` is refused at the second word, before
     /// the parser calls itself for it: a megabyte and a half of them is
