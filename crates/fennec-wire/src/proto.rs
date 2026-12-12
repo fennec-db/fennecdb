@@ -3,6 +3,12 @@
 //! Reference: https://www.postgresql.org/docs/current/protocol-message-formats.html
 //! Only what `fennec import` and `--follow` send and read: the startup, the
 //! password exchange, simple queries, COPY out and the replication stream.
+//!
+//! What it reads is counted with no sum that can wrap: every one is
+//! bounded by a check before it, said beside it, or rewritten with none
+//! (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use std::io::{self, Read, Write};
 
@@ -33,8 +39,10 @@ impl Writer {
         let len_at = self.buf.len();
         self.buf.extend_from_slice(&[0; 4]);
         body(&mut self.buf);
+        // The buffer grew past `len_at` by the length's 4 bytes and more.
+        #[allow(clippy::arithmetic_side_effects)]
         let len = (self.buf.len() - len_at) as i32;
-        self.buf[len_at..len_at + 4].copy_from_slice(&len.to_be_bytes());
+        self.buf[len_at..][..4].copy_from_slice(&len.to_be_bytes());
     }
 
     pub fn flush_to(&mut self, w: &mut impl Write) -> io::Result<()> {
@@ -76,6 +84,8 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Message> {
             format!("message length {len}, ceiling {MAX_MESSAGE} bytes"),
         ));
     }
+    // 4 at least, tested above.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut body = zeroed((len - 4) as usize)?;
     r.read_exact(&mut body)?;
     Ok(Message { tag: tag[0], body })
@@ -144,11 +154,18 @@ pub fn take_cstr(body: &[u8], pos: &mut usize) -> String {
         Ok(s) => s.to_owned(),
         Err(_) => String::from_utf8_lossy(&rest[..len]).into_owned(),
     };
-    *pos += len + (len < rest.len()) as usize;
+    // Past the text and its NUL where it has one, which `rest` holds: at
+    // most the body's length.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *pos += len + (len < rest.len()) as usize;
+    }
     s
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 
