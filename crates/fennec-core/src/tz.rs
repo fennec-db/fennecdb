@@ -92,12 +92,13 @@ struct When {
 }
 
 impl When {
-    /// The instant it names in `year`, read in a clock `off` east of UTC:
-    /// `None` past an end of an `i64` of milliseconds, the end `year` is
-    /// near. `year` is a time's, ±292 million at most, or one either side
-    /// of it; a month, a week and a weekday a byte each, `at` under 25
-    /// days either side and `off` under 23 (`Table::rule`, `offset`).
-    fn instant(self, year: i64, off: i64) -> Option<i64> {
+    /// The instant it names in `year`, read in a clock `off` east of UTC,
+    /// or [`PAST`] where it is past an end of an `i64` of milliseconds, the
+    /// end `year` is near. `year` is a time's, ±292 million at most, or one
+    /// either side of it; a month, a week and a weekday a byte each, `at`
+    /// under 25 days either side and `off` under 23 (`Table::rule`,
+    /// `offset`).
+    fn instant(self, year: i64, off: i64) -> i64 {
         let first = days_from_civil(year, self.month, 1);
         // 1970-01-01 was a Thursday. `first` is under 2^37 days either side.
         #[allow(clippy::arithmetic_side_effects)]
@@ -122,24 +123,81 @@ impl When {
                 day -= 7;
             }
         }
+        // `at` less `off`: under 48 days.
+        #[allow(clippy::arithmetic_side_effects)]
+        let rest = self.at - off;
         // Past an `i64` for the changes of a year at an end of time, a
         // time's year or the one after it: the last change of 292 278 994
-        // is after `i64::MAX`. Worked out in an `i128` -- days under 2^38
-        // times 86 400 000, with `at` less `off` beside -- the instant is
-        // `None` exactly where it is past an end; checked a step at a
-        // time, the day's product was past it for a change `at` brought
-        // back inside. Wrapped, as main's release build did, a change past
-        // the end came back before every time.
-        #[allow(clippy::arithmetic_side_effects)]
-        let ms = (first + day) as i128 * DAY as i128 + (self.at - off) as i128;
-        i64::try_from(ms).ok()
+        // is after `i64::MAX`. Within `YEARS` of year 0 every instant is
+        // one, worked out as main did; past them `far` works it out. The
+        // test is of the year, and `far` adds the day to the month's first
+        // itself: a test of the days, or their sum handed to `far`, kept a
+        // third count through the loop above, an instruction a turn.
+        match (-YEARS..YEARS).contains(&year) {
+            // Days within `NEAR` (below), and 48 days at most.
+            #[allow(clippy::arithmetic_side_effects)]
+            true => (first + day) * DAY + rest,
+            false => far(first, day, rest),
+        }
     }
 }
 
+/// The years either side of year 0 within which a rule's every change is
+/// an `i64` of milliseconds: its days -- its month's first, 21 years on at
+/// most for a month byte of 255, and a month's days more -- within `NEAR`.
+/// A power of two, the test of a year is an add and a compare to one
+/// constant: 292 million, it was two constants built in four
+/// instructions on aarch64.
+const YEARS: i64 = 1 << 28;
+
+/// The days of 1970 either side within which every instant a rule names
+/// is an `i64` of milliseconds, its `at` less its offset under 48 days.
+const NEAR: i64 = i64::MAX / DAY - 48;
+
+// `NEAR` days and 48 more are within an `i64` of milliseconds, and a
+// year's days within `YEARS` are within `NEAR`: 365.25 days a year at
+// most, from 1970 or to it, its month byte's 22 years and a month on.
+const _: () = {
+    assert!((NEAR as i128 + 48) * (DAY as i128) <= i64::MAX as i128);
+    assert!((YEARS as i128 + 1970 + 22) * 36_525 / 100 + 40 <= NEAR as i128);
+};
+
+/// Day `day` of a month whose first is `first`, and `rest` milliseconds, as
+/// an instant, or [`PAST`] past an end of an `i64`. Worked out in an
+/// `i128` -- days under 2^38 times 86 400 000 -- it is `PAST` exactly
+/// where it is past an end; checked a step at a time, the day's product was
+/// past it for a change `rest` brought back inside. Main's test build
+/// panicked at the sum; its release build wrapped a change past one end to
+/// near the other, where it read as past every time too, by the wrap's
+/// luck. Only the years past `YEARS` come here: worked out so for every
+/// year, the product and the `i128`'s test after the loop, where main
+/// folded the product into it, made Berlin's offset at a time in no order,
+/// a piece worked out for nearly each, 5% dearer (229.5 ns against 217.7,
+/// aarch64); with the year's test, 0.4% (218.0 against 217.1), within the
+/// 1% a build's layout alone moves that benchmark.
+#[cold]
+#[inline(never)]
+fn far(first: i64, day: i64, rest: i64) -> i64 {
+    // Days under 2^37 and a month's, times 2^27, and 2^32.
+    #[allow(clippy::arithmetic_side_effects)]
+    let ms = (first as i128 + day as i128) * DAY as i128 + rest as i128;
+    i64::try_from(ms).unwrap_or(PAST)
+}
+
+/// A rule's change past an end of time: `i64::MIN`, the mark of no change
+/// `Rules::rule_changes` keeps, which no change is -- each is a whole
+/// second, and `i64::MIN` is 192 milliseconds past one. Neither a last
+/// change nor a next one, it needs no test of its own there, and
+/// `Rule::offset_at` reads it as the change past either end is read: the
+/// year's other change decides alone. As an `Option`, it took a test and a
+/// branch where each change is read: `Rules::rule_changes` 23
+/// instructions longer on x86_64 and aarch64, `Zone::piece` 15 and 14.
+const PAST: i64 = i64::MIN;
+
 impl Rule {
     /// This year's two changes, in UTC: daylight time's start and end,
-    /// `None` past an end of time.
-    fn changes(&self, year: i64) -> (Option<i64>, Option<i64>) {
+    /// [`PAST`] past an end of time.
+    fn changes(&self, year: i64) -> (i64, i64) {
         (
             self.start.instant(year, self.std),
             self.end.instant(year, self.dst),
@@ -149,16 +207,14 @@ impl Rule {
     fn offset_at(&self, t: i64) -> i64 {
         let (on, off) = self.changes(civil_from_days(t.div_euclid(DAY)).0);
         // A change past an end of time is after every time, or before
-        // every one at the other end, and either way the change an `i64`
-        // holds decides alone: daylight time from it on, or until it. A year
-        // whose changes are both past an end, which no rule a table holds
-        // makes, is read as standard time.
-        let daylight = match (on, off) {
-            (Some(on), Some(off)) if on < off => on <= t && t < off,
-            (Some(on), Some(off)) => !(off <= t && t < on),
-            (Some(on), None) => on <= t,
-            (None, Some(off)) => t < off,
-            (None, None) => false,
+        // every one at the other end, and either way the other change
+        // decides alone: daylight time from it on, or until it. `PAST`, the
+        // least `i64`, reads so in both arms: an end at it leaves `on <= t`,
+        // a start at it `t < off`. A year whose changes are both past an
+        // end, which no zone of the table has, reads as daylight time.
+        let daylight = match on < off {
+            true => on <= t && t < off,
+            false => !(off <= t && t < on),
         };
         if daylight {
             self.dst
@@ -307,12 +363,10 @@ impl Rules {
             // The rule's own from where it takes over -- its first change
             // is one -- and after the last transition kept.
             let last = self.trans.last().map_or(i64::MIN, |l| l.0);
-            // A change past an end of time is no time's: before every time
-            // it is no last change after the transitions, and after every
-            // time no next one.
-            let ours = |c: Option<i64>| match c {
-                Some(c) if c >= self.rule_from && c > last => c,
-                _ => i64::MIN,
+            // A change past an end of time is `PAST`, this mark of none.
+            let ours = |c: i64| match c >= self.rule_from && c > last {
+                true => c,
+                false => i64::MIN,
             };
             // A time's year: ±292 million at most.
             #[allow(clippy::arithmetic_side_effects)]
@@ -782,6 +836,18 @@ mod tests {
     /// from `rule_from` seconds past `kept` where it has one, and a
     /// transition to +1h `trans`' seconds after each one before.
     fn table(from: i64, kept: i64, rule_from: Option<u64>, trans: &[u64]) -> Vec<u8> {
+        months(from, kept, rule_from, trans, [3, 10])
+    }
+
+    /// `table`'s, its rule's daylight time from the last Sunday of month
+    /// `on` to the last of month `off`: `[10, 3]` is a southern rule.
+    fn months(
+        from: i64,
+        kept: i64,
+        rule_from: Option<u64>,
+        trans: &[u64],
+        [on, off]: [u8; 2],
+    ) -> Vec<u8> {
         let mut b = b"FNTZ".to_vec();
         b.push(0);
         b.extend(from.to_le_bytes());
@@ -792,9 +858,9 @@ mod tests {
         b.extend(60i16.to_le_bytes());
         b.extend(120i16.to_le_bytes());
         b.push(1);
-        b.extend([0, 1, 3, 5, 0]);
+        b.extend([0, 1, on, 5, 0]);
         b.extend(7_200i32.to_le_bytes());
-        b.extend([10, 5, 0]);
+        b.extend([off, 5, 0]);
         b.extend(10_800i32.to_le_bytes());
         b.extend([1, 0]);
         let index_at = b.len();
@@ -817,8 +883,8 @@ mod tests {
         b.extend(1u16.to_le_bytes());
         b.extend([1, b'X']);
         b.extend(0u16.to_le_bytes());
-        b[names_at..names_at + 4].copy_from_slice(&names.to_le_bytes());
-        b[index_at..index_at + 4].copy_from_slice(&zone_at.to_le_bytes());
+        b[names_at..][..4].copy_from_slice(&names.to_le_bytes());
+        b[index_at..][..4].copy_from_slice(&zone_at.to_le_bytes());
         b
     }
 
@@ -853,6 +919,24 @@ mod tests {
         assert!(x(&table(0, 0, None, &[far])).is_some());
     }
 
+    /// An instant is `PAST` exactly where an `i64` of milliseconds ends:
+    /// the last day's 07:12:55.807 is `i64::MAX`, the first's 16:47:04.192
+    /// `i64::MIN`, and a change of a day past an end that its milliseconds
+    /// bring back is an instant. Checked a step at a time, the day's product
+    /// first, the last two are `PAST`; wrapped, the second and the fourth
+    /// are times at the other end.
+    #[test]
+    fn an_instant_is_past_an_end_exactly_where_an_i64_ends() {
+        const LAST: i64 = i64::MAX / DAY;
+        const FIRST: i64 = i64::MIN / DAY - 1;
+        assert_eq!(far(LAST, 0, 25_975_000), i64::MAX - 807);
+        assert_eq!(far(LAST, 0, 25_976_000), PAST);
+        assert_eq!(far(FIRST, 0, 60_425_000), i64::MIN + 808);
+        assert_eq!(far(FIRST, 0, 60_424_000), PAST);
+        assert_eq!(far(LAST, 1, -DAY), LAST * DAY);
+        assert_eq!(far(FIRST, -1, DAY + 60_425_000), i64::MIN + 808);
+    }
+
     /// The zone of `X` and the fixed offset it keeps at `t` answer alike.
     fn alike(z: &Zone, t: i64, off: i64) {
         let fixed = Zone::Fixed(off);
@@ -865,8 +949,10 @@ mod tests {
     /// A rule's changes past an end of time are after every time at the
     /// end and before every time at the other: the last change of
     /// 292 278 994 is after `i64::MAX`, and the first of -292 275 055
-    /// before `i64::MIN`. Main's test build panicked at the instant's sum
-    /// for every time a year from either end.
+    /// before `i64::MIN`. Each is `PAST`, and the year's other change
+    /// decides alone, a northern rule's and a southern one's, the start
+    /// past an end and the end. Main's test build panicked at the
+    /// instant's sum for every time a year from either end.
     #[test]
     fn a_rule_s_changes_past_an_end_of_time_are_past_every_time() {
         let day = 24 * HOUR;
@@ -879,6 +965,13 @@ mod tests {
         alike(&z, i64::MIN + day, 2 * HOUR);
         // -292 275 055-11-30: winter.
         alike(&z, i64::MIN + 198 * day, HOUR);
+        // Daylight time from October to March: at the end its October
+        // start is past it, at the start its March end before it.
+        let z = x(&months(i64::MIN, i64::MIN, Some(0), &[], [10, 3])).unwrap();
+        alike(&z, i64::MAX - day, HOUR);
+        alike(&z, i64::MAX - 200 * day, 2 * HOUR);
+        alike(&z, i64::MIN + day, HOUR);
+        alike(&z, i64::MIN + 198 * day, 2 * HOUR);
     }
 
     /// The same, with the table's zones: Berlin's northern rule, Sydney's
