@@ -372,6 +372,8 @@ fn a_move_copies_the_tenant_flips_the_route_and_removes_the_source() {
     let r = c.call("POST", "/_shard/tenants/acme/move", r#"{"to":"n2"}"#, None);
     assert_eq!(r.0, 200, "{}", r.1);
     assert!(r.1.contains(r#""source_removed":true"#), "{}", r.1);
+    // Its two copies compared before the flip, and alike.
+    assert!(r.1.contains(r#""compared":true"#), "{}", r.1);
 
     assert_eq!(c.nodes[1].tenants.names(), ["acme"]);
     assert!(c.nodes[0].tenants.names().is_empty());

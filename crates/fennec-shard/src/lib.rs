@@ -6617,6 +6617,21 @@ impl Router {
         }
         let installed = expect(installed, 201, to).map_err(thaw)?;
         let target = instances_at(&fields_of(&installed));
+        // The two copies compared before anything points at the target: the
+        // install took its image whole, record by record, and still says
+        // nothing of the rows it reads from it.
+        let compared = match self.compared(tenant, (from.as_str(), &src), (to, &dst)) {
+            Ok(compared) => compared,
+            Err(why) => {
+                self.take_back(
+                    tenant,
+                    to,
+                    "a move undone, its copy not its source's",
+                    &target,
+                );
+                return Err(thaw(why));
+            }
+        };
         // Its quota goes with it, before the directory points there: the
         // first write the target takes is held to it.
         if let Some(w) = self.send_quota(tenant, to) {
@@ -6761,17 +6776,189 @@ impl Router {
         Ok(Response::json(
             200,
             format!(
-                "{{\"tenant\":{},\"from\":{},\"to\":{}{},\"bytes\":{},\"ms\":{},\"source_removed\":{}{}}}",
+                "{{\"tenant\":{},\"from\":{},\"to\":{}{},\"bytes\":{},\"ms\":{},\"compared\":{},\
+                 \"source_removed\":{}{}}}",
                 quote(tenant),
                 quote(&from),
                 quote(to),
                 region_field(&dst.region),
                 bytes,
                 started.elapsed().as_millis(),
+                compared,
                 !left,
                 replica_field(&own)
             ),
         ))
+    }
+}
+
+impl Router {
+    /// A move's two copies compared before its flip: the source, frozen, and
+    /// the target its install made, each asked what it holds
+    /// (`GET /_admin/tenants/<t>/digest`, `fennec_http::digest`), both at
+    /// once. `true` where they hold the same rows at the same change, of
+    /// the source's lineage where it has one -- an image of none takes a
+    /// lineage of its own at its open on a node keeping replicas, which
+    /// says nothing of its rows. `false`, the move going on as it went
+    /// before the route, where either node predates it (404, `no such
+    /// admin endpoint`, as 0.2.0 answers a path it does not know) or the
+    /// two hash a row two ways (`version`): routers upgrade before nodes,
+    /// so a fleet half upgraded moves its tenants as before. Any other
+    /// answer, and two copies that differ, fail the move before anything
+    /// points at the target, both digests named, for the caller to undo it
+    /// as a failed install is undone.
+    fn compared(&self, tenant: &str, from: (&str, &Node), to: (&str, &Node)) -> Outcome<bool> {
+        let path = format!("/_admin/tenants/{tenant}/digest");
+        let ask = |n: &Node| self.pool.call(&n.addr, "GET", &path, &n.token, b"");
+        let started = Instant::now();
+        // The target asked on a thread of its own while the source is asked
+        // here, each walking its own copy; one that cannot be made, asked
+        // after.
+        let (source, target) = std::thread::scope(|s| {
+            let there = std::thread::Builder::new().spawn_scoped(s, || ask(to.1));
+            let here = ask(from.1);
+            let there = match there {
+                Ok(t) => t
+                    .join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("its call panicked"))),
+                Err(_) => ask(to.1),
+            };
+            (here, there)
+        });
+        let (Some(source), Some(target)) = (held_in(source, from.0)?, held_in(target, to.0)?)
+        else {
+            fennec_http::log!(
+                "tenant `{tenant}`'s copies on `{}` and `{}` not compared: a node predates \
+                 /_admin/tenants/<t>/digest",
+                from.0,
+                to.0
+            );
+            return Ok(false);
+        };
+        if source.version != target.version {
+            fennec_http::log!(
+                "tenant `{tenant}`'s copies on `{}` and `{}` not compared: their digests are of \
+                 versions {} and {}",
+                from.0,
+                to.0,
+                source.version,
+                target.version
+            );
+            return Ok(false);
+        }
+        let mut differ = Vec::new();
+        if source.lineage.is_some() && source.lineage != target.lineage {
+            differ.push(format!(
+                "lineage {} on `{}`, {} on `{}`",
+                source.lineage.as_deref().unwrap_or("none"),
+                from.0,
+                target.lineage.as_deref().unwrap_or("none"),
+                to.0
+            ));
+        }
+        if source.seq != target.seq {
+            differ.push(format!(
+                "change {} on `{}`, {} on `{}`",
+                source.seq, from.0, target.seq, to.0
+            ));
+        }
+        let names: std::collections::BTreeSet<&str> = (source.collections.iter())
+            .chain(&target.collections)
+            .map(|(c, _)| c.as_str())
+            .collect();
+        let of = |h: &Held, c: &str| {
+            (h.collections.iter())
+                .find_map(|(n, d)| (n == c).then(|| d.clone()))
+                .unwrap_or_else(|| "no such collection".into())
+        };
+        for c in names {
+            let (here, there) = (of(&source, c), of(&target, c));
+            if here != there {
+                differ.push(format!(
+                    "`{c}`: {here} on `{}`, {there} on `{}`",
+                    from.0, to.0
+                ));
+            }
+        }
+        if differ.is_empty() {
+            fennec_http::log!(
+                "tenant `{tenant}`'s copies on `{}` and `{}` hold the same rows at change {}, \
+                 compared in {} ms",
+                from.0,
+                to.0,
+                source.seq,
+                started.elapsed().as_millis()
+            );
+            return Ok(true);
+        }
+        let why = format!(
+            "tenant `{tenant}`'s copy on `{}` does not hold what its source on `{}` does: {}",
+            to.0,
+            from.0,
+            differ.join("; ")
+        );
+        fennec_http::log!("{why}: the move is undone");
+        Err(Fail(502, why))
+    }
+}
+
+/// What a node said a copy of a tenant holds ([`Router::compared`]).
+#[derive(Debug, PartialEq)]
+struct Held {
+    /// How its rows were hashed (`fennec_http::digest::VERSION`).
+    version: i64,
+    lineage: Option<String>,
+    seq: i64,
+    /// Each collection's rows and digest, as `<rows> rows, digest <hex>`.
+    collections: Vec<(String, String)>,
+}
+
+/// `answer`, a node's to `GET /_admin/tenants/<t>/digest`: `None` from a
+/// node that predates the route, which answers any path below `/_admin/`
+/// it does not know 404, `no such admin endpoint`; a refusal or an answer
+/// holding no digest the move's failure.
+fn held_in(answer: std::io::Result<(u16, Vec<u8>)>, node: &str) -> Outcome<Option<Held>> {
+    if let Ok((404, body)) = &answer {
+        if words(body).contains("no such admin endpoint") {
+            return Ok(None);
+        }
+    }
+    let body = expect(answer, 200, node)?;
+    let fields = fields_of(&body);
+    let at = |key: &str| fields.iter().find_map(|(k, v)| (k == key).then_some(v));
+    let int = |v: Option<&Value>| match v {
+        Some(Value::Int(i)) => Some(*i),
+        _ => None,
+    };
+    let collections = match at("collections") {
+        Some(Value::Object(cs)) => cs
+            .iter()
+            .map(|(name, v)| {
+                let Value::Object(f) = v else {
+                    return None;
+                };
+                let field = |key: &str| f.iter().find_map(|(k, v)| (k == key).then_some(v));
+                match (int(field("rows")), field("digest")) {
+                    (Some(rows), Some(Value::Text(d))) => {
+                        Some((name.clone(), format!("{rows} rows, digest {d}")))
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    match (int(at("version")), int(at("seq")), collections) {
+        (Some(version), Some(seq), Some(collections)) => Ok(Some(Held {
+            version,
+            lineage: text_at(&fields, "lineage").map(str::to_owned),
+            seq,
+            collections,
+        })),
+        _ => Err(Fail(
+            502,
+            format!("node `{node}` answered no digest: {}", words(&body)),
+        )),
     }
 }
 
@@ -7457,6 +7644,58 @@ fn write(d: &RwLock<Directory>) -> std::sync::RwLockWriteGuard<'_, Directory> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node's digest read as it answered it: a node from before the
+    /// route -- 0.2.0 answers any `/_admin/` path it does not know so -- is
+    /// none, the move going on uncompared; a tenant it does not hold, a
+    /// refusal or an answer with no digest in it fails the move.
+    #[test]
+    fn a_digest_is_read_and_a_node_from_before_it_is_none() {
+        let answer =
+            |status: u16, body: &str| held_in(Ok((status, body.as_bytes().to_vec())), "n2");
+        let old = answer(404, r#"{"error":"no such admin endpoint"}"#);
+        assert_eq!(old.map_err(|Fail(s, w)| (s, w)), Ok(None));
+        let held = answer(
+            200,
+            r#"{"version":1,"lineage":"0a0b0c0d","seq":12,"collections":{"notes":{"rows":2,"digest":"00ff00ff00ff00ff"},"none":{"rows":0,"digest":"0000000000000000"}}}"#,
+        );
+        let held = held.map_err(|Fail(s, w)| (s, w)).unwrap().unwrap();
+        assert_eq!(
+            held,
+            Held {
+                version: 1,
+                lineage: Some("0a0b0c0d".into()),
+                seq: 12,
+                // By name, as the parser keeps an object's keys.
+                collections: vec![
+                    ("none".into(), "0 rows, digest 0000000000000000".into()),
+                    ("notes".into(), "2 rows, digest 00ff00ff00ff00ff".into()),
+                ],
+            }
+        );
+        let none = answer(
+            200,
+            r#"{"version":1,"lineage":null,"seq":0,"collections":{}}"#,
+        );
+        assert!(matches!(none, Ok(Some(Held { lineage: None, .. }))));
+        for (status, body, want) in [
+            (404, r#"{"error":"no tenant `acme`"}"#, 404),
+            (401, r#"{"error":"invalid or missing admin token"}"#, 401),
+            (500, r#"{"error":"corrupt"}"#, 502),
+            (200, r#"{"version":1,"seq":3}"#, 502),
+            (
+                200,
+                r#"{"version":1,"seq":3,"collections":{"notes":{"rows":2}}}"#,
+                502,
+            ),
+        ] {
+            match answer(status, body) {
+                Err(Fail(s, _)) => assert_eq!(s, want, "{body}"),
+                Ok(h) => panic!("{body}: {h:?}"),
+            }
+        }
+        assert!(held_in(Err(std::io::Error::other("cut")), "n2").is_err());
+    }
 
     /// A promoted copy that says it was connected and nothing behind, but
     /// last heard from its primary longer ago than two keep-alives, is
