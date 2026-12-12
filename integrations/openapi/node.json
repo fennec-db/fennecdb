@@ -4028,7 +4028,7 @@
     "tags": [
      "Replication"
     ],
-    "summary": "What the copy holds, summed, at its change: what a replica compares itself with (--replica-compare). The answer of /_digest, to the replication token, which reads every row through the stream already",
+    "summary": "What the copy holds, summed, at its change: what a replica compares itself with (--replica-compare). The answer of /_digest, to the replication token, which reads every row through the stream already. Fennec-Seq names the change before the walk, which reads every document; the body ends with the connection",
     "x-fennec-flag": "--replication-token",
     "security": [
      {
@@ -4041,6 +4041,12 @@
       "headers": {
        "X-Request-Id": {
         "$ref": "#/components/headers/RequestId"
+       },
+       "Fennec-Seq": {
+        "$ref": "#/components/headers/FennecSeq"
+       },
+       "Fennec-History": {
+        "$ref": "#/components/headers/FennecHistory"
        }
       },
       "content": {
