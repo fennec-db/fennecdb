@@ -1014,7 +1014,8 @@ fn restore_line(
 ) -> Restoring {
     let failed = |e: io::Error| Restoring::Failed(format!("{}: {e}", line.label));
     // What the line's archive refuses -- no image to start from, a moment
-    // it does not hold, a segment that does not read -- is asked before the
+    // it does not hold, a segment that does not read, a write in none, an
+    // image its key does not open (`Archive::plan`) -- is asked before the
     // file's lock where nothing is at its name: taken first, the refusal
     // left `<tenant>.fennec.lock` beside no file in the directory restored
     // into, and a lock file is never removed
@@ -1049,7 +1050,7 @@ fn restore_line(
     // is the tenant there, finished and said; what the open refuses is
     // kept for a person, refused in its words. Restored over by the name,
     // the node's next start removed what a refusal kept.
-    match fennec_core::fs::finish_swap(&at) {
+    match fennec_core::fs::finish_swap(&fennec_core::fs::resolved(file)) {
         Ok(None) => {}
         Ok(Some(taken)) => return there(file, &format!("{}; ", taken.said(&file.display()))),
         Err(e) => return Restoring::Failed(e.to_string()),

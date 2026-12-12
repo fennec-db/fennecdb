@@ -770,10 +770,12 @@ fn listed(dir: &Path) -> Vec<String> {
 
 /// A backup, a restore and an import into a name with nothing at it ask
 /// their source first, and take the name's lock only once nothing there
-/// refused them: a source that refuses -- a primary not there, an archive
-/// with no image or without the change or the moment asked for, a sealed
-/// backup that does not open, a tenant's line with no image, a SQLite file
-/// or a PostgreSQL not there -- leaves the directory as it found it. Taken
+/// refused them, `--force` given or not: a source that refuses -- a primary
+/// not there, an archive with no image or without the change or the moment
+/// asked for, a sealed backup or a sealed archive's image that the key
+/// given, or none, does not open, a tenant's line with no image, a SQLite
+/// file or a PostgreSQL not there, followed or not -- leaves the directory
+/// as it found it. Taken
 /// first, the lock made `<file>.lock` beside no file each time, and a lock
 /// file is never removed: removed, a process that opened it before the
 /// removal and locked it after would hold a lock no later opener sees
@@ -809,6 +811,14 @@ fn a_write_its_source_refuses_leaves_no_lock_file() {
         std::fs::write(&sealed, bytes).unwrap();
         let key = d.file("backup.key");
         std::fs::write(&key, format!("{}\n", "ab".repeat(32))).unwrap();
+        // An archive sealed with another key, its one image and no segment:
+        // no segment is read with the key before the image is.
+        let locked = d.file("sealed-archive");
+        let other = fennec_http::seal::Key::from_hex(&"cd".repeat(32)).unwrap();
+        fennec_http::archive::Archive::with_key(&locked, Some(other))
+            .unwrap()
+            .add_image(db.change_seq(), &db.snapshot())
+            .unwrap();
         // A node's root whose one tenant's line holds nothing.
         let root = d.file("root");
         std::fs::create_dir_all(Path::new(&root).join("acme")).unwrap();
@@ -821,8 +831,23 @@ fn a_write_its_source_refuses_leaves_no_lock_file() {
             &["backup", "http://127.0.0.1:9", &b, "--token", "t"],
         );
         case(
+            "a backup from a primary not there, given --force",
+            &[
+                "backup",
+                "http://127.0.0.1:9",
+                &b,
+                "--token",
+                "t",
+                "--force",
+            ],
+        );
+        case(
             "a restore from an archive with no image",
             &["restore", &empty, &r],
+        );
+        case(
+            "a restore from an archive with no image, given --force",
+            &["restore", &empty, &r, "--force"],
         );
         case(
             "a restore to a change the archive does not hold",
@@ -835,6 +860,14 @@ fn a_write_its_source_refuses_leaves_no_lock_file() {
         case(
             "a sealed backup the key does not open",
             &["restore", &sealed, &r, "--key-file", &key],
+        );
+        case(
+            "a sealed archive's image the key does not open",
+            &["restore", &locked, &r, "--key-file", &key],
+        );
+        case(
+            "a sealed archive's image restored with no key",
+            &["restore", &locked, &r],
         );
         case(
             "a tenant whose line holds no image",
@@ -858,6 +891,18 @@ fn a_write_its_source_refuses_leaves_no_lock_file() {
                 "t",
                 "--file",
                 &i,
+            ],
+        );
+        case(
+            "a follower of a PostgreSQL not there",
+            &[
+                "import",
+                "postgres://u@127.0.0.1:9/db",
+                "--table",
+                "t",
+                "--file",
+                &i,
+                "--follow",
             ],
         );
     }
@@ -953,9 +998,11 @@ fn a_name_held_with_nothing_at_it_is_refused_once_its_source_is_asked() {
 /// no lock: a shell opens the name meanwhile and writes it, where the
 /// backup's lock refused the shell before. The backup then meets the file
 /// under the lock as one there before -- refused, exit 2 -- and the shell's
-/// database stays as the shell left it, never written over unasked. The
-/// window is the test's: a relay between the backup and its primary holds
-/// the primary's answer until the shell is done.
+/// database stays as the shell left it, never written over unasked; given
+/// `--force`, which replaces what was at the name when it began, and
+/// nothing was, refused alike. The window is the test's: a relay between
+/// the backup and its primary holds the primary's answer until the shell
+/// is done.
 #[cfg(feature = "backup")]
 #[test]
 fn a_file_made_while_a_backup_asks_its_primary_is_never_written_over() {
@@ -973,53 +1020,66 @@ fn a_file_made_while_a_backup_asks_its_primary_is_never_written_over() {
             "repl",
         ],
     );
-    let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let via = format!("http://{}", relay.local_addr().unwrap());
-    let to = primary.addr.clone();
-    let (asked, asking) = std::sync::mpsc::channel();
-    let (go, going) = std::sync::mpsc::channel::<()>();
-    let relayed = std::thread::spawn(move || {
-        let (mut backup, _) = relay.accept().unwrap();
-        let mut server = TcpStream::connect(&to).unwrap();
-        let (mut from, mut into) = (backup.try_clone().unwrap(), server.try_clone().unwrap());
-        std::thread::spawn(move || {
-            let _ = std::io::copy(&mut from, &mut into);
-        });
-        asked.send(server.try_clone().unwrap()).unwrap();
-        // The primary's answer, held until the shell is done.
-        going.recv().unwrap();
-        let _ = std::io::copy(&mut server, &mut backup);
-    });
-    let out = d.file("out.fennec");
-    let backup = Command::new(BIN)
-        .args(["backup", &via, &out, "--token", "repl"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let upstream = asking.recv().unwrap();
-    for q in [
-        "create collection notes (body text)",
-        r#"put notes {body: "made meanwhile"}"#,
+    for (name, force, said) in [
+        ("out.fennec", false, "is there already"),
+        (
+            "forced.fennec",
+            true,
+            "was made while the backup read its source",
+        ),
     ] {
-        let wrote = fennec(&[&out, "-c", q]);
-        assert_eq!(wrote.status.code(), Some(0), "{q}: {}", text(&wrote.stderr));
+        let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let via = format!("http://{}", relay.local_addr().unwrap());
+        let to = primary.addr.clone();
+        let (asked, asking) = std::sync::mpsc::channel();
+        let (go, going) = std::sync::mpsc::channel::<()>();
+        let relayed = std::thread::spawn(move || {
+            let (mut backup, _) = relay.accept().unwrap();
+            let mut server = TcpStream::connect(&to).unwrap();
+            let (mut from, mut into) = (backup.try_clone().unwrap(), server.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut into);
+            });
+            asked.send(server.try_clone().unwrap()).unwrap();
+            // The primary's answer, held until the shell is done.
+            going.recv().unwrap();
+            let _ = std::io::copy(&mut server, &mut backup);
+        });
+        let out = d.file(name);
+        let mut args = vec!["backup", &via, &out, "--token", "repl"];
+        if force {
+            args.push("--force");
+        }
+        let backup = Command::new(BIN)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let upstream = asking.recv().unwrap();
+        for q in [
+            "create collection notes (body text)",
+            r#"put notes {body: "made meanwhile"}"#,
+        ] {
+            let wrote = fennec(&[&out, "-c", q]);
+            assert_eq!(wrote.status.code(), Some(0), "{q}: {}", text(&wrote.stderr));
+        }
+        let made = std::fs::read(&out).unwrap();
+        go.send(()).unwrap();
+        let done = backup.wait_with_output().unwrap();
+        let why = text(&done.stderr);
+        assert_eq!(done.status.code(), Some(2), "{name}: {why}");
+        assert!(why.contains(said), "{name}: {why}");
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            made,
+            "{name}: the shell's file written over"
+        );
+        // The stream the backup left: cut, so the relay ends.
+        let _ = upstream.shutdown(std::net::Shutdown::Both);
+        relayed.join().unwrap();
     }
-    let made = std::fs::read(&out).unwrap();
-    go.send(()).unwrap();
-    let done = backup.wait_with_output().unwrap();
-    let why = text(&done.stderr);
-    assert_eq!(done.status.code(), Some(2), "{why}");
-    assert!(why.contains("is there already"), "{why}");
-    assert_eq!(
-        std::fs::read(&out).unwrap(),
-        made,
-        "the shell's file written over"
-    );
-    // The stream the backup left: cut, so the relay ends.
-    let _ = upstream.shutdown(std::net::Shutdown::Both);
-    relayed.join().unwrap();
     primary.stop();
 }
 

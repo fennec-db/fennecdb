@@ -574,17 +574,18 @@ pub fn main(command: &str, args: &[String]) -> Code {
         }
     };
     // The lock comes first where something is at the name -- a file, a
-    // link, what a cut left beside it -- or `--force` replaces it: a file
-    // held is refused naming its holder, and one there unasked before the
-    // primary or the archive is asked. Where nothing is, what can refuse
-    // the copy is asked first (`source`) and the lock taken once nothing
-    // there refused it: taken first, a primary unreached, a token refused,
-    // an archive with no image to start from or a sealed file's wrong key
-    // left `<file>.lock` beside no file, and a lock file is never removed
+    // link, what a cut left beside it: a file held is refused naming its
+    // holder, and one there unasked before the primary or the archive is
+    // asked. Where nothing is, `--force` or not, what can refuse the copy
+    // is asked first (`source`) and the lock taken once nothing there
+    // refused it: taken first, a primary unreached, a token refused, an
+    // archive with no image to start from or a sealed file's wrong key left
+    // `<file>.lock` beside no file, and a lock file is never removed
     // (docs/design/engine.md#single-writer). A file made at the name
     // meanwhile is met under the lock as one there before: refused, never
-    // written over.
-    let early = writes && (force || crate::held::anything_at(b));
+    // written over -- by `--force` too, which replaces what was at the
+    // name when it was given, and nothing was.
+    let early = writes && crate::held::anything_at(b);
     let mut held = early.then(&take);
     if early {
         asked();
@@ -642,6 +643,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
         _ => source().and_then(|source| {
             if writes && !early {
                 held = Some(take());
+                if force && crate::held::anything_at(b) {
+                    fail(&format!(
+                        "fennec {command}: {b} was made while the {command} read its source, \
+                         and --force replaces only what was at the name when it began: run it \
+                         again to replace it"
+                    ));
+                }
                 asked();
             }
             match source {

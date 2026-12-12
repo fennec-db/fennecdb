@@ -408,6 +408,16 @@ fn run_follow(
     );
     println!("tls      {}", url.tls_said());
     println!("target   {target} -> {}", opts.into);
+    // Where nothing is at the target's name, the server is asked before the
+    // lock -- reached and signed in to, the table and its plan, the slot and
+    // the publication looked for, nothing made on it -- as `run` opens its
+    // source: a refusal there left `<target>.lock` beside no file. Where
+    // something is, the lock was taken first and the file is open before
+    // the server is asked, as before.
+    let asked = match held {
+        None => Some(follow::ask(&url, table, opts, f)?),
+        Some(_) => None,
+    };
     // A file this run made and never wrote a copy into goes again on an
     // error, as the one-shot import's does; one with a copy is never removed.
     let _held = held.unwrap_or_else(|| hold(target));
@@ -514,16 +524,11 @@ fn run_follow(
             Event::SlotHeld(why) => say(open, format!("warning  {}", said(&why))),
         }
     };
-    let result = follow::run(
-        &url,
-        table,
-        &db,
-        opts,
-        f,
-        &stop::STOP,
-        &stop::AGAIN,
-        &mut report,
-    );
+    let (stop, again) = (&stop::STOP, &stop::AGAIN);
+    let result = match asked {
+        Some(asked) => follow::run_asked(asked, &db, opts, f, stop, again, &mut report),
+        None => follow::run(&url, table, &db, opts, f, stop, again, &mut report),
+    };
     if open_line {
         println!();
     }
