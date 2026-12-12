@@ -4,9 +4,16 @@
 //! server's replication token leave in their blocks as they are dropped,
 //! every byte of each written. An allocator of this binary's own copies a
 //! block out as it is handed back, before the system frees it: the one
-//! place a freed block may be read. (The lib tests' allocator,
-//! `crypto::freed`, searches every block of bytes let go instead, for what
-//! a path leaves behind: a tenant hook's secrets.)
+//! place a freed block may be read.
+//!
+//! The wipes a function makes of buffers of its own are read another way:
+//! no case can name a block the function makes and lets go inside itself,
+//! so while a case looks for a secret ([`holding`]) the allocator searches
+//! every block of bytes handed back for it, as the lib tests' allocator
+//! (`crypto::freed`) does -- a key file's text and a JWKS file's, the texts
+//! parsed from it and its `k` decoded, a verified token's text as the cache
+//! lets it go, what base64 had decoded of a text it refused. Each fails
+//! with its wipe taken out (docs/design/security.md's row 42 names them).
 //!
 //! What it holds is that each holder wipes at all: a `Drop` taken away, or
 //! a holder keeping its secret in a plain `String`, fails its case in any
@@ -17,12 +24,20 @@
 //! machine code keeps them as well while `wipe` and the drops are out of
 //! line: the volatile stores are what keeps them whatever the compiler
 //! inlines (docs/design/security.md#secrets-wiped-from-memory).
+//!
+//! The cases that read a file are named without `wipe`: Miri, which runs
+//! this binary's cases named so (`tools/miri.sh`), refuses a program the
+//! machine's files.
 
-use fennec_http::crypto::{HmacKey, Secret, Sha256};
+use fennec_http::access::{Access, Demands};
+use fennec_http::crypto::{
+    b64_decode, b64_encode, b64url_encode, hmac_sha256, HmacKey, Secret, Sha256,
+};
 use fennec_http::replication::{Replication, Upstream};
 use fennec_http::seal::Key;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
 
@@ -34,18 +49,62 @@ const MOST: usize = 1024;
 static SEEN: [AtomicU8; MOST] = [const { AtomicU8::new(0) }; MOST];
 static SEEN_LEN: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-/// One case at a time: the watch is the process's.
+/// While a case looks for a secret ([`holding`]): its bytes, its length
+/// (0: none is looked for), and the blocks handed back holding it since
+/// the look began.
+const SOUGHT_MOST: usize = 128;
+static SOUGHT: [AtomicU8; SOUGHT_MOST] = [const { AtomicU8::new(0) }; SOUGHT_MOST];
+static SOUGHT_LEN: AtomicUsize = AtomicUsize::new(0);
+static FOUND: AtomicUsize = AtomicUsize::new(0);
+
+/// One case at a time: the watch and the look are the process's.
 static ONE: Mutex<()> = Mutex::new(());
 
 struct Watching;
 
-// SAFETY: every block is `System`'s, made and freed with the layout the
-// caller gives, as `GlobalAlloc` asks; the copy reads a block before it is
-// freed, inside its size.
+/// Counts the block at `p` of `l` if it is one of bytes holding the
+/// secret looked for.
+///
+/// # Safety
+///
+/// `p` is a block of `l` this allocator made, not yet handed back.
+unsafe fn look(p: *const u8, l: Layout) {
+    let n = SOUGHT_LEN.load(SeqCst);
+    if n == 0 || l.align() != 1 || l.size() < n {
+        return;
+    }
+    let mut sought = [0u8; SOUGHT_MOST];
+    for (s, a) in sought.iter_mut().zip(&SOUGHT).take(n) {
+        *s = a.load(SeqCst);
+    }
+    // SAFETY: `p` is a live block of `l.size()` bytes (the caller's), each
+    // written: a block of bytes is made zeroed, and zeroed as it grows
+    // (`alloc`, `realloc`), whatever was written over that since.
+    let block = unsafe { std::slice::from_raw_parts(p, l.size()) };
+    if block.windows(n).any(|w| w == &sought[..n]) {
+        FOUND.fetch_add(1, SeqCst);
+    }
+}
+
+// SAFETY: every block is `System`'s, made, resized and freed with the
+// layout the caller gives, as `GlobalAlloc` asks; the copy and the look
+// read a block before it is freed, inside its size.
 unsafe impl GlobalAlloc for Watching {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        // SAFETY: `l` is the caller's, of a nonzero size. A block of bytes
+        // is made zeroed, so that a look reads only bytes written.
+        unsafe {
+            if l.align() == 1 {
+                System.alloc_zeroed(l)
+            } else {
+                System.alloc(l)
+            }
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         // SAFETY: `l` is the caller's, of a nonzero size.
-        unsafe { System.alloc(l) }
+        unsafe { System.alloc_zeroed(l) }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
@@ -60,8 +119,41 @@ unsafe impl GlobalAlloc for Watching {
             SEEN_LEN.store(n, SeqCst);
             WATCHED.store(0, SeqCst);
         }
-        // SAFETY: `p` is a block `System` made with `l` (`alloc`).
-        unsafe { System.dealloc(p, l) }
+        // SAFETY: `p` is a block this allocator made with `l`, handed back
+        // by the caller: looked at before `System` frees it (`alloc`).
+        unsafe {
+            look(p, l);
+            System.dealloc(p, l)
+        }
+    }
+
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+        if l.align() == 1 && SOUGHT_LEN.load(SeqCst) != 0 {
+            // While a look is on, a block of bytes resized is made anew and
+            // the old one handed back through `dealloc`: one a move leaves
+            // behind is let go like any.
+            // SAFETY: `size` is nonzero and within `isize` (the caller's
+            // contract), and an alignment of 1 is a power of two; `p` holds
+            // `l.size()` bytes and the new block `size`, apart, and `p` is
+            // handed back once.
+            unsafe {
+                let new = System.alloc_zeroed(Layout::from_size_align_unchecked(size, 1));
+                if !new.is_null() {
+                    std::ptr::copy_nonoverlapping(p, new, l.size().min(size));
+                    self.dealloc(p, l);
+                }
+                return new;
+            }
+        }
+        // SAFETY: the caller's block, layout and size, as `realloc` takes
+        // them; the room added is inside the block it answered.
+        unsafe {
+            let new = System.realloc(p, l, size);
+            if l.align() == 1 && !new.is_null() && size > l.size() {
+                new.add(l.size()).write_bytes(0, size - l.size());
+            }
+            new
+        }
     }
 }
 
@@ -87,6 +179,31 @@ fn boxed<T>(value: T) -> Vec<u8> {
     black_box(&b);
     let at = (&*b as *const T).cast::<u8>();
     freed(at, move || drop(b))
+}
+
+/// How many blocks of bytes handed back while `f` ran, on any thread,
+/// held `secret`: 0 where every holder wiped it as it let it go.
+fn holding(secret: &[u8], f: impl FnOnce()) -> usize {
+    assert!(
+        (1..=SOUGHT_MOST).contains(&secret.len()),
+        "a secret of 1 to {SOUGHT_MOST} bytes"
+    );
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            SOUGHT_LEN.store(0, SeqCst);
+        }
+    }
+    for (a, b) in SOUGHT.iter().zip(secret) {
+        a.store(*b, SeqCst);
+    }
+    FOUND.store(0, SeqCst);
+    SOUGHT_LEN.store(secret.len(), SeqCst);
+    let off = Off;
+    f();
+    drop(off);
+    FOUND.load(SeqCst)
 }
 
 fn zeros(bytes: &[u8]) -> bool {
@@ -169,4 +286,174 @@ fn a_replication_token_is_wiped_as_it_drops() {
     let repl = Replication::new(Some(token), None, None);
     let seen = freed(at, move || drop(repl));
     assert!(!seen.is_empty() && zeros(&seen), "{seen:02x?}");
+}
+
+/// The look's control: a text nothing wipes is found in the block it is
+/// handed back in, so a look that finds none read the blocks let go.
+#[test]
+fn a_text_nothing_wipes_is_found_as_it_is_let_go() {
+    let text = String::from("a text nothing wipes, let go as it was");
+    assert_eq!(holding(b"nothing wipes", move || drop(text)), 1);
+}
+
+/// base64 refused half-way wipes what it had decoded before the digit it
+/// refused: a key's bytes, where the text is a JWKS's `k` or a hook's
+/// `whsec_` secret.
+#[test]
+fn base64_refused_half_way_wipes_what_it_had_decoded() {
+    const DECODED: &[u8; 36] = b"the bytes of a key, decoded, refused";
+    let text = format!("{}!", b64_encode(DECODED));
+    let found = holding(DECODED, || assert_eq!(b64_decode(&text), None));
+    assert_eq!(found, 0, "a block let go holding what was decoded");
+}
+
+/// An HS256 token for `claims` exactly as given.
+fn signed(secret: &[u8], claims: &str) -> String {
+    let head = b64url_encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+    let body = b64url_encode(claims.as_bytes());
+    let sig = hmac_sha256(secret, format!("{head}.{body}").as_bytes());
+    format!("{head}.{body}.{}", b64url_encode(&sig))
+}
+
+/// A token verified is kept by its text, so as not to verify it again, and
+/// the text wiped as the cache lets it go (`access::forget`): here as the
+/// demands change, for which every shard is emptied.
+#[test]
+fn a_verified_tokens_text_is_wiped_as_the_cache_lets_it_go() {
+    const SECRET: &[u8] = b"an HS256 secret of thirty-two bytes or more";
+    let access = Access::new(SECRET, "").unwrap();
+    let token = signed(SECRET, r#"{"sub":"a","exp":4000000000}"#);
+    // Verified, and kept.
+    assert!(access.scope(&token, 1_000).is_ok());
+    // The signature, which no text but the token's holds.
+    let sig = token.rsplit('.').next().unwrap();
+    let mut access = Some(access);
+    let found = holding(sig.as_bytes(), || {
+        access = access.take().map(|a| a.demanding(Demands::default()));
+    });
+    assert_eq!(found, 0, "a block let go holding the token's text");
+}
+
+/// A file holding a secret's text, in a directory of a case's own, removed
+/// as it is dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(case: &str, text: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("fennec-wipe-{}-{case}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secret");
+        std::fs::write(&path, text).unwrap();
+        // Its owner's alone: a key file open to others is warned of.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        Scratch(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// A key file's text -- `fennec key`'s 64 hexadecimal digits -- is wiped
+/// once the key is read from it (`Key::from_file`).
+#[test]
+fn no_block_a_key_files_read_lets_go_holds_its_text() {
+    let file = Scratch::new("key", &format!("{HEX}\n"));
+    let mut key = None;
+    let found = holding(HEX.as_bytes(), || key = Key::from_file(file.path()).ok());
+    assert!(key.is_some(), "the key file was read");
+    assert_eq!(found, 0, "a block let go holding the key file's text");
+}
+
+/// An HS256 key of a JWKS file, and the one a rotation puts in its place.
+const JWK: &[u8; 40] = b"an HS256 key of forty bytes, a JWK's `k`";
+const ROTATED: &[u8; 40] = b"the key a rotation put in, forty bytes..";
+
+/// A JWKS file of the one HS256 key `key`, and its `k` as the file writes
+/// it and as it is parsed: the file escapes its first digit, so that a
+/// look for either finds the file's text or the parsed text alone.
+fn jwks(key: &[u8]) -> (String, String, String) {
+    let k = b64url_encode(key);
+    let written = format!("\\u{:04x}{}", k.as_bytes()[0], &k[1..]);
+    let file = format!(r#"{{"keys":[{{"kty":"oct","alg":"HS256","kid":"one","k":"{written}"}}]}}"#);
+    (file, written, k)
+}
+
+/// A JWKS file's text is wiped once its keys are read
+/// (`Access::from_jwks`).
+#[test]
+fn no_block_a_jwks_files_read_lets_go_holds_its_text() {
+    let (text, written, _) = jwks(JWK);
+    let file = Scratch::new("jwks-text", &text);
+    let mut access = None;
+    let found = holding(written.as_bytes(), || {
+        access = Access::from_jwks(file.path(), "").ok()
+    });
+    assert!(access.is_some(), "the JWKS file was read");
+    assert_eq!(found, 0, "a block let go holding the file's text");
+}
+
+/// The texts parsed from a JWKS file, its `k` among them, are wiped once
+/// its keys are read.
+#[test]
+fn no_block_a_jwks_files_read_lets_go_holds_its_k_as_parsed() {
+    let (text, _, k) = jwks(JWK);
+    let file = Scratch::new("jwks-parsed", &text);
+    let mut access = None;
+    let found = holding(k.as_bytes(), || {
+        access = Access::from_jwks(file.path(), "").ok()
+    });
+    assert!(access.is_some(), "the JWKS file was read");
+    assert_eq!(found, 0, "a block let go holding the `k` parsed");
+}
+
+/// An HS256 key's bytes, decoded from a JWKS file's `k`, are wiped once
+/// the key is made of them: the key holds its padded blocks hashed.
+#[test]
+fn no_block_a_jwks_files_read_lets_go_holds_its_key_decoded() {
+    let (text, _, _) = jwks(JWK);
+    let file = Scratch::new("jwks-key", &text);
+    let mut access = None;
+    let found = holding(JWK, || access = Access::from_jwks(file.path(), "").ok());
+    assert!(access.is_some(), "the JWKS file was read");
+    assert_eq!(found, 0, "a block let go holding the key's bytes");
+}
+
+/// A JWKS file read again as it changes -- a rotation -- has its text
+/// wiped once the new keys are read, as at the first read.
+#[test]
+fn no_block_a_jwks_files_read_again_lets_go_holds_its_text() {
+    let (text, _, _) = jwks(JWK);
+    let file = Scratch::new("jwks-again", &text);
+    let access = Access::from_jwks(file.path(), "").unwrap();
+    // The keys rotated: the file written again, modified at a time of its
+    // own, which the next look sees.
+    let (again, written, _) = jwks(ROTATED);
+    std::fs::write(file.path(), &again).unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let f = std::fs::File::options()
+        .write(true)
+        .open(file.path())
+        .unwrap();
+    f.set_modified(at).unwrap();
+    drop(f);
+    // A check looks at the file once a second (`now`): this one reads it
+    // again, whatever the token.
+    let found = holding(written.as_bytes(), || drop(access.scope("not a token", 1)));
+    // Read again: a token under the rotated key is taken.
+    let token = signed(ROTATED, r#"{"sub":"a","exp":4000000000}"#);
+    assert!(access.scope(&token, 1).is_ok(), "the file was read again");
+    assert_eq!(found, 0, "a block let go holding the file's new text");
 }

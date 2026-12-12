@@ -211,6 +211,8 @@ impl HmacKey {
             let mut digest = sha256(key);
             k[..SHA256_LEN].copy_from_slice(&digest);
             wipe(&mut digest);
+            #[cfg(test)]
+            left::note(&[&digest]);
         } else {
             k[..key.len()].copy_from_slice(key);
         }
@@ -229,6 +231,8 @@ impl HmacKey {
         wipe(&mut k);
         wipe(&mut ipad);
         wipe(&mut opad);
+        #[cfg(test)]
+        left::note(&[&k, &ipad, &opad]);
         HmacKey { inner, outer }
     }
 
@@ -261,6 +265,8 @@ pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iters: u32) -> [u8; SHA256_LE
     // The last round's MAC, from which every later one follows: wiped, as
     // the password's key is as it drops. `out` is the caller's to wipe.
     wipe(&mut u);
+    #[cfg(test)]
+    left::note(&[&u]);
     out
 }
 
@@ -780,6 +786,13 @@ pub fn system_random(n: usize) -> Option<Vec<u8>> {
         return None;
     }
     let mut buf = vec![0u8; n];
+    #[cfg(test)]
+    if let Some(given) = GIVEN.with(|g| g.get()) {
+        for (b, g) in buf.iter_mut().zip(given.iter().cycle()) {
+            *b = *g;
+        }
+        return Some(buf);
+    }
     os::fill(&mut buf).then_some(buf)
 }
 
@@ -787,6 +800,25 @@ pub fn system_random(n: usize) -> Option<Vec<u8>> {
 thread_local! {
     /// Whether the system refuses its randomness, on a test's thread.
     static REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The bytes the system's randomness is, over and over, on a test's
+    /// thread: a key made of it is one a test can look for ([`freed`]).
+    static GIVEN: std::cell::Cell<Option<[u8; 32]>> = const { std::cell::Cell::new(None) };
+}
+
+/// `f` run with the system's randomness `bytes`, over and over, on this
+/// thread: what a stand-in's seed or `fennec key`'s key is made of, known
+/// to the test that looks for it in the blocks let go ([`freed::holding`]).
+#[cfg(test)]
+pub(crate) fn given_randomness<T>(bytes: [u8; 32], f: impl FnOnce() -> T) -> T {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            GIVEN.with(|g| g.set(None));
+        }
+    }
+    GIVEN.with(|g| g.set(Some(bytes)));
+    let _back = Back;
+    f()
 }
 
 /// `f` run with the system refusing its randomness on this thread.
@@ -1157,6 +1189,51 @@ pub(crate) mod freed {
         f();
         drop(off);
         FOUND.load(SeqCst)
+    }
+}
+
+/// What a function's wipes of the runs on its stack left in them, noted
+/// in the function as the wipes ran: a run on the stack is no block an
+/// allocator takes back ([`freed`]), and no test may read a frame once its
+/// function returned. A note holds that the wipe is there and zeros the run
+/// it names -- a wipe taken out leaves the key in its note -- not that no
+/// other copy is left on the stack, which nothing holds
+/// (docs/design/security.md#secrets-wiped-from-memory, *Not defended*).
+#[cfg(test)]
+pub(crate) mod left {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// What each run noted held, while [`noted`] runs on this thread.
+        static NOTED: RefCell<Option<Vec<Vec<u8>>>> = const { RefCell::new(None) };
+    }
+
+    /// Notes what each of `runs` holds, where a test looks on this thread.
+    pub(crate) fn note<const N: usize>(runs: &[&[u8; N]]) {
+        // `try_with`: a key made as the thread's locals are let go notes
+        // nothing.
+        let _ = NOTED.try_with(|n| {
+            if let Some(noted) = n.borrow_mut().as_mut() {
+                noted.extend(runs.iter().map(|r| r.to_vec()));
+            }
+        });
+    }
+
+    /// What the runs `f`'s wipes named held as each wipe was done, in the
+    /// order they were.
+    pub(crate) fn noted(f: impl FnOnce()) -> Vec<Vec<u8>> {
+        struct Off;
+        impl Drop for Off {
+            fn drop(&mut self) {
+                NOTED.with(|n| n.borrow_mut().take());
+            }
+        }
+        NOTED.with(|n| *n.borrow_mut() = Some(Vec::new()));
+        let off = Off;
+        f();
+        let noted = NOTED.with(|n| n.borrow_mut().take()).unwrap_or_default();
+        drop(off);
+        noted
     }
 }
 
@@ -1695,6 +1772,33 @@ mod tests {
         text.truncate(3);
         wipe_text(&mut text);
         assert!(text.is_empty());
+    }
+
+    /// `HmacKey::new` wipes the key's block and the two padded blocks it
+    /// made of it, and the digest a key longer than a block is hashed to
+    /// first: each run noted as its wipe ran ([`left`]), where a wipe taken
+    /// out leaves the key, or the key under a pad, in its note.
+    #[test]
+    fn an_hmac_keys_making_wipes_the_blocks_it_made() {
+        let short = left::noted(|| drop(HmacKey::new(b"a key of a block or less")));
+        assert_eq!(short.len(), 3, "the key's block and its two pads");
+        let long = left::noted(|| drop(HmacKey::new(&[0x6b; BLOCK + 1])));
+        assert_eq!(long.len(), 4, "the digest, the key's block, its pads");
+        for (i, run) in short.iter().chain(&long).enumerate() {
+            assert!(run.iter().all(|b| *b == 0), "run {i}: {run:02x?}");
+        }
+    }
+
+    /// PBKDF2 wipes its last round's MAC, from which every later round
+    /// follows, noted after the three runs the password's key wipes as it
+    /// is made ([`left`]).
+    #[test]
+    fn pbkdf2_wipes_its_last_rounds_mac() {
+        let noted = left::noted(|| {
+            pbkdf2_sha256(b"pencil", b"a salt", 2);
+        });
+        assert_eq!(noted.len(), 4, "the key's three runs, then the MAC");
+        assert!(noted.iter().flatten().all(|b| *b == 0), "{noted:02x?}");
     }
 
     /// A `Secret` shows nothing of itself, is equal to one of the same

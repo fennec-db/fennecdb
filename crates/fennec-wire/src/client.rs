@@ -1426,6 +1426,8 @@ impl Scram {
         wipe(&mut salted);
         wipe(&mut client_key);
         wipe(&mut server_key);
+        #[cfg(test)]
+        tests::left(&[&salted, &client_key, &server_key]);
         Ok((
             format!("{without_proof},p={}", b64_encode(&proof)),
             ServerFinal(server_final),
@@ -2461,6 +2463,20 @@ impl Read for Watched<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// What SCRAM's keys held as [`Scram::last`] wiped them, on a test's
+        /// thread.
+        static LEFT: RefCell<Vec<[u8; 32]>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Notes what each of SCRAM's keys holds where [`Scram::last`] wiped
+    /// it: each is a `[u8; 32]` on the stack, no block an allocator takes
+    /// back, and no test may read a frame once its function returned.
+    pub(super) fn left(keys: &[&[u8; 32]]) {
+        let _ = LEFT.try_with(|l| l.borrow_mut().extend(keys.iter().map(|k| **k)));
+    }
 
     /// A connection string read with no variable of libpq's, whatever this
     /// process's environment exports.
@@ -2972,6 +2988,25 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.to_string().contains("invalid SCRAM"), "{e}");
+    }
+
+    /// SCRAM's salted password, client key and server key -- the first two
+    /// sign in as the password does, the last passes for the server -- are
+    /// wiped once the client-final message and the signature to expect are
+    /// made: each noted zero as its wipe ran ([`left`]), against RFC 7677's
+    /// server half, where a wipe taken out leaves its key in the note. That
+    /// no other copy is left on the stack nothing holds
+    /// (docs/design/security.md#secrets-wiped-from-memory, *Not defended*).
+    #[test]
+    fn scram_wipes_its_keys_once_it_has_the_proof() {
+        LEFT.with(|l| l.borrow_mut().clear());
+        let scram = Scram::new("user", "rOprNGfwEbeRWgbNEkqO");
+        let server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,\
+                            s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
+        scram.last(server_first, "pencil").unwrap();
+        let left = LEFT.with(|l| l.take());
+        assert_eq!(left.len(), 3, "the salted password and two keys");
+        assert!(left.iter().all(|k| *k == [0; 32]), "{left:02x?}");
     }
 
     /// The iteration count a server asks for is SCRAM_MIN_ITERATIONS to
