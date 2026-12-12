@@ -118,7 +118,9 @@ def sites(code):
         for name in EXPORT.finditer(code, m.end(), k):
             out.append((m.start(), None if name.group(1) == "link_section" else "exports"))
     out.extend((m.start(), None) for m in GLOBAL_ASM.finditer(code))
-    return sorted(out)
+    # One attribute can name an export and a link_section at one position: a
+    # kind of None does not compare with a str, so None sorts as "".
+    return sorted(out, key=lambda site: (site[0], site[1] or ""))
 
 
 def braces(code):

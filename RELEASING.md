@@ -94,8 +94,11 @@ nothing reaches a registry before the notes have had a read.
    gh workflow run perf-release.yml --ref main -f base=vPREVIOUS
    ```
 
-   `base` (required) is the previous release's tag, `vX.Y.Z`, or
-   `vX.Y.Z-rc.N` for a candidate's; `head` (optional) names another branch, tag or
+   `base` (required) is the previous release's tag, `vX.Y.Z` (the one
+   `bash tools/release-bins.sh --tag latest` prints, never the nearest
+   tag below `main` the workflow's label run falls back to, which a
+   patch tagged from `release/X.Y` is not), or `vX.Y.Z-rc.N` for a
+   candidate's; `head` (optional) names another branch, tag or
    commit to measure, and is empty for the ref dispatched on: `main`,
    which is what a minor release (X.Y.0) tags. A patch is tagged from
    `release/X.Y` (step 3), so it names that branch, still dispatched on

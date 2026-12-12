@@ -81,6 +81,10 @@ class Exports(unittest.TestCase):
         )
         self.assertEqual(kinds(src), ["exports"] * 6)
 
+    def test_an_export_beside_a_link_section_in_one_attribute_is_both(self):
+        src = "#[cfg_attr(test, no_mangle, link_section = \".x\")]\npub extern \"C\" fn f() {}\n"
+        self.assertEqual(sorted(kinds(src), key=str), [None, "exports"])
+
     def test_comments_strings_and_other_names_are_not_read(self):
         src = (
             "// #[no_mangle]\n/// #[export_name = \"x\"]\n/* #[unsafe(no_mangle)] */\n"
