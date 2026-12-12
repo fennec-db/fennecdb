@@ -178,22 +178,19 @@ pub fn main(args: &[String]) -> Code {
         }
         None
     };
-    // The target's lock before the source is read, for as long as the
-    // import (or the follower) runs: a server with the file open would
-    // have its writes and the import's appended over each other. A dry
-    // run writes nothing and takes none.
-    let _held = match dry_run {
-        true => None,
-        false => match crate::held::take(&target, crate::held::Way::Import) {
-            Ok(l) => Some(l),
-            Err(why) => {
-                eprintln!("error: {why}");
-                return Code::Failed;
-            }
-        },
-    };
+    // The target's lock, for as long as the import (or the follower) runs:
+    // a server with the file open would have its writes and the import's
+    // appended over each other. Taken before the source is read where
+    // something is at the target's name, so a file another process has
+    // open is refused before a source is asked; where nothing is, once the
+    // source is open and its plan made (`run`, `run_follow`), so a source
+    // that refuses -- a SQLite file or a table not there, a server
+    // unreached -- leaves no `<target>.lock` beside no file, which nothing
+    // removes (docs/design/engine.md#single-writer). A dry run writes
+    // nothing and takes none.
+    let held = (!dry_run && crate::held::anything_at(&target)).then(|| hold(&target));
     if let (Some(f), false) = (&follow, dry_run) {
-        return match run_follow(&source, &table, &target, &opts, f) {
+        return match run_follow(&source, &table, &target, &opts, f, held) {
             Ok(()) => Code::Ok,
             Err(e) => {
                 eprintln!("error: {}", said(&e));
@@ -211,6 +208,7 @@ pub fn main(args: &[String]) -> Code {
         dry_run,
         count,
         &opts,
+        held,
     ) {
         Ok(()) => {
             if let Some(f) = &follow {
@@ -226,6 +224,15 @@ pub fn main(args: &[String]) -> Code {
             Code::Failed
         }
     }
+}
+
+/// `target`'s lock ([`crate::held::take`]), or its refusal said and the
+/// exit.
+fn hold(target: &str) -> crate::held::FileLock {
+    crate::held::take(target, crate::held::Way::Import).unwrap_or_else(|why| {
+        eprintln!("error: {why}");
+        exit::now(Code::Failed)
+    })
 }
 
 /// An error, a warning or a name for the terminal: it may carry a source's
@@ -267,6 +274,7 @@ fn run(
     dry_run: bool,
     count: bool,
     opts: &Options,
+    held: Option<crate::held::FileLock>,
 ) -> Result<()> {
     let is_pg = source.starts_with("postgres://") || source.starts_with("postgresql://");
     // Counting scans from the start; it happens before the reader is opened
@@ -330,6 +338,9 @@ fn run(
     // fennecdb has no transactions it cannot be rolled back. Deleting the file
     // when we created it keeps a retry clean; a file the user already had is
     // left untouched, and so is one its open took in ([`there_before`]).
+    // Asked under the lock: a file made at the name since the source was
+    // asked is one the user had.
+    let _held = held.unwrap_or_else(|| hold(target));
     let existed = std::path::Path::new(target).exists();
     let interactive = std::io::stdout().is_terminal();
     let t0 = std::time::Instant::now();
@@ -382,7 +393,14 @@ fn run(
 
 /// `--follow`: the copy when there is no whole one, then the changes, until
 /// SIGINT or SIGTERM. What it prints comes from the follower's events.
-fn run_follow(source: &str, table: &str, target: &str, opts: &Options, f: &Follow) -> Result<()> {
+fn run_follow(
+    source: &str,
+    table: &str,
+    target: &str,
+    opts: &Options,
+    f: &Follow,
+    held: Option<crate::held::FileLock>,
+) -> Result<()> {
     let url = pg::Url::parse(source)?;
     println!(
         "source   {}@{}:{}/{} -> {table}",
@@ -392,6 +410,7 @@ fn run_follow(source: &str, table: &str, target: &str, opts: &Options, f: &Follo
     println!("target   {target} -> {}", opts.into);
     // A file this run made and never wrote a copy into goes again on an
     // error, as the one-shot import's does; one with a copy is never removed.
+    let _held = held.unwrap_or_else(|| hold(target));
     let existed = std::path::Path::new(target).exists();
     let mut copied = false;
     let db = fennec_core::fs::open(target)?;

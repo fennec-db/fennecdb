@@ -509,29 +509,27 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // app with the file open -- whose writes would go on into the file
     // renamed away, and whose log would be gone -- refuses it and is
     // refused while it is written. An archive's directory is not one.
-    let held = match command {
-        "backup" if !Path::new(b).is_dir() => Some(b),
-        "restore" => Some(b),
-        _ => None,
-    }
-    .map(|out| {
-        crate::held::take(out, crate::held::Way::Copy).unwrap_or_else(|why| {
+    let writes = match command {
+        "backup" => !Path::new(b).is_dir(),
+        "restore" => true,
+        _ => false,
+    };
+    let take = || {
+        crate::held::take(b, crate::held::Way::Copy).unwrap_or_else(|why| {
             eprintln!("fennec {command}: {why}");
             exit::now(Code::Failed);
         })
-    });
-    // Asked under the lock, so nothing makes the file between the asking
-    // and the rename. Renamed over unasked, a restore or a backup into the
-    // name of a database replaced it whole and exited 0.
+    };
     let there = || {
         fail(&format!(
             "fennec {command}: {b} is there already, and a {command} never writes over a \
              database unasked: name a new file, or give --force to replace it"
         ))
     };
-    if held.is_some() && !force && Path::new(b).exists() {
-        there();
-    }
+    // Asked under the lock, so nothing makes the file between the asking
+    // and the rename. Renamed over unasked, a restore or a backup into the
+    // name of a database replaced it whole and exited 0.
+    //
     // A name a power cut left half swapped is met as the database's open
     // meets it (`fennec_core::fs::finish_swap`), under the lock: a swap's
     // image that reads whole is the database there, the swap finished and
@@ -546,7 +544,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // to ("run the restore again"). Refused here too, a restore killed and
     // run again exited 2 until given `--force`, the flag that writes over
     // a database, where the restore before #782 wrote over its file unasked.
-    if held.is_some() && !force {
+    let asked = || {
+        if force {
+            return;
+        }
+        if Path::new(b).exists() {
+            there();
+        }
         let at = fennec_core::fs::resolved(Path::new(b));
         let own = match command {
             "restore" => fennec_core::fs::restore_left_alone(&at),
@@ -568,6 +572,22 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 )),
             },
         }
+    };
+    // The lock comes first where something is at the name -- a file, a
+    // link, what a cut left beside it -- or `--force` replaces it: a file
+    // held is refused naming its holder, and one there unasked before the
+    // primary or the archive is asked. Where nothing is, what can refuse
+    // the copy is asked first (`source`) and the lock taken once nothing
+    // there refused it: taken first, a primary unreached, a token refused,
+    // an archive with no image to start from or a sealed file's wrong key
+    // left `<file>.lock` beside no file, and a lock file is never removed
+    // (docs/design/engine.md#single-writer). A file made at the name
+    // meanwhile is met under the lock as one there before: refused, never
+    // written over.
+    let early = writes && (force || crate::held::anything_at(b));
+    let mut held = early.then(&take);
+    if early {
+        asked();
     }
     // The primary's stream, for a backup or an archive: made with the line.
     let primary = || {
@@ -575,10 +595,32 @@ pub fn main(command: &str, args: &[String]) -> Code {
             .as_ref()
             .expect("a backup's or an archive's primary: made with the line")
     };
+    // What a backup or a restore copies from, asked as far as it can refuse
+    // before anything is written.
+    enum Source {
+        Image(archive::Taking),
+        Sealed(Vec<u8>),
+        Planned(archive::Plan, Box<Archive>),
+    }
+    let source = || -> std::io::Result<Source> {
+        Ok(match command {
+            "backup" => Source::Image(archive::backup_from(primary())?),
+            // A sealed backup file: the database it holds, its key asked
+            // for with the line.
+            "restore" if sealed => {
+                let key = key
+                    .as_ref()
+                    .expect("a sealed backup's key: refused without one with the line");
+                Source::Sealed(archive::open_sealed(Path::new(a), key)?)
+            }
+            "restore" => {
+                let arch = archive(a)?;
+                Source::Planned(arch.plan(target)?, Box::new(arch))
+            }
+            _ => unreachable!("dispatched by main"),
+        })
+    };
     let result = match command {
-        "backup" => archive::backup(primary(), Path::new(b), key.as_ref()).map(|seq| {
-            println!("{b}: the database at change {seq}");
-        }),
         "archive" => {
             on_signals();
             let upstream = primary();
@@ -597,37 +639,39 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 })
             })
         }
-        // A sealed backup file: the database it holds, its key asked for
-        // with the line.
-        "restore" if sealed => {
-            let key = key
-                .as_ref()
-                .expect("a sealed backup's key: refused without one with the line");
-            archive::unseal(Path::new(a), key, Path::new(b)).map(|seq| {
-                println!("{b}: the database at change {seq}");
-            })
-        }
-        "restore" => archive(a)
-            .and_then(|arch| arch.restore(Path::new(b), target))
-            .map(|r| {
-                let when = r.time.map_or(String::new(), |t| {
-                    format!(
-                        ", the last written {}",
-                        fennec_core::time::format_iso(t as i64)
-                    )
-                });
-                println!(
-                    "{b}: change {} -- image {} and the writes after it{when}",
-                    r.seq, r.image
-                );
-                // A tenant's line restored as one database's says whose it
-                // is, as `verify` does: only `--tenants` holds a line to its
-                // directory's name, and one database's archive names none.
-                if let Some(t) = &r.tenant {
-                    println!("  sealed as tenant `{t}`'s archive");
+        _ => source().and_then(|source| {
+            if writes && !early {
+                held = Some(take());
+                asked();
+            }
+            match source {
+                Source::Image(taking) => archive::backup_into(taking, Path::new(b), key.as_ref())
+                    .map(|seq| println!("{b}: the database at change {seq}")),
+                Source::Sealed(bytes) => archive::unseal_into(Path::new(a), &bytes, Path::new(b))
+                    .map(|seq| println!("{b}: the database at change {seq}")),
+                Source::Planned(plan, arch) => {
+                    arch.restore_planned(Path::new(b), plan).map(|r| {
+                        let when = r.time.map_or(String::new(), |t| {
+                            format!(
+                                ", the last written {}",
+                                fennec_core::time::format_iso(t as i64)
+                            )
+                        });
+                        println!(
+                            "{b}: change {} -- image {} and the writes after it{when}",
+                            r.seq, r.image
+                        );
+                        // A tenant's line restored as one database's says
+                        // whose it is, as `verify` does: only `--tenants`
+                        // holds a line to its directory's name, and one
+                        // database's archive names none.
+                        if let Some(t) = &r.tenant {
+                            println!("  sealed as tenant `{t}`'s archive");
+                        }
+                    })
                 }
-            }),
-        _ => unreachable!("dispatched by main"),
+            }
+        }),
     };
     // The file written and renamed into place: a server may open it from
     // here, not a minute later, once success is said.

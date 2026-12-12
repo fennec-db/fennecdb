@@ -89,6 +89,20 @@ pub struct Restored {
     pub tenant: Option<String>,
 }
 
+/// Where a restore stops and the image it starts from ([`Archive::plan`]),
+/// nothing of it written yet: [`Archive::restore_planned`] writes it.
+#[derive(Debug)]
+pub struct Plan {
+    /// The segments as the plan found them, each by its first change.
+    segments: Vec<u64>,
+    stop: u64,
+    /// When the last write kept was appended, for a moment's restore.
+    time: Option<u64>,
+    /// The image's change, and the time its name holds.
+    image: u64,
+    taken: u64,
+}
+
 /// What `verify` found an archive holds, whole.
 #[derive(Debug)]
 pub struct Verified {
@@ -2033,6 +2047,12 @@ impl Archive {
 
     /// Writes the database as it stood at `to` into `out`, a new file.
     pub fn restore(&self, out: &Path, to: Target) -> io::Result<Restored> {
+        self.restore_planned(out, self.plan(to)?)
+    }
+
+    /// [`Self::restore`]'s second half: the database [`Self::plan`] worked
+    /// out written into `out`.
+    pub fn restore_planned(&self, out: &Path, plan: Plan) -> io::Result<Restored> {
         // Through a link, the file it leads to (`fennec_core::fs::resolved`),
         // as an open writes it: renamed over, the link would be another file.
         let given = out;
@@ -2052,7 +2072,7 @@ impl Archive {
         // as a swap's image; at `<stem>.restoring`, which no open looked at,
         // the next open made an empty database beside it.
         let tmp = fennec_core::fs::beside(out, "restoring");
-        let (r, written) = self.assemble_into(&tmp, to)?;
+        let (r, written) = self.assemble_into(&tmp, plan)?;
         // The mode of the file it replaces, set on the handle that wrote it
         // (`fennec_core::fs::mode_like`), never by a name a link could
         // move: the checkpoint below renames its image over with this
@@ -2211,7 +2231,8 @@ impl Archive {
         let mut said = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
         self.sweep(&mut said);
         let tmp = self.dir.join(scratch_name(end, &said));
-        let image = self.assemble_into(&tmp, Target::End).and_then(|(r, f)| {
+        let image = self.plan(Target::End).and_then(|plan| {
+            let (r, f) = self.assemble_into(&tmp, plan)?;
             let corrupted = |e: fennec_core::error::Error| corrupt(e.to_string());
             let mut db = fennec_core::engine::Database::new();
             db.load_mapped(fennec_core::fs::mapped(&f).map_err(corrupted)?)
@@ -2583,14 +2604,19 @@ impl Archive {
         })
     }
 
-    /// The image `to` starts from and the writes after it up to there,
-    /// copied into `tmp` -- a fennecdb file, not yet opened -- and `tmp` as
-    /// it was written: one handle, open to read it back, from its making to
-    /// its last write.
+    /// [`Self::restore`]'s first half, and a consolidation's: where a
+    /// restore to `to` stops and the image it starts from, read off the
+    /// archive with nothing written -- whatever refuses the restore before
+    /// its file is begun: a change or a moment the archive does not hold, no
+    /// image to start from, a segment that does not read. `fennec restore`
+    /// asks it before it takes the lock of a file with nothing at its name:
+    /// taken first, the refusal left `<file>.lock` beside no file, and a
+    /// lock file is never removed (docs/design/engine.md#single-writer).
     ///
-    /// Two passes over the segments, one in memory at a time: the first
-    /// finds where to stop, the second copies the writes up to there.
-    fn assemble_into(&self, tmp: &Path, to: Target) -> io::Result<(Restored, File)> {
+    /// The first of two passes over the segments, one in memory at a time:
+    /// this one finds where to stop, [`Self::assemble_into`] copies the
+    /// writes up to there.
+    pub fn plan(&self, to: Target) -> io::Result<Plan> {
         let images = self.images()?;
         let segments = self.segments()?;
         let last_image = images.last().map_or(0, |i| i.0);
@@ -2653,7 +2679,27 @@ impl Archive {
                 "no image at or before change {stop}: restoring needs one to start from"
             )));
         };
+        Ok(Plan {
+            segments,
+            stop,
+            time,
+            image,
+            taken,
+        })
+    }
 
+    /// The image `plan` starts from and the writes after it up to its
+    /// stop, copied into `tmp` -- a fennecdb file, not yet opened -- and
+    /// `tmp` as it was written: one handle, open to read it back, from its
+    /// making to its last write.
+    fn assemble_into(&self, tmp: &Path, plan: Plan) -> io::Result<(Restored, File)> {
+        let Plan {
+            segments,
+            stop,
+            time,
+            image,
+            taken,
+        } = plan;
         // The image, then the writes after it: that is a fennecdb file,
         // which reads whole from the image's last byte on, at `tmp`, a name
         // no open takes in.
@@ -2838,13 +2884,25 @@ impl Drop for Probe {
 /// `out`: a file, or an archive directory. A file gets its history forked,
 /// as a restore's does, so it can be opened as a primary of its own.
 pub fn backup(upstream: &Upstream, out: &Path, key: Option<&Key>) -> io::Result<u64> {
-    // A file through a link is the one it leads to, as a restore's.
-    let resolved = fennec_core::fs::resolved(out);
-    let given = out;
-    let out = match out.is_dir() {
-        true => out,
-        false => &resolved,
-    };
+    backup_into(backup_from(upstream)?, out, key)
+}
+
+/// A backup's image as its primary began to send it: nothing of it read
+/// yet, nothing written ([`backup_from`]).
+pub struct Taking {
+    rx: crate::replication::Receiver,
+    seq: u64,
+    lineage: Vec<(u64, u64)>,
+    len: u64,
+}
+
+/// [`backup`]'s first half: the primary asked, and its answer read up to
+/// the image's length -- whatever refuses a backup before anything of it
+/// is written, which `fennec backup` asks before it takes the lock of a
+/// file with nothing at its name. Taken first, a primary unreached or a
+/// token refused left `<file>.lock` beside no file, and a lock file is
+/// never removed (docs/design/engine.md#single-writer).
+pub fn backup_from(upstream: &Upstream) -> io::Result<Taking> {
     let mut rx = upstream.clone().archiving().open(0, 0, true)?;
     let Message::Hello {
         image: true,
@@ -2857,6 +2915,29 @@ pub fn backup(upstream: &Upstream, out: &Path, key: Option<&Key>) -> io::Result<
     };
     let Message::Image(len) = rx.receive()? else {
         return Err(io::Error::other("the primary promised an image"));
+    };
+    Ok(Taking {
+        rx,
+        seq,
+        lineage,
+        len,
+    })
+}
+
+/// [`backup`]'s second half: the image `taking` holds, taken into `out`.
+pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<u64> {
+    let Taking {
+        mut rx,
+        seq,
+        lineage,
+        len,
+    } = taking;
+    // A file through a link is the one it leads to, as a restore's.
+    let resolved = fennec_core::fs::resolved(out);
+    let given = out;
+    let out = match out.is_dir() {
+        true => out,
+        false => &resolved,
     };
     // Taken as it comes, into its file, every record held to its sum as it
     // streams ([`crate::replication::take_image`]): read whole, the backup
@@ -2925,9 +3006,15 @@ pub fn backup(upstream: &Upstream, out: &Path, key: Option<&Key>) -> io::Result<
 /// archive's image, whose history goes on as its primary's and is no
 /// database of its own -- is refused by what it is.
 pub fn unseal(sealed: &Path, key: &Key, out: &Path) -> io::Result<u64> {
-    // A file through a link is the one it leads to, as a restore's.
-    let given = out;
-    let out = &fennec_core::fs::resolved(out);
+    unseal_into(sealed, &open_sealed(sealed, key)?, out)
+}
+
+/// [`unseal`]'s first half: the database `sealed` holds, opened whole with
+/// `key` and held to a backup's role -- whatever refuses the restore before
+/// anything of it is written, which `fennec restore` asks before it takes
+/// the lock of a file with nothing at its name, as of a backup
+/// ([`backup_from`]).
+pub fn open_sealed(sealed: &Path, key: &Key) -> io::Result<Vec<u8>> {
     let (bytes, bound) = seal::open_whole(key, &fs::read(sealed)?)
         .map_err(|e| corrupt(format!("{}: {e}", sealed.display())))?;
     if let Some(b) = bound.filter(|b| b.role != Role::Backup) {
@@ -2937,6 +3024,15 @@ pub fn unseal(sealed: &Path, key: &Key, out: &Path) -> io::Result<u64> {
             b.role.name()
         )));
     }
+    Ok(bytes)
+}
+
+/// [`unseal`]'s second half: `bytes`, what [`open_sealed`] read off
+/// `sealed`, written into `out`.
+pub fn unseal_into(sealed: &Path, bytes: &[u8], out: &Path) -> io::Result<u64> {
+    // A file through a link is the one it leads to, as a restore's.
+    let given = out;
+    let out = &fennec_core::fs::resolved(out);
     // Under the names a restore from an archive writes (`Archive::restore`):
     // `.restoring` while it is written, which the open of a name gone
     // refuses -- a backup's image and its records read whole cut between
@@ -2944,7 +3040,7 @@ pub fn unseal(sealed: &Path, key: &Key, out: &Path) -> io::Result<u64> {
     // the rename left the name gone.
     let tmp = fennec_core::fs::beside(out, "restoring");
     let mut f = fennec_core::fs::create_like(&tmp, out)?;
-    f.write_all(&bytes)?;
+    f.write_all(bytes)?;
     #[cfg(test)]
     cut_at("as it wrote")?;
     // Opened to check it whole, as a restore checks its file: by its name,
