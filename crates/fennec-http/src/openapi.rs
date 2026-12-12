@@ -683,6 +683,20 @@ const OPS: &[Op] = &[
         ..DEFAULT
     },
     Op {
+        path: "/_digest",
+        at: FILE,
+        id: "digest",
+        tag: "Replication",
+        summary: "What the file holds, summed: each collection's rows and digest, at its change",
+        auth: Auth::Full,
+        answer: Answer::Json(
+            200,
+            OBJECT,
+            "{version, lineage, seq, collections: {<collection>: {rows, digest}}}",
+        ),
+        ..DEFAULT
+    },
+    Op {
         method: "post",
         path: "/_replication/promote",
         at: FILE | ROUTER,
@@ -1087,6 +1101,21 @@ const OPS: &[Op] = &[
         summary: "A tenant's lineage and history",
         flag: "--admin-token",
         auth: Auth::Admin,
+        ..DEFAULT
+    },
+    Op {
+        path: "/_admin/tenants/{tenant}/digest",
+        at: NODE,
+        id: "adminDigest",
+        tag: "Admin",
+        summary: "What a tenant holds, summed: each collection's rows and digest, at its change",
+        flag: "--admin-token",
+        auth: Auth::Admin,
+        answer: Answer::Json(
+            200,
+            OBJECT,
+            "{version, lineage, seq, collections: {<collection>: {rows, digest}}}",
+        ),
         ..DEFAULT
     },
     Op {
@@ -2158,6 +2187,14 @@ mod tests {
             after: "",
             at: NODE,
             below: &["_admin"],
+        },
+        // A file's digest: a node's tenants' is its admin's.
+        Region {
+            file: "fennec-http/src/digest.rs",
+            func: "",
+            after: "",
+            at: FILE,
+            below: &[],
         },
         Region {
             file: "fennec-http/src/node_stream.rs",

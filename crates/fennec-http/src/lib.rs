@@ -61,6 +61,7 @@ pub mod conn;
 pub mod cors;
 pub mod crypto;
 pub mod dial;
+pub mod digest;
 pub mod gzip;
 pub mod held;
 pub mod hooks;
@@ -1395,6 +1396,19 @@ fn serve_connection(
                 return;
             }
             continue;
+        }
+
+        // What a file holds, summed, its server's token's (`digest`); a
+        // node's tenants' are its admin's, `/_admin/tenants/<t>/digest`.
+        if let Backend::Single { db, .. } = backend {
+            if let Some(resp) = digest::served(&req, db, || full(cfg, &req)) {
+                let resp = cors(resp, cfg);
+                audit::http(&req, resp.status, peer);
+                if resp.write(&mut out, keep_alive, head_only).is_err() || !keep_alive {
+                    return;
+                }
+                continue;
+            }
         }
 
         // The node's stream of every tenant (`node_stream.rs`), with the
