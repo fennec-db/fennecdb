@@ -1400,9 +1400,15 @@ build's chunks are main's; no 64-bit test reaches the 32-bit sum. A graph
 of no node, whose share that would make 0, is filled in turn, over nothing
 (`fill_restored`'s guard asks for an arena of a slot rather than a
 dimension), where main's shares filled none: both an empty arena. Left
-beside it, not this lint's: the arena's `reserve_exact` of count times
-`dim` floats, which on a 32-bit build panics past `isize::MAX` bytes before
-a vector is read. `times.rs` takes the deny at its top, its writer counting
+beside it then, not this lint's, and taken since: the arena's
+`reserve_exact` of count times `dim` floats, which on a 32-bit build
+panicked past `isize::MAX` bytes before a vector was read, and
+`reserve` in turn -- a code arena's natively, the browser module's `bit`
+codes -- its product unchecked. Both are asked
+of the allocator now, `try_reserve_exact` and `try_reserve`
+(`Arena::try_reserve`, its products checked), and an arena none gives is
+a graph built again, as every record the restore cannot take is
+([hnsw.md](hnsw.md#restored-arena)). `times.rs` takes the deny at its top, its writer counting
 with the head the reader took: 41 bounded -- a slot's place by the length
 a head was held to (`Head::size`), a slot's words 8 to 48 past it, the
 last write noted below the one a note is given (`Writer::note`'s return

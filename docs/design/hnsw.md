@@ -61,7 +61,40 @@ are at most the arena's checked length: `FILL_SHARE * dim` alone passed a
 32-bit `usize` (armv7's library) from 2^22 dimensions on, and a
 `vector<4194304>` field's open panicked
 ([conventions.md](conventions.md#arithmetic)). A graph of no node, whose
-share that would make 0, is filled in turn, over nothing. The mapped
+share that would make 0, is filled in turn, over nothing. The arena's room
+for the record's count is asked of the allocator -- `try_reserve_exact`
+for the shares, `try_reserve` in turn (`Arena::try_reserve`), each product
+checked -- and a record whose arena none gives is a graph built again from
+the vectors the documents hold, as every record the restore cannot take
+is, rather than an error naming a bound: the record is derived, its count
+is the record's word, and a field truly holding more vectors than a graph
+takes is refused by the rebuild, naming it (`MAX_NODES`). Past
+`isize::MAX` bytes, 2 GiB of a 32-bit build's -- armv7's arenas, the
+browser module's `bit` codes, its other arenas a chunk at a time as rows
+come -- `reserve_exact` and `reserve` panicked, a product past a `usize`
+wrapping first in a release build; where the allocator gave
+nothing, which a record of a few kilobytes over a `vector<1000000000>`
+field can ask of any build, it aborted: the open with either, before a
+vector was read. A test's allocator refusing this thread's allocations
+past a bound below the arena's bytes and above the restore's other arrays'
+(`store::refused_past`) holds it, float, half and `int8` arenas
+(`a_graph_whose_arena_no_allocator_gives_is_built_again`): with
+`reserve_exact` or `reserve` back the test binary aborts, and with the
+refusal ignored the shares' slice panics. In the browser module only a
+`bit` arena's words are reserved -- float and `int8` slots are chunks asked
+as rows come -- so there they are held to `isize::MAX` bytes by hand:
+asked with `try_reserve` as natively, the module was 257 bytes longer,
+held so 90 (`cargo build -p fennec-wasm --target wasm32-unknown-unknown
+--profile wasm`, 878 317 against 878 227; gzip +61). Natively, built for
+release with the base's `vector.rs` and with this one (`cargo rustc -p
+fennec-core --release --lib --target <t> -- --emit asm`, registers,
+labels and constants blanked), fennec-core differs on aarch64 and x86_64
+in three functions: `build_restored`, where the shares' fill is inlined, 1
+and 2 instructions shorter; `fill_in_turn`, 116 and 111 longer, the room
+asked inline where `Arena::reserve` was a call; and a rebuild's
+`VectorIndex::reserve`, which takes `Arena::reserve` inline now that it is
+its one caller (126 and 119 more, the 96 and 99 of that function gone).
+Each runs once a graph, nothing a read or a write runs. The mapped
 file's pages it reads are most of what is left of that; `MADV_WILLNEED` took
 off 3%. The browser fills in turn: the shares were 1.3 KB brotli of its
 module for the same load. Each document's node is a `DocMap` (`store.rs`),
