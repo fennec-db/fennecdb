@@ -4570,11 +4570,13 @@ fn grown(body: &mut Vec<u8>, to: usize, kind: char, len: usize) -> io::Result<()
     Ok(())
 }
 
-/// The eight bytes at `at`, which the caller found `b` holds: read with no
-/// sum.
-#[deny(clippy::arithmetic_side_effects)]
+/// The eight bytes at `at`, which the caller found `b` holds.
+// A place with 8 bytes past it in a slice: below `isize::MAX`. Taken as
+// `b[at..].first_chunk()`, the sum's way out, it was two instructions more
+// a call on x86_64, and `decode` two more a message.
+#[allow(clippy::arithmetic_side_effects)]
 pub(crate) fn u64_at(b: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(*b[at..].first_chunk().unwrap())
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
 #[cfg(test)]

@@ -42,7 +42,11 @@ impl Writer {
         // The buffer grew past `len_at` by the length's 4 bytes and more.
         #[allow(clippy::arithmetic_side_effects)]
         let len = (self.buf.len() - len_at) as i32;
-        self.buf[len_at..][..4].copy_from_slice(&len.to_be_bytes());
+        // As above. Taken as `[len_at..][..4]`, with no sum, it was 13
+        // instructions more in `send_query` on x86_64.
+        #[allow(clippy::arithmetic_side_effects)]
+        let length = &mut self.buf[len_at..len_at + 4];
+        length.copy_from_slice(&len.to_be_bytes());
     }
 
     pub fn flush_to(&mut self, w: &mut impl Write) -> io::Result<()> {

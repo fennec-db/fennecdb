@@ -1086,9 +1086,9 @@ once), by the module each fuzz target drives:
 | `store/in_turn.rs` | (a compact's) | 65 | left |
 | `times.rs` | `times` | 43 | left |
 | `json.rs` | `json` | 63 | left |
-| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 28 bounded, 3 rewritten |
-| fennec-import `sqlite.rs` | `sqlite` | 110 | 77 bounded, 33 rewritten |
-| fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 22 bounded, 12 rewritten |
+| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
+| fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
+| fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | left |
 | `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
@@ -1127,31 +1127,53 @@ fennec-http's `replication.rs` and `node_archive.rs` and the wire's
 `client.rs` mix reading with a feed, a session or a connection, and deny
 it on each reading function or `impl`: a primary's and a node's messages
 (`read_head`, `kind_head`, `kind_body`, `read_kind`, `grown`, `decode`,
-`u64_at`, `Receiver::receive`, `answered`, `taken_of`, `passed_over`,
-`arrived`, `loaded`, `read_answer`, `read_each`, `peer_words_within`), a
-follower's session and the lag its primary's stamps set
-(`Follower::session`, `Lag`), the feed's answers to a reader's place and
-the times a `W` carries (`serves`, `next`, `changes_after`, `file_tail`,
-`sent_times`), a PostgreSQL server's words (`peer_text`, `field`,
-`server_error`, `be_count`, `be_i32`, `row_description`, `data_row`,
-`Scram::last`, `ServerFinal::verify`, `scram_iterations`, `mechanisms`,
-`query`, `parse_lsn`, `WalStream::next`, `wal_message`,
-`CopyOut::next_line_until`, `watched`) and a connection string's escapes
-(`decode`). Every sum is bounded and none checked: no input reaches past
-what a test before it found -- a place past the bytes a varint, a value's
-length or a quote took, a page's header of 100 bytes at most and a usable
-part of 480 at least (`local_len`), a `u16`'s count of columns, a ring's
-place below its last change, which no write leaves at `u64::MAX`
-(`engine::numbered`), two `u64` stamps apart in an `i128`, or a tally of
-messages or bytes read off a stream, 2^64 of which never come. 48 sums
-are rewritten with none: a slice's first chunk where `[at..at + n]` was
-(`be16`, `be32`, a float, `u64_at`, `be_i32`, `be_count`,
-`wal_message`), the bytes from a place on where the sum was an end
-(`payload`, a record's value, a `DataRow`'s cell, a `RowDescription`'s
-18 bytes), windows of two tokens for a keyword pair (`without_rowid`,
-`table_primary_key`), the tokens from a place on and the one before it
-for a column's constraints, and a slice pattern for a quoted name's ends
-(`unquote`). Each refuses what the sum refused:
+`Receiver::receive`, `answered`, `taken_of`, `passed_over`, `arrived`,
+`loaded`, `read_answer`, `read_each`, `peer_words_within`), a follower's
+session and the lag its primary's stamps set (`Follower::session`,
+`Lag`), the feed's answers to a reader's place and the times a `W`
+carries (`serves`, `next`, `changes_after`, `file_tail`, `sent_times`),
+a PostgreSQL server's words (`peer_text`, `field`, `server_error`,
+`be_count`, `be_i32`, `row_description`, `data_row`, `Scram::last`,
+`ServerFinal::verify`, `scram_iterations`, `mechanisms`, `query`,
+`parse_lsn`, `WalStream::next`, `wal_message`, `CopyOut::next_line_until`,
+`watched`) and a connection string's escapes (`decode`). Every sum is
+bounded and none checked: no input reaches past what a test before it
+found -- a place past the bytes a varint, a value's length or a quote
+took, a page's header of 100 bytes at most and a usable part of 480 at
+least (`local_len`), a `u16`'s count of columns, a ring's place below its
+last change, which no write leaves at `u64::MAX` (`engine::numbered`),
+two `u64` stamps apart in an `i128`, or a tally of messages or bytes read
+off a stream, 2^64 of which never come. A record's value is a place and a
+length below 2^62 summed, below 2^64 in the 64-bit builds the import ships
+in, where the serial type's `as usize` keeps every bit.
+
+19 sums are rewritten with none, each taking less code than the sum on
+x86_64: a slice's first chunk where `[at..at + n]` was in the wire
+(`be_count`, `be_i32`, a `RowDescription`'s 18 bytes, `wal_message`), a
+`DataRow`'s cell as the bytes from its place on, a percent escape's digits
+as the bytes after the `%`, windows of two tokens for `WITHOUT ROWID`, a
+`starts_with` for a comment's opening and a doubled quote, the bytes after
+a place for a digit after `_` and a cast's type, and a page's usable part
+named once (`Pager::open`). Others that read as well were taken back, as
+they moved the code: `[at..]`'s first chunk for the stream's `u64_at`, 2
+instructions more a call and in `decode`; for the SQLite page's `be16`
+and `be32`, a cell's payload and an overflow page's part (`Walk::next`
+laid out anew, the chain no longer inlined into it); for a record's
+integer, float, text and blob (`record` 16 more, an integer one more
+each); `[len_at..][..4]` for a message's length (`send_query` 13 more);
+the times a node's `W` carries as `step_by(8)`, and in a `let`, which
+moved `node_archive`'s `receive` 13 and then 5; and in the `CREATE TABLE`
+text a slice pattern for a name's quotes, windows for `PRIMARY KEY`, the
+tokens from a place on for a column's constraints, a `starts_with` for a
+name's doubled quote and the bytes after a place in the tokens
+(`Table::new` 54 more, `tokens` 40). As it is, fennec-http is main's instruction for
+instruction on x86_64 (`cargo rustc --release --lib --target
+x86_64-apple-darwin -- --emit asm`, both trees, labels and symbols'
+hashes blanked: 3 068 functions alike), fennec-import differs in
+`Pager::open`'s order alone and in five functions of the text's reading,
+each fewer (`without_rowid` 9, `strip_comments` 5, `tokens` 5, `cast` 3,
+`number` 2), and fennec-wire in `query` (11 fewer) and the escapes'
+`decode` (7). Each refusal is the sum's:
 `a_value_past_its_record_is_refused` (a text of (2^63 - 13) / 2 bytes, a
 float and an integer cut short) and
 `a_cell_or_a_column_past_the_body_is_an_error` (a `DataRow`'s cell of

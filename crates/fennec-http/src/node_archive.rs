@@ -869,6 +869,10 @@ impl<R: BufRead> Receiver<R> {
                     image,
                 }
             }
+            // The arm's one sum, its times' places: `i` is below `n`, and
+            // `16 + 8 * n` the body holds, tested before them. Taken into a
+            // `let`, the struct moved the function's stack slots.
+            #[allow(clippy::arithmetic_side_effects)]
             b'W' => {
                 let (name, at) = named(&body)?;
                 let w = &body[at..];
@@ -884,10 +888,7 @@ impl<R: BufRead> Receiver<R> {
                 NodeMessage::Writes {
                     name,
                     first: u64_at(w, 0),
-                    times: (16..records_at)
-                        .step_by(8)
-                        .map(|at| u64_at(w, at))
-                        .collect(),
+                    times: (0..n).map(|i| u64_at(w, 16 + 8 * i)).collect(),
                     records: w[records_at..].to_vec(),
                 }
             }
@@ -900,10 +901,9 @@ impl<R: BufRead> Receiver<R> {
             }
             b'G' => {
                 let (name, at) = named(&body)?;
-                let when = body
-                    .get(at..)
-                    .and_then(|b| b.first_chunk())
-                    .map(|t| u64::from_le_bytes(*t));
+                // Past a name's length byte and the name: 256 at most.
+                #[allow(clippy::arithmetic_side_effects)]
+                let when = body.get(at..at + 8).map(|_| u64_at(&body, at));
                 NodeMessage::Gone(name, when)
             }
             b'K' => NodeMessage::Alive,

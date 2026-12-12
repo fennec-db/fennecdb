@@ -73,27 +73,34 @@ fn varint(b: &[u8], pos: &mut usize) -> Result<i64> {
     unreachable!()
 }
 
+// A place in a page, 2^16 bytes at most, and a header's 100 and its
+// pointers past it: every caller's. Read as the bytes from `at` on, with no
+// sum, the walk's code moved on x86_64 (docs/design/conventions.md#arithmetic).
+#[allow(clippy::arithmetic_side_effects)]
 fn be16(b: &[u8], at: usize) -> Result<usize> {
     let s = b
-        .get(at..)
-        .and_then(|s| s.first_chunk())
+        .get(at..at + 2)
         .ok_or_else(|| corrupt("the page is shorter than expected"))?;
-    Ok(u16::from_be_bytes(*s) as usize)
+    Ok(u16::from_be_bytes([s[0], s[1]]) as usize)
 }
 
+// As `be16`'s.
+#[allow(clippy::arithmetic_side_effects)]
 fn be32(b: &[u8], at: usize) -> Result<u32> {
     let s = b
-        .get(at..)
-        .and_then(|s| s.first_chunk())
+        .get(at..at + 4)
         .ok_or_else(|| corrupt("the page is shorter than expected"))?;
-    Ok(u32::from_be_bytes(*s))
+    Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 /// An n-byte signed big-endian integer.
 fn be_int(b: &[u8], pos: &mut usize, n: usize) -> Result<i64> {
+    // `n` is 8 at most, and `pos` a place in the record, which only steps
+    // past bytes it holds. Read as the bytes from `pos` on, with no sum, a
+    // record's integer took an instruction more on x86_64.
+    #[allow(clippy::arithmetic_side_effects)]
     let s = b
-        .get(*pos..)
-        .and_then(|s| s.get(..n))
+        .get(*pos..*pos + n)
         .ok_or_else(|| corrupt("truncated record body"))?;
     // Past the `n` bytes just read: at most the slice's length.
     #[allow(clippy::arithmetic_side_effects)]
@@ -305,15 +312,20 @@ impl Pager {
         self.held_to_file(total)?;
         let total = total as usize;
         let local = self.local_len(total);
-        let short = || corrupt("the cell payload does not fit the page");
-        let cell = page.get(at..).ok_or_else(short)?;
-        let head = cell.get(..local).ok_or_else(short)?;
+        // A place in the page and the payload's part in it, each 2^16 at
+        // most.
+        #[allow(clippy::arithmetic_side_effects)]
+        let head = page
+            .get(at..at + local)
+            .ok_or_else(|| corrupt("the cell payload does not fit the page"))?;
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(head);
         if local == total {
             return Ok(out);
         }
-        let first = be32(cell, local)?;
+        // The head's end, which the page holds: tested above.
+        #[allow(clippy::arithmetic_side_effects)]
+        let first = be32(page, at + local)?;
         let mut spare = std::mem::take(&mut self.spare);
         let chained = self.chain(reached, &mut spare, &mut out, first, total);
         self.spare = spare;
@@ -344,7 +356,10 @@ impl Pager {
             // `out` is short of `total`, tested above.
             #[allow(clippy::arithmetic_side_effects)]
             let take = (total - out.len()).min(per_page);
-            out.extend_from_slice(&spare[4..][..take]);
+            // `take` is at most a page's usable part less 4.
+            #[allow(clippy::arithmetic_side_effects)]
+            let taken = &spare[4..4 + take];
+            out.extend_from_slice(taken);
             next = be32(spare, 0)?;
         }
         if next != 0 {
@@ -692,16 +707,19 @@ fn value(
         5 => Value::Int(be_int(b, pos, 6)?),
         6 => Value::Int(be_int(b, pos, 8)?),
         7 => {
+            // `pos` is a place in the record, as in `be_int`.
+            #[allow(clippy::arithmetic_side_effects)]
             let s = b
-                .get(*pos..)
-                .and_then(|s| s.first_chunk())
+                .get(*pos..*pos + 8)
                 .ok_or_else(|| corrupt("the float body is short"))?;
             // Past the 8 bytes just read: at most the slice's length.
             #[allow(clippy::arithmetic_side_effects)]
             {
                 *pos += 8;
             }
-            Value::Float(f64::from_be_bytes(*s))
+            Value::Float(f64::from_be_bytes([
+                s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+            ]))
         }
         8 => Value::Int(0),
         9 => Value::Int(1),
@@ -710,9 +728,12 @@ fn value(
             // 12 at least, the guard.
             #[allow(clippy::arithmetic_side_effects)]
             let len = ((n - 12) / 2) as usize;
+            // `pos` is a place in the record, at most `isize::MAX`, and
+            // `len` below 2^62: below 2^64 in the 64-bit builds the import
+            // ships in, where `as usize` keeps every bit.
+            #[allow(clippy::arithmetic_side_effects)]
             let s = b
-                .get(*pos..)
-                .and_then(|s| s.get(..len))
+                .get(*pos..*pos + len)
                 .ok_or_else(|| corrupt("the value body is short"))?;
             // Past the `len` bytes just read: at most the slice's length.
             #[allow(clippy::arithmetic_side_effects)]
@@ -930,12 +951,14 @@ fn parse_create(sql: &str) -> Result<Vec<Decl>> {
             if d.unnamed {
                 // A place in a `Vec`: below `isize::MAX`.
                 #[allow(clippy::arithmetic_side_effects)]
-                let place = i + 1;
-                let given = format!("column{place}");
+                let given = format!("column{}", i + 1);
+                // As above.
+                #[allow(clippy::arithmetic_side_effects)]
                 if named.contains(&given) {
                     return Err(corrupt(format!(
-                        "column {place} has an empty name, and `{given}`, the name it would be \
-                         given, is another column's: rename one in SQLite first"
+                        "column {} has an empty name, and `{given}`, the name it would be \
+                         given, is another column's: rename one in SQLite first",
+                        i + 1
                     )));
                 }
                 d.name = given;
@@ -1162,13 +1185,16 @@ fn first_word(s: &str) -> &str {
 fn unquote(s: &str) -> String {
     let s = s.trim();
     let b = s.as_bytes();
-    if let &[open, .., close] = b {
+    if b.len() >= 2 {
+        // Two bytes long at least, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
+        let (open, close) = (b[0], b[b.len() - 1]);
         let pair = matches!(
             (open, close),
             (b'"', b'"') | (b'\'', b'\'') | (b'`', b'`') | (b'[', b']')
         );
         if pair {
-            // Two bytes long at least, the pattern's.
+            // As above.
             #[allow(clippy::arithmetic_side_effects)]
             let inner = &s[1..s.len() - 1];
             // A quote is escaped by doubling it in SQL.
@@ -1204,7 +1230,10 @@ fn take_name(s: &str) -> (String, bool, &str) {
             while i < b.len() {
                 if b[i] == q {
                     // A doubled quote: an escape, keep going.
-                    if q != b']' && b[i..].starts_with(&[q, q]) {
+                    // `i` is below the length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let doubled = q != b']' && i + 1 < b.len() && b[i + 1] == q;
+                    if doubled {
                         // Past the two quotes just read: at most the length.
                         #[allow(clippy::arithmetic_side_effects)]
                         {
@@ -1212,7 +1241,11 @@ fn take_name(s: &str) -> (String, bool, &str) {
                         }
                         continue;
                     }
-                    return (unquote(&s[..=i]), true, &s[i..][1..]);
+                    let name = unquote(&s[..=i]);
+                    // Past the quote just read: at most the length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let rest = &s[i + 1..];
+                    return (name, true, rest);
                 }
                 // Past the byte just read: at most the length.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -1327,7 +1360,10 @@ fn tokens(s: &str) -> Vec<Tok<'_>> {
                 out.push(Tok::Quoted(unquote(&s[i..end])));
                 i = end;
             }
-            'x' | 'X' if b[i..].get(1) == Some(&b'\'') => {
+            // The guard's `i + 1`: `i` is below the length. The arm's sums
+            // are said each where it is.
+            #[allow(clippy::arithmetic_side_effects)]
+            'x' | 'X' if b.get(i + 1) == Some(&b'\'') => {
                 // The quote the guard found: below the length.
                 #[allow(clippy::arithmetic_side_effects)]
                 let end = quoted_end(b, i + 1);
@@ -1357,7 +1393,10 @@ fn tokens(s: &str) -> Vec<Tok<'_>> {
                     }
                 }
                 None => {
-                    out.push(Tok::Group(&s[i..][1..]));
+                    // Past the `(` just read: at most the length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let rest = &s[i + 1..];
+                    out.push(Tok::Group(rest));
                     i = s.len();
                 }
             },
@@ -1438,34 +1477,36 @@ struct Constraints {
 fn constraints(tail: &str, aff: Affinity) -> Constraints {
     let t = tokens(tail);
     let mut c = Constraints::default();
+    // In each `if` below, `k` is below `t`'s length, a `Vec`'s: `k + 2` is
+    // below `usize::MAX`, and `k - 1` is taken where `k` is above 0.
     for k in 0..t.len() {
-        // The tokens from `k` on, and the one before it.
-        let (before, at) = (t[..k].last(), &t[k..]);
-        if word(at, 0, "PRIMARY") && word(at, 1, "KEY") {
+        #[allow(clippy::arithmetic_side_effects)]
+        if word(&t, k, "PRIMARY") && word(&t, k + 1, "KEY") {
             c.primary_key = true;
-            c.descending = word(at, 2, "DESC");
+            c.descending = word(&t, k + 2, "DESC");
         }
-        if word(at, 0, "COLLATE") {
+        #[allow(clippy::arithmetic_side_effects)]
+        if word(&t, k, "COLLATE") {
             // The last `COLLATE` is the one SQLite keeps.
-            c.nocase = match at.get(1) {
+            c.nocase = match t.get(k + 1) {
                 Some(Tok::Word(n)) => n.eq_ignore_ascii_case("NOCASE"),
                 Some(Tok::Quoted(n)) => n.eq_ignore_ascii_case("NOCASE"),
                 _ => false,
             };
         }
-        if word(at, 0, "AS") && matches!(at.get(1), Some(Tok::Group(_))) {
+        #[allow(clippy::arithmetic_side_effects)]
+        if word(&t, k, "AS") && matches!(t.get(k + 1), Some(Tok::Group(_))) {
             // `VIRTUAL` unless it says `STORED`, SQLite's default.
-            c.generated = Some(if word(at, 2, "STORED") {
+            c.generated = Some(if word(&t, k + 2, "STORED") {
                 Generated::Stored
             } else {
                 Generated::Virtual
             });
         }
         // Not a foreign key's `ON DELETE SET DEFAULT`.
-        if word(at, 0, "DEFAULT")
-            && !matches!(before, Some(Tok::Word(x)) if x.eq_ignore_ascii_case("SET"))
-        {
-            c.default = Some(default_of(&at[1..], aff));
+        #[allow(clippy::arithmetic_side_effects)]
+        if word(&t, k, "DEFAULT") && !(k > 0 && word(&t, k - 1, "SET")) {
+            c.default = Some(default_of(&t[k + 1..], aff));
         }
     }
     c
@@ -1476,10 +1517,12 @@ fn constraints(tail: &str, aff: Affinity) -> Constraints {
 /// `CONSTRAINT`'s name or not.
 fn table_primary_key(part: &str) -> Option<String> {
     let t = tokens(part);
-    let k = t
-        .windows(2)
-        .position(|w| word(w, 0, "PRIMARY") && word(w, 1, "KEY"))?;
-    let Some(Tok::Group(cols)) = t[k..].get(2) else {
+    // `k` is below `t`'s length, a `Vec`'s.
+    #[allow(clippy::arithmetic_side_effects)]
+    let k = (0..t.len()).find(|&k| word(&t, k, "PRIMARY") && word(&t, k + 1, "KEY"))?;
+    // As above.
+    #[allow(clippy::arithmetic_side_effects)]
+    let Some(Tok::Group(cols)) = t.get(k + 2) else {
         return None;
     };
     let mut cols = split_top(cols);
@@ -1524,7 +1567,9 @@ fn default_of(t: &[Tok], aff: Affinity) -> Absent {
 fn written(t: &[Tok]) -> String {
     let mut out = String::new();
     for (k, x) in t.iter().enumerate() {
-        if k > 0 && !matches!(t[..k].last(), Some(Tok::Mark('+' | '-'))) {
+        // `k` is above 0, tested first.
+        #[allow(clippy::arithmetic_side_effects)]
+        if k > 0 && !matches!(t[k - 1], Tok::Mark('+' | '-')) {
             out.push(' ');
         }
         match x {
@@ -2527,8 +2572,8 @@ mod tests {
 
     /// A value whose serial type declares more bytes than its record holds
     /// -- a text of (2^63 - 13) / 2 bytes, a float or an integer cut short
-    /// -- is refused as damage: its place is read with no sum, and the
-    /// record's bytes are what it is held to.
+    /// -- is refused as damage: the record's bytes are what it is held to,
+    /// its place and length summed below 2^64.
     #[test]
     fn a_value_past_its_record_is_refused() {
         let short = |payload: &[u8]| {
