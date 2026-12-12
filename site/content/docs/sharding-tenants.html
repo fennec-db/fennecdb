@@ -88,7 +88,7 @@ writes are asked to retry for the moment the copy takes.</p>
 
 <pre data-lang="bash">curl -X POST localhost:8090/_shard/tenants/acme/move -H 'Authorization: Bearer root' \
      -d '{"to":"n2"}'
-# {"tenant":"acme","from":"n1","to":"n2","bytes":58685634,"ms":267,"source_removed":true}</pre>
+# {"tenant":"acme","from":"n1","to":"n2","bytes":58685634,"ms":267,"compared":true,"source_removed":true}</pre>
 
 <ul>
   <li><b>Writes during a move</b> get 503 with <code>Retry-After: 1</code>,
@@ -96,6 +96,13 @@ writes are asked to retry for the moment the copy takes.</p>
     waits out (<a href="sync.html#refusals-retries-and-offline">Sync</a>).</li>
   <li><b>Subscribers reconnect</b> and, if they were caught up, carry on
     without a reseed.</li>
+  <li><b>The two copies are compared</b> before the router points at the
+    target: each collection's rows and <a href="replication.html#comparing-copies">digest</a>,
+    at the same change. A target that holds anything else fails the move
+    (502), both digests named, and the tenant stays where it was.
+    <code>"compared": false</code> says a node too old to answer the
+    comparison (0.2.0, during an upgrade) took part, and the move went on
+    as before.</li>
   <li><b>A failed move</b> puts everything back on the source.</li>
 </ul>
 
@@ -111,6 +118,17 @@ writes are asked to retry for the moment the copy takes.</p>
     in memory: a tenant larger than a node's memory moves, up to the 1 GiB
     an image may be. The target puts it in place only once it is
     whole.</li>
+  <li>The router asks the source and the target what they hold
+    (<code>GET /_admin/tenants/&lt;t&gt;/digest</code>, both at once) and
+    compares them: the same change, the same rows and digest in every
+    collection. Each node reads every document of its copy for it, with no
+    lock held — about 0.1 s for 100 000 rows of half a kilobyte, which
+    writes wait out as they wait out the copy. Each answer is waited for
+    <code>--upstream-timeout</code> and as long as the image takes to read
+    at 32 MiB a second more (32 s for a 1 GiB image), so a large tenant
+    read off a cold disk is not cut off. A difference takes the
+    target's copy back and thaws the source, as any failure before the
+    flip does.</li>
   <li>The directory points the tenant at the target, in one statement.</li>
   <li>The source copy is deleted — once every <a href="sharding-failover.html#standby-router">standby
     router</a> keeping up has been sent the new placement, a second at most,

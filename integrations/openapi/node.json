@@ -1647,6 +1647,52 @@
     }
    }
   },
+  "/_admin/tenants/{tenant}/digest": {
+   "parameters": [
+    {
+     "$ref": "#/components/parameters/tenant"
+    }
+   ],
+   "get": {
+    "operationId": "adminDigest",
+    "tags": [
+     "Admin"
+    ],
+    "summary": "What a tenant holds, summed: each collection's rows and digest, at its change",
+    "x-fennec-flag": "--admin-token",
+    "security": [
+     {
+      "admin": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{version, lineage, seq, collections: {<collection>: {rows, digest}}}",
+      "headers": {
+       "X-Request-Id": {
+        "$ref": "#/components/headers/RequestId"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
+     },
+     "default": {
+      "$ref": "#/components/responses/Refused"
+     }
+    }
+   }
+  },
   "/_admin/tenants/{tenant}/promote": {
    "parameters": [
     {

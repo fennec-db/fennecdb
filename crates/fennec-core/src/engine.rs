@@ -27,6 +27,10 @@ mod aggregate;
 mod bucket;
 pub use bucket::Bucket;
 #[cfg(not(target_arch = "wasm32"))]
+mod digest;
+#[cfg(not(target_arch = "wasm32"))]
+pub use digest::Digest;
+#[cfg(not(target_arch = "wasm32"))]
 mod garbage;
 #[cfg(not(target_arch = "wasm32"))]
 mod handover;

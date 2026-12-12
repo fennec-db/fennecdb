@@ -6617,6 +6617,21 @@ impl Router {
         }
         let installed = expect(installed, 201, to).map_err(thaw)?;
         let target = instances_at(&fields_of(&installed));
+        // The two copies compared before anything points at the target: the
+        // install took its image whole, record by record, and still says
+        // nothing of the rows it reads from it.
+        let compared = match self.compared(tenant, (from.as_str(), &src), (to, &dst), bytes) {
+            Ok(compared) => compared,
+            Err(why) => {
+                self.take_back(
+                    tenant,
+                    to,
+                    "a move undone, its copy not its source's",
+                    &target,
+                );
+                return Err(thaw(why));
+            }
+        };
         // Its quota goes with it, before the directory points there: the
         // first write the target takes is held to it.
         if let Some(w) = self.send_quota(tenant, to) {
@@ -6761,17 +6776,224 @@ impl Router {
         Ok(Response::json(
             200,
             format!(
-                "{{\"tenant\":{},\"from\":{},\"to\":{}{},\"bytes\":{},\"ms\":{},\"source_removed\":{}{}}}",
+                "{{\"tenant\":{},\"from\":{},\"to\":{}{},\"bytes\":{},\"ms\":{},\"compared\":{},\
+                 \"source_removed\":{}{}}}",
                 quote(tenant),
                 quote(&from),
                 quote(to),
                 region_field(&dst.region),
                 bytes,
                 started.elapsed().as_millis(),
+                compared,
                 !left,
                 replica_field(&own)
             ),
         ))
+    }
+}
+
+impl Router {
+    /// A move's two copies compared before its flip: the source, frozen, and
+    /// the target its install made, each asked what it holds
+    /// (`GET /_admin/tenants/<t>/digest`, `fennec_http::digest`), both at
+    /// once. `true` where they hold the same rows at the same change, of
+    /// the source's lineage where it has one -- an image of none takes a
+    /// lineage of its own at its open on a node keeping replicas, which
+    /// says nothing of its rows. `false`, the move going on as it went
+    /// before the route, where either node predates it (404, `no such
+    /// admin endpoint`, as 0.2.0 answers a path it does not know) or the
+    /// two hash a row two ways (`version`): routers upgrade before nodes,
+    /// so a fleet half upgraded moves its tenants as before. Any other
+    /// answer, and two copies that differ, fail the move before anything
+    /// points at the target, both digests named, for the caller to undo it
+    /// as a failed install is undone. Each answer is waited for past the
+    /// pool's timeout as long as an `image` of that many bytes may take to
+    /// walk ([`digest_wait`]).
+    fn compared(
+        &self,
+        tenant: &str,
+        from: (&str, &Node),
+        to: (&str, &Node),
+        image: u64,
+    ) -> Outcome<bool> {
+        let path = format!("/_admin/tenants/{tenant}/digest");
+        let held = digest_wait(image);
+        let ask = |n: &Node| -> std::io::Result<(u16, Vec<u8>)> {
+            let bearer = format!("Bearer {}", n.token.as_str());
+            let asked = [("Authorization", bearer.as_str())];
+            let none = upstream::Flying::NONE;
+            let a = (self.pool).send_held(&n.addr, "GET", &path, &asked, b"", held, None, none)?;
+            let status = a.status;
+            Ok((status, a.read_body(&self.pool, false)?))
+        };
+        let started = Instant::now();
+        // The target asked on a thread of its own while the source is asked
+        // here, each walking its own copy; one that cannot be made, asked
+        // after.
+        let (source, target) = std::thread::scope(|s| {
+            let there = std::thread::Builder::new().spawn_scoped(s, || ask(to.1));
+            let here = ask(from.1);
+            let there = match there {
+                Ok(t) => t
+                    .join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("its call panicked"))),
+                Err(_) => ask(to.1),
+            };
+            (here, there)
+        });
+        let (Some(source), Some(target)) = (held_in(source, from.0)?, held_in(target, to.0)?)
+        else {
+            fennec_http::log!(
+                "tenant `{tenant}`'s copies on `{}` and `{}` not compared: a node predates \
+                 /_admin/tenants/<t>/digest",
+                from.0,
+                to.0
+            );
+            return Ok(false);
+        };
+        if source.version != target.version {
+            fennec_http::log!(
+                "tenant `{tenant}`'s copies on `{}` and `{}` not compared: their digests are of \
+                 versions {} and {}",
+                from.0,
+                to.0,
+                source.version,
+                target.version
+            );
+            return Ok(false);
+        }
+        let mut differ = Vec::new();
+        if source.lineage.is_some() && source.lineage != target.lineage {
+            differ.push(format!(
+                "lineage {} on `{}`, {} on `{}`",
+                source.lineage.as_deref().unwrap_or("none"),
+                from.0,
+                target.lineage.as_deref().unwrap_or("none"),
+                to.0
+            ));
+        }
+        if source.seq != target.seq {
+            differ.push(format!(
+                "change {} on `{}`, {} on `{}`",
+                source.seq, from.0, target.seq, to.0
+            ));
+        }
+        let names: std::collections::BTreeSet<&str> = (source.collections.iter())
+            .chain(&target.collections)
+            .map(|(c, _)| c.as_str())
+            .collect();
+        let of = |h: &Held, c: &str| {
+            (h.collections.iter())
+                .find_map(|(n, d)| (n == c).then(|| d.clone()))
+                .unwrap_or_else(|| "no such collection".into())
+        };
+        for c in names {
+            let (here, there) = (of(&source, c), of(&target, c));
+            if here != there {
+                differ.push(format!(
+                    "`{c}`: {here} on `{}`, {there} on `{}`",
+                    from.0, to.0
+                ));
+            }
+        }
+        if differ.is_empty() {
+            fennec_http::log!(
+                "tenant `{tenant}`'s copies on `{}` and `{}` hold the same rows at change {}, \
+                 compared in {} ms",
+                from.0,
+                to.0,
+                source.seq,
+                started.elapsed().as_millis()
+            );
+            return Ok(true);
+        }
+        let why = format!(
+            "tenant `{tenant}`'s copy on `{}` does not hold what its source on `{}` does: {}",
+            to.0,
+            from.0,
+            differ.join("; ")
+        );
+        fennec_http::log!("{why}: the move is undone");
+        Err(Fail(502, why))
+    }
+}
+
+/// The rate a copy's digest is waited for at the least, in bytes of the
+/// image a second. A node writes nothing of its answer until its walk is
+/// done, and the walk reads every row of the copy: bounded by the pool's
+/// timeout alone (`--upstream-timeout`, the deploy kit's 10 s), the walk
+/// of a 1 GiB image -- the most an install takes (`max_import`) -- read
+/// cold off a cloud volume's baseline 125 MiB a second would take 8 of
+/// those 10 s, and a node under load past them failed every move of its
+/// tenant. 32 MiB a second, a seventeenth of the walk's 560 MB over a file
+/// in the page cache and a quarter of that volume's, waits 32 s more for
+/// such an image: what a node that hangs holds the frozen source past the
+/// timeout.
+const DIGEST_WALKED: u64 = 32 << 20;
+
+/// How much longer than the pool's timeout a move waits for each copy's
+/// digest of an image of `bytes` ([`DIGEST_WALKED`]).
+fn digest_wait(bytes: u64) -> Duration {
+    Duration::from_secs(bytes.div_ceil(DIGEST_WALKED))
+}
+
+/// What a node said a copy of a tenant holds ([`Router::compared`]).
+#[derive(Debug, PartialEq)]
+struct Held {
+    /// How its rows were hashed (`fennec_http::digest::VERSION`).
+    version: i64,
+    lineage: Option<String>,
+    seq: i64,
+    /// Each collection's rows and digest, as `<rows> rows, digest <hex>`.
+    collections: Vec<(String, String)>,
+}
+
+/// `answer`, a node's to `GET /_admin/tenants/<t>/digest`: `None` from a
+/// node that predates the route, which answers any path below `/_admin/`
+/// it does not know 404, `no such admin endpoint`; a refusal or an answer
+/// holding no digest the move's failure.
+fn held_in(answer: std::io::Result<(u16, Vec<u8>)>, node: &str) -> Outcome<Option<Held>> {
+    if let Ok((404, body)) = &answer {
+        if words(body).contains("no such admin endpoint") {
+            return Ok(None);
+        }
+    }
+    let body = expect(answer, 200, node)?;
+    let fields = fields_of(&body);
+    let at = |key: &str| fields.iter().find_map(|(k, v)| (k == key).then_some(v));
+    let int = |v: Option<&Value>| match v {
+        Some(Value::Int(i)) => Some(*i),
+        _ => None,
+    };
+    let collections = match at("collections") {
+        Some(Value::Object(cs)) => cs
+            .iter()
+            .map(|(name, v)| {
+                let Value::Object(f) = v else {
+                    return None;
+                };
+                let field = |key: &str| f.iter().find_map(|(k, v)| (k == key).then_some(v));
+                match (int(field("rows")), field("digest")) {
+                    (Some(rows), Some(Value::Text(d))) => {
+                        Some((name.clone(), format!("{rows} rows, digest {d}")))
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    match (int(at("version")), int(at("seq")), collections) {
+        (Some(version), Some(seq), Some(collections)) => Ok(Some(Held {
+            version,
+            lineage: text_at(&fields, "lineage").map(str::to_owned),
+            seq,
+            collections,
+        })),
+        _ => Err(Fail(
+            502,
+            format!("node `{node}` answered no digest: {}", words(&body)),
+        )),
     }
 }
 
@@ -7458,6 +7680,58 @@ fn write(d: &RwLock<Directory>) -> std::sync::RwLockWriteGuard<'_, Directory> {
 mod tests {
     use super::*;
 
+    /// A node's digest read as it answered it: a node from before the
+    /// route -- 0.2.0 answers any `/_admin/` path it does not know so -- is
+    /// none, the move going on uncompared; a tenant it does not hold, a
+    /// refusal or an answer with no digest in it fails the move.
+    #[test]
+    fn a_digest_is_read_and_a_node_from_before_it_is_none() {
+        let answer =
+            |status: u16, body: &str| held_in(Ok((status, body.as_bytes().to_vec())), "n2");
+        let old = answer(404, r#"{"error":"no such admin endpoint"}"#);
+        assert_eq!(old.map_err(|Fail(s, w)| (s, w)), Ok(None));
+        let held = answer(
+            200,
+            r#"{"version":1,"lineage":"0a0b0c0d","seq":12,"collections":{"notes":{"rows":2,"digest":"00ff00ff00ff00ff"},"none":{"rows":0,"digest":"0000000000000000"}}}"#,
+        );
+        let held = held.map_err(|Fail(s, w)| (s, w)).unwrap().unwrap();
+        assert_eq!(
+            held,
+            Held {
+                version: 1,
+                lineage: Some("0a0b0c0d".into()),
+                seq: 12,
+                // By name, as the parser keeps an object's keys.
+                collections: vec![
+                    ("none".into(), "0 rows, digest 0000000000000000".into()),
+                    ("notes".into(), "2 rows, digest 00ff00ff00ff00ff".into()),
+                ],
+            }
+        );
+        let none = answer(
+            200,
+            r#"{"version":1,"lineage":null,"seq":0,"collections":{}}"#,
+        );
+        assert!(matches!(none, Ok(Some(Held { lineage: None, .. }))));
+        for (status, body, want) in [
+            (404, r#"{"error":"no tenant `acme`"}"#, 404),
+            (401, r#"{"error":"invalid or missing admin token"}"#, 401),
+            (500, r#"{"error":"corrupt"}"#, 502),
+            (200, r#"{"version":1,"seq":3}"#, 502),
+            (
+                200,
+                r#"{"version":1,"seq":3,"collections":{"notes":{"rows":2}}}"#,
+                502,
+            ),
+        ] {
+            match answer(status, body) {
+                Err(Fail(s, _)) => assert_eq!(s, want, "{body}"),
+                Ok(h) => panic!("{body}: {h:?}"),
+            }
+        }
+        assert!(held_in(Err(std::io::Error::other("cut")), "n2").is_err());
+    }
+
     /// A promoted copy that says it was connected and nothing behind, but
     /// last heard from its primary longer ago than two keep-alives, is
     /// logged as losing what it was not sent: connected stays true until a
@@ -7898,6 +8172,75 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("another operation"), "{body}");
+    }
+
+    /// A node answering every request a connection sends it, `late` after
+    /// its head, with one digest of `acme` (`GET /_admin/tenants/acme/
+    /// digest`): its address.
+    fn digest_after(late: Duration) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut conn) = conn else { return };
+                std::thread::spawn(move || {
+                    let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+                    while let Ok(1) = std::io::Read::read(&mut conn, &mut byte) {
+                        head.push(byte[0]);
+                        if !head.ends_with(b"\r\n\r\n") {
+                            continue;
+                        }
+                        head.clear();
+                        std::thread::sleep(late);
+                        let body = r#"{"version":1,"lineage":null,"seq":3,"collections":{"notes":{"rows":2,"digest":"00ff00ff00ff00ff"}}}"#;
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if std::io::Write::write_all(&mut conn, answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    /// A copy's digest is waited for past the pool's timeout as long as
+    /// its image takes to walk at [`DIGEST_WALKED`]: a node writes nothing
+    /// of its answer until its walk is done, and bounded by the timeout
+    /// alone, a tenant whose walk took longer failed every move. An image
+    /// of no bytes is waited for as any call is.
+    #[test]
+    fn a_digest_is_waited_for_as_long_as_its_image_takes_to_walk() {
+        fennec_http::audit::set_delay(0);
+        let timeout = Duration::from_millis(300);
+        let cfg = Config {
+            addr: "127.0.0.1:0".into(),
+            upstream_timeout: timeout,
+            ..Config::default()
+        };
+        let r = Router::new(Directory::in_memory(), cfg);
+        // Both answer three timeouts after they are asked.
+        let node = |addr| directory::Node {
+            addr,
+            token: "adm".into(),
+            ..directory::Node::default()
+        };
+        let n1 = node(digest_after(timeout * 3));
+        let n2 = node(digest_after(timeout * 3));
+        let image = DIGEST_WALKED * 20;
+        assert_eq!(digest_wait(image), Duration::from_secs(20));
+        assert_eq!(digest_wait(DIGEST_WALKED + 1), Duration::from_secs(2));
+        let ok = r.compared("acme", ("n1", &n1), ("n2", &n2), image);
+        assert_eq!(ok.map_err(|Fail(s, w)| (s, w)), Ok(true));
+        match r.compared("acme", ("n1", &n1), ("n2", &n2), 0) {
+            Err(Fail(502, why)) => assert!(why.contains("did not answer"), "{why}"),
+            Err(Fail(s, why)) => panic!("{s}: {why}"),
+            Ok(c) => panic!("answered past the timeout: {c}"),
+        }
     }
 
     /// A node answering each look (`GET /_admin/tenants`) that it holds

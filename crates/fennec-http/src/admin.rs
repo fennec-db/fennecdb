@@ -22,6 +22,9 @@
 //! POST   /_admin/tenants/<t>/freeze    refuse writes, wait for the ones in
 //!                                      flight: {frozen, instance}
 //! POST   /_admin/tenants/<t>/thaw
+//! GET    /_admin/tenants/<t>/digest    {version, lineage, seq, collections:
+//!                                      {<c>: {rows, digest}}}: what the
+//!                                      tenant holds, summed ([`crate::digest`])
 //! GET    /_admin/tenants/<t>/file      the whole image (octet-stream)
 //! PUT    /_admin/tenants/<t>/file      install an image as a new tenant
 //!                                      {imported, lineage, instance}
@@ -397,6 +400,12 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 ),
             )
         }),
+        // What the tenant holds, summed (`crate::digest`): a router asks a
+        // move's source and target before its flip.
+        (Method::Get, ["tenants", t, "digest"]) => tenants
+            .get(t)
+            .and_then(|tenant| crate::digest::json(&tenant.db).map_err(|(s, w)| Refused(s, w)))
+            .map(|body| Response::json(200, body)),
         // A body with a length, on a tenant node, is read as it comes by
         // `import`; a chunked one is read whole first, to `max_import`.
         (Method::Put, ["tenants", t, "file"]) => {
