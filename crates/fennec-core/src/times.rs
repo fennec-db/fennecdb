@@ -180,6 +180,13 @@
 //! that loses power may lose either: a record whose entry it lost has no
 //! time, a gap, and its reader is sent an image or a 410 as before; an
 //! entry whose record it lost is one the next open cuts.
+//!
+//! A times file's bytes are counted with no sum that can wrap: every one is
+//! bounded by a check before it, said beside it -- a slot's place by the
+//! length its head was held to ([`Head::size`]) -- or checked
+//! (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -256,8 +263,11 @@ impl Mark {
         if self.end > len || self.end < 8 {
             return false;
         }
+        // 8 at least, tested above.
+        #[allow(clippy::arithmetic_side_effects)]
+        let at = self.end - 8;
         let mut b = [0u8; 8];
-        file.read_exact_at(&mut b, self.end - 8).is_ok() && u64::from_le_bytes(b) == self.tail
+        file.read_exact_at(&mut b, at).is_ok() && u64::from_le_bytes(b) == self.tail
     }
 
     /// The file `len` bytes long, as it stands.
@@ -269,6 +279,8 @@ impl Mark {
             ));
         }
         let mut b = [0u8; 8];
+        // 8 at least, refused below that above.
+        #[allow(clippy::arithmetic_side_effects)]
         file.read_exact_at(&mut b, len - 8)?;
         Ok(Mark {
             end: len,
@@ -283,8 +295,12 @@ impl Mark {
 #[inline]
 pub fn tail_after(tail: u64, bytes: &[u8]) -> u64 {
     match bytes.len() {
+        // The last 8 of 8 or more.
+        #[allow(clippy::arithmetic_side_effects)]
         n if n >= 8 => u64::from_le_bytes(bytes[n - 8..].try_into().unwrap()),
         0 => tail,
+        // 1 to 7, by the arms above: shifts of 8 to 56 bits.
+        #[allow(clippy::arithmetic_side_effects)]
         n => (tail >> (8 * n)) | (tail_of_short(bytes) << (8 * (8 - n))),
     }
 }
@@ -443,8 +459,12 @@ impl Head {
         b[72..80].copy_from_slice(&self.base.to_le_bytes());
         b[80..88].copy_from_slice(&lives.floor.to_le_bytes());
         b[88..96].copy_from_slice(&(lives.of.len() as u64).to_le_bytes());
+        // `at` steps by 16 below `HINT`, which is `LIVES_AT` and 16 bytes a
+        // life: 16 past it is `HINT` at most.
         for (life, at) in lives.of.iter().zip((LIVES_AT..HINT).step_by(16)) {
+            #[allow(clippy::arithmetic_side_effects)]
             b[at..at + 8].copy_from_slice(&life.0.to_le_bytes());
+            #[allow(clippy::arithmetic_side_effects)]
             b[at + 8..at + 16].copy_from_slice(&life.1.to_le_bytes());
         }
         let crc = head_crc(&b);
@@ -457,7 +477,11 @@ impl Head {
     /// order, the last the base's. Or none.
     fn read(b: &[u8]) -> Option<(Head, Lives)> {
         let b = b.get(..HINT)?;
+        // Each asked for a place of the head's words, under `HINT`: given
+        // below, or a life's (`count` below).
+        #[allow(clippy::arithmetic_side_effects)]
         let word = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        #[allow(clippy::arithmetic_side_effects)]
         let half = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         if &b[..8] != MAGIC || half(8) != VERSION || half(60) != head_crc(b) || word(24) == 0 {
             return None;
@@ -475,6 +499,9 @@ impl Head {
             base: word(72),
         };
         let count = usize::try_from(word(88)).ok().filter(|n| *n <= LIVES)?;
+        // `LIVES` lives at most, which end at `HINT`: each life's two words
+        // are in the head.
+        #[allow(clippy::arithmetic_side_effects)]
         let of: Vec<(u64, u64)> = (LIVES_AT..LIVES_AT + 16 * count)
             .step_by(16)
             .map(|at| (word(at), word(at + 8)))
@@ -554,7 +581,9 @@ impl Entry {
             self.mark.tail,
             check(generation, self),
         ];
+        // `i` under 7: its word within the slot's 56 bytes.
         for (i, w) in words.iter().enumerate() {
+            #[allow(clippy::arithmetic_side_effects)]
             b[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
         }
         b
@@ -575,8 +604,9 @@ trait Words {
 impl Words for [u8] {
     const LIVE: bool = false;
     fn word(&self, at: usize) -> u64 {
-        self.get(at..at + 8)
-            .map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()))
+        self.get(at..)
+            .and_then(|b| b.first_chunk::<8>())
+            .map_or(0, |b| u64::from_le_bytes(*b))
     }
 }
 
@@ -635,7 +665,11 @@ impl Map {
 
     fn bytes(&self, at: usize, n: usize) -> Vec<u8> {
         let mut out = Vec::with_capacity(n);
-        for w in (at..at + n).step_by(8) {
+        // The head, asked for alone (`HINT` bytes from 0): in every mapping,
+        // each at least a head long.
+        #[allow(clippy::arithmetic_side_effects)]
+        let end = at + n;
+        for w in (at..end).step_by(8) {
             out.extend_from_slice(&self.word(w).to_le_bytes());
         }
         out.truncate(n);
@@ -647,6 +681,9 @@ impl Map {
 #[allow(unsafe_code)]
 impl Words for Map {
     const LIVE: bool = true;
+    // Its one sum: a word of a slot or of the head, under the mapping's
+    // length ([`slot_at`], [`Map::bytes`]), which `isize::MAX` bounds.
+    #[allow(clippy::arithmetic_side_effects)]
     fn word(&self, at: usize) -> u64 {
         assert!(at.is_multiple_of(8) && at + 8 <= self.len);
         // SAFETY: in bounds and aligned (the mapping is page-aligned), live
@@ -686,12 +723,19 @@ impl Drop for Map {
     }
 }
 
+/// Every head's `slots` is 1 at least, and `HEAD + slots * SLOT` fits: the
+/// file's length, which a head read is held to ([`Head::size`]) and a
+/// writer's was checked as it was made ([`Writer::opened`]).
+#[allow(clippy::arithmetic_side_effects)]
 fn slot_at(n: u64, slots: u64) -> usize {
     HEAD + (n % slots) as usize * SLOT
 }
 
 /// The words of the slot at byte `at`, and its check word.
 fn words_at<W: Words + ?Sized>(map: &W, at: usize) -> (Entry, u64) {
+    // A slot's place ([`slot_at`]): its 56 bytes are in the file, each word
+    // 8 to 48 past it.
+    #[allow(clippy::arithmetic_side_effects)]
     let e = Entry {
         n: map.word(at),
         last: map.word(at + 8),
@@ -702,7 +746,9 @@ fn words_at<W: Words + ?Sized>(map: &W, at: usize) -> (Entry, u64) {
             tail: map.word(at + 40),
         },
     };
-    (e, map.word(at + 48))
+    #[allow(clippy::arithmetic_side_effects)]
+    let check = map.word(at + 48);
+    (e, check)
 }
 
 /// Whether `e` counts under `head`: of the one epoch that counts at its
@@ -724,6 +770,8 @@ fn counts(head: &Head, lives: &Lives, e: &Entry) -> bool {
 fn read_slot<W: Words + ?Sized>(map: &W, head: &Head, lives: &Lives, n: u64) -> Option<Entry> {
     let at = slot_at(n, head.slots);
     for round in 0..64 {
+        // The slot's last word, in the file ([`words_at`]).
+        #[allow(clippy::arithmetic_side_effects)]
         let c1 = map.word(at + 48);
         let (e, c2) = words_at(map, at);
         if c1 == c2 && (e.n != n || c1 == 0) {
@@ -754,6 +802,8 @@ fn newest<W: Words + ?Sized>(map: &W, head: &Head, lives: &Lives) -> Option<Entr
         // for once.
         (0..head.slots)
             .filter_map(|i| {
+                // A slot of the head's, in the file ([`slot_at`]).
+                #[allow(clippy::arithmetic_side_effects)]
                 let at = HEAD + i as usize * SLOT;
                 read_slot(map, head, lives, map.word(at))
             })
@@ -844,6 +894,8 @@ impl Writes {
         if self.more.is_empty() {
             write_runs(&self.file, &self.two[..self.held], &mut [0; 2 * SLOT])?;
         } else {
+            // A `Vec` of 64-byte slots: 56 bytes a slot are under `isize::MAX`.
+            #[allow(clippy::arithmetic_side_effects)]
             write_runs(&self.file, &self.more, &mut vec![0; self.more.len() * SLOT])?;
         }
         if let Some(n) = self.hint {
@@ -860,7 +912,8 @@ impl Writes {
         Arc::ptr_eq(&self.file, &w.file)
     }
 
-    /// How many entries it holds.
+    /// How many entries it holds: two at most, or a `Vec`'s length.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn len(&self) -> usize {
         self.held + self.more.len()
     }
@@ -894,6 +947,8 @@ pub fn synced_here() -> u64 {
 /// Its error is the open's: it ends the times and nothing asks again, a
 /// second fsync answering for pages the kernel let go of at the first.
 fn synced(file: &File) -> io::Result<()> {
+    // One an fsync: no thread runs 2^64.
+    #[allow(clippy::arithmetic_side_effects)]
     SYNCED_HERE.with(|n| n.set(n.get() + 1));
     #[cfg(test)]
     if tests::sync_fails() {
@@ -914,6 +969,8 @@ fn synced(file: &File) -> io::Result<()> {
 /// never under the database's lock. A history of the crash model, whose
 /// disk holds one file from its start, takes it in the device's place.
 fn dir_synced(path: &Path) -> io::Result<()> {
+    // One a sync, as `synced` counts.
+    #[allow(clippy::arithmetic_side_effects)]
     SYNCED_HERE.with(|n| n.set(n.get() + 1));
     #[cfg(test)]
     if tests::sync_fails() {
@@ -974,7 +1031,11 @@ pub fn remove_durably(db: &Path) -> io::Result<bool> {
 fn write_runs(file: &File, entries: &[Slot], run: &mut [u8]) -> io::Result<()> {
     let (mut at, mut len) = (0, 0);
     for (place, bytes) in entries {
-        if len > 0 && *place != at + len as u64 {
+        // A slot's place in the file and the run's slots after it, in the
+        // file too ([`slot_at`]).
+        #[allow(clippy::arithmetic_side_effects)]
+        let next = at + len as u64;
+        if len > 0 && *place != next {
             file.write_all_at(&run[..len], at)?;
             #[cfg(test)]
             tests::wrote(at, &run[..len]);
@@ -983,8 +1044,13 @@ fn write_runs(file: &File, entries: &[Slot], run: &mut [u8]) -> io::Result<()> {
         if len == 0 {
             at = *place;
         }
-        run[len..len + SLOT].copy_from_slice(bytes);
-        len += SLOT;
+        // `run` holds a slot for every entry (`Writes::write`), `len` those
+        // before this one in the run.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            run[len..len + SLOT].copy_from_slice(bytes);
+            len += SLOT;
+        }
     }
     if len > 0 {
         file.write_all_at(&run[..len], at)?;
@@ -1057,6 +1123,18 @@ impl Writer {
 
     /// [`Self::open`], or `locked`, [`Self::replaced`].
     fn opened(db: &Path, now: u64, slots: u64, locked: bool) -> io::Result<Writer> {
+        // A ring of a slot at least, whose bytes a `usize` counts: every
+        // slot's place below is then in the file ([`slot_at`]).
+        let size = usize::try_from(slots)
+            .ok()
+            .filter(|&n| n > 0)
+            .and_then(|n| n.checked_mul(SLOT)?.checked_add(HEAD))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("times of {slots} slots"),
+                )
+            })? as u64;
         let db_file = File::open(db)?;
         let len = db_file.metadata()?.len();
         let opened = Mark::of_file(&db_file, len)?;
@@ -1064,7 +1142,6 @@ impl Writer {
         let file =
             crate::fs::private_beside(OpenOptions::new().read(true).write(true).create(true))
                 .open(&path)?;
-        let size = (HEAD + slots as usize * SLOT) as u64;
         if file.metadata()?.len() != size {
             file.set_len(size)?;
         }
@@ -1276,7 +1353,12 @@ impl Writer {
         if last <= self.top.last {
             return;
         }
-        if first > self.top.last + 1 {
+        // Below `last` by the return above, so `+ 1` fits a `u64`.
+        #[allow(clippy::arithmetic_side_effects)]
+        let next = self.top.last + 1;
+        if first > next {
+            // Past `next`, so 2 at least.
+            #[allow(clippy::arithmetic_side_effects)]
             self.push(first - 1, UNKNOWN, mark);
         }
         if self.mine && self.top.ms == ms {
@@ -1294,6 +1376,7 @@ impl Writer {
     }
 
     fn push(&mut self, last: u64, ms: u64, mark: Mark) {
+        #[allow(clippy::arithmetic_side_effects)]
         let e = Entry {
             // No overflow: an open keeps no entry numbered [`MOST`] or
             // past it, whatever bytes it reads ([`kept`]).
@@ -1371,6 +1454,8 @@ fn kept<W: Words + ?Sized>(
     };
     let may_hold =
         |e: &Entry| e.n < MOST && e.last <= now && e.mark.end <= len && counts(&head, lives, e);
+    // Each of the head's slots, in the file ([`slot_at`]).
+    #[allow(clippy::arithmetic_side_effects)]
     let slots = || (0..head.slots).map(|i| HEAD + i as usize * SLOT);
     let lived = lives.of.iter().map(|l| l.1).max().unwrap_or(0);
     let (mut epoch, mut top) = (head.epoch.max(lived), None::<Entry>);
@@ -1520,7 +1605,10 @@ pub fn settled(times: &[u8], db: &[u8], now: u64) -> Option<(u64, u64)> {
         again == Some((k.head, k.lives)),
         "a head an open writes reads back"
     );
-    Some((k.top.n + 1, k.head.epoch))
+    // Under `MOST`, as `kept` keeps an entry.
+    #[allow(clippy::arithmetic_side_effects)]
+    let next = k.top.n + 1;
+    Some((next, k.head.epoch))
 }
 
 /// The fuzzer's other way in: `times` with its head's CRC and every slot's
@@ -1543,7 +1631,10 @@ pub fn resum(times: &mut [u8]) {
     if head.size() != Some(times.len()) {
         return;
     }
+    // `at` steps a slot at a time from `HEAD`, the length a head and a
+    // whole number of slots: each slot's 56 bytes, word `i` of 7, are in it.
     for at in (HEAD..times.len()).step_by(SLOT) {
+        #[allow(clippy::arithmetic_side_effects)]
         let w = |i: usize| times.word(at + i * 8);
         let e = Entry {
             n: w(0),
@@ -1555,6 +1646,7 @@ pub fn resum(times: &mut [u8]) {
                 tail: w(5),
             },
         };
+        #[allow(clippy::arithmetic_side_effects)]
         times[at..at + SLOT].copy_from_slice(&e.bytes(head.generation));
     }
 }
@@ -1572,7 +1664,10 @@ pub fn renamed(times: &mut [u8], generation: u64, dev: u64, ino: u64) {
     if head.size() != Some(times.len()) {
         return;
     }
+    // `at` steps a slot at a time from `HEAD`, the length a head and a
+    // whole number of slots: each slot's 56 bytes, word `i` of 7, are in it.
     for at in (HEAD..times.len()).step_by(SLOT) {
+        #[allow(clippy::arithmetic_side_effects)]
         let w = |i: usize| times.word(at + i * 8);
         let e = Entry {
             n: w(0),
@@ -1585,6 +1680,7 @@ pub fn renamed(times: &mut [u8], generation: u64, dev: u64, ino: u64) {
             },
         };
         if w(6) == check(head.generation, &e) {
+            #[allow(clippy::arithmetic_side_effects)]
             times[at..at + SLOT].copy_from_slice(&e.bytes(generation));
         }
     }
@@ -1594,7 +1690,9 @@ pub fn renamed(times: &mut [u8], generation: u64, dev: u64, ino: u64) {
     times[..HINT].copy_from_slice(&head.encode(&lives));
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1776,6 +1874,27 @@ mod tests {
         let t = times(&p, 10).unwrap();
         assert_eq!(t.of(12), Some(100));
         assert_eq!(t.of(21), Some(200));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A ring of no slot, or of more than a `usize` counts the bytes of, is
+    /// refused before anything is made. Before, no slot panicked at the
+    /// first entry's place, a division by zero; past a `usize` a debug
+    /// build panicked at the size's sum, and in a release one the size
+    /// wrapped: at `u64::MAX` short of the head, whose read failed the
+    /// mapping's assert, and at `usize::MAX / SLOT` to 4 080 bytes, the
+    /// writer going on under a head no reader takes, every time it noted
+    /// lost to them.
+    #[test]
+    fn a_ring_of_no_slot_or_past_a_usize_is_refused() {
+        let d = dir("ring");
+        let p = db(&d);
+        append(&p, 1, 10);
+        for slots in [0, u64::MAX, (usize::MAX / SLOT) as u64] {
+            let e = Writer::open(&p, 10, slots).err().expect("refused");
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{slots}");
+        }
+        assert!(!path_for(&p).exists(), "nothing made");
         let _ = std::fs::remove_dir_all(&d);
     }
 
