@@ -1182,8 +1182,8 @@ of the condition, so that it is still asked only where the test before it
 passed (`Window::bytes`); as a `let` before the `if`, it moved 2
 instructions on aarch64.
 
-Left for the next one: `num.rs` (below) and FennecQL's parser
-(`parser.rs`, `join.rs`; held since, below). Not a finding of this lint,
+Left for the next one: `num.rs` and FennecQL's parser (`parser.rs`,
+`join.rs`), both held since (below). Not a finding of this lint,
 and left with them: a cast that truncates (`as usize` of a `u64` length on
 wasm32, clippy's `cast_possible_truncation`), and a varint's tenth byte,
 whose bits past the 64th are dropped rather than refused -- an encoding no
@@ -1228,12 +1228,12 @@ out of bounds), and where a kept list's slot counts one number more (a
 slice past `nums`); main's code passes them, as nothing here was reached.
 FennecQL's corpus reads alike (`make fennecql-corpus`: 13 833 texts, 41
 499 readings against main, 8 845 frozen at v0.2.0). What the two hand on
-is not held yet, and the survey had no row for it until this one's review:
+was not held then, and the survey had no row for it until this one's review:
 the numbers they find are read by `num.rs` (`clinger`, `parse_i64`,
 `read_f64`, `hides_rounding`, the general path's `convert` and `exact`
 under them: 100 of its 136 sites, the other 36 its writer's), the lexer's
-tokens by fennec-ql's `parser.rs` and `join.rs`. One of those sums wraps on
-a text. Natively, `clinger` counts a number's fraction digits down in an
+tokens by fennec-ql's `parser.rs` and `join.rs`. One of those sums wrapped
+on a text. Natively, `clinger` counts a number's fraction digits down in an
 `i32` (`e10`) and its significant digits in a `u32` (`sig`), a digit at a
 time, and sends a number of more than 19 digits to the general path only
 after the loop: `[0.`, 2^32 + 4 zeros and `1]` reads as `[1e-5]` in a
@@ -2098,8 +2098,11 @@ aarch64 on an M-series Mac and 290 for x86-64, and its lanes are safe
 code -- the `unsafe` is the call, which `the_published_values` makes), the
 f32, f16, int8 and four-at-a-time kernels at every length to 70 over 10 to
 30 rounds (past 240 s each), `held` and `held_copy` at every place of 79
-lengths (past 600 s), and five of the codec's and the JSON reader's (past
-100 s each). The test job runs those
+lengths (past 600 s), five of the codec's and the JSON reader's (past
+100 s each), and the JSON reader's texts cut at every character through
+every reader (about 900 s of CI's runner: the `json::` filter picked it
+up when it was written, and the job's 7 minutes became 21, then ran past
+its bound of 30). The test job runs those
 compiled; for Miri a quick test of the same code stands in -- the sweeps'
 own bodies handed a strip and its tail once
 (`f32_and_f16_kernels_match_at_a_strip_and_its_tail`,
