@@ -1041,11 +1041,16 @@ build too, and out of line the machine code keeps plain stores as well
 of the first, inlined build for an `HmacKey`, a `seal::Key` and a `Secret`
 dropped from a box (`objdump -d` of a scratch example with the three drops
 `#[no_mangle]`).
-Miri interprets the cases named `wipe` (`tools/miri.sh`): the view of a
-run as `u64`s and the stores through it, the allocators' reads, and every
-case above that reads no file; those that read one -- a key file's, a
-JWKS file's -- are named without it, since Miri, isolated, refuses a
-program the machine's files.
+Miri interprets fennec-http's cases named `wipe` (`tools/miri.sh`): the
+view of a run as `u64`s and the stores through it, the allocators' reads,
+and every case of that crate above that reads no file; those that read
+one -- a key file's, a JWKS file's -- are named without it, since Miri,
+isolated, refuses a program the machine's files. fennec-wire's SCRAM case
+is in none of the run's legs: the one `unsafe` its path reaches is
+fennec-http's `wipe`, interpreted there at every offset and length, and the
+rest of it -- the exchange's parsing, fennec-http's hashing, the note -- is
+safe code: a leg of fennec-wire's own would interpret no `unsafe` the run
+does not already.
 
 *What it costs*, in instructions an op on aarch64 (`proc_pid_rusage`, the
 median of 15 rounds, a release build against the same one with `wipe`
