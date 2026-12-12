@@ -1084,16 +1084,16 @@ once), by the module each fuzz target drives:
 | `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
 | `engine.rs`, its 32 readers | `image`, `tail` | 115 of 285 | 1 checked, 1 saturating; 113 left |
 | `store/in_turn.rs` | (a compact's) | 65 | left |
-| `times.rs` | `times` | 43 | left |
+| `times.rs` | `times` | 43 | 41 bounded, 1 checked, 1 rewritten |
 | `json.rs` | `json` | 63 | left |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | left |
 | fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | left |
-| `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
+| `vector.rs`, the graph record's reader | `image` | 32 of 210 (the 29 and `steps_into`'s, `steps_any`'s and `fill_in_turn`'s) | 30 bounded (one by a refusal), 2 rewritten |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
 | `history.rs`, `History::parse` and `continues` | `image` | 3 | left |
-| `sparse.rs`'s `parse` | (a sparse vector given as text) | 8 of 43 | left |
+| `sparse.rs`'s `parse` | (a sparse vector given as text) | 9 of 43 (and `uint`'s) | 9 bounded |
 | fennec-tls `end_point.rs` | `certificate` | 0 | -- |
 
 804 in all, past the 300 one pull request was to take: this one held the
@@ -1104,21 +1104,80 @@ rest of the walk, the survey, `load_records`) read so far as bounded by
 the framing's own checks -- a head's length is `checked_add`ed to its
 place before anything is sliced (`head_at`), a record's held to what is
 left (`record_at`, `framed_at`, `surveyed`) -- and take their deny, with
-each function's bound said, in the next one, beside `times`, `json`, the
-stream's readers, the SQLite reader, the wire and the lexer, and the rest
-of what the `image` target reaches: the graph record's reader
-(`graph_varint`, `Read::varint`, `Read::lists_in_shares`, `Cursor::take`,
-`restore_graph`, `build_restored`, `fill_restored`), a named statement's
-and a schedule's decoders (`engine/stored.rs`), the history record's
-(`History::parse`), and a sparse vector's text (`sparse::parse`). Each
-read here so far is bounded -- a count held to a quarter of the body
-before nodes are added to it (`restore_graph`), a place past a length it
-was held to -- and takes its deny with the rest. Not a finding
+each function's bound said, in the next one, beside `json`, the stream's
+readers, the SQLite reader, the wire and the lexer, and the rest of what
+the `image` target reaches: a named statement's and a schedule's decoders
+(`engine/stored.rs`) and the history record's (`History::parse`). Not a finding
 of this lint, and left with them: a cast that truncates (`as usize` of a
 `u64` length on wasm32, clippy's `cast_possible_truncation`), and a
 varint's tenth byte, whose bits past the 64th are dropped rather than
 refused -- an encoding no writer makes, which reads as a value a shorter
 one also writes.
+
+The graph record's reader, the times file and a sparse vector's text took
+their deny in a pull request of their own (84 sites). In `vector.rs` each
+reading function or its `impl` is denied (`graph_varint`, `Read`,
+`upper_lists`, `Cursor`, the links' step sums `steps_into` and
+`steps_any`, `restore_graph`, `build_restored`, `fill_restored` and the
+browser's `fill_in_turn`): 30 bounded -- a place past a byte just read, a
+node under the record's count, which a quarter of the body holds and
+natively `MAX_NODES`, a link's steps of 4 bytes at most summed fewer than
+2^32 times -- and 2 rewritten, a place past a slice taken by a checked end
+set to that end (`Cursor::take`, a bit index's centres). Two change what
+runs. The walk finding where each share of level 0's lists starts
+(`lists_in_shares`) summed the lists' lengths, a width byte's worth of
+steps each, with nothing holding the place to the record, a list of one
+link read with no test at all: a share starting past the record is refused
+there now, so a share's 2 048 lists end under 2^25 past it, in a `usize`
+of 32 bits too. Main refused the same record later, as the share took its
+lists; a list ending past the record refused at once was two instructions
+a node, the share's test is two a share (a cut inside level 0's lists in
+`a_flat_graph_record_restores_as_the_varint_one_did`, refused by both). And
+a restored arena's share of `FILL_SHARE * dim` slots passes a 32-bit
+`usize` from 2^22 dimensions on (armv7, the Android library): a
+`vector<4194304>` field's graph made it 0, other dimensions past 2^22 a
+share of the wrong length, and the open panicked (`chunks_mut` of 0, a node
+past the count) or built the graph again (more shares than the fill
+counted). A share is now `FILL_SHARE` nodes or the count, whichever is
+fewer, so its slots are at most the arena's checked length, and a 64-bit
+build's chunks are main's; no 64-bit test reaches the 32-bit sum. Left
+beside it, not this lint's: the arena's `reserve_exact` of count times
+`dim` floats, which on a 32-bit build panics past `isize::MAX` bytes before
+a vector is read. `times.rs` takes the deny at its top, its writer counting
+with the head the reader took: 41 bounded -- a slot's place by the length
+a head was held to (`Head::size`), a slot's words 8 to 48 past it, a
+write's number under `u64::MAX` (`Writer::note`, `engine::numbered`) -- 1
+rewritten, the fuzzer's word by `first_chunk`, and 1 checked: the ring a
+writer is opened with, refused (`InvalidInput`) at no slot or more than a
+`usize` counts the bytes of, before anything is made
+(`times::tests::a_ring_of_no_slot_or_past_a_usize_is_refused`). Main
+panicked at each: at no slot the first entry's place divided by zero, and
+past a `usize` a debug build's sum overflowed, a release one's wrapped to a
+file shorter than its head, whose read passed its end. `sparse::parse` and
+its number reader `uint` are denied on their functions, 9 bounded: the
+reader's place at most the text's length and 3 -- a step past a byte that
+may be missing is taken three times at most before a token brings it back
+-- an index's minus one under its arm's guard, a number of 19 digits at
+most. Built for release with main's three files and with these
+(`cargo rustc -p fennec-core --release --lib --target <t> -- --emit asm`,
+labels, constants' numbers, registers and stack slots blanked), fennec-core
+differs on x86_64 and aarch64 in `Read::lists` (the share's test, its
+blocks laid out anew: +14 and +6 instructions, a node's path as long as
+main's), the share's closure (-9, -8), `build_restored` (the fill's share
+inlined: -26, -24), `Writer::opened` (the ring's test: +7, -1),
+`Writer::note` on x86_64 alone (+4, in the one note in 64 that stores the
+hint, laid out anew) and the fuzzer's own entries (`read_bytes`,
+`settled`'s walk, `resum`, `renamed`); everything else is main's. Four
+shapes that read the same moved code and were taken back: a tombstone's
+place set to its checked end (`Read::varint`, +12 on x86_64), the
+mapping's guard checked (`Map::word`, 3 more a load inlined into every
+slot's read, `read_slot` +58), a head's words as `[at..][..8]`
+(`Head::read`, its closure no longer inlined) and an entry's bytes by
+`as_chunks_mut` (`Entry::bytes`). The browser module (`cargo build -p
+fennec-wasm --target wasm32-unknown-unknown --profile wasm`, as `make wasm`)
+is main's 877 940 bytes, its code section byte for byte; 137 bytes of its
+data differ, the panics' line numbers, `gzip -9` +1 and `brotli -q 11`
++371 (40 comment lines in main's `vector.rs` alone moved them +5 and +91).
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a
