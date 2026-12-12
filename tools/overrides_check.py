@@ -19,7 +19,14 @@ is the parent itself.
 
 A version is read as written -- exact, `^x.y.z`, or `$name`, the root's own
 range for that name -- and any other spelling is refused, never passed
-unread. An entry that binds no copy passes: it holds nothing back.
+unread. An entry that binds no copy is refused too, naming the package.json
+and the entry: a name the lock file holds nowhere, a parent it holds
+nowhere (at the version the key names, if it names one), or a child no copy
+of that parent reaches. It holds nothing back, so it outlives its reason
+unseen and says something is still held up: `tmp` and `uuid` in
+examples/dispatch, copied from the shop's `@lhci/cli` tree into one that
+never held either, and the ws entry under a miniflare wrangler 4.171.0
+left behind, taken out by hand.
 
 CI's fmt job runs it, with tools/test_overrides_check.py."""
 
@@ -126,21 +133,30 @@ def check(manifest, lock):
     for key, rule in manifest.get("overrides", {}).items():
         name, pinned = named(key)
         if isinstance(rule, str):
-            hold(copies(packages, name), name, rule)
+            bound = copies(packages, name)
+            if not bound:
+                errors.append(f"`{key}` binds no copy: the lock file holds no `{name}`")
+                continue
+            hold(bound, name, rule)
             continue
         if pinned and satisfies("0.0.0", pinned) is None:
             errors.append(f"`{key}`: {unread(pinned)}")
             continue
         parents = [p for p in copies(packages, name)
                    if not pinned or satisfies(entry(packages, p)[0].get("version", ""), pinned)]
+        if not parents:
+            errors.append(f"`{key}` binds no copy: the lock file holds no `{name}`{' at ' + pinned if pinned else ''}")
+            continue
         beneath = set().union(*(reached(packages, p) for p in parents))
         for child, written in rule.items():
             if not isinstance(written, str):
                 errors.append(f"`{key}`: `{child}` holds a rule of its own, a depth this check does not read")
             elif child == ".":
                 hold(parents, name, written)
+            elif not (bound := [p for p in copies(packages, child) if p in beneath]):
+                errors.append(f"`{child}` under `{key}` binds no copy: no `{key}` the lock file holds reaches one")
             else:
-                hold([p for p in copies(packages, child) if p in beneath], child, written, f" under `{key}`")
+                hold(bound, child, written, f" under `{key}`")
     return errors, count
 
 
@@ -152,24 +168,31 @@ def tracked():
     return sorted(ROOT / p for p in out.split("\0") if p)
 
 
-def main():
+def read(paths, root=ROOT):
+    """Every error of the package.json files at `paths`, each named by its
+    path under `root`, and how many files and versions were held."""
     errors, files, total = [], 0, 0
-    for path in tracked():
+    for path in paths:
         manifest = json.loads(path.read_text(encoding="utf-8"))
         if not manifest.get("overrides"):
             continue
-        where = path.parent.relative_to(ROOT)
+        where = path.relative_to(root)
         lock = path.with_name("package-lock.json")
         if not lock.is_file():
-            errors.append(f"{where}: package.json writes overrides beside no package-lock.json to hold them")
+            errors.append(f"{where}: writes overrides beside no package-lock.json to hold them")
             continue
         found, count = check(manifest, json.loads(lock.read_text(encoding="utf-8")))
         errors += [f"{where}: {e}" for e in found]
         files, total = files + 1, total + count
+    return errors, files, total
+
+
+def main():
+    errors, files, total = read(tracked())
     for e in errors:
         print(e, file=sys.stderr)
     if errors:
-        sys.exit("a lock file holds what an override forbids, or an override is not read: "
+        sys.exit("a lock file holds what an override forbids, an override binds no copy, or one is not read: "
                  "docs/design/integrations.md#audit-of-the-published-packages-dependencies")
     print(f"overrides_check: {total} versions overridden in {files} package.json, each what its lock file holds")
 

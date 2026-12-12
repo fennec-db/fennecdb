@@ -6,14 +6,20 @@ installs and `npm install --package-lock-only` keeps), named with its
 place; the copy a parent reaches by the walk up `node_modules`, and through
 a dependency's dependency; a copy no rule binds left alone; a parent
 written with its version binding that version's copies only; `.`, `$name`
-and a caret range read as npm reads them; and a spelling the check does
-not read refused, never passed.
+and a caret range read as npm reads them; a spelling the check does not
+read refused, never passed; and an entry that binds no copy refused, by
+its package.json and its key -- a name the lock file holds nowhere
+(examples/dispatch's `tmp` and `uuid`), a parent it holds nowhere or not at
+the key's version (the ws entry a newer miniflare left), a child the
+parent reaches no copy of.
 
     python3 tools/test_overrides_check.py
 """
 
 import importlib.util
+import json
 import pathlib
+import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -94,8 +100,12 @@ class Held(unittest.TestCase):
         rule = {"overrides": {"miniflare@5.20261023.3-beta": {"ws": "8.23.1"}}}
         self.assertEqual(len(self.errors(rule, {"^miniflare": at("5.20261023.3-beta", ws="8.21.0"),
                                                 "^ws": at("8.21.0")})), 1)
-        self.assertEqual(self.errors(rule, {"^miniflare": at("5.20261201.0-beta", ws="8.21.0"),
-                                            "^ws": at("8.21.0")}), [])
+        # Another version's copy, and the ws it reaches, are left alone.
+        self.assertEqual(self.errors(rule, {"^miniflare": at("5.20261023.3-beta", ws="8.23.1"),
+                                            "^ws": at("8.23.1"),
+                                            "^other": at("1.0.0", miniflare="5.20261201.0-beta"),
+                                            "^other>miniflare": at("5.20261201.0-beta", ws="8.21.0"),
+                                            "^other>miniflare>ws": at("8.21.0")}), [])
 
     def test_a_dot_is_the_parent_and_a_dollar_the_roots_own_range(self):
         manifest = {"devDependencies": {"glob": "^14.0.6"},
@@ -112,16 +122,64 @@ class Held(unittest.TestCase):
         self.assertEqual(oc.named("@scope/name@1.2.3"), ("@scope/name", "1.2.3"))
 
     def test_a_spelling_it_does_not_read_is_refused(self):
-        for overrides in ({"ws": ">=8.23.0"}, {"miniflare": {"ws": "8.x"}}, {"miniflare@>=5": {"ws": "8.23.1"}},
-                          {"glob": "$glob"}, {"a": {"b": {"c": "1.0.0"}}}):
+        # Every entry binds a copy here, so the spelling is the one refusal.
+        held = {"^ws": at("8.23.1"), "^miniflare": at("5.0.0", ws="^8.23.1"), "^glob": at("14.0.7"),
+                "^a": at("1.0.0", b="^1.0.0"), "^b": at("1.0.0")}
+        for overrides, said in (({"ws": ">=8.23.0"}, "neither"), ({"miniflare": {"ws": "8.x"}}, "neither"),
+                                ({"miniflare@>=5": {"ws": "8.23.1"}}, "neither"), ({"glob": "$glob"}, "neither"),
+                                ({"a": {"b": {"c": "1.0.0"}}}, "a depth this check does not read")):
             with self.subTest(overrides=overrides):
-                self.assertEqual(len(self.errors({"overrides": overrides}, {"^ws": at("8.23.1")})), 1)
+                errors = self.errors({"overrides": overrides}, held)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(said, errors[0])
+
+    def test_an_entry_the_lock_file_holds_no_copy_of_is_refused(self):
+        # examples/dispatch's, copied from the shop's `@lhci/cli` tree.
+        manifest = {"overrides": {"tmp": "0.2.7", "uuid": "11.1.1", "i18next-pseudo": {"i18next": "^26.3.6"}}}
+        self.assertEqual(self.errors(manifest, I18N), ["`tmp` binds no copy: the lock file holds no `tmp`",
+                                                       "`uuid` binds no copy: the lock file holds no `uuid`"])
+
+    def test_a_rule_whose_parent_the_lock_file_holds_nowhere_is_refused(self):
+        rule = {"overrides": {"rimraf": {"glob": "14.0.7"}}}
+        self.assertEqual(self.errors(rule, {"^glob": at("14.0.7")}),
+                         ["`rimraf` binds no copy: the lock file holds no `rimraf`"])
+        # The ws entry wrangler 4.171.0 left: its miniflare pins 8.23.1
+        # itself, and the miniflare the key names is gone.
+        rule = {"overrides": {"miniflare@5.20261023.3-beta": {"ws": "8.23.1"}}}
+        self.assertEqual(self.errors(rule, {"^miniflare": at("5.20261201.0-beta", ws="8.23.1"),
+                                            "^ws": at("8.23.1")}),
+                         ["`miniflare@5.20261023.3-beta` binds no copy: "
+                          "the lock file holds no `miniflare` at 5.20261023.3-beta"])
+
+    def test_a_child_its_parent_reaches_no_copy_of_is_refused(self):
+        # A glob is in the file, beside the parent, not beneath it.
+        rule = {"overrides": {"i18next-pseudo": {"i18next": "^26.3.6", "glob": "14.0.7"}}}
+        self.assertEqual(self.errors(rule, {**I18N, "^glob": at("14.0.7")}),
+                         ["`glob` under `i18next-pseudo` binds no copy: "
+                          "no `i18next-pseudo` the lock file holds reaches one"])
 
     def test_a_link_is_read_as_what_it_names(self):
         packages = {"^miniflare": {"resolved": "../miniflare", "link": True}, "^ws": at("8.21.0")}
         linked = lock(**packages)
         linked["packages"]["../miniflare"] = at("5.0.0", ws="8.21.0")
         self.assertEqual(len(oc.check({"overrides": {"miniflare": {"ws": "8.23.1"}}}, linked)[0]), 1)
+
+
+class Files(unittest.TestCase):
+    """What CI prints: each refusal by the package.json it is in."""
+
+    def test_a_refusal_names_the_package_json(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = pathlib.Path(root)
+            (root / "dispatch").mkdir()
+            (root / "dispatch/package.json").write_text(json.dumps({"overrides": {"tmp": "0.2.7"}}))
+            (root / "dispatch/package-lock.json").write_text(json.dumps(lock(**I18N)))
+            (root / "bare").mkdir()
+            (root / "bare/package.json").write_text(json.dumps({"overrides": {"ws": "8.23.1"}}))
+            errors, files, total = oc.read([root / "bare/package.json", root / "dispatch/package.json"], root)
+        self.assertEqual(errors, ["bare/package.json: writes overrides beside no package-lock.json to hold them",
+                                  "dispatch/package.json: `tmp` binds no copy: the lock file holds no `tmp`"])
+        self.assertEqual((files, total), (1, 0))
 
 
 if __name__ == "__main__":
