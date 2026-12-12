@@ -49,8 +49,8 @@ every archive packed by it, never by hand. CI's build job builds the
 release's two again from another checkout and `CARGO_HOME`, held equal
 build id and all (`--same --build-id`), and `reproducible.yml` every
 target on two runners, on a change to what builds a release, weekly, and
-called by `release.yml`, whose `publish` waits for `reproduced` to hold
-the release's files to those (`tools/reproducible.py same`;
+called by `release.yml`, whose `publish` and `image-push` wait for
+`reproduced` to hold the release's files to those (`tools/reproducible.py same`;
 `tools/test_reproducible.py`).
 
 ### Integrations and deploy

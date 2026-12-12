@@ -208,13 +208,19 @@ nothing reaches a registry before the notes have had a read.
    again beside them on other runners, from another path under another
    `CARGO_HOME` (`again`, `reproducible.yml`), and `reproduced` holds every
    tarball, symbols' archive (Windows' PDBs aside) and zip built again to
-   the release's own, a line each with its SHA-256, before the draft: a
-   difference stops the release
-   ([crates.md](docs/design/crates.md#reproducible-builds)). Where a Mac
-   build's log names another linker or SDK than the other's (a runner
-   image rolled out between the two), re-run that `again` job, which
-   re-runs `reproduced` after it; any other difference is a fix on main
-   and the next tag. Each file it built is
+   the release's own, a line each with its SHA-256, before the draft:
+   `publish` and `image-push` wait for it, so a difference stops the
+   release having written nothing -- no draft, no Go tag, no image
+   ([crates.md](docs/design/crates.md#reproducible-builds)). Where the
+   two builds of the file that differs ran on other runner images (each
+   job's `Set up job` names its `Image` and `Version`) or name another
+   toolchain in their logs -- `tools/symbols.sh` prints a Mac build's
+   linker and SDK, and a Windows build's `msvc` lines, `link.exe`'s
+   version and its tools' builds -- the runner moved between them (an
+   image rolled out, or one of the jobs re-run on a newer one): re-run
+   the one on the older image, that target's `again` job or the release's
+   own `binaries` or `windows` job, and `reproduced` runs again after it.
+   Any other difference is a fix on main and the next tag. Each file it built is
    attested first as this run's build (`publish`), then `SHA256SUMS`, which
    ties each file to its name in the release, and the image's
    list and its two architectures' manifests once the list is made

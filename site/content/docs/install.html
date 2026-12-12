@@ -419,9 +419,25 @@ shasum -a 256 -c --ignore-missing SHA256SUMS   # the tarball and its symbols: OK
 the crates <code>Cargo.lock</code> names (<code>--locked</code>), and maps
 the checkout and <code>CARGO_HOME</code> out of the binaries; a Mac's link
 writes no debug map, whose paths would reach its UUID; the tarball is
-sorted, owned by no one and dated by the tag's commit. The Windows zips
-are the same bytes from another Windows runner too, and a release is held
-to that; their symbols (the PDBs) are not, nor the image.</p>
+sorted, owned by no one and dated by the tag's commit.</p>
+
+<p>The Windows zips are the same bytes from another Windows runner too,
+and a release is held to that: <code>tools/windows-zip.sh X.Y.Z
+&lt;target&gt; dist</code> builds and packs one as the release does, under
+Git for Windows' bash with rustup, Python 3 and the Visual Studio the
+release was built with. A Windows executable records its linker's version
+and, in its Rich header, the build of each Microsoft tool behind it; the
+release's <code>windows</code> build prints them in its log, as yours
+does, and in the tag's checkout this reads them off a download on any
+system (a month apart, the runners' Visual Studio had moved: 0.2.0's
+read <code>link.exe 14.51</code>):</p>
+
+<pre data-lang="bash">curl -LO https://github.com/fennec-db/fennecdb/releases/download/vX.Y.Z/fennec-vX.Y.Z-x86_64-pc-windows-msvc.zip
+unzip -q fennec-vX.Y.Z-x86_64-pc-windows-msvc.zip
+python3 tools/reproducible.py msvc fennec-vX.Y.Z-x86_64-pc-windows-msvc/*.exe
+# msvc fennec-server.exe: link.exe 14.52, its Rich header's tools of builds 30729 33145 36815 37029</pre>
+
+<p>Their symbols (the PDBs) are not the same bytes, nor the image.</p>
 
 <h2 id="symbols">Reading a backtrace</h2>
 

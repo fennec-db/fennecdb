@@ -17,7 +17,8 @@
 # code); by hand; and called by release.yml (`workflow_call`, its `tag`):
 # there the release's own builds are `here`, so only `elsewhere` runs, and
 # release.yml's `reproduced` holds its files to the release's before the
-# draft. Not a merge-queue check: it does not run on most pull requests.
+# draft and the image. Not a merge-queue check: it does not run on most
+# pull requests.
 # A run is ten builds, 41 minutes of runners in its first (49003637919):
 # each Linux and Windows build 2 to 3.5 minutes, the Mac's two 7.5 and 12;
 # ci.yml's build job holds x86_64 Linux from a second checkout on every

@@ -2044,10 +2044,28 @@ directory and 36 of hash. x86_64's executables are the sizes of main's at
 b530e60e (its merge group's `windows (release zip)`: 4 715 520 and
 9 751 552 bytes), `aarch64`'s `fennec-server.exe` too (8 530 432), and its
 `fennec.exe` one 512-byte file-alignment block longer (4 120 576 against
-4 120 064); the zips are 156 and 112 bytes longer packed. The PDBs are
+4 120 064); the zips are 114 and 70 bytes longer packed (156 and 112 less
+the 42 bytes this change's README.md adds to each). The PDBs are
 not held the same: they hold the objects' absolute paths and those of
 the NATVIS files rustc names in the sysroot, and the GUID was a new one at
 every link before this ([above](#what-moved-the-measurements)).
+
+**Windows' toolset.** As a Mac binary records its linker and SDK, a
+Windows executable records its MSVC: the optional header the linker's
+version (`MajorLinkerVersion`, `MinorLinkerVersion`: Microsoft's *PE
+Format*), and the Rich header, which `link.exe` writes between the MS-DOS
+stub and the PE header, the build of each Microsoft tool behind it --
+the linker's own, the C compiler's, the static C runtime's objects' --
+an entry each, XORed with a key (Daniel Pistelli, *Microsoft's Rich
+Signature (undocumented)*; Microsoft documents none of it). Run
+49005897349's executables, on the `windows-2025-vs2026` image
+20261207.335.1: `link.exe` 14.52 and builds 30729, 33145, 36815 and 37029
+on x86_64, the same less 30729 on aarch64, whose ring compiles its C with
+clang (ring's `build.rs`), which writes no entry: its version is the
+image's alone. v0.2.0's, a month before: `link.exe` 14.51, builds 33145,
+35721 and 36260. So a rebuild needs the release's Visual Studio, and
+`tools/symbols.sh` prints each executable's (`tools/reproducible.py
+msvc`), as it prints a Mac's linker and SDK.
 
 **What a debugger needs.** The symbols a release ships hold no line
 table of the workspace's crates or the registry's Rust crates, which the
@@ -2135,13 +2153,15 @@ the other pull requests, whose 30 jobs share the account's 20 slots with
 it, nor in the merge queue. A release calls it with its tag (`again`):
 there the release's own builds are `here`, so only `elsewhere` runs,
 beside them, and `reproduced` holds its files to the release's
-(`dist-*`) before `publish` drafts anything, as `sizes` and `audit` stop a
-release. Ten builds a run: its first, on this change (run 49003637919),
-took 41 minutes of runners, each Linux and Windows build 113 to 205 s and
+(`dist-*`) before `publish` drafts anything or `image-push` pushes an
+image, as `sizes` and `audit` stop a release. Ten builds a run: its
+first, on this change (run 49003637919), took 41 minutes of runners, each Linux and Windows build 113 to 205 s and
 the Mac's, both targets in one job, 451 and 705 s; five at a release. A
 tag from before the workflow is built again by none and held to nothing. A runner
 image rolled out between the two builds with another Xcode or MSVC would
-fail it: a Mac build's log names its linker and SDK.
+fail it: each build's `Set up job` names its image, and `tools/symbols.sh`
+a Mac build's linker and SDK and a Windows build's `link.exe` and its
+tools' builds, so the two logs say whether a difference is the runner's.
 
 **CI holds Linux, on every change.** The build job builds the release's two
 again from a worktree of the same commit at `$RUNNER_TEMP/elsewhere` with
@@ -2161,11 +2181,14 @@ taking out the sorting, the epoch, gzip's time or name, the owner's or the
 mode's normalisation, or the remaps' order, fails it. It holds each
 target's linker flag after the maps and said once, `same` to a byte apart,
 a file the first lacks, a folder and nothing built, and every target
-`release.yml` builds to `reproducible.yml`'s, built by the same lines,
-with `publish` waiting for `reproduced`; taking out either linker flag,
-the flags' dedup, a `same` refusal, a target, or `publish`'s wait fails
-it (`tools/test_release_verify.py` holds `reproducible.yml`'s tag as
-`audit.yml`'s).
+`release.yml` builds to `reproducible.yml`'s, on the same runner label,
+built by the same lines, with `publish` waiting for `reproduced`, and
+`msvc` to a PE written as `link.exe` writes one; taking out either linker
+flag, the flags' dedup, a `same` refusal, a target, a runner moved,
+`publish`'s wait, `msvc`'s key or `symbols.sh`'s call fails it
+(`tools/test_release_verify.py` holds `reproducible.yml`'s tag as
+`audit.yml`'s, and every job of `release.yml` that writes to wait for
+`reproduced` as for `audit`: `image-push`'s wait taken out fails it).
 
 **Measured.** In `ubuntu:24.04` on an arm64 Mac's Docker, at 933542c2,
 the release's aarch64 build (`tools/symbols.sh`, the two at once, then the
@@ -2234,8 +2257,8 @@ them, and no job builds those twice. A signed Windows build, once signing
 comes: an Authenticode signature holds the signing time and the
 certificate, which no rebuild has; what would be held then is the
 executable with its signature taken out. Linux's tarballs need the
-release's Ubuntu 24.04 and the Mac's its Xcode, as above. These are after
-1.0.
+release's Ubuntu 24.04, the Mac's its Xcode and the Windows zips its
+Visual Studio, as above. These are after 1.0.
 
 ## Toolchain
 

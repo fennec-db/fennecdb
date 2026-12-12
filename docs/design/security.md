@@ -809,11 +809,11 @@ each attestation against `release.yml` at the tag's ref (`verified`); and
 npm's, PyPI's and NuGet's trusted publishing; a release's Linux and Mac
 binaries, their symbols and its tarballs, and its Windows zips, the same
 bytes rebuilt from the tag at any path under any `CARGO_HOME` on the
-release's Ubuntu 24.04 or Xcode, so anyone can hold them to `SHA256SUMS`,
-each built again on other runners and held to the release's own before
-its draft (`tools/reproducible.py`, `reproducible.yml`, `release.yml`'s
-`reproduced`, CI's build job building the release's two again from
-another checkout: [crates.md](crates.md#reproducible-builds)). *Not
+release's Ubuntu 24.04, Xcode or Visual Studio, so anyone can hold them to
+`SHA256SUMS`, each built again on other runners and held to the release's
+own before its draft and its image (`tools/reproducible.py`,
+`reproducible.yml`, `release.yml`'s `reproduced`, CI's build job building
+the release's two again from another checkout: [crates.md](crates.md#reproducible-builds)). *Not
 defended*: an attestation names the workflow, the ref and the commit, not
 that the source is what its reviewers read; the Windows symbols, the
 image and the mobile libraries are not reproducible; the
