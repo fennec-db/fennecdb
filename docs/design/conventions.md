@@ -633,7 +633,18 @@ reopened primary reads it: `Head::decode`, the newest entry from the
 hint, `read_slot`, each entry held to the bytes it names; the first byte
 says whether its head's CRC and its entries' checks are made anew,
 `times::resum`, so that a mutation reaches past them,
-[replication.md](replication.md#a-reopened-primarys-records)). `make fuzz`
+[replication.md](replication.md#a-reopened-primarys-records)) and `tz`
+(the zone table `bucket(at, 1d, 'Europe/Berlin')` reads, which the browser
+module is handed by the page, `add_chunk`: `Table::parse`, a zone found by
+its name, and asked at the input's three times and both ends of an `i64`
+what `bucket` and a schedule ask -- its offset, the stretch of one offset
+around the time, the first instant whose clock reads it, and a quarter
+hour's, an hour's, a day's, a week's, a month's and a year's bucket,
+`tz::asked`; its seeds the table the build carries, whole under eight
+zones' names and as a table of each zone alone, which a mutation reaches
+through, and Berlin's of one cut inside each part and altered where a
+count, a place, a rule or a time is read,
+[lookup-and-aggregates.md](lookup-and-aggregates.md#time-zones)). `make fuzz`
 lists them, `make fuzz TARGET=<name>` runs one; a new parser of untrusted
 bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
@@ -755,10 +766,18 @@ what asks a select for what it needs of it by name rather than walking
 the places it holds: the engine's run of it, the checks of its shape
 (`picked_among`'s, `pinnable`'s) and access's `fields::hold`, which
 guards each use of a withheld field clause by clause, rewriting some;
-a field a select gains meets those as its feature is written. And
-`reads_time`, taken apart, asks no ranking's vector or text, for no
-reason written either: a `now()` there does not count as the inner `get`
-reading the time, and asking would change what a stream answers again.
+a field a select gains meets those as its feature is written.
+`reads_time`, taken apart, first asked no ranking's vector or text, for
+no reason written either: a `match` whose text a function worked out from
+`now()` ranked other rows first as the time passed, and the stream holding
+it in an inner `get` was answered again only at a write to what it read.
+It asks each now, `near`'s vector, `match`'s text and `rerank`'s vector
+taken apart as `holds_get` takes them, `fuse` named `_` with its numbers
+(`an_inner_get_ranking_by_the_time_is_answered_as_time_passes`, fennec-http's
+`tests/changes.rs`: such a list answered again each second, one ranked by
+no clock only as its stream opened; with the rankings named `_` again, it
+fails waiting for the first). A stream asks it once, as it opens, so a
+stream's look pays nothing for it.
 
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an
@@ -853,6 +872,8 @@ every Mac, not on both -- and the counts were set from CI's runner, about
 30 s each under ASan; `certificate`'s, 300 000, from its CPU time under ASan
 on a Mac beside the six's own smokes in the same run (19.8 s, where theirs
 took 13.2 to 29.5 s, 20.2 at the median), until CI's smoke says its own;
+`tz`'s, 200 000, likewise from the other ten's in one run at a load near 3
+(6.2 to 36.4 s, 16.7 at the median; its 200 000 took 19.6 s);
 `stream`'s from a plain build's CPU time beside
 `http`'s (3.9 s for 120 000 runs of each on a Mac), then measured under
 ASan on the pinned nightly once it adopted the images it accepts: 34.8 s
@@ -1114,7 +1135,7 @@ once), by the module each fuzz target drives:
 | `times.rs` | `times` | 43 | 41 bounded, 1 checked, 1 rewritten |
 | `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
 | `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | 95 bounded (`clinger`'s significant digits in a `usize`, its fraction held to 2^14 places), 5 rewritten; the digits' shift of the power 1 checked |
-| `tz.rs`, the zone table's reader and the clock worked out from it | (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
+| `tz.rs`, the zone table's reader and the clock worked out from it | `tz` (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
@@ -1358,9 +1379,23 @@ The browser module (`cargo build -p fennec-wasm --target
 wasm32-unknown-unknown --profile wasm`, as `make wasm`) is 878 259 bytes
 against main's 878 103, `gzip -9` +48 and `brotli -q 11` +111: `far` 129
 bytes, `zone_of` 56 and `When::instant` 38 more, `read` 59 and `exact` 18
-fewer (`clinger` is native alone). Left: the zone table has no fuzz
-target, the native one built in and the browser's fetched from the page's
-own server, as `tools/tz/gen.py` wrote it.
+fewer (`clinger` is native alone). Its fuzz target, `tz`, came after
+([fuzzing](#fuzzing)): its seeds reach the three checked sums, a rule's
+start 2^62 seconds on, a transition 2^63 - 1 seconds on and the times kept
+from near `i64::MAX`, each read as no zone, and every run asks both ends of
+an `i64`, where a rule's change is `PAST`. Eleven minutes of it under ASan
+on the Makefile's `FUZZ_NIGHTLY` (`fennec-fuzz run tz --seconds 660`, on a
+Mac beside builds and tests, at a load of 6 to 18: 3 342 283 runs, 352
+inputs kept, 1 760 edges) found nothing. Its way in, `tz::asked`, is built for the fuzzer
+alone, behind fennec-core's `fuzz` feature: compiled beside `zone_of` and
+`bucket` it was a second caller of `Table::find` and
+`Zone::first_at_or_after`, which they inline as their one caller's, and
+the compiler made each a call, natively and in the browser module (168
+bytes); pinned inline, `Table::zone`, then `Table::rule`, moved out in
+turn. A package's build takes only its own features, and fennec-fuzz
+alone names it: built without it, fennec-core's release assembly is,
+function for function, what it was before `asked` (aarch64 and x86_64),
+and the browser module's every function its size.
 
 The graph record's reader, the times file and a sparse vector's text took
 their deny in a pull request of their own (84 sites). In `vector.rs` each
@@ -1392,9 +1427,15 @@ build's chunks are main's; no 64-bit test reaches the 32-bit sum. A graph
 of no node, whose share that would make 0, is filled in turn, over nothing
 (`fill_restored`'s guard asks for an arena of a slot rather than a
 dimension), where main's shares filled none: both an empty arena. Left
-beside it, not this lint's: the arena's `reserve_exact` of count times
-`dim` floats, which on a 32-bit build panics past `isize::MAX` bytes before
-a vector is read. `times.rs` takes the deny at its top, its writer counting
+beside it then, not this lint's, and taken since: the arena's
+`reserve_exact` of count times `dim` floats, which on a 32-bit build
+panicked past `isize::MAX` bytes before a vector was read, and
+`reserve` in turn, a code arena's, its product unchecked. Natively both
+are asked of the allocator now, `try_reserve_exact` and `try_reserve`
+(`Arena::try_reserve`, its products checked), and an arena none gives is
+a graph built again, as every record the restore cannot take is; the
+browser module's `bit` codes are left as they were
+([hnsw.md](hnsw.md#restored-arena)). `times.rs` takes the deny at its top, its writer counting
 with the head the reader took: 41 bounded -- a slot's place by the length
 a head was held to (`Head::size`), a slot's words 8 to 48 past it, the
 last write noted below the one a note is given (`Writer::note`'s return

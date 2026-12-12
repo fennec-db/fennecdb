@@ -109,6 +109,17 @@ pub static TARGETS: &[Target] = &[
         dictionary: TIMES_TOKENS,
         run: times,
     },
+    Target {
+        name: "tz",
+        about: "fennec_core::tz: the zone table the browser module is handed by the page (add_chunk) read, a zone found by its name, and asked at three times and both ends of an i64 what bucket and a schedule ask: its offset, the stretch of one offset around the time, the first instant reading it, and a quarter hour's, an hour's, a day's, a week's, a month's and a year's bucket",
+        max_len: 64 << 10,
+        // The median of the other ten's CPU time under ASan on a Mac in one
+        // run, 16.7 s; 200 000 took 19.6 s there (docs/design/conventions.md).
+        smoke: 200_000,
+        seeds: tz_seeds,
+        dictionary: TZ_TOKENS,
+        run: tz,
+    },
 ];
 
 /// The repository, where the fixtures the seeds are read from are.
@@ -1971,6 +1982,250 @@ fn times(data: &[u8]) {
 
 #[cfg(not(all(unix, target_pointer_width = "64")))]
 fn times(_: &[u8]) {}
+
+// ------------------------------------------------------------------- tz
+
+const TZ_TOKENS: &[&[u8]] = &[
+    b"FNTZ",
+    b"Europe/Berlin",
+    b"Australia/Sydney",
+    b"Africa/Cairo",
+    b"Asia/Tokyo",
+    b"Pacific/Chatham",
+    &[0xff],
+    &[0xff, 0xff],
+    &[0xfe, 0xff, 0xff, 0xff],
+    &[0xff, 0xff, 0xff, 0x7f],
+    &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+    &[0, 0, 0, 0, 0, 0, 0, 0x80],
+    // A varint of 2^63 - 1 seconds, and one past the 63 bits it may hold.
+    &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+    &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01],
+];
+
+/// The zones the seeds name: a northern rule and a southern one, a rule
+/// taking over years after its transitions, transitions alone and none at
+/// all, and offsets of quarter and half hours.
+const TZ_NAMES: [&str; 8] = [
+    "Europe/Berlin",
+    "Australia/Sydney",
+    "Africa/Cairo",
+    "Asia/Tokyo",
+    "America/Sao_Paulo",
+    "Africa/Casablanca",
+    "Pacific/Chatham",
+    "America/St_Johns",
+];
+
+/// A `tz` input: `[the name's length][the name][three times, i64 LE][the
+/// table]`.
+fn tz_input(name: &str, times: [i64; 3], table: &[u8]) -> Vec<u8> {
+    let mut s = vec![name.len() as u8];
+    s.extend_from_slice(name.as_bytes());
+    for t in times {
+        s.extend_from_slice(&t.to_le_bytes());
+    }
+    s.extend_from_slice(table);
+    s
+}
+
+/// The parts of a table, where `tools/tz/gen.py` lays them out: the
+/// header's length, the offsets', the rules' and the index's places, and
+/// the names'.
+struct TzParts {
+    head: usize,
+    rules: usize,
+    index: usize,
+    names: usize,
+}
+
+fn tz_parts(b: &[u8]) -> TzParts {
+    let head = 5 + b[4] as usize;
+    let rules = head + 21 + 2 * b[head + 20] as usize + 1;
+    let index = rules + 16 * b[rules - 1] as usize + 2;
+    let names = u32::from_le_bytes(b[head + 16..head + 20].try_into().unwrap()) as usize;
+    TzParts {
+        head,
+        rules,
+        index,
+        names,
+    }
+}
+
+/// The bytes of the zone at `at` in a table: its first offset, its rule,
+/// the rule's start where it has one, and its transitions.
+fn tz_zone(b: &[u8], at: usize) -> &[u8] {
+    let skip = |p: &mut usize| {
+        let mut v = 0u64;
+        for shift in (0..63).step_by(7) {
+            let x = b[*p];
+            *p += 1;
+            v |= u64::from(x & 0x7f) << shift;
+            if x & 0x80 == 0 {
+                break;
+            }
+        }
+        v
+    };
+    let mut p = at + 2;
+    if b[at + 1] != 255 {
+        skip(&mut p);
+    }
+    for _ in 0..skip(&mut p) {
+        skip(&mut p);
+        p += 1;
+    }
+    &b[at..p]
+}
+
+/// A table of the zone `name` alone, its offsets and rules the whole
+/// table's: an input every byte of which a run reads, where in the whole
+/// table a mutation mostly lands in zones it does not ask. The zone's own
+/// bytes are `zone`'s answer to them.
+fn tz_one(table: &[u8], name: &str, zone: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+    let parts = tz_parts(table);
+    let mut p = parts.names + 2;
+    let entry = loop {
+        let len = table[p] as usize;
+        if table[p + 1..p + 1 + len].eq_ignore_ascii_case(name.as_bytes()) {
+            break u16::from_le_bytes([table[p + 1 + len], table[p + 2 + len]]) as usize;
+        }
+        p += len + 3;
+    };
+    let at = parts.index + 4 * entry;
+    let at = u32::from_le_bytes(table[at..at + 4].try_into().unwrap()) as usize;
+    let mut b = table[..parts.index - 2].to_vec();
+    b.extend_from_slice(&1u16.to_le_bytes());
+    let zone_at = b.len() + 4;
+    b.extend_from_slice(&(zone_at as u32).to_le_bytes());
+    b.extend_from_slice(&zone(tz_zone(table, at)));
+    let names = b.len();
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.push(name.len() as u8);
+    b.extend_from_slice(name.as_bytes());
+    b.extend_from_slice(&0u16.to_le_bytes());
+    b[parts.head + 16..parts.head + 20].copy_from_slice(&(names as u32).to_le_bytes());
+    b
+}
+
+/// The table the build carries (`tz/zones.bin`, which the browser module
+/// is handed as it is): whole, under each of [`TZ_NAMES`], and as a table
+/// of each zone alone, each at times around 2026's changes, about 1970 and
+/// 2000, and near the ends of time; and Berlin's table of one cut inside
+/// each part and altered where a count, a place, a rule or a time is read.
+fn tz_seeds() -> Vec<Vec<u8>> {
+    let table = std::fs::read(repo().join("crates/fennec-core/src/tz/zones.bin"))
+        .expect("the zone table, crates/fennec-core/src/tz/zones.bin");
+    const DAY: i64 = 86_400_000;
+    // Berlin's March and October changes of 2026, Sydney's April one, and
+    // 2000's first instant; 1970 and an instant before it, and Sydney's
+    // October change; a day from each end of time, and 285 000 years on.
+    let times: [[i64; 3]; 3] = [
+        [1_774_746_000_000, 1_792_890_000_000, 946_684_800_000],
+        [0, -1, 1_791_043_200_000],
+        [i64::MAX - DAY, i64::MIN + DAY, 9_000_000_000_000_000],
+    ];
+    let mut seeds = Vec::new();
+    for name in TZ_NAMES {
+        seeds.push(tz_input(name, times[0], &table));
+    }
+    for name in TZ_NAMES {
+        let one = tz_one(&table, name, <[u8]>::to_vec);
+        for t in times {
+            seeds.push(tz_input(name, t, &one));
+        }
+    }
+    let berlin = "Europe/Berlin";
+    let one = tz_one(&table, berlin, <[u8]>::to_vec);
+    let parts = tz_parts(&one);
+    // Cut inside each part: the header, the offsets, the rules, the index,
+    // the zone, the names.
+    for at in [
+        3,
+        parts.head + 12,
+        parts.head + 24,
+        parts.rules + 9,
+        parts.index + 2,
+        parts.index + 7,
+        parts.names - 2,
+        parts.names + 6,
+        one.len() - 1,
+    ] {
+        seeds.push(tz_input(berlin, times[0], &one[..at]));
+    }
+    // Berlin's rule, the 17th, and where its start and end are read.
+    let rule = parts.rules + 16 * 16;
+    let altered = |at: usize, bytes: &[u8]| {
+        let mut b = one.clone();
+        b[at..at + bytes.len()].copy_from_slice(bytes);
+        b
+    };
+    for b in [
+        // The names past the table, and two short of `u32::MAX`, which
+        // wrapped on wasm32 before the count's read refused it.
+        altered(parts.head + 16, &(one.len() as u32).to_le_bytes()),
+        altered(parts.head + 16, &(u32::MAX - 1).to_le_bytes()),
+        // Counts of offsets, rules and zones past what the table holds.
+        altered(parts.head + 20, &[255]),
+        altered(parts.rules - 1, &[255]),
+        altered(parts.index - 2, &[0xff, 0xff]),
+        // The zone's place past the table, and its name's entry.
+        altered(parts.index, &u32::MAX.to_le_bytes()),
+        altered(one.len() - 2, &[0xff, 0xff]),
+        // A rule's month of 0 and past December, a week of 0 and past the
+        // fifth, a weekday past Saturday, and its time at an `i32`'s ends.
+        altered(rule + 2, &[0]),
+        altered(rule + 2, &[13]),
+        altered(rule + 9, &[255]),
+        altered(rule + 3, &[0]),
+        altered(rule + 10, &[255]),
+        altered(rule + 4, &[255]),
+        altered(rule + 5, &i32::MAX.to_le_bytes()),
+        altered(rule + 12, &i32::MIN.to_le_bytes()),
+        // The first instant answered and the times kept from, at the ends
+        // of an `i64`.
+        altered(parts.head, &i64::MAX.to_le_bytes()),
+        altered(parts.head + 8, &(i64::MAX - 1_000).to_le_bytes()),
+        altered(parts.head + 8, &i64::MIN.to_le_bytes()),
+    ] {
+        seeds.push(tz_input(berlin, times[0], &b));
+        seeds.push(tz_input(berlin, times[2], &b));
+    }
+    // Berlin's zone with its rule's start 2^62 seconds on, and with a
+    // transition 2^63 - 1 seconds after the time kept.
+    for zone in [
+        [&[17u8, 16][..], &[0x80; 8], &[0x40, 0]].concat(),
+        [&[17u8, 255, 1][..], &[0xff; 8], &[0x7f, 18]].concat(),
+    ] {
+        let b = tz_one(&table, berlin, |_| zone.clone());
+        seeds.push(tz_input(berlin, times[0], &b));
+        seeds.push(tz_input(berlin, times[2], &b));
+    }
+    seeds.extend(kept_seeds("tz"));
+    seeds
+}
+
+/// A zone of the table found by its name and asked what `bucket` asks
+/// ([`fennec_core::tz::asked`]), at the input's three times and both ends
+/// of an `i64`.
+fn tz(data: &[u8]) {
+    let Some((&len, rest)) = data.split_first() else {
+        return;
+    };
+    let Some((name, rest)) = rest.split_at_checked(usize::from(len)) else {
+        return;
+    };
+    let Some((times, table)) = rest.split_at_checked(24) else {
+        return;
+    };
+    let Ok(name) = std::str::from_utf8(name) else {
+        return;
+    };
+    let times: Vec<i64> = (times.as_chunks::<8>().0.iter())
+        .map(|t| i64::from_le_bytes(*t))
+        .collect();
+    let _ = std::hint::black_box(fennec_core::tz::asked(table, name, &times));
+}
 
 #[cfg(test)]
 mod tests {
