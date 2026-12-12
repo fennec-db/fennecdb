@@ -892,6 +892,43 @@ def past_the_audit(doc, sends_nothing=()):
     return found
 
 
+# audit.yml's steps that read what a release publishes, by name, each with
+# the last line of its `run:`: the step's exit is that line's, the tool
+# reading what the ecosystem's own command wrote (npm's is the step's own
+# count, held whole by tools/test_osv_check.py).
+AUDITED = (
+    ("the ignore list", "The ignore list and the audit's own tests", "python3 -I workflow/tools/osv_check.py --ignores"),
+    ("npm", "npm audit of each published npm package", 'exit "$failed"'),
+    ("Go", "govulncheck of the Go module", 'python3 -I workflow/tools/osv_check.py --govulncheck "$RUNNER_TEMP/govuln.json"'),
+    ("NuGet", "FennecDb's NuGet packages, transitive ones included", 'python3 -I workflow/tools/osv_check.py --nuget "$RUNNER_TEMP/nuget.txt"'),
+    ("Kotlin and Dart", "Kotlin's and Dart's dependencies by OSV", "python3 -I workflow/tools/osv_check.py"),
+)
+
+
+def audit_lets_through(doc):
+    """Where audit.yml's job could end green with an ecosystem unread or
+    its step failed: (where, why). GitHub skips a step whose `if:` is
+    false, runs a job on past a step under `continue-on-error`, and calls a
+    job that failed under it a success; the callers' `needs:` read the job
+    alone. So neither the job nor a step carries either key, and each step
+    of AUDITED is there once, ending in its line."""
+    job = doc["jobs"].get("audit")
+    if job is None:
+        return [("audit", "no job `audit`")]
+    found = [("audit", f"`{k}:` on the job") for k in ("continue-on-error", "if") if k in job]
+    steps = wc.steps(job)
+    for step in steps:
+        name = str(step.get("name") or step.get("uses"))
+        found += [(name, f"`{k}:` on the step") for k in ("continue-on-error", "if") if k in step]
+    for what, name, last in AUDITED:
+        named = [s for s in steps if str(s.get("name")) == name]
+        if len(named) != 1:
+            found.append((what, f"{len(named)} steps named `{name}`"))
+        elif [line.strip() for line in str(named[0].get("run", "")).strip().splitlines()][-1:] != [last]:
+            found.append((what, f"`{name}` does not end in `{last}`"))
+    return found
+
+
 class Audit(unittest.TestCase):
     """A release runs the audit of what it publishes before it publishes:
     release.yml at the tag, where nothing is written past a failed audit,
@@ -971,6 +1008,32 @@ class Audit(unittest.TestCase):
             self.assertEqual(got, [("audit", f"the one job calling {AUDIT}: found []")], name)
         got = past_the_audit(self.changed("release.yml", (f"    uses: {AUDIT}\n", f"    needs: sizes\n    uses: {AUDIT}\n")))
         self.assertEqual(got, [("audit", "waits for a job or runs on a condition: it starts with the run, always")])
+
+    def test_the_audit_fails_when_a_step_does(self):
+        self.assertEqual(audit_lets_through(self.workflow("audit.yml")), [])
+
+    def test_a_step_let_off_or_gone_is_named(self):
+        go = "      - name: govulncheck of the Go module\n"
+        nuget = "      - name: FennecDb's NuGet packages, transitive ones included\n"
+        cases = (
+            (("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    continue-on-error: true\n"),
+             [("audit", "`continue-on-error:` on the job")]),
+            (("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    if: github.event_name != 'workflow_call'\n"),
+             [("audit", "`if:` on the job")]),
+            ((go, go + "        continue-on-error: true\n"), [("govulncheck of the Go module", "`continue-on-error:` on the step")]),
+            ((nuget, nuget + "        if: inputs.tag == ''\n"), [("FennecDb's NuGet packages, transitive ones included", "`if:` on the step")]),
+            ((nuget, "      - name: FennecDb's NuGet packages\n"),
+             [("NuGet", "0 steps named `FennecDb's NuGet packages, transitive ones included`")]),
+            (('--govulncheck "$RUNNER_TEMP/govuln.json"\n', '--govulncheck "$RUNNER_TEMP/govuln.json" || true\n'),
+             [("Go", '`govulncheck of the Go module` does not end in `python3 -I workflow/tools/osv_check.py --govulncheck "$RUNNER_TEMP/govuln.json"`')]),
+            (('          exit "$failed"\n', '          exit 0\n'),
+             [("npm", '`npm audit of each published npm package` does not end in `exit "$failed"`')]),
+            (("          python3 -I workflow/tools/osv_check.py\n", "          python3 -I workflow/tools/osv_check.py --self-test\n"),
+             [("Kotlin and Dart", "`Kotlin's and Dart's dependencies by OSV` does not end in `python3 -I workflow/tools/osv_check.py`")]),
+        )
+        for change, want in cases:
+            with self.subTest(change=change[1]):
+                self.assertEqual(audit_lets_through(self.changed("audit.yml", change)), want)
 
 
 # The one form a release's tag takes: vX.Y.Z, or vX.Y.Z-rc.N for a

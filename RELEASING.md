@@ -445,6 +445,13 @@ nothing reaches a registry before the notes have had a read.
    - *A registry or OSV did not answer* (`not audited: npm audit wrote no
      report: ...`, NU1900, a Python traceback naming `urlopen`): the job
      fails, never passing what it could not read. Re-run it.
+   - *npm could not resolve what a user installs* (`npm <dir>: not
+     audited: npm could not resolve what a user installs: <code>
+     <summary>`, npm's own lines above it in the log; the other packages
+     are still read, and the step fails once they are): a network code
+     (`ECONNREFUSED`, `ETIMEDOUT`) is a registry that did not answer, re-run
+     it; `ETARGET` or `ERESOLVE` is a range no version, or no tree, satisfies,
+     which a user's install meets too: the range moves, as for an advisory.
    - *The dev line* (`npm <dir> dev: N packages of its lockfile audited
      (...), 1 advisory (1 high) in 3 packages; fails nothing`) stops
      nothing: a test runner's advisory reaches no user of the package.
@@ -551,6 +558,25 @@ nothing reaches a registry before the notes have had a read.
      registries; say so in its notes.
    - *The fix was released since* (the advisory is of the newest version
      a peer's range admitted): `gh run rerun <run> --failed`.
+
+   **The Go module is out before this audit.** It has no registry: it is
+   published by its tag, `integrations/go/vX.Y.Z`, which step 3's run
+   pushed before the draft, once `release.yml`'s audit had passed, and
+   which `go get` fetches from the repository from then on
+   (`proxy.golang.org` keeps a version once someone has fetched it). So
+   here `govulncheck`'s line can fail the audit -- a standard-library
+   advisory the module's code calls, published since the tag, the module
+   having no `require` -- and the five registries' jobs with it, as any
+   line does, but it cannot stop the module, and its tag is never moved.
+   The owner decides as above, for the module:
+   - *Accepted for now*: the entry and the two dispatches above, which
+     send the other registries this release's packages.
+   - *The module's code must move*: the next patch tag carries it,
+     `integrations/go/vX.Y.(Z+1)` beside `vX.Y.(Z+1)` (`make version` and
+     steps 1 to 6; for a minor that is not the newest, from `release/X.Y`,
+     as in [A security release](#a-security-release), step 5), and Go's
+     proxy answers `@latest` with the highest `integrations/go/v*` tag.
+     vX.Y.Z's module stays fetchable: the next version replaces it.
 5. Once the release is published and `packages.yml`'s run is done, attach the
    app: `gh workflow run desktop.yml --ref main -f release=vX.Y.Z`. A
    candidate has no app: `desktop.yml` takes `X.Y.Z` alone (its `app`,
