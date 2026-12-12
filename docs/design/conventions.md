@@ -1097,7 +1097,10 @@ written, which edition 2021 allows. A plain `extern` block -- `extern "C"
 whose signature is not the function's is undefined behaviour at its first
 call. `#[no_mangle]` -- 50 of them, the C ABIs' exports -- names a symbol
 another object of the program may define too. Neither asks a reason: clippy's lint is about blocks, and
-the scanner reads the keyword, which these do not carry. rustc's
+the scanner reads the keyword, which these do not carry. Since 2026-12-12
+`tools/unsafe_count.py` ([below](#where-unsafe-code-is-allowed)) counts
+each export, so a new one changes its crate's row, but asks no reason
+either. rustc's
 `missing_unsafe_on_extern` and `unsafe_attr_outside_unsafe` (edition 2024's
 rules, allowed by default in 2021) would have each written `unsafe extern
 "C"` and `#[unsafe(no_mangle)]`, which the scanner would then hold to a
@@ -1160,15 +1163,17 @@ reviewer meets every new one; this takes that.
   `src/lib.rs`, `src/main.rs`, each of fennec-bench's `src/bin/*.rs` --
   with `#![deny(unsafe_code)]`, and allow it only on the module or the item
   that holds unsafe code, each `#[allow(unsafe_code)]` under a `//` comment
-  saying what the code is for. rustc's `unsafe_code` is a lint of the
-  compiler, so every build refuses a new `unsafe` block, `unsafe fn`,
-  `unsafe impl` or `#[no_mangle]` anywhere else, clippy's run or not.
+  saying what the code is for -- its own, not a `// SAFETY:` paragraph
+  beside it, which says why the code is sound. rustc's `unsafe_code` is a
+  lint of the compiler, so every build refuses a new `unsafe` block,
+  `unsafe fn`, `unsafe impl` or `#[no_mangle]` anywhere else, clippy's run
+  or not.
 - **The two C ABI crates allow it at their root.** fennec-ffi and
   fennec-wasm are their exports: every one `#[no_mangle]`, which the lint
   counts as unsafe code, most reading the pointers the caller hands them.
   An allow on each of fennec-wasm's 21 exports and fennec-ffi's 25 would
-  say the same thing 46 times; their root says it once, and their counts
-  hold them.
+  say the same thing 46 times; their root says it once, and their rows
+  count them (`exports`), so a new one is in the diff as a new block is.
 
 An allow is a file's own `#![allow(unsafe_code)]` where the file is about
 what its unsafe code does -- a platform's calls (`fs.rs`, `cache.rs`,
@@ -1211,40 +1216,57 @@ item's allow instead, the narrowest there is.
 phone's, Windows' release -- so it reads every `.rs` file under
 `crates/`, as `tools/lints_check.py` does (`lints_check.mask`), and refuses
 a site of a library or binary that no allow reaches: an Android build or
-Windows' release would. It refuses an allow with no comment beside it, an
-allow on a module declared by name (`#[allow(unsafe_code)] mod x;`, whose
-file it cannot see into: the file says it), a root that does not deny, a
-root-wide allow outside the two ABI crates, and a crate with none that
-does not forbid. And it counts each crate's unsafe blocks, `unsafe fn`s,
-`unsafe impl`s and allows, tests and examples included, and holds them to
-its table, `COUNTS`: a pull request that adds a site or a place changes
-its crate's row in the same diff. A kind the table has no column for --
-an `unsafe trait`, an `unsafe extern` block, `#[unsafe(no_mangle)]`, none
-of which the tree holds -- is refused until it has one; a function
-pointer's type (`unsafe extern "C" fn(..)`) is no unsafe code and is not
-counted.
+Windows' release would. It refuses an allow with no comment beside it
+saying what for: the `//` lines right above it, or one after it on its
+line, less any SAFETY paragraph among them -- from a line saying `SAFETY:`
+to an empty line or the last -- which says why the code is sound. Clippy
+reads that paragraph right above an `unsafe impl`'s attributes, so
+`times.rs`'s two allows there have their what-for above it; until
+2026-12-12 the tool read only the line right above an allow, took the
+SAFETY paragraph's last line for theirs, and would have let an allow whose
+only comment was a SAFETY one pass. It refuses an allow on a module
+declared by name (`#[allow(unsafe_code)] mod x;`, whose file it cannot see
+into: the file says it), a root that does not deny, a root-wide allow
+outside the two ABI crates, and a crate with none that does not forbid. And it counts each crate's unsafe blocks, `unsafe fn`s,
+`unsafe impl`s, exports and allows, tests and examples included, and holds
+them to its table, `COUNTS`: a pull request that adds a site or a place
+changes its crate's row in the same diff. An export is a `#[no_mangle]` or
+`#[export_name]` -- written plain, as `#[unsafe(..)]` or in a `cfg_attr`
+-- which the lint counts as unsafe code with no `unsafe` written; read
+from every attribute of the masked source, it is held to an allow as a
+block is, an item's allow reaching one written above it too. Until
+2026-12-12 the table had no column for exports, so a new one in fennec-ffi
+or fennec-wasm, whose roots allow it, changed no row. A kind the table has
+no column for -- an `unsafe trait`, an `unsafe extern` block, the lint's
+other forms with no `unsafe` written (`#[link_section]`, `global_asm!`),
+an `#[unsafe(..)]` attribute that is no export, none of which the tree
+holds -- is refused until it has one; a function pointer's type (`unsafe
+extern "C" fn(..)`) is no unsafe code and is not counted.
 
-At 2026-12-08 (blocks, fns, impls; the library's and binaries', then the
-tests' and examples'), with the allows each crate's table row counts:
+At 2026-12-12 (blocks, fns, impls, exports; the library's and binaries',
+then the tests' and examples'), with the allows each crate's table row
+counts:
 
 | crate | library and binaries | tests and examples | allows |
 |---|---|---|---|
-| fennec-core | 99, 4, 7 | 19, 14, 5 | 34 |
-| fennec-ffi | 87, 33, 0 | 52, 0, 0 | 1 (root) |
-| fennec-http | 47, 7, 1 | 28, 13, 3 | 17 |
-| fennec-wasm | 27, 7, 0 | 0 | 1 (root) |
-| fennec-fuzz | 19, 8, 1 | 0 | 5 |
-| fennec-server | 10, 0, 0 | 13, 0, 0 | 3 |
-| fennec-abi | 8, 0, 0 | 0 | 2 |
-| fennec-shard | 7, 0, 0 | 15, 7, 1 | 6 |
-| fennec-import | 6, 4, 1 (`held.rs`) | 0 | 2 |
-| fennec-cli | 3, 0, 0 | 8, 0, 0 | 2 |
-| fennec-bench | 3, 0, 0 | 0 | 3 |
-| fennec-wire | 3, 0, 0 | 2, 0, 0 | 2 |
+| fennec-core | 99, 4, 7, 0 | 19, 14, 5, 0 | 34 |
+| fennec-ffi | 87, 33, 0, 25 | 52, 0, 0, 0 | 1 (root) |
+| fennec-http | 47, 7, 1, 0 | 28, 13, 3, 0 | 17 |
+| fennec-wasm | 27, 7, 0, 21 | 0 | 1 (root) |
+| fennec-fuzz | 19, 8, 1, 4 | 0 | 5 |
+| fennec-server | 10, 0, 0, 0 | 13, 0, 0, 0 | 3 |
+| fennec-abi | 8, 0, 0, 0 | 0 | 2 |
+| fennec-shard | 7, 0, 0, 0 | 15, 7, 1, 0 | 6 |
+| fennec-import | 6, 4, 1, 0 (`held.rs`) | 0 | 2 |
+| fennec-cli | 3, 0, 0, 0 | 8, 0, 0, 0 | 2 |
+| fennec-bench | 3, 0, 0, 0 | 0 | 3 |
+| fennec-wire | 3, 0, 0, 0 | 2, 0, 0, 0 | 2 |
 | fennec-ql, fennec-tls | 0 (forbidden) | 0 | 0 |
 
-456 blocks, 97 `unsafe fn`s and 19 `unsafe impl`s in all; the blocks and
-impls are the 475 `tools/lints_check.py` holds to their comments. The
+456 blocks, 97 `unsafe fn`s, 19 `unsafe impl`s and 50 exports in all (the
+C ABIs' and fennec-fuzz's coverage, sanitizer and randomness hooks); the
+blocks and impls are the 475 `tools/lints_check.py` holds to their
+comments. The
 places allowed (`python3 tools/unsafe_count.py --list` prints each with its
 comment): whole files -- fennec-core's `fs.rs`, `fs/release.rs`,
 `fs/windows.rs`, `fs/windows/map.rs`, `cache.rs` and

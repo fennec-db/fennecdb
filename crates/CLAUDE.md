@@ -50,9 +50,10 @@ allowed](../docs/design/conventions.md#where-unsafe-code-is-allowed): each
 library's and binary's root denies rustc's `unsafe_code` (forbids it in a
 crate with none; fennec-ffi and fennec-wasm, C ABIs, allow it there), the
 module or item holding a site allows it under a `//` comment saying what
-for, and `tools/unsafe_count.py` (CI's fmt job) holds that whatever the
-`cfg`, and each crate's count of sites and allows to its table, which a
-new one changes. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
+for, not its SAFETY one, and `tools/unsafe_count.py` (CI's fmt job) holds
+that whatever the `cfg`, and each crate's count of sites (exports, a
+`#[no_mangle]` or `#[export_name]`, among them) and allows to its table,
+which a new one changes. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
 ASan](../docs/design/conventions.md#sanitizers) (`make sanitize`, CI's
 `sanitize`, no required check, never a merge group's): every unsafe site
 they hold is reached by one, and a new site owes its test. [Miri
