@@ -45,6 +45,18 @@
   "labels": [],
   "type": "gauge"
  },
+ "fennec_copies_comparisons_mismatched_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_copies_comparisons_skipped_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_copies_comparisons_total": {
+  "labels": [],
+  "type": "counter"
+ },
  "fennec_copies_disconnected": {
   "labels": [],
   "type": "gauge"
@@ -135,6 +147,18 @@
  "fennec_replica_behind": {
   "labels": [],
   "type": "gauge"
+ },
+ "fennec_replica_comparisons_mismatched_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_replica_comparisons_skipped_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_replica_comparisons_total": {
+  "labels": [],
+  "type": "counter"
  },
  "fennec_replica_connected": {
   "labels": [],

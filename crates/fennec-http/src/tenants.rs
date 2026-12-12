@@ -1302,6 +1302,27 @@ impl Tenants {
         self.registry().values().cloned().collect()
     }
 
+    /// The followers of the copies open here, by tenant, in no order: what
+    /// a node's comparisons with their primaries go through in turn
+    /// (`--replica-compare`).
+    pub fn followers(&self) -> Vec<(String, Arc<Follower>)> {
+        let slots: Vec<(String, Arc<Slot>)> = self
+            .registry()
+            .iter()
+            .map(|(name, slot)| (name.clone(), Arc::clone(slot)))
+            .collect();
+        let mut out = Vec::new();
+        for (name, slot) in slots {
+            let held = slot.held.lock().unwrap_or_else(|e| e.into_inner());
+            if let Held::Open(t) = &*held {
+                if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+                    out.push((name, Arc::clone(f)));
+                }
+            }
+        }
+        out
+    }
+
     fn refuse_if_shutting_down(&self) -> std::result::Result<(), Refused> {
         if self.shutting_down.load(Ordering::SeqCst) {
             return Err(Refused(503, "the node is shutting down".into()));
