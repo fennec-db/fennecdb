@@ -1880,10 +1880,13 @@ mod tests {
     }
 
     /// A ring of no slot, or of more than a `usize` counts the bytes of, is
-    /// refused before anything is made. Before, every one panicked: no
-    /// slot at the first entry's place, a division by zero, and past a
-    /// `usize` in a debug build the size's sum, in a release one the read
-    /// of a head past the end of a file whose size had wrapped short of it.
+    /// refused before anything is made. Before, no slot panicked at the
+    /// first entry's place, a division by zero; past a `usize` a debug
+    /// build panicked at the size's sum, and in a release one the size
+    /// wrapped: at `u64::MAX` short of the head, whose read failed the
+    /// mapping's assert, and at `usize::MAX / SLOT` to 4 080 bytes, the
+    /// writer going on under a head no reader takes, every time it noted
+    /// lost to them.
     #[test]
     fn a_ring_of_no_slot_or_past_a_usize_is_refused() {
         let d = dir("ring");

@@ -1150,10 +1150,13 @@ write's number under `u64::MAX` (`Writer::note`, `engine::numbered`) -- 1
 rewritten, the fuzzer's word by `first_chunk`, and 1 checked: the ring a
 writer is opened with, refused (`InvalidInput`) at no slot or more than a
 `usize` counts the bytes of, before anything is made
-(`times::tests::a_ring_of_no_slot_or_past_a_usize_is_refused`). Main
-panicked at each: at no slot the first entry's place divided by zero, and
-past a `usize` a debug build's sum overflowed, a release one's wrapped to a
-file shorter than its head, whose read passed its end. `sparse::parse` and
+(`times::tests::a_ring_of_no_slot_or_past_a_usize_is_refused`). With
+main's writer no slot panicked in either build, the first entry's place
+divided by zero; past a `usize` a debug build panicked at the size's sum,
+and a release one wrapped it: at `u64::MAX` short of the head, whose read
+failed the mapping's assert, and at `usize::MAX / 56` to 4 080 bytes, the
+writer going on under a head no reader takes, every time it noted lost to
+the replicas and `/_changes`. `sparse::parse` and
 its number reader `uint` are denied on their functions, 9 bounded: the
 reader's place at most the text's length and 3 -- a step past a byte that
 may be missing is taken three times at most before a token brings it back

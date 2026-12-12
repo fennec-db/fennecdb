@@ -6345,7 +6345,8 @@ impl VectorIndex {
             }
             // Two live nodes of one document would count as two of the
             // documents the engine holds this graph to. A node is under
-            // the count, `MAX_NODES` (`u32::MAX`) at most (`restore_graph`).
+            // the count, which `restore_graph` holds to `MAX_NODES`
+            // (`u32::MAX`), and a 32-bit build to a quarter of the body.
             #[allow(clippy::arithmetic_side_effects)]
             if self.by_doc.insert(doc, node as u32 + 1).is_some() {
                 return None;
