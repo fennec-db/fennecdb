@@ -1086,9 +1086,9 @@ once), by the module each fuzz target drives:
 | `store/in_turn.rs` | (a compact's) | 65 | left |
 | `times.rs` | `times` | 43 | left |
 | `json.rs` | `json` | 63 | left |
-| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
-| fennec-import `sqlite.rs` | `sqlite` | 110 | left |
-| fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
+| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 28 bounded, 3 rewritten |
+| fennec-import `sqlite.rs` | `sqlite` | 110 | 77 bounded, 33 rewritten |
+| fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 22 bounded, 12 rewritten |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | left |
 | `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
@@ -1104,9 +1104,8 @@ rest of the walk, the survey, `load_records`) read so far as bounded by
 the framing's own checks -- a head's length is `checked_add`ed to its
 place before anything is sliced (`head_at`), a record's held to what is
 left (`record_at`, `framed_at`, `surveyed`) -- and take their deny, with
-each function's bound said, in the next one, beside `times`, `json`, the
-stream's readers, the SQLite reader, the wire and the lexer, and the rest
-of what the `image` target reaches: the graph record's reader
+each function's bound said, in the next one, beside `times`, `json` and
+the lexer, and the rest of what the `image` target reaches: the graph record's reader
 (`graph_varint`, `Read::varint`, `Read::lists_in_shares`, `Cursor::take`,
 `restore_graph`, `build_restored`, `fill_restored`), a named statement's
 and a schedule's decoders (`engine/stored.rs`), the history record's
@@ -1119,6 +1118,49 @@ of this lint, and left with them: a cast that truncates (`as usize` of a
 varint's tenth byte, whose bits past the 64th are dropped rather than
 refused -- an encoding no writer makes, which reads as a value a shorter
 one also writes.
+
+The stream's readers, the SQLite reader and the PostgreSQL client's took
+theirs after it (175 sites). `sqlite.rs` and the wire's framing
+(`proto.rs`) are parsers whole, the SQLite reader's `CREATE TABLE` text
+and defaults with its pages and records, and deny it at their top;
+fennec-http's `replication.rs` and `node_archive.rs` and the wire's
+`client.rs` mix reading with a feed, a session or a connection, and deny
+it on each reading function or `impl`: a primary's and a node's messages
+(`read_head`, `kind_head`, `kind_body`, `read_kind`, `grown`, `decode`,
+`u64_at`, `Receiver::receive`, `answered`, `taken_of`, `passed_over`,
+`arrived`, `loaded`, `read_answer`, `read_each`, `peer_words_within`), a
+follower's session and the lag its primary's stamps set
+(`Follower::session`, `Lag`), the feed's answers to a reader's place and
+the times a `W` carries (`serves`, `next`, `changes_after`, `file_tail`,
+`sent_times`), a PostgreSQL server's words (`peer_text`, `field`,
+`server_error`, `be_count`, `be_i32`, `row_description`, `data_row`,
+`Scram::last`, `ServerFinal::verify`, `scram_iterations`, `mechanisms`,
+`query`, `parse_lsn`, `WalStream::next`, `wal_message`,
+`CopyOut::next_line_until`, `watched`) and a connection string's escapes
+(`decode`). Every sum is bounded and none checked: no input reaches past
+what a test before it found -- a place past the bytes a varint, a value's
+length or a quote took, a page's header of 100 bytes at most and a usable
+part of 480 at least (`local_len`), a `u16`'s count of columns, a ring's
+place below its last change, which no write leaves at `u64::MAX`
+(`engine::numbered`), two `u64` stamps apart in an `i128`, or a tally of
+messages or bytes read off a stream, 2^64 of which never come. 48 sums
+are rewritten with none: a slice's first chunk where `[at..at + n]` was
+(`be16`, `be32`, a float, `u64_at`, `be_i32`, `be_count`,
+`wal_message`), the bytes from a place on where the sum was an end
+(`payload`, a record's value, a `DataRow`'s cell, a `RowDescription`'s
+18 bytes), windows of two tokens for a keyword pair (`without_rowid`,
+`table_primary_key`), the tokens from a place on and the one before it
+for a column's constraints, and a slice pattern for a quoted name's ends
+(`unquote`). Each refuses what the sum refused:
+`a_value_past_its_record_is_refused` (a text of (2^63 - 13) / 2 bytes, a
+float and an integer cut short) and
+`a_cell_or_a_column_past_the_body_is_an_error` (a `DataRow`'s cell of
+`i32::MAX` bytes with 3 of them, a column 17 bytes short) hold it, and
+each panics where the place is sliced unchecked. Left in those modules,
+no reader's: the feed's ring as a write pushes to it (`Feed::push`,
+`note`), a sender's messages and pace, the backoffs, deadlines and
+counters of a loop, a startup packet's length and a clock's microseconds
+-- 35 sites in fennec-http, 6 in the wire.
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a
