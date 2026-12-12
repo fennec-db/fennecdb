@@ -21,8 +21,10 @@
 #            `objcopy --only-keep-debug`'s fennec-server.debug.
 #   macOS    the same, stripped by the toolchain's rust-objcopy as rustc
 #            strips, into a file of the crate's name (the ad-hoc
-#            signature's identifier): the profile's build to the byte. The
-#            .dSYM is dsymutil's, of the same UUID.
+#            signature's identifier): the profile's build to the byte but
+#            LC_UUID and the signature, the link writing no debug map
+#            (`-S`, below). The .dSYM is dsymutil's, of the same UUID: the
+#            symbol table.
 #   Windows  built as it is, the link writing its PDB beside every build
 #            (`/DEBUG`, named in the binary by its file name alone, as
 #            /PDBALTPATH:%_PDB% tells it); the PDBs are kept, of the
@@ -47,11 +49,13 @@
 # The same bytes wherever the tag is built
 # (docs/design/crates.md#reproducible-builds): the build is --locked, a
 # Cargo.lock that does not match the manifests failing it rather than
-# being written again, and takes the release's rustflags
-# (tools/reproducible.py rustflags), the checkout and CARGO_HOME mapped to
-# /fennecdb and /cargo, so a panic's path names no build machine's folder;
-# and the archive is packed by the same helper, sorted, owned by no one,
-# dated by the commit.
+# being written again, and takes the release's rustflags for its target
+# (tools/reproducible.py rustflags --target), the checkout and CARGO_HOME
+# mapped to /fennecdb and /cargo, so a panic's path names no build
+# machine's folder, and the Mac's link writing no debug map, whose paths
+# ld64 hashes into LC_UUID, the Windows link a hash for each time; and the
+# archive is packed by the same helper, sorted, owned by no one, dated by
+# the commit.
 
 set -eu
 
@@ -115,7 +119,7 @@ else
     keep=
 fi
 # shellcheck disable=SC2086 # two words, or none
-CARGO_ENCODED_RUSTFLAGS=$("$py" tools/reproducible.py rustflags $keep)
+CARGO_ENCODED_RUSTFLAGS=$("$py" tools/reproducible.py rustflags --target "$target" $keep)
 export CARGO_ENCODED_RUSTFLAGS
 build() {
     if [ -n "$cflags" ]; then
@@ -155,15 +159,23 @@ case $family in
             DYLD_FALLBACK_LIBRARY_PATH="$sysroot/lib" "$sysroot/lib/rustlib/$host/bin/rust-objcopy" \
                 --strip-all "$out/$b" "$work/strip/$crate"
             mv "$work/strip/$crate" "$stage/${b#*/}"
-            # The objects the debug map names are rustc's, gone once it
-            # linked: the dSYM holds the symbol table, and the line tables
-            # of any object the map names that is still there. A missing
-            # object is a warning a line, counted here.
-            dsymutil -q "$out/$b" -o "$syms/${b#*/}.dSYM" 2>"$work/dsymutil.log" || {
+            # The link wrote no debug map (`-S`, tools/reproducible.py):
+            # the dSYM holds the symbol table, dsymutil warning that there
+            # is no debug information to read. Run from the binary's
+            # folder, so the dSYM's relocations name it by its file name
+            # alone wherever CARGO_TARGET_DIR is.
+            (cd "$out/${b%/*}" && dsymutil -q "${b#*/}" -o "$syms/${b#*/}.dSYM") 2>"$work/dsymutil.log" || {
                 cat "$work/dsymutil.log" >&2
                 exit 1
             }
-            echo "dsymutil ${b#*/}: $(grep -c 'unable to open object file' "$work/dsymutil.log" || true) objects rustc removed once it linked"
+            # A debug map's object paths -- one of them in a folder rustc
+            # names at random -- would be hashed into the UUID: none.
+            oso=$(nm -ap "$out/$b" | grep -c ' OSO ' || true)
+            if [ "$oso" != 0 ]; then
+                echo "symbols: ${b#*/}'s link wrote a debug map of $oso objects, whose paths its UUID hashes" >&2
+                exit 1
+            fi
+            echo "dsymutil ${b#*/}: the symbol table, no debug map"
         done
         pairs="fennec:fennec.dSYM fennec-server:fennec-server.dSYM"
         ;;

@@ -2,7 +2,7 @@
 """A release's builds and archives the same bytes wherever the tag is
 built (docs/design/crates.md#reproducible-builds):
 
-    python3 tools/reproducible.py rustflags [FLAG...]
+    python3 tools/reproducible.py rustflags [--target TARGET] [FLAG...]
     python3 tools/reproducible.py cflags
     python3 tools/reproducible.py tar OUT DIR
     python3 tools/reproducible.py zip OUT DIR
@@ -22,6 +22,17 @@ Cargo's own `trim-paths` is not stable in 1.100.0, and a flag in
 .cargo/config.toml would reach developers' builds and the perf gate's:
 the release's builds alone take these, CI's build job too, which holds
 them (docs/design/crates.md#reproducible-builds).
+
+With --target, what that target's linker needs as well, before each FLAG.
+An Apple target's link takes `-S`: ld64 writes no debug map, whose object
+paths -- rustc's own temporary folder, named at random on every build,
+the checkout's target folder and the toolchain's -- it hashes into
+LC_UUID, which the signature hashes in turn; the map named objects rustc
+had deleted but compiler_builtins' three, so the dSYM keeps the symbol
+table and loses only their line tables. A Windows target's link takes
+`/Brepro`: link.exe writes a hash of the output where it wrote the time,
+in the COFF header and the debug directory, rustc giving it /DEBUG and
+/PDBALTPATH:%_PDB% already.
 
 `cflags` prints the same two maps for a C compiler, `-ffile-prefix-map`,
 which GCC and clang read: ring compiles its C with debug information
@@ -99,16 +110,30 @@ def cflags(env=None, root=ROOT):
     return " ".join(out)
 
 
-def rustflags(extra, env=None, root=ROOT):
+def linker(target):
+    """What a release build of `target` hands its linker, each one flag:
+    an Apple target's ld64 no debug map (`-S`), a Windows target's link.exe
+    a hash for every time it writes (`/Brepro`), any other nothing."""
+    if target is None:
+        return []
+    if target.endswith("-apple-darwin"):
+        return ["-Clink-arg=-Wl,-S"]
+    if target.endswith("-windows-msvc"):
+        return ["-Clink-arg=/Brepro"]
+    return []
+
+
+def rustflags(extra, env=None, root=ROOT, target=None):
     env = os.environ if env is None else env
     if "CARGO_ENCODED_RUSTFLAGS" in env:
         base = [f for f in env["CARGO_ENCODED_RUSTFLAGS"].split(SEP) if f]
     else:
         base = env.get("RUSTFLAGS", "").split()
     # The caller's first, kept as they were (windows-zip.sh's +crt-static);
-    # a remap they carry already -- this output, exported -- is not said
-    # twice.
-    return SEP.join(base + [f for f in remaps(root, cargo_home(env)) if f not in base] + list(extra))
+    # a remap or a linker's flag they carry already -- this output,
+    # exported -- is not said twice.
+    ours = remaps(root, cargo_home(env)) + linker(target)
+    return SEP.join(base + [f for f in ours if f not in base] + list(extra))
 
 
 # -------------------------------------------------------------- archives
@@ -205,7 +230,12 @@ def pack_zip(out, top, when):
 def main(argv):
     try:
         if argv[:1] == ["rustflags"]:
-            sys.stdout.write(rustflags(argv[1:]))
+            rest, target = argv[1:], None
+            if rest[:1] == ["--target"]:
+                if len(rest) < 2:
+                    raise Refused("--target names no target")
+                target, rest = rest[1], rest[2:]
+            sys.stdout.write(rustflags(rest, target=target))
             return 0
         if argv == ["cflags"]:
             sys.stdout.write(cflags())
