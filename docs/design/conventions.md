@@ -1112,9 +1112,9 @@ once), by the module each fuzz target drives:
 | `times.rs` | `times` | 43 | 41 bounded, 1 checked, 1 rewritten |
 | `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
 | `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | left (`clinger`'s digit counts wrap: below) |
-| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
-| fennec-import `sqlite.rs` | `sqlite` | 110 | left |
-| fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
+| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
+| fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
+| fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | 116 bounded, 5 rewritten (a test's `i + 1`, into 3 inlined helpers) |
 | fennec-ql `parser.rs`, `join.rs` | `fennecql` | 123 + 13 | left |
 | `vector.rs`, the graph record's reader | `image` | 32 of 210 (the 29 and `steps_into`'s, `steps_any`'s and `fill_in_turn`'s) | 30 bounded (one by a refusal), 2 rewritten |
@@ -1179,12 +1179,12 @@ of the condition, so that it is still asked only where the test before it
 passed (`Window::bytes`); as a `let` before the `if`, it moved 2
 instructions on aarch64.
 
-Left for the next one: the stream's readers, the SQLite reader, the wire
-and `num.rs` (below). Not a finding of this lint, and left with them: a
-cast that truncates (`as usize` of a `u64` length on wasm32, clippy's
-`cast_possible_truncation`), and a varint's tenth byte, whose bits past
-the 64th are dropped rather than refused -- an encoding no writer makes,
-which reads as a value a shorter one also writes.
+Left for the next one: `num.rs` (below) and FennecQL's parser
+(`parser.rs`, `join.rs`). Not a finding of this lint, and left with
+them: a cast that truncates (`as usize` of a `u64` length on wasm32,
+clippy's `cast_possible_truncation`), and a varint's tenth byte, whose
+bits past the 64th are dropped rather than refused -- an encoding no
+writer makes, which reads as a value a shorter one also writes.
 
 The JSON reader and FennecQL's lexer took their deny after it (184 sites),
 each at its module's top: `json.rs` writes JSON too, and its writer's
@@ -1322,6 +1322,86 @@ is main's 878 103 bytes, its code section byte for byte; 137 bytes of its
 data differ, the panics' line numbers, `gzip -9` +4 and `brotli -q 11`
 -174 (before #818, against 877 940 bytes: +1 and +371, comment lines alone
 moving them as much).
+
+The stream's readers, the SQLite reader and the PostgreSQL client's took
+theirs next (175 sites). `sqlite.rs` and the wire's framing
+(`proto.rs`) are parsers whole, the SQLite reader's `CREATE TABLE` text
+and defaults with its pages and records, and deny it at their top;
+fennec-http's `replication.rs` and `node_archive.rs` and the wire's
+`client.rs` mix reading with a feed, a session or a connection, and deny
+it on each reading function or `impl`: a primary's and a node's messages
+(`read_head`, `kind_head`, `kind_body`, `read_kind`, `grown`, `decode`,
+`Receiver::receive`, `answered`, `taken_of`, `passed_over`, `arrived`,
+`loaded`, `read_answer`, `read_each`, `peer_words_within`), a follower's
+session and the lag its primary's stamps set (`Follower::session`,
+`Lag`), the feed's answers to a reader's place and the times a `W`
+carries (`serves`, `next`, `changes_after`, `file_tail`, `sent_times`),
+a PostgreSQL server's words (`peer_text`, `field`, `server_error`,
+`be_count`, `be_i32`, `row_description`, `data_row`, `Scram::last`,
+`ServerFinal::verify`, `scram_iterations`, `mechanisms`, `query`,
+`parse_lsn`, `WalStream::next`, `wal_message`, `CopyOut::next_line_until`,
+`watched`) and a connection string's escapes (`decode`). Every sum is
+bounded and none checked: no input reaches past what a test before it
+found -- a place past the bytes a varint, a value's length or a quote
+took, a page's header of 100 bytes at most and a usable part of 480 at
+least (`local_len`), a `u16`'s count of columns, a ring's place below its
+last change, which no write leaves at `u64::MAX` (`engine::numbered`),
+two `u64` stamps apart in an `i128`, or a tally of messages or bytes read
+off a stream, 2^64 of which never come. A record's value is a place and a
+length below 2^62 summed, below 2^64 in the 64-bit builds the import ships
+in, where the serial type's `as usize` keeps every bit.
+
+19 sums are rewritten with none, each taking less code than the sum on
+x86_64: a slice's first chunk where `[at..at + n]` was in the wire
+(`be_count`, `be_i32`, a `RowDescription`'s 18 bytes, `wal_message`), a
+`DataRow`'s cell as the bytes from its place on, a percent escape's digits
+as the bytes after the `%`, windows of two tokens for `WITHOUT ROWID`, a
+`starts_with` for a comment's opening and a doubled quote, the bytes after
+a place for a digit after `_` and a cast's type, and a page's usable part
+named once (`Pager::open`). Others that read as well were taken back, as
+they moved the code: `[at..]`'s first chunk for the stream's `u64_at`, 2
+instructions more a call and in `decode`; for the SQLite page's `be16`
+and `be32`, a cell's payload and an overflow page's part (`Walk::next`
+laid out anew, the chain no longer inlined into it); for a record's
+integer, float, text and blob (`record` 16 more, an integer one more
+each); `[len_at..][..4]` for a message's length (`send_query` 13 more);
+the times a node's `W` carries as `step_by(8)`, and in a `let`, which
+moved `node_archive`'s `receive` 13 and then 5; and in the `CREATE TABLE`
+text a slice pattern for a name's quotes, windows for `PRIMARY KEY`, the
+tokens from a place on for a column's constraints, a `starts_with` for a
+name's doubled quote and the bytes after a place in the tokens
+(`Table::new` 54 more, `tokens` 40). As it is, fennec-http is main's instruction for
+instruction on x86_64 (`cargo rustc --release --lib --target
+x86_64-apple-darwin -- --emit asm`, both trees, labels and symbols'
+hashes blanked: 3 068 functions alike), fennec-import differs in
+`Pager::open`'s order alone and in five functions of the text's reading,
+each fewer (`without_rowid` 9, `strip_comments` 5, `tokens` 5, `cast` 3,
+`number` 2), and fennec-wire in `query` (11 fewer) and the escapes'
+`decode` (7). On aarch64 fennec-import differs in the same six, `tokens`
+15 more, `strip_comments` 3, `cast` and `Pager::open` 1, `number` 8 fewer
+and `without_rowid` 2: a table's `CREATE TABLE` text is read once, as its
+reader opens. An allow holds one statement but in two shapes, each over
+sums of one bound: `node_archive`'s `W` arm, whose one sum is its times'
+places, held to the body by the `checked_mul` and `checked_add` before it
+(taken into a `let`, it moved `receive`'s stack slots), and
+`constraints`' three `if`s, whose bodies set a field from a token past
+`k` under the condition's bound, `k` below the tokens' count. A blob's
+arm in `tokens` was a third, its allow taken for its guard's `i + 1`, and
+covered five sums of other bounds: a sum the review added in the arm
+passed clippy. The guard's sum is `after_is`'s now, a helper holding it
+alone, inlined always as the lexer's are, and each sum in the arm is held
+where it is; `b[i..].get(1)`, with no sum, read as well and grew `tokens`
+by 19 instructions on x86_64 and 18 on aarch64. Each refusal is the
+sum's:
+`a_value_past_its_record_is_refused` (a text of (2^63 - 13) / 2 bytes, a
+float and an integer cut short) and
+`a_cell_or_a_column_past_the_body_is_an_error` (a `DataRow`'s cell of
+`i32::MAX` bytes with 3 of them, a column 17 bytes short) hold it, and
+each panics where the place is sliced unchecked. Left in those modules,
+no reader's: the feed's ring as a write pushes to it (`Feed::push`,
+`note`), a sender's messages and pace, the backoffs, deadlines and
+counters of a loop, a startup packet's length and a clock's microseconds
+-- 35 sites in fennec-http, 6 in the wire.
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a
