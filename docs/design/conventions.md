@@ -1278,9 +1278,9 @@ beside it, not this lint's: the arena's `reserve_exact` of count times
 `dim` floats, which on a 32-bit build panics past `isize::MAX` bytes before
 a vector is read. `times.rs` takes the deny at its top, its writer counting
 with the head the reader took: 41 bounded -- a slot's place by the length
-a head was held to (`Head::size`), a slot's words 8 to 48 past it, a
-write's number under `u64::MAX` (`Writer::note`, `engine::numbered`) -- 1
-rewritten, the fuzzer's word by `first_chunk`, and 1 checked: the ring a
+a head was held to (`Head::size`), a slot's words 8 to 48 past it, the
+last write noted below the one a note is given (`Writer::note`'s return
+before its sum) -- 1 rewritten, the fuzzer's word by `first_chunk`, and 1 checked: the ring a
 writer is opened with, refused (`InvalidInput`) at no slot or more than a
 `usize` counts the bytes of, before anything is made
 (`times::tests::a_ring_of_no_slot_or_past_a_usize_is_refused`). With

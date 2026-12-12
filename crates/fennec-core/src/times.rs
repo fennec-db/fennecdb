@@ -1353,9 +1353,7 @@ impl Writer {
         if last <= self.top.last {
             return;
         }
-        // A write's number, or the last write's of the file as it was
-        // opened: under `u64::MAX`, which no write takes
-        // (`engine::numbered`), an open refusing a file at it.
+        // Below `last` by the return above, so `+ 1` fits a `u64`.
         #[allow(clippy::arithmetic_side_effects)]
         let next = self.top.last + 1;
         if first > next {
