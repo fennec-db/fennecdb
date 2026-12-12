@@ -1340,6 +1340,16 @@ enum Tok<'a> {
     Mark(char),
 }
 
+/// The byte after `i` in `b` is `want`: a guard's one sum, alone, so that
+/// no allow covers the arm it guards. Its caller's `i` is below `b`'s
+/// length, a slice's, which `isize::MAX` bounds. Inlined always, it is the
+/// sum written in place.
+#[inline(always)]
+#[allow(clippy::arithmetic_side_effects)]
+fn after_is(b: &[u8], i: usize, want: u8) -> bool {
+    b.get(i + 1) == Some(&want)
+}
+
 /// The tokens of `s`, which holds no comment.
 fn tokens(s: &str) -> Vec<Tok<'_>> {
     let b = s.as_bytes();
@@ -1360,10 +1370,9 @@ fn tokens(s: &str) -> Vec<Tok<'_>> {
                 out.push(Tok::Quoted(unquote(&s[i..end])));
                 i = end;
             }
-            // The guard's `i + 1`: `i` is below the length. The arm's sums
-            // are said each where it is.
-            #[allow(clippy::arithmetic_side_effects)]
-            'x' | 'X' if b.get(i + 1) == Some(&b'\'') => {
+            // No allow covers the arm, so each of its sums is held where it
+            // is; the guard's is [`after_is`]'s.
+            'x' | 'X' if after_is(b, i, b'\'') => {
                 // The quote the guard found: below the length.
                 #[allow(clippy::arithmetic_side_effects)]
                 let end = quoted_end(b, i + 1);
