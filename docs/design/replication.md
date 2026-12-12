@@ -1396,6 +1396,28 @@ closes, so per-copy counters would run backwards. Left: an app's replica
 replica, whose binary does not start the comparisons; its primary answers
 the route.
 
+**What it costs** (`fennec-server` release builds on Apple Silicon,
+macOS 26, the load 1.5-2.1 on 8 cores throughout; a Python driver over
+HTTP, its steps in the pull request). A replica restarted 250 000
+records of ten 250-byte documents behind its primary (2.5 million rows,
+a 688 MB file, inside a 1 GiB `--replication-buffer`), timed from its
+listener to its status reaching the primary's change, ten runs a mode,
+alternated: off (`--replica-compare 0`) median 1.399 s, 1.343-1.700; on
+(`1`, a comparison waiting from the first second, every run equal at the
+primary's change) median 1.407 s, 1.350-1.539. 1 000 000 one-document
+records: off 0.449 s (0.434-0.470), on 0.442 s (0.436-0.449); 20 000
+records of ten: off 0.175 s, on 0.173 s -- those two caught up before the
+first ask, so they hold only the load a message. The walk, `GET
+/_replication/digest` after a write, rows of `n int, k text, v
+vector<128>` (559 bytes): 100 000 rows (56 MB a copy) 54-77 ms on the
+primary and 36-39 ms on the replica, three asks each; 1 500 000 rows
+(839 and 845 MB, the most two copies hold in 2 GiB) 531-584 ms and
+500-552 ms; an ask the kept digest answers, 0.12-0.20 ms. The server's
+text grew 28 480 bytes (arm64 release, symbols compared with the base's
+build): the comparison's steps kept out of line, which inlined into its
+thread's closure took 7.5 KB more, no sort of the followers or of the
+names (5.8 KB), the answer read through the stream's own reader (3.3 KB).
+
 **Weighed and not taken.**
 
 - *A digest note carried in the stream at S.* The primary would write a
@@ -1408,9 +1430,9 @@ the route.
   the note. Asked by the replica, the primary walks only when asked, at
   most once a change, and nothing on the stream changes.
 - *A replica that pauses applying while it walks.* The pin is what lets
-  the walk run with no lock: 100 000 rows of 560 bytes walk in 0.09-0.10
-  s, a 900 MB file's in seconds, and a replica paused that long falls that
-  far behind -- in `fennec_replica_lag_seconds`, and in what a failover
+  the walk run with no lock: 100 000 rows of 560 bytes walk in 36-77 ms,
+  an 840 MB copy's in half a second, and a replica paused that long falls
+  that far behind -- in `fennec_replica_lag_seconds`, and in what a failover
   promoting it loses. The pin costs the follower a copy of the id indexes,
   12 bytes a row, under the lock it holds anyway.
 - *Comparing on every apply.* A digest kept at every write was measured

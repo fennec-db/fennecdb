@@ -286,7 +286,8 @@ fennec_replica_comparisons_mismatched_total 0</pre>
     before. The primary walks its copy for the answer, one walk at a time
     however many replicas ask, and one walk for all of them where it stands
     still: it keeps the last digest it made for the change it stands at.
-    About 0.1 s for 100 000 rows of half a kilobyte, on each side.</li>
+    About 0.05 s for 100 000 rows of half a kilobyte, and half a second for
+    1.5 million (840 MB), on each side.</li>
   <li><b>An older primary.</b> A 0.2.0 primary answers 404; the replica
     says so once in its log, and asks no more until it restarts.</li>
   <li><b>A node's copies.</b> On a <code>--dir</code> node each tenant's
