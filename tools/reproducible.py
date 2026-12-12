@@ -6,6 +6,7 @@ built (docs/design/crates.md#reproducible-builds):
     python3 tools/reproducible.py cflags
     python3 tools/reproducible.py tar OUT DIR
     python3 tools/reproducible.py zip OUT DIR
+    python3 tools/reproducible.py same FIRST AGAIN
 
 `rustflags` prints what a release build hands cargo as
 CARGO_ENCODED_RUSTFLAGS (flags apart by 0x1f, a path with a space in it
@@ -55,9 +56,18 @@ zip's entries deflated at 9. A link or any file but a regular one and a
 folder is refused, never followed. The compressed bytes are zlib's and
 liblzma's of the Python that runs this: a release's are the runner's
 (docs/design/crates.md#reproducible-builds).
+
+`same` holds a second build to the first: every file in the folder AGAIN
+-- what another runner built from another checkout -- is in FIRST under
+its name, the same bytes, a line each with its SHA-256; a file AGAIN
+lacks is no matter, as what is held is what that build says it makes,
+but an AGAIN with no file in it is refused, as is a FIRST lacking one or
+any file differing. reproducible.yml and release.yml's `reproduced` run
+it over the artifacts of two runners.
 """
 
 import gzip
+import hashlib
 import io
 import lzma
 import os
@@ -227,6 +237,47 @@ def pack_zip(out, top, when):
     os.replace(out + ".part", out)
 
 
+# ------------------------------------------------------------------ same
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def same(first, again, say=print):
+    """Whether every file in `again` is in `first`, the same bytes: a line
+    each through `say`. A folder in either is refused: the artifacts are
+    flat."""
+    names = []
+    for folder in (first, again):
+        if not os.path.isdir(folder):
+            raise Refused(f"{folder} is no folder")
+    for name in sorted(os.listdir(again)):
+        if not stat.S_ISREG(os.lstat(os.path.join(again, name)).st_mode):
+            raise Refused(f"{os.path.join(again, name)} is no regular file")
+        names.append(name)
+    if not names:
+        raise Refused(f"{again} holds no file: nothing was built again to hold to the first")
+    ok = True
+    for name in names:
+        built = digest(os.path.join(again, name))
+        there = os.path.join(first, name)
+        if not os.path.isfile(there):
+            say(f"MISSING {name}: built again ({built}), not by the first build")
+            ok = False
+            continue
+        was = digest(there)
+        if was == built:
+            say(f"same    {name}  {built}  {os.path.getsize(there)} bytes")
+        else:
+            say(f"DIFFERS {name}: {was} first, {built} again")
+            ok = False
+    return ok
+
+
 def main(argv):
     try:
         if argv[:1] == ["rustflags"]:
@@ -240,6 +291,8 @@ def main(argv):
         if argv == ["cflags"]:
             sys.stdout.write(cflags())
             return 0
+        if argv[:1] == ["same"] and len(argv) == 3:
+            return 0 if same(argv[1], argv[2]) else 1
         if argv[:1] in (["tar"], ["zip"]) and len(argv) == 3:
             out, top = argv[1], argv[2]
             if not os.path.isdir(top):

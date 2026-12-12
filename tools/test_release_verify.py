@@ -852,6 +852,7 @@ class Assets(unittest.TestCase):
 
 
 AUDIT = "./.github/workflows/audit.yml"
+REPRODUCIBLE = "./.github/workflows/reproducible.yml"
 STATUS = re.compile(r"\b(always|failure|cancelled)\s*\(")
 
 
@@ -981,7 +982,7 @@ class Audit(unittest.TestCase):
     def test_a_job_that_publishes_past_the_audit_is_named(self):
         cases = (
             ("release.yml", ("needs: [image, sizes, audit]", "needs: [image, sizes]"), (), "image-push"),
-            ("release.yml", ("linux-packages, sizes, audit]", "linux-packages, sizes]"), (), "publish"),
+            ("release.yml", ("linux-packages, sizes, audit, reproduced]", "linux-packages, sizes, reproduced]"), (), "publish"),
             ("packages.yml", ("    needs: [build, audit]\n    runs-on: ubuntu-latest\n    environment:\n      name: npm",
                               "    needs: build\n    runs-on: ubuntu-latest\n    environment:\n      name: npm"), self.SENDS_NOTHING, "npm"),
             ("packages.yml", ("    name: pub.dev\n    needs: audit\n", "    name: pub.dev\n"), self.SENDS_NOTHING, "pub"),
@@ -1082,9 +1083,10 @@ class TagForm(unittest.TestCase):
             with self.subTest(job=name):
                 if "uses" in job:
                     # A job calling a workflow has no step of its own: the
-                    # tag goes to audit.yml, the one workflow called, through
-                    # `with:`, and that workflow's job holds it first (below).
-                    self.assertEqual((name, str(job["uses"])), ("audit", AUDIT))
+                    # tag goes to audit.yml or reproducible.yml, the two
+                    # workflows called, through `with:`, and each of their
+                    # jobs holds it first (below).
+                    self.assertIn((name, str(job["uses"])), (("audit", AUDIT), ("again", REPRODUCIBLE)))
                     self.assertEqual({k: str(v) for k, v in job["with"].items()},
                                      {"tag": "${{ github.event.inputs.tag || github.ref_name }}"})
                     self.assertNotIn("steps", job)
@@ -1136,6 +1138,39 @@ class TagForm(unittest.TestCase):
         self.assertEqual({k: str(v) for k, v in tree["with"].items()}, {"ref": ref, "persist-credentials": "false"})
         self.assertTrue(str(own["uses"]).startswith("actions/checkout@"))
         self.assertEqual({k: str(v) for k, v in own["with"].items()}, {"path": "workflow", "persist-credentials": "false"})
+
+    def test_the_build_again_holds_the_tag_it_is_handed_first(self):
+        # reproducible.yml is called by release.yml with its tag, and runs
+        # with none on a pull request, weekly and by hand. The tag reaches
+        # each job's first step as one variable, held there, and the
+        # checkout after it by a tag's ref alone; called with one, only the
+        # build `elsewhere` runs, the release's own being the first.
+        text = (ROOT / ".github" / "workflows" / "reproducible.yml").read_text(encoding="utf-8")
+        named = [line.strip() for line in text.splitlines() if "inputs." in line and not line.lstrip().startswith("#")]
+        ref = "${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || '' }}"
+        where = "${{ fromJSON(inputs.tag != '' && '[\"elsewhere\"]' || '[\"here\", \"elsewhere\"]') }}"
+        self.assertEqual(named, [f"where: {where}", "TAG: ${{ inputs.tag }}", f"ref: {ref}",
+                                 "TAG: ${{ inputs.tag }}", "if: inputs.tag == ''"])
+        doc = self.workflow("reproducible.yml")
+        self.assertEqual(list(doc["on"]["workflow_call"]["inputs"]), ["tag"])
+        self.assertNotIn("inputs", doc["on"]["workflow_dispatch"] or {})
+        self.assertEqual(list(doc["jobs"]), ["build", "compare"])
+        first, checkout = wc.steps(doc["jobs"]["build"])[:2]
+        self.assertEqual(str(first.get("name")), "The tag is a release's")
+        self.assertEqual({k: str(v) for k, v in first["env"].items()}, {"TAG": "${{ inputs.tag }}"})
+        run = str(first["run"])
+        self.assertIn(f"re='{TAG_FORM}'", run)
+        for tag in TAKEN + ("",):
+            got = self.bash(run, TAG=tag)
+            self.assertEqual((got.returncode, got.stdout), (0, ""), (tag, got.stderr))
+        for tag in [t for t in REFUSED if t]:
+            with self.subTest(tag=tag):
+                got = self.bash(run, TAG=tag)
+                self.assertEqual((got.returncode, got.stdout),
+                                 (1, f"::error::the tag asked for is no release's: {WORDS}\n"), tag)
+        self.assertTrue(str(checkout["uses"]).startswith("actions/checkout@"))
+        self.assertEqual(str(checkout["with"]["ref"]), ref)
+        self.assertEqual(str(checkout["with"]["persist-credentials"]), "false")
 
     def test_swift_binarys_jobs_hold_it_and_the_branch_first(self):
         # The version without its `v`, on the one branch release-verify.sh

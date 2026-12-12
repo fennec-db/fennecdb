@@ -1,0 +1,209 @@
+# A release's binaries and archives built on two runners, the same bytes
+# (docs/design/crates.md#reproducible-builds): each target release.yml
+# builds -- both Linux musl targets, the Mac's two on one Apple silicon
+# runner, both Windows targets -- once `here`, at the workspace under
+# ~/.cargo, and once `elsewhere`, from a checkout at a longer path under a
+# CARGO_HOME of its own, the crates fetched again into it, each on a runner
+# of its own; `compare` then holds every file `elsewhere` made to `here`'s
+# (tools/reproducible.py same). What is held: the tarballs and their
+# symbols' archives, and the Windows zips; not the Windows symbols, whose
+# PDBs name the objects' paths and the link's command line.
+#
+# Never a pull request's job but on a change to what builds a release or
+# packs it -- the scripts, the release's workflow, this one, the compiler
+# and the crates' lock -- so the other pull requests' 30 jobs on the
+# account's 20 slots meet none of it; weekly, for what moves under no
+# change of ours (a runner's Xcode, MSVC or musl-gcc, a crate's new
+# code); by hand; and called by release.yml (`workflow_call`, its `tag`):
+# there the release's own builds are `here`, so only `elsewhere` runs, and
+# release.yml's `reproduced` holds its files to the release's before the
+# draft. Not a merge-queue check: it does not run on most pull requests.
+# A run builds ten times, about 2 h 30 min of runners, two of them macOS
+# and two the arm Windows runner, which is slow; ci.yml's build job holds
+# x86_64 Linux from a second checkout on every change.
+name: reproducible
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/reproducible.yml'
+      - '.github/workflows/release.yml'
+      - 'tools/reproducible.py'
+      - 'tools/symbols.sh'
+      - 'tools/windows-zip.sh'
+      - 'tools/strip_check.py'
+      - 'rust-toolchain.toml'
+      - 'Cargo.lock'
+  schedule:
+    - cron: '41 2 * * 3'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: "The release's tag, built again elsewhere; release.yml's own builds are the first"
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }} (${{ matrix.where }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.minutes }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Called with a tag, the release built `here` already.
+        where: ${{ fromJSON(inputs.tag != '' && '["elsewhere"]' || '["here", "elsewhere"]') }}
+        name: [x86_64-linux, aarch64-linux, macos, x86_64-windows, aarch64-windows]
+        include:
+          - { name: x86_64-linux, os: ubuntu-24.04, targets: x86_64-unknown-linux-musl, minutes: 30 }
+          - { name: aarch64-linux, os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl, minutes: 30 }
+          - { name: macos, os: macos-latest, targets: aarch64-apple-darwin x86_64-apple-darwin, minutes: 45 }
+          - { name: x86_64-windows, os: windows-latest, targets: x86_64-pc-windows-msvc, minutes: 45 }
+          - { name: aarch64-windows, os: windows-11-arm, targets: aarch64-pc-windows-msvc, minutes: 75 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # A caller's tag, chosen by whoever starts the release: it reaches
+      # this step through `env:` and is held to a release's one form before
+      # the checkout takes it, as release.yml's jobs and audit.yml hold
+      # theirs. Empty on a pull request, weekly and by hand: the run's own
+      # commit is what is built.
+      - name: The tag is a release's
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
+          [[ -z $TAG || $TAG =~ $re ]] || { echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
+
+      # `elsewhere` is checked out at another path, and builds under
+      # another CARGO_HOME: a path of the build machine's in the bytes is a
+      # difference from `here`.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || '' }}
+          path: ${{ matrix.where == 'elsewhere' && 'built/elsewhere/at/a/longer/path/fennecdb' || '.' }}
+          persist-credentials: false
+
+      # A tag from before this workflow -- a dispatch of release.yml for an
+      # older one -- was not built to be the same bytes: nothing is built,
+      # and release.yml's `reproduced` holds nothing of it.
+      - name: Where it is built, and whether the tree is one built the same
+        id: tree
+        env:
+          WHERE: ${{ matrix.where }}
+        run: |
+          if [ "$WHERE" = elsewhere ]; then
+            dir="$GITHUB_WORKSPACE/built/elsewhere/at/a/longer/path/fennecdb"
+            echo "CARGO_HOME=$RUNNER_TEMP/cargo-home-elsewhere" >> "$GITHUB_ENV"
+          else
+            dir=$GITHUB_WORKSPACE
+          fi
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          if [ -f "$dir/.github/workflows/reproducible.yml" ]; then
+            echo "held=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::this tree is from before .github/workflows/reproducible.yml: its builds are not held to be the same bytes"
+          fi
+
+      - name: Install the pinned toolchain and the targets
+        if: steps.tree.outputs.held == '1'
+        working-directory: ${{ steps.tree.outputs.dir }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          rustup show
+          rustc -V
+          for t in $TARGETS; do rustup target add "$t"; done
+
+      - name: Install musl tooling
+        if: steps.tree.outputs.held == '1' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      # As release.yml builds and packs them: a Unix target's binaries and
+      # symbols by tools/symbols.sh, its tarball by the helper, the stage's
+      # files at their own times; a Windows target's zip by
+      # tools/windows-zip.sh. The version is the tag's, or Cargo.toml's.
+      - name: Build and pack, as release.yml does
+        if: steps.tree.outputs.held == '1'
+        working-directory: ${{ steps.tree.outputs.dir }}
+        env:
+          TAG: ${{ inputs.tag }}
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -eu
+          if [ -n "$TAG" ]; then
+            version=${TAG#v}
+          else
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          fi
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          for t in $TARGETS; do
+            case $t in
+              *-windows-msvc)
+                tools/windows-zip.sh "$version" "$t" dist
+                mv "dist/fennec-v$version-$t.zip" "$out/"
+                ;;
+              *)
+                stage="fennec-v$version-$t"
+                sh tools/symbols.sh "$version" "$t" "$stage" "$out"
+                cp LICENSE README.md CONTRIBUTING.md "$stage/"
+                python3 tools/reproducible.py tar "$out/$stage.tar.gz" "$stage"
+                rm -rf "$stage"
+                ;;
+            esac
+          done
+          ls -l "$out"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.tree.outputs.held == '1'
+        with:
+          name: ${{ matrix.where }}-${{ matrix.name }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+
+  # Every file `elsewhere` built is `here`'s, byte for byte. Called by a
+  # release, release.yml's `reproduced` holds them to the release's own.
+  compare:
+    name: the same bytes from two runners
+    needs: build
+    if: inputs.tag == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/reproducible.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: first
+          pattern: here-*
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: again
+          pattern: elsewhere-*
+          merge-multiple: true
+
+      - name: Each file built elsewhere is the one built here
+        run: python3 tools/reproducible.py same first again | tee -a "$GITHUB_STEP_SUMMARY"
