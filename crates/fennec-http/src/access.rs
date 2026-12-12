@@ -195,7 +195,8 @@ use fennec_core::prelude::*;
 #[cfg(test)]
 use fennec_core::query::TOO_DEEP;
 use fennec_core::query::{
-    eval, too_deep, truthy, CmpOp, EvalCtx, Pick, RowAccess, MAX_EXPR_DEPTH, MAX_SUBQUERY_VALUES,
+    eval, too_deep, truthy, CmpOp, EvalCtx, Mark, Pick, RowAccess, MAX_EXPR_DEPTH,
+    MAX_SUBQUERY_VALUES,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -2094,14 +2095,80 @@ fn inner_gets(e: &Expr, cond: bool, out: &mut Vec<String>) -> std::result::Resul
 /// list whose `having` read another collection failed every statement of
 /// its token (400), and what it read was out of the checks at startup, the
 /// ring's and the server's own collections'.
+///
+/// Taken apart as fennec-core's `Select::each_tree` takes it, with no
+/// `..`: a field the select gains does not compile here until it is asked
+/// or named `_`, and an inner `get` in it is not let through unread.
 fn holds_get(sel: &Select) -> bool {
-    let items = (sel.aggregate.iter().chain(&sel.computed)).map(|c| &c.expr);
-    let sorts = sel.order.iter().filter_map(|s| s.expr.as_ref());
-    let ranks = (sel.near.iter().map(|n| &n.vector))
-        .chain(sel.matcher.iter().map(|m| &m.query))
-        .chain(sel.rerank.iter().map(|r| &r.vector));
-    let marks = sel.marks.iter().flat_map(|m| &m.args);
-    (items.chain(&sel.group).chain(&sel.having))
+    let Select {
+        aggregate,
+        computed,
+        group,
+        having,
+        order,
+        near,
+        matcher,
+        rerank,
+        marks,
+        // The one place a list is answered from, taken out by the caller
+        // and read by [`inner_gets`].
+        filter: _,
+        // A disjunctive facet's filter is terms of the `where`.
+        facets: _,
+        // Refused before this is asked (`check_subquery`).
+        lookup: _,
+        // Names, counts and flags: no expression.
+        collection: _,
+        project: _,
+        limit: _,
+        offset: _,
+        count: _,
+        fuse: _,
+        require: _,
+        flat: _,
+    } = sel;
+    let items = (aggregate.iter().chain(computed)).map(|Column { expr, name: _ }| expr);
+    let sorts = order.iter().filter_map(
+        |Sort {
+             expr,
+             field: _,
+             asc: _,
+             collate: _,
+         }| expr.as_ref(),
+    );
+    let ranks = near.iter().map(
+        |Near {
+             vector,
+             field: _,
+             ef: _,
+             exact: _,
+             metric: _,
+         }| vector,
+    );
+    let ranks = ranks.chain(matcher.iter().map(
+        |Match {
+             query,
+             field: _,
+             within: _,
+             fuzzy: _,
+             prefix: _,
+         }| query,
+    ));
+    let ranks = ranks.chain(rerank.iter().map(
+        |Rerank {
+             vector,
+             field: _,
+             candidates: _,
+         }| vector,
+    ));
+    let marks = marks.iter().flat_map(
+        |Mark {
+             args,
+             field: _,
+             snippet: _,
+         }| args,
+    );
+    (items.chain(group).chain(having))
         .chain(sorts)
         .chain(ranks)
         .chain(marks)
@@ -2906,14 +2973,53 @@ fn reached(e: &Expr, reads: &mut Vec<String>, clock: &mut bool) {
 /// filter, an `order` key, an item of its list, a group key or `having`.
 /// Each moves the list with no write -- `order now() - at limit 5` the
 /// rows it keeps, `select bucket(now(), 1d)` the values -- where the
-/// filter's `now()` alone was asked.
+/// filter's `now()` alone was asked. Taken apart as fennec-core's
+/// `Select::each_tree` takes it, with no `..`: a field the select gains
+/// does not compile here until it is asked or named `_`.
 fn reads_time(sel: &Select) -> bool {
+    let Select {
+        order,
+        computed,
+        aggregate,
+        group,
+        having,
+        // Its filters, a facet's and each `lookup` level's: asked by
+        // `Select::calls_now`.
+        filter: _,
+        facets: _,
+        lookup: _,
+        // A ranking's vector or text: not asked, as it was not before the
+        // select was taken apart here (docs/design/conventions.md).
+        near: _,
+        matcher: _,
+        rerank: _,
+        // A highlight's tags, which move no row of the list.
+        marks: _,
+        // Names, counts and flags: no expression.
+        collection: _,
+        project: _,
+        limit: _,
+        offset: _,
+        count: _,
+        fuse: _,
+        require: _,
+        flat: _,
+    } = sel;
     let now = |e: &Expr| e.calls_now();
+    let item = |Column { expr, name: _ }: &Column| now(expr);
+    let mut keys = order.iter().filter_map(
+        |Sort {
+             expr,
+             field: _,
+             asc: _,
+             collate: _,
+         }| expr.as_ref(),
+    );
     sel.calls_now()
-        || sel.order.iter().filter_map(|s| s.expr.as_ref()).any(now)
-        || (sel.computed.iter().chain(&sel.aggregate)).any(|c| now(&c.expr))
-        || sel.group.iter().any(now)
-        || sel.having.as_ref().is_some_and(now)
+        || keys.any(now)
+        || (computed.iter().chain(aggregate)).any(item)
+        || group.iter().any(now)
+        || having.as_ref().is_some_and(now)
 }
 
 /// The fields a filter pins to one value: the `field = value` terms of its
@@ -4601,6 +4707,130 @@ mod tests {
             reads("notes select title where k in (get keys select k)").0,
             ["notes", "keys"]
         );
+    }
+
+    /// `holds_get` and `reads_time`, taken apart as fennec-core's
+    /// `each_tree` takes a select, ask the places they say, one at a time:
+    /// an inner `get` is found wherever an expression stands but a filter,
+    /// and `now()` wherever the list is made -- a ranking's vector or text
+    /// and a highlight's tags not among them, nor a level's `having`.
+    #[test]
+    fn holds_get_and_reads_time_ask_the_places_they_say() {
+        use fennec_core::query::Facet;
+        type Put = fn(&mut Select, Expr);
+        fn near(s: &mut Select, vector: Expr) {
+            s.near = Some(Near {
+                field: "v".into(),
+                vector,
+                ef: None,
+                exact: false,
+                metric: None,
+            })
+        }
+        fn matcher(s: &mut Select, query: Expr) {
+            s.matcher = Some(Match {
+                field: "t".into(),
+                query,
+                within: false,
+                fuzzy: 0,
+                prefix: false,
+            })
+        }
+        fn rerank(s: &mut Select, vector: Expr) {
+            s.rerank = Some(Rerank {
+                field: "v".into(),
+                vector,
+                candidates: None,
+            })
+        }
+        fn mark(s: &mut Select, e: Expr) {
+            s.marks = vec![Mark {
+                field: "t".into(),
+                snippet: None,
+                args: vec![e],
+            }]
+        }
+        fn facet(s: &mut Select, e: Expr) {
+            s.facets = vec![Facet {
+                disjunctive: true,
+                rest: Some(Some(e)),
+                ..Facet::new("b")
+            }]
+        }
+        fn column(expr: Expr) -> Column {
+            Column {
+                expr,
+                name: "n".into(),
+            }
+        }
+        fn level(filter: Option<Expr>, having: Option<Expr>) -> Lookup {
+            Lookup {
+                collection: "c".into(),
+                filter,
+                having,
+                ..Lookup::default()
+            }
+        }
+        // (place, holds_get, reads_time)
+        let places: [(&str, Put, bool, bool); 13] = [
+            ("where", |s, e| s.filter = Some(e), false, true),
+            ("near", near, true, false),
+            ("match", matcher, true, false),
+            ("rerank", rerank, true, false),
+            ("a highlight's tag", mark, true, false),
+            ("a disjunctive facet's filter", facet, false, true),
+            ("having", |s, e| s.having = Some(e), true, true),
+            ("group", |s, e| s.group = vec![e], true, true),
+            (
+                "an aggregate",
+                |s, e| s.aggregate = vec![column(e)],
+                true,
+                true,
+            ),
+            (
+                "order",
+                |s, e| s.order = vec![Sort::by(e, true)],
+                true,
+                true,
+            ),
+            (
+                "a computed column",
+                |s, e| s.computed = vec![column(e)],
+                true,
+                true,
+            ),
+            (
+                "lookup's where",
+                |s, e| s.lookup = Some(level(Some(e), None)),
+                false,
+                true,
+            ),
+            (
+                "lookup's having",
+                |s, e| s.lookup = Some(level(None, Some(e))),
+                false,
+                false,
+            ),
+        ];
+        let list = Select {
+            collection: "d".into(),
+            project: Some(vec!["n".into()]),
+            ..Select::default()
+        };
+        let get = Expr::InSelect(Box::new(Expr::Field("n".into())), Box::new(list));
+        let now = Expr::Call("now".into(), vec![]);
+        for (place, put, held, timed) in places {
+            let at = |e: &Expr| {
+                let mut s = Select {
+                    collection: "a".into(),
+                    ..Select::default()
+                };
+                put(&mut s, e.clone());
+                s
+            };
+            assert_eq!(holds_get(&at(&get)), held, "holds_get at {place}");
+            assert_eq!(reads_time(&at(&now)), timed, "reads_time at {place}");
+        }
     }
 
     /// A binding's refusal tells a scoped writer its status and nothing it
