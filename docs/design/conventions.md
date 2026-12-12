@@ -997,14 +997,15 @@ profile does not, so a release binary meets any other one silently.
 
 *The rule.* The parsers of untrusted bytes hold their arithmetic to
 `arithmetic_side_effects`: denied at a module's top where the module is a
-parser (`codec.rs`, `schema.rs`, fennec-http's `http.rs`, a compact's
-reader `store/in_turn.rs`), on each reading function where the module
-mixes reading with other work (the store's frame and image-index readers:
-`uvarint`, `index_entry`, `adopt_in_turn`, `adopt_shares`, `adopt_index`,
-`frames_fit`, `payload`, `replay_noting`, `replay_mapped`,
-`read_fields_in`, `read_vector_into`; the engine's record readers, the
-named statements' and the history's decoders, listed below). Each finding
-is resolved by what is true of it, never by a blanket allow:
+parser (`codec.rs`, `schema.rs`, `json.rs`, fennec-http's `http.rs`,
+fennec-ql's `lexer.rs`, a compact's reader `store/in_turn.rs`), on each
+reading function where the module mixes reading with other work (the
+store's frame and image-index readers: `uvarint`, `index_entry`,
+`adopt_in_turn`, `adopt_shares`, `adopt_index`, `frames_fit`, `payload`,
+`replay_noting`, `replay_mapped`, `read_fields_in`, `read_vector_into`;
+the engine's record readers, the named statements' and the history's
+decoders, listed below). Each finding is resolved by what is true of it,
+never by a blanket allow:
 
 - *Bounded.* A sum of values held below a limit a check before it set:
   the plain operator, the check and the bound said beside it, under an
@@ -1108,11 +1109,13 @@ once), by the module each fuzz target drives:
 | `engine.rs`, its 40 readers | `image`, `tail` | 128 of 280 | 125 bounded (one by a refusal), 3 rewritten; the counter's 1 checked, 1 saturating |
 | `store/in_turn.rs` | (a compact's) | 65 | 65 bounded |
 | `times.rs` | `times` | 43 | left |
-| `json.rs` | `json` | 63 | left |
+| `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
+| `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | left (`clinger`'s digit counts wrap: below) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | left |
 | fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
-| fennec-ql `lexer.rs` | `fennecql` | 121 | left |
+| fennec-ql `lexer.rs` | `fennecql` | 121 | 116 bounded, 5 rewritten (a test's `i + 1`, into 3 inlined helpers) |
+| fennec-ql `parser.rs`, `join.rs` | `fennecql` | 123 + 13 | left |
 | `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 (and 1 without `statements`) | 4 bounded (5) |
 | `history.rs`, `History::parse` and `continues` | `image` | 3 | 3 bounded |
@@ -1175,8 +1178,8 @@ of the condition, so that it is still asked only where the test before it
 passed (`Window::bytes`); as a `let` before the `if`, it moved 2
 instructions on aarch64.
 
-Left for the next one: `times`, `json`, the stream's readers, the SQLite
-reader, the wire and the lexer, and the rest of what the `image` target
+Left for the next one: `times`, the stream's readers, the SQLite reader,
+the wire, `num.rs` (below), and the rest of what the `image` target
 reaches: the graph record's reader (`graph_varint`, `Read::varint`,
 `Read::lists_in_shares`, `Cursor::take`, `VectorIndex::restore_graph`,
 `build_restored`, `fill_restored`) and a sparse vector's text
@@ -1189,6 +1192,67 @@ of this lint, and left with them: a cast that truncates (`as usize` of a
 varint's tenth byte, whose bits past the 64th are dropped rather than
 refused -- an encoding no writer makes, which reads as a value a shorter
 one also writes.
+
+The JSON reader and FennecQL's lexer took their deny after it (184 sites),
+each at its module's top: `json.rs` writes JSON too, and its writer's
+eleven sums -- a reserve, a digit's place, a level's count -- are as
+plainly bounded, so the module is held whole, a reading function added
+later with it. Every sum is bounded and none checked, as no text reaches
+past its own length: a place stepping past what a test found there -- a
+byte, a character, a word `expect_word` matched, the three bytes of a
+`<->` -- a byte past the text's end at most (`skip_value` past a final
+backslash, `member_at` past a `:` it does not look at), a level under
+`MAX_JSON_DEPTH`, or a count of what the text holds: the lexer's
+characters, braces and lists, a kept list's numbers, the shell gate's
+brackets, which the shell feeds what its buffer holds, making the gate
+anew with it (`Reader::keep`). A sum in the test of an `if` or a `while`
+whose body sums on -- `lex_with`'s `i + 1` in a comment's, an escape's, a
+string run's, a number's and its fraction's -- is taken into a helper
+holding it alone, inlined always (`byte_after`, `after_is`,
+`digit_after`): moved into a `let` instead, the same expression, the tests
+laid `tokenize`'s loop out anew on x86_64, its registers reassigned in the
+four functions holding it (-11 to +1 instructions each), and as closures,
+which the browser module kept out of line, they were 103 bytes of it. As
+it is, fennec-core and fennec-ql are main's instruction for instruction on
+x86_64 and aarch64 (each crate's release assembly built with this tree's
+file and with main's: fennec-core's 2 959 and 2 967 functions alike,
+fennec-ql's 411), and the browser module is 22 bytes more, in the
+fraction's and the escape's tests (`cargo build -p fennec-wasm --profile
+wasm`, 877 962 against 877 940 bytes). Both are held by a test reading
+every cut of texts that reach every arm, head and tail, through every
+reader -- in a test build, whose overflow checks panic at a sum past its
+bound
+(`json::tests::a_text_cut_anywhere_is_read_or_refused_by_every_reader`,
+`lexer::tests::a_text_cut_anywhere_is_lexed_or_refused_every_way`). They
+fail where `skip_value`'s arm ending a value at a close at depth 0 is
+dropped (`[7, [0.5]]` read again at 0 and 2: `attempt to subtract with
+overflow`), where a name's dot reads on with no byte after it (`a.` at the
+text's end) or `byte_after` takes a last backslash for an escape (an index
+out of bounds), and where a kept list's slot counts one number more (a
+slice past `nums`); main's code passes them, as nothing here was reached.
+FennecQL's corpus reads alike (`make fennecql-corpus`: 13 833 texts, 41
+499 readings against main, 8 845 frozen at v0.2.0). What the two hand on
+is not held yet, and the survey had no row for it until this one's review:
+the numbers they find are read by `num.rs` (`clinger`, `parse_i64`,
+`read_f64`, `hides_rounding`, the general path's `convert` and `exact`
+under them: 100 of its 136 sites, the other 36 its writer's), the lexer's
+tokens by fennec-ql's `parser.rs` and `join.rs`. One of those sums wraps on
+a text. Natively, `clinger` counts a number's fraction digits down in an
+`i32` (`e10`) and its significant digits in a `u32` (`sig`), a digit at a
+time, and sends a number of more than 19 digits to the general path only
+after the loop: `[0.`, 2^32 + 4 zeros and `1]` reads as `[1e-5]` in a
+release build, where the general path refuses it as below a float's range,
+and a test build panics from 2^31 + 1 fraction digits; `sig` wraps past
+2^32 significant digits the same way. `fennec-server` does not reach it,
+a body held to 64 MiB and an image's import to 1 GiB; the router reaches
+it only from its admin's ask, past a `--max-body` raised to 4 GiB, and a
+caller of the native library or the crate with a text that long. It is
+held with `num.rs`'s deny, where its cost on the path every vector's
+numbers take is measured. Not a finding of this lint, and left: a list
+kept as written (`lexer::Kept`) counts its numbers in its slot's low 32
+bits and its place among the lists in the high 32, so a list keeping 2^32
+numbers, or the 2^32nd list -- a text of 8 GiB or more -- would carry into
+the other half.
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a

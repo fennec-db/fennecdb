@@ -1,5 +1,13 @@
 //! FennecQL lexer. Allocation is kept to a minimum: every token looks into the
 //! source slice, and a String is only produced for strings/identifiers.
+//!
+//! A text is counted with no sum that can wrap: a place in it steps past
+//! what a read found there, a few bytes past its length at most, which
+//! `isize::MAX` bounds, and a count -- of characters, braces, brackets,
+//! lists -- is of bytes the text holds, each bound said beside its sum
+//! (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use fennec_core::error::{Error, Result};
 
@@ -95,6 +103,9 @@ impl Tok {
                 fennec_core::num::f64_into(&mut text, *f);
                 text
             }
+            // The lexer alone makes one, of a `$n` read as a `usize` and
+            // refused at 0: `n - 1`, short of `usize::MAX`.
+            #[allow(clippy::arithmetic_side_effects)]
             Tok::Param(i) => format!("${}", i + 1),
             #[cfg(feature = "statements")]
             Tok::Named(n) => format!("`${n}`"),
@@ -156,9 +167,18 @@ fn named_at(src: &str, s: usize) -> (Tok, usize) {
     let mut i = s;
     loop {
         while b.get(i).is_some_and(|&c| word(c)) {
-            i += 1;
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
-        match (b.get(i), b.get(i + 1)) {
+        // `i` at most the text's length, where the loop above stops.
+        #[allow(clippy::arithmetic_side_effects)]
+        let after = b.get(i + 1);
+        match (b.get(i), after) {
+            // Past the dot `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             (Some(b'.'), Some(&c)) if c.is_ascii_alphabetic() || c == b'_' => i += 1,
             _ => break,
         }
@@ -197,6 +217,8 @@ fn quoted_keys(src: &str, out: &mut [Token], mut i: usize, start: usize) -> Resu
     let Tok::Ident(first) = last else {
         return Ok(None);
     };
+    // `i` at the dot the lexer found.
+    #[allow(clippy::arithmetic_side_effects)]
     if !after_name || !matches!(b.get(i + 1), Some(b'"' | b'0'..=b'9')) {
         return Ok(None);
     }
@@ -204,19 +226,30 @@ fn quoted_keys(src: &str, out: &mut [Token], mut i: usize, start: usize) -> Resu
     loop {
         // At a `.` before a `"`, a digit or a name's first character.
         path.push('.');
+        // Past that dot, inside the text.
+        #[allow(clippy::arithmetic_side_effects)]
         let s = i + 1;
         let mut j = s;
         let why = match b.get(s) {
             Some(b'"') => loop {
-                j += 1;
+                // Past the byte found at `j`, the quote's or the last
+                // arm's.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    j += 1;
+                }
                 match b.get(j) {
                     None => break Some(UNTERMINATED),
+                    // `s` at the opening quote, inside the text.
+                    #[allow(clippy::arithmetic_side_effects)]
                     Some(b'"') if j > s + 1 => break None,
                     Some(&(b'"' | b'\\' | b'.' | ..=0x1f | 0x7f)) => break Some(KEY_HOLDS),
                     Some(_) => {}
                 }
             },
             // `items.0`: a key no name reads as, refused naming it quoted.
+            // `j` steps over bytes `s` and the text hold.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b'0'..=b'9') => {
                 j += (b[s..].iter())
                     .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
@@ -232,7 +265,11 @@ fn quoted_keys(src: &str, out: &mut [Token], mut i: usize, start: usize) -> Resu
                     if !(c.is_alphanumeric() || c == '_') {
                         break;
                     }
-                    j += c.len_utf8();
+                    // Past the character found at `j`.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        j += c.len_utf8();
+                    }
                 }
                 None
             }
@@ -241,6 +278,9 @@ fn quoted_keys(src: &str, out: &mut [Token], mut i: usize, start: usize) -> Resu
             return Err(Error::Query(format!("position {start}: {why}")));
         }
         i = match b[s] {
+            // Past the quotes `s` and `j` stand at, the loop above having
+            // found both inside the text.
+            #[allow(clippy::arithmetic_side_effects)]
             b'"' => {
                 path.push_str(src.get(s + 1..j).unwrap_or_default());
                 j + 1
@@ -250,6 +290,8 @@ fn quoted_keys(src: &str, out: &mut [Token], mut i: usize, start: usize) -> Resu
                 j
             }
         };
+        // `i` at most the text's length, where the key ends.
+        #[allow(clippy::arithmetic_side_effects)]
         match (b.get(i), src.get(i + 1..).and_then(|t| t.chars().next())) {
             (Some(b'.'), Some(c))
                 if c == '"' || c.is_ascii_digit() || c.is_alphabetic() || c == '_' => {}
@@ -283,6 +325,8 @@ fn unlexed(
             return Ok(end);
         }
     }
+    // `counted` at the character the lexer found there, inside the text.
+    #[allow(clippy::arithmetic_side_effects)]
     let other = src
         .get(counted..counted + other.len_utf8())
         .unwrap_or_default();
@@ -342,6 +386,34 @@ fn subtracts(last: Option<&Token>) -> bool {
         Some(Tok::Named(_) | Tok::Keys(_)) => true,
         _ => false,
     }
+}
+
+/// Whether `b` holds a byte after `i`, and which: a test of the lexer's
+/// `if` or `while`, whose body sums on, taken out of it so that it holds
+/// no sum of its own. Every caller's `i` is at most the text's length, so
+/// each holds its one sum bounded. Inlined always: moved into a `let`
+/// instead, the same expression, the tests laid `tokenize`'s loop out
+/// anew on x86_64, and as closures, which the browser module kept out of
+/// line, they were 103 bytes of it. So, the lexer is main's instruction
+/// for instruction on x86_64 and aarch64, and the module 22 bytes more.
+#[inline(always)]
+#[allow(clippy::arithmetic_side_effects)]
+fn byte_after(b: &[u8], i: usize) -> bool {
+    i + 1 < b.len()
+}
+
+/// [`byte_after`]: the byte after `i` is `want`.
+#[inline(always)]
+#[allow(clippy::arithmetic_side_effects)]
+fn after_is(b: &[u8], i: usize, want: u8) -> bool {
+    b.get(i + 1) == Some(&want)
+}
+
+/// [`byte_after`]: the byte after `i` is a digit.
+#[inline(always)]
+#[allow(clippy::arithmetic_side_effects)]
+fn digit_after(b: &[u8], i: usize) -> bool {
+    b.get(i + 1).is_some_and(u8::is_ascii_digit)
 }
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>> {
@@ -445,6 +517,8 @@ impl Kept {
         at.slot = Some(self.nums.len());
         self.nums.push(self.lists << 32);
         self.ints.push(false);
+        // `v` holds the number its caller just pushed.
+        #[allow(clippy::arithmetic_side_effects)]
         let before = &v[..v.len() - 1];
         self.nums.extend(before.iter().map(|&f| f as i64 as u64));
         self.ints.extend(before.iter().map(|_| true));
@@ -455,6 +529,9 @@ impl Kept {
     #[inline(always)]
     fn close(&mut self, at: Keeping, vector: bool) {
         match (vector, at.slot) {
+            // The slot is a word `nums` holds, pushed by this list's
+            // `start`: the numbers after it are what is left.
+            #[allow(clippy::arithmetic_side_effects)]
             (true, Some(slot)) => self.nums[slot] |= (self.nums.len() - slot - 1) as u64,
             (false, Some(slot)) => {
                 self.nums.truncate(slot);
@@ -462,7 +539,11 @@ impl Kept {
             }
             _ => {}
         }
-        self.lists += vector as u64;
+        // One a list read, of a `[` the text holds.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.lists += vector as u64;
+        }
     }
 
     /// The numbers of the next list read into a vector, in the text's
@@ -471,11 +552,20 @@ impl Kept {
     pub(crate) fn next(&mut self, quick: &[f32]) -> Vec<fennec_core::value::Value> {
         use fennec_core::value::Value;
         let list = self.passed;
-        self.passed += 1;
+        // One a vector token the parser takes, of a `[` the text holds.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.passed += 1;
+        }
         let slot = self.nums.get(self.at).copied();
         match slot.filter(|&s| s >> 32 == list) {
             Some(s) => {
+                // Past the slot `get` found.
+                #[allow(clippy::arithmetic_side_effects)]
                 let from = self.at + 1;
+                // The numbers `close` counted after the slot, which `nums`
+                // holds.
+                #[allow(clippy::arithmetic_side_effects)]
                 let to = from + (s & 0xffff_ffff) as usize;
                 self.at = to;
                 self.nums[from..to]
@@ -602,7 +692,13 @@ impl Unclosed {
                     true => self.comment = true,
                     false => self.dash = true,
                 },
+                // One a byte fed since the gate was made, and the shell
+                // feeds it what its buffer holds, made anew with it: at
+                // most `isize::MAX` bytes either way.
+                #[allow(clippy::arithmetic_side_effects)]
                 b'(' | b'[' | b'{' => self.depth += 1,
+                // As above.
+                #[allow(clippy::arithmetic_side_effects)]
                 b')' | b']' | b'}' => self.depth -= 1,
                 _ => {}
             }
@@ -645,10 +741,19 @@ fn numbers_at(
             && fennec_core::num::hides_rounding(src.get(start..end)?, &v);
         (!hides).then_some((v, end))
     };
-    i += 1;
+    // Past the `[` the lexer found at `i`.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        i += 1;
+    }
     loop {
         while space(i) {
-            i += 1;
+            // Past the space `space` found: at most the text's length, as
+            // each step below past a byte a test found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         // Natively a number is read in the one pass that finds its end,
         // where Clinger's path takes it (`num::clinger`, the JSON reader's):
@@ -667,39 +772,78 @@ fn numbers_at(
                 }
             }
             while space(i) {
-                i += 1;
+                // Past the space `space` found.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
             }
             match b.get(i) {
+                // Past the byte `get` found.
+                #[allow(clippy::arithmetic_side_effects)]
                 Some(b',') => {
                     i += 1;
                     continue;
                 }
+                // Past the byte `get` found.
+                #[allow(clippy::arithmetic_side_effects)]
                 Some(b']') => return closed(v, i + 1, floats),
                 _ => return None,
             }
         }
         let s = i;
-        i += (b.get(i) == Some(&b'-')) as usize;
+        // Past the `-` `get` found, if one.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += (b.get(i) == Some(&b'-')) as usize;
+        }
         if !digit(i) {
             return None;
         }
         while digit(i) {
-            i += 1;
+            // Past the digit `digit` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         let mut float = false;
-        if b.get(i) == Some(&b'.') && digit(i + 1) {
+        // `i` at most the text's length, where the loop above stops.
+        #[allow(clippy::arithmetic_side_effects)]
+        let fraction = b.get(i) == Some(&b'.') && digit(i + 1);
+        if fraction {
             float = true;
-            i += 1;
-            while digit(i) {
+            // Past the dot `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
                 i += 1;
+            }
+            while digit(i) {
+                // Past the digit `digit` found.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
             }
         }
         if let Some(b'e' | b'E') = b.get(i) {
             float = true;
-            i += 1;
-            i += matches!(b.get(i), Some(b'+' | b'-')) as usize;
-            while digit(i) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
                 i += 1;
+            }
+            // Past the sign `get` found, if one.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += matches!(b.get(i), Some(b'+' | b'-')) as usize;
+            }
+            while digit(i) {
+                // Past the digit `digit` found.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
             }
         }
         let text = src.get(s..i)?;
@@ -729,10 +873,18 @@ fn numbers_at(
             k.keep(keeping, &v, bits, !float, b.len());
         }
         while space(i) {
-            i += 1;
+            // Past the space `space` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         match b.get(i) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b',') => i += 1,
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => return closed(v, i + 1, floats),
             _ => return None,
         }
@@ -752,10 +904,19 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
     let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
     let space = |i: usize| matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r'));
     let mut v = Vec::new();
-    i += 1;
+    // Past the `[` the lexer found at `i`.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        i += 1;
+    }
     loop {
         while space(i) {
-            i += 1;
+            // Past the space `space` found: at most the text's length, as
+            // each step below past a byte a test found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         let mut float = false;
         let x = match fennec_core::num::clinger(b, &mut i, &mut float) {
@@ -764,26 +925,58 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
             Some(x) => Value::Float(x),
             None => {
                 let s = i;
-                i += (b.get(i) == Some(&b'-')) as usize;
+                // Past the `-` `get` found, if one.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += (b.get(i) == Some(&b'-')) as usize;
+                }
                 if !digit(i) {
                     return None;
                 }
                 while digit(i) {
-                    i += 1;
-                }
-                if b.get(i) == Some(&b'.') && digit(i + 1) {
-                    float = true;
-                    i += 1;
-                    while digit(i) {
+                    // Past the digit `digit` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
                         i += 1;
+                    }
+                }
+                // `i` at most the text's length, where the loop above
+                // stops.
+                #[allow(clippy::arithmetic_side_effects)]
+                let fraction = b.get(i) == Some(&b'.') && digit(i + 1);
+                if fraction {
+                    float = true;
+                    // Past the dot `get` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
+                    while digit(i) {
+                        // Past the digit `digit` found.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 1;
+                        }
                     }
                 }
                 if let Some(b'e' | b'E') = b.get(i) {
                     float = true;
-                    i += 1;
-                    i += matches!(b.get(i), Some(b'+' | b'-')) as usize;
-                    while digit(i) {
+                    // Past the byte `get` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
                         i += 1;
+                    }
+                    // Past the sign `get` found, if one.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += matches!(b.get(i), Some(b'+' | b'-')) as usize;
+                    }
+                    while digit(i) {
+                        // Past the digit `digit` found.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 1;
+                        }
                     }
                 }
                 let text = src.get(s..i)?;
@@ -795,10 +988,18 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
         };
         v.push(x);
         while space(i) {
-            i += 1;
+            // Past the space `space` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         match b.get(i) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b',') => i += 1,
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => return Some((v, i + 1)),
             _ => return None,
         }
@@ -851,7 +1052,8 @@ fn lex_with(
     // A token about every four bytes, but no more than 65 536 ahead: a
     // list of numbers is one token, and a `put` of 1 000 768-dim rows had
     // 39 MB set aside for 7 000 -- in the browser module, whose memory is
-    // never given back, for good.
+    // never given back, for good. A slice's length is at most `isize::MAX`.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut out = Vec::with_capacity((b.len() / 4 + 2).min(1 << 16));
     // The character at byte `i`, and its length in bytes.
     let at = |i: usize| -> (char, usize) {
@@ -872,34 +1074,62 @@ fn lex_with(
         let (c, len) = at(i);
         // whitespace
         if c.is_whitespace() {
-            i += len;
-            continue;
-        }
-        // comment: -- to end of line, # is accepted too
-        if c == '#' || (c == '-' && next_is(i + 1, b'-')) {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
+            // Past the character `at` read, under the length the loop's
+            // test holds `i` to: at most the text's length, as each step
+            // below past what a test found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += len;
             }
             continue;
         }
-        chars += b[counted..i].iter().filter(|&&x| x & 0xC0 != 0x80).count();
+        // comment: -- to end of line, # is accepted too
+        if c == '#' || (c == '-' && after_is(b, i, b'-')) {
+            while i < b.len() && b[i] != b'\n' {
+                // Under the length the loop's test holds it to.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // The characters before `i`, which the text holds.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            chars += b[counted..i].iter().filter(|&&x| x & 0xC0 != 0x80).count();
+        }
         counted = i;
         let start = chars;
         let tok = match c {
             '{' => {
-                i += 1;
-                braces += 1;
+                // Past the brace found at `i`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
+                // One a brace the text holds.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    braces += 1;
+                }
                 Tok::LBrace
             }
+            // Past the brace found at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '}' => {
                 i += 1;
                 braces = braces.saturating_sub(1);
                 Tok::RBrace
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '(' => {
                 i += 1;
                 Tok::LParen
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             ')' => {
                 i += 1;
                 Tok::RParen
@@ -932,6 +1162,8 @@ fn lex_with(
                                 i = end;
                                 Tok::Vector(v)
                             }
+                            // Past the `[` the outer arm matched at `i`.
+                            #[allow(clippy::arithmetic_side_effects)]
                             None => {
                                 i += 1;
                                 Tok::LBracket
@@ -940,83 +1172,129 @@ fn lex_with(
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     true => match (values_at(src, b, i), listed.as_deref_mut()) {
+                        // The list just pushed is the last.
+                        #[allow(clippy::arithmetic_side_effects)]
                         (Some((v, end)), Some(listed)) => {
                             i = end;
                             listed.push(v);
                             Tok::Values(listed.len() - 1)
                         }
+                        // Past the `[` the outer arm matched at `i`.
+                        #[allow(clippy::arithmetic_side_effects)]
                         _ => {
                             i += 1;
                             Tok::LBracket
                         }
                     },
+                    // Past the `[` the outer arm matched at `i`.
+                    #[allow(clippy::arithmetic_side_effects)]
                     _ => {
                         i += 1;
                         Tok::LBracket
                     }
                 }
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '[' => {
                 i += 1;
                 Tok::LBracket
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             ']' => {
                 i += 1;
                 Tok::RBracket
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             ',' => {
                 i += 1;
                 Tok::Comma
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             ':' => {
                 i += 1;
                 Tok::Colon
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '@' => {
                 i += 1;
                 Tok::At
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '*' => {
                 i += 1;
                 Tok::Star
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '~' => {
                 i += 1;
                 Tok::Tilde
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '+' => {
                 i += 1;
                 Tok::Plus
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '/' => {
                 i += 1;
                 Tok::Slash
             }
             // SQL's `||` joins two texts, as FennecQL's `+` does: the same
-            // operator, a text and a number refused alike.
+            // operator, a text and a number refused alike. Past the `|` at
+            // `i` and the one the guard found after it.
+            #[allow(clippy::arithmetic_side_effects)]
             '|' if next_is(i + 1, b'|') => {
                 i += 2;
                 Tok::Plus
             }
+            // `i` at the `-` the arm matched, inside the text.
+            #[allow(clippy::arithmetic_side_effects)]
             '-' if !digit_at(i + 1) || subtracts(out.last()) => {
                 i += 1;
                 Tok::Minus
             }
+            // Past the character the arm matched at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             ';' => {
                 i += 1;
                 Tok::Semi
             }
             '=' => {
-                i += 1;
-                if next_is(i, b'=') {
+                // Past the character the arm matched at `i`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
                     i += 1;
+                }
+                if next_is(i, b'=') {
+                    // Past the byte `next_is` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                 }
                 Tok::Eq
             }
             '!' => {
-                i += 1;
-                if next_is(i, b'=') {
+                // Past the character the arm matched at `i`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
                     i += 1;
+                }
+                if next_is(i, b'=') {
+                    // Past the byte `next_is` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                     Tok::Ne
                 } else {
                     return Err(Error::Query(format!(
@@ -1025,7 +1303,9 @@ fn lex_with(
                 }
             }
             // pgvector's `<->`, `<=>` and `<#>`, before `<=` and the `#`
-            // that begins a comment.
+            // that begins a comment. Within and past the three bytes the
+            // guard found from the `<` at `i`.
+            #[allow(clippy::arithmetic_side_effects)]
             '<' if matches!(b.get(i + 1), Some(b'-' | b'=' | b'#')) && next_is(i + 2, b'>') => {
                 let op = match b[i + 1] {
                     b'-' => "<->",
@@ -1036,39 +1316,68 @@ fn lex_with(
                 Tok::Distance(op)
             }
             '<' => {
-                i += 1;
-                if next_is(i, b'=') {
+                // Past the character the arm matched at `i`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
                     i += 1;
+                }
+                if next_is(i, b'=') {
+                    // Past the byte `next_is` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                     Tok::Le
                 } else if next_is(i, b'>') {
-                    i += 1;
+                    // Past the byte `next_is` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                     Tok::Ne
                 } else {
                     Tok::Lt
                 }
             }
             '>' => {
-                i += 1;
-                if next_is(i, b'=') {
+                // Past the character the arm matched at `i`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
                     i += 1;
+                }
+                if next_is(i, b'=') {
+                    // Past the byte `next_is` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                     Tok::Ge
                 } else {
                     Tok::Gt
                 }
             }
             // `$from`, `$jwt.sub`: in ASCII alone, as a named statement's
-            // names are, a dot between two names.
+            // names are, a dot between two names. Past the `$` at `i`.
             #[cfg(feature = "statements")]
+            #[allow(clippy::arithmetic_side_effects)]
             '$' if b.get(i + 1).is_some_and(u8::is_ascii_alphabetic) => {
                 let (tok, end) = named_at(src, i + 1);
                 i = end;
                 tok
             }
             '$' => {
-                i += 1;
+                // Past the character the arm matched at `i`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
                 let s = i;
                 while digit_at(i) {
-                    i += 1;
+                    // Past the digit `digit_at` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                 }
                 // `$from` in the module, which reads no definition: its
                 // refusal is the module's, not a number's.
@@ -1095,18 +1404,29 @@ fn lex_with(
                 if n == 0 {
                     return Err(Error::Query("parameters start at $1".into()));
                 }
-                Tok::Param(n - 1)
+                // 1 at the least, the test above refusing 0.
+                #[allow(clippy::arithmetic_side_effects)]
+                let place = n - 1;
+                Tok::Param(place)
             }
             '"' | '\'' => {
                 let quote = b[i];
-                i += 1;
+                // Past the quote the arm matched at `i`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 1;
+                }
                 let mut s = String::new();
                 loop {
                     if i >= b.len() {
                         return Err(Error::Query(format!("position {start}: {UNTERMINATED}")));
                     }
-                    if b[i] == b'\\' && i + 1 < b.len() {
-                        i += 1;
+                    if b[i] == b'\\' && byte_after(b, i) {
+                        // To the byte the test found after the backslash.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 1;
+                        }
                         let (e, elen) = at(i);
                         s.push(match e {
                             'n' => '\n',
@@ -1115,17 +1435,29 @@ fn lex_with(
                             '0' => '\0',
                             other => other,
                         });
-                        i += elen;
+                        // Past the character `at` read.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += elen;
+                        }
                         continue;
                     }
                     if b[i] == quote {
-                        i += 1;
+                        // Past the quote found at `i`.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 1;
+                        }
                         // SQL's `'it''s'`: two quotes in a single-quoted
                         // text are one. Two texts side by side were never
                         // FennecQL, so no text that parsed reads otherwise.
                         if quote == b'\'' && next_is(i, b'\'') {
                             s.push('\'');
-                            i += 1;
+                            // Past the byte `next_is` found.
+                            #[allow(clippy::arithmetic_side_effects)]
+                            {
+                                i += 1;
+                            }
                             continue;
                         }
                         break;
@@ -1133,8 +1465,12 @@ fn lex_with(
                     // A run of plain characters at once, a backslash that
                     // ends the text among them.
                     let run = i;
-                    while i < b.len() && b[i] != quote && !(b[i] == b'\\' && i + 1 < b.len()) {
-                        i += 1;
+                    while i < b.len() && b[i] != quote && !(b[i] == b'\\' && byte_after(b, i)) {
+                        // Under the length the loop's test holds `i` to.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 1;
+                        }
                     }
                     s.push_str(src.get(run..i).unwrap_or_default());
                 }
@@ -1143,30 +1479,58 @@ fn lex_with(
                     _ => Tok::Single(s),
                 }
             }
-            c if c.is_ascii_digit() || (c == '-' && digit_at(i + 1)) => {
+            c if c.is_ascii_digit() || (c == '-' && digit_after(b, i)) => {
                 let s = i;
                 if b[i] == b'-' {
-                    i += 1;
+                    // Past the `-` the arm matched at `i`.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                 }
                 let mut is_float = false;
                 while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'_') {
-                    i += 1;
-                }
-                if next_is(i, b'.') && digit_at(i + 1) {
-                    is_float = true;
-                    i += 1;
-                    while digit_at(i) {
+                    // Under the length the loop's test holds `i` to.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
                         i += 1;
+                    }
+                }
+                if next_is(i, b'.') && digit_after(b, i) {
+                    is_float = true;
+                    // Past the dot `next_is` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
+                    while digit_at(i) {
+                        // Past the digit `digit_at` found.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 1;
+                        }
                     }
                 }
                 if next_is(i, b'e') || next_is(i, b'E') {
                     is_float = true;
-                    i += 1;
-                    if next_is(i, b'+') || next_is(i, b'-') {
+                    // Past the byte `next_is` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
                         i += 1;
                     }
+                    if next_is(i, b'+') || next_is(i, b'-') {
+                        // Past the byte `next_is` found.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 1;
+                        }
+                    }
                     while digit_at(i) {
-                        i += 1;
+                        // Past the digit `digit_at` found.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 1;
+                        }
                     }
                 }
                 // Read where it stands: a copy only to drop `_`s.
@@ -1189,33 +1553,52 @@ fn lex_with(
             }
             c if c.is_alphabetic() || c == '_' => {
                 let s = i;
-                i += len;
+                // Past the character the arm matched at `i`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += len;
+                }
                 loop {
                     while i < b.len() {
                         let (c, l) = at(i);
                         if !(c.is_alphanumeric() || c == '_') {
                             break;
                         }
-                        i += l;
+                        // Past the character `at` read.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += l;
+                        }
                     }
                     // `meta.source.rank`: a dot between two names is a path,
                     // one token, which the parser takes where a field goes.
                     // A dot was read only inside a number before, so no text
                     // that parsed reads differently.
                     let next = match b.get(i) {
+                        // A byte after the dot, which the guard holds the
+                        // text to.
+                        #[allow(clippy::arithmetic_side_effects)]
                         Some(b'.') if i + 1 < b.len() => at(i + 1).0,
                         _ => break,
                     };
                     // SQL's `o.*`, every column of the table `o` names: a
                     // dot before a `*` was no token at all.
                     if next == '*' {
-                        i += 2;
+                        // Past the dot and the `*` after it.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            i += 2;
+                        }
                         break;
                     }
                     if !(next.is_alphabetic() || next == '_') {
                         break;
                     }
-                    i += 1;
+                    // Past the dot.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                 }
                 Tok::Ident(src.get(s..i).unwrap_or_default().to_string())
             }
@@ -1230,7 +1613,9 @@ fn lex_with(
             #[cfg(not(feature = "statements"))]
             other => {
                 // The character as the text holds it: a `char` formatted
-                // was 274 bytes of the browser module for this alone.
+                // was 274 bytes of the browser module for this alone. The
+                // one found at `counted`, inside the text.
+                #[allow(clippy::arithmetic_side_effects)]
                 let other = src
                     .get(counted..counted + other.len_utf8())
                     .unwrap_or_default();
@@ -1241,7 +1626,11 @@ fn lex_with(
         };
         out.push(Token { tok, pos: start });
     }
-    chars += b[counted..].iter().filter(|&&x| x & 0xC0 != 0x80).count();
+    // The characters the text holds, at most its length.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        chars += b[counted..].iter().filter(|&&x| x & 0xC0 != 0x80).count();
+    }
     out.push(Token {
         tok: Tok::Eof,
         pos: chars,
@@ -1249,7 +1638,9 @@ fn lex_with(
     Ok(out)
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 
@@ -2018,5 +2409,60 @@ mod tests {
             })
             .collect();
         assert_eq!(idents, vec!["get", "docs", "limit"]);
+    }
+
+    /// Each place the lexer steps to is past what a test found there, at
+    /// most the text's length, and each count is of what the text holds
+    /// (docs/design/conventions.md#arithmetic): a text cut anywhere, its
+    /// head or its tail, is lexed or refused every way it is read -- tokens,
+    /// vectors, lists as written, vectors kept as written and read back,
+    /// the shell's gate -- none panicking, in a test build, whose overflow
+    /// checks panic at a sum past its bound. A name's dot read on into a
+    /// path asks for a byte after it (`a.` at the text's end), and a list
+    /// kept as written reads back the numbers its slot counted.
+    #[test]
+    fn a_text_cut_anywhere_is_lexed_or_refused_every_way() {
+        let texts = [
+            r#"put docs {"v": [0.5, -1e-3, 2, 16777217, 1.00000001], "w": [3, 4], "tags": ["a", 'it''s', "x\"y\\n"], n: -3} returning *"#,
+            "get docs where a.b.c = $1 and x <-> [1, 2.5e+3, -4] < 0.5 and y in [1, 2] and z <= $2 and w <> 3 and v >= 4 and u != 5 and t == 6 -- note\n limit 10",
+            r#"get t where meta."order-id" = 'x' and o.* != 1 and $from = 2 and $jwt.sub = 'a' and items.0 = 1 # end"#,
+            "select a || b, -x, n-1, 1_000, 7e5, 1.5E-3, @x, ~y, *, a/b; get \"名前\" where şehir = 'İ' and k <=> [1] and q <#> [2]",
+            r#"facet f ranges [1, 2.5] {"a": {"b": [1, 2]}} ( ) : ! != $0 $9223372036854775808 'a\"#,
+        ];
+        let lex_every_way = |t: &str| {
+            let _ = tokenize(t);
+            let _ = tokenize_values(t);
+            if let Ok(toks) = tokenize_vectors(t) {
+                assert!(matches!(toks.last(), Some(Token { tok: Tok::Eof, .. })));
+            }
+            if let Ok((toks, mut kept)) = tokenize_kept(t) {
+                for tok in &toks {
+                    if let Tok::Vector(v) = &tok.tok {
+                        assert_eq!(kept.next(v).len(), v.len(), "{t:?}");
+                    }
+                }
+            }
+            let mut gate = Unclosed::default();
+            gate.feed(t);
+            let _ = gate.is_open();
+        };
+        for t in texts {
+            for (k, _) in t.char_indices().chain([(t.len(), ' ')]) {
+                lex_every_way(&t[..k]);
+                lex_every_way(&t[k..]);
+            }
+        }
+        // A parameter's number read as a `usize`: the highest an `i64`
+        // holds is one, named back as it was written; past it, and 0, are
+        // refused.
+        let top = tokenize("$9223372036854775807").unwrap();
+        assert_eq!(top[0].tok, Tok::Param(9_223_372_036_854_775_806));
+        assert_eq!(top[0].tok.describe(), "$9223372036854775807");
+        let past = tokenize("$9223372036854775808").unwrap_err().to_string();
+        assert!(
+            past.contains("no parameter is numbered that high"),
+            "{past}"
+        );
+        assert!(tokenize("$0").is_err());
     }
 }

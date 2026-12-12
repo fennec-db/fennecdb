@@ -3,6 +3,14 @@
 //! Why our own JSON: the only data exchange format at the WASM boundary is
 //! JSON, and serde_json adds ~100KB. The version here supports only the
 //! subset fennecdb needs.
+//!
+//! A text is counted with no sum that can wrap: a place in it steps past
+//! what a read found there, a few bytes past its length at most, which
+//! `isize::MAX` bounds, and a level is added under
+//! [`crate::value::MAX_JSON_DEPTH`] -- each bound said beside its sum, the
+//! writer's too (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use crate::error::{Error, Result};
 use crate::query::{Nested, Response, ResultSet, Row};
@@ -16,6 +24,8 @@ pub fn escape_into(out: &mut String, s: &str) {
     // 11 a read by id spent in fennec-server. Every byte to escape is ASCII,
     // so a run ends on a character's boundary; `get` rather than an index,
     // whose panic would bring a `char`'s formatting into the browser module.
+    // A `str`'s length is at most `isize::MAX`.
+    #[allow(clippy::arithmetic_side_effects)]
     out.reserve(s.len() + 2);
     out.push('"');
     let mut from = 0;
@@ -24,12 +34,19 @@ pub fn escape_into(out: &mut String, s: &str) {
     while let Some(&c) = bytes.get(i) {
         // Eight bytes at a time while none needs escaping: a byte at a
         // time, the test was 1.2 us of a 1 KB row's render natively, most
-        // of a scan's answer, and 0.38 this way.
-        if let Some(w) = bytes.get(i..i + 8) {
+        // of a scan's answer, and 0.38 this way. `i` is at a byte `get`
+        // found: under the slice's length.
+        #[allow(clippy::arithmetic_side_effects)]
+        let eight = bytes.get(i..i + 8);
+        if let Some(w) = eight {
             let mut word = [0u8; 8];
             word.copy_from_slice(w);
             if !needs_escape(u64::from_le_bytes(word)) {
-                i += 8;
+                // Past the eight bytes `get` found.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i += 8;
+                }
                 continue;
             }
         }
@@ -40,6 +57,8 @@ pub fn escape_into(out: &mut String, s: &str) {
             b'\r' => "\\r",
             b'\t' => "\\t",
             0..=0x1f => "",
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             _ => {
                 i += 1;
                 continue;
@@ -54,7 +73,11 @@ pub fn escape_into(out: &mut String, s: &str) {
         } else {
             out.push_str(escaped);
         }
-        i += 1;
+        // Past the byte `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
         from = i;
     }
     out.push_str(s.get(from..).unwrap_or_default());
@@ -86,15 +109,27 @@ pub fn int_into(out: &mut String, n: i64) {
     let mut at = text.len();
     let mut m = n.unsigned_abs();
     loop {
-        at -= 1;
-        text[at] = b'0' + (m % 10) as u8;
+        // A place a digit, of 19 at most (2^63's) in 20: 1 is left.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            at -= 1;
+        }
+        // `m % 10` is a digit: `b'9'` at most.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            text[at] = b'0' + (m % 10) as u8;
+        }
         m /= 10;
         if m == 0 {
             break;
         }
     }
     if n < 0 {
-        at -= 1;
+        // The sign's place, the one the 19 digits left.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            at -= 1;
+        }
         text[at] = b'-';
     }
     // One `push_str`, as `num::f64_into` writes. Pushed a `char` at a time,
@@ -296,7 +331,11 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
     let mut depth = 0;
     let mut level = rs.nested.as_ref();
     while let Some(n) = level {
-        depth += 1;
+        // One a level the result set holds in memory.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            depth += 1;
+        }
         level = n.nested.as_deref();
     }
     let mut cursors = vec![0usize; depth];
@@ -348,11 +387,17 @@ pub fn row_object_into(
                 out.push(',');
             }
             let pos = cursors[depth];
-            cursors[depth] += 1;
+            // One a row of the level written, which memory holds.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                cursors[depth] += 1;
+            }
             let below = c.level.nested.as_deref().map(|n| Children {
                 level: n,
                 group: pos,
             });
+            // Under the levels counted: children are where a level is.
+            #[allow(clippy::arithmetic_side_effects)]
             row_object_into(out, &c.level.columns, child, below, cursors, depth + 1);
         }
         out.push(']');
@@ -557,6 +602,8 @@ pub fn parse_json(src: &str) -> Result<Value> {
 fn parse_exact_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
     skip_ws(s, i);
     match s.as_bytes().get(*i) {
+        // A level under the limit its guard holds `depth` to.
+        #[allow(clippy::arithmetic_side_effects)]
         Some(b'[') if depth < crate::value::MAX_JSON_DEPTH => {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(v) = exact_numbers(s, i) {
@@ -578,6 +625,8 @@ fn parse_exact_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
     let b = s.as_bytes();
+    // Past the `[` its caller found at `i`.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut j = *i + 1;
     let mut out = Vec::new();
     let space = |j: &mut usize| {
@@ -611,7 +660,11 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
         });
         space(&mut j);
         match b.get(j) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b',') => j += 1,
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => {
                 *i = j + 1;
                 return Some(out);
@@ -639,7 +692,11 @@ fn skip_ws(s: &str, i: &mut usize) {
         if !c.is_whitespace() {
             return;
         }
-        *i += c.len_utf8();
+        // Past the character found at `i`: at most the text's length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *i += c.len_utf8();
+        }
     }
 }
 
@@ -683,6 +740,8 @@ fn parse_value_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
         b'"' => Ok(Value::Text(parse_string(s, i)?)),
         b'[' => {
             if depth > 0 {
+                // A level under the limit refused above.
+                #[allow(clippy::arithmetic_side_effects)]
                 return Ok(Value::List(parse_array_at(s, i, depth + 1, false)?));
             }
             // Numbers alone are a vector, read straight into its `f32`s --
@@ -693,6 +752,8 @@ fn parse_value_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
             if let Some(v) = numbers(s, i) {
                 return Ok(Value::Vector(v));
             }
+            // A level under the limit refused above.
+            #[allow(clippy::arithmetic_side_effects)]
             let items = parse_array_at(s, i, depth + 1, false)?;
             // Numbers alone are a vector (embedding transfer), but for a
             // list whose `f32`s would pass for the whole numbers written
@@ -703,7 +764,9 @@ fn parse_value_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
             }
         }
         // An object is a value of a `json` field: its members sorted, a key
-        // given twice refused (`Value::object`).
+        // given twice refused (`Value::object`). A level under the limit
+        // refused above.
+        #[allow(clippy::arithmetic_side_effects)]
         b'{' => Value::object(parse_members(s, i, "", &[], depth + 1, Places::default())?)
             .map_err(|e| Error::Query(e.to_string())),
         b'-' | b'0'..=b'9' => {
@@ -733,7 +796,9 @@ fn parse_value_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
             }
         }
         _ => {
-            // The character as the text holds it, not a `char` formatted.
+            // The character as the text holds it, not a `char` formatted:
+            // the one found at `i`, inside the text.
+            #[allow(clippy::arithmetic_side_effects)]
             let other = char_at(s, *i).map_or("\u{FFFD}", |c| {
                 s.get(*i..*i + c.len_utf8()).unwrap_or_default()
             });
@@ -764,7 +829,11 @@ fn number_at<'s>(s: &'s str, i: &mut usize) -> (&'s str, bool) {
     let b = s.as_bytes();
     let start = *i;
     if b.get(*i) == Some(&b'-') {
-        *i += 1;
+        // Past the byte `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *i += 1;
+        }
     }
     let mut is_float = false;
     while let Some(&d) = b.get(*i) {
@@ -773,7 +842,11 @@ fn number_at<'s>(s: &'s str, i: &mut usize) -> (&'s str, bool) {
             b'.' | b'e' | b'E' => is_float = true,
             _ => break,
         }
-        *i += 1;
+        // Past the byte `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *i += 1;
+        }
     }
     (s.get(start..*i).unwrap_or(""), is_float)
 }
@@ -789,6 +862,8 @@ fn number_at<'s>(s: &'s str, i: &mut usize) -> (&'s str, bool) {
 #[cfg(not(target_arch = "wasm32"))]
 fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
     let b = s.as_bytes();
+    // Past the `[` its caller found at `i`.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut j = *i + 1;
     let mut out = Vec::new();
     // Whether a number was written with a fraction or an exponent: a list of
@@ -821,16 +896,21 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
         out.push(x as f32);
         space(&mut j);
         match b.get(j) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b',') => j += 1,
             Some(b']') => {
-                let list = s.get(*i..j + 1).unwrap_or_default();
+                // Past the byte `get` found.
+                #[allow(clippy::arithmetic_side_effects)]
+                let end = j + 1;
+                let list = s.get(*i..end).unwrap_or_default();
                 if floats
                     && crate::value::whole_f32s(&out)
                     && crate::num::hides_rounding(list, &out)
                 {
                     return None;
                 }
-                *i = j + 1;
+                *i = end;
                 return Some(out);
             }
             _ => return None,
@@ -856,25 +936,47 @@ fn skip_value(s: &str, i: &mut usize) -> Result<()> {
         }) else {
             return Err(Error::Query("unexpected end of JSON".into()));
         };
-        j += at;
+        // To the byte `position` found past `j`: inside the text.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            j += at;
+        }
         match b[j] {
             b'"' => {
-                j += 1;
+                // Past the quote at `j`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    j += 1;
+                }
                 loop {
                     match b.get(j) {
                         None => return Err(Error::Query("unterminated JSON string".into())),
+                        // Past the byte `get` found and the one it escapes:
+                        // one past the text's end at most, which the next
+                        // `get` finds none at.
+                        #[allow(clippy::arithmetic_side_effects)]
                         Some(b'\\') => j += 2,
                         Some(b'"') => break,
+                        // Past the byte `get` found.
+                        #[allow(clippy::arithmetic_side_effects)]
                         _ => j += 1,
                     }
                 }
             }
+            // One a byte stepped past: under the text's length.
+            #[allow(clippy::arithmetic_side_effects)]
             b'[' | b'{' => depth += 1,
             b']' | b'}' | b',' if depth == 0 => break,
+            // Above 0: the arm before takes a close at 0.
+            #[allow(clippy::arithmetic_side_effects)]
             b']' | b'}' => depth -= 1,
             _ => {}
         }
-        j += 1;
+        // Past the byte at `j`, or the string's closing quote.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            j += 1;
+        }
     }
     *i = j;
     Ok(())
@@ -888,6 +990,8 @@ fn member_at(s: &str, name: &str) -> Result<Option<usize>> {
     loop {
         skip_ws(s, &mut i);
         match b.get(i) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b'{' | b',') => i += 1,
             _ => return Ok(None),
         }
@@ -897,7 +1001,12 @@ fn member_at(s: &str, name: &str) -> Result<Option<usize>> {
         }
         let key = parse_string(s, &mut i)?;
         skip_ws(s, &mut i);
-        i += 1; // `:`
+        // Past the `:` a reading of this text found: one past its end at
+        // most, where `parse_string` and `skip_ws` leave `i`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
         skip_ws(s, &mut i);
         if key == name {
             return Ok(Some(i));
@@ -932,7 +1041,11 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
         }
         return Ok(out);
     }
-    i += 1;
+    // Past the `[` found at `i`.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        i += 1;
+    }
     for place in 0.. {
         skip_ws(s, &mut i);
         // Past the last one asked for, the rest is left unread.
@@ -945,6 +1058,8 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
         }
         skip_ws(s, &mut i);
         match b.get(i) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b',') => i += 1,
             _ => break,
         }
@@ -960,12 +1075,20 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
 /// `exact`.
 fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<Vec<Value>> {
     let b = s.as_bytes();
-    *i += 1; // `[`
+    // Past the `[` each caller found at `i`.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *i += 1;
+    }
     let mut items = Vec::new();
     loop {
         skip_ws(s, i);
         if b.get(*i) == Some(&b']') {
-            *i += 1;
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *i += 1;
+            }
             break;
         }
         items.push(match exact {
@@ -974,7 +1097,11 @@ fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<V
         });
         skip_ws(s, i);
         match b.get(*i) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b',') => *i += 1,
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => {
                 *i += 1;
                 break;
@@ -991,14 +1118,22 @@ fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<V
 /// at once.
 fn array_at_places(s: &str, i: &mut usize, at: &[usize]) -> Result<Vec<Value>> {
     let b = s.as_bytes();
-    *i += 1; // `[`
+    // Past the `[` its caller found at `i`.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *i += 1;
+    }
     let mut items = Vec::new();
     // The next place named: they come ascending, as the elements do.
     let mut next = at.iter().copied().peekable();
     loop {
         skip_ws(s, i);
         if b.get(*i) == Some(&b']') {
-            *i += 1;
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *i += 1;
+            }
             break;
         }
         let place = items.len();
@@ -1009,7 +1144,11 @@ fn array_at_places(s: &str, i: &mut usize, at: &[usize]) -> Result<Vec<Value>> {
         });
         skip_ws(s, i);
         match b.get(*i) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b',') => *i += 1,
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => {
                 *i += 1;
                 break;
@@ -1021,34 +1160,57 @@ fn array_at_places(s: &str, i: &mut usize, at: &[usize]) -> Result<Vec<Value>> {
 }
 
 fn expect_word(s: &str, i: &mut usize, w: &str) -> Result<()> {
+    // `i` at the word's first byte, which its caller found; `w` 5 bytes at
+    // most.
+    #[allow(clippy::arithmetic_side_effects)]
     if s.as_bytes().get(*i..*i + w.len()) != Some(w.as_bytes()) {
         return Err(Error::Query(format!("expected `{w}`")));
     }
-    *i += w.len();
+    // Past the word `get` found.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *i += w.len();
+    }
     Ok(())
 }
 
 fn parse_string(s: &str, i: &mut usize) -> Result<String> {
     let b = s.as_bytes();
-    *i += 1; // opening quote
+    // Past the opening quote each caller found at `i`.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *i += 1;
+    }
     let mut out = String::new();
     loop {
         // Up to the next quote or escape, whole: both are ASCII, so the
         // run ends where a character does.
         let run = *i;
         while *i < b.len() && b[*i] != b'"' && b[*i] != b'\\' {
-            *i += 1;
+            // Under the length the loop's test holds it to.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *i += 1;
+            }
         }
         out.push_str(s.get(run..*i).unwrap_or(""));
         let c = *b
             .get(*i)
             .ok_or_else(|| Error::Query("unterminated JSON string".into()))?;
-        *i += 1;
+        // Past the byte `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *i += 1;
+        }
         if c == b'"' {
             return Ok(out);
         }
         let e = char_at(s, *i).ok_or_else(|| Error::Query("truncated escape sequence".into()))?;
-        *i += e.len_utf8();
+        // Past the character found at `i`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *i += e.len_utf8();
+        }
         match e {
             'n' => out.push('\n'),
             't' => out.push('\t'),
@@ -1056,14 +1218,22 @@ fn parse_string(s: &str, i: &mut usize) -> Result<String> {
             'b' => out.push('\u{8}'),
             'f' => out.push('\u{c}'),
             'u' => {
+                // `i` at most the text's length, past the `u` found.
+                #[allow(clippy::arithmetic_side_effects)]
                 if *i + 4 > b.len() {
                     return Err(Error::Query("truncated \\u escape".into()));
                 }
+                // Four bytes the test above found the text holds.
+                #[allow(clippy::arithmetic_side_effects)]
                 let code = s
                     .get(*i..*i + 4)
                     .and_then(|hex| u32::from_str_radix(hex, 16).ok())
                     .ok_or_else(|| Error::Query("invalid \\u escape".into()))?;
-                *i += 4;
+                // Past those four.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    *i += 4;
+                }
                 out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
             }
             other => out.push(other),
@@ -1151,18 +1321,30 @@ pub fn parse_documents_json(src: &str, json: &[&str]) -> Result<Vec<Vec<(String,
     skip_ws(s, &mut i);
     let out = match b.get(i) {
         Some(b'[') => {
-            i += 1;
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
             let mut docs = Vec::new();
             loop {
                 skip_ws(s, &mut i);
                 if b.get(i) == Some(&b']') {
-                    i += 1;
+                    // Past the byte `get` found.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        i += 1;
+                    }
                     break;
                 }
                 docs.push(document(s, &mut i, "", json, Places::default())?);
                 skip_ws(s, &mut i);
                 match b.get(i) {
+                    // Past the byte `get` found.
+                    #[allow(clippy::arithmetic_side_effects)]
                     Some(b',') => i += 1,
+                    // Past the byte `get` found.
+                    #[allow(clippy::arithmetic_side_effects)]
                     Some(b']') => {
                         i += 1;
                         break;
@@ -1225,12 +1407,20 @@ fn parse_members(
     if b.get(*i) != Some(&b'{') {
         return Err(Error::Query("expected a JSON object".into()));
     }
-    *i += 1;
+    // Past the byte `get` found.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *i += 1;
+    }
     let mut out: Vec<(String, Value)> = Vec::new();
     loop {
         skip_ws(s, i);
         if b.get(*i) == Some(&b'}') {
-            *i += 1;
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *i += 1;
+            }
             break;
         }
         if b.get(*i) != Some(&b'"') {
@@ -1243,7 +1433,11 @@ fn parse_members(
         if b.get(*i) != Some(&b':') {
             return Err(Error::Query("expected `:` in the JSON object".into()));
         }
-        *i += 1;
+        // Past the byte `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *i += 1;
+        }
         skip_ws(s, i);
         // A listed member keeps its elements' types, a parameter list's;
         // a json field's, every number.
@@ -1264,7 +1458,11 @@ fn parse_members(
         out.push((key, value));
         skip_ws(s, i);
         match b.get(*i) {
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b',') => *i += 1,
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b'}') => {
                 *i += 1;
                 break;
@@ -1319,7 +1517,9 @@ fn params(src: &str, exact: bool) -> Result<Vec<Value>> {
     Ok(items)
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 
@@ -1904,6 +2104,54 @@ mod tests {
         assert!(parse(&objs(crate::value::MAX_JSON_DEPTH + 1)).is_err());
         // Deep enough to take the stack down, it is refused instead.
         assert!(parse(&deep(100_000)).is_err());
+    }
+
+    /// Each place the reader steps to is past what it found there, a byte
+    /// past the text's end at most, and each level it adds is under the
+    /// limit (docs/design/conventions.md#arithmetic): a text cut anywhere,
+    /// its head or its tail, is read or refused by every reader, none
+    /// panicking -- in a test build, whose overflow checks panic at a sum
+    /// past its bound. Among them the steps over the parameters not named
+    /// (`skip_value`), whose depth the arm ending a value at a close keeps
+    /// above 0: without it, `[7, [0.5]]` read again at 0 and 2 subtracted
+    /// past 0 at its last `]`.
+    #[test]
+    fn a_text_cut_anywhere_is_read_or_refused_by_every_reader() {
+        let deep = crate::value::MAX_JSON_DEPTH;
+        let texts = [
+            r#"{"query": "get docs where tag = $1", "params": [7, [0.5, -1.25e-3], "x\"yé\n\\", {"k": [1, 2]}, null, true, false, 9223372036854775807, -1e2, 1e400], "name": "名前", "deep": [[[1]]]}"#.to_string(),
+            r#"[{"id": 1, "v": [0.5, 2, -3e1]}, {"id": 2, "meta": {"a": [19.99]}} ]"#.to_string(),
+            r#"[[1, 2], "s\\", {"k": [3]}, -0.0, 12345678901234567890, "\u12"]"#.to_string(),
+            r#"{"params": [7, [0.5]]}"#.to_string(),
+            " \u{a0}[1,\u{3000}2 ]\n".to_string(),
+            "[".repeat(deep) + &"]".repeat(deep),
+            r#"{"a":"#.repeat(deep) + "1" + &"}".repeat(deep),
+        ];
+        let read = |t: &str| {
+            let _ = parse(t);
+            let _ = parse_json(t);
+            let _ = parse_object(t);
+            let _ = parse_object_listing(t, "params");
+            let _ = parse_object_listing_exact(t, "params");
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = parse_object_listing_at(t, "params", &mut |_| Some(vec![0, 2].into()));
+            let _ = parse_documents(t);
+            let _ = parse_documents_json(t, &["meta", "deep"]);
+            let _ = parse_params(t);
+            let _ = parse_params_exact(t);
+            let _ = exact_params(t, None, &[0, 2, 5]);
+            let _ = exact_params(t, Some("params"), &[0, 2]);
+        };
+        for t in &texts {
+            for (k, _) in t.char_indices().chain([(t.len(), ' ')]) {
+                read(&t[..k]);
+                read(&t[k..]);
+            }
+        }
+        // The parameters read again at 0 and 2, the one between stepped
+        // over to the list's close.
+        let at = exact_params(r#"{"params": [7, [0.5]]}"#, Some("params"), &[0, 2]);
+        assert_eq!(at.unwrap(), [(0, Value::Int(7))]);
     }
 
     #[test]
