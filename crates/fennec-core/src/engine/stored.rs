@@ -318,9 +318,14 @@ impl Timing {
     /// a cron field naming nothing or past its values: what a later
     /// version's finer schedule would be -- are refused as the record this
     /// version does not read, never run at other times.
+    #[deny(clippy::arithmetic_side_effects)]
     fn decode(body: &[u8], p: &mut usize) -> Result<Timing> {
         let tag = *body.get(*p).ok_or_else(cut)?;
-        *p += 1;
+        // Past the tag, just read.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *p += 1;
+        }
         let n = match tag {
             1 => 2,
             2 => 1,
@@ -361,12 +366,16 @@ impl Timing {
     /// none of them read -- this build runs none, and the server that next
     /// opens the file reads them, refusing what it does not. A tail of
     /// nothing is a record cut short.
+    #[deny(clippy::arithmetic_side_effects)]
     fn decode(op: u8, body: &[u8], p: &mut usize) -> Result<Timing> {
         let tail = body.get(*p..).unwrap_or_default();
         if tail.is_empty() {
             return Err(cut());
         }
         *p = body.len();
+        // The op's byte and a part of the body, which `isize::MAX`
+        // bounds.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut kept = Vec::with_capacity(1 + tail.len());
         kept.push(op);
         kept.extend_from_slice(tail);
@@ -454,13 +463,18 @@ fn unread() -> Error {
 
 /// Op 5's body past its op.
 #[cfg(feature = "statements")]
+#[deny(clippy::arithmetic_side_effects)]
 fn decode_mark(body: &[u8]) -> Result<Record> {
     let mut p = 1;
     let name = decode_str(body, &mut p)?;
     let at = unzigzag(get_uvarint(body, &mut p)?);
     let version = (get_uvarint(body, &mut p)?, get_uvarint(body, &mut p)?);
     let outcome = *body.get(p).ok_or_else(cut)?;
-    p += 1;
+    // Past the outcome, just read.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        p += 1;
+    }
     let status = get_uvarint(body, &mut p)?;
     let skipped = get_uvarint(body, &mut p)?;
     let reason = decode_str(body, &mut p)?;
@@ -520,6 +534,7 @@ fn encode(
 /// An operation, an event, a schedule, a hook's name or a byte past the
 /// text this version does not know is refused, never read as something
 /// else.
+#[deny(clippy::arithmetic_side_effects)]
 pub(super) fn decode(body: &[u8]) -> Result<Record> {
     let op = *body.first().ok_or_else(cut)?;
     match op {
@@ -536,7 +551,11 @@ pub(super) fn decode(body: &[u8]) -> Result<Record> {
     let epoch = u32::try_from(get_uvarint(body, &mut p)?).map_err(|_| unread())?;
     let mut d = [0u8; 8];
     d.copy_from_slice(body.get(p..p.saturating_add(8)).ok_or_else(cut)?);
-    p += 8;
+    // Past the digest's 8 bytes, just read.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        p += 8;
+    }
     let name = decode_str(body, &mut p)?;
     let n = get_uvarint(body, &mut p)? as usize;
     let mut depends = Vec::with_capacity(n.min(body.len()));
@@ -547,7 +566,11 @@ pub(super) fn decode(body: &[u8]) -> Result<Record> {
         OP_BOUND => {
             let collection = decode_str(body, &mut p)?;
             let events = *body.get(p).ok_or_else(cut)?;
-            p += 1;
+            // Past the events' byte, just read.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                p += 1;
+            }
             // No event, or one a later version names -- a bit past these
             // three: a binding this version cannot keep.
             if events == 0 || events & !(INSERT | SET | DEL) != 0 {
