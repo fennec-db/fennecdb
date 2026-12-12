@@ -26,6 +26,7 @@ mod counts;
 mod crash;
 mod damage;
 mod derived;
+mod digest;
 mod exact_lists;
 mod exact_places;
 mod explain;
