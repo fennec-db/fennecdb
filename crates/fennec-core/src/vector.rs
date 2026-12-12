@@ -588,9 +588,12 @@ impl<'a> Read<'a> {
             r.docs.push(doc);
             r.flags.push(flag);
             if flag == DEAD {
-                let end = pos.checked_add(stored)?;
-                r.tombs.push(bytes.get(pos..end)?);
-                pos = end;
+                r.tombs.push(bytes.get(pos..pos.checked_add(stored)?)?);
+                // Past the slice `get` found: at most the length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    pos += stored;
+                }
             }
             // At least 1, refused above at 0.
             #[allow(clippy::arithmetic_side_effects)]
@@ -767,27 +770,28 @@ impl Read<'_> {
         let mut pos = at.pos;
         for (node, &k) in self.l0_len.iter().enumerate() {
             if node % LIST_SHARE == 0 {
+                // A share starting past the record holds no list of it, and
+                // would fail to take one: refused here, so each share starts
+                // in the record.
+                if pos > bytes.len() {
+                    return None;
+                }
                 starts.push(pos);
             }
-            // Where the list of `k` links ends, `k` being `m0` at most, under
-            // 2^16: its first link's `lw` bytes (4 at most) past `pos`, which
-            // is in the record (below), and past one link its steps' width
-            // byte and `k - 1` steps of that width, 255 bytes at most each.
-            // Under 2^24 past `pos`.
+            // A list of one link is its `lw` bytes, 4 at most; one of more is
+            // read only where its width byte is in the record, and is under
+            // 2^24 bytes -- `lw`, that byte and `k - 1` steps of up to 255
+            // bytes, `k` being `m0` at most, under 2^16 -- so a share's 2 048
+            // lists, begun in the record (above), end under 2^25 past it, in
+            // a `usize` of 32 bits too, and `pos + lw` with them.
             #[allow(clippy::arithmetic_side_effects)]
-            let end = pos
-                + match k {
+            {
+                pos += match k {
                     0 => 0,
                     1 => lw,
                     k => lw + 1 + (k as usize - 1) * *bytes.get(pos + lw)? as usize,
                 };
-            // A list ending past the record is no list of it: its share
-            // would fail to take it. Refused here, `pos` stays in the
-            // record, so the sum above stays under `isize::MAX + 2^24`.
-            if end > bytes.len() {
-                return None;
             }
-            pos = end;
         }
         starts.push(pos);
         let Read {
@@ -7469,9 +7473,8 @@ mod tests {
                     );
                 }
                 // Cut inside level 0's lists, which natively a walk reads
-                // first to find where each share starts: refused there, a
-                // list ending past the record, so the walk's sum stays in
-                // it (before, as the share took the list).
+                // first to find where each share starts, holding each share's
+                // start to the record: refused, as it was before.
                 let count = new.doc_ids.len();
                 if count >= LISTS_SHARED {
                     let mut at = vec![flat[0]];

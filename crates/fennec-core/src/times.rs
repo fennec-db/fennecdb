@@ -477,8 +477,12 @@ impl Head {
     /// order, the last the base's. Or none.
     fn read(b: &[u8]) -> Option<(Head, Lives)> {
         let b = b.get(..HINT)?;
-        let word = |at: usize| u64::from_le_bytes(b[at..][..8].try_into().unwrap());
-        let half = |at: usize| u32::from_le_bytes(b[at..][..4].try_into().unwrap());
+        // Each asked for a place of the head's words, under `HINT`: given
+        // below, or a life's (`count` below).
+        #[allow(clippy::arithmetic_side_effects)]
+        let word = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        #[allow(clippy::arithmetic_side_effects)]
+        let half = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         if &b[..8] != MAGIC || half(8) != VERSION || half(60) != head_crc(b) || word(24) == 0 {
             return None;
         }
@@ -577,8 +581,10 @@ impl Entry {
             self.mark.tail,
             check(generation, self),
         ];
-        for (w, at) in words.iter().zip(b.as_chunks_mut::<8>().0) {
-            *at = w.to_le_bytes();
+        // `i` under 7: its word within the slot's 56 bytes.
+        for (i, w) in words.iter().enumerate() {
+            #[allow(clippy::arithmetic_side_effects)]
+            b[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
         }
         b
     }
@@ -675,9 +681,11 @@ impl Map {
 #[allow(unsafe_code)]
 impl Words for Map {
     const LIVE: bool = true;
+    // Its one sum: a word of a slot or of the head, under the mapping's
+    // length ([`slot_at`], [`Map::bytes`]), which `isize::MAX` bounds.
+    #[allow(clippy::arithmetic_side_effects)]
     fn word(&self, at: usize) -> u64 {
-        // Checked, not bounded by the callers: it guards the load below.
-        assert!(at.is_multiple_of(8) && at.checked_add(8).is_some_and(|end| end <= self.len));
+        assert!(at.is_multiple_of(8) && at + 8 <= self.len);
         // SAFETY: in bounds and aligned (the mapping is page-aligned), live
         // for as long as `&self`, and valid to read: the mapping is
         // read-only, which is all a load asks of it -- an `AtomicU64` over
