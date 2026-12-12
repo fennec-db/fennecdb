@@ -2183,8 +2183,10 @@ fn tz_seeds() -> Vec<Vec<u8>> {
         altered(rule + 5, &i32::MAX.to_le_bytes()),
         altered(rule + 12, &i32::MIN.to_le_bytes()),
         // The first instant answered and the times kept from, at the ends
-        // of an `i64`.
+        // of an `i64`; the first instant at `i64::MIN` takes a time at that
+        // end past `bucket`'s guard and into its sums.
         altered(parts.head, &i64::MAX.to_le_bytes()),
+        altered(parts.head, &i64::MIN.to_le_bytes()),
         altered(parts.head + 8, &(i64::MAX - 1_000).to_le_bytes()),
         altered(parts.head + 8, &i64::MIN.to_le_bytes()),
     ] {

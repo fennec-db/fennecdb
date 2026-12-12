@@ -2225,8 +2225,8 @@ impl Arena {
     /// slots, `nodes` times `dim` or a code's words, their product past a
     /// `usize` among them. `reserve` panicked past `isize::MAX` bytes, which
     /// a 32-bit build's slots pass at 2 GiB -- armv7's code arenas -- a
-    /// product past a `usize` wrapping first in a release build, and it aborted short of memory: the open
-    /// with it, before a vector was read. A node's scale or cell, 4 bytes at
+    /// product past a `usize` wrapping first in a release build, and it
+    /// aborted short of memory: the open with it, before a vector was read. A node's scale or cell, 4 bytes at
     /// most, is reserved as before: `restore_graph` holds the count to a
     /// quarter of the record's bytes, so they are no more than the record.
     #[cfg(not(target_family = "wasm"))]
