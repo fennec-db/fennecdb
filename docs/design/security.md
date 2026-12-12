@@ -1024,8 +1024,10 @@ case sharing its key with another found the file text the other let go as
 its look ran, three times in seventeen runs.
 A run on the stack -- `HmacKey::new`'s key block, two pads and digest,
 PBKDF2's last round's MAC, `Key::from_hex`'s bytes, SCRAM's salted
-password, client and server keys -- is no block any allocator takes back,
-and no test may read a frame once its function returned: a test build
+password, client and server keys -- is no block any allocator takes back
+(SCRAM's exchange, its three wipes taken out, let go 8 blocks of bytes of
+32 or more, none holding a key, where the same look found a block that
+held one), and no test may read a frame once its function returned: a test build
 notes each such run right after its wipe (`crypto::left`, fennec-wire's
 `tests::left`, a line under `#[cfg(test)]` beside each wipe, none in a
 release), and the case holds the note to zeros. That holds that the wipe is
