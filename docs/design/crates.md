@@ -1520,8 +1520,8 @@ Both binaries hold 72 KB of the standard library's backtrace symbolizer
 (`gimli`, `addr2line`, `rustc_demangle`, `object`), which only a nightly
 `build-std` leaves out. No profile a release builds checks its
 arithmetic; `fuzz` and the test profiles do. `overflow-checks` in
-`release` cost the gate's open 6.87% and the server 102 400 bytes
-([conventions.md](conventions.md#arithmetic)).
+`release` cost the gate's open 6.87% on arm64 and the server 102 400
+bytes ([conventions.md](conventions.md#arithmetic)).
 
 ### Where the binaries' bytes went
 
