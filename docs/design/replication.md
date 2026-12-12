@@ -1336,8 +1336,23 @@ compares itself with its primary at one change (`fennec-server`'s
 
 **At one change, the primary's.** The replica asks `GET
 /_replication/digest`, which answers `/_digest`'s document -- `{version,
-lineage, seq, collections}` -- at the change S the primary stood at. The
-replica is pinned at exactly S by its follower: the follower is its only
+lineage, seq, collections}` -- at the change S the primary stood at. Its
+head names S (`Fennec-Seq`, and `Fennec-History`) as soon as the primary
+has pinned its copy, before the walk, which reads every document; the body
+follows once the walk is done and ends with the connection
+(`digest::kept_answer`), and the replica waits for its copy to stand at S
+from the head on (`Follower::ask_digest`). Named in the body alone, after
+the walk, S was a change a replica whose lag was shorter than the walk had
+passed already, and the comparison was skipped -- under a steady trickle
+of writes, nearly every one. A replica at `--replica-compare 1` beside a
+writer on one connection for 20 s, release builds on Apple Silicon, the
+load 1.5-1.9: 100 000 rows of 500 bytes under `--sync always` were
+compared 18 times and skipped none with no writes, 12 and 7 at 10 writes a
+second, 0 and 18 at 50; a million rows at the default sync, 14 and 0, 2
+and 13, 0 and 15. Named in the head, a copy is past S only where a write
+after S lands on it before the head reaches it: the same runs compared
+18, 18 and 18 times and 15, 12 and 12, skipping none, every one equal.
+The replica is pinned at exactly S by its follower: the follower is its only
 writer (a replica sweeps nothing and runs no schedule), so between two of
 its primary's records nothing else moves it. A comparison waiting for S
 is an atomic the follower loads once a message (`Standing::at`, 0 where
@@ -1346,12 +1361,14 @@ that ends at S (`engine::records_through`, counting each record's writes
 as `writes_in` does, through `writes_of`: a third caller of `writes_in`
 had LTO stop inlining it into `Feed::push`), those up to it landed, the
 copy pinned (`pin_digest`, under the write lock the follower holds), and
-the rest landed. A copy standing at S as the answer comes is pinned at
+the rest landed. A copy standing at S as the head comes is pinned at
 once under the read lock; one standing past S, or landing past it inside
 a record, is passed over (`Stood::Past`), counted as skipped, and asked
 again a period later; one that does not reach S within the period, or
 five minutes, is skipped too, so a node's round is not held up by one
-copy behind. The pin is walked on the comparison's own thread with no
+copy behind. Once the copy is pinned or passed over the follower looks
+no more (`Standing::at` back to 0), though the primary's body may be
+seconds away. The pin is walked on the comparison's own thread with no
 lock held, the follower applying on.
 
 **What is compared.** The answer's `version` against this build's (a
@@ -1367,11 +1384,14 @@ repaired: what re-seeds a copy -- its file moved aside, an image taken at
 its next start -- loses what the copy held, which an operator decides.
 
 **On the primary, one walk at a time.** `Replication` keeps the last
-digest a replica's ask made by (history, change) and the lock one walk
-holds (`digest::Kept`): replicas asking at a quiet change cost it one
-walk; asking at many, one after another, never one each at once. The
-first look is under the read lock alone, the second under the walk's lock,
-so the ones that waited take what the walk made.
+digest a replica's ask made by (history, change, compacts since the open)
+and the lock one walk holds (`digest::Kept`). A compact moves no change,
+and one that dropped a row is one of the two things the comparison is
+there to find: kept by history and change alone, a quiet primary answered
+what it held before the compact until its next write. Replicas asking at
+a quiet change cost it one walk; asking at many, one after another, never
+one each at once. The first look is under the read lock alone, the second
+under the walk's lock, so the ones that waited take what the walk made.
 
 **Which token.** The replica holds the replication token, which reads
 every row through the stream already, so `/_replication/digest` takes it
@@ -1383,8 +1403,13 @@ needed the node to ask the replication token on a second path. Under
 `/_replication` a tenant's path asks that token already (`route_tenant`),
 the route lands in `replication::answer` beside the status, and 0.2.0
 answers it `404 {"error": "path `/_replication/digest`"}`, on a file and a
-tenant alike. A replica that meets a 404 says so once and asks no more
-until it restarts; it follows on.
+tenant alike (its tenant's path stripped). A replica that meets that body
+-- told by it, as a router tells a 0.2.0 node by its admin's 404 -- says
+so once and asks no more until it restarts; it follows on. Any other 404
+-- a standby node asked for a tenant its primary does not hold yet -- is
+said and asked again a period on: taken for an older primary, that copy
+was compared no more until its node restarted, though its primary came to
+hold the tenant a second later.
 
 **A node's copies.** A `--dir` node's tenants follow through the same
 `Follower`, so they are compared too: one thread a node, each open copy
@@ -1417,8 +1442,22 @@ text grew 28 480 bytes (arm64 release, symbols compared with the base's
 build): the comparison's steps kept out of line, which inlined into its
 thread's closure took 7.5 KB more, no sort of the followers or of the
 names (5.8 KB), the answer read through the stream's own reader (3.3 KB).
+Naming the change before the walk took 3 968 bytes more of text, 4 316
+with the unwind tables: the head written as the walk starts, its
+`Fennec-Seq` read and the wait begun from it, the body read a buffer at a
+time (`read_to_end` through a `Take` was 1.5 KB more).
 
 **Weighed and not taken.**
+
+- *The change named in the body, after the walk.* The first build: one
+  answer of a known length, written once the walk was done. Its S was
+  older than the walk by the time the replica read it, and a replica
+  trails its primary by less than a walk -- by its sync interval, 250 ms
+  by default, by a round trip under `--sync always` -- so under writes it
+  stood past S nearly every time (a million rows taking 10 writes a
+  second: 2 comparisons in 15), and nothing said so but a skipped count. A second request to learn S first would need the
+  primary to keep a pin between two requests, its walk started by the
+  first; a header sent ahead of the body needs neither.
 
 - *A digest note carried in the stream at S.* The primary would write a
   message holding its digest at a change into every replica's stream, and

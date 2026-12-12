@@ -455,7 +455,7 @@ Covers `crates/fennec-http/src/tenants/`; its rule binds `tenants.rs`'s syncs (`
 
 ### `crates/fennec-server/CLAUDE.md`
 
-Covers `crates/fennec-server/`.
+Covers `crates/fennec-server/`, `standing.rs`, `Kept`.
 
 *Durability*
 - Every way a server stops is the one shutdown.

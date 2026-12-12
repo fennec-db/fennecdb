@@ -245,10 +245,11 @@ against someone who means two copies to sum alike.</p>
 
 <p>Every hour a replica asks its primary for its digest and compares it
 with its own at the change the primary's answer names — not at whatever
-change each happens to stand at. The replica's follower, the only thing
-that writes it, pins the copy the moment it lands that change, between two
-of the primary's writes, and the comparison reads the pin while the
-follower applies on. <code>--replica-compare &lt;secs&gt;</code> sets how
+change each happens to stand at. The primary names that change before it
+reads its copy; the replica's follower, the only thing that writes it,
+pins the copy the moment it lands that change, between two of the
+primary's writes, and the comparison reads the pin while the follower
+applies on. <code>--replica-compare &lt;secs&gt;</code> sets how
 often; <code>0</code> turns it off.</p>
 
 <pre data-lang="bash"># what a replica holding other rows than its primary logs (one line)
@@ -273,9 +274,13 @@ fennec_replica_comparisons_mismatched_total 0</pre>
     either side that lost a row. Its position, its history and each
     record's checksum say nothing of either.</li>
   <li><b>Skipped, not failed.</b> A replica already past the named change
-    when the answer comes, or not reaching it within five minutes, skips
-    that comparison and asks again a period later: one beside a busy
-    primary skips more often than one beside a quiet one.</li>
+    when the primary names it — a write landed on it in between — or not
+    reaching it within five minutes, skips that comparison and asks again
+    a period later. Beside a writer of 50 writes a second, a replica of a
+    million rows was compared every period and skipped none. Alert on
+    <code>fennec_replica_comparisons_total</code> staying flat for a few
+    periods: a replica never compared looks as healthy as one compared
+    equal (<a href="monitoring.html">Monitoring</a>).</li>
   <li><b>A difference is reported, never repaired.</b> The replica goes on
     following. To repair it, re-seed it: stop it, move its file (and the
     <code>&lt;file&gt;.sync</code> beside it) out of the way, and start it
@@ -288,8 +293,10 @@ fennec_replica_comparisons_mismatched_total 0</pre>
     still: it keeps the last digest it made for the change it stands at.
     About 0.05 s for 100 000 rows of half a kilobyte, and half a second for
     1.5 million (840 MB), on each side.</li>
-  <li><b>An older primary.</b> A 0.2.0 primary answers 404; the replica
-    says so once in its log, and asks no more until it restarts.</li>
+  <li><b>An older primary.</b> A 0.2.0 primary answers 404 naming the
+    path; the replica says so once in its log, and asks no more until it
+    restarts. Any other 404 — a standby node asked for a tenant its primary
+    does not hold yet — is logged and asked again a period later.</li>
   <li><b>A node's copies.</b> On a <code>--dir</code> node each tenant's
     copy is compared in turn, a line naming its tenant, its last comparison
     in <code>/t/&lt;tenant&gt;/_replication/status</code>, and the counts

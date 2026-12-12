@@ -28,18 +28,20 @@ does.
 Every `--replica-compare` seconds (`compare::start`; 0, none) a replica,
 and each copy a `--dir` node holds (`Tenants::followers`), asks its
 primary's `GET /_replication/digest` with the replication token, and is
-pinned at exactly the change the answer names by its follower, its only
-writer, between two of its primary's records (`Follower::stand_at`,
-`land`, `engine::records_through`). The walk runs on the comparison's
-thread, never on the apply path, which loads one atomic a message where
-none waits. A copy past that change is skipped and counted, never
-compared where it stands; a difference is an error line naming both
-digests, the change and each collection that differs, counted
+pinned at exactly the change the answer's head names before the primary
+walks (`digest::kept_answer`) by its follower, its only writer, between
+two of its primary's records (`Follower::stand_at`, `land`,
+`engine::records_through`). The walk runs on the comparison's thread,
+never on the apply path, which loads one atomic a message where none
+waits. A copy past that change is skipped and counted, never compared
+where it stands; a difference is an error line naming both digests, the
+change and each collection that differs, counted
 (`fennec_replica_comparisons_*`, a node's `fennec_copies_comparisons_*`)
-and shown in `/_replication/status`, never repaired; a 404 (0.2.0) is
-said once and not asked again. The primary walks one at a time, keeping
-its last digest by history and change (`digest::Kept`). Whatever else
-comes to write a replica's copy is held to the pin first.
+and shown in `/_replication/status`, never repaired; 0.2.0's 404, told by
+its body, is said once and not asked again, any other asked again. The
+primary walks one at a time, keeping its last digest by history, change
+and compacts (`digest::Kept`). Whatever else comes to write a replica's
+copy is held to the pin first.
 
 ### Integrations and deploy
 
