@@ -1981,22 +1981,27 @@ two builds from two checkouts under the C maps were the same bytes but those
 48, the UUID's 16 and the signature's hash of the page, so it was a path
 the link hashed. It was the debug map's: an `N_OSO` stab for each object
 with debug information, naming the object's path, which the strip takes
-out of the binary and the UUID keeps. A release build's map named 23
-objects -- the one rustc's fat LTO made, in the target directory; 20
-members of ring's rlib, which rustc copies for the link into a folder of
-the output directory it names at random (`.../out/rustc3X6GhY/libring-<hash>.rlib(...)`),
-so that a rebuild in the same checkout gives another UUID as well; and 2 of
-compiler_builtins', in the toolchain's own folder under `RUSTUP_HOME`. On a
-small binary of rustc's own linked here (`rustc -O -C strip=none`, the
-same output name), an object with line tables at two paths gave two UUIDs
-and `-oso_prefix` of each one; the same source by the same toolchain at
-another path (`cp -c`) two UUIDs, `-reproducible` changing neither; and
-with `-S` both toolchains one. `-oso_prefix` takes one prefix, and the
-random folder is under it; `-no_uuid` leaves the dSYM nothing to be tied by,
-"binaries without UUIDs may cause the debugger and crash reporting tools to
-be unable to track and inspect the binary" (`man ld`). So a Mac release
-build's link takes `-S`, "Do not put debug information (STABS or DWARF) in
-the output file" (`tools/reproducible.py rustflags --target`,
+out of the binary and the UUID keeps -- not the path's bytes, which ld64
+leaves out of the hash, but its length, which moves everything after it.
+On a small binary of rustc's own linked here (`rustc -O -C strip=none`, the
+same output name), an object with line tables at two paths of one length
+gave one UUID, at a path three bytes longer another, and `-oso_prefix` of
+each one; the same source by the same toolchain cloned to a path of another
+length (`cp -c`) two UUIDs, `-reproducible` changing neither; and with `-S`
+both toolchains one. A release build's map named 23 objects: the one
+rustc's fat LTO made, in the target directory; 20 members of ring's rlib,
+which rustc copies for the link into a folder it names at random
+(`.../out/rustc3X6GhY/libring-<hash>.rlib(...)`), of one length, so a
+rebuild in the same checkout is the first build's bytes (main's b530e60e
+here, both binaries, though the folder was `rustcjOD4n9` then); and 2 of
+compiler_builtins', in the toolchain's folder under `RUSTUP_HOME`.
+`-oso_prefix` takes one prefix: the checkout's would leave the
+toolchain's, whose length is its user's name's (`/Users/<name>/.rustup`);
+`-no_uuid` leaves the dSYM nothing to be tied by, "binaries without UUIDs
+may cause the debugger and crash reporting tools to be unable to track and
+inspect the binary" (`man ld`). So a Mac release build's link takes `-S`,
+"Do not put debug information (STABS or DWARF) in the output file"
+(`tools/reproducible.py rustflags --target`,
 `-Clink-arg=-Wl,-S`), and `tools/symbols.sh` fails a build whose binary
 holds an `N_OSO`. What it costs is in the symbols alone: of the map's
 objects, only compiler_builtins' were still there once rustc had linked

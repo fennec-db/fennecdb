@@ -26,11 +26,11 @@ them (docs/design/crates.md#reproducible-builds).
 
 With --target, what that target's linker needs as well, before each FLAG.
 An Apple target's link takes `-S`: ld64 writes no debug map, whose object
-paths -- rustc's own temporary folder, named at random on every build,
-the checkout's target folder and the toolchain's -- it hashes into
-LC_UUID, which the signature hashes in turn; the map named objects rustc
-had deleted but compiler_builtins' three, so the dSYM keeps the symbol
-table and loses only their line tables. A Windows target's link takes
+paths -- the checkout's target folder, the toolchain's under RUSTUP_HOME
+-- reach LC_UUID by their lengths, and the signature hashes the page
+that holds it; of the map's objects only compiler_builtins' were still
+there once rustc had linked, so the dSYM keeps the symbol table and loses
+only their line tables. A Windows target's link takes
 `/Brepro`: link.exe writes a hash of the output where it wrote the time,
 in the COFF header and the debug directory, rustc giving it /DEBUG and
 /PDBALTPATH:%_PDB% already.

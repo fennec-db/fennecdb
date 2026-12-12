@@ -42,8 +42,8 @@ Mac binaries and archives, and its Windows zips, are the same bytes from
 any checkout under any `CARGO_HOME`: every release build `--locked` (the
 AAR's, the XCFrameworks' and the module's too), the binaries' and the C
 library's under `tools/reproducible.py rustflags` -- with `--target`, a
-Mac's link writing no debug map (`-S`), whose object paths ld64 hashes
-into `LC_UUID`, a Windows link `/Brepro` -- ring's C under its `cflags`
+Mac's link writing no debug map (`-S`), whose object paths reach
+`LC_UUID` by their lengths, a Windows link `/Brepro` -- ring's C under its `cflags`
 (the checkout and `CARGO_HOME` mapped, never in `.cargo/config.toml`),
 every archive packed by it, never by hand. CI's build job builds the
 release's two again from another checkout and `CARGO_HOME`, held equal

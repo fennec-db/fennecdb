@@ -53,7 +53,7 @@
 # (tools/reproducible.py rustflags --target), the checkout and CARGO_HOME
 # mapped to /fennecdb and /cargo, so a panic's path names no build
 # machine's folder, and the Mac's link writing no debug map, whose paths
-# ld64 hashes into LC_UUID, the Windows link a hash for each time; and the
+# reach LC_UUID by their lengths, the Windows link a hash for each time; and the
 # archive is packed by the same helper, sorted, owned by no one, dated by
 # the commit.
 
@@ -171,11 +171,11 @@ case $family in
                 cat "$work/dsymutil.log" >&2
                 exit 1
             }
-            # A debug map's object paths -- one of them in a folder rustc
-            # names at random -- would be hashed into the UUID: none.
+            # A debug map's object paths -- the target folder's, the
+            # toolchain's -- would reach the UUID by their lengths: none.
             oso=$(nm -ap "$out/$b" | grep -c ' OSO ' || true)
             if [ "$oso" != 0 ]; then
-                echo "symbols: ${b#*/}'s link wrote a debug map of $oso objects, whose paths its UUID hashes" >&2
+                echo "symbols: ${b#*/}'s link wrote a debug map of $oso objects, whose paths reach its UUID" >&2
                 exit 1
             fi
             echo "dsymutil ${b#*/}: the symbol table, no debug map"
