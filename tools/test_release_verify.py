@@ -852,6 +852,7 @@ class Assets(unittest.TestCase):
 
 
 AUDIT = "./.github/workflows/audit.yml"
+REPRODUCIBLE = "./.github/workflows/reproducible.yml"
 STATUS = re.compile(r"\b(always|failure|cancelled)\s*\(")
 
 
@@ -873,21 +874,29 @@ def past_the_audit(doc, sends_nothing=()):
     passed over. A job waits for the audit where it or a job it waits for
     names `audit` in `needs:`, the one job calling audit.yml, with no `if:`
     on the way that runs a job past a failed one."""
-    jobs, top, found = doc["jobs"], doc.get("permissions"), []
+    jobs, found = doc["jobs"], []
     audit = [name for name, job in jobs.items() if str(job.get("uses", "")) == AUDIT]
     if audit != ["audit"]:
         return [("audit", f"the one job calling {AUDIT}: found {audit}")]
     if "needs" in jobs["audit"] or "if" in jobs["audit"]:
         found.append(("audit", "waits for a job or runs on a condition: it starts with the run, always"))
+    return found + past_the_gate(doc, "audit", sends_nothing)
+
+
+def past_the_gate(doc, gate, sends_nothing=()):
+    """The jobs of a workflow that publish and could start with the job
+    `gate` failed or still running: (job, why), as `past_the_audit` reads
+    them."""
+    jobs, top, found = doc["jobs"], doc.get("permissions"), []
     for name, job in jobs.items():
         publishes = wc.writes(job["permissions"] if "permissions" in job else top) or "environment" in job
         if not publishes or name in sends_nothing:
             continue
         chain = waits_for(jobs, name)
-        if "audit" not in chain:
-            found.append((name, "does not wait for `audit`"))
+        if gate not in chain:
+            found.append((name, f"does not wait for `{gate}`"))
         for link in sorted(chain | {name}):
-            if "audit" in waits_for(jobs, link) and STATUS.search(str(jobs[link].get("if", ""))):
+            if gate in waits_for(jobs, link) and STATUS.search(str(jobs[link].get("if", ""))):
                 found.append((name, f"`{link}` runs past a failed job it waits for (`if: {jobs[link]['if']}`)"))
     return found
 
@@ -966,6 +975,20 @@ class Audit(unittest.TestCase):
             self.assertIn("audit", waits_for(doc["jobs"], writer), writer)
         self.assertEqual({k: str(v) for k, v in doc["jobs"]["audit"]["permissions"].items()}, {"contents": "read"})
 
+    def test_release_writes_nothing_before_it_is_built_the_same_again(self):
+        # `reproduced` holds the release's files to another runner's build
+        # of them (tools/test_reproducible.py): a difference leaves no
+        # draft, no Go tag and no image -- the image's binaries are the
+        # Linux tarballs' build.
+        doc = self.workflow("release.yml")
+        self.assertEqual(past_the_gate(doc, "reproduced"), [])
+        self.assertNotIn("if", doc["jobs"]["reproduced"])
+        for job, change in (("image-push", ("needs: [image, sizes, audit, reproduced]", "needs: [image, sizes, audit]")),
+                            ("publish", ("linux-packages, sizes, audit, reproduced]", "linux-packages, sizes, audit]"))):
+            with self.subTest(job=job):
+                self.assertEqual(past_the_gate(self.changed("release.yml", change), "reproduced"),
+                                 [(job, "does not wait for `reproduced`")])
+
     def test_packages_sends_no_registry_a_package_before_the_audit(self):
         doc = self.workflow("packages.yml")
         self.assertEqual(past_the_audit(doc, self.SENDS_NOTHING), [])
@@ -980,8 +1003,8 @@ class Audit(unittest.TestCase):
 
     def test_a_job_that_publishes_past_the_audit_is_named(self):
         cases = (
-            ("release.yml", ("needs: [image, sizes, audit]", "needs: [image, sizes]"), (), "image-push"),
-            ("release.yml", ("linux-packages, sizes, audit]", "linux-packages, sizes]"), (), "publish"),
+            ("release.yml", ("needs: [image, sizes, audit, reproduced]", "needs: [image, sizes, reproduced]"), (), "image-push"),
+            ("release.yml", ("linux-packages, sizes, audit, reproduced]", "linux-packages, sizes, reproduced]"), (), "publish"),
             ("packages.yml", ("    needs: [build, audit]\n    runs-on: ubuntu-latest\n    environment:\n      name: npm",
                               "    needs: build\n    runs-on: ubuntu-latest\n    environment:\n      name: npm"), self.SENDS_NOTHING, "npm"),
             ("packages.yml", ("    name: pub.dev\n    needs: audit\n", "    name: pub.dev\n"), self.SENDS_NOTHING, "pub"),
@@ -1082,9 +1105,10 @@ class TagForm(unittest.TestCase):
             with self.subTest(job=name):
                 if "uses" in job:
                     # A job calling a workflow has no step of its own: the
-                    # tag goes to audit.yml, the one workflow called, through
-                    # `with:`, and that workflow's job holds it first (below).
-                    self.assertEqual((name, str(job["uses"])), ("audit", AUDIT))
+                    # tag goes to audit.yml or reproducible.yml, the two
+                    # workflows called, through `with:`, and each of their
+                    # jobs holds it first (below).
+                    self.assertIn((name, str(job["uses"])), (("audit", AUDIT), ("again", REPRODUCIBLE)))
                     self.assertEqual({k: str(v) for k, v in job["with"].items()},
                                      {"tag": "${{ github.event.inputs.tag || github.ref_name }}"})
                     self.assertNotIn("steps", job)
@@ -1136,6 +1160,39 @@ class TagForm(unittest.TestCase):
         self.assertEqual({k: str(v) for k, v in tree["with"].items()}, {"ref": ref, "persist-credentials": "false"})
         self.assertTrue(str(own["uses"]).startswith("actions/checkout@"))
         self.assertEqual({k: str(v) for k, v in own["with"].items()}, {"path": "workflow", "persist-credentials": "false"})
+
+    def test_the_build_again_holds_the_tag_it_is_handed_first(self):
+        # reproducible.yml is called by release.yml with its tag, and runs
+        # with none on a pull request, weekly and by hand. The tag reaches
+        # each job's first step as one variable, held there, and the
+        # checkout after it by a tag's ref alone; called with one, only the
+        # build `elsewhere` runs, the release's own being the first.
+        text = (ROOT / ".github" / "workflows" / "reproducible.yml").read_text(encoding="utf-8")
+        named = [line.strip() for line in text.splitlines() if "inputs." in line and not line.lstrip().startswith("#")]
+        ref = "${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || '' }}"
+        where = "${{ fromJSON(inputs.tag != '' && '[\"elsewhere\"]' || '[\"here\", \"elsewhere\"]') }}"
+        self.assertEqual(named, [f"where: {where}", "TAG: ${{ inputs.tag }}", f"ref: {ref}",
+                                 "TAG: ${{ inputs.tag }}", "if: inputs.tag == ''"])
+        doc = self.workflow("reproducible.yml")
+        self.assertEqual(list(doc["on"]["workflow_call"]["inputs"]), ["tag"])
+        self.assertNotIn("inputs", doc["on"]["workflow_dispatch"] or {})
+        self.assertEqual(list(doc["jobs"]), ["build", "compare"])
+        first, checkout = wc.steps(doc["jobs"]["build"])[:2]
+        self.assertEqual(str(first.get("name")), "The tag is a release's")
+        self.assertEqual({k: str(v) for k, v in first["env"].items()}, {"TAG": "${{ inputs.tag }}"})
+        run = str(first["run"])
+        self.assertIn(f"re='{TAG_FORM}'", run)
+        for tag in TAKEN + ("",):
+            got = self.bash(run, TAG=tag)
+            self.assertEqual((got.returncode, got.stdout), (0, ""), (tag, got.stderr))
+        for tag in [t for t in REFUSED if t]:
+            with self.subTest(tag=tag):
+                got = self.bash(run, TAG=tag)
+                self.assertEqual((got.returncode, got.stdout),
+                                 (1, f"::error::the tag asked for is no release's: {WORDS}\n"), tag)
+        self.assertTrue(str(checkout["uses"]).startswith("actions/checkout@"))
+        self.assertEqual(str(checkout["with"]["ref"]), ref)
+        self.assertEqual(str(checkout["with"]["persist-credentials"]), "false")
 
     def test_swift_binarys_jobs_hold_it_and_the_branch_first(self):
         # The version without its `v`, on the one branch release-verify.sh

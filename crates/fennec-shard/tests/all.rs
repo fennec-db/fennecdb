@@ -11,6 +11,7 @@ mod api_dump;
 mod api_golden;
 mod chunked;
 mod cors;
+mod digests;
 mod fanout;
 mod gzip;
 mod hooks;

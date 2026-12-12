@@ -700,11 +700,12 @@ jobs:
   #
   # After `sizes`: a release whose assets are not all built and under their
   # ceilings pushes no image either, so a run stopped there has written
-  # nothing anywhere; and after `audit`, for the same. `manifest` waits for
-  # `publish` in any case.
+  # nothing anywhere; and after `audit` and `reproduced`, for the same --
+  # the image's binaries are the Linux tarballs' build, which a difference
+  # there would not ship. `manifest` waits for `publish` in any case.
   image-push:
     name: image (push)
-    needs: [image, sizes, audit]
+    needs: [image, sizes, audit, reproduced]
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -1030,6 +1031,76 @@ jobs:
             python3 tools/size_check.py --release dist --some --summary "$GITHUB_STEP_SUMMARY"
           fi
 
+  # The tag built again on other runners (reproducible.yml, called: its
+  # `build` jobs, which read alone), each target from a checkout at another
+  # path under a CARGO_HOME of its own, the crates fetched again: the Linux
+  # and Mac tarballs and their symbols' archives, and the Windows zips
+  # (docs/design/crates.md#reproducible-builds). It needs nothing, so it
+  # builds beside `binaries` and `windows`; `reproduced` holds what it made
+  # to theirs, and `publish` and `image-push` wait for that. A tag from before
+  # reproducible.yml builds nothing there and is held to nothing here.
+  again:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reproducible.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
+
+  # Every file built again is the release's own, byte for byte, by the
+  # tag's tools/reproducible.py: a difference stops the release before the
+  # draft and the image, as `sizes` and `audit` do -- the install page
+  # tells a user to rebuild these and hold them to SHA256SUMS.
+  reproduced:
+    name: built again elsewhere, the same bytes
+    needs: [binaries, windows, again]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: The tag is a release's
+        run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
+          [[ $TAG =~ $re ]] || { echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            tools/reproducible.py
+            .github/workflows/reproducible.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Whether the tag is one built the same
+        id: held
+        run: |
+          if [ -f .github/workflows/reproducible.yml ]; then
+            echo "held=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$TAG is from before .github/workflows/reproducible.yml: nothing of it was built again"
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.held.outputs.held == '1'
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.held.outputs.held == '1'
+        with:
+          path: again
+          pattern: elsewhere-*
+          merge-multiple: true
+
+      - name: Each file built again is the release's
+        if: steps.held.outputs.held == '1'
+        shell: bash
+        run: python3 tools/reproducible.py same dist again | tee -a "$GITHUB_STEP_SUMMARY"
+
   # The packages' dependencies, audited for known advisories at the tag,
   # before anything is written (audit.yml, called: its one job, which reads
   # alone): each npm package as a user installs it, the Go module, the NuGet
@@ -1061,7 +1132,7 @@ jobs:
   # run's signing certificate, `attestations` stores what it signed.
   publish:
     name: publish the release
-    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages, sizes, audit]
+    needs: [binaries, windows, linux-ffi, wasm, apple, android, linux-packages, sizes, audit, reproduced]
     runs-on: ubuntu-latest
     permissions:
       contents: write

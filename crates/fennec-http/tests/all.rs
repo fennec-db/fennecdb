@@ -16,6 +16,7 @@ mod claims;
 mod compat;
 mod conditional;
 mod dials;
+mod digests;
 mod empty_tokens;
 mod es256;
 mod fields;

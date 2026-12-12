@@ -43,6 +43,7 @@ POST   /_changes/consumers/C    make C (201), at {"since": N} or the last write;
 PATCH  /_changes/consumers/C    body: {"since": N} -- move C: commit what it read, or go back
 GET    /_changes/consumers      each consumer, where it is and how far behind
 DELETE /_changes/consumers/C
+GET    /_digest                 each collection's rows and digest at the file's change, to compare two copies; the server's token (<a href="/docs/replication#comparing-copies">Replication</a>)
 GET    /_whoami                 who the server takes the token for, the roles it read, the rules that apply to it and the statements it may call
 GET    /_schema                 the schema as a description (Schema in code), each collection's bound statements beside it, then the scheduled ones as schedules and the webhook consumers as hooks; ?as=fennecql: as its statements, the bound, the scheduled and the webhook ones after them
 POST   /_schema/plan            body: a description -- what an apply would do; ?mode=follow: what the server lacks

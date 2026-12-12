@@ -100,6 +100,12 @@ impl Pinned {
         &self.db
     }
 
+    /// [`Database::digest`] as at the pin ([`Database::pin_digest`]), read
+    /// with no lock held: what the database held at [`Self::change_seq`].
+    pub fn digest(&self) -> Result<Vec<(String, super::Digest)>> {
+        self.db.digest()
+    }
+
     /// [`Database::query`] as at the pin; `None` where it would use an
     /// index, for the caller to run it under the lock.
     pub fn query(&self, stmt: &Statement, params: &[Value]) -> Option<Result<Response>> {
@@ -322,6 +328,15 @@ impl Database {
     #[doc(hidden)]
     pub fn set_pin_strays(&mut self, on: bool) {
         self.pin_strays = on;
+    }
+
+    /// Every collection pinned for [`Pinned::digest`]: the id indexes
+    /// copied under the read lock, 12 bytes a row, and no document read.
+    /// Never declined, nor held to [`PIN_BUDGET`], as an image is not
+    /// ([`Self::pin_image`]): what it would decline to is every document
+    /// read under the lock, every writer waiting the walk out.
+    pub fn pin_digest(&self) -> Pinned {
+        self.pin_every_collection()
     }
 
     /// Every collection pinned, whatever would read it: for a test to run

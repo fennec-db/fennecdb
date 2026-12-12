@@ -23,7 +23,10 @@ file only under its lock after checking the open map, and closes one only when
 the map holds the last `Arc` -- a second `Database` over one file corrupts it
 exactly as a second process would. `freeze` takes a per-tenant gate
 exclusively so a write that passed the frozen check cannot land after the final
-export. A move is freeze, copy the image, install, flip the directory in one
+export; whatever writes rows holds it shared and looks at the flag under
+it -- a request for its handling, a scheduled run, and each batch of the
+`@ttl` sweep (`tenants::Fence`, `sweep::pass_held`), which before held neither and
+deleted rows past their time on a frozen source after its export. A move is freeze, copy the image, install, flip the directory in one
 statement, delete the source; the change sequence travels in the image, so a
 caught-up subscriber resumes on the target without a reseed. A tenant's
 file is on disk with its name before a create or an install answers that
@@ -625,6 +628,102 @@ tenant on its own replica, `POST /_shard/replicas` gives replicas back -- on
 a node holding a copy first, so a returning node's old primaries follow --
 and a move re-points the replica or, onto its node, places another. Three
 nodes, 10 tenants each: one node's failover took 57 ms, 5 onto each other.
+
+### A move's copies compared
+
+**A move compares its two copies before its flip** (`Router::compared`).
+The install checks every record's sum as the image streams in, so the
+target holds the source's bytes; nothing said it reads them into the
+source's rows. Once the target's install answers 201, before the quota,
+the hook secrets or the flip, the router asks the frozen source and the
+target for their digests ([replication.md](replication.md#a-state-digest)),
+`GET /_admin/tenants/<t>/digest`, both at once -- the target's on a thread
+of its own, asked after the source's where none can be made. They must be
+at the same change and hold, collection by collection, the same rows and
+digest, and of the source's lineage where it has one: an image of none
+takes a lineage of its own at its open on a node keeping replicas
+(`Tenants::open_as`, `fork`), which says nothing of its rows. Any
+difference, and any answer but a digest, fails the move (502) as a failed
+install is undone -- the target's copy taken back (`take_back`), the source
+thawed, the directory placing the tenant on it, active -- the error and the
+log naming each difference, both digests of a collection that differs.
+The move's answer says `"compared": true`; `tests/digests.rs` has a target
+read its image into another row at the same change (a setup adopting
+another image at the install's open), the move refused with both digests,
+the source written again, no copy left on the target, and the move then
+going compared; it fails with the comparison skipped, the collections left
+out of it, or the take-back left out.
+
+**A node from before the route is not compared, and the move goes on.**
+0.2.0 answers a path below `/_admin/` it does not know 404, `no such admin
+endpoint`; the router reads that as a node predating the digest, logs the
+copies as not compared and moves the tenant as it did before
+(`"compared": false`), as it does for two answers of different
+`version`s. Routers upgrade before nodes ([compatibility.md](compatibility.md#upgrade-order)),
+so a fleet half upgraded has a new router over old nodes, and refusing
+there would refuse every move until the last node ran 1.x;
+`compat-matrix.sh`'s d2, a new router over 0.2.0's nodes, moves a tenant
+so, and `a_digest_is_read_and_a_node_from_before_it_is_none` holds the
+reading. Any other 404 -- the target holding no such tenant after its 201
+-- fails the move.
+
+**What it costs: the tenant walked twice more while it is frozen.** A
+tenant of 100 000 rows moved six times between two nodes of one process
+(a scratch example beside the router's tests, the router's log timing
+the comparison): rows of 540 bytes (`title text, n int, v vector<128>`, a
+54 MB image) moved in 199-275 ms, of which the comparison took 89-128 ms,
+so 110-150 ms without it; rows of 20 bytes (2 MB) in 38-51 ms, the
+comparison 11-17 ms of it. The load was 6 on 8 cores, other builds
+beside, both nodes walking at once on one machine; on two machines each
+walks its own. Writes are refused with `Retry-After` for that long more,
+as for the copy. The walk is the hash's: 560 MB a second, a word a
+MurmurHash3 finalizer.
+
+**Nothing writes a frozen source, nor the target before its digest.**
+The two must stand at one change, so a write landing on either between
+the export and the digests fails the move. Requests and scheduled runs
+hold the tenant's gate and pass over a frozen one; the `@ttl` sweep did
+not, and the once-a-minute sweeper's pass finding a row to delete on the
+source while its image went across set it a change past its copy and
+undid the move: every move of a tenant whose rows kept expiring and whose
+copy took a minute (the review's run, a pass between the export and the
+digests: `change 4 on n1, 3 on n2`, 502). Each batch of a tenant's sweep
+now holds the gate as a request does and passes over a frozen tenant, a
+freeze waiting out a batch under way (`sweep::pass_held`). The target is
+opened by its digest -- an install opens nothing -- and its walk pinned a
+moment after, so the sweeper first sweeps a database a period after it
+was given it (`sweep::due`), not at its next look; a scheduled run waits
+`ARRIVING` on the target already ([named-statements.md](named-statements.md#scheduled-statements-f3)).
+`tests/digests.rs`'s `a_frozen_source_is_not_swept_under_its_move` has
+n2's open of the copy sweep the frozen source as the sweeper would, and
+the move go compared, the row swept by its new home after; with the
+frozen check left out the sweep deletes the row. `sweep::tests` holds
+the first look.
+
+**A copy's digest is waited for as long as its image takes to walk.** A
+node writes nothing of its answer until its walk is done, so the pool's
+timeout alone (`--upstream-timeout`, 60 s, the deploy kit's 10) bounded
+the walk: a 1 GiB image, the most an install takes (`max_import`), read
+cold off a cloud volume's baseline 125 MiB a second takes about 8 of the
+kit's 10 s, and a node under load past them would have failed every move
+of the tenant. Each answer is waited for the timeout and the image's
+bytes at 32 MiB a second (`DIGEST_WALKED`, `Pool::send_held`): a
+seventeenth of the walk's rate over a cached file and a quarter of that
+volume's, 32 s more for 1 GiB, which is also what a node that hangs holds
+the frozen source past the timeout. Rejected: answering the head before
+the walk and spaces while it runs, which an answer written in one write
+does not do and the router's read of the body would still time out on;
+a flag of its own, which no operator could set better than the image's
+size does. `a_digest_is_waited_for_as_long_as_its_image_takes_to_walk`
+has two nodes answer three pool timeouts late: an image of 20 times the
+rate goes compared, one of no bytes fails `did not answer`.
+
+**`move_across`, a move between two regions' directories, does not
+compare yet.** Its source is frozen and exported by another region's
+router (`/_shard/tenants/<t>/export`), the image in the router's memory,
+and its target is installed by another router again where `into` keeps
+its own directory: comparing needs those routes to carry each side's
+digest, which is for a change of its own.
 
 ## Replicas tried again
 

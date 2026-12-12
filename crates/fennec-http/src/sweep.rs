@@ -18,9 +18,20 @@
 //! its time before it goes -- a hold's money, a reservation's stock -- and
 //! gives it back. Swept at the first pass, a row that lapsed a moment
 //! before it was gone unseen whatever the reaper's period.
+//!
+//! A tenant is swept through its fence, a batch at a time, as a request
+//! writes ([`crate::tenants::Fence`]): a frozen one -- a move's source --
+//! is passed over, and a freeze waits for a batch under way, so no sweep
+//! lands after the export its target was made from. Swept there, the
+//! source stood a change past the copy a router compares it to before the
+//! flip, and the move was undone (`fennec-shard`'s `Router::compared`).
+//! And a database is first swept a period after it was given the sweeper
+//! ([`due`]): a move's target is opened by that comparison's own digest,
+//! its walk pinned a moment after the open.
 
+use crate::tenants::Fence;
 use fennec_core::prelude::Database;
-use std::sync::{Mutex, Once, RwLock, Weak};
+use std::sync::{Arc, Mutex, Once, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often the sweeper looks. A row past its time is out of every read
@@ -39,18 +50,43 @@ pub const BATCH: usize = 1_000;
 /// deletes it: a sweep's period, so a reaper as frequent finds every one.
 pub const GRACE: Duration = SWEEP_EVERY;
 
-/// The databases the sweeper looks at, each named for the log.
-static SWEPT: Mutex<Vec<(String, Weak<RwLock<Database>>)>> = Mutex::new(Vec::new());
+/// A database the sweeper looks at: named for the log, held weakly, a
+/// tenant's fence, and when it was given the sweeper.
+#[derive(Clone)]
+struct Watched {
+    what: String,
+    db: Weak<RwLock<Database>>,
+    fence: Option<Arc<Fence>>,
+    since: Instant,
+}
+
+/// The databases the sweeper looks at.
+static SWEPT: Mutex<Vec<Watched>> = Mutex::new(Vec::new());
 static SWEEPER: Once = Once::new();
 
-/// Sweeps `db` with every other database the process serves, once a
-/// minute. The thread holds a database only while it sweeps it, so a
-/// tenant closed meanwhile is let go of.
-pub fn watch(what: &str, db: &std::sync::Arc<RwLock<Database>>) {
+/// Sweeps `db`, a file's, with every other database the process serves,
+/// once a minute. The thread holds a database only while it sweeps it, so
+/// a tenant closed meanwhile is let go of.
+pub fn watch(what: &str, db: &Arc<RwLock<Database>>) {
+    watched(what, db, None);
+}
+
+/// [`watch`] of a tenant's database, each batch swept through its
+/// `fence` ([`pass_held`]).
+pub(crate) fn watch_tenant(what: &str, db: &Arc<RwLock<Database>>, fence: &Arc<Fence>) {
+    watched(what, db, Some(Arc::clone(fence)));
+}
+
+fn watched(what: &str, db: &Arc<RwLock<Database>>, fence: Option<Arc<Fence>>) {
     SWEPT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push((what.to_string(), std::sync::Arc::downgrade(db)));
+        .push(Watched {
+            what: what.to_string(),
+            db: Arc::downgrade(db),
+            fence,
+            since: Instant::now(),
+        });
     SWEEPER.call_once(|| {
         let started = std::thread::Builder::new()
             .name("fennec-sweep".into())
@@ -58,12 +94,12 @@ pub fn watch(what: &str, db: &std::sync::Arc<RwLock<Database>>) {
                 std::thread::sleep(SWEEP_EVERY);
                 let swept = {
                     let mut swept = SWEPT.lock().unwrap_or_else(|e| e.into_inner());
-                    swept.retain(|(_, db)| db.strong_count() > 0);
-                    swept.clone()
+                    swept.retain(|w| w.db.strong_count() > 0);
+                    due(&swept, Instant::now())
                 };
-                for (what, db) in swept {
-                    if let Some(db) = crate::held::beside(&db) {
-                        pass_after(&what, &db, GRACE);
+                for w in swept {
+                    if let Some(db) = crate::held::beside(&w.db) {
+                        pass_held(&w.what, &db, GRACE, w.fence.as_deref());
                     }
                 }
             });
@@ -71,6 +107,21 @@ pub fn watch(what: &str, db: &std::sync::Arc<RwLock<Database>>) {
             crate::log!("could not start sweeping expired rows: {e}");
         }
     });
+}
+
+/// What a look at `now` sweeps: each database given the sweeper a period
+/// before at least, so one is first swept between one period and two
+/// after it opened. A tenant opens for whatever asks it first, and a
+/// move's target for the digest its router compares to the frozen
+/// source's (`fennec-shard`'s `Router::compared`), the walk pinned a
+/// moment after the open: swept in that moment, the target stood a change
+/// ahead of its source and the move was undone. A file's server is given
+/// it as it starts, a period before the first look.
+fn due(watched: &[Watched], now: Instant) -> Vec<Watched> {
+    (watched.iter())
+        .filter(|w| now.saturating_duration_since(w.since) >= SWEEP_EVERY)
+        .cloned()
+        .collect()
 }
 
 fn now_ms() -> i64 {
@@ -87,6 +138,19 @@ pub fn pass(what: &str, db: &RwLock<Database>) -> usize {
 
 /// [`pass`] of the rows past their time by `grace` at least.
 pub fn pass_after(what: &str, db: &RwLock<Database>, grace: Duration) -> usize {
+    pass_held(what, db, grace, None)
+}
+
+/// [`pass_after`], each batch -- its find, its delete and its sync --
+/// holding `fence` as a request holds its tenant's ([`Fence::enter`]): a
+/// tenant frozen is passed over, and a freeze waits for a batch under way
+/// to land, so none lands on a move's source after its export.
+pub(crate) fn pass_held(
+    what: &str,
+    db: &RwLock<Database>,
+    grace: Duration,
+    fence: Option<&Fence>,
+) -> usize {
     let collections = {
         let g = crate::held::read(db);
         // Its writes come from its primary, which sweeps.
@@ -98,6 +162,13 @@ pub fn pass_after(what: &str, db: &RwLock<Database>, grace: Duration) -> usize {
     let mut total = 0;
     for c in collections {
         loop {
+            // A freeze sets the flag and then waits for the gate: a batch
+            // holding it lands before the freeze returns, one after sees
+            // the flag.
+            let _gate = fence.map(Fence::enter);
+            if fence.is_some_and(Fence::is_frozen) {
+                return total;
+            }
             let now = now_ms() - grace.as_millis() as i64;
             let ids = match crate::held::read(db).expired(&c, now, BATCH) {
                 Ok(ids) => ids,
@@ -145,4 +216,35 @@ pub fn pass_after(what: &str, db: &RwLock<Database>, grace: Duration) -> usize {
         }
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database is swept a period after it was given the sweeper, never
+    /// at the look that comes first: a move's target, opened by the digest
+    /// its router compares, stands where its walk was pinned.
+    #[test]
+    fn a_database_is_first_swept_a_period_after_it_was_given() {
+        let db = Arc::new(RwLock::new(Database::new()));
+        let at = Instant::now();
+        let given = |since| Watched {
+            what: "test".into(),
+            db: Arc::downgrade(&db),
+            fence: None,
+            since,
+        };
+        let watched = [given(at), given(at + SWEEP_EVERY / 2)];
+        let swept = |now| {
+            due(&watched, now)
+                .iter()
+                .map(|w| w.since)
+                .collect::<Vec<_>>()
+        };
+        assert!(swept(at).is_empty());
+        assert!(swept(at + SWEEP_EVERY - Duration::from_millis(1)).is_empty());
+        assert_eq!(swept(at + SWEEP_EVERY), [at]);
+        assert_eq!(swept(at + SWEEP_EVERY * 3 / 2), [at, at + SWEEP_EVERY / 2]);
+    }
 }

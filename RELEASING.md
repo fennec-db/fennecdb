@@ -204,7 +204,23 @@ nothing reaches a registry before the notes have had a read.
    opening with the compiler: each `binaries` job holds its `rustc -V` to
    the release `rust-toolchain.toml` names and, on Linux, to the one the
    image's build stage resolves, and a difference stops the release before
-   the draft ([A toolchain bump](#a-toolchain-bump)). Each file it built is
+   the draft ([A toolchain bump](#a-toolchain-bump)). Each target is built
+   again beside them on other runners, from another path under another
+   `CARGO_HOME` (`again`, `reproducible.yml`), and `reproduced` holds every
+   tarball, symbols' archive (Windows' PDBs aside) and zip built again to
+   the release's own, a line each with its SHA-256, before the draft:
+   `publish` and `image-push` wait for it, so a difference stops the
+   release having written nothing -- no draft, no Go tag, no image
+   ([crates.md](docs/design/crates.md#reproducible-builds)). Where the
+   two builds of the file that differs ran on other runner images (each
+   job's `Set up job` names its `Image` and `Version`) or name another
+   toolchain in their logs -- `tools/symbols.sh` prints a Mac build's
+   linker and SDK, and a Windows build's `msvc` lines, `link.exe`'s
+   version and its tools' builds -- the runner moved between them (an
+   image rolled out, or one of the jobs re-run on a newer one): re-run
+   the one on the older image, that target's `again` job or the release's
+   own `binaries` or `windows` job, and `reproduced` runs again after it.
+   Any other difference is a fix on main and the next tag. Each file it built is
    attested first as this run's build (`publish`), then `SHA256SUMS`, which
    ties each file to its name in the release, and the image's
    list and its two architectures' manifests once the list is made
@@ -235,19 +251,20 @@ nothing reaches a registry before the notes have had a read.
    a fix ships in the next version, a candidate's or a patch's. **A
    published release whose file went out without its attestation stays
    unverifiable for good**: a rebuild at the tag is not the same bytes --
-   but for the Linux tarballs and their symbols
-   ([crates.md](docs/design/crates.md#reproducible-builds)); the Mac's, the
-   Windows zips, the image and `SHA256SUMS` are not -- and `publish` gives
+   but for the Linux and Mac tarballs, their symbols and the Windows zips
+   ([crates.md](docs/design/crates.md#reproducible-builds)), on the
+   release's Ubuntu and Xcode; the Windows symbols, the image and
+   `SHA256SUMS` are not -- and `publish` gives
    a published release only the files it has no asset of, so nothing can
    put an attested file under that name, and step 6
    fails on that release as long as it stands. Its fix ships in the next
    version. A draft is still mended: a dispatch at the tag replaces its
    files and `SHA256SUMS` with attested ones. The Homebrew formula, `install.sh`,
    `install.ps1` and the packages name the release's files by checksum, and a
-   rebuild is not byte for byte the first build but for the Linux tarballs:
-   a replaced Mac tarball or Windows zip would fail every `brew install` and
-   every sum already taken. To change what a published release holds,
-   release a new version.
+   rebuild is the first build byte for byte only for the tarballs and the
+   zips, and only on the runner images that built them: any other file
+   replaced would fail every sum already taken. To change what a published
+   release holds, release a new version.
 
    **A power cut.** Every release needs the last run of
    `linux-power-cut.yml` green, as its Linux binaries are every release's:

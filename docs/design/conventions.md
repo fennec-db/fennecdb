@@ -594,8 +594,10 @@ a few bytes at a time as a slow client sends them), `json`
 (`json::parse_json`, `parse`, a page's documents and a query's parameters,
 and what parses written back and read as itself), `fennecql` (`parse` and
 `parse_exact` over the repository's FennecQL corpus,
-`tools/fennecql_corpus.py --list`), `codec` (a value's and a type's
-encoding decoded, skipped, read by a path and as a document's fields, and
+`tools/fennecql_corpus.py --list`, and each text as a query string's
+lists, `parse_select_list`, `parse_group_list` and `parse_facet_list`),
+`codec` (a value's and a type's encoding decoded, skipped, read by a path
+and as a document's fields, and
 a value read written back as its bytes), `image` (a `.fennec` file opened
 read into memory and mapped as a server opens it -- an image's data record
 taken from the index it wrote of its frames, `Store::adopt_index`, in shares
@@ -1111,12 +1113,13 @@ once), by the module each fuzz target drives:
 | `store/in_turn.rs` | (a compact's) | 65 | 65 bounded |
 | `times.rs` | `times` | 43 | 41 bounded, 1 checked, 1 rewritten |
 | `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
-| `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | left (`clinger`'s digit counts wrap: below) |
+| `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | 95 bounded (`clinger`'s significant digits in a `usize`, its fraction held to 2^14 places), 5 rewritten; the digits' shift of the power 1 checked |
+| `tz.rs`, the zone table's reader and the clock worked out from it | (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | 116 bounded, 5 rewritten (a test's `i + 1`, into 3 inlined helpers) |
-| fennec-ql `parser.rs`, `join.rs` | `fennecql` | 123 + 13 | left |
+| fennec-ql `parser.rs`, `join.rs` | `fennecql` | 123 + 13 (and 1 without `statements`) | 135 bounded (`past_params`' two `i + 1` one now), 1 checked, 1 rewritten |
 | `vector.rs`, the graph record's reader | `image` | 32 of 210 (the 29 and `steps_into`'s, `steps_any`'s and `fill_in_turn`'s) | 30 bounded (one by a refusal), 2 rewritten |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 (and 1 without `statements`) | 4 bounded (5) |
 | `history.rs`, `History::parse` and `continues` | `image` | 3 | 3 bounded |
@@ -1179,11 +1182,11 @@ of the condition, so that it is still asked only where the test before it
 passed (`Window::bytes`); as a `let` before the `if`, it moved 2
 instructions on aarch64.
 
-Left for the next one: `num.rs` (below) and FennecQL's parser
-(`parser.rs`, `join.rs`). Not a finding of this lint, and left with
-them: a cast that truncates (`as usize` of a `u64` length on wasm32,
-clippy's `cast_possible_truncation`), and a varint's tenth byte, whose
-bits past the 64th are dropped rather than refused -- an encoding no
+Left for the next one: `num.rs` and FennecQL's parser (`parser.rs`,
+`join.rs`), both held since (below). Not a finding of this lint,
+and left with them: a cast that truncates (`as usize` of a `u64` length on
+wasm32, clippy's `cast_possible_truncation`), and a varint's tenth byte,
+whose bits past the 64th are dropped rather than refused -- an encoding no
 writer makes, which reads as a value a shorter one also writes.
 
 The JSON reader and FennecQL's lexer took their deny after it (184 sites),
@@ -1225,12 +1228,12 @@ out of bounds), and where a kept list's slot counts one number more (a
 slice past `nums`); main's code passes them, as nothing here was reached.
 FennecQL's corpus reads alike (`make fennecql-corpus`: 13 833 texts, 41
 499 readings against main, 8 845 frozen at v0.2.0). What the two hand on
-is not held yet, and the survey had no row for it until this one's review:
+was not held then, and the survey had no row for it until this one's review:
 the numbers they find are read by `num.rs` (`clinger`, `parse_i64`,
 `read_f64`, `hides_rounding`, the general path's `convert` and `exact`
 under them: 100 of its 136 sites, the other 36 its writer's), the lexer's
-tokens by fennec-ql's `parser.rs` and `join.rs`. One of those sums wraps on
-a text. Natively, `clinger` counts a number's fraction digits down in an
+tokens by fennec-ql's `parser.rs` and `join.rs`. One of those sums wrapped
+on a text. Natively, `clinger` counts a number's fraction digits down in an
 `i32` (`e10`) and its significant digits in a `u32` (`sig`), a digit at a
 time, and sends a number of more than 19 digits to the general path only
 after the loop: `[0.`, 2^32 + 4 zeros and `1]` reads as `[1e-5]` in a
@@ -1239,13 +1242,125 @@ and a test build panics from 2^31 + 1 fraction digits; `sig` wraps past
 2^32 significant digits the same way. `fennec-server` does not reach it,
 a body held to 64 MiB and an image's import to 1 GiB; the router reaches
 it only from its admin's ask, past a `--max-body` raised to 4 GiB, and a
-caller of the native library or the crate with a text that long. It is
+caller of the native library or the crate with a text that long. It was
 held with `num.rs`'s deny, where its cost on the path every vector's
-numbers take is measured. Not a finding of this lint, and left: a list
+numbers take was measured (below). Not a finding of this lint, and left: a list
 kept as written (`lexer::Kept`) counts its numbers in its slot's low 32
 bits and its place among the lists in the high 32, so a list keeping 2^32
 numbers, or the 2^32nd list -- a text of 8 GiB or more -- would carry into
 the other half.
+
+The numbers the two hand on took theirs next, with the zone table's
+reader (138 sites). `num.rs` writes every float the server sends as well,
+and denies the lint on each reading function or `impl` (`parse_i64`,
+`parse_f64`, `read_f64`, `read`, `convert`, `divided`, `div128`, `near`,
+`rounded`, `exact`, `Big`, `assemble`, `pow5_bits`, `fix`, `pow5`,
+`inv_pow5`, `clinger`, `hides_rounding`), its writer's 36 sums left: 95
+bounded -- a place past a digit just found, a mantissa of 19 digits at
+most, a power within the tables', a bit count of a 64- or 128-bit word, a
+remainder under 2^32 -- and 5 rewritten. `clinger`'s counts no longer
+wrap. Its significant digits are counted in a `usize`, which no text's
+length passes, and a fraction's digits are the places it ends past its
+start, held to 2^14 (`FRACTION`): past 1 024 of them no exponent of three
+digits brings a number back to a power the fast path takes, so a longer
+fraction is the general path's, which reads it exactly -- `[0.`, 2^32 + 4
+zeros and `1]` refused as below a float's range where main read `[1e-5]`.
+A test build holds the power in an `i16` (`Power`), whose width a fraction
+of 2^16 + 5 digits reaches as one of 2^32 + 5 reached main's `i32`:
+without the test of `FRACTION`, `0.`, 65 540 zeros and `1` reads as
+`1e-5` (`a_fraction_past_the_power_s_width_is_read_by_the_general_path`),
+and counted down a digit at a time, as main counted it, the test build
+panics at the 32 769th. Counted in a `u16`, the significant digits panic
+at the 65 536th of
+`a_number_of_2_16_significant_digits_is_read_by_the_general_path`, and
+counted wrapping they read as the number its low digits make; main's
+`u32` passes it, its 2^32 digits no unit test's to hold. The general path
+counts the digits' shift of the power from 0 and adds the exponent once,
+checked (`a_power_past_an_i64_is_a_number_past_the_range`): counted on
+from the exponent, an `i64` was passed only by a text of 2^62 digits,
+which `isize::MAX` does not rule out, and main's test build panicked at
+the count's step, `lead`'s sum and `-e10`. Rewritten, with no sum: `lead`
+compared with the digits' bounds rather than summed, `-e10` tested in
+place (`DIVIDED..0`), and `exact` handed the power past the number's first
+digit, which `convert` has bounded, rather than the exponent less the
+fraction's length and the digits dropped past 800, which no type bounds.
+
+Its cost was the question: every component of a vector written as JSON or
+as a literal comes through `clinger`. Built for release with main's two
+files and with these (`cargo rustc -p fennec-core --release --lib
+--target <t> -- --emit asm`, and fennec-ql's, labels, registers, stack
+slots and symbols' hashes blanked), fennec-core differs on x86_64 and
+aarch64 in five functions of the numbers and fennec-ql in two, each where
+`clinger` or `convert` is inlined, and every other function of both is
+main's but `tz.rs`'s (below). A fraction's digit is an instruction
+cheaper, its power's decrement gone (the loop of 18 instructions on
+x86_64 and 13 on aarch64 is 17 and 12), and a number with a fraction
+takes its places in about one more: on x86_64 a vector's component of 8
+fraction digits is 7 fewer. `json::numbers`, the vector's reader, is 7
+and 4 instructions shorter, `parse_exact_at` 9 and 4, the lexer's
+`numbers_at` 5 and 2, `read` 10 and 14 (the general path, its checked add
+an `add` and a `jo` a number on x86_64), `parse_exact` 1 longer and 2
+shorter, `exact`, cold, 4 longer and 4 shorter, `divided` laid out anew.
+No microbenchmark of the reader's own was there: a scratch program reading
+a vector of 1 536 floats as JSON (`json::parse`) and as a statement's
+literal (`lexer::tokenize_vectors`), 400 reads a round, the median of 15
+rounds, 20 runs a side alternating (aarch64, the load about 2), read it as
+`f32`s write it, 9 digits, in 23 608 ns against 23 412 (+0.8%) and 26 304
+against 26 208 (+0.4%), and as JavaScript writes `f64`s, 17 digits, in
+51 111 against 51 914 (-1.5%) and 56 813 against 57 041 (-0.4%). Those
+are a build's layout as much as its code: two builds of this `num.rs`
+whose `tz.rs` differed in `YEARS` alone read the `f32`s 0.3% faster than
+main's and 1.0% slower.
+
+`tz.rs` denies the lint at its top: natively its table is built in, but
+the browser module is handed it by the page (`add_chunk`), and the zone's
+clock is worked out from what it read. 35 bounded -- the header's places,
+counts of a byte each laid end to end, a name's place past what `at`
+found, a month's days, a time's year -- and 3 checked. A rule's start and
+each transition, seconds a varint holds times 1 000 on from the header's
+`kept`, are checked: past an `i64` the entry is no zone, as one whose
+bytes run past the table is (`a_zone_whose_times_pass_an_i64_is_no_zone`),
+where main's test build panicked and its release build wrapped them -- a
+rule 2^62 seconds on from 1970 read as from 1970, the second of two
+transitions 9e15 seconds apart as 14 million years before 1970 -- and read
+the zone's times by them. The names' count is read before the place past it, which on wasm32
+wrapped for a names offset two short of `u32::MAX` before the count's read
+refused it. And a rule's change for a year at an end of time is past an
+`i64` of milliseconds -- the last change of 292 278 994 is after
+`i64::MAX` -- where main's test build panicked at the instant's sum for
+every time within a year of either end; its release build wrapped the
+change to near the other end, where it read as past every time too, so
+its answers were these (main's code under this tree's tests, built for
+release, fails `a_zone_whose_times_pass_an_i64_is_no_zone` alone). The
+instant is `PAST` there,
+`i64::MIN`, the mark of no change `Rules::rule_changes` keeps, which no
+change is, each a whole second, and `Rule::offset_at` reads it as either
+end's: the year's other change decides alone
+(`a_rule_s_changes_past_an_end_of_time_are_past_every_time`, a northern
+and a southern rule at both ends, Berlin's and Sydney's at the last). A
+year within 2^28 of year 0 sums in an `i64` as main did, a `const`
+assertion holding its days to the sum's bound, and past it `far` sums in
+an `i128`, exactly: checked a step at a time, a change whose day's
+midnight is past an end but whose time brings it back was `PAST`
+(`an_instant_is_past_an_end_exactly_where_an_i64_ends`). The first shape
+was an `Option` worked out in an `i128` for every year, and made Berlin's
+offset at a time in no order, a piece worked out for nearly each, 6.8%
+dearer (231.9 ns against 217.1, aarch64): the product and the `i128`'s
+test after the loop where main folded the product into it, about 5%, and a test
+and a branch wherever a change is read (`rule_changes` 23 instructions
+longer on both, `Zone::piece` 15 and 14). As it is, `When::instant` alone
+differs on the clock's path, 11 and 3 instructions longer for the year's
+test (`far` 25 and 18 more, cold), and the offset takes 218.1 ns against
+217.0 (+0.5%), within the 1% a layout moves. A transition's seconds are
+held to a thousandth of an `i64` by a guard and the add checked: a
+`checked_mul` was a 128-bit product in the browser module, 38 bytes more.
+The browser module (`cargo build -p fennec-wasm --target
+wasm32-unknown-unknown --profile wasm`, as `make wasm`) is 878 259 bytes
+against main's 878 103, `gzip -9` +48 and `brotli -q 11` +111: `far` 129
+bytes, `zone_of` 56 and `When::instant` 38 more, `read` 59 and `exact` 18
+fewer (`clinger` is native alone). Left: the zone table has no fuzz
+target, the native one built in and the browser's fetched from the page's
+own server, as `tools/tz/gen.py` wrote it.
 
 The graph record's reader, the times file and a sparse vector's text took
 their deny in a pull request of their own (84 sites). In `vector.rs` each
@@ -1403,10 +1518,120 @@ no reader's: the feed's ring as a write pushes to it (`Feed::push`,
 counters of a loop, a startup packet's length and a clock's microseconds
 -- 35 sites in fennec-http, 6 in the wire.
 
+FennecQL's parser took its deny after them (137 sites: 123 in
+`parser.rs` and 1 more without `statements`, 13 in `join.rs`), each
+module at its top: `parser.rs` is a parser whole, its tests' module
+allowing it as the lexer's does, and `join.rs` lays out a statement's
+`from` as the parser read it, every function of it reading that tree.
+135 are bounded, none by a check added: a place among the tokens a few on
+from one a `get` or a `peek` found -- the last token is `Eof`, which
+`skip` never steps past -- or back over a token just stepped past; a
+level of the tree under `MAX_EXPR_DEPTH`, each step down tested before it
+is taken (`deepen`, `parenthesized`, `sink`, `stand`, a run of `-`s,
+`filter`'s `case`), a `lookup` chain under `MAX_LOOKUP_DEPTH`, a subquery
+under `MAX_SUBQUERY_DEPTH`; a table's place below their count, which a
+join holds to 9; or a count of what the text holds: brackets, `-`s, a
+table's keys, vectors. Two of those counts held to no bound in main:
+a listing (`parse_one_listing`, a `put`'s documents handed on as written)
+counted its vectors and those a document gave in a `u32` each, and 2^32
+vectors no document gave -- a text of 16 GiB -- wrapped them equal, the
+listing taken for whole and each document handed another's numbers as
+written; it counts the vectors no document gave in one `usize` now, as
+the tokens are counted
+(`parser::tests::a_listing_counts_its_vectors_past_2_32`). 1 is checked:
+a `>` where a value stands was read for PostgreSQL's `->>` by the token
+before it, and a query string's list begins with one at place 0 --
+`?select=>` or `?group=>`, two bytes -- where main panicked, a debug
+build at the subtraction and a release one indexing `usize::MAX`, the
+request's thread ended. The token before is `checked_sub`'s, none at
+place 0, and the `>` refused as no value
+(`a_gt_where_a_list_begins_is_no_value`); the `fennecql` target reads
+every text as the three lists now, which the fuzzer reached only through
+the `http` target's query strings. 1 is rewritten: `regex_like`'s last
+byte, `b.last()` matched by its pattern.
+
+Each sum keeps main's expression under its own statement's allow. A read
+a token ahead in an `if`'s condition whose body reads on is a `let` in a
+block of the condition, after the test before it (`create index`'s
+`to_tsvector`, `count(distinct`, `filter (where`, `in (get`, a filter's
+table in `relate`), and `put`'s loop's `match` holds one allow over its
+scrutinee's `self.i + 1` and an arm's `self.i += 1`, each a place past a
+token found there. Taken back as they moved the code: a helper holding
+the read a token ahead, inlined always, as the lexer's are (`after`),
+which laid out anew the functions reading through it whatever its shape
+(`select_list` 12 instructions more on x86_64 and 33 on aarch64); the
+listing's counts as two `usize`s, which grew `Parser` by 8 bytes and moved
+every field after them; `pairs`' count taken off as a subtraction of the
+bool (3 instructions more on x86_64); `relate`'s test as a `let` before
+the `if` (aarch64's `relate` laid out anew, 2 instructions fewer but a
+value its loop held in a register reloaded from the stack after its
+calls, and 4 bytes off it in the browser module); and two comparisons of an `Option`, the token
+before a `>` and `regex_like`'s last byte, which the browser module made
+through `PartialEq` out of line (`eq` 46 bytes, `primary` 34 more,
+`compared` 12). As it is, fennec-ql's release assembly (`cargo rustc -p
+fennec-ql --release --lib --target <t> -- --emit asm`, this tree's and
+main's, labels, local symbols and symbols' hashes blanked, a closure's
+index in its name renamed) is main's in 402 of 411 functions on
+x86_64-apple-darwin and aarch64-apple-darwin, and the other 9 take fewer
+instructions or as many: `past_params` 6 and 5 fewer (its `$n` summed
+once), `primary` 1 fewer on both (the token before a `>` by its pattern),
+`pairs` 1 fewer on both, `parse_one_listing` the same and 1 fewer (its
+test of one count against 0), and `parse`, `reading`,
+`parse_select_list`, `parse_group_list` and `parse_facet_list` the same
+instructions, a `Noting`'s fields stored in another order: 87
+516 to 87 508 instructions on x86_64, 77 478 to 77 470 on aarch64. The
+browser module (`cargo build -p fennec-wasm --target
+wasm32-unknown-unknown --profile wasm`) is 878 103 to 878 071 bytes, its
+code section main's size -- `primary` 2 bytes more, the place before
+checked, and `get` 2 fewer -- and its data 32 bytes fewer, the two
+panics' places gone; `gzip -9` +18, `brotli -q 11` +149. It is held by a
+test reading every text of the corpus's `kinds.txt` and eight that reach
+arms it holds few of, cut at every character, head and tail, through
+every reader -- `parse`, `parse_exact`, a listing, a query string's three
+lists, the shell's `reading` -- in a test build, whose overflow checks
+panic at a sum past its bound
+(`parser::tests::a_text_cut_anywhere_is_read_or_refused_by_every_reader`):
+it fails where `skip` steps past `Eof` (an index out of bounds), where
+`key_operand` gives back a level it did not take (`attempt to subtract
+with overflow`) and where the token before a `>` is read at place 0.
+FennecQL's corpus reads alike (`make fennecql-corpus`: 13 851 texts, 41
+553 readings against main; 8 845 frozen at v0.2.0, 26 535 readings).
+
 *Later.* With every parser held, the release profile's `overflow-checks`
-is the next step: a panic where a wrap would have gone on, caught as a
-connection's panic is. Its cost on the gate's workloads and the binaries'
-sizes is measured first, in a pull request of its own.
+was to be the next step: a panic where a wrap would have gone on, caught
+as a connection's panic is, once its cost on the gate's workloads and the
+binaries' sizes was measured in a pull request of its own.
+
+*Not in a release build.* That pull request (#822: `overflow-checks =
+true` in `[profile.release]`, which `cli`, `ffi` and `wasm` inherit)
+measured it on arm64, x86_64's jobs cancelled in their queue, and it was
+not taken. The gate's check of CI's `perf (count, arm64)` figures against
+main failed six workloads: `file-open` +6.87%, `core-group` +5.86%,
+`file-compact` +4.37%, `core-json-page` +2.05%, `core-lookup` +1.72%,
+`ql-parse` +1.14%, with `core-near` at +1.00% and the writes from +0.05
+to +0.31%; no heap byte moved. fennec-core holds 1 495 checks then (872
+additions, 320 subtractions, 245 multiplications; `cargo rustc
+--release -p fennec-core --lib --features statements -- --emit asm` on
+aarch64-apple-darwin, 5 148 instructions more of 449 235), but the
+largest moves are where LTO lays code out once functions grow:
+`framed_at` taken out of the open's loop, `decode_at` out of
+`read_fields`, and in `core-group` `codec::encode`'s symbol +5.0 M of its
+own (+75%), where the group map's probe now sits (`hash_one`, `bcmp`,
+called from `Folding::fold` in base), while `encode` is the same with
+checks and without in the crate's assembly before LTO. The rest are
+checks in hot loops (`replay_mapped` 16, `float_into` 15, `pow5` 4,
+`order_rows`' comparator 2). Marking a few sites `wrapping_*` would not
+win that back. The size job read `fennec-server` +102 400 bytes (+1.2%:
+its code +17 344, the rest each check's panic location in `.data.rel.ro`
+and its relocation), `fennec` +73 728, `libfennec_ffi.so` +66 152 and the
+browser module +44 400 raw (+5.1%), +13 584 under brotli (+4.5%), and the
+build job's budgets failed `fennec`, `fennec-server` and `small`.
+fennec-core's own tests pass under the release profile with the checks
+(`cargo test --release -p fennec-core --lib`, 484): no test sum
+overflows. So a release build wraps, and the readers' own checks refuse
+an overflow: `arithmetic_side_effects` on each parser, the `fuzz`
+profile's checks for what its inputs reach, the test profiles' for what
+the tests reach.
 
 ## Unsafe code
 
@@ -1873,8 +2098,11 @@ aarch64 on an M-series Mac and 290 for x86-64, and its lanes are safe
 code -- the `unsafe` is the call, which `the_published_values` makes), the
 f32, f16, int8 and four-at-a-time kernels at every length to 70 over 10 to
 30 rounds (past 240 s each), `held` and `held_copy` at every place of 79
-lengths (past 600 s), and five of the codec's and the JSON reader's (past
-100 s each). The test job runs those
+lengths (past 600 s), five of the codec's and the JSON reader's (past
+100 s each), and the JSON reader's texts cut at every character through
+every reader (about 900 s of CI's runner: the `json::` filter picked it
+up when it was written, and the job's 7 minutes became 21, then ran past
+its bound of 30). The test job runs those
 compiled; for Miri a quick test of the same code stands in -- the sweeps'
 own bodies handed a strip and its tail once
 (`f32_and_f16_kernels_match_at_a_strip_and_its_tail`,

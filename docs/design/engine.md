@@ -451,6 +451,17 @@ database the pin and the readers beside it share
 ([named-statements.md](named-statements.md#calls)). The browser module has
 one thread and none of it: not a byte of it changed.
 
+A digest is pinned as an image is (`Database::pin_digest`,
+`Pinned::digest`): every collection's id index copied under the read lock,
+0.09-0.10 ms for 100 000 rows, and every document walked with no lock
+held, 92-97 ms of them at 560 bytes a row
+([replication.md](replication.md#a-state-digest)). Never declined, nor held
+to `PIN_BUDGET`: what it would decline to is the walk under the lock, every
+writer waiting it out. A server takes the lock for the pin alone
+(`fennec_http::digest::json`); `tests/digests.rs` asks the route while a
+reader holds the lock, which a digest taken under the write lock never
+answers.
+
 A stream's seed is pinned too (`sse::seed`), and read on the pin a page at
 a time, the pin held until its last part is sent
 ([http.md](http.md#seeds-in-parts)); a seed the lock answers past a page

@@ -113,6 +113,11 @@ json::tests::a_vector_read_in_one_pass_is_the_one_read_a_value_at_a_time   # >10
 json::tests::a_whole_float_reads_back_as_itself                  # >100
 json::tests::escaping_a_word_at_a_time_escapes_every_byte        # >100
 json::tests::f32s_read_back_through_an_f64                       # >100
+# Seven texts cut at every character, each half through 13 readers: about
+# 900 s of CI's runner (`json::` picked it up on 12 December, the job's
+# 7 minutes became 21 to past its bound of 30). Its readers are safe code,
+# whose sums it holds; the other `json::` tests read the same code.
+json::tests::a_text_cut_anywhere_is_read_or_refused_by_every_reader
 END
 }
 SLOW=$(slow)

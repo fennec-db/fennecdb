@@ -61,6 +61,7 @@ const MAX_DIGITS: usize = 800;
 /// standard library's was inlined where it was called, a copy of itself at
 /// each -- the JSON reader's, the lexer's, a date's -- 1.2 KB of the browser
 /// module in the one place it stayed whole; this is one function.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn parse_i64(s: &str) -> Option<i64> {
     // The magnitude of `i64::MIN`; past a tenth of it another digit would
     // take any number out of the type, so nothing below can overflow.
@@ -75,11 +76,17 @@ pub fn parse_i64(s: &str) -> Option<i64> {
     }
     let mut n: u64 = 0;
     for &c in digits {
+        // Wrapping by design: a byte below `0` wraps past 9, and is refused
+        // with those above `9`.
         let d = c.wrapping_sub(b'0');
         if d > 9 || n > MAX / 10 {
             return None;
         }
-        n = n * 10 + d as u64;
+        // `n` at most a tenth of 2^63 and `d` at most 9: under 2^64.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n = n * 10 + d as u64;
+        }
     }
     match neg {
         true if n <= MAX => Some((n as i64).wrapping_neg()),
@@ -95,6 +102,7 @@ pub fn parse_i64(s: &str) -> Option<i64> {
 /// Inlined, as `read_f64` is: a call of its own around the reader cost a
 /// number a dozen instructions.
 #[inline]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn parse_f64(s: &str) -> Option<f64> {
     match read(s) {
         (x, None) => Some(x),
@@ -167,6 +175,7 @@ pub fn shown(text: &str) -> String {
 /// one nearer 0 than the smallest `f64` but past half of it rounds up to it
 /// (3e-324), as rounding to the nearest says.
 #[inline]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn read_f64(s: &str) -> Result<f64, Unread> {
     match read(s) {
         (x, None) => Ok(x),
@@ -179,6 +188,10 @@ pub fn read_f64(s: &str) -> Result<f64, Unread> {
 /// two registers, where a `Result<f64, Unread>` came back through memory,
 /// its tag and number stored and loaded again -- some 5 instructions a
 /// JSON document's number, read as main's `Option<f64>` was.
+///
+/// Each step of `i` is past a byte a test found there: `i` is at most the
+/// text's length, which `isize::MAX` bounds.
+#[deny(clippy::arithmetic_side_effects)]
 fn read(s: &str) -> (f64, Option<Unread>) {
     let malformed = (0.0, Some(Unread::Malformed));
     let b = s.as_bytes();
@@ -198,15 +211,27 @@ fn read(s: &str) -> (f64, Option<Unread>) {
 
     let int_start = i;
     while i < b.len() && b[i].is_ascii_digit() {
-        i += 1;
+        // Past the digit found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
     }
     let int = &b[int_start..i];
 
     let frac = if i < b.len() && b[i] == b'.' {
-        i += 1;
+        // Past the `.` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
         let start = i;
         while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
+            // Past the digit found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         &b[start..i]
     } else {
@@ -220,12 +245,20 @@ fn read(s: &str) -> (f64, Option<Unread>) {
 
     let mut exp: i64 = 0;
     if i < b.len() && (b[i] | 0x20) == b'e' {
-        i += 1;
+        // Past the `e` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
         let eneg = match b.get(i) {
+            // Past the sign `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b'-') => {
                 i += 1;
                 true
             }
+            // Past the sign `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(b'+') => {
                 i += 1;
                 false
@@ -234,7 +267,11 @@ fn read(s: &str) -> (f64, Option<Unread>) {
         };
         let start = i;
         while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
+            // Past the digit found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         if i == start {
             return malformed; // `1e`, `1e+`
@@ -245,12 +282,21 @@ fn read(s: &str) -> (f64, Option<Unread>) {
         // zeros then `1e1000001` -- 1 -- read as an infinity.
         let mut e: i64 = 0;
         for &d in &b[start..i] {
-            e = e * 10 + (d - b'0') as i64;
+            // `e` at most 2^40 before the step, where the test after it
+            // stops, and `d` a digit the loop above found: under 2^44.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                e = e * 10 + (d - b'0') as i64;
+            }
             if e > 1 << 40 {
                 break;
             }
         }
-        exp = if eneg { -e } else { e };
+        // `e` from 0 to under 2^44.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            exp = if eneg { -e } else { e };
+        }
     }
 
     if i != b.len() {
@@ -263,41 +309,71 @@ fn read(s: &str) -> (f64, Option<Unread>) {
     }
 }
 
+/// The number `read` found -- its digits `int` and `frac`, and `exp` the
+/// exponent it read, from 0 to under 2^44 either side -- as the `f64`
+/// nearest it, or why it is none.
+#[deny(clippy::arithmetic_side_effects)]
 fn convert(neg: bool, int: &[u8], frac: &[u8], exp: i64) -> Result<f64, Unread> {
     // Leading zeros are not significant and would otherwise eat into the
     // 19-digit budget of the fast path: `0.00000001` must still take it.
     let int = {
         let mut k = 0;
         while k < int.len() && int[k] == b'0' {
-            k += 1;
+            // Past the zero found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                k += 1;
+            }
         }
         &int[k..]
     };
 
-    // Fast path: accumulate while the mantissa is certainly exact.
+    // Fast path: accumulate while the mantissa is certainly exact. `shift`
+    // is the power of ten the digits move the number by -- up an integer's
+    // digit past the 19 kept, down a fraction's -- a digit of the text at a
+    // time: at most its length either way, which `isize::MAX` bounds.
+    // Counted on from `exp`, a text 2^44 short of `isize::MAX` would pass an
+    // `i64`; `exp` is added once, below.
     let mut mant: u64 = 0;
     let mut digits: i64 = 0;
     let mut truncated = false;
-    let mut e10 = exp;
+    let mut shift: i64 = 0;
     for &d in int {
         if digits < 19 {
-            mant = mant * 10 + (d - b'0') as u64;
-            digits += 1;
+            // 18 digits at most before this one: under 10^19, below 2^64.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                mant = mant * 10 + (d - b'0') as u64;
+                digits += 1;
+            }
         } else {
             truncated = true;
-            e10 += 1; // the digit still counts, its value no longer fits
+            // A digit of the text's: the digit still counts, its value no
+            // longer fits.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                shift += 1;
+            }
         }
     }
     for &d in frac {
         if digits < 19 {
             // Leading zeros of a pure fraction are not significant either.
             if mant == 0 && d == b'0' {
-                e10 -= 1;
+                // A digit of the text's.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    shift -= 1;
+                }
                 continue;
             }
-            mant = mant * 10 + (d - b'0') as u64;
-            digits += 1;
-            e10 -= 1;
+            // 18 digits at most before this one, and a digit of the text's.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                mant = mant * 10 + (d - b'0') as u64;
+                digits += 1;
+                shift -= 1;
+            }
         } else {
             truncated = true;
         }
@@ -307,12 +383,24 @@ fn convert(neg: bool, int: &[u8], frac: &[u8], exp: i64) -> Result<f64, Unread> 
         return Ok(if neg { -0.0 } else { 0.0 });
     }
 
+    // Past an `i64` only for a text of 2^62 digits or more, which nothing
+    // holds but which `isize::MAX` does not rule out: a number past the
+    // range either way, the way `shift` says.
+    let Some(e10) = exp.checked_add(shift) else {
+        return Err(match shift > 0 {
+            true => Unread::TooLarge,
+            false => Unread::TooSmall,
+        });
+    };
+
     if !truncated && mant <= (1u64 << 53) {
         let m = mant as f64;
         if (0..=22).contains(&e10) {
             return Ok(sign(neg, m * POW10[e10 as usize]));
         }
         if (-22..0).contains(&e10) {
+            // From 1 to 22, under the test.
+            #[allow(clippy::arithmetic_side_effects)]
             return Ok(sign(neg, m / POW10[(-e10) as usize]));
         }
         // A little further up: if the surplus above 10^22 still fits in the
@@ -320,6 +408,8 @@ fn convert(neg: bool, int: &[u8], frac: &[u8], exp: i64) -> Result<f64, Unread> 
         // result to a single rounding. There is no mirror of this below
         // zero -- two divisions would round twice.
         if (23..=22 + 15).contains(&e10) {
+            // From 1 to 15, under the test.
+            #[allow(clippy::arithmetic_side_effects)]
             let spare = POW10[(e10 - 22) as usize] as u64;
             if let Some(scaled) = mant.checked_mul(spare) {
                 if scaled <= 1u64 << 53 {
@@ -332,24 +422,36 @@ fn convert(neg: bool, int: &[u8], frac: &[u8], exp: i64) -> Result<f64, Unread> 
     // it widens, are past the 53 bits Clinger's path takes, and went the
     // decimal way: a page of 200 768-dim vectors took 74.6 ms to read in the
     // browser module, and takes 51.9 this way.
-    if !truncated && (1..STEP as i64).contains(&-e10) {
+    // `e10` tested in place, not negated: an `e10` of `i64::MIN` has no
+    // negation.
+    if !truncated && (DIVIDED..0).contains(&e10) {
+        // From 1 to `STEP - 1`, under the test.
+        #[allow(clippy::arithmetic_side_effects)]
         return Ok(sign(neg, divided(mant, (-e10) as usize)));
     }
 
-    // The number is from 10^lead up to 10^(lead + 1): from 10^309 it is
-    // past the largest `f64`, and under 10^-324 -- half the smallest is
-    // 2.47e-324 -- it rounds to 0, both settled before a multiplier is
-    // looked up, which leaves `near` the powers from 10^-342 to 10^308.
-    let lead = e10 + digits - 1;
-    if lead > 308 {
+    // The number is from 10^lead up to 10^(lead + 1), `lead` being `e10 +
+    // digits - 1`: from 10^309 it is past the largest `f64`, and under
+    // 10^-324 -- half the smallest is 2.47e-324 -- it rounds to 0, both
+    // settled before a multiplier is looked up, which leaves `near` the
+    // powers from 10^-342 to 10^308. `e10` is held to the digits' bounds
+    // rather than summed with them, which an `e10` near an end of an `i64`
+    // would pass; `digits` is from 1 to 19.
+    #[allow(clippy::arithmetic_side_effects)]
+    if e10 > 309 - digits {
         return Err(Unread::TooLarge);
     }
-    if lead < -324 {
+    #[allow(clippy::arithmetic_side_effects)]
+    if e10 < -323 - digits {
         return Err(Unread::TooSmall);
     }
+    // The power of ten just past the number's first digit: from -323 to
+    // 309, under the tests above.
+    #[allow(clippy::arithmetic_side_effects)]
+    let top = e10 + digits;
     let bits = match near(mant, e10 as i32, truncated) {
         Ok(bits) => bits,
-        Err(below) => exact(int, frac, exp, below),
+        Err(below) => exact(int, frac, top, below),
     };
     // Both readings round the magnitude, so 0 is all bits clear.
     let x = f64::from_bits(bits);
@@ -362,22 +464,42 @@ fn convert(neg: bool, int: &[u8], frac: &[u8], exp: i64) -> Result<f64, Unread> 
     }
 }
 
+/// The least power of ten [`divided`] takes, `10^-25`: `5^25` fits 64
+/// bits.
+const DIVIDED: i64 = 1 - STEP as i64;
+
 /// `w / 10^n`, correctly rounded, where `5^n` fits in 64 bits: `w × 2^s`
 /// divided by `5^n` to a quotient of 55 bits or more, and its remainder,
 /// are the value's bits past the 53 kept and whether any below them is set.
+/// `w` is not 0, and `n` from 1 to `STEP - 1`.
+#[deny(clippy::arithmetic_side_effects)]
 fn divided(w: u64, n: usize) -> f64 {
     let d = SMALL[n];
+    // A bit count from 0 to 64.
+    #[allow(clippy::arithmetic_side_effects)]
     let bits = |x: u64| 64 - x.leading_zeros() as i32;
+    // Bit counts from 1 to 64.
+    #[allow(clippy::arithmetic_side_effects)]
     let s = (55 + bits(d) - bits(w)).max(0);
     let num = (w as u128) << s;
     let (q, r) = div128((num >> 64) as u64, num as u64, d);
+    // `w × 2^s` is at least 2^55 times `d`: `q` has 56 bits or more.
+    #[allow(clippy::arithmetic_side_effects)]
     let cut = bits(q) - 53;
     let mant = q >> cut;
+    // `cut` from 3 to 11.
+    #[allow(clippy::arithmetic_side_effects)]
     let half = 1u64 << (cut - 1);
+    // `half` at most 2^10.
+    #[allow(clippy::arithmetic_side_effects)]
     let rest = q & (2 * half - 1);
     // To the nearest, and from an exact half to the even one.
     let up = rest > half || (rest == half && (r != 0 || mant & 1 == 1));
-    assemble(mant + up as u64, cut - s - n as i32)
+    // `mant` under 2^54, whose carry `assemble` takes; the powers from
+    // -64 - 25 to 64.
+    #[allow(clippy::arithmetic_side_effects)]
+    let (mant, e2) = (mant + up as u64, cut - s - n as i32);
+    assemble(mant, e2)
 }
 
 /// `(hi × 2^64 + lo) / d` and its remainder, where the quotient fits in 64
@@ -386,6 +508,10 @@ fn divided(w: u64, n: usize) -> f64 {
 /// D, as Hacker's Delight writes it for 128 by 64). Divided as a `u128`, it
 /// took the compiler's own 128-bit division into the browser module, 1.4 KB
 /// of it; wasm divides 64 bits itself.
+///
+/// The remainders, as Hacker's Delight's `divlu` takes them, wrap by design:
+/// each is the true one's low 64 bits.
+#[deny(clippy::arithmetic_side_effects)]
 fn div128(hi: u64, lo: u64, d: u64) -> (u64, u64) {
     const B: u64 = 1 << 32;
     let k = d.leading_zeros();
@@ -393,14 +519,30 @@ fn div128(hi: u64, lo: u64, d: u64) -> (u64, u64) {
     let (d1, d0) = (d >> 32, d & (B - 1));
     let top = match k {
         0 => hi,
+        // `k` from 1 to 63 in this arm.
+        #[allow(clippy::arithmetic_side_effects)]
         _ => hi << k | lo >> (64 - k),
     };
     let lo = lo << k;
+    // Whether `q × d0`, `q` under 2^32 as the test before it holds it and
+    // `d0` too, is past what the remainder brought down leaves.
+    #[inline(always)]
+    #[allow(clippy::arithmetic_side_effects)]
+    fn past(q: u64, d0: u64, left: u64) -> bool {
+        q * d0 > left
+    }
     let digit = |top: u64, next: u64| {
+        // `d1` holds `d`'s top bit, so is at least 2^31.
+        #[allow(clippy::arithmetic_side_effects)]
         let (mut q, mut rem) = (top / d1, top % d1);
-        while q >= B || q * d0 > (rem << 32 | next) {
-            q -= 1;
-            rem += d1;
+        while q >= B || past(q, d0, rem << 32 | next) {
+            // The test found `q` too large, so it is at least 1; `rem` is
+            // under 2^32, as the break below holds it, and `d1` too.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                q -= 1;
+                rem += d1;
+            }
             if rem >= B {
                 break;
             }
@@ -444,26 +586,39 @@ fn sign(neg: bool, v: f64) -> f64 {
 /// loops', which then spilled -- a number Clinger's path takes cost up to
 /// 20 instructions more.
 #[inline(never)]
+#[deny(clippy::arithmetic_side_effects)]
 fn near(w: u64, q: i32, wide: bool) -> Result<u64, u64> {
+    // `q` from -342 to 308, and `pow5_bits` of it at most 795.
+    #[allow(clippy::arithmetic_side_effects)]
     let (t, e2) = match q >= 0 {
         true => (pow5(q as u32), q + pow5_bits(q) - BITS),
         false => (inv_pow5(-q as u32), q - pow5_bits(-q) + 1 - BITS),
     };
-    let (a, b) = (w as u128 * (t >> 64), w as u128 * (t as u64) as u128);
-    let p = (a + (b >> 64), b as u64);
+    // `w` under 2^64 and `t` under 2^125: its high part under 2^61, so
+    // each product is under 2^128, and their sum under 2^126.
+    #[allow(clippy::arithmetic_side_effects)]
+    let p = {
+        let (a, b) = (w as u128 * (t >> 64), w as u128 * (t as u64) as u128);
+        (a + (b >> 64), b as u64)
+    };
+    // `hi` under 2^126 and `x` under 2^126: the sum under 2^127.
+    #[allow(clippy::arithmetic_side_effects)]
     let add = |(hi, lo): (u128, u64), x: u128| {
         let (lo, carry) = lo.overflowing_add(x as u64);
         (hi + (x >> 64) + carry as u128, lo)
     };
     let (lo, hi) = match q >= 0 {
         true if q <= 53 && !wide => (p, p),
+        // `w` under 2^64 and `t` under 2^125.
+        #[allow(clippy::arithmetic_side_effects)]
         true => (p, add(p, w as u128 + if wide { t + 1 } else { 0 })),
         false => {
             let (low, borrow) = p.1.overflowing_sub(w);
-            (
-                (p.0 - borrow as u128, low),
-                if wide { add(p, t) } else { p },
-            )
+            // `t` is at least 2^124 and `w` at least 1, so `p.0` is at
+            // least 2^60.
+            #[allow(clippy::arithmetic_side_effects)]
+            let high = p.0 - borrow as u128;
+            ((high, low), if wide { add(p, t) } else { p })
         }
     };
     let below = rounded(lo, e2);
@@ -475,21 +630,33 @@ fn near(w: u64, q: i32, wide: bool) -> Result<u64, u64> {
 
 /// `(hi × 2^64 + lo) × 2^e2` rounded to the nearest `f64`, an exact half to
 /// the even one: its bits, an infinity's past the largest. `hi` is at least
-/// 2^59, so every bit rounding cuts above `lo` is in `hi`.
+/// 2^59, so every bit rounding cuts above `lo` is in `hi`. `e2` is `near`'s,
+/// from -1 261 to 899.
+#[deny(clippy::arithmetic_side_effects)]
 fn rounded((hi, lo): (u128, u64), e2: i32) -> u64 {
+    // `hi` at least 2^59: from 124 to 192.
+    #[allow(clippy::arithmetic_side_effects)]
     let n = 192 - hi.leading_zeros() as i32;
     // 53 bits kept, fewer under 2^-1022, where each is worth 2^-1074.
+    #[allow(clippy::arithmetic_side_effects)]
     let keep = (n + e2 + 1074).min(53);
     if keep < 1 {
         // Under 2^-1074: past half of it rounds up to it, half of it to 0.
         return (keep == 0 && (lo != 0 || !hi.is_power_of_two())) as u64;
     }
+    // `n` at least 124 and `keep` from 1 to 53: from 7 to 127.
+    #[allow(clippy::arithmetic_side_effects)]
     let cut = (n - 64 - keep) as u32;
     let mant = (hi >> cut) as u64;
-    let rest = hi & ((1u128 << cut) - 1);
-    let half = 1u128 << (cut - 1);
+    // `cut` from 7 to 127.
+    #[allow(clippy::arithmetic_side_effects)]
+    let (rest, half) = (hi & ((1u128 << cut) - 1), 1u128 << (cut - 1));
     let up = rest > half || rest == half && (lo != 0 || mant & 1 == 1);
-    assemble(mant + up as u64, n - keep + e2).to_bits()
+    // `mant` under 2^53, whose carry `assemble` takes; `n - keep` from 71
+    // to 191.
+    #[allow(clippy::arithmetic_side_effects)]
+    let (mant, e2) = (mant + up as u64, n - keep + e2);
+    assemble(mant, e2).to_bits()
 }
 
 /// Where [`near`]'s span holds the midpoint between `below` and the `f64`
@@ -500,42 +667,68 @@ fn rounded((hi, lo): (u128, u64), e2: i32) -> u64 {
 /// midpoint by 5^1123, some 2 660 bits at most -- some thousands of
 /// instructions, where shifting the digits took up to 183 000. Cold: only
 /// a number within 2^-59 of a midpoint comes here.
+///
+/// `top` is the power of ten just past the number's first digit, from -323
+/// to 309 (`convert`): the digits kept, `x`, are the number over
+/// `10^(top - kept)`. Worked out from the text's exponent less the
+/// fraction's length, and the digits past those kept, the power was a sum
+/// of the text's length and an exponent `read` cuts at 2^44, which no type
+/// bounds.
 #[cold]
 #[inline(never)]
-fn exact(int: &[u8], frac: &[u8], exp: i64, below: u64) -> u64 {
+#[deny(clippy::arithmetic_side_effects)]
+fn exact(int: &[u8], frac: &[u8], top: i64, below: u64) -> u64 {
+    // A test's count of the calls, each a number read.
     #[cfg(test)]
+    #[allow(clippy::arithmetic_side_effects)]
     tests::EXACT.with(|n| n.set(n.get() + 1));
     // Past `MAX_DIGITS`, a digit only says whether the number is above the
     // integer the ones before make (`tail`). Nine digits a word.
     let mut x = Big::of(0);
     let (mut word, mut len, mut kept) = (0u32, 0u32, 0usize);
-    let (mut dropped, mut tail) = (0i64, false);
+    let mut tail = false;
     for &c in int.iter().chain(frac) {
+        // A digit: `read` took nothing else into `int` and `frac`.
+        #[allow(clippy::arithmetic_side_effects)]
         let d = (c - b'0') as u32;
         if kept == 0 && d == 0 {
             continue;
         }
         if kept == MAX_DIGITS {
-            dropped += 1;
             tail |= d != 0;
             continue;
         }
-        (word, len, kept) = (word * 10 + d, len + 1, kept + 1);
+        // Eight digits at most in `word` before this one, under
+        // `MAX_DIGITS` kept.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            (word, len, kept) = (word * 10 + d, len + 1, kept + 1);
+        }
         if len == 9 {
             x.mul_add(1_000_000_000, word);
             (word, len) = (0, 0);
         }
     }
     x.mul_add(10u32.pow(len), word);
-    let q = exp - frac.len() as i64 + dropped;
+    // From -323 - 800 to 309.
+    #[allow(clippy::arithmetic_side_effects)]
+    let q = top - kept as i64;
     let field = (below >> 52) as i64;
     let m = below & ((1 << 52) - 1) | ((field > 0) as u64) << 52;
+    // An exponent field of 11 bits.
+    #[allow(clippy::arithmetic_side_effects)]
     let e = field.max(1) - 1075;
+    // `m` under 2^53.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut y = Big::of(2 * m + 1);
     match q >= 0 {
         true => x.mul_pow5(q as u64),
+        // `q` from -1 123 to -1 in this arm.
+        #[allow(clippy::arithmetic_side_effects)]
         false => y.mul_pow5(-q as u64),
     }
+    // `e` from -1 074 to 972 and `q` from -1 123 to 309.
+    #[allow(clippy::arithmetic_side_effects)]
     match e - 1 - q {
         s if s >= 0 => y.shl(s as u64),
         s => x.shl(-s as u64),
@@ -544,9 +737,12 @@ fn exact(int: &[u8], frac: &[u8], exp: i64, below: u64) -> u64 {
         true => Ordering::Greater,
         false => Ordering::Equal,
     };
+    // `below` is a finite `f64`'s bits: one more is at most an infinity's.
     match x.against(&y).then(tail) {
         Ordering::Less => below,
+        #[allow(clippy::arithmetic_side_effects)]
         Ordering::Greater => below + 1,
+        #[allow(clippy::arithmetic_side_effects)]
         Ordering::Equal => below + (below & 1),
     }
 }
@@ -564,6 +760,9 @@ struct Big {
     n: usize,
 }
 
+/// `n` is at most `WORDS`, which [`exact`]'s widest number does not reach,
+/// and each word under 2^32.
+#[deny(clippy::arithmetic_side_effects)]
 impl Big {
     fn of(v: u64) -> Big {
         let mut b = Big {
@@ -582,13 +781,20 @@ impl Big {
     fn mul_add(&mut self, m: u32, a: u32) {
         let mut carry = a as u64;
         for x in &mut self.w[..self.n] {
+            // Under (2^32 - 1)^2 + 2^32 - 1, below 2^64; the carry is the
+            // high word, under 2^32.
+            #[allow(clippy::arithmetic_side_effects)]
             let t = *x as u64 * m as u64 + carry;
             *x = t as u32;
             carry = t >> 32;
         }
         if carry != 0 {
             self.w[self.n] = carry as u32;
-            self.n += 1;
+            // A word the index above found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.n += 1;
+            }
         }
     }
 
@@ -596,7 +802,11 @@ impl Big {
     fn mul_pow5(&mut self, mut k: u64) {
         while k >= 13 {
             self.mul_add(SMALL[13] as u32, 0);
-            k -= 13;
+            // At least 13, under the test.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                k -= 13;
+            }
         }
         self.mul_add(SMALL[k as usize] as u32, 0);
     }
@@ -607,7 +817,11 @@ impl Big {
         let words = (k / 32) as usize;
         self.w.copy_within(..self.n, words);
         self.w[..words].fill(0);
-        self.n += words;
+        // `n + words` words the copy above found room for.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.n += words;
+        }
     }
 
     /// A loop, not `iter().rev().cmp(..)`: the iterators' copies were 278
@@ -618,7 +832,11 @@ impl Big {
         }
         let mut i = self.n;
         while i > 0 {
-            i -= 1;
+            // At least 1, under the test.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i -= 1;
+            }
             if self.w[i] != other.w[i] {
                 return self.w[i].cmp(&other.w[i]);
             }
@@ -628,7 +846,8 @@ impl Big {
 }
 
 /// `mant * 2^e2` as an `f64`, built from the bits so no second rounding can
-/// creep in on the way.
+/// creep in on the way. `e2` is a reader's, from -1 400 to 1 000 at most.
+#[deny(clippy::arithmetic_side_effects)]
 fn assemble(mant: u64, e2: i32) -> f64 {
     let (mut mant, mut e2) = (mant, e2);
     if mant == 0 {
@@ -637,9 +856,15 @@ fn assemble(mant: u64, e2: i32) -> f64 {
     // Rounding can carry out of 53 bits, and only from an even mantissa.
     if mant >= 1u64 << 53 {
         mant >>= 1;
-        e2 += 1;
+        // A reader's power.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            e2 += 1;
+        }
     }
     if mant >= 1u64 << 52 {
+        // A reader's power.
+        #[allow(clippy::arithmetic_side_effects)]
         let field = e2 + 52 + 1023;
         if field >= 0x7ff {
             return f64::INFINITY;
@@ -839,7 +1064,9 @@ fn mul_shift(m: u64, mul: u128, j: i32) -> u64 {
     (((low >> 64) + high) >> (j - 64)) as u64
 }
 
-/// `⌈log2 5^e⌉`, 1 for `e = 0`.
+/// `⌈log2 5^e⌉`, 1 for `e = 0`. `e` is at most 364 (`inv_pow5`'s
+/// `base * STEP`), whose product is under 2^29.
+#[allow(clippy::arithmetic_side_effects)]
 fn pow5_bits(e: i32) -> i32 {
     ((e as u32 * 1_217_359) >> 19) as i32 + 1
 }
@@ -929,36 +1156,79 @@ const POW5_INV_FIX: [u32; 22] = [
     0x51515411, 0x05555554, 0x50411500, 0x40040000, 0x05040110, 0x00000000,
 ];
 
+/// The correction of multiplier `i`, two bits of `table`'s.
+// `i % 16 * 2` is at most 30.
+#[allow(clippy::arithmetic_side_effects)]
 fn fix(table: &[u32], i: u32) -> u128 {
     ((table[i as usize / 16] >> (i % 16 * 2)) & 3) as u128
 }
 
 /// The multiplier for `5^i`, `i` up to 325 (an `f64`'s smallest subnormal).
+#[deny(clippy::arithmetic_side_effects)]
 fn pow5(i: u32) -> u128 {
     let base = i / STEP;
+    // `base * STEP` at most `i`.
+    #[allow(clippy::arithmetic_side_effects)]
     let (mul, off) = (POW5[base as usize], i - base * STEP);
     if off == 0 {
         return mul;
     }
     let m = SMALL[off as usize] as u128;
+    // `base * STEP` at most `i`, at most 325; the bits of a power of five
+    // grow with it.
+    #[allow(clippy::arithmetic_side_effects)]
     let shift = pow5_bits(i as i32) - pow5_bits((base * STEP) as i32);
+    // `m` is `5^off`, under 2^59, and `mul` under 2^125: the products
+    // under 2^123 and 2^120.
+    #[allow(clippy::arithmetic_side_effects)]
     let (low, high) = (m * (mul as u64) as u128, m * (mul >> 64));
-    (low >> shift) + (high << (64 - shift)) + fix(&POW5_FIX, i)
+    // Their sum shifted is `5^i`'s 125 bits, and `shift` from 1 to 59.
+    #[allow(clippy::arithmetic_side_effects)]
+    let mul = (low >> shift) + (high << (64 - shift)) + fix(&POW5_FIX, i);
+    mul
 }
 
 /// The multiplier for `5^-i`, `i` up to 342: 290 for an `f64`'s largest
 /// written, 342 for the smallest read (`near`).
+#[deny(clippy::arithmetic_side_effects)]
 fn inv_pow5(i: u32) -> u128 {
     let base = i.div_ceil(STEP);
+    // `base * STEP` at least `i`, and at most 364.
+    #[allow(clippy::arithmetic_side_effects)]
     let (mul, off) = (POW5_INV[base as usize], base * STEP - i);
     if off == 0 {
         return mul;
     }
     let m = SMALL[off as usize] as u128;
+    // `base * STEP` at least `i`, at most 364; the bits of a power of five
+    // grow with it.
+    #[allow(clippy::arithmetic_side_effects)]
     let shift = pow5_bits((base * STEP) as i32) - pow5_bits(i as i32);
+    // `m` is `5^off`, under 2^59, and `mul` under 2^125 and odd, its low
+    // word not 0 (the table's): the products under 2^123 and 2^120.
+    #[allow(clippy::arithmetic_side_effects)]
     let (low, high) = (m * (mul as u64 - 1) as u128, m * (mul >> 64));
-    (low >> shift) + (high << (64 - shift)) + 1 + fix(&POW5_INV_FIX, i)
+    // Their sum shifted is `5^-i`'s 125 bits, and `shift` from 1 to 59.
+    #[allow(clippy::arithmetic_side_effects)]
+    let mul = (low >> shift) + (high << (64 - shift)) + 1 + fix(&POW5_INV_FIX, i);
+    mul
 }
+
+/// What [`clinger`] holds a number's power of ten in: an `i32`, and an `i16`
+/// in a test build, whose width a test reaches with a fraction of 2^16
+/// digits where an `i32`'s would take 2^32
+/// (`a_fraction_past_the_power_s_width_is_read_by_the_general_path`).
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+type Power = i32;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+type Power = i16;
+
+/// The most digits of a fraction [`clinger`] reads; past them it leaves the
+/// number to the general path. Past 1 024 of them no exponent of three
+/// digits brings a number back to a power the fast path takes, 10^-25 at
+/// the least; 2^14, with the exponent's 999 beside it, fits an `i16`.
+#[cfg(not(target_arch = "wasm32"))]
+const FRACTION: usize = 1 << 14;
 
 /// The number at `j` as the general path reads it -- a float through
 /// `num::parse_f64`, an integer through `i64` -- when it reads in the one
@@ -974,44 +1244,104 @@ fn inv_pow5(i: u32) -> u128 {
 /// exponent, as its loop asks of a list of whole `f32`s ([`hides_rounding`]):
 /// the flag the parse already keeps, where a test of each `f64` read cost a
 /// number its instructions.
+///
+/// Its counts cannot wrap within a text: the significant digits are counted
+/// in a `usize`, and a fraction's digits are the places it ends past its
+/// start, held to `FRACTION`. Counted down a digit at a time in an `i32`,
+/// as they were, `[0.`, 2^32 + 4 zeros and `1]` read as `[1e-5]` in a
+/// release build, and a test build panicked from 2^31 + 1 fraction digits;
+/// `sig`, a `u32`, wrapped past 2^32 significant digits the same way.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn clinger(b: &[u8], j: &mut usize, float_seen: &mut bool) -> Option<f64> {
     let mut k = *j;
     let neg = b.get(k) == Some(&b'-');
-    k += neg as usize;
+    // Past the `-` found.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        k += neg as usize;
+    }
     // Leading zeros are not significant, and add nothing to `m`.
-    let (mut m, mut sig, mut e10) = (0u64, 0u32, 0i32);
-    let mut digits = |k: &mut usize, frac: bool| {
+    let (mut m, mut sig) = (0u64, 0usize);
+    let mut digits = |k: &mut usize| {
         let start = *k;
         while let Some(&d @ b'0'..=b'9') = b.get(*k) {
-            sig += (m != 0 || d != b'0') as u32;
-            m = m.wrapping_mul(10).wrapping_add((d - b'0') as u64);
-            e10 -= frac as i32;
-            *k += 1;
+            // A digit of the text's: at most its length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                sig += (m != 0 || d != b'0') as usize;
+            }
+            // `d` is a digit. Wrapping by design: past 19 digits `m` is not
+            // read (below).
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                m = m.wrapping_mul(10).wrapping_add((d - b'0') as u64);
+            }
+            // Past the digit found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *k += 1;
+            }
         }
         *k > start
     };
-    if !digits(&mut k, false) {
+    if !digits(&mut k) {
         return None;
     }
     let mut float = false;
+    let mut e10: Power = 0;
     if b.get(k) == Some(&b'.') {
-        k += 1;
-        if !digits(&mut k, true) {
+        // Past the `.` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            k += 1;
+        }
+        let start = k;
+        if !digits(&mut k) {
             return None;
+        }
+        // `k` only moves on from `start`.
+        #[allow(clippy::arithmetic_side_effects)]
+        let places = k - start;
+        if places > FRACTION {
+            return None;
+        }
+        // At most `FRACTION`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            e10 = -(places as Power);
         }
         float = true;
     }
     if let Some(b'e' | b'E') = b.get(k) {
-        k += 1;
-        let eneg = b.get(k) == Some(&b'-');
-        k += matches!(b.get(k), Some(b'-' | b'+')) as usize;
-        let start = k;
-        let mut e = 0i32;
-        while let Some(&d @ b'0'..=b'9') = b.get(k) {
-            e = e * 10 + (d - b'0') as i32;
+        // Past the `e` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
             k += 1;
+        }
+        let eneg = b.get(k) == Some(&b'-');
+        // Past a sign `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            k += matches!(b.get(k), Some(b'-' | b'+')) as usize;
+        }
+        let start = k;
+        let mut e: Power = 0;
+        while let Some(&d @ b'0'..=b'9') = b.get(k) {
+            // Three digits at most before this one, as the test below
+            // holds them: at most 9 999.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                e = e * 10 + (d - b'0') as Power;
+            }
+            // Past the digit found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                k += 1;
+            }
+            // `k` only moves on from `start`.
+            #[allow(clippy::arithmetic_side_effects)]
             if k - start > 3 {
                 return None;
             }
@@ -1019,7 +1349,11 @@ pub fn clinger(b: &[u8], j: &mut usize, float_seen: &mut bool) -> Option<f64> {
         if k == start {
             return None;
         }
-        e10 += if eneg { -e } else { e };
+        // `e10` at least `-FRACTION`, and `e` at most 999.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            e10 += if eneg { -e } else { e };
+        }
         float = true;
     }
     // Past 19 digits `m` may have wrapped; and where the general path's
@@ -1032,6 +1366,8 @@ pub fn clinger(b: &[u8], j: &mut usize, float_seen: &mut bool) -> Option<f64> {
     {
         return None;
     }
+    // `e10` from `-FRACTION - 999` to 999: each `-e10` below is held by it.
+    #[allow(clippy::arithmetic_side_effects)]
     let x = if m == 0 {
         0.0
     } else if m > 1 << 53 {
@@ -1041,7 +1377,7 @@ pub fn clinger(b: &[u8], j: &mut usize, float_seen: &mut bool) -> Option<f64> {
         // scanned twice more on the general path to get there -- 250
         // instructions a number of a `[float]`, read into a vector or as
         // written.
-        match float && (1..STEP as i32).contains(&-e10) {
+        match float && (1..STEP as Power).contains(&-e10) {
             true => divided(m, (-e10) as usize),
             false => return None,
         }
@@ -1067,6 +1403,7 @@ pub fn clinger(b: &[u8], j: &mut usize, float_seen: &mut bool) -> Option<f64> {
 /// number, which no embedding is (its first `f32` is not whole), so it
 /// costs the quick read nothing. A list that does not split as it read is
 /// taken to hide one.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn hides_rounding(list: &str, v: &[f32]) -> bool {
     // Its brackets cut by place: `trim_matches` was 324 bytes of the
     // browser module.
@@ -1077,6 +1414,8 @@ pub fn hides_rounding(list: &str, v: &[f32]) -> bool {
     for part in inner.split(',') {
         let x = parse_f64(part.trim());
         match (x, v.get(n)) {
+            // `n` under `v`'s length, where `get` found a number.
+            #[allow(clippy::arithmetic_side_effects)]
             (Some(x), Some(&y)) if y as f64 == x => n += 1,
             _ => return true,
         }
@@ -1931,5 +2270,92 @@ mod tests {
         ] {
             same(text);
         }
+    }
+
+    /// The numbers `clinger` leaves to the general path, as that path reads
+    /// them: none read, `j` where it was, and `read_f64`'s reading of the
+    /// text -- the JSON reader's of it in a vector too.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn left(text: &str, read: Result<f64, Unread>) {
+        let (mut j, mut float) = (0, false);
+        assert_eq!(
+            clinger(text.as_bytes(), &mut j, &mut float),
+            None,
+            "{}",
+            shown(text)
+        );
+        assert_eq!((j, float), (0, false), "{}", shown(text));
+        assert_eq!(read_f64(text), read, "{}", shown(text));
+        let vector = crate::json::parse(&format!("[{text}, 0.5]"));
+        match read {
+            Ok(x) => assert_eq!(
+                vector.ok(),
+                Some(crate::value::Value::Vector(vec![x as f32, 0.5]))
+            ),
+            Err(why) => {
+                let said = format!("{:?}", vector.err());
+                assert!(said.contains(why.range().unwrap()), "{said}");
+            }
+        }
+    }
+
+    /// A fraction's digits are the places it ends past its start, held to
+    /// `FRACTION`, never a count a digit at a time. In a test build `clinger`
+    /// holds its power of ten in an `i16` (`Power`), whose width a fraction of
+    /// 2^16 + 5 digits passes as one of 2^32 + 5 passed main's `i32`, which
+    /// read `[0.`, 2^32 + 4 zeros and `1]` as `[1e-5]` in a release build.
+    /// Taken past the bound to the type (`places as Power` with no test of
+    /// `FRACTION`), `0.` and 65 540 zeros then `1` reads as `1e-5` here and
+    /// `1.` and 65 540 zeros as `1e-4`; counted down a digit at a time, as
+    /// main did, the test build panics at the 32 769th.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_fraction_past_the_power_s_width_is_read_by_the_general_path() {
+        let zeros = "0".repeat((1 << 16) + 4);
+        left(&format!("0.{zeros}1"), Err(Unread::TooSmall));
+        left(&format!("-0.{zeros}1e999"), Err(Unread::TooSmall));
+        left(&format!("1.{zeros}"), Ok(1.0));
+        left(&format!("-1.{zeros}e-3"), Ok(-1e-3));
+        left(&format!("0.{zeros}"), Ok(0.0));
+        // At the bound and past it by one, as the general path reads them.
+        for places in [FRACTION, FRACTION + 1] {
+            let text = format!("2.{}", "0".repeat(places));
+            left(&text, Ok(2.0));
+        }
+    }
+
+    /// The significant digits are counted in a `usize`, which no text's
+    /// length passes. As a `u16` the test build panics at the 65 536th of
+    /// `{ones}.5`; counted wrapping, it reads as the number its low digits
+    /// make, and in main's `u32` 2^32 + 5 of them did the same.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_number_of_2_16_significant_digits_is_read_by_the_general_path() {
+        let ones = "1".repeat((1 << 16) + 5);
+        left(&format!("{ones}.5"), Err(Unread::TooLarge));
+        left(&format!("-{ones}.5e-9"), Err(Unread::TooLarge));
+        left(&format!("0.{}", &ones[..FRACTION]), Ok(1.0 / 9.0));
+    }
+
+    /// The power a number's digits move it by is counted from 0 and added
+    /// to its exponent once, checked: counted on from the exponent, as it
+    /// was, it passed an `i64` only past what `read` hands over -- an
+    /// exponent cut at 2^44 -- or for a text of 2^62 digits, so the test
+    /// hands `convert` an exponent at an `i64`'s ends. Main's code panicked
+    /// in a test build at each: the count's step, `lead`'s sum and `-e10`.
+    #[test]
+    fn a_power_past_an_i64_is_a_number_past_the_range() {
+        let twenty = b"12345678901234567890";
+        assert_eq!(convert(false, twenty, b"", i64::MAX), Err(Unread::TooLarge));
+        assert_eq!(
+            convert(true, b"", b"0005", i64::MIN + 3),
+            Err(Unread::TooSmall)
+        );
+        assert_eq!(convert(false, b"1", b"", i64::MAX), Err(Unread::TooLarge));
+        assert_eq!(
+            convert(false, b"", b"5", i64::MIN + 1),
+            Err(Unread::TooSmall)
+        );
+        assert_eq!(convert(false, b"", b"0", i64::MIN), Ok(0.0));
     }
 }

@@ -228,7 +228,11 @@ read lock (`Database::expired`) and 1 000 rows deleted under the write
 lock as a block of ordinary deletes (`Database::sweep`, the filter
 written there, since a `del` leaves expired rows out): replicas,
 `/_changes`, archives and subscriptions see deletes. A replica, a
-following tenant and the browser never sweep. `expired()` in a filter
+following tenant and the browser never sweep. On a node each batch holds
+its tenant's gate as a request does, a frozen tenant -- a move's source
+-- passed over, and a database is first swept a period after it was
+given the sweeper, a move's target being opened by the digest its router
+compares ([tenants.md](tenants.md#a-moves-copies-compared)). `expired()` in a filter
 reads the rows past their time (`Expr::asks_expired`, answered in
 `answer_filter` as `field <= now - ttl`, a range of the index, the alive
 test left out; `not expired()` is the default read), in every place a
