@@ -48,6 +48,13 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push ends the run of the one before it: ten
+# builds a run. A run of its own otherwise -- weekly, by hand, a release's
+# call, which shares its caller's run and must never wait on another.
+concurrency:
+  group: reproducible-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
