@@ -199,7 +199,9 @@ collection's row count and the sum of a hash of each row's id and
 document, beside the change it was read at. Two copies at the same
 change and lineage that answer the same collections alike hold the same
 rows, whatever order they were written in and whether either was
-compacted since.</p>
+compacted since. The count is of the rows stored: rows past their
+<code>@ttl</code> that the sweep has not deleted yet are in it, so it can
+be more than <code>get &lt;c&gt; count</code>, which leaves them out.</p>
 
 <pre data-lang="bash"># on a file's server, under its --http-token (a replica answers its own)
 curl -s primary:8080/_digest -H "Authorization: Bearer $HTTP"

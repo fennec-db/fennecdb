@@ -23,7 +23,10 @@ file only under its lock after checking the open map, and closes one only when
 the map holds the last `Arc` -- a second `Database` over one file corrupts it
 exactly as a second process would. `freeze` takes a per-tenant gate
 exclusively so a write that passed the frozen check cannot land after the final
-export. A move is freeze, copy the image, install, flip the directory in one
+export; every write holds it shared and looks at the flag under it -- a
+request for its handling, a scheduled run, and each batch of the `@ttl`
+sweep (`tenants::Fence`, `sweep::pass_held`), which before held neither and
+deleted rows past their time on a frozen source after its export. A move is freeze, copy the image, install, flip the directory in one
 statement, delete the source; the change sequence travels in the image, so a
 caught-up subscriber resumes on the target without a reseed. A tenant's
 file is on disk with its name before a create or an install answers that
@@ -675,6 +678,45 @@ beside, both nodes walking at once on one machine; on two machines each
 walks its own. Writes are refused with `Retry-After` for that long more,
 as for the copy. The walk is the hash's: 560 MB a second, a word a
 MurmurHash3 finalizer.
+
+**Nothing writes a frozen source, nor the target before its digest.**
+The two must stand at one change, so a write landing on either between
+the export and the digests fails the move. Requests and scheduled runs
+hold the tenant's gate and pass over a frozen one; the `@ttl` sweep did
+not, and the once-a-minute sweeper's pass finding a row to delete on the
+source while its image went across set it a change past its copy and
+undid the move: every move of a tenant whose rows kept expiring and whose
+copy took a minute (the review's run, a pass between the export and the
+digests: `change 4 on n1, 3 on n2`, 502). Each batch of a tenant's sweep
+now holds the gate as a request does and passes over a frozen tenant, a
+freeze waiting out a batch under way (`sweep::pass_held`). The target is
+opened by its digest -- an install opens nothing -- and its walk pinned a
+moment after, so the sweeper first sweeps a database a period after it
+was given it (`sweep::due`), not at its next look; a scheduled run waits
+`ARRIVING` on the target already ([named-statements.md](named-statements.md#scheduled-statements-f3)).
+`tests/digests.rs`'s `a_frozen_source_is_not_swept_under_its_move` has
+n2's open of the copy sweep the frozen source as the sweeper would, and
+the move go compared, the row swept by its new home after; with the
+frozen check left out the sweep deletes the row. `sweep::tests` holds
+the first look.
+
+**A copy's digest is waited for as long as its image takes to walk.** A
+node writes nothing of its answer until its walk is done, so the pool's
+timeout alone (`--upstream-timeout`, 60 s, the deploy kit's 10) bounded
+the walk: a 1 GiB image, the most an install takes (`max_import`), read
+cold off a cloud volume's baseline 125 MiB a second takes about 8 of the
+kit's 10 s, and a node under load past them would have failed every move
+of the tenant. Each answer is waited for the timeout and the image's
+bytes at 32 MiB a second (`DIGEST_WALKED`, `Pool::send_held`): a
+seventeenth of the walk's rate over a cached file and a quarter of that
+volume's, 32 s more for 1 GiB, which is also what a node that hangs holds
+the frozen source past the timeout. Rejected: answering the head before
+the walk and spaces while it runs, which an answer written in one write
+does not do and the router's read of the body would still time out on;
+a flag of its own, which no operator could set better than the image's
+size does. `a_digest_is_waited_for_as_long_as_its_image_takes_to_walk`
+has two nodes answer three pool timeouts late: an image of 20 times the
+rate goes compared, one of no bytes fails `did not answer`.
 
 **`move_across`, a move between two regions' directories, does not
 compare yet.** Its source is frozen and exported by another region's

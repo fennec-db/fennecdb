@@ -123,7 +123,10 @@ writes are asked to retry for the moment the copy takes.</p>
     compares them: the same change, the same rows and digest in every
     collection. Each node reads every document of its copy for it, with no
     lock held — about 0.1 s for 100 000 rows of half a kilobyte, which
-    writes wait out as they wait out the copy. A difference takes the
+    writes wait out as they wait out the copy. Each answer is waited for
+    <code>--upstream-timeout</code> and as long as the image takes to read
+    at 32 MiB a second more (32 s for a 1 GiB image), so a large tenant
+    read off a cold disk is not cut off. A difference takes the
     target's copy back and thaws the source, as any failure before the
     flip does.</li>
   <li>The directory points the tenant at the target, in one statement.</li>
