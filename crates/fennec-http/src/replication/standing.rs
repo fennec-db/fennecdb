@@ -10,7 +10,7 @@
 use super::{connect, lineage_of, lock, read_head_seq, Follower, Link, Watched, SILENCE};
 use fennec_core::engine::{records_through, Pinned};
 use fennec_core::prelude::Database;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -133,14 +133,24 @@ impl Follower {
             self.wait_for(seq);
         }
         // The body ends with the connection (`digest::kept_answer`); an
-        // error's has its length.
+        // error's has its length. Read a buffer at a time: `read_to_end`
+        // through a `Take` was 1.5 KB of the server's text (arm64).
+        let most = length.map_or(DIGEST_MOST, |n| n.min(DIGEST_MOST));
         let mut body = Vec::new();
-        let read = match length {
-            Some(n) => {
-                body.resize(n.min(DIGEST_MOST), 0);
-                r.read_exact(&mut body)
+        let read = loop {
+            let got = match r.fill_buf() {
+                Ok(got) => got,
+                Err(e) => break Err(e),
+            };
+            let n = got.len().min(most - body.len());
+            if n == 0 {
+                break match length {
+                    Some(_) if body.len() < most => Err(io::ErrorKind::UnexpectedEof.into()),
+                    _ => Ok(()),
+                };
             }
-            None => r.take(DIGEST_MOST as u64).read_to_end(&mut body).map(drop),
+            body.extend_from_slice(&got[..n]);
+            r.consume(n);
         };
         if let Err(e) = read {
             self.stand_down();
@@ -343,6 +353,7 @@ fn stood(st: &Standing, slot: &mut Slot, g: &Database) -> bool {
 mod tests {
     use super::*;
     use fennec_core::engine::Sink;
+    use std::io::Read;
     use std::sync::{Arc, RwLock};
 
     /// A file in memory keeping the records it was handed, in order, each
