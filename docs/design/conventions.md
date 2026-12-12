@@ -1297,26 +1297,31 @@ the replicas and `/_changes`. `sparse::parse` and its number reader
 reader's place at most the text's length and 3 -- a step past a byte that
 may be missing is taken three times at most before a token brings it back
 -- an index's minus one under its arm's guard, a number of 19 digits at
-most. Built for release with main's three files and with these
-(`cargo rustc -p fennec-core --release --lib --target <t> -- --emit asm`,
-labels, constants' numbers, registers and stack slots blanked), fennec-core
-differs on x86_64 and aarch64 in `Read::lists` (the share's test, its
-blocks laid out anew: +14 and +6 instructions, a node's path as long as
-main's), the share's closure (-9, -8), `build_restored` (the fill's share
-inlined: -26, -24), `Writer::opened` (the ring's test: +7, -1),
-`Writer::note` on x86_64 alone (+4, in the one note in 64 that stores the
-hint, laid out anew) and the fuzzer's own entries (`read_bytes`,
-`settled`'s walk, `resum`, `renamed`); everything else is main's. Four
-shapes that read the same moved code and were taken back: a tombstone's
-place set to its checked end (`Read::varint`, +12 on x86_64), the
-mapping's guard checked (`Map::word`, 3 more a load inlined into every
+most. Built for release with main's three files and with these, after
+#818 (`cargo rustc -p fennec-core --release --lib --target <t> -- --emit
+asm`, labels, constants' numbers, registers and stack slots blanked),
+fennec-core differs on x86_64 and aarch64 in `Read::lists` (the share's
+test, its blocks laid out anew: +14 and +6 instructions, a node's path as
+long as main's), the share's closure (-9, -8), `build_restored` (the
+fill's share inlined: -26, -24), `Writer::opened` (the ring's test: +7,
+-1), `Map::new` out of line on both (38 instructions, a call once a writer
+opens, where main inlined it into `Writer::opened`; `Times::read` keeps it
+inlined), `kept` as `Writer::opened` instantiates it (the same
+instructions, one moved), `Writer::note` on x86_64 alone (+4, in the one
+note in 64 that stores the hint, laid out anew), `Cursor::links` on
+aarch64 in its registers alone, and the fuzzer's own entries
+(`read_bytes`, `settled`'s walk, `resum`, `renamed`); everything else is
+main's. Four shapes that read the same moved code and were taken back: a
+tombstone's place set to its checked end (`Read::varint`, +12 on x86_64),
+the mapping's guard checked (`Map::word`, 3 more a load inlined into every
 slot's read, `read_slot` +58), a head's words as `[at..][..8]`
 (`Head::read`, its closure no longer inlined) and an entry's bytes by
 `as_chunks_mut` (`Entry::bytes`). The browser module (`cargo build -p
 fennec-wasm --target wasm32-unknown-unknown --profile wasm`, as `make wasm`)
-is main's 877 940 bytes, its code section byte for byte; 137 bytes of its
-data differ, the panics' line numbers, `gzip -9` +1 and `brotli -q 11`
-+371 (40 comment lines in main's `vector.rs` alone moved them +5 and +91).
+is main's 878 103 bytes, its code section byte for byte; 137 bytes of its
+data differ, the panics' line numbers, `gzip -9` +4 and `brotli -q 11`
+-174 (before #818, against 877 940 bytes: +1 and +371, comment lines alone
+moving them as much).
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a
