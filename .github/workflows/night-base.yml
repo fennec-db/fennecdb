@@ -18,16 +18,20 @@ name: night-base
 # the release, the step and the files laid, the compiler's lines above it
 # naming the file and the line, and the summary carries them.
 #
-# The base is the newest published release, GitHub's Latest -- no draft and
-# no pre-release, where packages.yml's `github-latest` keeps it -- which is
-# what RELEASING.md's night takes as `BASE=<the previous tag>` and, on main,
-# the release compat.yml holds this tree to: compat's pick is by version
-# order (tools/release-bins.sh), the same release while the flag is on the
-# newest and this commit is no release's own. A dispatch names another.
+# The base is the last release by the one rule compat.yml holds this tree
+# to it by, `tools/release-bins.sh --tag latest`: the newest published
+# release in version order up to this tree's version, no draft, no
+# pre-release, and none tagged at this commit, so a release's own commit is
+# built against the release before it, as RELEASING.md's night takes
+# `BASE=<the previous tag>`. GitHub's Latest flag is no part of it: a flag
+# left on an older release (a `github-latest` of packages.yml's that
+# failed, a hand's edit) moves neither workflow's release. A dispatch names
+# another, held to a tag's shape by the same script.
 #
 # Run on a pull request that changes a file the base is built from or by --
 # every file the script lays over the base (tools/test_night_ab.py holds
-# this list to the script's), the script and the checks it reads -- weekly
+# this list to the script's), the script, the checks it reads and the
+# script that names the release -- weekly
 # for what comes with time (a release published since, the runner's image,
 # the registry the base's locked crates come from), and by dispatch, which
 # takes another release or other families of the night's. Not a
@@ -44,13 +48,14 @@ on:
       - 'crates/fennec-http/examples/replica.rs'
       - 'crates/fennec-server/examples/failover.rs'
       - 'rust-toolchain.toml'
+      - 'tools/release-bins.sh'
       - '.github/workflows/night-base.yml'
   schedule:
     - cron: '53 4 * * 2'
   workflow_dispatch:
     inputs:
       base:
-        description: "The release to build under this tree's files (vX.Y.Z); empty: the newest published one"
+        description: "The release to build under this tree's files (vX.Y.Z); empty: the newest published one up to this tree's version, as compat.yml's"
         required: false
         default: ''
       families:
@@ -91,10 +96,10 @@ jobs:
       #
       # The step names no shell, which is `bash -e {0}`: the pipe to `tee`
       # ends as the script did by `set -o pipefail` alone, and the release
-      # built is the one found here by `BASE=$base` alone, the script's
-      # default being one release for ever. tools/test_night_ab.py runs
-      # this script as it stands, on its toys: a base that does not build
-      # ends it 2, and it builds the release `gh` named.
+      # built is the one release-bins.sh named here by `BASE=$base` alone,
+      # the script's default being one release for ever. tools/test_night_ab.py
+      # runs this script as it stands, on its toys: a base that does not
+      # build ends it 2, and it builds the release release-bins.sh named.
       - name: The base, built as the night's pre-flight builds it
         env:
           GH_TOKEN: ${{ github.token }}
@@ -103,18 +108,10 @@ jobs:
           WORK: ${{ runner.temp }}/night-base
         run: |
           set -o pipefail
-          base=$ASKED
-          if [ -z "$base" ]; then
-            # Its failure the step's, never read as "no release".
-            base=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
-          fi
-          case $base in
-            v[0-9]*) ;;
-            *) echo "\"$base\" is not a release's tag (v0.2.0)" >&2; exit 1 ;;
-          esac
-          case ${base#v} in
-            *[!0-9A-Za-z.+-]*) echo "\"$base\" is not a release's tag (v0.2.0)" >&2; exit 1 ;;
-          esac
+          # compat.yml's release by compat.yml's rule, or the one a dispatch
+          # named, held to a tag's shape; its failure the step's, never read
+          # as "no release".
+          base=$(bash tools/release-bins.sh --tag "${ASKED:-latest}")
           status=0
           BASE=$base sh crates/fennec-bench/ycsb/run-ab.sh --build-base 2>&1 |
             tee "$RUNNER_TEMP/night-base.log" || status=$?

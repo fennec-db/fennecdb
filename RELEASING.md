@@ -156,7 +156,9 @@ nothing reaches a registry before the notes have had a read.
    the repository's root on a machine doing nothing else; `BASE=<the
    previous tag> CANDIDATE=HEAD FENNEC_BENCH_MACHINE=<the hardware's
    label, as m1-air>`, the label asked for by the run and its `--dry`
-   before anything starts), judged by `tools/bench_compare.py` at
+   before anything starts; `bash tools/release-bins.sh --tag latest`
+   prints the previous tag, the release `compat.yml` and `night-base.yml`
+   name by the same rule), judged by `tools/bench_compare.py` at
    three runs a side and no cell's median worse than the base's by more
    than the larger of the sides' spreads and 3%
    (docs/design/benchmarks.md#the-night). It is measured on the commit
