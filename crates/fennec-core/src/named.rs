@@ -1796,11 +1796,21 @@ impl<'a> Depends<'_, 'a> {
         Ok(())
     }
 
+    /// An order key taken apart with no `..`, as `Select::each_tree` takes
+    /// it: a field a key gains does not compile here until what it reads
+    /// is recorded or it is named `_`.
     fn sorts(&mut self, s: &crate::schema::Schema, order: &[Sort]) -> Result<()> {
-        for o in order {
-            match &o.expr {
+        // A direction and a collation, which name nothing.
+        for Sort {
+            expr,
+            field,
+            asc: _,
+            collate: _,
+        } in order
+        {
+            match expr {
                 Some(e) => self.expr(s, e)?,
-                None => self.field(s, &o.field),
+                None => self.field(s, field),
             }
         }
         Ok(())
@@ -1880,42 +1890,126 @@ impl<'a> Depends<'_, 'a> {
         Ok(())
     }
 
+    /// What a `get` reads: every name and expression it holds, a `lookup`
+    /// level's by the level's collection. Taken apart as
+    /// `Select::each_tree` takes it, with no `..`: a field the select
+    /// gains does not compile here until what it reads is recorded or it
+    /// is named `_`. Left out, what it read would be in no `depends`, and
+    /// a schema change dropping that would find nothing depending on it.
     fn select(&mut self, sel: &Select) -> Result<()> {
-        let s = self.collection(&sel.collection)?;
-        self.names(s, sel.project.as_deref().unwrap_or(&[]));
+        let Select {
+            collection,
+            project,
+            filter,
+            near,
+            matcher,
+            rerank,
+            order,
+            limit: _,
+            offset: _,
+            count: _,
+            lookup,
+            aggregate,
+            group,
+            having,
+            computed,
+            fuse: _,
+            marks,
+            facets,
+            require: _,
+            // A SQL join's names, which the engine holds to its tables'
+            // fields as it runs.
+            flat: _,
+        } = sel;
+        let s = self.collection(collection)?;
+        self.names(s, project.as_deref().unwrap_or(&[]));
         let mut top: Vec<&Expr> = Vec::new();
-        top.extend(&sel.filter);
-        top.extend(&sel.having);
-        top.extend(&sel.group);
-        top.extend(sel.aggregate.iter().chain(&sel.computed).map(|c| &c.expr));
-        top.extend(sel.near.as_ref().map(|n| &n.vector));
-        top.extend(sel.matcher.as_ref().map(|m| &m.query));
-        top.extend(sel.rerank.as_ref().map(|r| &r.vector));
-        top.extend(sel.marks.iter().flat_map(|m| &m.args));
+        top.extend(filter);
+        top.extend(having);
+        top.extend(group);
+        top.extend((aggregate.iter().chain(computed)).map(|Column { expr, name: _ }| expr));
+        // Each `field: _` is among the names below.
+        top.extend(near.as_ref().map(
+            |Near {
+                 vector,
+                 field: _,
+                 ef: _,
+                 exact: _,
+                 metric: _,
+             }| vector,
+        ));
+        top.extend(matcher.as_ref().map(
+            |Match {
+                 query,
+                 field: _,
+                 within: _,
+                 fuzzy: _,
+                 prefix: _,
+             }| query,
+        ));
+        top.extend(rerank.as_ref().map(
+            |Rerank {
+                 vector,
+                 field: _,
+                 candidates: _,
+             }| vector,
+        ));
+        top.extend(marks.iter().flat_map(
+            |Mark {
+                 args,
+                 field: _,
+                 snippet: _,
+             }| args,
+        ));
         for e in top {
             self.expr(s, e)?;
         }
-        self.sorts(s, &sel.order)?;
-        let fields = sel.near.iter().map(|n| &n.field);
-        let fields = fields.chain(sel.matcher.iter().map(|m| &m.field));
-        let fields = fields.chain(sel.rerank.iter().map(|r| &r.field));
-        let fields = fields.chain(sel.marks.iter().map(|m| &m.field));
-        let fields: Vec<String> = fields
-            .chain(sel.facets.iter().map(|f| &f.field))
-            .cloned()
-            .collect();
+        self.sorts(s, order)?;
+        let fields = near.iter().map(|n| &n.field);
+        let fields = fields.chain(matcher.iter().map(|m| &m.field));
+        let fields = fields.chain(rerank.iter().map(|r| &r.field));
+        let fields = fields.chain(marks.iter().map(|m| &m.field));
+        // A disjunctive facet's filter is terms of the select's own,
+        // read there.
+        let facets = facets.iter().map(
+            |Facet {
+                 field,
+                 top: _,
+                 ranges: _,
+                 disjunctive: _,
+                 rest: _,
+             }| field,
+        );
+        let fields: Vec<String> = fields.chain(facets).cloned().collect();
         self.names(s, &fields);
         let mut parent = s;
-        for l in sel.lookup.iter().flat_map(Lookup::chain) {
-            let child = self.collection(&l.collection)?;
-            self.names(parent, &l.parent);
-            self.names(child, &l.on);
+        for l in lookup.iter().flat_map(Lookup::chain) {
+            let Lookup {
+                collection,
+                on,
+                parent: keys,
+                project,
+                filter,
+                order,
+                // Its list, keys and `having`: `list_exprs`.
+                aggregate: _,
+                group: _,
+                having: _,
+                // The level below: `chain`.
+                next: _,
+                limit: _,
+                offset: _,
+                required: _,
+            } = l;
+            let child = self.collection(collection)?;
+            self.names(parent, keys);
+            self.names(child, on);
             self.probe(child, l)?;
-            self.names(child, l.project.as_deref().unwrap_or(&[]));
-            for e in l.filter.iter().chain(l.list_exprs()) {
+            self.names(child, project.as_deref().unwrap_or(&[]));
+            for e in filter.iter().chain(l.list_exprs()) {
                 self.expr(child, e)?;
             }
-            self.sorts(child, &l.order)?;
+            self.sorts(child, order)?;
             parent = child;
         }
         Ok(())
