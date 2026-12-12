@@ -74,6 +74,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+overflow-checks = true
 
 # `cargo test` builds some 70 binaries, each linked with the whole engine:
 # line tables are enough for a backtrace's lines, and the rest of the debug
