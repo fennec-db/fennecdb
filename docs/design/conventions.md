@@ -915,12 +915,14 @@ profile does not, so a release binary meets any other one silently.
 
 *The rule.* The parsers of untrusted bytes hold their arithmetic to
 `arithmetic_side_effects`: denied at a module's top where the module is a
-parser (`codec.rs`, `schema.rs`, fennec-http's `http.rs`), on each reading
-function where the module mixes reading with other work (the store's frame
-and image-index readers: `uvarint`, `index_entry`, `adopt_in_turn`,
-`adopt_shares`, `adopt_index`, `frames_fit`, `payload`, `replay_noting`,
-`replay_mapped`, `read_fields_in`, `read_vector_into`). Each finding is
-resolved by what is true of it, never by a blanket allow:
+parser (`codec.rs`, `schema.rs`, fennec-http's `http.rs`, a compact's
+reader `store/in_turn.rs`), on each reading function where the module
+mixes reading with other work (the store's frame and image-index readers:
+`uvarint`, `index_entry`, `adopt_in_turn`, `adopt_shares`, `adopt_index`,
+`frames_fit`, `payload`, `replay_noting`, `replay_mapped`,
+`read_fields_in`, `read_vector_into`; the engine's record readers, the
+named statements' and the history's decoders, listed below). Each finding
+is resolved by what is true of it, never by a blanket allow:
 
 - *Bounded.* A sum of values held below a limit a check before it set:
   the plain operator, the check and the bound said beside it, under an
@@ -988,7 +990,17 @@ the engine frames a record inside the file before it hands it over, so no
 file reaches it, but the sum panicked in a debug build and in a release one
 came out as an end before the start. A chunked body's room under
 `max_body` is a checked subtraction rather than one the loop's earlier
-chunks bound.
+chunks bound. A land naming one spill twice is refused, by a load and by
+a walk of the file's tail, as one naming a spill the file does not hold
+was (`engine::unheld_spill`;
+`engine::tests::a_land_naming_a_spill_twice_is_refused`): main opened a
+file of a create and a spilled delete whose land named the spill twice at
+change 3, two writes in it, and the tail's walk sent a replica the delete
+twice in its block. The load's count of the tail's writes, which the
+change counter is made of, was then held only to the land's names times
+the spill's frames, which a file of tens of gigabytes takes past 2^64.
+Taken out of the spills as it is named, a spill counts once, and the
+count is at most the file's length.
 
 *The survey* (clippy 0.1.100, `cargo clippy --workspace --
 -W clippy::arithmetic_side_effects`, libraries and binaries, each site
@@ -1000,8 +1012,8 @@ once), by the module each fuzz target drives:
 | `codec.rs` | `codec` | 27 | 26 bounded, 1 wrapping by design |
 | `schema.rs` | `codec`, `image` | 28 | 28 bounded |
 | `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
-| `engine.rs`, its 32 readers | `image`, `tail` | 115 of 285 | 1 checked, 1 saturating; 113 left |
-| `store/in_turn.rs` | (a compact's) | 65 | left |
+| `engine.rs`, its 38 readers | `image`, `tail` | 128 of 280 | 122 bounded (one by a refusal), 6 rewritten; the counter's 1 checked, 1 saturating |
+| `store/in_turn.rs` | (a compact's) | 65 | 65 bounded |
 | `times.rs` | `times` | 43 | left |
 | `json.rs` | `json` | 63 | left |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
@@ -1009,29 +1021,61 @@ once), by the module each fuzz target drives:
 | fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | left |
 | `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
-| `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
-| `history.rs`, `History::parse` and `continues` | `image` | 3 | left |
+| `engine/stored.rs`, its decoders | `image` | 4 of 11 (and 1 without `statements`) | 4 bounded (5) |
+| `history.rs`, `History::parse` and `continues` | `image` | 3 | 3 bounded |
 | `sparse.rs`'s `parse` | (a sparse vector given as text) | 8 of 43 | left |
 | fennec-tls `end_point.rs` | `certificate` | 0 | -- |
 
-804 in all, past the 300 one pull request was to take: this one held the
+804 in all, past the 300 one pull request was to take: the first held the
 file format's value and schema readers, the store's frame and image-index
-readers and the HTTP framing (137 sites), and the change counter's sum. The
-engine's record readers (`record_at`, `head_at`, `judge_after` and the
-rest of the walk, the survey, `load_records`) read so far as bounded by
-the framing's own checks -- a head's length is `checked_add`ed to its
-place before anything is sliced (`head_at`), a record's held to what is
-left (`record_at`, `framed_at`, `surveyed`) -- and take their deny, with
-each function's bound said, in the next one, beside `times`, `json`, the
-stream's readers, the SQLite reader, the wire and the lexer, and the rest
-of what the `image` target reaches: the graph record's reader
-(`graph_varint`, `Read::varint`, `Read::lists_in_shares`, `Cursor::take`,
-`restore_graph`, `build_restored`, `fill_restored`), a named statement's
-and a schedule's decoders (`engine/stored.rs`), the history record's
-(`History::parse`), and a sparse vector's text (`sparse::parse`). Each
-read here so far is bounded -- a count held to a quarter of the body
-before nodes are added to it (`restore_graph`), a place past a length it
-was held to -- and takes its deny with the rest. Not a finding
+readers and the HTTP framing (137 sites), and the change counter's sum.
+
+The second held 200 more, every one bounded by what the readers check
+before they add: the engine's record readers -- the walk (`record_at`,
+`whole_record`, `framed_at`, `Rec::framed`, `records_from`), the judgment
+of damage (`head_at`, `whole_head`, `judge_after` and `Judging`'s sums,
+`torn_mark`), the survey of a mapped file and a read one (`survey`,
+`surveyed`, `Window::bytes`, `reader_survey`), the open (`load_records`,
+`load_schema`, `load_block`, `load_data`, `restore_graph`), the tail's
+walk (`tail_step`, `tail_read`, `writes_in`, `writes_of`, `frames_in`,
+`landed_block`, `ChangeWalk`), a replica's apply (`apply_records`,
+`land_applied`, `apply_schema`, `apply_frames`), the archive's and the
+follower's (`check_records`, `check_reader`, `claimed_into`,
+`checked_claim`, `plain_image`, `Rec::claimed_at`), each denied on its
+function or its `impl`, readers with no finding among them (`each_inner`,
+`land_parts`, `tail_find`, `tail_walk`, `plain_records`, `zero_tail`,
+`Walk`); the named statements' and schedules' decoders
+(`stored::decode`, `decode_mark`, `Timing::decode` in both builds), the
+history's (`History::parse`, `continues`); and `store/in_turn.rs`, denied
+at its top. Most are a place past a byte just read or a length held to
+what is left (`frames_in`, `framed_at`), a claim's width of 1 to 4 bytes
+and the sum's 4 (`record_at`'s trailer), a head that fits ending past its
+claim and sum (`Judging::sum`, `claim`, `whole_head`), a count of records
+or writes each a byte of the bytes at least (`check_records`,
+`writes_in`, `survey`), or, in a compact's reader, a `u32` place and a
+`u32` length summed in a 64-bit build (`Region::frame`) and at most 256
+buckets of 16 MiB or one record (`through_scratch`'s scratch file, below
+2^41). One was bounded only by a refusal: a load's count of the tail's
+writes (`load_records`' `seq_seen`, the change counter's part) held to the
+file's bytes needs each spill counted once, and a land naming one spill
+twice -- which no writer makes, each spill named by the block that wrote
+it -- was replayed and counted once for each name (below). Rewritten, with
+no sum left: the zeros a judgment's bytes end in, stepped back over by
+`checked_sub` (`judge_after`); a slot taken before its push rather than
+the length less one after it (`load_data`); and a fixed-width slice as
+`[at..][..8]` (`plain_image`, `reader_survey`). Nothing else changed:
+the attributes and blocks, and the lets that name a sum used twice once,
+compile as main's code does (below).
+
+Left for the next one: `times`, `json`, the stream's readers, the SQLite
+reader, the wire and the lexer, and the rest of what the `image` target
+reaches: the graph record's reader (`graph_varint`, `Read::varint`,
+`Read::lists_in_shares`, `Cursor::take`, `restore_graph`,
+`build_restored`, `fill_restored`) and a sparse vector's text
+(`sparse::parse`). Each read here so far is bounded -- a count held to a
+quarter of the body before nodes are added to it (`restore_graph`), a
+place past a length it was held to -- and takes its deny with the rest.
+Not a finding
 of this lint, and left with them: a cast that truncates (`as usize` of a
 `u64` length on wasm32, clippy's `cast_possible_truncation`), and a
 varint's tenth byte, whose bits past the 64th are dropped rather than
