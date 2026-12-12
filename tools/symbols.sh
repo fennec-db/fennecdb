@@ -55,7 +55,9 @@
 # machine's folder, and the Mac's link writing no debug map, whose paths
 # reach LC_UUID by their lengths, the Windows link a hash for each time; and the
 # archive is packed by the same helper, sorted, owned by no one, dated by
-# the commit.
+# the commit. The toolchain is the runner's: a Mac build prints its linker
+# and SDK, a Windows build its MSVC, so two builds' logs say whether a
+# difference is theirs.
 
 set -eu
 
@@ -145,6 +147,10 @@ case $family in
     windows)
         cp "$out/cli/fennec.exe" "$out/release/fennec-server.exe" "$stage/"
         cp "$out/cli/fennec.pdb" "$out/release/fennec_server.pdb" "$syms/"
+        # The linker's version and the build of each tool behind the
+        # executable, as it records them: the same bytes again need the
+        # same MSVC, which the log names.
+        "$py" tools/reproducible.py msvc "$stage/fennec.exe" "$stage/fennec-server.exe"
         pairs="fennec.exe:fennec.pdb fennec-server.exe:fennec_server.pdb"
         ;;
     macos)

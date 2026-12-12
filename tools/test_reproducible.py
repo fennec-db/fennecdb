@@ -7,9 +7,12 @@ epoch's time, 0755 or 0644, gzip with no name or time); a link refused.
 The rustflags a release build takes: the caller's first, the checkout and
 CARGO_HOME mapped, the longest last, then its target's linker's flag (a
 Mac's no debug map, Windows' /Brepro). `same`: a second build held to the
-first file by file. Last, the callers: each release build and archive goes
-through the helper, each release build is --locked, and each target a
-release builds is built again on another runner and held to the first.
+first file by file. `msvc`: the linker's version and each tool's build
+read off a PE written here as link.exe writes one. Last, the callers: each
+release build and archive goes through the helper, each release build is
+--locked, symbols.sh prints a Windows build's MSVC, and each target a
+release builds is built again on another runner of its label and held to
+the first.
 
     python3 tools/test_reproducible.py
 """
@@ -22,6 +25,7 @@ import io
 import os
 import pathlib
 import re
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -311,6 +315,64 @@ class Cflags(unittest.TestCase):
                 rp.cflags({"CARGO_HOME": "/home/a b/.cargo"}, "/work/fennecdb")
 
 
+def windows_exe(linker=(14, 52), tools=((261, 33145, 141), (258, 37029, 1), (1, 0, 162), (260, 36815, 17), (0, 0, 17)),
+                key=b"\x9d\x41\x2c\xe7"):
+    """A PE32+ as link.exe writes one, as far as `msvc` reads it: the
+    MS-DOS header and stub, the Rich header -- `DanS`, three dwords of
+    padding, a (product << 16 | build, count) pair a tool, all XORed with
+    `key` -- `Rich` and the key, then the PE header and an optional
+    header holding the linker's version. `tools` None writes no Rich
+    header, as lld-link does not."""
+    out = bytearray(b"MZ" + bytes(0x7E))
+    if tools is not None:
+        plain = b"DanS" + bytes(12) + b"".join(struct.pack("<II", p << 16 | b, n) for p, b, n in tools)
+        out += bytes(x ^ key[i % 4] for i, x in enumerate(plain)) + b"Rich" + key
+    out += bytes(-len(out) % 8)
+    struct.pack_into("<I", out, 0x3C, len(out))
+    opt = bytearray(240)
+    struct.pack_into("<HBB", opt, 0, 0x20B, *linker)
+    return bytes(out) + b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 0, 0, 0, 0, 240, 0x22) + bytes(opt)
+
+
+class Msvc(Case):
+    """The MSVC that linked a Windows executable, read off its bytes,
+    which tools/symbols.sh prints for each Windows build."""
+
+    def exe(self, data):
+        path = os.path.join(self.dir.name, f"x{len(os.listdir(self.dir.name))}.exe")
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def test_the_linkers_version_and_each_tools_build(self):
+        self.assertEqual(rp.msvc(self.exe(windows_exe())), ("14.52", [33145, 36815, 37029]))
+        # Another key, another toolset: the builds are read through the key.
+        self.assertEqual(rp.msvc(self.exe(windows_exe((14, 44), ((258, 35207, 1),), key=b"\x01\x02\x03\x04"))),
+                         ("14.44", [35207]))
+        self.assertEqual(rp.msvc(self.exe(windows_exe(tools=None))), ("14.52", None))
+
+    def test_no_pe_or_a_header_past_the_file_is_refused(self):
+        exe = windows_exe()
+        rich = exe.index(b"Rich")
+        for data, why in ((b"\x7fELF", "no MZ header"), (exe[:0x3E], "the PE header's offset"),
+                          (exe.replace(b"PE\0\0", b"PX\0\0"), "no PE signature"),
+                          (exe[:rich + 4] + b"\0\0\0\0" + exe[rich + 8:], "no DanS before it")):
+            with self.subTest(why=why):
+                with self.assertRaises(rp.Refused) as e:
+                    rp.msvc(self.exe(data))
+                self.assertIn(why, str(e.exception))
+
+    def test_main(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(rp.main(["msvc", self.exe(windows_exe()), self.exe(windows_exe(tools=None))]), 0)
+        self.assertEqual(out.getvalue(), "msvc x0.exe: link.exe 14.52, its Rich header's tools of builds 33145 36815 37029\n"
+                                         "msvc x1.exe: link.exe 14.52, no Rich header\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rp.main(["msvc", self.exe(b"MZ")]), 1)
+            self.assertEqual(rp.main(["msvc"]), 2)
+
+
 class Callers(unittest.TestCase):
     """Each release build and archive goes through the helper, the flags and
     the packing never copied, and each release build is --locked."""
@@ -329,6 +391,7 @@ class Callers(unittest.TestCase):
                            (self.read("tools/symbols.sh"), 'tools/reproducible.py rustflags --target "$target"'),
                            (self.read("tools/symbols.sh"), "tools/reproducible.py tar"),
                            (self.read("tools/symbols.sh"), "tools/reproducible.py cflags"),
+                           (self.read("tools/symbols.sh"), 'tools/reproducible.py msvc "$stage/fennec.exe" "$stage/fennec-server.exe"'),
                            (self.runs("ci.yml", "build"), "tools/reproducible.py cflags"),
                            (self.read("tools/linux-ffi.sh"), "tools/reproducible.py rustflags"),
                            (self.read("tools/linux-ffi.sh"), "tools/reproducible.py tar"),
@@ -348,12 +411,14 @@ class Callers(unittest.TestCase):
         # The targets release.yml builds, its tarballs' and its zips', are
         # reproducible.yml's, each built there by the same scripts and
         # packed by the same line.
+        # Each on the runner it is built on there: the runner's toolchain
+        # (Xcode, MSVC, musl-gcc) is in the bytes.
         release = wc.read(self.read(".github/workflows/release.yml"))["jobs"]
-        built = {t for e in release["binaries"]["strategy"]["matrix"]["include"] for t in str(e["targets"]).split()}
-        built |= {str(e["target"]) for e in release["windows"]["strategy"]["matrix"]["include"]}
+        built = {t: str(e["os"]) for e in release["binaries"]["strategy"]["matrix"]["include"] for t in str(e["targets"]).split()}
+        built |= {str(e["target"]): str(e["os"]) for e in release["windows"]["strategy"]["matrix"]["include"]}
         again = wc.read(self.read(".github/workflows/reproducible.yml"))
         matrix = again["jobs"]["build"]["strategy"]["matrix"]
-        self.assertEqual({t for e in matrix["include"] for t in str(e["targets"]).split()}, built)
+        self.assertEqual({t: str(e["os"]) for e in matrix["include"] for t in str(e["targets"]).split()}, built)
         self.assertEqual(sorted(str(e["name"]) for e in matrix["include"]), sorted(map(str, matrix["name"])))
         runs = self.runs("reproducible.yml", "build")
         for what in ('sh tools/symbols.sh "$version" "$t" "$stage" "$out"',

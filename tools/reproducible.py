@@ -7,6 +7,7 @@ built (docs/design/crates.md#reproducible-builds):
     python3 tools/reproducible.py tar OUT DIR
     python3 tools/reproducible.py zip OUT DIR
     python3 tools/reproducible.py same FIRST AGAIN
+    python3 tools/reproducible.py msvc EXE...
 
 `rustflags` prints what a release build hands cargo as
 CARGO_ENCODED_RUSTFLAGS (flags apart by 0x1f, a path with a space in it
@@ -64,6 +65,20 @@ lacks is no matter, as what is held is what that build says it makes,
 but an AGAIN with no file in it is refused, as is a FIRST lacking one or
 any file differing. reproducible.yml and release.yml's `reproduced` run
 it over the artifacts of two runners.
+
+`msvc` prints the MSVC that linked each Windows executable, as its bytes
+record it: the linker's version, the optional header's
+MajorLinkerVersion and MinorLinkerVersion (Microsoft's *PE Format*), and
+the build of every tool the Rich header names -- link.exe's own, the C
+compiler's, those of the static C runtime's objects -- which link.exe
+writes between the MS-DOS stub and the PE header, undocumented by
+Microsoft: each entry a tool's id, its product in the high half and its
+build in the low, and a count, every dword XORed with the key after
+`Rich`, back to `DanS` and three dwords of padding (Daniel Pistelli,
+*Microsoft's Rich Signature (undocumented)*); build 0, no tool's, is left
+out. Another toolset is other bytes: tools/symbols.sh prints these for
+every Windows build, as it prints a Mac's linker and SDK, so two builds'
+logs say whether a difference is the runner's.
 """
 
 import gzip
@@ -278,6 +293,41 @@ def same(first, again, say=print):
     return ok
 
 
+# ------------------------------------------------------------------ msvc
+
+def msvc(path):
+    """(linker version, sorted builds of the Rich header's tools, or None
+    where it has none) of the PE executable `path`."""
+    with open(path, "rb") as f:
+        b = f.read()
+
+    def dword(off, what):
+        if off < 0 or off + 4 > len(b):
+            raise Refused(f"{path}: {what} at {off} lies past its {len(b)} bytes")
+        return b[off:off + 4]
+
+    if b[:2] != b"MZ":
+        raise Refused(f"{path} is no PE file: no MZ header")
+    lfanew = int.from_bytes(dword(0x3C, "the PE header's offset"), "little")
+    if dword(lfanew, "the PE signature") != b"PE\0\0":
+        raise Refused(f"{path} is no PE file: no PE signature at {lfanew}")
+    opt = dword(lfanew + 24, "the optional header")
+    linker = f"{opt[2]}.{opt[3]}"
+    rich = b.rfind(b"Rich", 0x40, lfanew - 4)
+    if rich < 0:
+        return linker, None
+    key = dword(rich + 4, "the Rich header's key")
+
+    def plain(off):
+        return bytes(x ^ k for x, k in zip(dword(off, "the Rich header"), key))
+
+    start = next((off for off in range(rich - 4, 0x3F, -4) if plain(off) == b"DanS"), None)
+    if start is None or (rich - start) % 8:
+        raise Refused(f"{path}: a Rich header at {rich} with no DanS before it, a whole number of entries apart")
+    builds = {int.from_bytes(plain(off), "little") & 0xFFFF for off in range(start + 16, rich, 8)}
+    return linker, sorted(builds - {0})
+
+
 def main(argv):
     try:
         if argv[:1] == ["rustflags"]:
@@ -293,6 +343,12 @@ def main(argv):
             return 0
         if argv[:1] == ["same"] and len(argv) == 3:
             return 0 if same(argv[1], argv[2]) else 1
+        if argv[:1] == ["msvc"] and len(argv) > 1:
+            for path in argv[1:]:
+                linker, builds = msvc(path)
+                tools = "no Rich header" if builds is None else "its Rich header's tools of builds " + " ".join(map(str, builds))
+                print(f"msvc {os.path.basename(path)}: link.exe {linker}, {tools}")
+            return 0
         if argv[:1] in (["tar"], ["zip"]) and len(argv) == 3:
             out, top = argv[1], argv[2]
             if not os.path.isdir(top):
