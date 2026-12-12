@@ -53,14 +53,14 @@ enum Slot {
     #[default]
     Idle,
     Waiting(u64),
-    At(Pinned, Option<u32>),
+    At(Box<Pinned>, Option<u32>),
     Past(u64),
 }
 
 /// What [`Follower::stand_at`] came to.
 pub enum Stood {
     /// Pinned at the change, of this lineage: walked with no lock held.
-    At(Pinned, Option<u32>),
+    At(Box<Pinned>, Option<u32>),
     /// The copy stood past it, here: a comparison passed over.
     Past(u64),
     /// Not reached in the time given, or the follower halted.
@@ -268,7 +268,7 @@ fn stood(slot: &mut Slot, g: &Database) -> bool {
     let here = g.change_seq();
     *slot = match here.cmp(&want) {
         std::cmp::Ordering::Less => return false,
-        std::cmp::Ordering::Equal => Slot::At(g.pin_digest(), lineage_of(g.history())),
+        std::cmp::Ordering::Equal => Slot::At(Box::new(g.pin_digest()), lineage_of(g.history())),
         std::cmp::Ordering::Greater => Slot::Past(here),
     };
     true

@@ -66,6 +66,9 @@ pub(crate) fn json(db: &RwLock<Database>) -> Result<String, (u16, String)> {
     walked(&pin, lineage)
 }
 
+/// A digest made, by the history and the change it was made at.
+type Made = ((u64, u64), Arc<str>);
+
 /// The last digest a replica's ask made of one database, by its history
 /// and change, and the lock one walk holds: replicas asking at one change
 /// cost their primary one walk, and asking at many, one at a time, never
@@ -73,7 +76,7 @@ pub(crate) fn json(db: &RwLock<Database>) -> Result<String, (u16, String)> {
 /// stands at; a busy one's each at another, which a walk alone answers.
 #[derive(Default)]
 pub(crate) struct Kept {
-    last: Mutex<Option<((u64, u64), Arc<str>)>>,
+    last: Mutex<Option<Made>>,
     walking: Mutex<()>,
     /// The walks made, for a test to count.
     #[cfg(test)]
