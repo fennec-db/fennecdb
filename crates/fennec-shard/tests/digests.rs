@@ -11,8 +11,8 @@ use fennec_shard::{Config, Router};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 struct Node {
@@ -165,4 +165,53 @@ fn a_move_whose_target_holds_another_row_is_undone_before_its_flip() {
         r.1
     );
     assert_eq!(n2.tenants.names(), ["acme"]);
+}
+
+/// A move of a tenant holding a row past its time, the sweeper's minute
+/// falling inside it: n2's open of its copy -- the comparison's digest --
+/// sweeps the frozen source as the sweeper would, through its fence, and
+/// the source is passed over. The copies stand at one change and the move
+/// goes compared, the row swept by its new home. Swept there, the source
+/// stood a change past its copy and the move was undone, a move each
+/// minute's sweep fell inside.
+#[test]
+fn a_frozen_source_is_not_swept_under_its_move() {
+    let source: Arc<OnceLock<Arc<Tenants>>> = Arc::new(OnceLock::new());
+    let swept = Arc::new(AtomicUsize::new(usize::MAX));
+    let (n1s, sw) = (Arc::clone(&source), Arc::clone(&swept));
+    let (port, n1, n2) = cluster("swept", move |t| {
+        t.with_setup(move |_| {
+            let Some(n1) = n1s.get() else {
+                return Ok(());
+            };
+            if n1.get("acme").is_ok_and(|t| t.is_frozen()) {
+                sw.store(n1.sweep_expired("acme").unwrap_or(0), Ordering::SeqCst);
+            }
+            Ok(())
+        })
+    });
+    assert!(source.set(Arc::clone(&n1.tenants)).is_ok());
+    let r = call(port, "PUT", "/_shard/tenants/acme", r#"{"node":"n1"}"#);
+    assert_eq!(r.0, 201, "{}", r.1);
+    for q in [
+        "create collection holds (owner text, until timestamp @ttl(1ms))",
+        r#"put holds [{owner: "a", until: 1}, {owner: "b", until: "2999-01-01"}]"#,
+    ] {
+        let r = query(port, "acme", q);
+        assert_eq!(r.0, 200, "{q}: {}", r.1);
+    }
+
+    let r = call(port, "POST", "/_shard/tenants/acme/move", r#"{"to":"n2"}"#);
+    assert_eq!(
+        swept.load(Ordering::SeqCst),
+        0,
+        "the frozen source was swept"
+    );
+    assert_eq!(r.0, 200, "{}", r.1);
+    assert!(r.1.contains(r#""compared":true"#), "{}", r.1);
+    assert_eq!(n2.tenants.names(), ["acme"]);
+    assert_eq!(n2.tenants.sweep_expired("acme").unwrap(), 1);
+    let r = query(port, "acme", "get holds count");
+    assert_eq!(r.0, 200, "{}", r.1);
+    assert!(r.1.contains(r#""count":1"#), "{}", r.1);
 }

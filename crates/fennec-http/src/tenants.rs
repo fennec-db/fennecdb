@@ -103,6 +103,31 @@ impl From<Refused> for Kept {
     }
 }
 
+/// What holds a tenant still for a move: a gate held shared by whatever
+/// writes it -- a request for the length of its handling, a scheduled
+/// run, a sweep's batch -- and exclusively by `freeze`, and the flag each
+/// looks at under it. A write that passed the frozen check but has not
+/// taken the database lock yet would otherwise land *after* the export
+/// that was meant to be final. Shared with the sweeper
+/// ([`crate::sweep::watch_tenant`]), which holds the database and this,
+/// never the tenant.
+#[derive(Default)]
+pub(crate) struct Fence {
+    gate: RwLock<()>,
+    frozen: AtomicBool,
+}
+
+impl Fence {
+    /// Holds the tenant against `freeze` while a write is under way.
+    pub(crate) fn enter(&self) -> RwLockReadGuard<'_, ()> {
+        self.gate.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn is_frozen(&self) -> bool {
+        self.frozen.load(Ordering::SeqCst)
+    }
+}
+
 pub struct Tenant {
     name: String,
     pub db: Arc<RwLock<Database>>,
@@ -110,12 +135,8 @@ pub struct Tenant {
     /// The feed replicas of this tenant read, and the follower it runs on a
     /// replica node. `None` unless the node replicates (`Replicated`).
     pub repl: Option<Arc<Replication>>,
-    /// Held shared by every request for the length of its handling, and
-    /// exclusively by `freeze`. A write that passed the frozen check but has
-    /// not taken the database lock yet would otherwise land *after* the
-    /// export that was meant to be final.
-    gate: RwLock<()>,
-    frozen: AtomicBool,
+    /// Its gate and frozen flag ([`Fence`]).
+    fence: Arc<Fence>,
     /// Milliseconds since the registry's epoch.
     last_used: AtomicU64,
     /// The node's lease, on a node that takes one.
@@ -587,7 +608,7 @@ impl Tenant {
     }
 
     pub fn is_frozen(&self) -> bool {
-        self.frozen.load(Ordering::SeqCst)
+        self.fence.is_frozen()
     }
 
     /// Whether something beside the tenant holds its database: a compact
@@ -617,7 +638,7 @@ impl Tenant {
 
     /// Holds the tenant against `freeze` while a request is being handled.
     pub fn enter(&self) -> RwLockReadGuard<'_, ()> {
-        self.gate.read().unwrap_or_else(|e| e.into_inner())
+        self.fence.enter()
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Database> {
@@ -2068,7 +2089,10 @@ impl Tenants {
                 Some(Arc::new(move || bytes.get(Kind::Bytes))),
             );
         }
-        crate::sweep::watch(&format!("tenant `{name}`"), &db);
+        // Swept through its fence, as a request writes: no sweep lands on
+        // a move's source after its export.
+        let fence = Arc::new(Fence::default());
+        crate::sweep::watch_tenant(&format!("tenant `{name}`"), &db, &fence);
         if let Some(w) = &self.warm {
             crate::warm::start(&format!("tenant `{name}`"), &db, w);
         }
@@ -2143,8 +2167,7 @@ impl Tenants {
             db,
             hub,
             repl,
-            gate: RwLock::new(()),
-            frozen: AtomicBool::new(false),
+            fence,
             last_used: AtomicU64::new(self.now()),
             lease: self.lease.clone(),
             quota: held,
@@ -2605,14 +2628,14 @@ impl Tenants {
     /// thawed leaves it known to no router.
     pub fn freeze_as(&self, name: &str) -> std::result::Result<Option<u64>, Refused> {
         let t = self.get(name)?;
-        t.frozen.store(true, Ordering::SeqCst);
-        drop(t.gate.write().unwrap_or_else(|e| e.into_inner()));
+        t.fence.frozen.store(true, Ordering::SeqCst);
+        drop(t.fence.gate.write().unwrap_or_else(|e| e.into_inner()));
         Ok(self.identity(name, true))
     }
 
     pub fn thaw(&self, name: &str) -> std::result::Result<(), Refused> {
         let t = self.get(name)?;
-        t.frozen.store(false, Ordering::SeqCst);
+        t.fence.frozen.store(false, Ordering::SeqCst);
         // A move undone leaves the source to run the slot it passed over
         // while frozen: looked at now, not a minute on -- and named in the
         // hint again where a delete refused had it leave.
@@ -2621,6 +2644,21 @@ impl Tenants {
             node.woken(name, held);
         }
         Ok(())
+    }
+
+    /// One sweep of `name`'s rows past their time, now: the sweeper's a
+    /// minute on, through the tenant's fence, a frozen tenant passed over
+    /// ([`crate::sweep`]) -- what a test runs in place of that minute. How
+    /// many rows it deleted.
+    pub fn sweep_expired(&self, name: &str) -> std::result::Result<usize, Refused> {
+        let t = self.get(name)?;
+        let what = format!("tenant `{name}`");
+        Ok(crate::sweep::pass_held(
+            &what,
+            &t.db,
+            Duration::ZERO,
+            Some(&t.fence),
+        ))
     }
 
     /// The tenant's whole image, graph included -- what a checkpoint would
