@@ -700,11 +700,12 @@ jobs:
   #
   # After `sizes`: a release whose assets are not all built and under their
   # ceilings pushes no image either, so a run stopped there has written
-  # nothing anywhere; and after `audit`, for the same. `manifest` waits for
-  # `publish` in any case.
+  # nothing anywhere; and after `audit` and `reproduced`, for the same --
+  # the image's binaries are the Linux tarballs' build, which a difference
+  # there would not ship. `manifest` waits for `publish` in any case.
   image-push:
     name: image (push)
-    needs: [image, sizes, audit]
+    needs: [image, sizes, audit, reproduced]
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -1036,7 +1037,7 @@ jobs:
   # and Mac tarballs and their symbols' archives, and the Windows zips
   # (docs/design/crates.md#reproducible-builds). It needs nothing, so it
   # builds beside `binaries` and `windows`; `reproduced` holds what it made
-  # to theirs, and `publish` waits for that. A tag from before
+  # to theirs, and `publish` and `image-push` wait for that. A tag from before
   # reproducible.yml builds nothing there and is held to nothing here.
   again:
     permissions:
@@ -1047,8 +1048,8 @@ jobs:
 
   # Every file built again is the release's own, byte for byte, by the
   # tag's tools/reproducible.py: a difference stops the release before the
-  # draft, as `sizes` and `audit` do -- the install page tells a user to
-  # rebuild these and hold them to SHA256SUMS.
+  # draft and the image, as `sizes` and `audit` do -- the install page
+  # tells a user to rebuild these and hold them to SHA256SUMS.
   reproduced:
     name: built again elsewhere, the same bytes
     needs: [binaries, windows, again]

@@ -874,21 +874,29 @@ def past_the_audit(doc, sends_nothing=()):
     passed over. A job waits for the audit where it or a job it waits for
     names `audit` in `needs:`, the one job calling audit.yml, with no `if:`
     on the way that runs a job past a failed one."""
-    jobs, top, found = doc["jobs"], doc.get("permissions"), []
+    jobs, found = doc["jobs"], []
     audit = [name for name, job in jobs.items() if str(job.get("uses", "")) == AUDIT]
     if audit != ["audit"]:
         return [("audit", f"the one job calling {AUDIT}: found {audit}")]
     if "needs" in jobs["audit"] or "if" in jobs["audit"]:
         found.append(("audit", "waits for a job or runs on a condition: it starts with the run, always"))
+    return found + past_the_gate(doc, "audit", sends_nothing)
+
+
+def past_the_gate(doc, gate, sends_nothing=()):
+    """The jobs of a workflow that publish and could start with the job
+    `gate` failed or still running: (job, why), as `past_the_audit` reads
+    them."""
+    jobs, top, found = doc["jobs"], doc.get("permissions"), []
     for name, job in jobs.items():
         publishes = wc.writes(job["permissions"] if "permissions" in job else top) or "environment" in job
         if not publishes or name in sends_nothing:
             continue
         chain = waits_for(jobs, name)
-        if "audit" not in chain:
-            found.append((name, "does not wait for `audit`"))
+        if gate not in chain:
+            found.append((name, f"does not wait for `{gate}`"))
         for link in sorted(chain | {name}):
-            if "audit" in waits_for(jobs, link) and STATUS.search(str(jobs[link].get("if", ""))):
+            if gate in waits_for(jobs, link) and STATUS.search(str(jobs[link].get("if", ""))):
                 found.append((name, f"`{link}` runs past a failed job it waits for (`if: {jobs[link]['if']}`)"))
     return found
 
@@ -967,6 +975,20 @@ class Audit(unittest.TestCase):
             self.assertIn("audit", waits_for(doc["jobs"], writer), writer)
         self.assertEqual({k: str(v) for k, v in doc["jobs"]["audit"]["permissions"].items()}, {"contents": "read"})
 
+    def test_release_writes_nothing_before_it_is_built_the_same_again(self):
+        # `reproduced` holds the release's files to another runner's build
+        # of them (tools/test_reproducible.py): a difference leaves no
+        # draft, no Go tag and no image -- the image's binaries are the
+        # Linux tarballs' build.
+        doc = self.workflow("release.yml")
+        self.assertEqual(past_the_gate(doc, "reproduced"), [])
+        self.assertNotIn("if", doc["jobs"]["reproduced"])
+        for job, change in (("image-push", ("needs: [image, sizes, audit, reproduced]", "needs: [image, sizes, audit]")),
+                            ("publish", ("linux-packages, sizes, audit, reproduced]", "linux-packages, sizes, audit]"))):
+            with self.subTest(job=job):
+                self.assertEqual(past_the_gate(self.changed("release.yml", change), "reproduced"),
+                                 [(job, "does not wait for `reproduced`")])
+
     def test_packages_sends_no_registry_a_package_before_the_audit(self):
         doc = self.workflow("packages.yml")
         self.assertEqual(past_the_audit(doc, self.SENDS_NOTHING), [])
@@ -981,7 +1003,7 @@ class Audit(unittest.TestCase):
 
     def test_a_job_that_publishes_past_the_audit_is_named(self):
         cases = (
-            ("release.yml", ("needs: [image, sizes, audit]", "needs: [image, sizes]"), (), "image-push"),
+            ("release.yml", ("needs: [image, sizes, audit, reproduced]", "needs: [image, sizes, reproduced]"), (), "image-push"),
             ("release.yml", ("linux-packages, sizes, audit, reproduced]", "linux-packages, sizes, reproduced]"), (), "publish"),
             ("packages.yml", ("    needs: [build, audit]\n    runs-on: ubuntu-latest\n    environment:\n      name: npm",
                               "    needs: build\n    runs-on: ubuntu-latest\n    environment:\n      name: npm"), self.SENDS_NOTHING, "npm"),
