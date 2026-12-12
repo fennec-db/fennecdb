@@ -52,8 +52,11 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A name of its own before the matrix's: `where` is an expression's, so
+  # the check could otherwise be named anything, a gate job's name among
+  # them (tools/perf_gate.py edits).
   build:
-    name: ${{ matrix.name }} (${{ matrix.where }})
+    name: build ${{ matrix.name }} (${{ matrix.where }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.minutes }}
     permissions:
