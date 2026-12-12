@@ -6183,6 +6183,7 @@ impl Parser {
                 // A count of the tokens, each `(` one.
                 #[allow(clippy::arithmetic_side_effects)]
                 Tok::LParen => depth += 1,
+                // Above 0, as its guard reads.
                 #[allow(clippy::arithmetic_side_effects)]
                 Tok::RParen if depth > 0 => depth -= 1,
                 Tok::RParen | Tok::Eof => {

@@ -1064,8 +1064,8 @@ fn mul_shift(m: u64, mul: u128, j: i32) -> u64 {
     (((low >> 64) + high) >> (j - 64)) as u64
 }
 
-/// `⌈log2 5^e⌉`, 1 for `e = 0`. `e` is at most 342 (`inv_pow5`), whose
-/// product is under 2^29.
+/// `⌈log2 5^e⌉`, 1 for `e = 0`. `e` is at most 364 (`inv_pow5`'s
+/// `base * STEP`), whose product is under 2^29.
 #[allow(clippy::arithmetic_side_effects)]
 fn pow5_bits(e: i32) -> i32 {
     ((e as u32 * 1_217_359) >> 19) as i32 + 1
