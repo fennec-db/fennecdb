@@ -195,8 +195,10 @@ each release after 0.1.11, for amd64 and arm64, with their checksums in
 `SHA256SUMS`. [Install](https://fennecdb.com/docs/install) has each of them,
 and the tarball, the image and the language packages too; the tap's formula is
 [`packaging/homebrew`](packaging/homebrew). From the release after 0.2.0 the
-Linux tarballs are reproducible: built again from the tag they are the same
-bytes, which their lines in `SHA256SUMS` check
+Linux and macOS tarballs and the Windows zips are reproducible: built again
+from the tag on the release's Ubuntu, Xcode or Visual Studio they are the
+same bytes, which their lines in `SHA256SUMS` check, and each release is
+built again on other runners and held to them before it is drafted
 ([rebuilding a release](https://fennecdb.com/docs/install#rebuilding)).
 
 **The studio app** (beta), fennec studio as an app with its own server for
