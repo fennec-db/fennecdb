@@ -119,7 +119,8 @@ order the block wrote them, each once: one naming a spill at or before the
 one it named before it is refused as its parts are read (`land_parts`), by
 a load and by a walk of the file's tail -- taken twice, a spill's writes
 were replayed and counted twice, the change counter past the writes the
-file holds ([conventions](conventions.md#arithmetic)). A rollback, a lapsed lease or a
+file holds, and named out of order they were replayed in the land's, an
+earlier write over a later ([conventions](conventions.md#arithmetic)). A rollback, a lapsed lease or a
 crash leaves them dead in the file until a compact. The land never travels:
 the sink is handed the spills' bodies (`Sink::land`), and a primary's feed
 sends the block as the one block record it would have been

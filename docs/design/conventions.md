@@ -1001,12 +1001,17 @@ the spill's frames, which a file of tens of gigabytes takes past 2^64.
 A land names its spills where the block wrote them, in turn
 (`handover::land_record`), so one naming a spill at or before the one
 named before it is no writer's: refused, each spill counts once, and the
-count is at most the file's length. Refused where the land's parts are
-read, a function of its own, rather than where a land takes its spills:
-taken out of the list there as it was named (`swap_remove`), a spill laid
-`load_records`' loop out anew -- `load_from` 57 instructions longer on
-x86_64, its registers moved throughout -- and the land's check costs
-`land_parts` 28 instructions (x86_64) and 22 (aarch64), run once a land.
+count is at most the file's length. Named out of that order, main replayed
+the spills in the land's: a land naming two puts of one row, `n = 1` then
+`n = 2`, the other way round opened at change 3 with `n = 1`, the earlier
+write over the later, and the tail's walk sent them to a replica in that
+order (`a_land_naming_spills_out_of_their_order_is_refused`). Refused
+where the land's parts are read, a function of its own, rather than
+where a land takes its spills: taken out of the list there as it was
+named (`swap_remove`), a spill laid `load_records`' loop out anew --
+`load_from` 57 instructions longer on x86_64, its registers moved
+throughout -- and the land's check costs `land_parts` 28 instructions
+(x86_64) and 22 (aarch64), run once a land.
 
 *The survey* (clippy 0.1.100, `cargo clippy --workspace --
 -W clippy::arithmetic_side_effects`, libraries and binaries, each site
@@ -1018,7 +1023,7 @@ once), by the module each fuzz target drives:
 | `codec.rs` | `codec` | 27 | 26 bounded, 1 wrapping by design |
 | `schema.rs` | `codec`, `image` | 28 | 28 bounded |
 | `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
-| `engine.rs`, its 38 readers | `image`, `tail` | 128 of 280 | 125 bounded (one by a refusal), 3 rewritten; the counter's 1 checked, 1 saturating |
+| `engine.rs`, its 40 readers | `image`, `tail` | 128 of 280 | 125 bounded (one by a refusal), 3 rewritten; the counter's 1 checked, 1 saturating |
 | `store/in_turn.rs` | (a compact's) | 65 | 65 bounded |
 | `times.rs` | `times` | 43 | left |
 | `json.rs` | `json` | 63 | left |
@@ -1042,7 +1047,7 @@ before they add: the engine's record readers -- the walk (`record_at`,
 of damage (`head_at`, `whole_head`, `judge_after` and `Judging`'s sums,
 `torn_mark`), the survey of a mapped file and a read one (`survey`,
 `surveyed`, `Window::bytes`, `reader_survey`), the open (`load_records`,
-`load_schema`, `load_block`, `load_data`, `restore_graph`), the tail's
+`load_schema`, `load_block`, `load_data`, `Database::restore_graph`), the tail's
 walk (`tail_step`, `tail_read`, `writes_in`, `writes_of`, `frames_in`,
 `landed_block`, `ChangeWalk`), a replica's apply (`apply_records`,
 `land_applied`, `apply_schema`, `apply_frames`), the archive's and the
@@ -1050,7 +1055,7 @@ follower's (`check_records`, `check_reader`, `claimed_into`,
 `checked_claim`, `plain_image`, `Rec::claimed_at`), each denied on its
 function or its `impl`, readers with no finding among them (`each_inner`,
 `land_parts`, `tail_find`, `tail_walk`, `plain_records`, `zero_tail`,
-`Walk`); the named statements' and schedules' decoders
+`Walk`, `changes_in`, `repoint_at`); the named statements' and schedules' decoders
 (`stored::decode`, `decode_mark`, `Timing::decode` in both builds), the
 history's (`History::parse`, `continues`); and `store/in_turn.rs`, denied
 at its top. Most are a place past a byte just read or a length held to
@@ -1091,7 +1096,7 @@ instructions on aarch64.
 Left for the next one: `times`, `json`, the stream's readers, the SQLite
 reader, the wire and the lexer, and the rest of what the `image` target
 reaches: the graph record's reader (`graph_varint`, `Read::varint`,
-`Read::lists_in_shares`, `Cursor::take`, `restore_graph`,
+`Read::lists_in_shares`, `Cursor::take`, `VectorIndex::restore_graph`,
 `build_restored`, `fill_restored`) and a sparse vector's text
 (`sparse::parse`). Each read here so far is bounded -- a count held to a
 quarter of the body before nodes are added to it (`restore_graph`), a

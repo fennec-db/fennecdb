@@ -403,7 +403,8 @@ fn land_parts(body: &[u8]) -> Result<LandParts<'_>> {
         // named before it is no writer's. Taken twice, a spill's writes
         // were replayed and counted twice -- the load's count of the
         // tail's writes, which the change counter is made of, no longer
-        // held to the file's bytes.
+        // held to the file's bytes; taken out of order, they were replayed
+        // in the land's, an earlier write over a later.
         if named.last().is_some_and(|&(last, _)| at <= last) {
             return Err(Error::Corrupt(
                 "a land names a spill twice, or out of the order it was written in".into(),
@@ -8005,6 +8006,7 @@ impl Database {
 
     /// [`Self::repoint`] once the rewritten file is mapped, at `base`.
     #[cfg(not(target_arch = "wasm32"))]
+    #[deny(clippy::arithmetic_side_effects)]
     fn repoint_at(
         &mut self,
         base: crate::store::Base,
@@ -9684,6 +9686,7 @@ impl Database {
     /// holds that is no write (a graph, the history) is no change: the feed
     /// sends none of it.
     #[cfg(not(target_arch = "wasm32"))]
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn changes_in(
         &self,
         records: &[u8],
@@ -21214,6 +21217,71 @@ mod tests {
         assert!(named(Database::new().load(&twice).map(|_| ())));
         assert!(named(tail_find(&twice, 2).map(|_| ())));
         assert!(named(lasts(&twice, at).map(|_| ())));
+    }
+
+    /// A land naming its spills out of the order the block wrote them in
+    /// is refused as one naming a spill twice is ([`land_parts`]): taken,
+    /// the load replayed the spills in the land's order, so of two puts of
+    /// one row the earlier won -- the file opened with the row as its
+    /// first write left it, at the change number of its second.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_land_naming_spills_out_of_their_order_is_refused() {
+        use super::*;
+        use crate::schema::Field;
+        let schema = Schema::new("t", vec![Field::new("n", DataType::Int)]).unwrap();
+        let mut file = MAGIC.to_vec();
+        file.extend_from_slice(&framed(REC_CREATE, 1, &schema.encode()));
+        // Two spills, each a put of row 1: n = 1, then n = 2.
+        let mut spills = Vec::new();
+        for n in [1, 2] {
+            let doc = Document {
+                id: 1,
+                fields: vec![("n".into(), Value::Int(n))],
+            };
+            let mut spill = Vec::new();
+            let put = Store::frame(OP_PUT, 1, &Store::encode_doc(&schema, &doc));
+            frame_into(&mut spill, REC_DATA, 1, &put);
+            let at = file.len();
+            file.extend_from_slice(&framed(REC_SPILL, 0, &spill));
+            let body_at = record_at(&file, &mut { at }).unwrap().body_at as u64;
+            spills.push((body_at, spill.len() as u64));
+        }
+        let landed = |order: [usize; 2]| {
+            let mut body = Vec::new();
+            put_uvarint(&mut body, 2);
+            for i in order {
+                put_uvarint(&mut body, spills[i].0);
+                put_uvarint(&mut body, spills[i].1);
+            }
+            let mut file = file.clone();
+            file.extend_from_slice(&framed(REC_LAND, 0, &body));
+            file
+        };
+        let lasts = |file: &[u8], at: TailAt| {
+            let (mut p, mut o, mut l) = (at, Vec::new(), Vec::new());
+            let keep = &mut |_: u64| true;
+            tail_read(file, &mut p, u64::MAX, usize::MAX, keep, &mut o, &mut l).map(|()| l)
+        };
+        // In the order written: the second put is the row, at change 3.
+        let in_turn = landed([0, 1]);
+        let mut db = Database::new();
+        db.load(&in_turn).unwrap();
+        assert_eq!(db.change_seq(), 3);
+        let n = db.collection("t").unwrap().store.read_field(1, 0).unwrap();
+        assert_eq!(n, Some(Value::Int(2)));
+        let at = tail_find(&in_turn, 2).unwrap().unwrap();
+        assert_eq!(lasts(&in_turn, at).unwrap(), [3]);
+        // The other way round: refused, where main opened the file at
+        // change 3 with n = 1.
+        let reversed = landed([1, 0]);
+        let named = |r: Result<()>| match r {
+            Err(Error::Corrupt(m)) => m.contains("out of the order it was written in"),
+            _ => false,
+        };
+        assert!(named(Database::new().load(&reversed).map(|_| ())));
+        assert!(named(tail_find(&reversed, 2).map(|_| ())));
+        assert!(named(lasts(&reversed, at).map(|_| ())));
     }
 }
 
