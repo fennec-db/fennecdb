@@ -1308,7 +1308,22 @@ hashes blanked: 3 068 functions alike), fennec-import differs in
 `Pager::open`'s order alone and in five functions of the text's reading,
 each fewer (`without_rowid` 9, `strip_comments` 5, `tokens` 5, `cast` 3,
 `number` 2), and fennec-wire in `query` (11 fewer) and the escapes'
-`decode` (7). Each refusal is the sum's:
+`decode` (7). On aarch64 fennec-import differs in the same six, `tokens`
+15 more, `strip_comments` 3, `cast` and `Pager::open` 1, `number` 8 fewer
+and `without_rowid` 2: a table's `CREATE TABLE` text is read once, as its
+reader opens. An allow holds one statement but in two shapes, each over
+sums of one bound: `node_archive`'s `W` arm, whose one sum is its times'
+places, held to the body by the `checked_mul` and `checked_add` before it
+(taken into a `let`, it moved `receive`'s stack slots), and
+`constraints`' three `if`s, whose bodies set a field from a token past
+`k` under the condition's bound, `k` below the tokens' count. A blob's
+arm in `tokens` was a third, its allow taken for its guard's `i + 1`, and
+covered five sums of other bounds: a sum the review added in the arm
+passed clippy. The guard's sum is `after_is`'s now, a helper holding it
+alone, inlined always as the lexer's are, and each sum in the arm is held
+where it is; `b[i..].get(1)`, with no sum, read as well and grew `tokens`
+by 19 instructions on x86_64 and 18 on aarch64. Each refusal is the
+sum's:
 `a_value_past_its_record_is_refused` (a text of (2^63 - 13) / 2 bytes, a
 float and an integer cut short) and
 `a_cell_or_a_column_past_the_body_is_an_error` (a `DataRow`'s cell of
