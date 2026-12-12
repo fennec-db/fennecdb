@@ -292,4 +292,8 @@ table is read where it lies (a header, offsets and rules as records of a
 fixed size, an index of entries): parsed into lists, its names front-coded,
 the reader was 7.5 KB of the browser module against 5.9, for a table 5.4 KB
 smaller. The module grew 7.8 KB, 3.1 KB brotli, with the table out of it;
-every native binary carries the table's 30.6 KB.
+every native binary carries the table's 30.6 KB. A rule's change past an
+end of an `i64` of milliseconds -- the October change of 292 278 994 --
+is past every time, the year's other change deciding alone, and a table
+whose rule or transitions run past an `i64` holds no zone, as one whose
+bytes run past it holds none ([conventions.md](conventions.md#arithmetic)).

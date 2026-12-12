@@ -1111,7 +1111,8 @@ once), by the module each fuzz target drives:
 | `store/in_turn.rs` | (a compact's) | 65 | 65 bounded |
 | `times.rs` | `times` | 43 | 41 bounded, 1 checked, 1 rewritten |
 | `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
-| `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | left (`clinger`'s digit counts wrap: below) |
+| `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | 95 bounded (`clinger`'s significant digits in a `usize`, its fraction held to 2^14 places), 5 rewritten; the digits' shift of the power 1 checked |
+| `tz.rs`, the zone table's reader and the clock worked out from it | (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
@@ -1239,13 +1240,125 @@ and a test build panics from 2^31 + 1 fraction digits; `sig` wraps past
 2^32 significant digits the same way. `fennec-server` does not reach it,
 a body held to 64 MiB and an image's import to 1 GiB; the router reaches
 it only from its admin's ask, past a `--max-body` raised to 4 GiB, and a
-caller of the native library or the crate with a text that long. It is
+caller of the native library or the crate with a text that long. It was
 held with `num.rs`'s deny, where its cost on the path every vector's
-numbers take is measured. Not a finding of this lint, and left: a list
+numbers take was measured (below). Not a finding of this lint, and left: a list
 kept as written (`lexer::Kept`) counts its numbers in its slot's low 32
 bits and its place among the lists in the high 32, so a list keeping 2^32
 numbers, or the 2^32nd list -- a text of 8 GiB or more -- would carry into
 the other half.
+
+The numbers the two hand on took theirs next, with the zone table's
+reader (138 sites). `num.rs` writes every float the server sends as well,
+and denies the lint on each reading function or `impl` (`parse_i64`,
+`parse_f64`, `read_f64`, `read`, `convert`, `divided`, `div128`, `near`,
+`rounded`, `exact`, `Big`, `assemble`, `pow5_bits`, `fix`, `pow5`,
+`inv_pow5`, `clinger`, `hides_rounding`), its writer's 36 sums left: 95
+bounded -- a place past a digit just found, a mantissa of 19 digits at
+most, a power within the tables', a bit count of a 64- or 128-bit word, a
+remainder under 2^32 -- and 5 rewritten. `clinger`'s counts no longer
+wrap. Its significant digits are counted in a `usize`, which no text's
+length passes, and a fraction's digits are the places it ends past its
+start, held to 2^14 (`FRACTION`): past 1 024 of them no exponent of three
+digits brings a number back to a power the fast path takes, so a longer
+fraction is the general path's, which reads it exactly -- `[0.`, 2^32 + 4
+zeros and `1]` refused as below a float's range where main read `[1e-5]`.
+A test build holds the power in an `i16` (`Power`), whose width a fraction
+of 2^16 + 5 digits reaches as one of 2^32 + 5 reached main's `i32`:
+without the test of `FRACTION`, `0.`, 65 540 zeros and `1` reads as
+`1e-5` (`a_fraction_past_the_power_s_width_is_read_by_the_general_path`),
+and counted down a digit at a time, as main counted it, the test build
+panics at the 32 769th. Counted in a `u16`, the significant digits panic
+at the 65 536th of
+`a_number_of_2_16_significant_digits_is_read_by_the_general_path`, and
+counted wrapping they read as the number its low digits make; main's
+`u32` passes it, its 2^32 digits no unit test's to hold. The general path
+counts the digits' shift of the power from 0 and adds the exponent once,
+checked (`a_power_past_an_i64_is_a_number_past_the_range`): counted on
+from the exponent, an `i64` was passed only by a text of 2^62 digits,
+which `isize::MAX` does not rule out, and main's test build panicked at
+the count's step, `lead`'s sum and `-e10`. Rewritten, with no sum: `lead`
+compared with the digits' bounds rather than summed, `-e10` tested in
+place (`DIVIDED..0`), and `exact` handed the power past the number's first
+digit, which `convert` has bounded, rather than the exponent less the
+fraction's length and the digits dropped past 800, which no type bounds.
+
+Its cost was the question: every component of a vector written as JSON or
+as a literal comes through `clinger`. Built for release with main's two
+files and with these (`cargo rustc -p fennec-core --release --lib
+--target <t> -- --emit asm`, and fennec-ql's, labels, registers, stack
+slots and symbols' hashes blanked), fennec-core differs on x86_64 and
+aarch64 in five functions of the numbers and fennec-ql in two, each where
+`clinger` or `convert` is inlined, and every other function of both is
+main's but `tz.rs`'s (below). A fraction's digit is an instruction
+cheaper, its power's decrement gone (the loop of 18 instructions on
+x86_64 and 13 on aarch64 is 17 and 12), and a number with a fraction
+takes its places in about one more: on x86_64 a vector's component of 8
+fraction digits is 7 fewer. `json::numbers`, the vector's reader, is 7
+and 4 instructions shorter, `parse_exact_at` 9 and 4, the lexer's
+`numbers_at` 5 and 2, `read` 10 and 14 (the general path, its checked add
+an `add` and a `jo` a number on x86_64), `parse_exact` 1 longer and 2
+shorter, `exact`, cold, 4 longer and 4 shorter, `divided` laid out anew.
+No microbenchmark of the reader's own was there: a scratch program reading
+a vector of 1 536 floats as JSON (`json::parse`) and as a statement's
+literal (`lexer::tokenize_vectors`), 400 reads a round, the median of 15
+rounds, 20 runs a side alternating (aarch64, the load about 2), read it as
+`f32`s write it, 9 digits, in 23 608 ns against 23 412 (+0.8%) and 26 304
+against 26 208 (+0.4%), and as JavaScript writes `f64`s, 17 digits, in
+51 111 against 51 914 (-1.5%) and 56 813 against 57 041 (-0.4%). Those
+are a build's layout as much as its code: two builds of this `num.rs`
+whose `tz.rs` differed in `YEARS` alone read the `f32`s 0.3% faster than
+main's and 1.0% slower.
+
+`tz.rs` denies the lint at its top: natively its table is built in, but
+the browser module is handed it by the page (`add_chunk`), and the zone's
+clock is worked out from what it read. 35 bounded -- the header's places,
+counts of a byte each laid end to end, a name's place past what `at`
+found, a month's days, a time's year -- and 3 checked. A rule's start and
+each transition, seconds a varint holds times 1 000 on from the header's
+`kept`, are checked: past an `i64` the entry is no zone, as one whose
+bytes run past the table is (`a_zone_whose_times_pass_an_i64_is_no_zone`),
+where main's test build panicked and its release build wrapped them -- a
+rule 2^62 seconds on from 1970 read as from 1970, the second of two
+transitions 9e15 seconds apart as 14 million years before 1970 -- and read
+the zone's times by them. The names' count is read before the place past it, which on wasm32
+wrapped for a names offset two short of `u32::MAX` before the count's read
+refused it. And a rule's change for a year at an end of time is past an
+`i64` of milliseconds -- the last change of 292 278 994 is after
+`i64::MAX` -- where main's test build panicked at the instant's sum for
+every time within a year of either end; its release build wrapped the
+change to near the other end, where it read as past every time too, so
+its answers were these (main's code under this tree's tests, built for
+release, fails `a_zone_whose_times_pass_an_i64_is_no_zone` alone). The
+instant is `PAST` there,
+`i64::MIN`, the mark of no change `Rules::rule_changes` keeps, which no
+change is, each a whole second, and `Rule::offset_at` reads it as either
+end's: the year's other change decides alone
+(`a_rule_s_changes_past_an_end_of_time_are_past_every_time`, a northern
+and a southern rule at both ends, Berlin's and Sydney's at the last). A
+year within 2^28 of year 0 sums in an `i64` as main did, a `const`
+assertion holding its days to the sum's bound, and past it `far` sums in
+an `i128`, exactly: checked a step at a time, a change whose day's
+midnight is past an end but whose time brings it back was `PAST`
+(`an_instant_is_past_an_end_exactly_where_an_i64_ends`). The first shape
+was an `Option` worked out in an `i128` for every year, and made Berlin's
+offset at a time in no order, a piece worked out for nearly each, 6.8%
+dearer (231.9 ns against 217.1, aarch64): the product and the `i128`'s
+test after the loop where main folded the product into it, about 5%, and a test
+and a branch wherever a change is read (`rule_changes` 23 instructions
+longer on both, `Zone::piece` 15 and 14). As it is, `When::instant` alone
+differs on the clock's path, 11 and 3 instructions longer for the year's
+test (`far` 25 and 18 more, cold), and the offset takes 218.1 ns against
+217.0 (+0.5%), within the 1% a layout moves. A transition's seconds are
+held to a thousandth of an `i64` by a guard and the add checked: a
+`checked_mul` was a 128-bit product in the browser module, 38 bytes more.
+The browser module (`cargo build -p fennec-wasm --target
+wasm32-unknown-unknown --profile wasm`, as `make wasm`) is 878 259 bytes
+against main's 878 103, `gzip -9` +48 and `brotli -q 11` +111: `far` 129
+bytes, `zone_of` 56 and `When::instant` 38 more, `read` 59 and `exact` 18
+fewer (`clinger` is native alone). Left: the zone table has no fuzz
+target, the native one built in and the browser's fetched from the page's
+own server, as `tools/tz/gen.py` wrote it.
 
 The graph record's reader, the times file and a sparse vector's text took
 their deny in a pull request of their own (84 sites). In `vector.rs` each

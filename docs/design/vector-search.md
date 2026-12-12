@@ -222,7 +222,11 @@ PostgreSQL's `float8in` (both ways "out of range for type double
 precision"), where JavaScript's and Python's readers give an infinity or
 0. An exponent is
 read whole to 2^40, where it was cut at 100 000: `0.` and a million zeros
-then `1e1000001` -- 1 -- read as an infinity. A float a file holds is its
+then `1e1000001` -- 1 -- read as an infinity. Nor do a number's digits
+wrap a count: natively `[0.`, 2^32 + 4 zeros and `1]` read as `[1e-5]`,
+`clinger` counting a fraction's digits down in an `i32`; a fraction of
+more than 2^14 digits is the general path's now, which refuses that one as
+below a float's range ([conventions.md](conventions.md#arithmetic)). A float a file holds is its
 `f64`: an infinity an earlier build read from `1e400`, or one an import or
 a Rust caller put, opens, reads and is found as it did, JSON writing it
 `null` (`a_float_past_its_range_is_refused_naming_it`). A named
