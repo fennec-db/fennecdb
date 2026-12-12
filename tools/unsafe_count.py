@@ -12,10 +12,12 @@ saying what the code is for; a crate that holds none forbids it
 `unsafe` anywhere else fails to compile -- where a build compiles it. The
 compiler sees only the code its `cfg` keeps, and no build CI makes keeps
 every one: so this reads every file, whatever its `cfg`, and refuses an
-unsafe block, `unsafe fn` or `unsafe impl` of a crate's library or
-binaries that no allow reaches -- one around it, or the file's own
-`#![allow(unsafe_code)]` -- as a build for an Android phone or Windows'
-release would.
+unsafe block, `unsafe fn`, `unsafe impl` or export (`#[no_mangle]`,
+`#[export_name]`) of a crate's library or binaries that no allow reaches
+-- one around it, or the file's own `#![allow(unsafe_code)]` -- as a build
+for an Android phone or Windows' release would. An allow's comment says
+what its unsafe code is for, which a `// SAFETY:` paragraph beside it,
+saying why the code is sound, does not.
 
 And it counts them, crate by crate, tests and examples included, and holds
 the count to `COUNTS`: a pull request that adds one, or a place that allows
@@ -38,56 +40,85 @@ import lints_check  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# Each crate's unsafe blocks, `unsafe fn`s and `unsafe impl`s in every `.rs`
-# file under crates/<crate>/ -- its library, binaries, unit and integration
-# tests and examples -- and the attributes that allow unsafe code in it. A
-# change to any of them changes its row.
+# Each crate's unsafe blocks, `unsafe fn`s, `unsafe impl`s and exports
+# (`#[no_mangle]` and `#[export_name]`, `unsafe(..)` or not: unsafe code
+# to the lint, with no `unsafe` written) in every `.rs` file under
+# crates/<crate>/ -- its library, binaries, unit and integration tests and
+# examples -- and the attributes that allow unsafe code in it. A change to
+# any of them changes its row.
 COUNTS = {
-    # crate: (blocks, fns, impls, allows)
-    "fennec-abi": (8, 0, 0, 2),
-    "fennec-bench": (3, 0, 0, 3),
-    "fennec-cli": (11, 0, 0, 2),
-    "fennec-core": (118, 18, 12, 34),
-    "fennec-ffi": (139, 33, 0, 1),
-    "fennec-fuzz": (19, 8, 1, 5),
-    "fennec-http": (75, 20, 4, 17),
-    "fennec-import": (6, 4, 1, 2),
-    "fennec-ql": (0, 0, 0, 0),
-    "fennec-server": (23, 0, 0, 3),
-    "fennec-shard": (22, 7, 1, 6),
-    "fennec-tls": (0, 0, 0, 0),
-    "fennec-wasm": (27, 7, 0, 1),
-    "fennec-wire": (5, 0, 0, 2),
+    # crate: (blocks, fns, impls, exports, allows)
+    "fennec-abi": (8, 0, 0, 0, 2),
+    "fennec-bench": (3, 0, 0, 0, 3),
+    "fennec-cli": (11, 0, 0, 0, 2),
+    "fennec-core": (118, 18, 12, 0, 34),
+    "fennec-ffi": (139, 33, 0, 25, 1),
+    "fennec-fuzz": (19, 8, 1, 4, 5),
+    "fennec-http": (75, 20, 4, 0, 17),
+    "fennec-import": (6, 4, 1, 0, 2),
+    "fennec-ql": (0, 0, 0, 0, 0),
+    "fennec-server": (23, 0, 0, 0, 3),
+    "fennec-shard": (22, 7, 1, 0, 6),
+    "fennec-tls": (0, 0, 0, 0, 0),
+    "fennec-wasm": (27, 7, 0, 21, 1),
+    "fennec-wire": (5, 0, 0, 0, 2),
 }
 
 # The crates whose root module is a C ABI -- `#[no_mangle]` exports that
 # read the pointers their caller hands them, which the lint refuses too --
-# and so allows unsafe code at its root: the only roots that do.
+# and so allows unsafe code at its root: the only roots that do. Their
+# exports are counted all the same, so a new one changes their row.
 ABI = {"fennec-ffi", "fennec-wasm"}
 
-KINDS = ("blocks", "fns", "impls", "allows")
+KINDS = ("blocks", "fns", "impls", "exports", "allows")
+# The kinds that are unsafe code, which an allow must reach; `allows` is
+# the places that let it be.
+SITES = KINDS[:-1]
 # After `unsafe`: an `fn` declared, its ABI between them or not; an `fn(`
 # with no name is a function pointer's type, which is no unsafe code.
 FN = re.compile(r'\s*(?:extern\s*(?:"[^"]*"\s*)?)?fn\s+[A-Za-z_$]')
 FN_TYPE = re.compile(r'\s*(?:extern\s*(?:"[^"]*"\s*)?)?fn\s*\(')
 LINT_ATTR = re.compile(r"#\s*(!?)\s*\[\s*(allow|deny|forbid|warn)\s*\(([^)\]]*)\)\s*\]")
+# An attribute, outer or inner, to its `[`; and in one, the names the lint
+# refuses with no `unsafe` written: an export, which counts, and a
+# `#[link_section]`, a kind with no column yet. Read as a word anywhere in
+# the attribute, so `cfg_attr(.., no_mangle)` and `unsafe(no_mangle)` are
+# one too, and `no_mangle_generic_items` is not.
+ATTR = re.compile(r"#\s*!?\s*\[")
+EXPORT = re.compile(r"(?<![A-Za-z0-9_])(no_mangle|export_name|link_section)(?![A-Za-z0-9_])")
+# `#[unsafe(no_mangle)]`'s `unsafe`, which is the attribute's, read there.
+UNSAFE_ATTR = re.compile(r"\s*\(\s*(?:no_mangle|export_name|link_section)(?![A-Za-z0-9_])")
+GLOBAL_ASM = re.compile(r"(?<![A-Za-z0-9_])global_asm\s*!")
 
 
 def sites(code):
-    """`(pos, kind)` for each unsafe block, `unsafe fn` and `unsafe impl` of
-    masked `code`, and `(pos, None)` for an `unsafe` that is none of them
-    nor a function pointer's type: a kind the table has no column for."""
+    """`(pos, kind)` for each unsafe block, `unsafe fn`, `unsafe impl` and
+    export of masked `code`, in order, and `(pos, None)` for an `unsafe`
+    that is none of them nor a function pointer's type, a `#[link_section]`
+    or a `global_asm!`: a kind the table has no column for."""
+    out = []
     for m in lints_check.UNSAFE.finditer(code):
         rest = code[m.end():]
         bare = rest.lstrip()
         if bare.startswith("{"):
-            yield m.start(), "blocks"
+            out.append((m.start(), "blocks"))
         elif re.match(r"impl\b", bare):
-            yield m.start(), "impls"
+            out.append((m.start(), "impls"))
         elif FN.match(rest):
-            yield m.start(), "fns"
-        elif not FN_TYPE.match(rest):
-            yield m.start(), None
+            out.append((m.start(), "fns"))
+        elif not FN_TYPE.match(rest) and not UNSAFE_ATTR.match(rest):
+            out.append((m.start(), None))
+    for m in ATTR.finditer(code):
+        depth, k = 0, m.end() - 1
+        while k < len(code):
+            depth += {"[": 1, "]": -1}.get(code[k], 0)
+            if depth == 0:
+                break
+            k += 1
+        for name in EXPORT.finditer(code, m.end(), k):
+            out.append((m.start(), None if name.group(1) == "link_section" else "exports"))
+    out.extend((m.start(), None) for m in GLOBAL_ASM.finditer(code))
+    return sorted(out)
 
 
 def braces(code):
@@ -137,15 +168,42 @@ def depth_at(pairs, pos):
     return best
 
 
+def what_for(said):
+    """What an allow's `//` comment says its unsafe code is for, from the
+    texts of its lines, `said`: every line but a SAFETY paragraph's -- from
+    a line saying `SAFETY:` (`lints_check.SAFETY`, clippy's reading) to an
+    empty line or the last -- joined; None when nothing else is said. A
+    SAFETY paragraph says why the code is sound, and clippy reads it right
+    above an `unsafe impl`'s attributes, so an allow there has it between
+    its saying and itself (`times.rs`'s `Map`)."""
+    out, safety = [], False
+    for text in said:
+        if lints_check.SAFETY.search(text):
+            safety = True
+        elif not text:
+            safety = False
+        if text and not safety:
+            out.append(text)
+    return " ".join(out) or None
+
+
 def allows(src):
     """`(line, scope, comment, problem)` for each attribute allowing unsafe
-    code in `src`: the span of masked code it reaches, the comment beside
-    it, and what is wrong with it, if anything."""
+    code in `src`: the span of masked code it reaches, what the comment
+    beside it says the code is for, and what is wrong with it, if anything."""
     code, comments = lints_check.mask(src)
     pairs = braces(code)
     starts = [0] + [m.end() for m in re.finditer("\n", src)]
-    lines = src.split("\n")
     out = []
+
+    def said(at):
+        """The text of line `at`'s `//` comment, if the line is that alone."""
+        a, b = starts[at], starts[at + 1] if at + 1 < len(starts) else len(src)
+        text = comments[a:b].strip()
+        if code[a:b].strip() or not text.startswith("//") or text.startswith(("///", "//!")):
+            return None
+        return text[2:].strip()
+
     for start, end, inner, level in lint_attrs(code):
         if level != "allow":
             continue
@@ -165,18 +223,24 @@ def allows(src):
                     j += 1
                 k = j + 1
             close, named_mod = item_end(code, pairs, k)
-            scope = (start, close)
+            # From the item's first attribute: an allow reaches an export
+            # written above it as well as below.
+            scope = (lints_check.attributes_before(code, start), close)
             if named_mod:
                 problem = "allows unsafe code in a module declared by name: write `#![allow(unsafe_code)]` in its file"
         trailing = comments[end:starts[line + 1] if line + 1 < len(starts) else len(src)].strip()
-        above = lines[line - 1].strip() if line > 0 else ""
-        if trailing.startswith("//"):
-            comment = trailing[2:].strip()
-        elif above.startswith("//") and not above.startswith(("///", "//!")):
-            comment = above[2:].strip()
-        else:
-            comment = None
-            problem = problem or "has no `//` comment on the line above it saying what the unsafe code is for"
+        comment = what_for([trailing[2:].strip()]) if trailing.startswith("//") else None
+        if comment is None:
+            run, at = [], line - 1
+            while at >= 0 and (text := said(at)) is not None:
+                run.insert(0, text)
+                at -= 1
+            comment = what_for(run)
+        if comment is None:
+            problem = problem or (
+                "has no `//` comment on the lines above it saying what the unsafe code is for"
+                + (", only a SAFETY one saying why it is sound" if run or trailing.startswith("//") else "")
+            )
         out.append((line + 1, scope, comment, problem))
     return out
 
@@ -218,7 +282,7 @@ def check(files, counts, abi):
         crate = path.split("/")[1]
         src = files[path]
         row = totals.setdefault(crate, dict.fromkeys(KINDS, 0))
-        if "unsafe" not in src:
+        if not any(w in src for w in ("unsafe", "no_mangle", "export_name", "link_section", "global_asm")):
             continue
         code, _ = lints_check.mask(src)
         starts = [0] + [m.end() for m in re.finditer("\n", src)]
@@ -231,7 +295,7 @@ def check(files, counts, abi):
             line = lints_check.line_of(starts, pos) + 1
             if kind is None:
                 problems.append(
-                    f"{path}:{line}: an `unsafe` that is no block, fn or impl: "
+                    f"{path}:{line}: unsafe code that is no block, fn, impl or export: "
                     "tools/unsafe_count.py counts no such kind yet"
                 )
                 continue
@@ -249,10 +313,12 @@ def check(files, counts, abi):
         want = counts.get(crate)
         if want is None:
             problems.append(f"tools/unsafe_count.py: COUNTS has no row for {crate}, which holds {have}")
+        elif len(want) != len(KINDS):
+            problems.append(f"tools/unsafe_count.py: {crate}'s row has {len(want)} columns, not one for each of {KINDS}")
         elif have != tuple(want):
             said = ", ".join(f"{k} {w} -> {h}" for k, w, h in zip(KINDS, want, have) if w != h)
             problems.append(f"tools/unsafe_count.py: {crate}'s row is {tuple(want)}, its sources hold {have} ({said})")
-        none = want is not None and not any(want[:3])
+        none = want is not None and not any(want[: len(SITES)])
         for r in roots(files, crate):
             code, _ = lints_check.mask(files[r])
             pairs = braces(code)
@@ -294,9 +360,9 @@ def main(argv) -> int:
     if not problems:
         sums = {k: sum(r[k] for r in totals.values()) for k in KINDS}
         print(
-            f"{len(COUNTS)} crates: {sums['blocks']} unsafe blocks, {sums['fns']} unsafe fns and "
-            f"{sums['impls']} unsafe impls, each where one of {sums['allows']} allows reaches it, "
-            "as COUNTS has them"
+            f"{len(COUNTS)} crates: {sums['blocks']} unsafe blocks, {sums['fns']} unsafe fns, "
+            f"{sums['impls']} unsafe impls and {sums['exports']} exports, each where one of "
+            f"{sums['allows']} allows reaches it, as COUNTS has them"
         )
     return 1 if problems else 0
 
