@@ -90,7 +90,15 @@ holds with no file there yet -- a shell's open the moment before it makes
 its file -- was 500 "open in another process" under #782's look.
 `a_promotion_of_a_name_never_held_leaves_no_lock_file` holds the node's
 directory byte for byte across promotions of a name never held, of a
-deleted tenant's (its lock file there) and of one whose lock is held. A
+deleted tenant's (its lock file there) and of one whose lock is held.
+`fennec backup`, `restore` -- a tenant's in `restore --tenants` too -- and
+`import` into a name with nothing at it ask their source the same way,
+before the lock ([engine.md](engine.md#single-writer), *What a lock file is
+left beside*). An install cannot: the lock holds `<t>.fennec.importing`
+from its first byte against another process's install of the name and a
+node's sweep as it starts, and what refuses an image is found as it is
+taken, so an install refused there keeps the lock file it made, the name's
+for the next try. A
 router's move to such a target fails --
 "`n2` holds a file of `acme` this router did not leave there" where the
 install finished a swap, the node's refusal where it did not -- and the
