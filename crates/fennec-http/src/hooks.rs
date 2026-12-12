@@ -1919,9 +1919,15 @@ mod tests {
     /// the file gave (`crypto::freed`).
     #[test]
     fn a_hooks_secret_file_is_wiped_once_its_key_is_made() {
+        // A secret of this case's own: the cases run at once, and a look
+        // finds a block another lets go as well.
+        let secret = format!(
+            "whsec_{}",
+            crate::crypto::b64_encode(b"a hook's secret file, its own text")
+        );
         let stand_in = HmacKey::new(b"stand-in");
-        let file = |_: &str| Ok(STANDARD_SECRET.as_bytes().to_vec());
-        let found = crate::crypto::freed::holding(STANDARD_SECRET.as_bytes(), || {
+        let file = |_: &str| Ok(secret.as_bytes().to_vec());
+        let found = crate::crypto::freed::holding(secret.as_bytes(), || {
             let words = ["h", "standard", "/run/secret"];
             drop(hook_of(&words, &[], &file, CEILING, &stand_in, false).unwrap());
         });
@@ -1933,10 +1939,11 @@ mod tests {
     /// go as the hook is made holds the decoded key (`crypto::freed`).
     #[test]
     fn a_hooks_whsec_key_is_wiped_once_its_mac_key_is_made() {
+        const KEY: &[u8] = b"a standard hook's own key, decoded";
+        let secret = format!("whsec_{}", crate::crypto::b64_encode(KEY));
         let stand_in = HmacKey::new(b"stand-in");
-        let decoded = b64_decode(&STANDARD_SECRET["whsec_".len()..]).unwrap();
-        let file = |_: &str| Ok(STANDARD_SECRET.as_bytes().to_vec());
-        let found = crate::crypto::freed::holding(&decoded, || {
+        let file = |_: &str| Ok(secret.as_bytes().to_vec());
+        let found = crate::crypto::freed::holding(KEY, || {
             let words = ["h", "standard", "/run/secret"];
             drop(hook_of(&words, &[], &file, CEILING, &stand_in, false).unwrap());
         });

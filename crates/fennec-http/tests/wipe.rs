@@ -370,21 +370,22 @@ impl Drop for Scratch {
 /// once the key is read from it (`Key::from_file`).
 #[test]
 fn no_block_a_key_files_read_lets_go_holds_its_text() {
-    let file = Scratch::new("key", &format!("{HEX}\n"));
+    // A key of this case's own: the cases run at once, and a look finds a
+    // block another lets go as well.
+    const KEY: &str = "3b9e0f6a27c4d1588e2f7a0c49b63d15f08a7e2c6b91d4035e7f1a2c8d64b09e";
+    let file = Scratch::new("key", &format!("{KEY}\n"));
     let mut key = None;
-    let found = holding(HEX.as_bytes(), || key = Key::from_file(file.path()).ok());
+    let found = holding(KEY.as_bytes(), || key = Key::from_file(file.path()).ok());
     assert!(key.is_some(), "the key file was read");
     assert_eq!(found, 0, "a block let go holding the key file's text");
 }
 
-/// An HS256 key of a JWKS file, and the one a rotation puts in its place.
-const JWK: &[u8; 40] = b"an HS256 key of forty bytes, a JWK's `k`";
-const ROTATED: &[u8; 40] = b"the key a rotation put in, forty bytes..";
-
 /// A JWKS file of the one HS256 key `key`, and its `k` as the file writes
 /// it and as it is parsed: the file escapes its first digit, so that a
-/// look for either finds the file's text or the parsed text alone.
-fn jwks(key: &[u8]) -> (String, String, String) {
+/// look for either finds the file's text or the parsed text alone. Each
+/// case has a key of its own: the cases run at once, and a look finds a
+/// block another lets go as well.
+fn jwks(key: &[u8; 40]) -> (String, String, String) {
     let k = b64url_encode(key);
     let written = format!("\\u{:04x}{}", k.as_bytes()[0], &k[1..]);
     let file = format!(r#"{{"keys":[{{"kty":"oct","alg":"HS256","kid":"one","k":"{written}"}}]}}"#);
@@ -395,7 +396,7 @@ fn jwks(key: &[u8]) -> (String, String, String) {
 /// (`Access::from_jwks`).
 #[test]
 fn no_block_a_jwks_files_read_lets_go_holds_its_text() {
-    let (text, written, _) = jwks(JWK);
+    let (text, written, _) = jwks(b"a JWKS file's own key, its text sought..");
     let file = Scratch::new("jwks-text", &text);
     let mut access = None;
     let found = holding(written.as_bytes(), || {
@@ -409,7 +410,7 @@ fn no_block_a_jwks_files_read_lets_go_holds_its_text() {
 /// its keys are read.
 #[test]
 fn no_block_a_jwks_files_read_lets_go_holds_its_k_as_parsed() {
-    let (text, _, k) = jwks(JWK);
+    let (text, _, k) = jwks(b"a JWKS file's own key, its `k` parsed...");
     let file = Scratch::new("jwks-parsed", &text);
     let mut access = None;
     let found = holding(k.as_bytes(), || {
@@ -423,10 +424,11 @@ fn no_block_a_jwks_files_read_lets_go_holds_its_k_as_parsed() {
 /// the key is made of them: the key holds its padded blocks hashed.
 #[test]
 fn no_block_a_jwks_files_read_lets_go_holds_its_key_decoded() {
-    let (text, _, _) = jwks(JWK);
+    const KEY: &[u8; 40] = b"a JWKS file's own key, its bytes sought.";
+    let (text, _, _) = jwks(KEY);
     let file = Scratch::new("jwks-key", &text);
     let mut access = None;
-    let found = holding(JWK, || access = Access::from_jwks(file.path(), "").ok());
+    let found = holding(KEY, || access = Access::from_jwks(file.path(), "").ok());
     assert!(access.is_some(), "the JWKS file was read");
     assert_eq!(found, 0, "a block let go holding the key's bytes");
 }
@@ -435,7 +437,8 @@ fn no_block_a_jwks_files_read_lets_go_holds_its_key_decoded() {
 /// wiped once the new keys are read, as at the first read.
 #[test]
 fn no_block_a_jwks_files_read_again_lets_go_holds_its_text() {
-    let (text, _, _) = jwks(JWK);
+    const ROTATED: &[u8; 40] = b"the key a rotation put in, forty bytes..";
+    let (text, _, _) = jwks(b"a JWKS file's own key, before rotation..");
     let file = Scratch::new("jwks-again", &text);
     let access = Access::from_jwks(file.path(), "").unwrap();
     // The keys rotated: the file written again, modified at a time of its
