@@ -1903,8 +1903,8 @@ byte for byte the same from a checkout at any path under any `CARGO_HOME`
 builds in (below): a user rebuilds them and holds them to `SHA256SUMS`
 (the install page's recipe, `site/content/docs/install.html#rebuilding`),
 where before the checksums and the attestations said only who built what.
-The Windows zips are linked to be the same (`/Brepro`, below) and held to
-it the same way. Every release's targets are built again on other runners,
+The Windows zips are the same bytes too (`/Brepro`, below), the PDBs
+beside them not. Every release's targets are built again on other runners,
 from another path under another `CARGO_HOME`, and held to the release's
 own files before its draft (`reproducible.yml`, `release.yml`'s
 `reproduced`). Every other archive a release builds is packed the same
@@ -2005,7 +2005,8 @@ inspect the binary" (`man ld`). So a Mac release build's link takes `-S`,
 `-Clink-arg=-Wl,-S`), and `tools/symbols.sh` fails a build whose binary
 holds an `N_OSO`. What it costs is in the symbols alone: of the map's
 objects, only compiler_builtins' were still there once rustc had linked
-(its own are deleted; the 21 `dsymutil` warnings a binary), so the dSYM
+(its own are deleted: 21 `dsymutil` warnings a binary on arm64, 27 on
+x86_64), so the dSYM
 loses their three compile units of line tables and keeps the symbol table,
 through which `atos` still names `fennec_server::main`'s address
 (`0x100015bc0`, `_RNvCskFF6oLlf0d9_13fennec_server4main`; the stripped
@@ -2031,7 +2032,19 @@ Chen, *The Old New Thing*, 2024-08-15). Microsoft's own linker
 reference documents no `/Brepro`: the flag is read from those, not from
 Microsoft's documentation. A Windows release build's link takes it
 (`-Clink-arg=/Brepro`, the same `--target`); the executables keep their
-CodeView record, its GUID and age naming the PDB beside them. The PDBs are
+CodeView record, its GUID and age naming the PDB beside them. Built so
+on two runners from two checkouts under two `CARGO_HOME`s (run
+49003637919), each zip was one file, `x86_64` 6 754 022 bytes and `aarch64`
+6 366 254: in `fennec-server.exe` the COFF header's time and every debug
+entry's (CodeView, VC feature, POGO and the REPRO entry `/Brepro` adds) is
+`0xcb0dd8c9`, no time of the link, and the CodeView GUID is the first 16
+bytes of the REPRO entry's hash, age 1 -- the GUID a hash of the binary too,
+no longer a new one each link. What it costs: the REPRO entry, 28 bytes of
+directory and 36 of hash. x86_64's executables are the sizes of main's at
+b530e60e (its merge group's `windows (release zip)`: 4 715 520 and
+9 751 552 bytes), `aarch64`'s `fennec-server.exe` too (8 530 432), and its
+`fennec.exe` one 512-byte file-alignment block longer (4 120 576 against
+4 120 064); the zips are 156 and 112 bytes longer packed. The PDBs are
 not held the same: they hold the objects' absolute paths and those of
 the NATVIS files rustc names in the sysroot, and the GUID was a new one at
 every link before this ([above](#what-moved-the-measurements)).
@@ -2123,9 +2136,10 @@ it, nor in the merge queue. A release calls it with its tag (`again`):
 there the release's own builds are `here`, so only `elsewhere` runs,
 beside them, and `reproduced` holds its files to the release's
 (`dist-*`) before `publish` drafts anything, as `sizes` and `audit` stop a
-release. Ten builds a run, about two and a half hours of runners, two of
-them macOS and two the arm Windows runner; five at a release. A tag from
-before the workflow is built again by none and held to nothing. A runner
+release. Ten builds a run: its first, on this change (run 49003637919),
+took 41 minutes of runners, each Linux and Windows build 113 to 205 s and
+the Mac's, both targets in one job, 451 and 705 s; five at a release. A
+tag from before the workflow is built again by none and held to nothing. A runner
 image rolled out between the two builds with another Xcode or MSVC would
 fail it: a Mac build's log names its linker and SDK.
 
@@ -2199,10 +2213,18 @@ each of the four was one file (`cmp`), the UUIDs and the CDHashes one
 (`dwarfdump --uuid`, `codesign -dvvv`): the binaries the sizes they were,
 the tarball 6 108 302 bytes, the symbols' archive 254 072, 1 960 under the
 one before; and `x86_64-apple-darwin`'s, cross-compiled as the release
-builds it, the same -- `fennec` 4 594 480 bytes, `fennec-server` 7 925 656,
-the tarball 6 559 953, the symbols 201 632, each one file, unsigned as
-ld64 leaves an Intel binary. The builds took 105 to 503 s each under other
-builds' load (5 to 28): no time is read from them.
+builds it, the same -- `fennec` 4 594 480 bytes and `fennec-server` 7 925 656, the
+sizes they were, the tarball 6 559 953, the symbols 201 632 (200 724
+before: the dSYMs 6 860 bytes smaller unpacked, xz's 908 larger packed),
+each one file, unsigned as ld64 leaves an Intel binary. The builds took
+105 to 503 s each under other builds' load (5 to 71): no time is read from
+them. On GitHub's runners (`macos-latest`, ld-1267, SDK 26.5) the two
+runners' `here` and `elsewhere` were one file each too, other bytes than
+this Mac's by the SDK and the linker the binaries record: the
+`aarch64` tarball 6 108 511 bytes, its symbols 253 896, `x86_64`'s
+6 565 789 and 199 144; and both Linux targets' tarballs and symbols
+(6 911 840 and 1 280 708 bytes, 6 453 464 and 1 194 700) were one file
+from two runners as from two checkouts.
 
 **What is not yet.** The Windows PDBs, in the zips' symbols' archives:
 the link writes paths and its command line into them (above). The image:
