@@ -22,7 +22,8 @@ resolved to the newest version it admits, as a consumer's `pub get` would.
     python3 tools/osv_check.py --npm-manifest FILE     # a package.json as a user's install resolves it, to stdout
     python3 tools/osv_check.py --npm-audit FILE [DIR]  # `npm audit --json` of that manifest's tree, DIR's package: the gate
     python3 tools/osv_check.py --npm-audit-dev FILE [DIR]  # `npm audit --json` of DIR's own lockfile: counted, fails nothing
-    ... --summary FILE                             # with either: the lines appended to FILE too (a job's summary)
+    python3 tools/osv_check.py --npm-unresolved FILE [DIR]  # `npm install --json` that failed on that manifest: the gate's not-audited line
+    ... --summary FILE                             # with any of the three: the lines appended to FILE too (a job's summary)
     python3 tools/osv_check.py --govulncheck FILE  # `govulncheck -format json` output
     python3 tools/osv_check.py --nuget FILE        # `dotnet list package --vulnerable` text
 """
@@ -181,6 +182,33 @@ def npm_user_manifest(package):
     return {k: package[k] for k in NPM_USER_KEYS if k in package}
 
 
+def npm_said(report):
+    """npm's own failure as it writes it in JSON beside its exit, `npm audit`
+    always and `npm install` under `--json` -- `{"error": {"code",
+    "summary", "detail"}}`, or a `message` -- as one line: its code and
+    summary, the detail being the advice of several lines npm prints to the
+    log anyway. Empty where it wrote none."""
+    if not isinstance(report, dict):
+        return ""
+    err = report.get("error") if isinstance(report.get("error"), dict) else {}
+    return " ".join(" ".join(str(x) for x in (err.get("code"), err.get("summary"), report.get("message")) if x).split())
+
+
+def npm_unresolved(path, where):
+    """The gate's line for a package whose tree npm could not resolve:
+    `npm install --package-lock-only --json` exited non-zero over
+    --npm-manifest's output -- the registry did not answer, a peer's range
+    admits no version, two ranges conflict -- and wrote its reason to `path`.
+    Nothing was audited, so the line fails the gate; the step reads the
+    next package before it does."""
+    try:
+        with open(path) as f:
+            said = npm_said(json.load(f))
+    except (OSError, ValueError):
+        said = ""
+    return f"npm {where}: not audited: npm could not resolve what a user installs: {said or f'it wrote no error as JSON to {path}; its own lines are above'}"
+
+
 def npm_audited(report):
     """(packages below the root, those of them dev, those of them peer) by an
     `npm audit --json` report's own count. Raises on anything that is not a
@@ -192,9 +220,7 @@ def npm_audited(report):
     if not isinstance(report, dict):
         raise AuditError("npm audit wrote no report")
     if "error" in report or report.get("auditReportVersion") != 2:
-        err = report.get("error") if isinstance(report.get("error"), dict) else {}
-        said = " ".join(str(x) for x in (err.get("code"), err.get("summary"), report.get("message")) if x)
-        raise AuditError(f"npm audit wrote no report: {said or 'not an auditReportVersion 2'}")
+        raise AuditError(f"npm audit wrote no report: {npm_said(report) or 'not an auditReportVersion 2'}")
     meta = report.get("metadata")
     deps = meta.get("dependencies") if isinstance(meta, dict) else None
     if not isinstance(report.get("vulnerabilities"), dict) or not isinstance(deps, dict):
@@ -366,7 +392,7 @@ def main():
                 raise AuditError(f"{path} is no JSON")
             print(json.dumps(npm_user_manifest(package), indent=2))
             return 0
-        for mode in ("--npm-audit", "--npm-audit-dev"):
+        for mode in ("--npm-audit", "--npm-audit-dev", "--npm-unresolved"):
             if mode not in args:
                 continue
             # A green step says what it read, and the report records neither
@@ -383,6 +409,9 @@ def main():
                 del rest[at:at + 2]
             path, *where = rest[rest.index(mode) + 1:]
             where = where[0] if where else path
+            if mode == "--npm-unresolved":
+                say([npm_unresolved(path, where)], summary)
+                return 1
             dev = mode == "--npm-audit-dev"
             try:
                 try:

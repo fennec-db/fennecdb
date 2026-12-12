@@ -94,8 +94,11 @@ nothing reaches a registry before the notes have had a read.
    gh workflow run perf-release.yml --ref main -f base=vPREVIOUS
    ```
 
-   `base` (required) is the previous release's tag, `vX.Y.Z`, or
-   `vX.Y.Z-rc.N` for a candidate's; `head` (optional) names another branch, tag or
+   `base` (required) is the previous release's tag, `vX.Y.Z` (the one
+   `bash tools/release-bins.sh --tag latest` prints, never the nearest
+   tag below `main` the workflow's label run falls back to, which a
+   patch tagged from `release/X.Y` is not), or `vX.Y.Z-rc.N` for a
+   candidate's; `head` (optional) names another branch, tag or
    commit to measure, and is empty for the ref dispatched on: `main`,
    which is what a minor release (X.Y.0) tags. A patch is tagged from
    `release/X.Y` (step 3), so it names that branch, still dispatched on
@@ -156,7 +159,9 @@ nothing reaches a registry before the notes have had a read.
    the repository's root on a machine doing nothing else; `BASE=<the
    previous tag> CANDIDATE=HEAD FENNEC_BENCH_MACHINE=<the hardware's
    label, as m1-air>`, the label asked for by the run and its `--dry`
-   before anything starts), judged by `tools/bench_compare.py` at
+   before anything starts; `bash tools/release-bins.sh --tag latest`
+   prints the previous tag, the release `compat.yml` and `night-base.yml`
+   name by the same rule), judged by `tools/bench_compare.py` at
    three runs a side and no cell's median worse than the base's by more
    than the larger of the sides' spreads and 3%
    (docs/design/benchmarks.md#the-night). It is measured on the commit
@@ -445,6 +450,13 @@ nothing reaches a registry before the notes have had a read.
    - *A registry or OSV did not answer* (`not audited: npm audit wrote no
      report: ...`, NU1900, a Python traceback naming `urlopen`): the job
      fails, never passing what it could not read. Re-run it.
+   - *npm could not resolve what a user installs* (`npm <dir>: not
+     audited: npm could not resolve what a user installs: <code>
+     <summary>`, npm's own lines above it in the log; the other packages
+     are still read, and the step fails once they are): a network code
+     (`ECONNREFUSED`, `ETIMEDOUT`) is a registry that did not answer, re-run
+     it; `ETARGET` or `ERESOLVE` is a range no version, or no tree, satisfies,
+     which a user's install meets too: the range moves, as for an advisory.
    - *The dev line* (`npm <dir> dev: N packages of its lockfile audited
      (...), 1 advisory (1 high) in 3 packages; fails nothing`) stops
      nothing: a test runner's advisory reaches no user of the package.
@@ -551,6 +563,25 @@ nothing reaches a registry before the notes have had a read.
      registries; say so in its notes.
    - *The fix was released since* (the advisory is of the newest version
      a peer's range admitted): `gh run rerun <run> --failed`.
+
+   **The Go module is out before this audit.** It has no registry: it is
+   published by its tag, `integrations/go/vX.Y.Z`, which step 3's run
+   pushed before the draft, once `release.yml`'s audit had passed, and
+   which `go get` fetches from the repository from then on
+   (`proxy.golang.org` keeps a version once someone has fetched it). So
+   here `govulncheck`'s line can fail the audit -- a standard-library
+   advisory the module's code calls, published since the tag, the module
+   having no `require` -- and the five registries' jobs with it, as any
+   line does, but it cannot stop the module, and its tag is never moved.
+   The owner decides as above, for the module:
+   - *Accepted for now*: the entry and the two dispatches above, which
+     send the other registries this release's packages.
+   - *The module's code must move*: the next patch tag carries it,
+     `integrations/go/vX.Y.(Z+1)` beside `vX.Y.(Z+1)` (`make version` and
+     steps 1 to 6; for a minor that is not the newest, from `release/X.Y`,
+     as in [A security release](#a-security-release), step 5), and Go's
+     proxy answers `@latest` with the highest `integrations/go/v*` tag.
+     vX.Y.Z's module stays fetchable: the next version replaces it.
 5. Once the release is published and `packages.yml`'s run is done, attach the
    app: `gh workflow run desktop.yml --ref main -f release=vX.Y.Z`. A
    candidate has no app: `desktop.yml` takes `X.Y.Z` alone (its `app`,

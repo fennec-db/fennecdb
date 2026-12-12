@@ -117,6 +117,15 @@ jobs:
       # (`react`, `@langchain/core`) and so a dev edge there, its tree with
       # it -- 0 packages audited of all four. A high or critical advisory
       # outside the ignore list fails the step, after every package is read.
+      # So does a tree npm could not resolve -- the registry did not answer,
+      # a peer's range admits no version: its line is `not audited` with
+      # npm's code and summary, from the JSON `--json` makes npm write of its
+      # failure (`--npm-unresolved`; the rest of its words are in the log
+      # above), and the next package is read. Under `bash -e` the install
+      # alone ended the step at the first such package, with no line of the
+      # gate's and the packages after it unread. A manifest --npm-manifest
+      # refuses still ends it: that is the tree's own file, which
+      # test_osv_check.py holds to the tool on the change that writes it.
       #
       # The dev line, `$dev`: the package's own lockfile, dev dependencies
       # and all (one with none is audited from the one npm resolves for it).
@@ -139,9 +148,13 @@ jobs:
             dev="$RUNNER_TEMP/audit-$(basename "$d")-dev"
             mkdir -p "$user" "$dev"
             python3 -I workflow/tools/osv_check.py --npm-manifest "$d/package.json" > "$user/package.json"
-            (cd "$user" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null)
-            (cd "$user" && npm audit --json > audit.json || true)
-            python3 -I workflow/tools/osv_check.py --npm-audit "$user/audit.json" "$d" --summary "$GITHUB_STEP_SUMMARY" || failed=1
+            if (cd "$user" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund --json > install.json); then
+              (cd "$user" && npm audit --json > audit.json || true)
+              python3 -I workflow/tools/osv_check.py --npm-audit "$user/audit.json" "$d" --summary "$GITHUB_STEP_SUMMARY" || failed=1
+            else
+              failed=1
+              python3 -I workflow/tools/osv_check.py --npm-unresolved "$user/install.json" "$d" --summary "$GITHUB_STEP_SUMMARY" || true
+            fi
             cp "$d/package.json" "$dev/"
             if [ -f "$d/package-lock.json" ]; then cp "$d/package-lock.json" "$dev/"; fi
             (cd "$dev" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null && npm audit --json > audit.json || true)

@@ -4,7 +4,7 @@ commits, a `cargo`, a `docker` and benches that write a figure and end --
 through its pre-flight, the base's build alone (`--build-base`, which
 .github/workflows/night-base.yml runs, its path filter held to the files the
 script lays over the base and its step's own script run here as GitHub runs
-it, a toy `gh` answering), a run, a run started again, a side that fails, a
+it, tools/release-bins.sh naming its release and a toy `gh` answering), a run, a run started again, a side that fails, a
 stop in the middle, a unit that hangs, a dry run and each refusal.
 
     python3 tools/test_night_ab.py            the tests
@@ -359,15 +359,17 @@ TOYS = {
             '        cp "$TOY/dataset.zip" "$2"\n        shift\n        ;;\n    esac\n    shift\ndone\n',
     "npm": '#!/bin/sh\necho "$*" >>"$TOY/npm.log"\n',
     "node": '#!/bin/sh\nfor f in corpus.f32 corpus.ids queries.f32 queries.ids; do\n    echo toy >"$2/$f"\ndone\n',
-    # GitHub's answer to night-base.yml's one question, the newest release.
+    # GitHub's answer to night-base.yml's one question, asked through
+    # tools/release-bins.sh: its published releases, as `--json` lists them.
     "gh": '#!/bin/sh\necho "$*" >>"$TOY/gh.log"\nif [ -n "${TOY_GH_FAIL:-}" ]; then\n'
-          '    echo "gh: could not reach GitHub" >&2\n    exit 1\nfi\necho "${TOY_GH_LATEST:-v0}"\n',
+          '    echo "gh: could not reach GitHub" >&2\n    exit 1\nfi\nprintf \'%s\\n\' "${TOY_GH_RELEASES:-[]}"\n',
 }
 
 # What the toy repository holds: the script and what it reads of this tree
 # as they are, and a stand-in for each file it lays over an export.
 COPIED = (SCRIPT, os.path.join("crates", "fennec-bench", "ycsb", "env-check.sh"), "rust-toolchain.toml",
-          os.path.join("tools", "bench_record.py"), os.path.join("tools", "bench_compare.py"))
+          os.path.join("tools", "bench_record.py"), os.path.join("tools", "bench_compare.py"),
+          os.path.join("tools", "release-bins.sh"))
 STANDINS = ("Dockerfile", ".dockerignore", "tools/image-cargo.sh", "crates/fennec-bench/Cargo.toml",
             "crates/fennec-bench/src/record.rs", "crates/fennec-bench/src/http.rs",
             "crates/fennec-bench/src/bin/requests.rs", "crates/fennec-bench/src/bin/beir.rs",
@@ -409,6 +411,8 @@ class Night(unittest.TestCase):
         # The labels the tree's results take (site/build.py's MACHINES),
         # the toys' machine among them.
         self.write("site/build.py", 'MACHINES = {\n    "m": "the toys\' machine",\n}\n')
+        # The version tools/release-bins.sh holds the releases it names to.
+        self.write("Cargo.toml", '[workspace.package]\nversion = "0.0.1"\n')
         self.git("init", "-q")
         self.commit("the release before")
         self.git("tag", "v0")
@@ -762,7 +766,8 @@ class Night(unittest.TestCase):
         # does not build (its FAMILIES): the pre-flight's to find.
         images = {"Dockerfile", ".dockerignore", "tools/image-cargo.sh"}
         self.assertLessEqual(images, set(laid))
-        builds = [SCRIPT, os.path.join(os.path.dirname(SCRIPT), "env-check.sh"), os.path.relpath(WORKFLOW, REPO)]
+        builds = [SCRIPT, os.path.join(os.path.dirname(SCRIPT), "env-check.sh"), os.path.relpath(WORKFLOW, REPO),
+                  os.path.join("tools", "release-bins.sh")]
         for path in [f for f in laid if f not in images] + builds:
             self.assertTrue(any(matches(p, path) for p in paths),
                             f"{path} is laid over the night's base, or builds it, and no path of night-base.yml's "
@@ -827,7 +832,9 @@ class Night(unittest.TestCase):
 
     def test_the_jobs_step_ends_as_the_build_does_and_its_summary_says_what_failed(self):
         self.write("crates/fennec-bench/src/http.rs", "// the candidate's client\n")
-        status, out, summary = self.job_step(TOY_CARGO_FAIL_AT="base:requests")
+        # The release named as a dispatch names it (the next test holds the
+        # one release-bins.sh finds): `v0` is no X.Y.Z, which `latest` takes.
+        status, out, summary = self.job_step("v0", TOY_CARGO_FAIL_AT="base:requests")
         # The script's status through the pipe to `tee`, whose own is 0.
         self.assertEqual(status, 2, out)
         self.assertEqual(out.splitlines()[-1], "night-ab: END: the base does not build under this tree's files")
@@ -845,26 +852,38 @@ class Night(unittest.TestCase):
         self.assertIn(f"the base alone: v0 ({self.base[:8]}) does not build under this tree's files", summary[-3])
         self.assertEqual(summary[-2], "night-ab: END: the base does not build under this tree's files")
         # Green once it builds, by the same script.
-        status, out, summary = self.job_step()
+        status, out, summary = self.job_step("v0")
         self.assertEqual(status, 0, out)
         self.assertEqual(summary[-2], "night-ab: END: the base builds under this tree's files")
         self.assertEqual(len([line for line in summary if line.startswith("  ok  ")]), 3, summary)
         self.assertNotIn("MISSING", "\n".join(summary))
 
-    def test_the_jobs_step_builds_the_release_github_names_or_the_one_a_dispatch_does(self):
-        # A pull request names none: GitHub is asked once, for the newest.
-        status, out, summary = self.job_step()
+    def test_the_jobs_step_builds_compats_release_by_release_bins_or_the_one_a_dispatch_does(self):
+        # A pull request names none: tools/release-bins.sh asks GitHub once
+        # for the published releases and names the newest by version up to
+        # this tree's, compat.yml's rule -- not the one GitHub's Latest is on.
+        self.git("tag", "v0.0.0", "v0")
+        listed = '[{"tagName": "%s", "isDraft": false, "isPrerelease": false}, ' \
+                 '{"tagName": "v0.0.0", "isDraft": false, "isPrerelease": false, "isLatest": true}]'
+        status, out, summary = self.job_step(TOY_GH_RELEASES=listed % "v0.0.2")
         self.assertEqual(status, 0, out)
-        self.assertEqual(self.log("gh.log"), ["release view -R toy/night --json tagName --jq .tagName"])
-        self.assertIn(f"the base alone: v0 ({self.base[:8]}) builds under this tree's files", out)
-        built = self.log("cargo.log")
-        self.assertEqual(len(built), 5)
-        # A release published since is the one built, whatever the script's
-        # default names: the job passes what it found.
+        self.assertEqual(self.log("gh.log"), ["release list -R toy/night --exclude-drafts --exclude-pre-releases "
+                                              "--limit 200 --json tagName,isDraft,isPrerelease"])
+        # v0.0.2 is above this tree's version.
+        self.assertIn(f"the base alone: v0.0.0 ({self.base[:8]}) builds under this tree's files", out)
+        self.assertEqual(summary[0], "### The night's base, v0.0.0, under this tree's files")
+        self.assertEqual(len(self.log("cargo.log")), 5)
+        # A release's own commit is built against the release before it, as
+        # compat.yml holds a release's tag to the one before.
         self.git("tag", "v0.0.1", "HEAD")
+        status, out, summary = self.job_step(TOY_GH_RELEASES=listed % "v0.0.1")
+        self.assertEqual(status, 0, out)
+        self.assertIn(f"the base alone: v0.0.0 ({self.base[:8]}) builds under this tree's files", out)
+        # A release published since is the one built, whatever GitHub's
+        # Latest is on or the script's default names.
         self.write("crates/fennec-core/src/lib.rs", "// the engine after v0.0.1\n")
         self.commit("after the release")
-        status, out, summary = self.job_step(TOY_GH_LATEST="v0.0.1")
+        status, out, summary = self.job_step(TOY_GH_RELEASES=listed % "v0.0.1")
         self.assertEqual(status, 0, out)
         self.assertIn(f"the base alone: v0.0.1 ({self.cand[:8]}) builds under this tree's files", out)
         self.assertEqual(summary[0], "### The night's base, v0.0.1, under this tree's files")
@@ -876,11 +895,15 @@ class Night(unittest.TestCase):
         self.assertIn(f"the base alone: v0 ({self.base[:8]}) builds under this tree's files", out)
         self.assertEqual(self.log("gh.log"), asked)
         # A `gh` that fails fails the step: never read as no release, and
-        # nothing built for it.
+        # nothing built for it; nor is a list with no release up to the tree.
         built = self.log("cargo.log")
         status, out, summary = self.job_step(TOY_GH_FAIL="1")
         self.assertEqual((status, summary), (1, []), out)
+        self.assertIn("gh could not list toy/night's releases", out)
         self.assertNotIn("night A/B", out)
+        status, out, summary = self.job_step(TOY_GH_RELEASES="[]")
+        self.assertEqual((status, summary), (1, []), out)
+        self.assertIn("no published release up to this tree's version, 0.0.1", out)
         # And a name that is no release's tag is refused before the script.
         for name in ("main", "v0;true", "0.2.0"):
             status, out, summary = self.job_step(name)

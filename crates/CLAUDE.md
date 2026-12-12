@@ -26,8 +26,13 @@ weekly): a new parser owes its target and `fuzz.yml`'s matrix line, a
 finding a regression test in its own crate. `fennecql` and `http` hold
 every expression tree a statement holds to the limit, its places found by
 `targets::roots`, which takes every variant and field of `Statement` and
-what it holds apart: one the language gains does not compile there until
-it is walked or named `_`, and a place walked owes its test. [A parser's
+what it holds apart, as fennec-core's walks of a select take it
+(`Select::each_tree`, which `Expr::depth` measures an inner `get` by,
+`lists_held`, `max_param`, `reads_vectors`, `named`'s `Depends`, and its
+filters' `has_subquery`, `calls_now`, `each_filter_mut`) and access's
+(`holds_get`, `reads_time`): one the language gains does not compile there
+until it is walked or named `_`, and a place walked owes its test
+(`targets::tests`, fennec-core's `query::tests::PLACES`). [A parser's
 arithmetic](../docs/design/conventions.md#arithmetic) is held to clippy's
 `arithmetic_side_effects`, denied at a parser module's top or on a mixed
 one's reading functions (that file lists the parsers still owed it): each
@@ -50,9 +55,10 @@ allowed](../docs/design/conventions.md#where-unsafe-code-is-allowed): each
 library's and binary's root denies rustc's `unsafe_code` (forbids it in a
 crate with none; fennec-ffi and fennec-wasm, C ABIs, allow it there), the
 module or item holding a site allows it under a `//` comment saying what
-for, and `tools/unsafe_count.py` (CI's fmt job) holds that whatever the
-`cfg`, and each crate's count of sites and allows to its table, which a
-new one changes. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
+for, not its SAFETY one, and `tools/unsafe_count.py` (CI's fmt job) holds
+that whatever the `cfg`, and each crate's count of sites (exports, a
+`#[no_mangle]` or `#[export_name]`, among them) and allows to its table,
+which a new one changes. [fennec-ffi's, fennec-abi's and fennec-core's tests run under
 ASan](../docs/design/conventions.md#sanitizers) (`make sanitize`, CI's
 `sanitize`, no required check, never a merge group's): every unsafe site
 they hold is reached by one, and a new site owes its test. [Miri

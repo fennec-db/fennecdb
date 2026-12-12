@@ -9,6 +9,12 @@
 # of a router and a node pair under durable writes, and a dropped field
 # across a compact, which 0.2.0 takes the places out at, both ways round.
 #
+# The last release is `tools/release-bins.sh latest`'s, the one rule
+# night-base.yml names its base by too (`--tag latest`): the newest
+# published release in version order up to this tree's version, no draft,
+# no pre-release, and none tagged at this commit, so a release's tag is
+# held to the release before it. GitHub's Latest flag is no part of it.
+#
 # Minutes, and a check of a release rather than of a change: weekly, on a
 # release's tag, and by hand with the release to hold this tree to. Not
 # part of ci.yml and no merge waits for it; a release needs its run on the
@@ -19,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       old:
-        description: "The release to hold this tree to (vX.Y.Z); empty: the newest published one before this tree's version"
+        description: "The release to hold this tree to (vX.Y.Z); empty: the newest published one up to this tree's version, none tagged at this commit"
         required: false
         default: ''
   schedule:

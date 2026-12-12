@@ -656,11 +656,11 @@ of its own ([crates.md](crates.md#how-deep-a-value-nests)); the types below
 those are not taken apart. The engine's `Filter`, `Test` and `Chain` are
 made from a statement as it runs, and no statement holds one. An inner
 `get`'s trees are measured within the tree around it, by `Expr::depth`
-through `Select::each_tree`, which names a select's fields one by one in
-fennec-core: so the roots `roots` finds in a select are compared with
-`each_tree`'s, and a clause that walk leaves out fails the first select
-holding one rather than standing unmeasured under an `in`. #781's walk took
-a select, a write's values and its filter, and nothing else: a named
+through `Select::each_tree` in fennec-core: so the roots `roots` finds in a
+select are compared with `each_tree`'s, and a clause that walk leaves out
+fails the first select holding one rather than standing unmeasured under
+an `in`. #781's walk took a select, a write's values and its filter, and
+nothing else: a named
 statement's `check`, its binding's and its hook's condition and its body, a
 call's arguments and claims, and a `set`'s or a `del`'s `order` keys went
 unlooked at, where the parser's own debug assertion stood at each top-level
@@ -675,6 +675,88 @@ fuzz profile without ASan, it takes 59 ns a statement where #781's took 31
 (73 against 48 at another reading, the same difference), and parsing one
 2 675: some 1% more of a `fennecql` run, which parses and walks each text
 twice.
+
+*A select's own walks are taken apart too.* `each_tree` named a select's
+fields one by one, so a field a select gained was found missing there only
+at run time, by that comparison, and only in a fuzzing run. It now takes
+the select apart as `roots` does, with no `..`, and with it every type it
+reads an expression of -- `Near`, `Match`, `Rerank`, `Mark`, `Facet`, each
+`lookup` level, a `Column`, an `order` key -- so the field does not
+compile there either.
+The comparison stays: it holds a field named `_` there that `roots` walks.
+The walks of a select that must stay in step with it are taken apart the
+same way, each naming `_` what it leaves out and why: `lists_held` (not
+`near`'s, `match`'s or `rerank`'s, answered once whatever the rows),
+`max_param` (not a disjunctive facet's filter, terms of the select's own,
+nor a `lookup` level's `order`, an expression there refused by `check`),
+`reads_vectors` (neither of those, nor `match`'s words, `rerank`'s vector,
+measured against a vector field's, or a highlight's tags) and `named`'s
+`Depends::select`, the names a definition depends on, with the helpers
+they read through: `Lookup::list_exprs`, a level's list for three of
+them, takes its columns apart, and `Depends::sorts` its order keys. The
+walks of a select's filters -- its `where`, a disjunctive facet's (which
+`has_subquery` leaves, terms of the `where`) and each level's -- take it
+apart too, naming `_` every place that is no filter of rows:
+`has_subquery`, `calls_now` and `each_filter_mut`, which hands each filter
+to what ANDs a token's rules, `@ttl`'s expiry and an inner `get`'s list
+into it, so that a filter a select gained, missed there, would select
+rows a token's rules hide. So do two in fennec-http's access: `holds_get`,
+which refuses at startup an inner `get` standing outside a rule's inner
+`get`'s `where`, and `reads_time`, whether a stream's inner `get` reads
+the time.
+`each_tree` and the first three are held to one select holding an
+expression at all 22 places, a two-level `lookup`'s among them
+(`query::tests::PLACES`): `each_tree` meets each once and in that order,
+each of the three asks, a place at a time, the places the table says, and
+a walk of a place taken out fails naming it (the rerank's in `each_tree`,
+a facet's filter in `lists_held`, a `lookup` level's filter in
+`max_param`, each tried). The filters' walks are held to the table's last
+two columns and `each_filter_mut` to the filters it hands over, in order
+(`the_walks_of_the_filters_ask_the_places_they_say`), access's two to a
+table of their own (`holds_get_and_reads_time_ask_the_places_they_say`),
+a place taken out of each failing it (tried). A field added to `Select`
+fails to compile at the eleven patterns that take it apart (`cargo
+check`, tried): these ten and the one of `named`'s digest of a definition
+(`Canon`), which took it apart already; one added to a `Column` or an
+order key at every walk reading one, `list_exprs` and `Depends::sorts`
+among them.
+
+*Where a pattern stands is a cost.* A pattern binding a field takes its
+address where it stands. Bound at a walk's top, a field handed on after
+calls to `f` was an address the browser module held in a local across
+them -- WebAssembly has no register to work an address out again in --
+12 bytes of `each_tree` and 4 of `lists_held`. So `each_tree`'s pattern
+stands after the walks of `near`, `match`, `rerank`, the highlights and
+the facets, which take those through `self` and are named `_` in it, and
+`lists_held`'s names `lookup` `_`, walked last through `self`, as do
+`each_filter_mut`'s (4 bytes) and `calls_now`'s (its length, the address
+worked out before the facets were asked): the module's code is then the
+base's byte for byte, its data differing only in the line numbers the
+panics of `query.rs` carry. Natively the registers are another matter:
+in the native library (`fennec-ffi`'s profile, symbols kept, built on
+macOS from the base's two files and then from these) every function is
+the base's size on aarch64, seven holding other registers or an order of
+their own -- `max_param`, `reads_vectors`, `each_tree` and four it is
+inlined into -- and on x86-64 every one but `Select::reads_vectors`, 16
+bytes shorter in nops alone, one compare moved within a block; both
+libraries are the base's length. CI's size job, on x86-64 Linux, read the
+first push's: the native library 48 bytes shorter, all in
+`Select::max_param`, `fennec` and `fennec-server` main's length.
+
+Left as they were, and so not held by the compiler: the statement-level
+walks (`Statement::lists_held`, `max_param`, `reads_vectors`), which still
+end in a `_` arm, and the planner's `select_needs` (`Database::exactly`),
+which asks a `lookup` level's filter alone, its list, keys, `having` and
+`order` not, for no reason written: taken apart, those would be named `_`
+with none to give, or walked, a change of behaviour of their own. So is
+what asks a select for what it needs of it by name rather than walking
+the places it holds: the engine's run of it, the checks of its shape
+(`picked_among`'s, `pinnable`'s) and access's `fields::hold`, which
+guards each use of a withheld field clause by clause, rewriting some;
+a field a select gains meets those as its feature is written. And
+`reads_time`, taken apart, asks no ranking's vector or text, for no
+reason written either: a `now()` there does not count as the inner `get`
+reading the time, and asking would change what a stream answers again.
 
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an
@@ -1097,7 +1179,10 @@ written, which edition 2021 allows. A plain `extern` block -- `extern "C"
 whose signature is not the function's is undefined behaviour at its first
 call. `#[no_mangle]` -- 50 of them, the C ABIs' exports -- names a symbol
 another object of the program may define too. Neither asks a reason: clippy's lint is about blocks, and
-the scanner reads the keyword, which these do not carry. rustc's
+the scanner reads the keyword, which these do not carry. Since 2026-12-12
+`tools/unsafe_count.py` ([below](#where-unsafe-code-is-allowed)) counts
+each export, so a new one changes its crate's row, but asks no reason
+either. rustc's
 `missing_unsafe_on_extern` and `unsafe_attr_outside_unsafe` (edition 2024's
 rules, allowed by default in 2021) would have each written `unsafe extern
 "C"` and `#[unsafe(no_mangle)]`, which the scanner would then hold to a
@@ -1160,15 +1245,17 @@ reviewer meets every new one; this takes that.
   `src/lib.rs`, `src/main.rs`, each of fennec-bench's `src/bin/*.rs` --
   with `#![deny(unsafe_code)]`, and allow it only on the module or the item
   that holds unsafe code, each `#[allow(unsafe_code)]` under a `//` comment
-  saying what the code is for. rustc's `unsafe_code` is a lint of the
-  compiler, so every build refuses a new `unsafe` block, `unsafe fn`,
-  `unsafe impl` or `#[no_mangle]` anywhere else, clippy's run or not.
+  saying what the code is for -- its own, not a `// SAFETY:` paragraph
+  beside it, which says why the code is sound. rustc's `unsafe_code` is a
+  lint of the compiler, so every build refuses a new `unsafe` block,
+  `unsafe fn`, `unsafe impl` or `#[no_mangle]` anywhere else, clippy's run
+  or not.
 - **The two C ABI crates allow it at their root.** fennec-ffi and
   fennec-wasm are their exports: every one `#[no_mangle]`, which the lint
   counts as unsafe code, most reading the pointers the caller hands them.
   An allow on each of fennec-wasm's 21 exports and fennec-ffi's 25 would
-  say the same thing 46 times; their root says it once, and their counts
-  hold them.
+  say the same thing 46 times; their root says it once, and their rows
+  count them (`exports`), so a new one is in the diff as a new block is.
 
 An allow is a file's own `#![allow(unsafe_code)]` where the file is about
 what its unsafe code does -- a platform's calls (`fs.rs`, `cache.rs`,
@@ -1211,40 +1298,57 @@ item's allow instead, the narrowest there is.
 phone's, Windows' release -- so it reads every `.rs` file under
 `crates/`, as `tools/lints_check.py` does (`lints_check.mask`), and refuses
 a site of a library or binary that no allow reaches: an Android build or
-Windows' release would. It refuses an allow with no comment beside it, an
-allow on a module declared by name (`#[allow(unsafe_code)] mod x;`, whose
-file it cannot see into: the file says it), a root that does not deny, a
-root-wide allow outside the two ABI crates, and a crate with none that
-does not forbid. And it counts each crate's unsafe blocks, `unsafe fn`s,
-`unsafe impl`s and allows, tests and examples included, and holds them to
-its table, `COUNTS`: a pull request that adds a site or a place changes
-its crate's row in the same diff. A kind the table has no column for --
-an `unsafe trait`, an `unsafe extern` block, `#[unsafe(no_mangle)]`, none
-of which the tree holds -- is refused until it has one; a function
-pointer's type (`unsafe extern "C" fn(..)`) is no unsafe code and is not
-counted.
+Windows' release would. It refuses an allow with no comment beside it
+saying what for: the `//` lines right above it, or one after it on its
+line, less any SAFETY paragraph among them -- from a line saying `SAFETY:`
+to an empty line or the last -- which says why the code is sound. Clippy
+reads that paragraph right above an `unsafe impl`'s attributes, so
+`times.rs`'s two allows there have their what-for above it; until
+2026-12-12 the tool read only the line right above an allow, took the
+SAFETY paragraph's last line for theirs, and would have let an allow whose
+only comment was a SAFETY one pass. It refuses an allow on a module
+declared by name (`#[allow(unsafe_code)] mod x;`, whose file it cannot see
+into: the file says it), a root that does not deny, a root-wide allow
+outside the two ABI crates, and a crate with none that does not forbid. And it counts each crate's unsafe blocks, `unsafe fn`s,
+`unsafe impl`s, exports and allows, tests and examples included, and holds
+them to its table, `COUNTS`: a pull request that adds a site or a place
+changes its crate's row in the same diff. An export is a `#[no_mangle]` or
+`#[export_name]` -- written plain, as `#[unsafe(..)]` or in a `cfg_attr`
+-- which the lint counts as unsafe code with no `unsafe` written; read
+from every attribute of the masked source, it is held to an allow as a
+block is, an item's allow reaching one written above it too. Until
+2026-12-12 the table had no column for exports, so a new one in fennec-ffi
+or fennec-wasm, whose roots allow it, changed no row. A kind the table has
+no column for -- an `unsafe trait`, an `unsafe extern` block, the lint's
+other forms with no `unsafe` written (`#[link_section]`, `global_asm!`),
+an `#[unsafe(..)]` attribute that is no export, none of which the tree
+holds -- is refused until it has one; a function pointer's type (`unsafe
+extern "C" fn(..)`) is no unsafe code and is not counted.
 
-At 2026-12-08 (blocks, fns, impls; the library's and binaries', then the
-tests' and examples'), with the allows each crate's table row counts:
+At 2026-12-12 (blocks, fns, impls, exports; the library's and binaries',
+then the tests' and examples'), with the allows each crate's table row
+counts:
 
 | crate | library and binaries | tests and examples | allows |
 |---|---|---|---|
-| fennec-core | 99, 4, 7 | 19, 14, 5 | 34 |
-| fennec-ffi | 87, 33, 0 | 52, 0, 0 | 1 (root) |
-| fennec-http | 47, 7, 1 | 28, 13, 3 | 17 |
-| fennec-wasm | 27, 7, 0 | 0 | 1 (root) |
-| fennec-fuzz | 19, 8, 1 | 0 | 5 |
-| fennec-server | 10, 0, 0 | 13, 0, 0 | 3 |
-| fennec-abi | 8, 0, 0 | 0 | 2 |
-| fennec-shard | 7, 0, 0 | 15, 7, 1 | 6 |
-| fennec-import | 6, 4, 1 (`held.rs`) | 0 | 2 |
-| fennec-cli | 3, 0, 0 | 8, 0, 0 | 2 |
-| fennec-bench | 3, 0, 0 | 0 | 3 |
-| fennec-wire | 3, 0, 0 | 2, 0, 0 | 2 |
+| fennec-core | 99, 4, 7, 0 | 19, 14, 5, 0 | 34 |
+| fennec-ffi | 87, 33, 0, 25 | 52, 0, 0, 0 | 1 (root) |
+| fennec-http | 47, 7, 1, 0 | 28, 13, 3, 0 | 17 |
+| fennec-wasm | 27, 7, 0, 21 | 0 | 1 (root) |
+| fennec-fuzz | 19, 8, 1, 4 | 0 | 5 |
+| fennec-server | 10, 0, 0, 0 | 13, 0, 0, 0 | 3 |
+| fennec-abi | 8, 0, 0, 0 | 0 | 2 |
+| fennec-shard | 7, 0, 0, 0 | 15, 7, 1, 0 | 6 |
+| fennec-import | 6, 4, 1, 0 (`held.rs`) | 0 | 2 |
+| fennec-cli | 3, 0, 0, 0 | 8, 0, 0, 0 | 2 |
+| fennec-bench | 3, 0, 0, 0 | 0 | 3 |
+| fennec-wire | 3, 0, 0, 0 | 2, 0, 0, 0 | 2 |
 | fennec-ql, fennec-tls | 0 (forbidden) | 0 | 0 |
 
-456 blocks, 97 `unsafe fn`s and 19 `unsafe impl`s in all; the blocks and
-impls are the 475 `tools/lints_check.py` holds to their comments. The
+456 blocks, 97 `unsafe fn`s, 19 `unsafe impl`s and 50 exports in all (the
+C ABIs' and fennec-fuzz's coverage, sanitizer and randomness hooks); the
+blocks and impls are the 475 `tools/lints_check.py` holds to their
+comments. The
 places allowed (`python3 tools/unsafe_count.py --list` prints each with its
 comment): whole files -- fennec-core's `fs.rs`, `fs/release.rs`,
 `fs/windows.rs`, `fs/windows/map.rs`, `cache.rs` and

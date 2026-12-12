@@ -262,7 +262,34 @@ resolves the fixed version. Never by taking `audit` out of a `needs:`:
 `release.yml` that writes, and every job of `packages.yml` that writes or
 names an environment but the three above, waits for the one job calling
 `audit.yml`, with no `if:` on the way that runs a job past a failed one --
-and `ci.yml`'s fmt job runs it on every change.
+and `ci.yml`'s fmt job runs it on every change. The callers' `needs:` read
+`audit.yml`'s job alone, which GitHub calls a success with a step failed
+under `continue-on-error` or skipped by an `if:`, so the same file holds
+that job too (`audit_lets_through`): neither it nor a step carries either
+key, and each ecosystem's step is there once by its name -- the ignore
+list's, npm's, Go's, NuGet's, and the Kotlin and Dart OSV query's --
+ending in the line its exit is, a tool's reading with no `|| true` after
+it, or npm's `exit "$failed"`. Each of eight changes of the file (the key
+on the job or a step, a step renamed or gone, a last line changed) is
+named by it.
+
+**The Go module is out before the publish's audit.** It has no registry:
+it is published by its tag, `integrations/go/vX.Y.Z`, which `release.yml`'s
+`publish` pushes before the draft, waiting for the audit at the tag, and
+which `go get` fetches from the repository from then on, `proxy.golang.org`
+keeping a version once someone has fetched it. So the audit at the tag is
+the one that can stop it. `packages.yml`'s audit at the publish reads the
+module again, and its `govulncheck` line can fail -- a standard-library
+advisory the module's code calls, published since the tag -- stopping the
+five registries' jobs as any line does, but not the module, out since the
+tag, whose tag is never moved. The owner's decision is the same two:
+accepted for now (the entry, then `packages.yml` dispatched from `main`,
+which sends the other registries their packages), or the module's code
+moves, which the next patch tag carries (`integrations/go/vX.Y.(Z+1)`, from
+`release/X.Y` for a minor that is not the newest, as RELEASING.md's
+security release builds a patch), Go's proxy then answering `@latest` with
+it; vX.Y.Z's module stays fetchable, replaced by the next version
+(RELEASING.md, step 4).
 
 No run of `release.yml` or `packages.yml` has made the call yet: either
 would publish, so the first is the next tag's. What stands for it is a
@@ -296,7 +323,35 @@ What each ecosystem's audit reads:
   directory how many packages a user installs and how many of them npm
   counts as peers, and refuses a report that counts a dev package: that one
   was made from the package's own manifest. The step reads all four before
-  it fails.
+  it fails. A tree npm could not resolve is a line too: `npm install`
+  exits 1 where the registry did not answer or a range admits no version
+  or no tree, and under `--json` writes its failure as JSON, which
+  `osv_check.py --npm-unresolved` reads into `npm <dir>: not audited: npm
+  could not resolve what a user installs:` and npm's code and summary on
+  one line, the rest of npm's words in the log above it; the step marks
+  itself failed and reads the next package. Until 2026-12-12 the install
+  ran bare under the runner's `bash -e`, and ended the step at the first
+  such package with npm's error alone: no line of the gate's, the packages
+  after it unread. Reproduced by hand under npm 11.19.0 on 2026-12-12: a
+  peer range no version satisfies (`react` `>=999`, `ETARGET No matching
+  version found for react@>=999.`), a dependency whose peer conflicts with
+  the root's (`react-dom` 18.3.1 beside a peer `react` 17.0.2, `ERESOLVE
+  unable to resolve dependency tree`), and `--registry` at a closed local
+  port (`ECONNREFUSED`, after 70 s of npm's retries). `tools/test_osv_check.py`
+  runs the step itself under `bash -e` over the four package.json files,
+  with a stand-in npm failing the second package's resolve as the first of
+  those did: the second's line names `ETARGET`, its dev line and the two
+  packages after it are read, and the step exits 1; the step as it was
+  stops after the first package's two lines, and one without its
+  `failed=1` exits 0. The same by hand with npm itself, the four packages
+  resolved from the registry and `@fennecdb/react`'s peer `react` made
+  `>=999` in a copy: the step wrote all eight lines, the third `npm
+  integrations/react: not audited: npm could not resolve what a user
+  installs: ETARGET No matching version found for react@>=999.`, and
+  exited 1 in 9 s; main's wrote `@fennecdb/web`'s two and exited 1 in 2 s.
+  A manifest `--npm-manifest` refuses still ends the
+  step: it is the tree's own file, held to the tool by the same tests on
+  the change that writes it.
 - **npm, the dev line: the package's own lockfile**, dev dependencies and
   all (`osv_check.py --npm-audit-dev` over `npm audit --json` in a copy of
   the package's two files; `web`, which has neither a dependency nor a
@@ -443,9 +498,9 @@ parent every copy its dependencies and theirs reach by node's walk up
 `node_modules`, as npm hands a parent's rule down its subtree. Main's lock
 file put back under either entry fails it, by the copy's place and version
 (19 versions in eight `package.json` when it was written, 18 in seven once
-the Cloudflare entry went). It reads an
+the Cloudflare entry went, 16 once dispatch's two did). It reads an
 exact version, a caret range and `$name`, and refuses any other spelling
-rather than pass it unread; an entry that binds no copy passes.
+rather than pass it unread, and an entry that binds no copy (below).
 
 i18next GHSA-6jcc-5g8w-32mx (`< 26.3.4`) reached Grafana's plugin as 19.9.2
 under `i18next-pseudo` 2.2.1, the newest there is, of 2021, which asks
@@ -473,9 +528,9 @@ with puppeteer-core 25.16.0, whose chromium-bidi asks zod 4.
 
 The ws entry went on 2026-12-10 with wrangler 4.171.0, then a week old: its
 miniflare, 5.20261201.0-beta, pins ws 8.23.1 itself, the one ws the lock
-file holds now that nothing moves it. The entry was taken out by hand, as it has to
-be: under a miniflare no lock file holds it binds no copy, which
-`overrides_check.py` passes, and kept it would say something is still
+file holds now that nothing moves it. The entry was taken out by hand:
+under a miniflare no lock file holds it binds no copy, which
+`overrides_check.py` then passed, and kept it would say something is still
 held up. The lock file is `npm install --save-dev wrangler@4.171.0
 --package-lock-only --ignore-scripts --before=2026-12-03T20:07:08Z` (a
 week before), and the week reaches the tree beneath: without the date,
@@ -487,7 +542,36 @@ and its five platform packages 8.9 days (workerd's `install.js`, which
 CI's `npm ci` runs, is 1.20261023.1's but for its version strings),
 miniflare, `@cloudflare/workers-utils` and wrangler 7.0, the rest older.
 `allowScripts` names that workerd and esbuild 0.28.2, the one the lock file
-already held, where it had named wrangler 4.144's.
+already held, where it had named wrangler 4.144's. The recipes'
+Worker (`examples/recipes/ci.sh`, CI's `examples (recipes)`) runs under
+that wrangler, installed by `npm ci` of a copy of the package's
+`package.json` and lock file: a version written in the script, 4.149.0, the
+lock file's when it was written, had stayed through 4.156 and 4.171, and
+`npm install wrangler@<version>` with no lock file resolves the ranges
+beneath it afresh, past the week the lock file's tree waited.
+
+**An override that binds no copy is refused.** Since 2026-12-12
+`overrides_check.py` refuses, by its `package.json` and its key, an entry
+whose name the lock file holds nowhere, a scoped one whose parent it holds
+nowhere -- where the key names a version, at that version or the one the
+entry's `.` gives, the ws entry's shape once its miniflare had gone -- and
+a child no copy of that parent reaches. Such an entry holds nothing back,
+`npm ci` takes the lock file with it or without it, and it says a copy is
+still held up, so it outlives its reason unseen. npm binds a copy to a
+keyed entry by either version (arborist's `OverrideSet.getNodeRule`): npm
+11.19.0 resolving send 0.18.0 under `"debug@2.6.9": {".": "2.6.8", "ms":
+"2.1.3"}` writes a debug at 2.6.8 with no ms 2.0.0 beneath it, which the
+check, reading the key's version alone, refused as binding nothing. A
+child key that names a version (`"ws@8.21.0"`) is refused as a spelling
+not read. examples/dispatch's `"tmp": "0.2.7"` and `"uuid":
+"11.1.1"` were the shop's, written for `@lhci/cli`'s tmp 0.1.0 and 0.0.33
+and uuid 8.3.2 (e589e4de, dd18146e), and came with the example's first
+commit into a tree that has held neither at any commit; they went with the
+check, the lock file unchanged, `npm ci --dry-run --ignore-scripts` adding
+the same 352 packages without them as with them. Every other entry in the
+tree binds a copy. An entry written ahead of the copy it would hold is
+refused too: an override is written for a copy a lock file holds, which is
+what an advisory is raised on.
 
 **What no override moves is dismissed, with this as its reason.**
 react-router 6.30.6 in Grafana's plugin (GHSA-x8j4-g9rr-8j87 and
