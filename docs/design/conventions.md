@@ -1005,10 +1005,12 @@ once), by the module each fuzz target drives:
 | `store/in_turn.rs` | (a compact's) | 65 | left |
 | `times.rs` | `times` | 43 | left |
 | `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
+| `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | left (`clinger`'s digit counts wrap: below) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | left |
 | fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | 116 bounded, 5 rewritten (a test's `i + 1`, into 3 inlined helpers) |
+| fennec-ql `parser.rs`, `join.rs` | `fennecql` | 123 + 13 | left |
 | `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
 | `history.rs`, `History::parse` and `continues` | `image` | 3 | left |
@@ -1077,11 +1079,28 @@ text's end) or `byte_after` takes a last backslash for an escape (an index
 out of bounds), and where a kept list's slot counts one number more (a
 slice past `nums`); main's code passes them, as nothing here was reached.
 FennecQL's corpus reads alike (`make fennecql-corpus`: 13 833 texts, 41
-499 readings against main, 8 845 frozen at v0.2.0). Not a finding of this
-lint, and left: a list kept as written (`lexer::Kept`) counts its numbers
-in its slot's low 32 bits and its place among the lists in the high 32, so
-a list keeping 2^32 numbers, or the 2^32nd list -- a text of 12 GiB or
-more -- would carry into the other half.
+499 readings against main, 8 845 frozen at v0.2.0). What the two hand on
+is not held yet, and the survey had no row for it until this one's review:
+the numbers they find are read by `num.rs` (`clinger`, `parse_i64`,
+`read_f64`, `hides_rounding`, the general path's `convert` and `exact`
+under them: 100 of its 136 sites, the other 36 its writer's), the lexer's
+tokens by fennec-ql's `parser.rs` and `join.rs`. One of those sums wraps on
+a text. Natively, `clinger` counts a number's fraction digits down in an
+`i32` (`e10`) and its significant digits in a `u32` (`sig`), a digit at a
+time, and sends a number of more than 19 digits to the general path only
+after the loop: `[0.`, 2^32 + 4 zeros and `1]` reads as `[1e-5]` in a
+release build, where the general path refuses it as below a float's range,
+and a test build panics from 2^31 + 1 fraction digits; `sig` wraps past
+2^32 significant digits the same way. `fennec-server` does not reach it,
+a body held to 64 MiB and an image's import to 1 GiB; the router reaches
+it only from its admin's ask, past a `--max-body` raised to 4 GiB, and a
+caller of the native library or the crate with a text that long. It is
+held with `num.rs`'s deny, where its cost on the path every vector's
+numbers take is measured. Not a finding of this lint, and left: a list
+kept as written (`lexer::Kept`) counts its numbers in its slot's low 32
+bits and its place among the lists in the high 32, so a list keeping 2^32
+numbers, or the 2^32nd list -- a text of 8 GiB or more -- would carry into
+the other half.
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a
