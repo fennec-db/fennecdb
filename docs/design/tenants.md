@@ -626,6 +626,63 @@ a node holding a copy first, so a returning node's old primaries follow --
 and a move re-points the replica or, onto its node, places another. Three
 nodes, 10 tenants each: one node's failover took 57 ms, 5 onto each other.
 
+### A move's copies compared
+
+**A move compares its two copies before its flip** (`Router::compared`).
+The install checks every record's sum as the image streams in, so the
+target holds the source's bytes; nothing said it reads them into the
+source's rows. Once the target's install answers 201, before the quota,
+the hook secrets or the flip, the router asks the frozen source and the
+target for their digests ([replication.md](replication.md#a-state-digest)),
+`GET /_admin/tenants/<t>/digest`, both at once -- the target's on a thread
+of its own, asked after the source's where none can be made. They must be
+at the same change and hold, collection by collection, the same rows and
+digest, and of the source's lineage where it has one: an image of none
+takes a lineage of its own at its open on a node keeping replicas
+(`Tenants::open_as`, `fork`), which says nothing of its rows. Any
+difference, and any answer but a digest, fails the move (502) as a failed
+install is undone -- the target's copy taken back (`take_back`), the source
+thawed, the directory placing the tenant on it, active -- the error and the
+log naming each difference, both digests of a collection that differs.
+The move's answer says `"compared": true`; `tests/digests.rs` has a target
+read its image into another row at the same change (a setup adopting
+another image at the install's open), the move refused with both digests,
+the source written again, no copy left on the target, and the move then
+going compared; it fails with the comparison skipped, the collections left
+out of it, or the take-back left out.
+
+**A node from before the route is not compared, and the move goes on.**
+0.2.0 answers a path below `/_admin/` it does not know 404, `no such admin
+endpoint`; the router reads that as a node predating the digest, logs the
+copies as not compared and moves the tenant as it did before
+(`"compared": false`), as it does for two answers of different
+`version`s. Routers upgrade before nodes ([compatibility.md](compatibility.md#upgrade-order)),
+so a fleet half upgraded has a new router over old nodes, and refusing
+there would refuse every move until the last node ran 1.x;
+`compat-matrix.sh`'s d2, a new router over 0.2.0's nodes, moves a tenant
+so, and `a_digest_is_read_and_a_node_from_before_it_is_none` holds the
+reading. Any other 404 -- the target holding no such tenant after its 201
+-- fails the move.
+
+**What it costs: the tenant walked twice more while it is frozen.** A
+tenant of 100 000 rows moved six times between two nodes of one process
+(a scratch example beside the router's tests, the router's log timing
+the comparison): rows of 540 bytes (`title text, n int, v vector<128>`, a
+54 MB image) moved in 199-275 ms, of which the comparison took 89-128 ms,
+so 110-150 ms without it; rows of 20 bytes (2 MB) in 38-51 ms, the
+comparison 11-17 ms of it. The load was 6 on 8 cores, other builds
+beside, both nodes walking at once on one machine; on two machines each
+walks its own. Writes are refused with `Retry-After` for that long more,
+as for the copy. The walk is the hash's: 560 MB a second, a word a
+MurmurHash3 finalizer.
+
+**`move_across`, a move between two regions' directories, does not
+compare yet.** Its source is frozen and exported by another region's
+router (`/_shard/tenants/<t>/export`), the image in the router's memory,
+and its target is installed by another router again where `into` keeps
+its own directory: comparing needs those routes to carry each side's
+digest, which is for a change of its own.
+
 ## Replicas tried again
 
 **A replica whose attach failed is tried again, and a file the router left

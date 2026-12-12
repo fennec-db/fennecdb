@@ -1228,6 +1228,99 @@ holds a follower of a stripped primary seeded again at the write, and
 fennec-core's `compact_places::a_copy_refuses_a_write_made_by_other_places_than_it_holds`
 both directions.
 
+## A state digest
+
+**A copy's rows can be compared with its primary's, not only its
+position** (`engine/digest.rs`, `Database::digest`). A copy is held by
+where it stands: its lineage, its change and each record's sum. Two
+copies at one change of one lineage that hold different rows -- an
+install that reads a byte-perfect image otherwise, an `apply` that lands
+a record wrong, a compact that drops a row -- said nothing until a
+harness (`make chaos`, the soak) read both. The digest is what a database
+holds, summed: for each collection its rows and the wrapping sum of a
+64-bit hash of each row's id and document. A sum of per-row hashes does
+not depend on the order the rows were written in, and unlike XOR it does
+not cancel: two rows hashing alike -- the same document under two ids,
+were the id left out -- count twice rather than vanish. It tells a row
+missing, written over or there twice; it is no proof against someone
+making two copies sum alike on purpose, since the hash is not keyed, but
+it tells a copy gone wrong by accident, which is what is asked of it.
+`tests/digest.rs` holds rows written in two orders, a replica, a compact,
+an image restored and a file opened from it to one digest, and one byte
+of one document, a row missing, a row there twice and two documents
+swapped between their ids each to another; `a_collections_digest_is_the_sum_of_its_rows`
+fails with XOR in place of the sum, the swap with the id left out of the
+hash.
+
+**The hash.** `hll::hash`, the HyperLogLog sketches' hash: each 8-byte
+word read little-endian, mixed in by MurmurHash3's finalizer, and the
+whole avalanched -- `u64` arithmetic alone, so the same value on x86_64,
+aarch64 and wasm32, which a sketch already has to be wherever it was
+made. The maps' hash is keyed at random natively and a word at a time in
+the browser; the sync log's (`synclog::hash`) is behind `std-fs` and
+mixes a word by a multiply and a rotate alone. A third would be one more
+to keep alike everywhere. `engine::digest::tests::a_rows_hash_is_the_same_everywhere`
+pins two rows' hashes, and the answer carries `"version": 1`: a router
+compares two nodes' digests across an upgrade, so what is hashed changes
+only with that number, and answers of two versions are not compared.
+
+**What is hashed: the document as a write lays it out now**
+(`canonical_into`), not the bytes stored. A compact takes a dropped
+field's value out of a document -- a `null` at its place where a field
+follows, nothing where it was the last ([storage.md](storage.md#dropped-places))
+-- and a copy compacts on its own, so one copy holds the value where
+another holds a `null` or nothing: one document in two layouts. The walk
+reads each field's value as it is stored, a dropped place before it a
+`null`, a field the payload ends before -- added after the row was
+written -- a `null`, and a dropped place past the last nothing:
+`Store::encode_doc` of the document as read, byte for byte, made without
+decoding a value. Every value kept is copied as it was written, by a
+compact, a replica's `apply` and an image's install alike. The test
+compacts a primary after a drop, checks its stored bytes for row 1 now
+differ from its replica's, and their digests agree; hashed as stored, it
+fails. Schemas, indexes and the graphs are derived or are not rows, and
+named statements and the history are not in it.
+
+**Made on demand, not kept at each write.** Two ways were weighed: (A) a
+walk of every document when asked, which costs a write nothing, or (B) a
+sum kept up to date at every write, each `put` hashing the document it
+wrote and taking the old row's hash out. B's cost was measured before A
+was built, on gate.rs's `core-put` shape -- `put t {id, n, k}` written
+over in a file of 1 000 rows with `k @hash` -- 200 000 puts a run, three
+runs each with and without the two hashes a put over a row would make,
+instructions retired counted by `/usr/bin/time -l` on Apple Silicon
+(macOS 26), the runs of a mode within 0.15% of each other: a put took
+11 773 instructions and B added 1 009 to it, 8.6%. A row's hash alone, id
+and document laid out, was 401 instructions at a 7-byte document, 481 at
+104 bytes, 1 835 at 1 005 and 6 182 at 4 005. The gate fails a workload
+at 1%, so B is past its noise many times over; it would also have to
+keep each collection's sum in the file or rebuild it at every open, and
+an open builds no index ([indexes.md](indexes.md#lazy-indexes)). So A:
+the walk, under a pin (`Database::pin_digest`,
+[engine.md](engine.md#pinned-reads)), the id indexes copied under the
+read lock and every document read with no lock held. 100 000 rows of
+560 bytes (`n int, k text, v vector<128>`) in a mapped file took
+0.09-0.10 ms to pin and 92-97 ms to walk, three asks, beside other
+builds (load 10 on 8 cores); no write path changed, and the gate counts
+nothing new.
+
+**Served** at `GET /_digest` on a file's server, under its token, and at
+`GET /_admin/tenants/<t>/digest` on a node, under the admin token,
+answering `{version, lineage, seq, collections: {<c>: {rows, digest}}}`
+(`fennec-http/src/digest.rs`). Not in `/_admin/stats`: that is scraped
+often, and the walk reads every document. A replica answers its own, at
+its own change. A move compares its two copies with it before its flip
+([tenants.md](tenants.md#a-moves-copies-compared)).
+
+**Not in this change.** A replica comparing its digest with its
+primary's on a schedule: the two stand at one change only while the
+primary takes no write, so a comparison has to ask both at a change they
+both hold -- the primary's pin taken when the copy reports reaching it,
+or the copy's digest kept at the change the primary named -- which needs
+a design of its own. And the harnesses -- `make chaos`'s oracle, the
+soak -- which read both copies' rows whole and can move to the route
+later.
+
 ## A write's time
 
 **A copy keeps the time its primary appended each write at, and an

@@ -191,6 +191,52 @@ shows.</p>
 own — the root history is every database's, so it names none.</p>
 </details>
 
+<h2 id="comparing-copies">Comparing two copies</h2>
+
+<p>A replica's position says where it stands, not what it holds. To check
+that two copies hold the same rows, ask each for its digest: every
+collection's row count and the sum of a hash of each row's id and
+document, beside the change it was read at. Two copies at the same
+change and lineage that answer the same collections alike hold the same
+rows, whatever order they were written in and whether either was
+compacted since.</p>
+
+<pre data-lang="bash"># on a file's server, under its --http-token (a replica answers its own)
+curl -s primary:8080/_digest -H "Authorization: Bearer $HTTP"
+# {"version":1,"lineage":"9c1e04b2","seq":41873,
+#  "collections":{"notes":{"rows":1204,"digest":"5d0c9e8f1a2b3c4d"}}}
+curl -s replica:8081/_digest -H "Authorization: Bearer $HTTP"
+# the same, once the replica has applied change 41873
+
+# a --dir node's tenant, under its --admin-token
+curl -s node:8080/_admin/tenants/acme/digest -H "Authorization: Bearer $ADMIN"</pre>
+
+<ul>
+  <li><b>Compare at one change.</b> A primary taking writes moves on while
+    you ask; compare its answer with the replica's once both name the same
+    <code>seq</code>.</li>
+  <li><b>It reads every document,</b> with no lock held: writes go on beside
+    it. About 0.1 s for 100 000 rows of half a kilobyte — not something to
+    scrape every few seconds.</li>
+  <li><b>A move does it for you.</b> The router compares a moving tenant's
+    two copies before it points at the new one, and undoes a move whose
+    copies differ (<a href="sharding-tenants.html#moving-a-tenant">Moving a
+    tenant</a>).</li>
+</ul>
+
+<details class="deep"><summary>What the digest is</summary>
+<p>For each collection: its rows, and the wrapping 64-bit sum of a hash of
+each row's id and its document, laid out as a write of it would lay it out
+now — so a copy whose compact took a dropped field's values out of its
+documents sums as one that did not. Rows are added, not XORed, so a row
+there twice counts twice. The hash is the same on every platform and
+every release that answers <code>"version": 1</code>; a later version that
+hashes otherwise says so, and two answers of different versions are not
+to be compared. Schemas, indexes and named statements are not in it. It
+tells a copy gone wrong by accident; it is not keyed, so it is no proof
+against someone who means two copies to sum alike.</p>
+</details>
+
 <h2 id="read-your-writes">Reading your own writes</h2>
 
 <p>A replica can be a moment behind, so a read sent right after a write may
