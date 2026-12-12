@@ -7348,6 +7348,21 @@ mod tests {
         }
     }
 
+    /// A graph of no node restores as one, an empty arena: natively it is
+    /// filled in turn, as a share of `FILL_SHARE.min(count)` nodes would be
+    /// none and `chunks_mut(0)` a panic (`fill_restored`'s guard).
+    #[test]
+    fn a_graph_of_no_node_restores_empty() {
+        for prec in [VecPrec::F32, VecPrec::F16] {
+            let ix = VectorIndex::with_precision(12, VectorIndexSpec::default(), prec);
+            let bytes = ix.serialize_graph();
+            let back = VectorIndex::restore_graph(&bytes, 12, prec, |_, _| false)
+                .expect("an empty graph restores");
+            assert_eq!(back.doc_ids.len(), 0, "{prec:?}");
+            assert_eq!(back.serialize_graph(), bytes, "{prec:?}");
+        }
+    }
+
     /// A graph written flat restores as the varint layout's record of it
     /// did -- links, levels, tombstones and their vectors, nodes waiting to
     /// be linked, every kind of arena -- and writes back the bytes it was

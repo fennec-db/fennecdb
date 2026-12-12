@@ -1273,7 +1273,10 @@ share of the wrong length, and the open panicked (`chunks_mut` of 0, a node
 past the count) or built the graph again (more shares than the fill
 counted). A share is now `FILL_SHARE` nodes or the count, whichever is
 fewer, so its slots are at most the arena's checked length, and a 64-bit
-build's chunks are main's; no 64-bit test reaches the 32-bit sum. Left
+build's chunks are main's; no 64-bit test reaches the 32-bit sum. A graph
+of no node, whose share that would make 0, is filled in turn, over nothing
+(`fill_restored`'s guard asks for an arena of a slot rather than a
+dimension), where main's shares filled none: both an empty arena. Left
 beside it, not this lint's: the arena's `reserve_exact` of count times
 `dim` floats, which on a 32-bit build panics past `isize::MAX` bytes before
 a vector is read. `times.rs` takes the deny at its top, its writer counting

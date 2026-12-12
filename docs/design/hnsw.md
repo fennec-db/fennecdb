@@ -60,7 +60,8 @@ batch and pushing it: 100 000 x 128 opens in 16.5 ms against 21.8, x 768 in
 are at most the arena's checked length: `FILL_SHARE * dim` alone passed a
 32-bit `usize` (armv7's library) from 2^22 dimensions on, and a
 `vector<4194304>` field's open panicked
-([conventions.md](conventions.md#arithmetic)). The mapped
+([conventions.md](conventions.md#arithmetic)). A graph of no node, whose
+share that would make 0, is filled in turn, over nothing. The mapped
 file's pages it reads are most of what is left of that; `MADV_WILLNEED` took
 off 3%. The browser fills in turn: the shares were 1.3 KB brotli of its
 module for the same load. Each document's node is a `DocMap` (`store.rs`),
