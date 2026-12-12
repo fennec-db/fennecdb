@@ -1051,8 +1051,9 @@ mod os;
 /// freed, or left behind by a `realloc` that moved what it held -- for the
 /// secret's bytes before the system has the block again. It reads what a
 /// holder leaves in every block it lets go, wherever in the code the block
-/// was made, where `tests/wipe.rs` reads the one block a case names: a
-/// sidecar's text, a parsed body's, a text grown past its room.
+/// was made -- a sidecar's text, a parsed body's, a text grown past its
+/// room -- as `tests/wipe.rs`'s allocator does for the paths a crate's
+/// user reaches, besides the one block a case names there.
 ///
 /// Only a block of bytes is read (aligned to one: a `String`'s, a
 /// `Vec<u8>`'s, where a secret's bytes are), and every one is made zeroed,
