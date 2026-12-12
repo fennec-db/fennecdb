@@ -2525,6 +2525,29 @@ mod tests {
         case(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], -1);
     }
 
+    /// A value whose serial type declares more bytes than its record holds
+    /// -- a text of (2^63 - 13) / 2 bytes, a float or an integer cut short
+    /// -- is refused as damage: its place is read with no sum, and the
+    /// record's bytes are what it is held to.
+    #[test]
+    fn a_value_past_its_record_is_refused() {
+        let short = |payload: &[u8]| {
+            matches!(
+                record(payload, Encoding::Utf8, 1, &mut 0),
+                Err(Error::Corrupt(m)) if m.ends_with("is short") || m.ends_with("record body")
+            )
+        };
+        // A header of 10 bytes, the serial type `i64::MAX`'s nine, and no
+        // body.
+        let mut text = vec![10, 0xbf];
+        text.extend_from_slice(&[0xff; 8]);
+        assert!(short(&text));
+        // A float, serial type 7, with 3 of its 8 bytes.
+        assert!(short(&[2, 7, 1, 2, 3]));
+        // An integer of 8 bytes, serial type 6, with 2 of them.
+        assert!(short(&[2, 6, 1, 2]));
+    }
+
     #[test]
     fn signed_big_endian_sign_extends() {
         let mut p = 0;
