@@ -25,7 +25,7 @@ use std::sync::Mutex;
 mod doc_floor_tests;
 #[cfg(test)]
 mod id_floor_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "vector"))]
 pub(crate) use id_floor_tests::refused_past;
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
 mod in_turn;

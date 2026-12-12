@@ -69,9 +69,8 @@ the vectors the documents hold, as every record the restore cannot take
 is, rather than an error naming a bound: the record is derived, its count
 is the record's word, and a field truly holding more vectors than a graph
 takes is refused by the rebuild, naming it (`MAX_NODES`). Past
-`isize::MAX` bytes, 2 GiB of a 32-bit build's -- armv7's arenas, the
-browser module's `bit` codes, its other arenas a chunk at a time as rows
-come -- `reserve_exact` and `reserve` panicked, a product past a `usize`
+`isize::MAX` bytes, 2 GiB of a 32-bit build's -- armv7's arenas --
+`reserve_exact` and `reserve` panicked, a product past a `usize`
 wrapping first in a release build; where the allocator gave
 nothing, which a record of a few kilobytes over a `vector<1000000000>`
 field can ask of any build, it aborted: the open with either, before a
@@ -80,12 +79,17 @@ past a bound below the arena's bytes and above the restore's other arrays'
 (`store::refused_past`) holds it, float, half and `int8` arenas
 (`a_graph_whose_arena_no_allocator_gives_is_built_again`): with
 `reserve_exact` or `reserve` back the test binary aborts, and with the
-refusal ignored the shares' slice panics. In the browser module only a
-`bit` arena's words are reserved -- float and `int8` slots are chunks asked
-as rows come -- so there they are held to `isize::MAX` bytes by hand:
-asked with `try_reserve` as natively, the module was 257 bytes longer,
-held so 90 (`cargo build -p fennec-wasm --target wasm32-unknown-unknown
---profile wasm`, 878 317 against 878 227; gzip +61). Natively, built for
+refusal ignored the shares' slice panics. The browser module refuses
+nothing, its 878 227 bytes the base's length, every function its size
+(`size_report.py`'s names): its float and `int8` slots are
+chunks asked as rows come, so only a `bit` arena's words are reserved for
+the record's count, and there a crafted record of a megabyte or more, its
+sums made, still traps the module, as it did -- held to `isize::MAX`
+bytes by hand the module was 90 bytes longer (`cargo build -p fennec-wasm
+--target wasm32-unknown-unknown --profile wasm`, 878 317 against 878 227;
+asked with `try_reserve` as natively, 257), and its brotli 26 past its
+budget (`tools/size-budgets.json`): left, for a budget written anew or
+bytes won back elsewhere. Natively, built for
 release with the base's `vector.rs` and with this one (`cargo rustc -p
 fennec-core --release --lib --target <t> -- --emit asm`, registers,
 labels and constants blanked), fennec-core differs on aarch64 and x86_64

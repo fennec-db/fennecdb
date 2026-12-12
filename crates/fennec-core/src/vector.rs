@@ -2224,9 +2224,8 @@ impl Arena {
     /// ([`VectorIndex::fill_in_turn`]): `false` where no allocator gives the
     /// slots, `nodes` times `dim` or a code's words, their product past a
     /// `usize` among them. `reserve` panicked past `isize::MAX` bytes, which
-    /// a 32-bit build's slots pass at 2 GiB -- armv7's code arenas, the
-    /// browser module's `bit` codes -- a product past a `usize` wrapping
-    /// first in a release build, and it aborted short of memory: the open
+    /// a 32-bit build's slots pass at 2 GiB -- armv7's code arenas -- a
+    /// product past a `usize` wrapping first in a release build, and it aborted short of memory: the open
     /// with it, before a vector was read. A node's scale or cell, 4 bytes at
     /// most, is reserved as before: `restore_graph` holds the count to a
     /// quarter of the record's bytes, so they are no more than the record.
@@ -2253,29 +2252,18 @@ impl Arena {
         }
     }
 
-    /// The same in the browser module, where float and `int8` slots are
-    /// chunks asked as rows come ([`Rows::reserve`] takes nothing): a `bit`
-    /// arena's words alone are reserved, their bytes held to `isize::MAX` by
-    /// hand, and short of memory the module traps as at any allocation.
-    /// Asked with `try_reserve` as natively, the module was 257 bytes
-    /// longer than main's, held so 90.
+    /// The same in the browser module, refusing nothing: float and `int8`
+    /// slots are chunks asked as rows come ([`Rows::reserve`] takes
+    /// nothing), and a `bit` arena's words are reserved as before. Held to
+    /// `isize::MAX` bytes by hand there, the module was 90 bytes longer and
+    /// its brotli 26 past its budget (`tools/size-budgets.json`), for a
+    /// crafted record of a megabyte or more, its sums made, which traps the
+    /// module and no other page: left (docs/design/hnsw.md).
     #[cfg(target_family = "wasm")]
-    fn try_reserve(&mut self, nodes: usize, _: usize) -> bool {
-        match self {
-            Arena::Bit(b) => match nodes.checked_mul(b.stride) {
-                Some(words) if words <= isize::MAX as usize / size_of::<u64>() => {
-                    b.words.reserve(words);
-                    b.cells.reserve(nodes);
-                    true
-                }
-                _ => false,
-            },
-            Arena::I8(_, s) => {
-                s.reserve(nodes);
-                true
-            }
-            _ => true,
-        }
+    #[inline(always)]
+    fn try_reserve(&mut self, nodes: usize, dim: usize) -> bool {
+        self.reserve(nodes, dim);
+        true
     }
 
     /// What a node's code adds to every product it estimates: `κ` over bit
@@ -6557,8 +6545,8 @@ impl VectorIndex {
         let dim = self.dim;
         let (mut raw, mut batch) = (Vec::with_capacity(dim), Vec::new());
         let mut tombs = read.tombs.iter();
-        // The record's count, refused where no allocator gives it room, as
-        // every record the restore cannot take is: built again.
+        // The record's count, refused natively where no allocator gives it
+        // room, as every record the restore cannot take is: built again.
         if !self.data.try_reserve(read.docs.len(), dim) {
             return false;
         }
@@ -7440,14 +7428,14 @@ mod tests {
 
     /// A graph record whose arena no allocator gives is a graph built
     /// again, as every record the restore cannot take is: the room for its
-    /// count of vectors -- past `isize::MAX` bytes on a 32-bit build (armv7,
-    /// the browser module's `bit` codes), past the memory on any -- was `reserve_exact`'s
+    /// count of vectors -- past `isize::MAX` bytes on a 32-bit build (armv7),
+    /// past the memory on any -- was `reserve_exact`'s
     /// panic, or `reserve`'s, or the allocator's abort, before a vector was
     /// read. This thread's allocations are held under each arena's bytes
     /// and over every other array of the restore (`store::refused_past`):
     /// 16 nodes of 4 096 floats or halves, filled in shares natively
     /// (`fill_restored`), and their `int8` codes, filled in turn
-    /// (`fill_in_turn`, the browser module's every restore), each refused
+    /// (`fill_in_turn`), each refused
     /// under the bound and restored over it.
     #[test]
     fn a_graph_whose_arena_no_allocator_gives_is_built_again() {

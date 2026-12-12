@@ -45,6 +45,7 @@ fn given(size: usize) -> bool {
 /// past `isize::MAX` bytes on a 32-bit build, past the memory on any --
 /// without asking for one (`vector::tests`). The thread's own, so that the
 /// tests running beside it are given what they ask.
+#[cfg(feature = "vector")]
 pub(crate) fn refused_past(bytes: usize) -> impl Drop {
     struct Lifted;
     impl Drop for Lifted {

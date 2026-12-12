@@ -1395,7 +1395,7 @@ bytes); pinned inline, `Table::zone`, then `Table::rule`, moved out in
 turn. A package's build takes only its own features, and fennec-fuzz
 alone names it: built without it, fennec-core's release assembly is,
 function for function, what it was before `asked` (aarch64 and x86_64),
-and the browser module the same bytes.
+and the browser module's every function its size.
 
 The graph record's reader, the times file and a sparse vector's text took
 their deny in a pull request of their own (84 sites). In `vector.rs` each
@@ -1430,11 +1430,11 @@ dimension), where main's shares filled none: both an empty arena. Left
 beside it then, not this lint's, and taken since: the arena's
 `reserve_exact` of count times `dim` floats, which on a 32-bit build
 panicked past `isize::MAX` bytes before a vector was read, and
-`reserve` in turn -- a code arena's natively, the browser module's `bit`
-codes -- its product unchecked. Both are asked
-of the allocator now, `try_reserve_exact` and `try_reserve`
+`reserve` in turn, a code arena's, its product unchecked. Natively both
+are asked of the allocator now, `try_reserve_exact` and `try_reserve`
 (`Arena::try_reserve`, its products checked), and an arena none gives is
-a graph built again, as every record the restore cannot take is
+a graph built again, as every record the restore cannot take is; the
+browser module's `bit` codes are left as they were
 ([hnsw.md](hnsw.md#restored-arena)). `times.rs` takes the deny at its top, its writer counting
 with the head the reader took: 41 bounded -- a slot's place by the length
 a head was held to (`Head::size`), a slot's words 8 to 48 past it, the
