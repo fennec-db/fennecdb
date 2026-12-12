@@ -1684,12 +1684,16 @@ renames it (`tools/symbols.sh`) -- each tied to its binary by build id,
 UUID or PDB GUID and age before its job ends; the image's `fennec-server`,
 a link of its own, has none, its build id not theirs. What ships is the
 profile's build, byte for byte but for a Linux binary's build id, which
-CI's build job holds on every change (`--same`), and a release's Linux
-binaries, their symbols and its archives are the same bytes from any
-checkout under any `CARGO_HOME`: every release build `--locked`, the
-binaries' under `tools/reproducible.py`'s rustflags, every archive that
-helper's packing, CI's build job building the release's two again from
-another checkout (`--same --build-id`, [below](#reproducible-builds)).
+CI's build job holds on every change (`--same`), and a Mac binary's
+`LC_UUID` and signature, its link writing no debug map; and a release's
+Linux and Mac binaries, their symbols and its archives are the same bytes
+from any checkout under any `CARGO_HOME`: every release build `--locked`,
+the binaries' under `tools/reproducible.py`'s rustflags for their target,
+every archive that helper's packing, CI's build job building the
+release's two again from another checkout (`--same --build-id`), and
+every target built again on other runners and held to the first
+(`reproducible.yml`; at a tag, `release.yml`'s `reproduced`,
+[below](#reproducible-builds)).
 
 Before this, every profile inherited `strip = true` and nothing said what
 each artifact was built with, nothing checked that what shipped was
@@ -1736,7 +1740,7 @@ binaries it is of, never inside their tarball or zip:
 | Family | In the archive | Tied by |
 | --- | --- | --- |
 | Linux (`*-linux-musl`) | `fennec.debug`, `fennec-server.debug`: `objcopy --only-keep-debug` of the build -- its symbol table, and the line tables of the standard library's and musl's objects | the build id (`.note.gnu.build-id`, 20 bytes), the same in the binary and its `.debug`; `readelf -n` shows both |
-| macOS (`*-apple-darwin`) | `fennec.dSYM`, `fennec-server.dSYM`: `dsymutil` of the build -- its symbol table and the line tables of any object its debug map names that is still there (rustc's own are gone once it linked: 21 warnings a binary on arm64, 27 on x86_64, counted) | `LC_UUID`, the same in the binary and the dSYM; `dwarfdump --uuid` shows both |
+| macOS (`*-apple-darwin`) | `fennec.dSYM`, `fennec-server.dSYM`: `dsymutil` of the build -- its symbol table; the link writes no debug map (`-S`, [below](#reproducible-builds)), whose only objects still there once rustc had linked were compiler_builtins' (three compile units on arm64) | `LC_UUID`, the same in the binary and the dSYM; `dwarfdump --uuid` shows both |
 | Windows (`*-pc-windows-msvc`) | `fennec.pdb`, `fennec_server.pdb`, the files the link wrote | the PDB's GUID and age, which the binary's CodeView record names |
 
 Each archive also holds `binaries.sha256`, the SHA-256 of the binaries it
@@ -1890,17 +1894,22 @@ naming the binary and the two ids, and nothing is published.
 
 ## Reproducible builds
 
-**A release's Linux binaries and archives are the same bytes wherever the
-tag is built.** Its `fennec` and `fennec-server` for `x86_64` and
-`aarch64-unknown-linux-musl`, their tarballs and their symbols' archives
-come out byte for byte the same from a checkout at any path under any
-`CARGO_HOME`, given the tag and the environment the release builds in
-(below): a user rebuilds them and holds them to `SHA256SUMS` (the install
-page's recipe, `site/content/docs/install.html#rebuilding`), where before
-the checksums and the attestations said only who built what. Every other
-archive a release builds is packed the same way, and the C library and
-the module take the same flags or need none, but no job compares two
-builds of those.
+**A release's Linux and Mac binaries and archives are the same bytes
+wherever the tag is built.** Its `fennec` and `fennec-server` for `x86_64`
+and `aarch64-unknown-linux-musl` and for `aarch64` and
+`x86_64-apple-darwin`, their tarballs and their symbols' archives come out
+byte for byte the same from a checkout at any path under any `CARGO_HOME`
+(and any `RUSTUP_HOME`), given the tag and the environment the release
+builds in (below): a user rebuilds them and holds them to `SHA256SUMS`
+(the install page's recipe, `site/content/docs/install.html#rebuilding`),
+where before the checksums and the attestations said only who built what.
+The Windows zips are linked to be the same (`/Brepro`, below) and held to
+it the same way. Every release's targets are built again on other runners,
+from another path under another `CARGO_HOME`, and held to the release's
+own files before its draft (`reproducible.yml`, `release.yml`'s
+`reproduced`). Every other archive a release builds is packed the same
+way, and the C library and the module take the same flags or need none,
+but no job compares two builds of those.
 
 **What made them the builder's.** A panic's `file:line:col` is a string in
 a stripped binary, and rustc writes the path it read the file at: the
@@ -1963,6 +1972,64 @@ cc adds to any `CFLAGS` -- never to MSVC's `cl`, which has no such flag. GCC
 `-g3` under two paths, each mapped, gave one object. GCC names a C object's
 `FILE` symbol by the source's base name alone, so the symbol table held no
 path of its own.
+
+**The Mac's UUID, and no debug map.** ld64 writes `LC_UUID` as a hash of
+what it linked ("By default the linker generates the UUID of the output
+file based on a hash of the output file's content", `man ld`, `-random_uuid`;
+ld-1230.1 here), and the ad-hoc signature hashes the page that holds it:
+two builds from two checkouts under the C maps were the same bytes but those
+48, the UUID's 16 and the signature's hash of the page, so it was a path
+the link hashed. It was the debug map's: an `N_OSO` stab for each object
+with debug information, naming the object's path, which the strip takes
+out of the binary and the UUID keeps. A release build's map named 23
+objects -- the one rustc's fat LTO made, in the target directory; 20
+members of ring's rlib, which rustc copies for the link into a folder of
+the output directory it names at random (`.../out/rustc3X6GhY/libring-<hash>.rlib(...)`),
+so that a rebuild in the same checkout gives another UUID as well; and 2 of
+compiler_builtins', in the toolchain's own folder under `RUSTUP_HOME`. On a
+small binary of rustc's own linked here (`rustc -O -C strip=none`, the
+same output name), an object with line tables at two paths gave two UUIDs
+and `-oso_prefix` of each one; the same source by the same toolchain at
+another path (`cp -c`) two UUIDs, `-reproducible` changing neither; and
+with `-S` both toolchains one. `-oso_prefix` takes one prefix, and the
+random folder is under it; `-no_uuid` leaves the dSYM nothing to be tied by,
+"binaries without UUIDs may cause the debugger and crash reporting tools to
+be unable to track and inspect the binary" (`man ld`). So a Mac release
+build's link takes `-S`, "Do not put debug information (STABS or DWARF) in
+the output file" (`tools/reproducible.py rustflags --target`,
+`-Clink-arg=-Wl,-S`), and `tools/symbols.sh` fails a build whose binary
+holds an `N_OSO`. What it costs is in the symbols alone: of the map's
+objects, only compiler_builtins' were still there once rustc had linked
+(its own are deleted; the 21 `dsymutil` warnings a binary), so the dSYM
+loses their three compile units of line tables and keeps the symbol table,
+through which `atos` still names `fennec_server::main`'s address
+(`0x100015bc0`, `_RNvCskFF6oLlf0d9_13fennec_server4main`; the stripped
+binary alone, the address). The binaries that ship are the sizes they were,
+their code the same: the stabs were in the symbol table the strip removes.
+`dsymutil` runs from the binary's folder, so the dSYM's relocations name it
+by its file name, not by a `CARGO_TARGET_DIR`. The linker and the SDK are
+the environment's: `LC_BUILD_VERSION` records the SDK's version and ld's
+(`sdk 26.2`, `version 1230.1` here), so a rebuild needs the Xcode the release
+was built with, which `tools/symbols.sh` prints in its log.
+
+**Windows' times.** rustc 1.100.0 gives `link.exe` `/DEBUG` and
+`/PDBALTPATH:%_PDB%` for every MSVC build (`MsvcLinker::debuginfo` in
+`compiler/rustc_codegen_ssa/src/back/linker.rs` at the tag `1.100.0`): a PDB
+beside every build, named in the executable by its file name alone. It
+gives no `/Brepro`, so `link.exe` writes the time of the link into the COFF
+header: "Both link.exe and lld-link also write the current timestamp into
+output .dll or .exe files. To make them instead write a hash of the binary
+into this field, you can pass /Brepro to the linker as well" (LLVM's blog,
+*Deterministic builds with clang and lld*, 2019); the field is then "a hash
+of the resulting binary", there "to permit reproducible builds" (Raymond
+Chen, *The Old New Thing*, 2024-08-15). Microsoft's own linker
+reference documents no `/Brepro`: the flag is read from those, not from
+Microsoft's documentation. A Windows release build's link takes it
+(`-Clink-arg=/Brepro`, the same `--target`); the executables keep their
+CodeView record, its GUID and age naming the PDB beside them. The PDBs are
+not held the same: they hold the objects' absolute paths and those of
+the NATVIS files rustc names in the sysroot, and the GUID was a new one at
+every link before this ([above](#what-moved-the-measurements)).
 
 **What a debugger needs.** The symbols a release ships hold no line
 table of the workspace's crates or the registry's Rust crates, which the
@@ -2033,7 +2100,31 @@ rebuild on that image -- the recipe on the install page runs
 compile ring's C otherwise. Where the toolchain lives does not reach the
 bytes: the two builds above had two `RUSTUP_HOME`s.
 
-**CI holds it, on every change.** The build job builds the release's two
+**Two runners, at every release.** `reproducible.yml` builds each target
+`release.yml` builds -- both Linux musl targets, the Mac's two on one Apple
+silicon runner, both Windows targets -- once `here`, at the workspace under
+`~/.cargo`, and once `elsewhere`, from a checkout at a longer path under a
+`CARGO_HOME` of its own, each on a runner of its own, as `release.yml`
+builds and packs them, and `compare` holds every file `elsewhere` made to
+`here`'s (`tools/reproducible.py same`: the same name, the same SHA-256, a
+line each; a file the first lacks, a folder, or nothing built at all
+refused): the tarballs, their symbols' archives and the zips, not the
+Windows PDBs. It runs on a pull request that changes what builds or packs
+a release (the scripts, `release.yml`, itself, `rust-toolchain.toml`,
+`Cargo.lock`), weekly, for what moves with no change of ours (a runner's
+Xcode, MSVC or `musl-gcc`, which the bytes take), and by hand -- never on
+the other pull requests, whose 30 jobs share the account's 20 slots with
+it, nor in the merge queue. A release calls it with its tag (`again`):
+there the release's own builds are `here`, so only `elsewhere` runs,
+beside them, and `reproduced` holds its files to the release's
+(`dist-*`) before `publish` drafts anything, as `sizes` and `audit` stop a
+release. Ten builds a run, about two and a half hours of runners, two of
+them macOS and two the arm Windows runner; five at a release. A tag from
+before the workflow is built again by none and held to nothing. A runner
+image rolled out between the two builds with another Xcode or MSVC would
+fail it: a Mac build's log names its linker and SDK.
+
+**CI holds Linux, on every change.** The build job builds the release's two
 again from a worktree of the same commit at `$RUNNER_TEMP/elsewhere` with
 a `CARGO_HOME` of its own, the crates fetched again into it, beside the
 first build from the workspace under `~/.cargo`: `tools/strip_check.py
@@ -2048,7 +2139,14 @@ written in another order, an hour of mtimes apart, under other modes and
 other owners, into one tarball, one xz tarball and one zip, holds every
 entry to the rule, and holds each caller to the helper and `--locked`;
 taking out the sorting, the epoch, gzip's time or name, the owner's or the
-mode's normalisation, or the remaps' order, fails it.
+mode's normalisation, or the remaps' order, fails it. It holds each
+target's linker flag after the maps and said once, `same` to a byte apart,
+a file the first lacks, a folder and nothing built, and every target
+`release.yml` builds to `reproducible.yml`'s, built by the same lines,
+with `publish` waiting for `reproduced`; taking out either linker flag,
+the flags' dedup, a `same` refusal, a target, or `publish`'s wait fails
+it (`tools/test_release_verify.py` holds `reproducible.yml`'s tag as
+`audit.yml`'s).
 
 **Measured.** In `ubuntu:24.04` on an arm64 Mac's Docker, at 933542c2,
 the release's aarch64 build (`tools/symbols.sh`, the two at once, then the
@@ -2082,22 +2180,34 @@ level 9 by the helper, the C library's tarballs are 4 543 562 and
 4 322 757 bytes against `tar -czf`'s 4 588 890 and 4 351 497, and the
 x86_64 Windows zip 6 751 047 against `bsdtar`'s 6 777 675.
 
-**What is not yet.** The Windows binaries: a PE's link writes its PDB's
-GUID and age, and the PDB is not the same twice ([above](#what-moved-the-measurements)).
-The Mac's: two builds of `fennec` (`cli`, `aarch64-apple-darwin`, Apple
-clang 17) from two checkouts under two `CARGO_HOME`s here, under the
-release's rustflags, were the same 3 951 376 bytes but the 16 of
-`LC_UUID` and the 32 of the code signature that hash the page holding it.
-A rebuild in the same checkout gave the same UUID, so it is the paths
-ld64 hashes into it with the debug map: the objects', in the target
-directory, and ring's C sources'. ring's C under the helper's `cflags`
-alone, or ld64's `-oso_prefix` alone (the debug map's object paths made
-relative), moved the UUIDs and did not make them one; both together made
-the two builds one file. The Mac's builds take the C maps now, and
-`-Wl,-oso_prefix,<checkout>/` would be the rest, with the dSYM's tie
-(`dsymutil` reading objects by relative paths) to hold again: left for
-the Mac's turn. Two runners' builds of a real release compared, and the
-image (its layers' times, Alpine's packages unpinned). These are after
+The Mac's, on an M1 (macOS 26.7.3, ld-1230.1, SDK 26.2), at main's
+b530e60e and at this change's 7b895924: the release's builds through
+`tools/symbols.sh`, one at a time, from a checkout under `~/.cargo` and
+`~/.rustup`, and from another at a longer path under a `CARGO_HOME` of its
+own, the crates fetched again, and a `RUSTUP_HOME` of its own, the
+toolchain cloned into it; then each tarball as `release.yml` packs it.
+Before, `aarch64-apple-darwin`'s `fennec` (3 951 424 bytes) and
+`fennec-server` (7 207 440) were 48 bytes apart each (`cmp -l`), their
+UUIDs and CDHashes other, and so were the tarball (6 108 295 and
+6 108 296 bytes) and the symbols' archive (256 032 and 256 132). After,
+each of the four was one file (`cmp`), the UUIDs and the CDHashes one
+(`dwarfdump --uuid`, `codesign -dvvv`): the binaries the sizes they were,
+the tarball 6 108 302 bytes, the symbols' archive 254 072, 1 960 under the
+one before; and `x86_64-apple-darwin`'s, cross-compiled as the release
+builds it, the same -- `fennec` 4 594 480 bytes, `fennec-server` 7 925 656,
+the tarball 6 559 953, the symbols 201 632, each one file, unsigned as
+ld64 leaves an Intel binary. The builds took 105 to 503 s each under other
+builds' load (5 to 28): no time is read from them.
+
+**What is not yet.** The Windows PDBs, in the zips' symbols' archives:
+the link writes paths and its command line into them (above). The image:
+its layers' times, Alpine's packages unpinned. `SHA256SUMS`: it lists
+every asset, the AAR, the XCFrameworks, the packages and the app among
+them, and no job builds those twice. A signed Windows build, once signing
+comes: an Authenticode signature holds the signing time and the
+certificate, which no rebuild has; what would be held then is the
+executable with its signature taken out. Linux's tarballs need the
+release's Ubuntu 24.04 and the Mac's its Xcode, as above. These are after
 1.0.
 
 ## Toolchain

@@ -37,14 +37,20 @@ information, which moves the code, nor a profile, which renames it
 GUID and age before its job ends; the image's `fennec-server`, another
 link, has none. What ships is the profile's build, byte for byte but for
 a Linux binary's build id, which CI's build job holds on every change
-(`--same`). A release's Linux binaries and archives are the same bytes
-from any checkout under any `CARGO_HOME`: every release build `--locked`
-(the AAR's, the XCFrameworks' and the module's too), the binaries' and the
-C library's under `tools/reproducible.py rustflags`, ring's C under its
-`cflags` (the checkout and `CARGO_HOME` mapped, never in
-`.cargo/config.toml`), every archive packed by it, never by hand, and
-CI's build job builds the release's two again from another checkout and
-`CARGO_HOME`, held equal build id and all (`--same --build-id`;
+(`--same`), and a Mac binary's UUID and signature. A release's Linux and
+Mac binaries and archives, and its Windows zips, are the same bytes from
+any checkout under any `CARGO_HOME`: every release build `--locked` (the
+AAR's, the XCFrameworks' and the module's too), the binaries' and the C
+library's under `tools/reproducible.py rustflags` -- with `--target`, a
+Mac's link writing no debug map (`-S`), whose object paths ld64 hashes
+into `LC_UUID`, a Windows link `/Brepro` -- ring's C under its `cflags`
+(the checkout and `CARGO_HOME` mapped, never in `.cargo/config.toml`),
+every archive packed by it, never by hand. CI's build job builds the
+release's two again from another checkout and `CARGO_HOME`, held equal
+build id and all (`--same --build-id`), and `reproducible.yml` every
+target on two runners, on a change to what builds a release, weekly, and
+called by `release.yml`, whose `publish` waits for `reproduced` to hold
+the release's files to those (`tools/reproducible.py same`;
 `tools/test_reproducible.py`).
 
 ### Integrations and deploy

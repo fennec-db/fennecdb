@@ -148,6 +148,9 @@ case $family in
         pairs="fennec.exe:fennec.pdb fennec-server.exe:fennec_server.pdb"
         ;;
     macos)
+        # LC_BUILD_VERSION records the SDK and the linker's version: the
+        # same bytes again need the same Xcode, which the log names.
+        echo "symbols: $(ld -v 2>&1 | sed -n 1p), SDK $(xcrun --show-sdk-version), as LC_BUILD_VERSION records them"
         sysroot=$(rustc --print sysroot)
         host=$(rustc -vV | sed -n 's/^host: //p')
         mkdir -p "$work/strip"
