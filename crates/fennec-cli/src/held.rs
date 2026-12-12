@@ -31,6 +31,21 @@ pub enum Way {
     Save,
 }
 
+/// Whether anything is at `path` -- a file, a link -- or beside it, what a
+/// swap a cut left half done there (`fennec_core::fs::anything_beside`):
+/// where nothing is, a backup, a restore or an import into it asks its
+/// source first, and takes the lock once nothing there refused it. Taken
+/// first, a refusal left `<path>.lock` beside no file, which nothing
+/// removes: removed, a process that opened it before the removal and
+/// locked it after would hold a lock no later opener sees
+/// (docs/design/engine.md#single-writer).
+#[cfg(any(feature = "backup", feature = "import"))]
+pub fn anything_at(path: &str) -> bool {
+    let at = std::path::Path::new(path);
+    at.symlink_metadata().is_ok()
+        || fennec_core::fs::anything_beside(&fennec_core::fs::resolved(at))
+}
+
 /// `<path>.lock`, held for as long as the guard lives; refused, the text
 /// to say: who holds the file, and what to do instead.
 pub fn take(path: &str, way: Way) -> Result<FileLock, String> {

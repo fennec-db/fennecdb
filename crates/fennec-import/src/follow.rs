@@ -161,7 +161,36 @@ pub fn run(
     cut: &AtomicBool,
     report: &mut dyn FnMut(Event),
 ) -> Result<()> {
-    let source = Source::inspect(url, table, opts, follow)?;
+    let asked = ask(url, table, opts, follow)?;
+    run_asked(asked, db, opts, follow, stop, cut, report)
+}
+
+/// [`run`]'s first half: the server asked whatever refuses a follower
+/// before anything is made or written -- reached and signed in to, its
+/// `wal_level`, the table and its plan, a publication or a slot of the
+/// name there that does not fit -- and nothing made on it. `fennec import
+/// --follow` asks it before it takes the lock of a target with nothing at
+/// its name: taken first, a server unreached left `<target>.lock` beside no
+/// file, and a lock file is never removed
+/// (docs/design/engine.md#single-writer).
+pub fn ask(url: &Url, table: &str, opts: &Options, follow: &Follow) -> Result<Asked> {
+    Source::ask(url, table, opts, follow)
+}
+
+/// [`run`]'s second half: what [`ask`] found missing made -- the
+/// publication, then the slot, before any copy is read -- then the copy and
+/// the changes into `db`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_asked(
+    asked: Asked,
+    db: &RwLock<Database>,
+    opts: &Options,
+    follow: &Follow,
+    stop: &AtomicBool,
+    cut: &AtomicBool,
+    report: &mut dyn FnMut(Event),
+) -> Result<()> {
+    let source = asked.prepare(follow)?;
     report(Event::Prepared {
         publication_created: source.publication_created,
         slot_created: source.slot_created,
@@ -210,12 +239,41 @@ struct Source {
     slot_created: bool,
 }
 
+/// A source [`ask`] found fit to follow, nothing made on it yet: its
+/// connection kept to make what is missing ([`run_asked`]).
+pub struct Asked {
+    c: Client,
+    /// `publication_created` and `slot_created` say what is to be made.
+    source: Source,
+}
+
+impl Asked {
+    /// Makes what is missing, the publication then the slot -- the slot
+    /// before any copy is read, so that nothing committed after the copy
+    /// can be missed.
+    fn prepare(self, follow: &Follow) -> Result<Source> {
+        let Asked { mut c, source } = self;
+        if source.publication_created {
+            c.query(&format!(
+                "create publication {} for table {}",
+                follow.publication, source.sql
+            ))?;
+        }
+        if source.slot_created {
+            c.query(&format!(
+                "select lsn from pg_create_logical_replication_slot({}, 'pgoutput')",
+                literal(&follow.slot)
+            ))?;
+        }
+        Ok(source)
+    }
+}
+
 impl Source {
-    /// Checks what a stream needs and makes what is missing: the table, the
-    /// server's `wal_level`, the publication, the slot -- the slot before
-    /// any copy is read, so that nothing committed after the copy can be
-    /// missed.
-    fn inspect(url: &Url, table: &str, opts: &Options, follow: &Follow) -> Result<Source> {
+    /// Checks what a stream needs and finds what is missing: the table, the
+    /// server's `wal_level`, the publication, the slot, each one there held
+    /// to what a follower needs -- made by [`Asked::prepare`].
+    fn ask(url: &Url, table: &str, opts: &Options, follow: &Follow) -> Result<Asked> {
         for name in [&follow.slot, &follow.publication] {
             if !client::plain_name(name) {
                 return Err(Error::Query(format!(
@@ -258,9 +316,9 @@ impl Source {
             ));
         }
 
-        let publication_created = publication(&mut c, follow, &sql, &namespace, &name)?;
-        let slot_created = slot(&mut c, follow, url)?;
-        Ok(Source {
+        let publication_created = !publication(&mut c, follow, &sql, &namespace, &name)?;
+        let slot_created = !slot(&mut c, follow, url)?;
+        let source = Source {
             url: url.clone(),
             table: table.to_string(),
             sql,
@@ -272,7 +330,8 @@ impl Source {
             plan,
             publication_created,
             slot_created,
-        })
+        };
+        Ok(Asked { c, source })
     }
 
     /// The source column the document id comes from.
@@ -285,9 +344,10 @@ impl Source {
     }
 }
 
-/// Makes the publication when it is missing. One that exists has to carry
-/// every kind of change for this table: a publication that leaves out
-/// deletes would leave deleted rows in the collection, silently.
+/// Whether the publication is there; [`Asked::prepare`] makes it where it
+/// is missing. One that exists has to carry every kind of change for this
+/// table: a publication that leaves out deletes would leave deleted rows in
+/// the collection, silently.
 fn publication(
     c: &mut Client,
     follow: &Follow,
@@ -302,8 +362,7 @@ fn publication(
         literal(p)
     ))?;
     let Some(row) = r.rows.first() else {
-        c.query(&format!("create publication {p} for table {sql}"))?;
-        return Ok(true);
+        return Ok(false);
     };
     if row.iter().any(|v| v.as_deref() != Some("t")) {
         return Err(Error::Query(format!(
@@ -324,11 +383,12 @@ fn publication(
             "publication `{p}` does not include {sql}: alter publication {p} add table {sql}"
         )));
     }
-    Ok(false)
+    Ok(true)
 }
 
-/// Makes the slot when it is missing; one that exists has to be a logical
-/// `pgoutput` slot of this database.
+/// Whether the slot is there; [`Asked::prepare`] makes it where it is
+/// missing. One that exists has to be a logical `pgoutput` slot of this
+/// database.
 fn slot(c: &mut Client, follow: &Follow, url: &Url) -> Result<bool> {
     let s = &follow.slot;
     let r = c.query(&format!(
@@ -336,11 +396,7 @@ fn slot(c: &mut Client, follow: &Follow, url: &Url) -> Result<bool> {
         literal(s)
     ))?;
     let Some(row) = r.rows.first() else {
-        c.query(&format!(
-            "select lsn from pg_create_logical_replication_slot({}, 'pgoutput')",
-            literal(s)
-        ))?;
-        return Ok(true);
+        return Ok(false);
     };
     let got = |i: usize| row.get(i).cloned().flatten().unwrap_or_default();
     if got(1) != "logical" || got(0) != "pgoutput" || got(2) != url.database {
@@ -353,7 +409,7 @@ fn slot(c: &mut Client, follow: &Follow, url: &Url) -> Result<bool> {
             got(2)
         )));
     }
-    Ok(false)
+    Ok(true)
 }
 
 /// A SQL string literal.

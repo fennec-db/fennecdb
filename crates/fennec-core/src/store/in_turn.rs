@@ -34,6 +34,12 @@
 //! that fails before a byte of the new file is written leaves them to the
 //! walk by id too, said once ([`walked_by_id`]); one that fails after fails
 //! the compact, as a write of the new file does.
+//!
+//! Its arithmetic is held to clippy's `arithmetic_side_effects`
+//! (docs/design/conventions.md#arithmetic): it reads the mapped file's
+//! frames and a scratch file a failing disk may give back otherwise, and
+//! sums the places and lengths of the live records the id index holds.
+#![deny(clippy::arithmetic_side_effects)]
 
 use super::*;
 use crate::crc::crc32c;
@@ -283,14 +289,24 @@ impl Places {
 /// its length, `*p` moved past it; `None` where it does not read.
 fn frame_at(bytes: &[u8], p: &mut usize) -> Option<(u8, DocId, usize, usize)> {
     let op = *bytes.get(*p)?;
-    *p += 1;
+    // Past the op, just read.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *p += 1;
+    }
     let id = get_uvarint(bytes, p).ok()?;
     let len = get_uvarint(bytes, p).ok()?;
     let from = *p;
+    // `from` is past the varints, inside the bytes; the length is held to
+    // what is left before it is added.
+    #[allow(clippy::arithmetic_side_effects)]
     let len = usize::try_from(len)
         .ok()
         .filter(|&l| l <= bytes.len() - from)?;
-    *p = from + len;
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *p = from + len;
+    }
     Some((op, id, from, len))
 }
 
@@ -343,6 +359,9 @@ impl Store {
             _ => self.through_scratch(&t, &buckets, &sparse, out)?,
         };
         if done {
+            // One a compact past [`FROM`], which reads 4 MiB at least: 2^32
+            // of them on a thread read 16 EiB.
+            #[allow(clippy::arithmetic_side_effects)]
             COPIED.with(|c| {
                 let (s, m) = c.get();
                 c.set(match buckets.len() {
@@ -368,11 +387,22 @@ impl Store {
             n: 0,
         };
         for (id, l) in self.index.walk(0) {
+            // A head of 21 bytes at most and a payload of a `u32`'s length.
+            #[allow(clippy::arithmetic_side_effects)]
             let framed = after(0, id, l.len as u64) + l.len as u64;
-            if b.n > 0 && b.len + framed > cap as u64 {
+            // A bucket holds `cap` bytes at most, or one record: below
+            // 2^34 with this one's.
+            #[allow(clippy::arithmetic_side_effects)]
+            let full = b.n > 0 && b.len + framed > cap as u64;
+            if full {
+                // Fewer than `most` (here, each time one is pushed).
+                #[allow(clippy::arithmetic_side_effects)]
                 if all.len() + 1 >= most {
                     return None;
                 }
+                // The live records' frames before this one, each written
+                // so in the file or a segment the store holds: below 2^63.
+                #[allow(clippy::arithmetic_side_effects)]
                 let at = b.at + b.len;
                 let next = Bucket {
                     first: id,
@@ -385,8 +415,13 @@ impl Store {
             if b.n == 0 {
                 b.first = id;
             }
-            b.len += framed;
-            b.n += 1;
+            // The bucket's frames, `cap` at most or one record, and its
+            // records, one a frame.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                b.len += framed;
+                b.n += 1;
+            }
         }
         if b.n > 0 {
             all.push(b);
@@ -404,7 +439,12 @@ impl Store {
         let mut at = 0u64;
         let mut placed = |id: DocId, len: u32| {
             let here = at;
-            at += after(0, id, len as u64) + len as u64;
+            // The bucket's frames before it, as [`Self::buckets`] summed
+            // them: `cap` at most, or one record.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                at += after(0, id, len as u64) + len as u64;
+            }
             here as u32
         };
         // In id order: the sparse ids below the floor, the dense slots,
@@ -412,22 +452,30 @@ impl Store {
         let from = sparse.partition_point(|e| e.0 < first);
         let to = sparse.partition_point(|e| e.0 < end);
         let below = sparse.partition_point(|e| e.0 < floor).clamp(from, to);
+        // Points of a sorted list, and slots, for `first` before `end`.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut s: Vec<(DocId, u32)> = Vec::with_capacity(to - from);
         for &(id, len) in &sparse[from..below] {
             s.push((id, placed(id, len)));
         }
+        #[allow(clippy::arithmetic_side_effects)]
         let mut d = Vec::with_capacity(hi - lo);
         for (i, l) in dense[lo..hi].iter().enumerate() {
             d.push(match l.is_empty() {
                 true => TAKEN,
+                // The id of a slot of the dense span, which the index gives.
+                #[allow(clippy::arithmetic_side_effects)]
                 false => placed(floor + (lo + i) as u64, l.len),
             });
         }
         for &(id, len) in &sparse[below..to] {
             s.push((id, placed(id, len)));
         }
+        // The id of a slot of the dense span, or of the place past it.
+        #[allow(clippy::arithmetic_side_effects)]
+        let first = floor + lo as u64;
         Places {
-            first: floor + lo as u64,
+            first,
             dense: d,
             sparse: s,
         }
@@ -457,33 +505,59 @@ impl Store {
         if let Some((base, stretches)) = &self.base {
             let file: &[u8] = (**base).as_ref();
             for &(at, len) in stretches {
+                // A stretch of the file, held to it as the store adopted it.
+                #[allow(clippy::arithmetic_side_effects)]
                 let Some(bytes) = file.get(at as usize..(at + len) as usize) else {
                     return Ok(false);
                 };
                 let mut p = 0;
                 while p < bytes.len() {
-                    if walked + p as u64 >= look {
-                        look = walked + p as u64 + every;
+                    // The bytes walked, of the file and the segments: below
+                    // 2^63, and a look's step past them.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let seen = walked + p as u64;
+                    if seen >= look {
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            look = seen + every;
+                        }
                         out.go_on("dealt")?;
                     }
                     let Some((op, id, from, len)) = frame_at(bytes, &mut p) else {
                         return Ok(false);
                     };
+                    // A frame read inside the stretch.
+                    #[allow(clippy::arithmetic_side_effects)]
                     let here = Loc::mapped(at + from as u64, len as u32);
                     if op == OP_PUT && self.index.get(id) == Some(here) {
-                        f(id, &bytes[from..from + len])?;
-                        met += 1;
+                        // Read inside the stretch; a live record met, one an
+                        // id of the index.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            f(id, &bytes[from..from + len])?;
+                            met += 1;
+                        }
                     }
                 }
-                walked += bytes.len() as u64;
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    walked += bytes.len() as u64;
+                }
             }
         }
         for (s, seg) in self.segments.iter().enumerate() {
             let bytes = seg.data.as_slice();
             let mut p = 0;
             while p < bytes.len() {
-                if walked + p as u64 >= look {
-                    look = walked + p as u64 + every;
+                // The bytes walked, of the file and the segments: below
+                // 2^63, and a look's step past them.
+                #[allow(clippy::arithmetic_side_effects)]
+                let seen = walked + p as u64;
+                if seen >= look {
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        look = seen + every;
+                    }
                     out.go_on("dealt")?;
                 }
                 let Some((op, id, from, len)) = frame_at(bytes, &mut p) else {
@@ -495,11 +569,19 @@ impl Store {
                     len: len as u32,
                 };
                 if op == OP_PUT && self.index.get(id) == Some(here) {
-                    f(id, &bytes[from..from + len])?;
-                    met += 1;
+                    // Read inside the segment; a live record met, one an id
+                    // of the index.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        f(id, &bytes[from..from + len])?;
+                        met += 1;
+                    }
                 }
             }
-            walked += bytes.len() as u64;
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                walked += bytes.len() as u64;
+            }
         }
         Ok(met == self.index.len())
     }
@@ -521,6 +603,9 @@ impl Store {
             let (h, n) = (head.len(), payload.len());
             let fits = self.index.get(id).is_some_and(|l| l.len as usize == n);
             match places.take(id).map(|at| at as usize) {
+                // A `u32` place, a head of 21 bytes at most and a payload in
+                // memory; the frame then inside `dest`.
+                #[allow(clippy::arithmetic_side_effects)]
                 Some(at) if fits && at + h + n <= dest.len() => {
                     dest[at..at + h].copy_from_slice(&head);
                     dest[at + h..at + h + n].copy_from_slice(payload);
@@ -551,12 +636,17 @@ impl Store {
         sparse: &[(DocId, u32)],
         out: &mut dyn ImageOut,
     ) -> Result<bool> {
+        // The live records' frames: [`BUCKETS_MOST`] buckets at most, each
+        // its budget or one record of a `u32`'s length -- below 2^41.
+        #[allow(clippy::arithmetic_side_effects)]
         let total = buckets.last().map_or(0, |b| b.at + b.len);
         // Asked first, before a scratch file is made and the new file
         // settled below: past the page cache on Linux that settle is the
         // side file's sync, which waits for the step under way and syncs up
         // to 64 MiB more.
         out.go_on("scratch")?;
+        // Twice `total`, below 2^41, and 64 MiB.
+        #[allow(clippy::arithmetic_side_effects)]
         let Some(mut scratch) = Scratch::create(&t.temp, 2 * total + MARGIN, t.step) else {
             return Ok(false);
         };
@@ -586,6 +676,8 @@ impl Store {
             // -- and ended as the out says, never taken for a scratch file
             // that failed.
             out.go_on("bucket")?;
+            // The bucket after one of them, if there is one.
+            #[allow(clippy::arithmetic_side_effects)]
             let end = buckets.get(k + 1).map_or(DocId::MAX, |n| n.first);
             let dest = &mut dest[..b.len as usize];
             let back = match broken {
@@ -628,6 +720,8 @@ impl Store {
         broken: Option<Broken>,
         out: &dyn ImageOut,
     ) -> Result<Option<Vec<u32>>> {
+        // Two buckets at least: one is copied in memory.
+        #[allow(clippy::arithmetic_side_effects)]
         let chunk = (t.budget / buckets.len()).clamp(CHUNK_MIN, CHUNK_MAX);
         let mut bufs: Vec<Vec<u8>> = buckets.iter().map(|_| Vec::with_capacity(chunk)).collect();
         // What each bucket has written, and the sum of it.
@@ -648,20 +742,34 @@ impl Store {
                 return Ok(());
             };
             head_into(&mut head, id, payload.len());
+            // A head and a payload in memory.
+            #[allow(clippy::arithmetic_side_effects)]
             let framed = head.len() + payload.len();
             let buf = &mut bufs[k];
+            // What the bucket was written, held to its length here, and a
+            // buffer of `chunk` at most and a frame in memory.
+            #[allow(clippy::arithmetic_side_effects)]
             if put[k] + (buf.len() + framed) as u64 > b.len {
                 astray = true;
                 return Ok(());
             }
             sums[k] = crc32c(crc32c(sums[k], &head), payload);
-            if buf.len() + framed > chunk && !buf.is_empty() {
-                write(scratch, b.at + put[k], buf)?;
-                put[k] += buf.len() as u64;
+            // A buffer of `chunk` at most and a frame in memory.
+            #[allow(clippy::arithmetic_side_effects)]
+            let full = buf.len() + framed > chunk;
+            if full && !buf.is_empty() {
+                // Inside the bucket's stretch, held to its length above.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    write(scratch, b.at + put[k], buf)?;
+                    put[k] += buf.len() as u64;
+                }
                 buf.clear();
             }
             match framed > chunk {
-                // Longer than a buffer: written as it is.
+                // Longer than a buffer: written as it is, inside the
+                // bucket's stretch, held to its length above.
+                #[allow(clippy::arithmetic_side_effects)]
                 true => {
                     write(scratch, b.at + put[k], &head)?;
                     write(scratch, b.at + put[k] + head.len() as u64, payload)?;
@@ -676,8 +784,13 @@ impl Store {
         })?;
         for (k, b) in buckets.iter().enumerate() {
             if !bufs[k].is_empty() {
-                write(scratch, b.at + put[k], &bufs[k])?;
-                put[k] += bufs[k].len() as u64;
+                // Inside the bucket's stretch: each frame held to its
+                // length as it was dealt.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    write(scratch, b.at + put[k], &bufs[k])?;
+                    put[k] += bufs[k].len() as u64;
+                }
             }
         }
         let whole = met && !astray && buckets.iter().zip(&put).all(|(b, &p)| p == b.len);
@@ -707,6 +820,8 @@ impl Store {
         out: &dyn ImageOut,
     ) -> Result<()> {
         read.clear();
+        // A bucket's stretch of the scratch file, below 2^41 (above).
+        #[allow(clippy::arithmetic_side_effects)]
         let mut region = Region {
             scratch,
             at: b.at,
@@ -717,10 +832,16 @@ impl Store {
         };
         let mut done = Ok(());
         let every = look_every();
+        // A place in the scratch file, below 2^41, and a look's step.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut look = b.at + every;
         for _ in 0..b.n {
             if region.at >= look {
-                look = region.at + every;
+                // A place in the scratch file, below 2^41, and a look's step.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    look = region.at + every;
+                }
                 done = out.go_on("read back");
                 if done.is_err() {
                     break;
@@ -744,6 +865,8 @@ impl Store {
 /// A test's flipped byte: the last of bucket `b`, a payload's, one only
 /// its sum tells.
 fn flip_last(scratch: &mut Scratch, b: &Bucket) -> Result<()> {
+    // A bucket's last byte: it holds a frame at least.
+    #[allow(clippy::arithmetic_side_effects)]
     let at = b.at + b.len - 1;
     let mut byte = [0u8];
     scratch.read_at(at, &mut byte)?;
@@ -776,6 +899,9 @@ fn longest_length(scratch: &mut Scratch, b: &Bucket) -> Result<()> {
 fn walked_by_id(temp: &std::path::Path, e: &Error) -> bool {
     use std::io::Write;
     static SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    // One a compact past [`FROM`], which reads 4 MiB at least: 2^32 of
+    // them on a thread read 16 EiB.
+    #[allow(clippy::arithmetic_side_effects)]
     FELL_BACK.with(|f| f.set(f.get() + 1));
     let line = format!(
         "{}: a compact's scratch file failed before its new file was written ({e}); the \
@@ -806,16 +932,26 @@ struct Region<'a> {
 impl Region<'_> {
     /// At least `n` bytes held, or all that is left of the stretch.
     fn fill(&mut self, n: usize) -> Result<()> {
+        // `pos` is a place in `buf`: it is moved on by bytes taken from it.
+        #[allow(clippy::arithmetic_side_effects)]
         if self.buf.len() - self.pos >= n {
             return Ok(());
         }
         self.buf.drain(..self.pos);
         self.pos = 0;
         let have = self.buf.len();
+        // `at` is in the stretch, moved on by what was read of it; `buf`
+        // holds [`READ`] at most, filled up to it here.
+        #[allow(clippy::arithmetic_side_effects)]
         let more = ((self.end - self.at) as usize).min(READ - have);
+        #[allow(clippy::arithmetic_side_effects)]
         self.buf.resize(have + more, 0);
         self.scratch.read_at(self.at, &mut self.buf[have..])?;
-        self.at += more as u64;
+        // What is left of the stretch at most.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.at += more as u64;
+        }
         Ok(())
     }
 
@@ -847,24 +983,46 @@ impl Region<'_> {
         if !fits {
             return Err(unlike_written());
         }
+        // A `u32` place, a head of 21 bytes at most and a `u32`'s length.
+        #[allow(clippy::arithmetic_side_effects)]
         let end = at + p + len;
         if end > dest.len() {
             return Err(unlike_written());
         }
+        // Inside `end`, held to `dest` above.
+        #[allow(clippy::arithmetic_side_effects)]
         dest[at..at + p].copy_from_slice(&held[..p]);
         self.sum = crc32c(self.sum, &held[..p]);
-        self.pos += p;
+        // The head was read in `buf` from `pos`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.pos += p;
+        }
+        // Inside `end`, held to `dest` above.
+        #[allow(clippy::arithmetic_side_effects)]
         let payload = &mut dest[at + p..end];
+        // `pos` is a place in `buf`, and `n` at most what it has past it.
+        #[allow(clippy::arithmetic_side_effects)]
         let n = payload.len().min(self.buf.len() - self.pos);
+        #[allow(clippy::arithmetic_side_effects)]
         payload[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
-        self.pos += n;
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.pos += n;
+        }
         let rest = &mut payload[n..];
         if !rest.is_empty() {
+            // `at` is in the stretch, moved on by what was read of it.
+            #[allow(clippy::arithmetic_side_effects)]
             if rest.len() as u64 > self.end - self.at {
                 return Err(unlike_written());
             }
             self.scratch.read_at(self.at, rest)?;
-            self.at += rest.len() as u64;
+            // Held to what is left of the stretch above.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.at += rest.len() as u64;
+            }
         }
         self.sum = crc32c(self.sum, payload);
         Ok(())
@@ -885,6 +1043,7 @@ fn unlike_written() -> Error {
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
     use crate::engine::ImageOut;
