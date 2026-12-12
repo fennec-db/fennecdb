@@ -30,6 +30,10 @@
 // the module was handed the table; without `analytics` no `bucket` reads
 // a zone, and the rest is code the compiler drops.
 #![cfg_attr(not(feature = "analytics"), allow(dead_code))]
+// The table is a reader's, the browser module's handed by the page
+// (`add_chunk`), and the zone's clock is worked out from what it read:
+// every sum is held to what the table was held to, or to a time's year.
+#![deny(clippy::arithmetic_side_effects)]
 
 use crate::error::{Error, Result};
 use crate::query::Interval;
@@ -88,27 +92,54 @@ struct When {
 }
 
 impl When {
-    /// The instant it names in `year`, read in a clock `off` east of UTC.
-    fn instant(self, year: i64, off: i64) -> i64 {
+    /// The instant it names in `year`, read in a clock `off` east of UTC:
+    /// `None` past an end of an `i64` of milliseconds, the end `year` is
+    /// near. `year` is a time's, ±292 million at most, or one either side
+    /// of it; a month, a week and a weekday a byte each, `at` under 25
+    /// days either side and `off` under 23 (`Table::rule`, `offset`).
+    fn instant(self, year: i64, off: i64) -> Option<i64> {
         let first = days_from_civil(year, self.month, 1);
-        // 1970-01-01 was a Thursday.
+        // 1970-01-01 was a Thursday. `first` is under 2^37 days either side.
+        #[allow(clippy::arithmetic_side_effects)]
         let wday = (first + 4).rem_euclid(7);
+        // Bytes and a weekday.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut day = (self.wday - wday).rem_euclid(7) + 7 * (self.week as i64 - 1);
+        // A time's year, and a month of a byte.
+        #[allow(clippy::arithmetic_side_effects)]
         let (ny, nm) = match self.month {
             12 => (year + 1, 1),
             m => (year, m + 1),
         };
+        // Days under 2^37 either side.
+        #[allow(clippy::arithmetic_side_effects)]
         let len = days_from_civil(ny, nm, 1) - first;
         while day >= len {
-            day -= 7;
+            // A month is 28 days or more, whatever its byte: `day` stays
+            // above 20.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                day -= 7;
+            }
         }
-        (first + day) * DAY + self.at - off
+        // Past an `i64` for the changes of a year at an end of time, a
+        // time's year or the one after it: the last change of 292 278 994
+        // is after `i64::MAX`. Worked out in an `i128` -- days under 2^38
+        // times 86 400 000, with `at` less `off` beside -- the instant is
+        // `None` exactly where it is past an end; checked a step at a
+        // time, the day's product was past it for a change `at` brought
+        // back inside. Wrapped, as main's release build did, a change past
+        // the end came back before every time.
+        #[allow(clippy::arithmetic_side_effects)]
+        let ms = (first + day) as i128 * DAY as i128 + (self.at - off) as i128;
+        i64::try_from(ms).ok()
     }
 }
 
 impl Rule {
-    /// This year's two changes, in UTC: daylight time's start and end.
-    fn changes(&self, year: i64) -> (i64, i64) {
+    /// This year's two changes, in UTC: daylight time's start and end,
+    /// `None` past an end of time.
+    fn changes(&self, year: i64) -> (Option<i64>, Option<i64>) {
         (
             self.start.instant(year, self.std),
             self.end.instant(year, self.dst),
@@ -117,9 +148,17 @@ impl Rule {
 
     fn offset_at(&self, t: i64) -> i64 {
         let (on, off) = self.changes(civil_from_days(t.div_euclid(DAY)).0);
-        let daylight = match on < off {
-            true => on <= t && t < off,
-            false => !(off <= t && t < on),
+        // A change past an end of time is after every time, or before
+        // every one at the other end, and either way the change an `i64`
+        // holds decides alone: daylight time from it on, or until it. A year
+        // whose changes are both past an end, which no rule a table holds
+        // makes, is read as standard time.
+        let daylight = match (on, off) {
+            (Some(on), Some(off)) if on < off => on <= t && t < off,
+            (Some(on), Some(off)) => !(off <= t && t < on),
+            (Some(on), None) => on <= t,
+            (None, Some(off)) => t < off,
+            (None, None) => false,
         };
         if daylight {
             self.dst
@@ -234,7 +273,11 @@ impl Zone {
             if at >= p.start {
                 return at;
             }
+            // `p.start` past `at`, so above `i64::MIN`.
+            #[allow(clippy::arithmetic_side_effects)]
             let q = self.piece(p.start - 1);
+            // As above; the body only answers.
+            #[allow(clippy::arithmetic_side_effects)]
             if (p.start - 1).saturating_add(q.off) < w {
                 return p.start;
             }
@@ -250,6 +293,8 @@ impl Rules {
         match (&self.rule, i == self.trans.len() && t >= self.rule_from) {
             (Some(r), true) => r.offset_at(t),
             _ if i == 0 => self.init,
+            // `i` is not 0, the arm before took it.
+            #[allow(clippy::arithmetic_side_effects)]
             _ => self.trans[i - 1].1,
         }
     }
@@ -262,13 +307,23 @@ impl Rules {
             // The rule's own from where it takes over -- its first change
             // is one -- and after the last transition kept.
             let last = self.trans.last().map_or(i64::MIN, |l| l.0);
-            let ours = |c: i64| match c >= self.rule_from && c > last {
-                true => c,
-                false => i64::MIN,
+            // A change past an end of time is no time's: before every time
+            // it is no last change after the transitions, and after every
+            // time no next one.
+            let ours = |c: Option<i64>| match c {
+                Some(c) if c >= self.rule_from && c > last => c,
+                _ => i64::MIN,
             };
-            for (k, year) in [y - 1, y, y + 1].into_iter().enumerate() {
+            // A time's year: ±292 million at most.
+            #[allow(clippy::arithmetic_side_effects)]
+            let years = [y - 1, y, y + 1];
+            for (k, year) in years.into_iter().enumerate() {
                 let (a, b) = r.changes(year);
-                (out[2 * k], out[2 * k + 1]) = (ours(a), ours(b));
+                // `k` under 3: the six slots of `out`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    (out[2 * k], out[2 * k + 1]) = (ours(a), ours(b));
+                }
             }
         }
         out
@@ -277,6 +332,8 @@ impl Rules {
     /// The last change at or before `t`, `i64::MIN` where there is none.
     fn last_change(&self, t: i64) -> i64 {
         let i = self.trans.partition_point(|&(u, _)| u <= t);
+        // `i` is not 0 in the `else`.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut last = if i == 0 {
             i64::MIN
         } else {
@@ -416,6 +473,8 @@ fn fixed(s: &str) -> Option<i64> {
     let two = |d: &str| -> Option<i64> {
         let b = d.as_bytes();
         match (b.first()?, b.get(1)?) {
+            // Two digits, under the arm's pattern: at most 99.
+            #[allow(clippy::arithmetic_side_effects)]
             (x @ b'0'..=b'9', y @ b'0'..=b'9') => Some(((x - b'0') * 10 + (y - b'0')) as i64),
             _ => None,
         }
@@ -424,7 +483,10 @@ fn fixed(s: &str) -> Option<i64> {
     if h > 18 || m > 59 {
         return None;
     }
-    Some(sign * (h * 3_600_000 + m * 60_000))
+    // 18 hours and 59 minutes at most, under the test.
+    #[allow(clippy::arithmetic_side_effects)]
+    let off = sign * (h * 3_600_000 + m * 60_000);
+    Some(off)
 }
 
 // --------------------------------------------------------------- the table
@@ -503,20 +565,29 @@ fn at(b: &[u8], at: usize, len: usize) -> Option<&[u8]> {
     b.get(at..at.checked_add(len)?)
 }
 
+/// `b`, of 8 bytes at most, as a little-endian number.
 fn le(b: &[u8]) -> i64 {
     let mut v = 0i64;
     for (i, x) in b.iter().enumerate() {
-        v |= (*x as i64) << (8 * i);
+        // A byte's place among 8 at most.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            v |= (*x as i64) << (8 * i);
+        }
     }
     v
 }
 
-/// A LEB128 number at `*p`, moving it past.
+/// A LEB128 number at `*p`, moving it past: from 0 to under 2^63.
 fn varint(b: &[u8], p: &mut usize) -> Option<i64> {
     let mut v = 0i64;
     for shift in (0..63).step_by(7) {
         let x = *b.get(*p)?;
-        *p += 1;
+        // Past the byte `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *p += 1;
+        }
         v |= ((x & 0x7F) as i64) << shift;
         if x & 0x80 == 0 {
             return Some(v);
@@ -530,15 +601,24 @@ impl<'a> Table<'a> {
         if le(at(b, 0, 4)?) != MAGIC as i64 {
             return None;
         }
+        // The header's places are counts of a byte each, laid end to end:
+        // `h` under 261, `offsets` under 282, `rules` under 793 and
+        // `index` under 4 875.
+        #[allow(clippy::arithmetic_side_effects)]
         let h = 5 + *b.get(4)? as usize;
+        #[allow(clippy::arithmetic_side_effects)]
         let offsets = h + 21;
+        #[allow(clippy::arithmetic_side_effects)]
         let rules = offsets + 2 * *b.get(h + 20)? as usize + 1;
+        #[allow(clippy::arithmetic_side_effects)]
         let index = rules + 16 * *b.get(rules - 1)? as usize + 2;
+        #[allow(clippy::arithmetic_side_effects)]
+        let (kept, names) = (h + 8, h + 16);
         Some(Table {
             bytes: b,
             from: le(at(b, h, 8)?),
-            kept: le(at(b, h + 8, 8)?),
-            names: le(at(b, h + 16, 4)?) as usize,
+            kept: le(at(b, kept, 8)?),
+            names: le(at(b, names, 4)?) as usize,
             offsets,
             rules,
             index,
@@ -547,13 +627,22 @@ impl<'a> Table<'a> {
 
     /// Offset `k`, in milliseconds.
     fn offset(&self, k: u8) -> Option<i64> {
+        // `offsets` under 282 and `k` a byte.
+        #[allow(clippy::arithmetic_side_effects)]
         let m = le(at(self.bytes, self.offsets + 2 * k as usize, 2)?) as i16;
-        Some(m as i64 * 60_000)
+        // An `i16` of minutes: under 23 days either side.
+        #[allow(clippy::arithmetic_side_effects)]
+        let ms = m as i64 * 60_000;
+        Some(ms)
     }
 
     /// Rule `k`: its offsets, and when daylight time starts and ends.
     fn rule(&self, k: u8) -> Option<Rule> {
+        // `rules` under 793 and `k` a byte.
+        #[allow(clippy::arithmetic_side_effects)]
         let r = at(self.bytes, self.rules + 16 * k as usize, 16)?;
+        // An `i32` of seconds: under 25 days either side.
+        #[allow(clippy::arithmetic_side_effects)]
         let when = |w: &[u8]| When {
             month: w[0] as u32,
             week: w[1] as u32,
@@ -577,39 +666,75 @@ impl<'a> Table<'a> {
     /// entry.
     fn entry(&self, name: &str) -> Option<(&'a [u8], usize)> {
         let b = self.bytes;
+        // The count read first: `names` read off the header is any `u32`,
+        // and on wasm32 two past `u32::MAX` wrapped where the count's read
+        // then refused it.
+        let count = le(at(b, self.names, 2)?);
+        // Past the count `at` found.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut p = self.names + 2;
-        for _ in 0..le(at(b, self.names, 2)?) {
+        for _ in 0..count {
             let len = *b.get(p)? as usize;
+            // Past the length `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             let spelled = at(b, p + 1, len)?;
             if spelled.eq_ignore_ascii_case(name.as_bytes()) {
+                // Past the name `at` found.
+                #[allow(clippy::arithmetic_side_effects)]
                 return Some((spelled, le(at(b, p + 1 + len, 2)?) as usize));
             }
-            p += len + 3;
+            // Two past the name `at` found: at most the table's length and
+            // 2.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                p += len + 3;
+            }
         }
         None
     }
 
+    /// The zone of entry `entry`, `None` where the table cannot hold it:
+    /// its rule's start or a transition past an `i64` of milliseconds.
     fn zone(&self, entry: usize) -> Option<Zone> {
         let b = self.bytes;
+        // `index` under 4 875 and `entry` two bytes.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut p = le(at(b, self.index + 4 * entry, 4)?) as usize;
         let init = self.offset(*b.get(p)?)?;
-        let (rule, rule_from) = match *b.get(p + 1)? {
+        // Past the byte `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        let kind = *b.get(p + 1)?;
+        // The seconds a varint holds, 2^63 at most, and `kept`, any `i64`
+        // the header holds: checked, a zone past an `i64` is no zone, as
+        // one whose bytes run past the table is.
+        let since = |kept: i64, secs: i64| secs.checked_mul(1000)?.checked_add(kept);
+        let (rule, rule_from) = match kind {
             255 => (None, i64::MAX),
+            // Past the two bytes `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
             k => (
                 Some(self.rule(k)?),
-                self.kept + varint(b, &mut { p + 2 })? * 1000,
+                since(self.kept, varint(b, &mut { p + 2 })?)?,
             ),
         };
-        p += 2;
+        // Past the two bytes `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            p += 2;
+        }
         if rule.is_some() {
             varint(b, &mut p)?;
         }
         let mut trans = Vec::new();
         let mut t = self.kept;
         for _ in 0..varint(b, &mut p)? {
-            t += varint(b, &mut p)? * 1000;
+            t = since(t, varint(b, &mut p)?)?;
             trans.push((t, self.offset(*b.get(p)?)?));
-            p += 1;
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                p += 1;
+            }
         }
         Some(Zone::Rules(Rules {
             from: self.from,
@@ -634,5 +759,139 @@ impl Interval {
             Interval::Ms(n, _) => n % DAY == 0,
             Interval::Months(_) => true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: i64 = 3_600_000;
+
+    fn varint(b: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            b.push(v as u8 | 0x80);
+            v >>= 7;
+        }
+        b.push(v as u8);
+    }
+
+    /// A table of one zone, `X`, laid out as `tools/tz/gen.py` lays one
+    /// out: its offsets +1h and +2h, EU's rule -- daylight time from the
+    /// last Sunday of March at 02:00 to the last of October at 03:00 --
+    /// from `rule_from` seconds past `kept` where it has one, and a
+    /// transition to +1h `trans`' seconds after each one before.
+    fn table(from: i64, kept: i64, rule_from: Option<u64>, trans: &[u64]) -> Vec<u8> {
+        let mut b = b"FNTZ".to_vec();
+        b.push(0);
+        b.extend(from.to_le_bytes());
+        b.extend(kept.to_le_bytes());
+        let names_at = b.len();
+        b.extend([0; 4]);
+        b.push(2);
+        b.extend(60i16.to_le_bytes());
+        b.extend(120i16.to_le_bytes());
+        b.push(1);
+        b.extend([0, 1, 3, 5, 0]);
+        b.extend(7_200i32.to_le_bytes());
+        b.extend([10, 5, 0]);
+        b.extend(10_800i32.to_le_bytes());
+        b.extend([1, 0]);
+        let index_at = b.len();
+        b.extend([0; 4]);
+        let zone_at = b.len() as u32;
+        b.push(0);
+        match rule_from {
+            Some(s) => {
+                b.push(0);
+                varint(&mut b, s);
+            }
+            None => b.push(255),
+        }
+        varint(&mut b, trans.len() as u64);
+        for &d in trans {
+            varint(&mut b, d);
+            b.push(0);
+        }
+        let names = b.len() as u32;
+        b.extend(1u16.to_le_bytes());
+        b.extend([1, b'X']);
+        b.extend(0u16.to_le_bytes());
+        b[names_at..names_at + 4].copy_from_slice(&names.to_le_bytes());
+        b[index_at..index_at + 4].copy_from_slice(&zone_at.to_le_bytes());
+        b
+    }
+
+    fn x(bytes: &[u8]) -> Option<Zone> {
+        Table::parse(bytes)?.find("x")
+    }
+
+    /// The table `table` lays out reads as the zone it says: +2h in July
+    /// and +1h in January from 2000, by the rule.
+    #[test]
+    fn a_table_laid_out_by_hand_is_read() {
+        let y2000 = 946_684_800_000;
+        let z = x(&table(y2000, y2000, Some(0), &[])).unwrap();
+        assert_eq!(z.offset_at(1_782_864_000_000), 2 * HOUR); // 2026-07-01
+        assert_eq!(z.offset_at(1_767_225_600_000), HOUR); // 2026-01-01
+    }
+
+    /// A rule's start or a transition past an `i64` of milliseconds is no
+    /// zone, as one whose bytes run past the table is: the browser module
+    /// is handed the table by the page. Main's test build panicked at each
+    /// sum (`attempt to multiply with overflow`, `to add`), and its release
+    /// build wrapped it -- a rule 2^62 seconds on from 1970 read as from 1970, a
+    /// transition two of 9e15 seconds on 14 million years before it -- and
+    /// read the zone's times by it.
+    #[test]
+    fn a_zone_whose_times_pass_an_i64_is_no_zone() {
+        assert!(x(&table(0, 0, Some(1 << 62), &[])).is_none());
+        assert!(x(&table(0, i64::MAX - 500, Some(1), &[])).is_none());
+        assert!(x(&table(0, 0, None, &[1 << 61])).is_none());
+        let far = 9_000_000_000_000_000;
+        assert!(x(&table(0, 0, None, &[far, far])).is_none());
+        assert!(x(&table(0, 0, None, &[far])).is_some());
+    }
+
+    /// The zone of `X` and the fixed offset it keeps at `t` answer alike.
+    fn alike(z: &Zone, t: i64, off: i64) {
+        let fixed = Zone::Fixed(off);
+        assert_eq!(z.offset_at(t), off, "at {t}");
+        for iv in [Interval::Ms(HOUR, 0), Interval::Ms(24 * HOUR, 0)] {
+            assert_eq!(z.bucket(iv, t).ok(), fixed.bucket(iv, t).ok(), "at {t}");
+        }
+    }
+
+    /// A rule's changes past an end of time are after every time at the
+    /// end and before every time at the other: the last change of
+    /// 292 278 994 is after `i64::MAX`, and the first of -292 275 055
+    /// before `i64::MIN`. Main's test build panicked at the instant's sum
+    /// for every time a year from either end.
+    #[test]
+    fn a_rule_s_changes_past_an_end_of_time_are_past_every_time() {
+        let day = 24 * HOUR;
+        let z = x(&table(i64::MIN, i64::MIN, Some(0), &[])).unwrap();
+        // 292 278 994-08-16, its October change past the end: summer.
+        alike(&z, i64::MAX - day, 2 * HOUR);
+        // 292 278 994-01-29: winter, its October change past the end.
+        alike(&z, i64::MAX - 200 * day, HOUR);
+        // -292 275 055-05-17, its March change before the start: summer.
+        alike(&z, i64::MIN + day, 2 * HOUR);
+        // -292 275 055-11-30: winter.
+        alike(&z, i64::MIN + 198 * day, HOUR);
+    }
+
+    /// The same, with the table's zones: Berlin's northern rule, Sydney's
+    /// southern one, its October start past the end of time.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_zone_of_the_table_answers_at_the_end_of_time() {
+        let day = 24 * HOUR;
+        let zone = |name: &str| zone_of(&Value::Text(name.into())).unwrap();
+        let (berlin, sydney) = (zone("Europe/Berlin"), zone("Australia/Sydney"));
+        alike(&berlin, i64::MAX - day, 2 * HOUR);
+        alike(&berlin, i64::MAX - 200 * day, HOUR);
+        alike(&sydney, i64::MAX - day, 10 * HOUR);
+        alike(&sydney, i64::MAX - 200 * day, 11 * HOUR);
     }
 }
