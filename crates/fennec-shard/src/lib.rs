@@ -6620,7 +6620,7 @@ impl Router {
         // The two copies compared before anything points at the target: the
         // install took its image whole, record by record, and still says
         // nothing of the rows it reads from it.
-        let compared = match self.compared(tenant, (from.as_str(), &src), (to, &dst)) {
+        let compared = match self.compared(tenant, (from.as_str(), &src), (to, &dst), bytes) {
             Ok(compared) => compared,
             Err(why) => {
                 self.take_back(
@@ -6806,10 +6806,26 @@ impl Router {
     /// so a fleet half upgraded moves its tenants as before. Any other
     /// answer, and two copies that differ, fail the move before anything
     /// points at the target, both digests named, for the caller to undo it
-    /// as a failed install is undone.
-    fn compared(&self, tenant: &str, from: (&str, &Node), to: (&str, &Node)) -> Outcome<bool> {
+    /// as a failed install is undone. Each answer is waited for past the
+    /// pool's timeout as long as an `image` of that many bytes may take to
+    /// walk ([`digest_wait`]).
+    fn compared(
+        &self,
+        tenant: &str,
+        from: (&str, &Node),
+        to: (&str, &Node),
+        image: u64,
+    ) -> Outcome<bool> {
         let path = format!("/_admin/tenants/{tenant}/digest");
-        let ask = |n: &Node| self.pool.call(&n.addr, "GET", &path, &n.token, b"");
+        let held = digest_wait(image);
+        let ask = |n: &Node| -> std::io::Result<(u16, Vec<u8>)> {
+            let bearer = format!("Bearer {}", n.token.as_str());
+            let asked = [("Authorization", bearer.as_str())];
+            let none = upstream::Flying::NONE;
+            let a = (self.pool).send_held(&n.addr, "GET", &path, &asked, b"", held, None, none)?;
+            let status = a.status;
+            Ok((status, a.read_body(&self.pool, false)?))
+        };
         let started = Instant::now();
         // The target asked on a thread of its own while the source is asked
         // here, each walking its own copy; one that cannot be made, asked
@@ -6900,6 +6916,25 @@ impl Router {
         fennec_http::log!("{why}: the move is undone");
         Err(Fail(502, why))
     }
+}
+
+/// The rate a copy's digest is waited for at the least, in bytes of the
+/// image a second. A node writes nothing of its answer until its walk is
+/// done, and the walk reads every row of the copy: bounded by the pool's
+/// timeout alone (`--upstream-timeout`, the deploy kit's 10 s), the walk
+/// of a 1 GiB image -- the most an install takes (`max_import`) -- read
+/// cold off a cloud volume's baseline 125 MiB a second would take 8 of
+/// those 10 s, and a node under load past them failed every move of its
+/// tenant. 32 MiB a second, a seventeenth of the walk's 560 MB over a file
+/// in the page cache and a quarter of that volume's, waits 32 s more for
+/// such an image: what a node that hangs holds the frozen source past the
+/// timeout.
+const DIGEST_WALKED: u64 = 32 << 20;
+
+/// How much longer than the pool's timeout a move waits for each copy's
+/// digest of an image of `bytes` ([`DIGEST_WALKED`]).
+fn digest_wait(bytes: u64) -> Duration {
+    Duration::from_secs(bytes.div_ceil(DIGEST_WALKED))
 }
 
 /// What a node said a copy of a tenant holds ([`Router::compared`]).
@@ -8137,6 +8172,75 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("another operation"), "{body}");
+    }
+
+    /// A node answering every request a connection sends it, `late` after
+    /// its head, with one digest of `acme` (`GET /_admin/tenants/acme/
+    /// digest`): its address.
+    fn digest_after(late: Duration) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut conn) = conn else { return };
+                std::thread::spawn(move || {
+                    let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+                    while let Ok(1) = std::io::Read::read(&mut conn, &mut byte) {
+                        head.push(byte[0]);
+                        if !head.ends_with(b"\r\n\r\n") {
+                            continue;
+                        }
+                        head.clear();
+                        std::thread::sleep(late);
+                        let body = r#"{"version":1,"lineage":null,"seq":3,"collections":{"notes":{"rows":2,"digest":"00ff00ff00ff00ff"}}}"#;
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if std::io::Write::write_all(&mut conn, answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    /// A copy's digest is waited for past the pool's timeout as long as
+    /// its image takes to walk at [`DIGEST_WALKED`]: a node writes nothing
+    /// of its answer until its walk is done, and bounded by the timeout
+    /// alone, a tenant whose walk took longer failed every move. An image
+    /// of no bytes is waited for as any call is.
+    #[test]
+    fn a_digest_is_waited_for_as_long_as_its_image_takes_to_walk() {
+        fennec_http::audit::set_delay(0);
+        let timeout = Duration::from_millis(300);
+        let cfg = Config {
+            addr: "127.0.0.1:0".into(),
+            upstream_timeout: timeout,
+            ..Config::default()
+        };
+        let r = Router::new(Directory::in_memory(), cfg);
+        // Both answer three timeouts after they are asked.
+        let node = |addr| directory::Node {
+            addr,
+            token: "adm".into(),
+            ..directory::Node::default()
+        };
+        let n1 = node(digest_after(timeout * 3));
+        let n2 = node(digest_after(timeout * 3));
+        let image = DIGEST_WALKED * 20;
+        assert_eq!(digest_wait(image), Duration::from_secs(20));
+        assert_eq!(digest_wait(DIGEST_WALKED + 1), Duration::from_secs(2));
+        let ok = r.compared("acme", ("n1", &n1), ("n2", &n2), image);
+        assert_eq!(ok.map_err(|Fail(s, w)| (s, w)), Ok(true));
+        match r.compared("acme", ("n1", &n1), ("n2", &n2), 0) {
+            Err(Fail(502, why)) => assert!(why.contains("did not answer"), "{why}"),
+            Err(Fail(s, why)) => panic!("{s}: {why}"),
+            Ok(c) => panic!("answered past the timeout: {c}"),
+        }
     }
 
     /// A node answering each look (`GET /_admin/tenants`) that it holds
