@@ -391,6 +391,7 @@ fn schema_in(kind: u8, body: &[u8]) -> Result<Schema> {
 type LandParts<'a> = (Vec<(u64, u64)>, &'a [u8]);
 
 /// A land's body, in its parts.
+#[deny(clippy::arithmetic_side_effects)]
 fn land_parts(body: &[u8]) -> Result<LandParts<'_>> {
     let mut p = 0;
     let n = get_uvarint(body, &mut p)? as usize;
@@ -409,12 +410,16 @@ fn land_parts(body: &[u8]) -> Result<LandParts<'_>> {
 /// of its spills and its land: what a primary's feed sends its replicas,
 /// which apply a block whole.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn landed_block(spilled: &[&[u8]], land: &[u8]) -> Result<Vec<u8>> {
     let r = record_at(land, &mut 0)?;
     if r.kind != REC_LAND {
         return Err(Error::Corrupt("not a land".into()));
     }
     let (_, rest) = land_parts(r.body)?;
+    // The spills' bodies and the land's: stretches of one file apart, each
+    // spill named once ([`unheld_spill`]), at most the file's length.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut body = Vec::with_capacity(spilled.iter().map(|s| s.len()).sum::<usize>() + rest.len());
     for s in spilled {
         body.extend_from_slice(s);
@@ -481,13 +486,15 @@ const CLAIM_SLACK: usize = 16 * CLAIM_UNIT as usize;
 /// 64 MiB: past that it answers [`After::Unjudged`], refused as a version
 /// before refused every head it could not frame. A tear at the end of the
 /// bytes is never looked past a byte at a time.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn judge_after(bytes: &[u8], x: usize, framed: Option<usize>, laid: Laid) -> After {
     let n = bytes.len();
     // Where the zeros the bytes end in start: a loop, where an iterator's
-    // `take_while` was 118 bytes of the browser module.
+    // `take_while` was 118 bytes of the browser module, stepping back from
+    // the end while the byte before is a zero.
     let mut zeros = n;
-    while zeros > 0 && bytes[zeros - 1] == 0 {
-        zeros -= 1;
+    while let Some(z) = zeros.checked_sub(1).filter(|&z| bytes[z] == 0) {
+        zeros = z;
     }
     let mut j = Judging {
         bytes,
@@ -503,17 +510,25 @@ pub fn judge_after(bytes: &[u8], x: usize, framed: Option<usize>, laid: Laid) ->
     };
     let mut step = match framed {
         Some(end) if j.ends_well(end) => Goes::Frame(end),
+        // The damage's head, a place in the bytes: one past it is at most
+        // one past their length, which `isize::MAX` bounds.
+        #[allow(clippy::arithmetic_side_effects)]
         _ => Goes::Scan(x + 1),
     };
     loop {
         step = match step {
             Goes::Frame(e) => {
+                // A record's end, at most the bytes' length, and an entry's
+                // time before the next head: 8 bytes at most.
+                #[allow(clippy::arithmetic_side_effects)]
                 let r = e + laid.prefix;
                 if e >= j.zeros || r >= n {
                     return After::Torn;
                 }
                 match head_at(bytes, r, false) {
                     Head::Past => return After::Torn,
+                    // `r` is below the bytes' length (above).
+                    #[allow(clippy::arithmetic_side_effects)]
                     Head::No => Goes::Scan(r + 1),
                     Head::Fits { end, w } => match j.sum(r, end) {
                         None => return After::Unjudged,
@@ -522,6 +537,8 @@ pub fn judge_after(bytes: &[u8], x: usize, framed: Option<usize>, laid: Laid) ->
                         // The damage goes on inside it, its length read as
                         // it was written where its end reads as one more.
                         Some(false) if j.ends_well(end) => Goes::Frame(end),
+                        // `r` is below the bytes' length (above).
+                        #[allow(clippy::arithmetic_side_effects)]
                         Some(false) => Goes::Scan(r + 1),
                     },
                 }
@@ -589,19 +606,23 @@ struct Judging<'a> {
 /// than this many bytes read at each ([`crate::crc::crc32c_after`]).
 const STRIDE: usize = 4096;
 
+#[deny(clippy::arithmetic_side_effects)]
 impl Judging<'_> {
     /// Whether the record from `r` to `end` is whole by its sum, `None`
     /// once the work allowed is spent.
     fn sum(&mut self, r: usize, end: usize) -> Option<bool> {
-        let s = end - SUM;
+        // A head that fits ([`head_at`]) at `r` ends past its varints and
+        // a length holding the claim and the sum: its sum starts after it.
+        #[allow(clippy::arithmetic_side_effects)]
+        let (s, span) = (end - SUM, end - SUM - r);
         let want = u32::from_le_bytes(self.bytes[s..end].try_into().ok()?);
-        let got = match r >= self.base && s - r > 4 * STRIDE {
+        let got = match r >= self.base && span > 4 * STRIDE {
             true => {
                 let (front, whole) = (self.sum_to(r)?, self.sum_to(s)?);
-                crate::crc::crc32c_after(whole, front, (s - r) as u64)
+                crate::crc::crc32c_after(whole, front, span as u64)
             }
             false => {
-                self.budget = self.budget.checked_sub((s - r) as u64)?;
+                self.budget = self.budget.checked_sub(span as u64)?;
                 crc32c(0, &self.bytes[r..s])
             }
         };
@@ -612,18 +633,29 @@ impl Judging<'_> {
     /// against the work allowed, and those after the last stride before
     /// `i` each time.
     fn sum_to(&mut self, i: usize) -> Option<u32> {
+        // Asked from the base on alone ([`Self::sum`]: `r >= base`, and
+        // its sum's place past `r`).
+        #[allow(clippy::arithmetic_side_effects)]
         let k = (i - self.base) / STRIDE;
         while self.prefix.len() <= k {
-            let from = self.base + (self.prefix.len() - 1) * STRIDE;
+            // The sums kept, one at least (the base's own, 0), fewer than
+            // `k`: the next stride ends `k` strides past the base at most,
+            // at `i` at most.
+            #[allow(clippy::arithmetic_side_effects)]
+            let last = self.prefix.len() - 1;
+            #[allow(clippy::arithmetic_side_effects)]
+            let from = self.base + last * STRIDE;
             self.budget = self.budget.checked_sub(STRIDE as u64)?;
-            let next = crc32c(
-                self.prefix[self.prefix.len() - 1],
-                &self.bytes[from..from + STRIDE],
-            );
+            #[allow(clippy::arithmetic_side_effects)]
+            let next = crc32c(self.prefix[last], &self.bytes[from..from + STRIDE]);
             self.prefix.push(next);
         }
+        // `k` strides from the base, at most `i`.
+        #[allow(clippy::arithmetic_side_effects)]
         let from = self.base + k * STRIDE;
-        self.budget = self.budget.checked_sub((i - from) as u64)?;
+        #[allow(clippy::arithmetic_side_effects)]
+        let rest = i - from;
+        self.budget = self.budget.checked_sub(rest as u64)?;
         Some(crc32c(self.prefix[k], &self.bytes[from..i]))
     }
 
@@ -631,6 +663,9 @@ impl Judging<'_> {
     /// wide, claims: `Some(0)` for none, `None` for one more than a page
     /// before the bytes' start, which no record this version wrote makes.
     fn claim(&self, r: usize, end: usize, w: usize) -> Option<usize> {
+        // A head that fits ends past a length holding its claim, `w`
+        // bytes, and its sum ([`head_at`]).
+        #[allow(clippy::arithmetic_side_effects)]
         let c = self.bytes[end - SUM - w..end - SUM]
             .iter()
             .rev()
@@ -638,10 +673,13 @@ impl Judging<'_> {
         match c {
             0 => Some(0),
             // Rounded down a page from its own record, a claim may point
-            // up to a page before the bytes' start: none, then.
+            // up to a page before the bytes' start: none, then. Four bytes
+            // at most, 1 or more here: `(2^32 - 2) * 2^12` pages back at
+            // the most, and a place in the bytes and a page past it.
             c => {
-                let back = (c - 1) * CLAIM_UNIT;
-                (back <= r as u64 + CLAIM_UNIT).then(|| r.saturating_sub(back as usize))
+                #[allow(clippy::arithmetic_side_effects)]
+                let (back, reach) = ((c - 1) * CLAIM_UNIT, r as u64 + CLAIM_UNIT);
+                (back <= reach).then(|| r.saturating_sub(back as usize))
             }
         }
     }
@@ -679,6 +717,9 @@ impl Judging<'_> {
     /// frames there -- its claim one this version could have written --
     /// or runs past their end.
     fn ends_well(&self, e: usize) -> bool {
+        // A record's end, at most the bytes' length, and an entry's time
+        // before the next head: 8 bytes at most.
+        #[allow(clippy::arithmetic_side_effects)]
         let r = e + self.laid.prefix;
         if e >= self.zeros || r >= self.bytes.len() {
             return true;
@@ -700,6 +741,7 @@ impl Judging<'_> {
 /// what it holds rather than cut as torn. `false` where no checked record
 /// holds it.
 #[doc(hidden)]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn resum(file: &mut [u8], at: usize) -> bool {
     let mut walk = Walk::stopping(file, MAGIC.len());
     let mut found = None;
@@ -737,6 +779,7 @@ pub fn resum_all(file: &mut [u8]) -> usize {
 /// for a record too short to hold its claim and sum, whose `sum_at` is
 /// `usize::MAX` ([`Rec::sum_at`]) -- the fuzzer's first finding, which
 /// sliced past the file.
+#[deny(clippy::arithmetic_side_effects)]
 fn put_sum(file: &mut [u8], from: usize, sum_at: usize) -> bool {
     let Some(sum) = file.get(from..sum_at).map(|b| crc32c(0, b)) else {
         return false;
@@ -752,6 +795,7 @@ fn put_sum(file: &mut [u8], from: usize, sum_at: usize) -> bool {
 
 /// The body of the whole record at the front of `record` when it is of
 /// `kind`, checked or not; `None` for any other.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn record_body(record: &[u8], kind: u8) -> Option<&[u8]> {
     if record.first().is_none_or(|&k| k == REC_SEQ) {
         return None;
@@ -768,6 +812,7 @@ pub fn record_body(record: &[u8], kind: u8) -> Option<&[u8]> {
 /// naming the first record that fails, one cut short, or one carrying no
 /// sum after one that does; the records counted otherwise.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn check_records(bytes: &[u8]) -> Result<u64> {
     if bytes.len() < MAGIC.len() || bytes[..MAGIC.len()] != MAGIC[..] {
         return Err(Error::Corrupt("invalid fennecdb signature".into()));
@@ -790,7 +835,12 @@ pub fn check_records(bytes: &[u8]) -> Result<u64> {
             }
             checked |= r.checked();
         }
-        n += 1;
+        // A record read, each a byte of the bytes at least: at most their
+        // length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n += 1;
+        }
     }
     match walk.torn {
         true => Err(Error::Corrupt(format!(
@@ -808,6 +858,7 @@ pub fn check_records(bytes: &[u8]) -> Result<u64> {
 /// record is summed as it streams past, the CRC's state carried from one
 /// stretch to the next, and no more than a stretch is held.
 #[cfg(feature = "std-fs")]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn check_reader(input: &mut dyn std::io::Read) -> Result<u64> {
     use std::io::Read;
     let io = |e: std::io::Error| Error::Io(e.to_string());
@@ -841,8 +892,12 @@ pub fn check_reader(input: &mut dyn std::io::Read) -> Result<u64> {
         if byte == REC_SEQ && at == MAGIC.len() as u64 {
             let mut h = [0u8; REC_SEQ_LEN - 1];
             r.read_exact(&mut h).map_err(|e| cut(e, at))?;
-            at += REC_SEQ_LEN as u64;
-            n += 1;
+            // The signature's length and the head's, the first record.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                at += REC_SEQ_LEN as u64;
+                n += 1;
+            }
             continue;
         }
         if !known(byte) {
@@ -864,7 +919,11 @@ pub fn check_reader(input: &mut dyn std::io::Read) -> Result<u64> {
                     )));
                 }
                 *v |= u64::from(b[0] & 0x7f) << shift;
-                shift += 7;
+                // 63 at most, past which the byte before was refused.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    shift += 7;
+                }
                 if b[0] & 0x80 == 0 {
                     break;
                 }
@@ -890,7 +949,11 @@ pub fn check_reader(input: &mut dyn std::io::Read) -> Result<u64> {
             if is_checked {
                 crc = crc32c(crc, &chunk[..take]);
             }
-            left -= take as u64;
+            // `take` is at most what is left.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                left -= take as u64;
+            }
         }
         if is_checked {
             let mut sum = [0u8; SUM];
@@ -901,8 +964,14 @@ pub fn check_reader(input: &mut dyn std::io::Read) -> Result<u64> {
                 )));
             }
         }
-        at += head.len() as u64 + len;
-        n += 1;
+        // The bytes the record took from the reader, every one read above:
+        // `at` counts what the reader gave, and `n` the records among them,
+        // neither of which a stream takes to 2^64.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            at += head.len() as u64 + len;
+            n += 1;
+        }
     }
 }
 
@@ -910,6 +979,7 @@ pub fn check_reader(input: &mut dyn std::io::Read) -> Result<u64> {
 /// a data record's frames, a block's records' writes, one for a schema
 /// change, none for what is not a write. A feed counting records by their
 /// numbers -- a replica's, an archive's -- counts them with this.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn writes_in(record: &[u8]) -> Result<u64> {
     if record.is_empty() {
         return Ok(0);
@@ -921,10 +991,15 @@ pub fn writes_in(record: &[u8]) -> Result<u64> {
         REC_BLOCK => {
             let mut n = 0;
             each_inner(body, &mut |kind, _, inner| {
-                n += match kind {
-                    REC_DATA => frames_in(inner)?,
-                    _ => 1,
-                };
+                // A write a frame or a record, each a byte of the body at
+                // least: at most its length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    n += match kind {
+                        REC_DATA => frames_in(inner)?,
+                        _ => 1,
+                    };
+                }
                 Ok(())
             })?;
             Ok(n)
@@ -936,10 +1011,15 @@ pub fn writes_in(record: &[u8]) -> Result<u64> {
             let (_, rest) = land_parts(body)?;
             let mut n = 0;
             each_inner(rest, &mut |kind, _, inner| {
-                n += match kind {
-                    REC_DATA => frames_in(inner)?,
-                    _ => 1,
-                };
+                // A write a frame or a record, each a byte of the body at
+                // least: at most its length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    n += match kind {
+                        REC_DATA => frames_in(inner)?,
+                        _ => 1,
+                    };
+                }
                 Ok(())
             })?;
             Ok(n)
@@ -965,16 +1045,22 @@ pub struct TailAt {
 /// write a primary makes, read off the binary again with this walk calling
 /// it (docs/design/replication.md#a-writes-time).
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 fn writes_of(kind: u8, body: &[u8]) -> Result<u64> {
     match kind {
         REC_DATA => frames_in(body),
         REC_BLOCK => {
             let mut n = 0;
             each_inner(body, &mut |kind, _, inner| {
-                n += match kind {
-                    REC_DATA => frames_in(inner)?,
-                    _ => 1,
-                };
+                // A write a frame or a record, each a byte of the body at
+                // least: at most its length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    n += match kind {
+                        REC_DATA => frames_in(inner)?,
+                        _ => 1,
+                    };
+                }
                 Ok(())
             })?;
             Ok(n)
@@ -994,6 +1080,7 @@ type TailRecord<'a> = (std::borrow::Cow<'a, [u8]>, u64, usize);
 /// ends. What is no write (the history, a graph, a close's mark, a spill
 /// on its own) is passed over; `None` at the file's end.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 fn tail_step(bytes: &[u8], from: usize) -> Result<Option<TailRecord<'_>>> {
     use std::borrow::Cow;
     let mut pos = from;
@@ -1014,14 +1101,18 @@ fn tail_step(bytes: &[u8], from: usize) -> Result<Option<TailRecord<'_>>> {
                 let (named, _) = land_parts(r.body)?;
                 let mut bodies = Vec::with_capacity(named.len());
                 for (at, len) in named {
-                    let Some(&(s, n)) = spills
+                    // Taken out as it is named: named again, it is refused
+                    // as one the file does not hold ([`unheld_spill`]).
+                    let Some(i) = spills
                         .iter()
-                        .find(|s| s.0 as u64 == at && s.1 as u64 == len)
+                        .position(|s| s.0 as u64 == at && s.1 as u64 == len)
                     else {
-                        return Err(Error::Corrupt(
-                            "a land names a spill the file does not hold".into(),
-                        ));
+                        return Err(unheld_spill());
                     };
+                    let (s, n) = spills.swap_remove(i);
+                    // A spill's body, read from these bytes: it ends inside
+                    // them.
+                    #[allow(clippy::arithmetic_side_effects)]
                     bodies.push(&bytes[s..s + n]);
                 }
                 let block = landed_block(&bodies, &bytes[start..pos])?;
@@ -1046,6 +1137,7 @@ fn tail_step(bytes: &[u8], from: usize) -> Result<Option<TailRecord<'_>>> {
 /// `None` where the image holds it, or the file holds no write that far.
 /// The records an image holds are never read: the walk starts at its end.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn tail_find(bytes: &[u8], next: u64) -> Result<Option<TailAt>> {
     if bytes.len() < MAGIC.len() || bytes[..MAGIC.len()] != MAGIC[..] {
         return Err(Error::Corrupt("invalid fennecdb signature".into()));
@@ -1084,6 +1176,7 @@ pub fn tail_find_from(bytes: &[u8], from: Option<TailAt>, next: u64) -> Result<O
 
 /// The walk of [`tail_find`] on from `at`.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 fn tail_walk(bytes: &[u8], mut at: TailAt, next: u64) -> Result<Option<TailAt>> {
     while let Some((_, writes, end)) = tail_step(bytes, at.pos)? {
         let last = tail_count(at.seq, writes)?;
@@ -1111,6 +1204,7 @@ fn tail_count(seq: u64, writes: u64) -> Result<u64> {
 /// `max` bytes of them (one at least), up to the first `keep` refuses --
 /// `at` moved past them.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn tail_read(
     bytes: &[u8],
     at: &mut TailAt,
@@ -1136,6 +1230,8 @@ pub fn tail_read(
             Err(e) => return Err(e),
         };
         if writes > 0 {
+            // Two lengths of bytes in memory, `isize::MAX` each at most.
+            #[allow(clippy::arithmetic_side_effects)]
             if last > upto || !out.is_empty() && out.len() + record.len() > max || !keep(last) {
                 break;
             }
@@ -1151,22 +1247,32 @@ pub fn tail_read(
 }
 
 /// The frames in a data record's body.
+#[deny(clippy::arithmetic_side_effects)]
 fn frames_in(body: &[u8]) -> Result<u64> {
     let mut n = 0;
     let mut pos = 0;
     while pos < body.len() {
-        pos += 1;
+        // Past the op, a byte of the body.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 1;
+        }
         get_uvarint(body, &mut pos)?;
         let len = get_uvarint(body, &mut pos)? as usize;
         // Held to what is left rather than added, as the replay holds it:
         // a length near 2^64 wrapped `pos` back into the record in a
         // release build, its frames counted again, and a debug build's
-        // add overflowed.
+        // add overflowed. `pos` is in the body, past the varints read.
+        #[allow(clippy::arithmetic_side_effects)]
         if len > body.len() - pos {
             return Err(Error::Corrupt("a frame runs past its record".into()));
         }
-        pos += len;
-        n += 1;
+        // Held to the body above; a frame counted, each 3 bytes at least.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += len;
+            n += 1;
+        }
     }
     Ok(n)
 }
@@ -1209,6 +1315,7 @@ struct ChangeWalk<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 impl ChangeWalk<'_> {
     fn record(&mut self, kind: u8, cid: u32, body: &[u8]) -> Result<()> {
         if kind == REC_STATEMENT {
@@ -1238,7 +1345,11 @@ impl ChangeWalk<'_> {
         let mut p = 0;
         while p < body.len() && self.go {
             let op = body[p];
-            p += 1;
+            // Past the op, just read.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                p += 1;
+            }
             let id = get_uvarint(body, &mut p)?;
             let plen = get_uvarint(body, &mut p)? as usize;
             // Added checked, as the apply does: a length near 2^64 wrapped.
@@ -1258,7 +1369,13 @@ impl ChangeWalk<'_> {
     }
 
     fn hand(&mut self, collection: Option<String>, kind: ChangeKind) {
-        self.seq += 1;
+        // One a write the records hold, from the one before their first:
+        // at most their last, which their caller numbered (fennec-http's
+        // `cdc::lines`, from [`tail_read`]'s, counted checked).
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.seq += 1;
+        }
         let seq = self.seq;
         self.go = (self.each)(Change {
             seq,
@@ -1275,6 +1392,7 @@ type Inner<'a> = dyn FnMut(u8, u32, &[u8]) -> Result<()> + 'a;
 /// Walks a block's records, each a data record or a schema change's -- a
 /// block holds nothing else -- handing `f` its kind, collection id and
 /// body.
+#[deny(clippy::arithmetic_side_effects)]
 fn each_inner(body: &[u8], f: &mut Inner<'_>) -> Result<()> {
     let mut pos = 0;
     while pos < body.len() {
@@ -1406,6 +1524,7 @@ pub(crate) const CUT_SHORT: [u8; 11] = [
 /// it reads sums -- an older binary, which refuses a checked record -- so
 /// that it follows through a rolling upgrade (`/_replication`'s `sums`).
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn plain_records(records: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(records.len());
     let mut pos = 0;
@@ -1437,6 +1556,7 @@ pub fn plain_records(records: &[u8]) -> Result<Vec<u8>> {
 /// after one with is a checked record whose high bit flipped on its way,
 /// refused, never framed anew around its claim and sum.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn claimed_into(
     out: &mut Vec<u8>,
     record: &[u8],
@@ -1457,14 +1577,17 @@ pub fn claimed_into(
             return Err(Error::Corrupt("a record that fails its checksum".into()));
         }
         *checked = true;
-        let w = r.sum_at - c;
+        // Its sum held: its claim, `c..sum_at`, was read, 1 to 4 bytes of
+        // it by its kind's width (`record_at`).
+        #[allow(clippy::arithmetic_side_effects)]
+        let (w, end) = (r.sum_at - c, r.sum_at - c + SUM);
         if claim_width(claim) <= w {
             let mut trailer = [0u8; CLAIM_MAX + SUM];
             trailer[..w].copy_from_slice(&claim.to_le_bytes()[..w]);
             let sum = crc32c(head, &trailer[..w]);
-            trailer[w..w + SUM].copy_from_slice(&sum.to_le_bytes());
+            trailer[w..end].copy_from_slice(&sum.to_le_bytes());
             out.extend_from_slice(&record[..c]);
-            out.extend_from_slice(&trailer[..w + SUM]);
+            out.extend_from_slice(&trailer[..end]);
             return Ok(());
         }
     }
@@ -1484,12 +1607,16 @@ pub fn claimed_into(
 /// where nothing after it claimed past it, where a version before took it
 /// and a restore refused it as it applied it -- as an open refuses it.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn checked_claim(record: &[u8], at: usize) -> Option<(bool, usize)> {
     let (c, sum_at) = match record_at(record, &mut 0) {
         Ok(r) if !r.holds(record) => return Some((false, 0)),
         Ok(r) => (r.claim_at?, r.sum_at),
         Err(_) => match whole_head(record, 0)? {
             (_, _, false) => return Some((false, 0)),
+            // A head that fits ends past a length holding its claim and
+            // its sum ([`head_at`]).
+            #[allow(clippy::arithmetic_side_effects)]
             (end, w, true) => (end - SUM - w, end - SUM),
         },
     };
@@ -1498,6 +1625,8 @@ pub fn checked_claim(record: &[u8], at: usize) -> Option<(bool, usize)> {
     v[..raw.len()].copy_from_slice(raw);
     let point = match u64::from(u32::from_le_bytes(v)) {
         0 => 0,
+        // 1 or more, of four bytes: `(2^32 - 2) * 2^12` at most.
+        #[allow(clippy::arithmetic_side_effects)]
         v => at.saturating_sub(((v - 1) * CLAIM_UNIT) as usize),
     };
     Some((true, point))
@@ -1507,25 +1636,30 @@ pub fn checked_claim(record: &[u8], at: usize) -> Option<(bool, usize)> {
 /// one: its records as [`plain_records`] makes them, the counter's head
 /// saying the image's new length.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn plain_image(image: &[u8]) -> Result<Vec<u8>> {
     if image.len() < MAGIC.len() || image[..MAGIC.len()] != MAGIC[..] {
         return Err(Error::Corrupt("invalid fennecdb signature".into()));
     }
     let mut out = image[..MAGIC.len()].to_vec();
     let mut pos = MAGIC.len();
+    // Where the counter's head ends, and where its length is in it.
+    #[allow(clippy::arithmetic_side_effects)]
+    let (head_end, at) = (MAGIC.len() + REC_SEQ_LEN, MAGIC.len() + 9);
     let counter = image.get(pos) == Some(&REC_SEQ);
     if counter {
         let h = image
-            .get(pos..pos + REC_SEQ_LEN)
+            .get(pos..head_end)
             .ok_or_else(|| Error::Corrupt("truncated counter header".into()))?;
         out.extend_from_slice(h);
-        pos += REC_SEQ_LEN;
+        pos = head_end;
     }
     out.extend_from_slice(&plain_records(&image[pos..])?);
     if counter {
-        let at = MAGIC.len() + 9;
-        let len = (out.len() - MAGIC.len() - REC_SEQ_LEN) as u64;
-        out[at..at + 8].copy_from_slice(&len.to_le_bytes());
+        // `out` holds the signature and the head (above), then the records.
+        #[allow(clippy::arithmetic_side_effects)]
+        let len = (out.len() - head_end) as u64;
+        out[at..][..8].copy_from_slice(&len.to_le_bytes());
     }
     Ok(out)
 }
@@ -1662,6 +1796,7 @@ struct Rec<'a> {
     sum_at: usize,
 }
 
+#[deny(clippy::arithmetic_side_effects)]
 impl Rec<'_> {
     /// Whether the record is as it was written, in `bytes`, the ones it was
     /// read from: its sum is its head's, body's and claim's, or it carries
@@ -1712,6 +1847,8 @@ impl Rec<'_> {
         v[..raw.len()].copy_from_slice(raw);
         match u32::from_le_bytes(v) as u64 {
             0 => None,
+            // 1 or more, of four bytes: `(2^32 - 2) * 2^12` at most.
+            #[allow(clippy::arithmetic_side_effects)]
             v => at.checked_sub(((v - 1) * CLAIM_UNIT) as usize),
         }
     }
@@ -1734,6 +1871,16 @@ fn unmade_collection(cid: u64) -> Error {
     Error::Corrupt(format!(
         "a record names collection {cid}, an id no create gives"
     ))
+}
+
+/// A land naming a spill no record before it since the last write holds,
+/// or one it named already: no writer names a spill twice
+/// (`handover::land_record`), and taken twice its frames were replayed and
+/// counted twice -- a count of writes no longer held to the file's bytes.
+#[cold]
+#[inline(never)]
+fn unheld_spill() -> Error {
+    Error::Corrupt("a land names a spill the file does not hold, or names one twice".into())
 }
 
 /// A file whose change counter, with the writes after its image counted,
@@ -1779,24 +1926,31 @@ fn counter_spent() -> Error {
 /// notes a block's records (`note_record`), 403 instructions an op more of
 /// the gate's `sync-apply` on aarch64. The claim's width is in the kind
 /// byte, so neither is read here.
+#[deny(clippy::arithmetic_side_effects)]
 fn record_at<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Rec<'a>> {
     let at = *pos;
     let kind = bytes[at];
     if kind == REC_SEQ {
+        // Past `at`, a byte of the bytes: `isize::MAX` bounds their length,
+        // and 17 bytes past it.
+        #[allow(clippy::arithmetic_side_effects)]
+        let (body_at, end) = (at + 1, at + REC_SEQ_LEN);
         let body = bytes
-            .get(at + 1..at + REC_SEQ_LEN)
+            .get(body_at..end)
             .ok_or_else(|| Error::Corrupt("truncated counter header".into()))?;
-        *pos = at + REC_SEQ_LEN;
+        *pos = end;
         return Ok(Rec {
             kind,
             cid: 0,
             at,
-            body_at: at + 1,
+            body_at,
             body,
             claim_at: None,
             sum_at: 0,
         });
     }
+    // Past the kind, just read.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut p = at + 1;
     let cid = match get_uvarint(bytes, &mut p)? {
         c if c < u32::MAX as u64 => c as u32,
@@ -1806,7 +1960,11 @@ fn record_at<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Rec<'a>> {
     let all = bytes
         .get(p..p.saturating_add(len))
         .ok_or_else(|| Error::Corrupt("a record cut short".into()))?;
-    *pos = p + len;
+    // Held inside the bytes by the slice just taken.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        *pos = p + len;
+    }
     if kind & CHECKED == 0 {
         return Ok(Rec {
             kind,
@@ -1818,8 +1976,13 @@ fn record_at<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Rec<'a>> {
             sum_at: 0,
         });
     }
+    // A claim of 1 to 4 bytes, by the width's two bits, and the sum.
+    #[allow(clippy::arithmetic_side_effects)]
     let trailer = (((kind & WIDTH) >> 5) + 1) as usize + SUM;
     let (body, claim_at, sum_at) = match len.checked_sub(trailer) {
+        // `p + len` is inside the bytes (above), and the trailer, the sum
+        // among it, inside `len`.
+        #[allow(clippy::arithmetic_side_effects)]
         Some(n) => (&all[..n], p + n, p + len - SUM),
         None => (&all[..0], usize::MAX, usize::MAX),
     };
@@ -1841,6 +2004,7 @@ impl<'a> Rec<'a> {
     /// has read and judged ([`whole_record`]), as [`record_at`] makes it of
     /// one it reads.
     #[inline(always)]
+    #[deny(clippy::arithmetic_side_effects)]
     fn framed(kind: u8, cid: u32, at: usize, body_at: usize, all: &'a [u8]) -> Rec<'a> {
         if kind & CHECKED == 0 {
             return Rec {
@@ -1854,8 +2018,14 @@ impl<'a> Rec<'a> {
             };
         }
         let len = all.len();
+        // A claim of 1 to 4 bytes, by the width's two bits, and the sum.
+        #[allow(clippy::arithmetic_side_effects)]
         let trailer = (((kind & WIDTH) >> 5) + 1) as usize + SUM;
         let (body, claim_at, sum_at) = match len.checked_sub(trailer) {
+            // `all` is the bytes from `body_at` to the record's end
+            // ([`whole_record`]), and the trailer, the sum among it,
+            // inside them.
+            #[allow(clippy::arithmetic_side_effects)]
             Some(n) => (&all[..n], body_at + n, body_at + len - SUM),
             None => (&all[..0], usize::MAX, usize::MAX),
         };
@@ -1895,6 +2065,7 @@ struct Walk<'a> {
     refused: Option<Error>,
 }
 
+#[deny(clippy::arithmetic_side_effects)]
 impl<'a> Walk<'a> {
     fn new(bytes: &'a [u8], pos: usize) -> Walk<'a> {
         Walk {
@@ -2327,6 +2498,7 @@ impl Block {
 /// create's twice, in each of an open's two walks (the survey's and the
 /// load's): 4 calls of `get_uvarint` a record more, 172 instructions of
 /// `file-open`'s 1 551 a record on x86_64 musl.
+#[deny(clippy::arithmetic_side_effects)]
 fn whole_record<'a>(bytes: &'a [u8], pos: &mut usize, edge: usize) -> Result<Option<Rec<'a>>> {
     let at = *pos;
     let kind = bytes[at];
@@ -2358,7 +2530,10 @@ fn whole_record<'a>(bytes: &'a [u8], pos: &mut usize, edge: usize) -> Result<Opt
 /// where its head or its length runs past the end of the bytes. How a walk
 /// frames a record ([`whole_record`]), and what a cut counts
 /// ([`records_from`]).
+#[deny(clippy::arithmetic_side_effects)]
 fn framed_at(bytes: &[u8], at: usize) -> Result<Option<(u64, usize, usize)>> {
+    // Past the kind, a byte its caller read.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut pos = at + 1;
     // The collection's id, then the body's length.
     let mut head = [0u64; 2];
@@ -2370,7 +2545,11 @@ fn framed_at(bytes: &[u8], at: usize) -> Result<Option<(u64, usize, usize)>> {
         };
     }
     let [cid, len] = head;
-    Ok((len <= (bytes.len() - pos) as u64).then(|| (cid, pos, pos + len as usize)))
+    // `pos` past the varints, inside the bytes; the length held to what
+    // is left before it is added.
+    #[allow(clippy::arithmetic_side_effects)]
+    let framed = (len <= (bytes.len() - pos) as u64).then(|| (cid, pos, pos + len as usize));
+    Ok(framed)
 }
 
 /// Whether `byte`, a record's first, is a kind this version reads with a
@@ -2418,6 +2597,7 @@ enum Head {
 /// any kind naming any collection whose length holds a claim and a sum:
 /// what [`whole_head`] sums. Cheap to ask at every byte: no more than the
 /// head is read.
+#[deny(clippy::arithmetic_side_effects)]
 fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
     let Some(&byte) = bytes.get(at) else {
         return Head::Past;
@@ -2427,6 +2607,8 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
     if byte & CHECKED == 0 || kinds >> kind & 1 == 0 {
         return Head::No;
     }
+    // Past the kind, just read.
+    #[allow(clippy::arithmetic_side_effects)]
     let mut q = at + 1;
     let mut v = [0u64; 2];
     for x in &mut v {
@@ -2437,12 +2619,20 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
             let Some(&b) = bytes.get(q) else {
                 return Head::Past;
             };
-            q += 1;
+            // Past the byte just read.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                q += 1;
+            }
             n |= u64::from(b & 0x7f) << shift;
             if b & 0x80 == 0 {
                 break;
             }
-            shift += 7;
+            // 63 at most before it: past that the head reads as none.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                shift += 7;
+            }
             if shift > 63 {
                 return Head::No;
             }
@@ -2450,6 +2640,8 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
         *x = n;
     }
     let [cid, len] = v;
+    // A claim of 1 to 4 bytes, by the width's two bits.
+    #[allow(clippy::arithmetic_side_effects)]
     let w = (((byte & WIDTH) >> 5) + 1) as usize;
     let trailer = (w + SUM) as u64;
     let none = matches!(
@@ -2524,11 +2716,16 @@ fn may_head(b: u8) -> bool {
 /// so it is refused as the walk refused it, never cut: a later version's
 /// kind, or a collection no create gives. One whose sum fails is damage
 /// judged as a crash's may be.
+#[deny(clippy::arithmetic_side_effects)]
 fn whole_head(bytes: &[u8], at: usize) -> Option<(usize, usize, bool)> {
     match head_at(bytes, at, true) {
         Head::Fits { end, w } => {
-            let sum = u32::from_le_bytes(bytes[end - SUM..end].try_into().unwrap());
-            Some((end, w, crc32c(0, &bytes[at..end - SUM]) == sum))
+            // A head that fits ends past a length holding its claim and
+            // its sum.
+            #[allow(clippy::arithmetic_side_effects)]
+            let s = end - SUM;
+            let sum = u32::from_le_bytes(bytes[s..end].try_into().unwrap());
+            Some((end, w, crc32c(0, &bytes[at..s]) == sum))
         }
         _ => None,
     }
@@ -2582,6 +2779,7 @@ fn judge(
 /// as it reads: only a checksum would show it
 /// (docs/design/storage.md#file-format). The archive judges its segments'
 /// heads with this too.
+#[deny(clippy::arithmetic_side_effects)]
 pub fn zero_tail(bytes: &[u8], at: usize, edge: usize) -> bool {
     (at == edge || bytes.get(at.wrapping_sub(1)) != Some(&0))
         && bytes.get(at..).is_some_and(|z| z.iter().all(|&b| b == 0))
@@ -2609,10 +2807,14 @@ pub struct Cut {
 
 /// Whether `cut`, what an open cuts off a file's end, is no more than a
 /// close's mark ([`REC_SYNCED`]) torn: its bytes or zeros in their place.
+#[deny(clippy::arithmetic_side_effects)]
 fn torn_mark(cut: &[u8]) -> bool {
     // Its head and claim: `[kind | CHECKED][0][5][1]`, then its sum.
     let head = [CHECKED | REC_SYNCED, 0, (1 + SUM) as u8, 1];
-    cut.len() <= head.len() + SUM && cut.iter().zip(&head).all(|(&b, &m)| b == m || b == 0)
+    // Its length: 4 bytes and the sum's 4.
+    #[allow(clippy::arithmetic_side_effects)]
+    let whole = head.len() + SUM;
+    cut.len() <= whole && cut.iter().zip(&head).all(|(&b, &m)| b == m || b == 0)
 }
 
 /// How many records a walk frames from `at` on, by their kinds and
@@ -2622,12 +2824,18 @@ fn torn_mark(cut: &[u8]) -> bool {
 /// the count going on past it -- by `framed_at` alone, where the walk and
 /// a framing of that head after it took 222 bytes more of the browser
 /// module.
+#[deny(clippy::arithmetic_side_effects)]
 fn records_from(bytes: &[u8], at: usize) -> u64 {
     let (mut at, mut n) = (at, 0);
     while let Some(&kind) = bytes.get(at) {
         match framed_at(bytes, at) {
             Ok(Some((_, _, end))) if known(kind) => {
-                n += 1;
+                // A record counted, each ending past the byte it starts at:
+                // at most the bytes' length.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    n += 1;
+                }
                 at = end;
             }
             _ => break,
@@ -2680,6 +2888,7 @@ const SAMPLE: usize = 16 << 20;
 /// before it is renamed into place. Below it the load reads records as it reads
 /// the image, unchecked; `fennec verify` checks them all.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 fn survey(bytes: &[u8]) -> Result<Survey> {
     let mut graphs: Vec<(u32, String, usize)> = Vec::new();
     let mut walk = Walk::stopping(bytes, MAGIC.len());
@@ -2724,12 +2933,21 @@ fn survey(bytes: &[u8]) -> Result<Survey> {
         }
         if r.at >= body_end && r.checked() {
             recent[n % RECENT] = r.at;
-            n += 1;
-            if samples.last().is_none_or(|&s| r.at - s >= SAMPLE) {
+            // A record counted, each a byte of the file at least; each
+            // sample a record's start before this one's.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                n += 1;
+            }
+            #[allow(clippy::arithmetic_side_effects)]
+            let far = samples.last().is_none_or(|&s| r.at - s >= SAMPLE);
+            if far {
                 samples.push(r.at);
             }
         }
     }
+    // The last `n` kept, newest first: `k` is below `n`.
+    #[allow(clippy::arithmetic_side_effects)]
     let newest = (0..n.min(RECENT)).map(|k| recent[(n - 1 - k) % RECENT]);
     let mut durable = body_end;
     for at in newest.chain(samples.into_iter().rev()) {
@@ -2755,6 +2973,7 @@ struct Window<'r> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 impl Window<'_> {
     /// What a window reads at once: a walk over records of a few dozen
     /// bytes asks the system once a mebibyte.
@@ -2767,13 +2986,25 @@ impl Window<'_> {
             return Ok(&[]);
         }
         let end = from.saturating_add(want).min(self.len);
-        if from < self.at || end > self.at + self.buf.len() {
+        // What the window holds ends inside the file: it read no further
+        // than its length (below).
+        #[allow(clippy::arithmetic_side_effects)]
+        let held = self.at + self.buf.len();
+        if from < self.at || end > held {
+            // `from` is below the file's length (above), `end` not below
+            // `from`.
+            #[allow(clippy::arithmetic_side_effects)]
             let n = (end - from).max(Self::STEP).min(self.len - from);
             self.buf.resize(n, 0);
             let mut got = 0;
             while got < n {
-                match (self.read)(&mut self.buf[got..], (from + got) as u64) {
+                // Below `n`, read no further than the file's length.
+                #[allow(clippy::arithmetic_side_effects)]
+                let place = (from + got) as u64;
+                match (self.read)(&mut self.buf[got..], place) {
                     Ok(0) => break,
+                    // A read fills no more than the room it is given.
+                    #[allow(clippy::arithmetic_side_effects)]
                     Ok(k) => got += k,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     // Mapped here: a build without `std-fs` -- fennec-ql's
@@ -2784,8 +3015,12 @@ impl Window<'_> {
             self.buf.truncate(got);
             self.at = from;
         }
-        let have = (end - from).min(self.at + self.buf.len() - from);
-        Ok(&self.buf[from - self.at..from - self.at + have])
+        // The window starts at `from` or before it, and reaches it, either
+        // read from it or holding every byte to `end` already: the part of
+        // the bytes asked for it holds.
+        #[allow(clippy::arithmetic_side_effects)]
+        let (start, stop) = (from - self.at, end.min(self.at + self.buf.len()) - self.at);
+        Ok(&self.buf[start..stop])
     }
 }
 
@@ -2810,6 +3045,7 @@ impl Window<'_> {
 /// into memory than a cut could take -- and never before the image's end,
 /// where no cut lands: a file with nothing past its image is its length.
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn surveyed(
     read: &mut dyn FnMut(&mut [u8], u64) -> std::io::Result<usize>,
     len: usize,
@@ -2847,7 +3083,11 @@ pub(crate) fn surveyed(
                 .ok_or_else(|| Error::Corrupt("truncated counter header".into()))?;
             let mut v = [0u8; 8];
             v.copy_from_slice(body);
-            pos += REC_SEQ_LEN;
+            // `pos` is the signature's length here.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                pos += REC_SEQ_LEN;
+            }
             body_end = pos.saturating_add(u64::from_le_bytes(v) as usize);
             continue;
         }
@@ -2860,10 +3100,15 @@ pub(crate) fn surveyed(
         let (Ok(cid), Ok(blen)) = (get_uvarint(head, &mut q), get_uvarint(head, &mut q)) else {
             break;
         };
+        // `q` past the varints the head's bytes hold, read no further than
+        // the file's length.
+        #[allow(clippy::arithmetic_side_effects)]
         let start = pos + q;
         if cid >= u64::from(u32::MAX) || blen > (len.saturating_sub(start)) as u64 {
             break;
         }
+        // Held to what the file has left (above).
+        #[allow(clippy::arithmetic_side_effects)]
         let end = start + blen as usize;
         let sums = byte & CHECKED != 0;
         let kind = if sums { byte & KIND } else { byte };
@@ -2873,6 +3118,9 @@ pub(crate) fn surveyed(
         if kind == REC_GRAPH && !plain_after {
             // Its field, read as the survey reads `r.body`'s.
             let body = match sums {
+                // A claim of 1 to 4 bytes, by the width's two bits, and the
+                // sum.
+                #[allow(clippy::arithmetic_side_effects)]
                 true => (blen as usize).saturating_sub((((byte & WIDTH) >> 5) + 1) as usize + SUM),
                 false => blen as usize,
             };
@@ -2895,8 +3143,15 @@ pub(crate) fn surveyed(
         }
         if pos >= body_end && counts {
             recent[n % RECENT] = (pos, end);
-            n += 1;
-            if samples.last().is_none_or(|&(s, _)| pos - s >= SAMPLE) {
+            // A record counted, each a byte of the file at least; each
+            // sample a record's start before this one's.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                n += 1;
+            }
+            #[allow(clippy::arithmetic_side_effects)]
+            let far = samples.last().is_none_or(|&(s, _)| pos - s >= SAMPLE);
+            if far {
                 samples.push((pos, end));
             }
         }
@@ -2910,7 +3165,11 @@ pub(crate) fn surveyed(
                 None
             }
         };
-        if pos - marks[marks.len() - 1] >= MARK {
+        // The marks are each a record's start before this one's, the
+        // signature's end the first.
+        #[allow(clippy::arithmetic_side_effects)]
+        let far = pos - marks[marks.len() - 1] >= MARK;
+        if far {
             marks.push(pos);
         }
         pos = end;
@@ -2918,11 +3177,16 @@ pub(crate) fn surveyed(
     if let Some(s) = run {
         runs.push((s, pos));
     }
+    // The last `n` kept, newest first: `k` is below `n`.
+    #[allow(clippy::arithmetic_side_effects)]
     let newest = (0..n.min(RECENT)).map(|k| recent[(n - 1 - k) % RECENT]);
     let mut durable = body_end;
     for (at, end) in newest.chain(samples.into_iter().rev()) {
-        let r = w.bytes(at, end - at)?;
-        if r.len() < end - at {
+        // A record's start and its end past it.
+        #[allow(clippy::arithmetic_side_effects)]
+        let want = end - at;
+        let r = w.bytes(at, want)?;
+        if r.len() < want {
             continue;
         }
         let rec = record_at(r, &mut 0)?;
@@ -2961,11 +3225,14 @@ pub type Found = (Vec<(u32, String, usize)>, usize);
 /// holds a reader's survey to, over files torn at every point.
 #[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn reader_survey(file: &[u8]) -> (Result<(Found, usize)>, Result<Found>) {
     let read = &mut |buf: &mut [u8], at: u64| {
         let at = (at as usize).min(file.len());
+        // What the file holds from `at`, at most its length.
+        #[allow(clippy::arithmetic_side_effects)]
         let n = buf.len().min(file.len() - at);
-        buf[..n].copy_from_slice(&file[at..at + n]);
+        buf[..n].copy_from_slice(&file[at..][..n]);
         Ok(n)
     };
     (
@@ -8050,6 +8317,7 @@ impl Database {
 
     /// The pass over a file's records; `replay` takes a data record's frames
     /// into a collection's store.
+    #[deny(clippy::arithmetic_side_effects)]
     fn load_records(&mut self, bytes: &[u8], replay: &mut Replay<'_>) -> Result<usize> {
         if bytes.len() < MAGIC.len() || bytes[..MAGIC.len()] != MAGIC[..] {
             return Err(Error::Corrupt("invalid fennecdb signature".into()));
@@ -8208,7 +8476,13 @@ impl Database {
                 .map(|(_, ix)| ix);
             match r.kind {
                 REC_CREATE | REC_DROP | REC_ALTER | REC_FIELDS | REC_STATEMENT => {
-                    seq_seen += tail as u64;
+                    // The writes of the tail's records, each a byte of the file at
+                    // least, a spill's counted once, by the land naming it
+                    // ([`unheld_spill`]): at most the file's length.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        seq_seen += tail as u64;
+                    }
                     self.load_schema(r.kind, r.cid, r.body, &mut by_id, &mut restored)?;
                 }
                 REC_DATA => {
@@ -8223,6 +8497,10 @@ impl Database {
                         index,
                         replay,
                     )?;
+                    // The writes of the tail's records, each a byte of the file at
+                    // least, a spill's counted once, by the land naming it
+                    // ([`unheld_spill`]): at most the file's length.
+                    #[allow(clippy::arithmetic_side_effects)]
                     if tail {
                         seq_seen += written;
                     }
@@ -8236,6 +8514,10 @@ impl Database {
                         &mut touched,
                         replay,
                     )?;
+                    // The writes of the tail's records, each a byte of the file at
+                    // least, a spill's counted once, by the land naming it
+                    // ([`unheld_spill`]): at most the file's length.
+                    #[allow(clippy::arithmetic_side_effects)]
                     if tail {
                         seq_seen += frames;
                     }
@@ -8247,31 +8529,47 @@ impl Database {
                     let (named, rest) = land_parts(r.body)?;
                     let mut frames = 0;
                     for (at, len) in named {
-                        let Some(&(_, body_at, _)) = spills
+                        // Taken out as it is named, as the tail's walk takes
+                        // it ([`tail_step`]).
+                        let Some(i) = spills
                             .iter()
-                            .find(|s| s.1 as u64 == at && s.2 as u64 == len)
+                            .position(|s| s.1 as u64 == at && s.2 as u64 == len)
                         else {
-                            return Err(Error::Corrupt(
-                                "a land names a spill the file does not hold".into(),
-                            ));
+                            return Err(unheld_spill());
                         };
+                        let (_, body_at, _) = spills.swap_remove(i);
+                        // A spill's body, its place and length as the file
+                        // holds them, and its writes, each a byte of it at
+                        // least: at most the file's length, a spill named
+                        // once.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            frames += self.load_block(
+                                bytes,
+                                &bytes[body_at..body_at + len as usize],
+                                &mut by_id,
+                                &mut restored,
+                                &mut touched,
+                                replay,
+                            )?;
+                        }
+                    }
+                    // The land's own writes, after its spills'.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
                         frames += self.load_block(
                             bytes,
-                            &bytes[body_at..body_at + len as usize],
+                            rest,
                             &mut by_id,
                             &mut restored,
                             &mut touched,
                             replay,
                         )?;
                     }
-                    frames += self.load_block(
-                        bytes,
-                        rest,
-                        &mut by_id,
-                        &mut restored,
-                        &mut touched,
-                        replay,
-                    )?;
+                    // The writes of the tail's records, each a byte of the file at
+                    // least, a spill's counted once, by the land naming it
+                    // ([`unheld_spill`]): at most the file's length.
+                    #[allow(clippy::arithmetic_side_effects)]
                     if tail {
                         seq_seen += frames;
                     }
@@ -8315,6 +8613,8 @@ impl Database {
                                 let ix = &self.collections[&name].vectors[&field];
                                 let p = ix.persisted();
                                 p.at.store(walk.pos as u64, Relaxed);
+                                // By one node at least.
+                                #[allow(clippy::arithmetic_side_effects)]
                                 p.node_bytes
                                     .store((chunk.len() / ix.len().max(1)) as u64, Relaxed);
                             }
@@ -8450,11 +8750,15 @@ impl Database {
         // the file was durable to, no record after it saying otherwise. A
         // close's mark torn by a power cut after the close is cut and not
         // said: it was no write, and every byte before it was durable.
-        self.cut = (whole < bytes.len() && !torn_mark(&bytes[whole..])).then(|| Cut {
-            at: whole as u64,
-            bytes: (bytes.len() - whole) as u64,
-            records: records_from(bytes, whole),
-        });
+        // Made where `whole` is below the bytes' length alone.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.cut = (whole < bytes.len() && !torn_mark(&bytes[whole..])).then(|| Cut {
+                at: whole as u64,
+                bytes: (bytes.len() - whole) as u64,
+                records: records_from(bytes, whole),
+            });
+        }
         // Looked for at a cut alone, from the front: in a file this version
         // wrote, the first record past the counter carries one. A whole
         // mark ending the records kept claims them all already -- a close's,
@@ -8513,6 +8817,7 @@ impl Database {
     /// A schema change of the file -- a record of its own, or one of a
     /// block's -- made again: a collection made or dropped, or an index
     /// added, which is built with the rest once the file is read.
+    #[deny(clippy::arithmetic_side_effects)]
     fn load_schema(
         &mut self,
         kind: u8,
@@ -8576,7 +8881,12 @@ impl Database {
             self.order.push(schema.name.clone());
             self.collections
                 .insert(schema.name.clone(), Collection::new(cid, schema));
-            self.next_coll_id = self.next_coll_id.max(cid + 1);
+            // Below `u32::MAX`: a record naming it or one past it is
+            // refused as it is read ([`unmade_collection`]).
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.next_coll_id = self.next_coll_id.max(cid + 1);
+            }
             return Ok(());
         }
         let Some(name) = by_id.get(&cid) else {
@@ -8625,6 +8935,7 @@ impl Database {
     /// changes, in order -- as a block, a spill or a land holds them;
     /// returns its writes.
     #[allow(clippy::too_many_arguments)]
+    #[deny(clippy::arithmetic_side_effects)]
     fn load_block(
         &mut self,
         bytes: &[u8],
@@ -8636,24 +8947,34 @@ impl Database {
     ) -> Result<u64> {
         let mut frames = 0;
         each_inner(body, &mut |kind, cid, inner| {
+            // A write a record or a frame, each a byte of the body at least:
+            // at most its length.
             if kind != REC_DATA {
-                frames += 1;
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    frames += 1;
+                }
                 return self.load_schema(kind, cid, inner, by_id, restored);
             }
             // Where the record's frames are in the file, which a mapped
-            // store reads them from.
+            // store reads them from: the body is a record's in the file's
+            // bytes, and its records inside it.
+            #[allow(clippy::arithmetic_side_effects)]
             let at = inner.as_ptr() as usize - bytes.as_ptr() as usize;
-            frames += self.load_data(
-                cid,
-                bytes,
-                at,
-                inner.len(),
-                by_id,
-                restored,
-                touched,
-                None,
-                replay,
-            )?;
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                frames += self.load_data(
+                    cid,
+                    bytes,
+                    at,
+                    inner.len(),
+                    by_id,
+                    restored,
+                    touched,
+                    None,
+                    replay,
+                )?;
+            }
             Ok(())
         })?;
         Ok(frames)
@@ -8663,6 +8984,7 @@ impl Database {
     /// collection's store -- noting each id for a graph restored before it,
     /// which takes the writes after it. How many frames it held.
     #[allow(clippy::too_many_arguments)]
+    #[deny(clippy::arithmetic_side_effects)]
     fn load_data(
         &mut self,
         cid: u32,
@@ -8681,14 +9003,17 @@ impl Database {
         let name = by_id
             .get(&cid)
             .ok_or_else(|| Error::Corrupt(format!("unknown collection {cid}")))?;
+        // A record's body in the bytes, where its caller read it.
+        #[allow(clippy::arithmetic_side_effects)]
         let chunk = &bytes[at..at + len];
         let c = self.collections.get_mut(name).unwrap();
         let frames = if restored.iter().any(|(n, _, _)| n == name) {
             let i = match touched.iter().position(|(n, _)| n == name) {
                 Some(i) => i,
                 None => {
+                    let i = touched.len();
                     touched.push((name.clone(), Vec::new()));
-                    touched.len() - 1
+                    i
                 }
             };
             let ids = &mut touched[i].1;
@@ -8709,6 +9034,7 @@ impl Database {
     /// are then every document, and only a collection holding documents
     /// without a vector reads each one's field to count them: 5.4 ms of a
     /// 36 ms open at 100 000 x 128.
+    #[deny(clippy::arithmetic_side_effects)]
     fn restore_graph(&mut self, name: &str, field: &str, bytes: &[u8]) -> Result<bool> {
         let Some(c) = self.collections.get_mut(name) else {
             return Ok(false);
@@ -8739,7 +9065,11 @@ impl Database {
         if ix.len() != store.len() {
             let mut with_vector = 0;
             for id in store.iter_ids() {
-                with_vector += store.has_vector(id, pos)? as usize;
+                // One a document of the store at most.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    with_vector += store.has_vector(id, pos)? as usize;
+                }
             }
             if ix.len() != with_vector {
                 return Ok(false);
@@ -9424,6 +9754,7 @@ impl Database {
     /// `apply` a follower makes, moved hundreds of bytes a record applied
     /// for buffers `apply` never fills, and its notes would have waited
     /// for a commit.
+    #[deny(clippy::arithmetic_side_effects)]
     fn apply_records(&mut self, bytes: &[u8]) -> Result<usize> {
         self.spare.marks.clear();
         self.spare.was.clear();
@@ -9443,6 +9774,8 @@ impl Database {
             // rather than landed and written into this file whole.
             let trailer = match r.summed(bytes) {
                 None => None,
+                // Its claim is after its head, read from where it starts.
+                #[allow(clippy::arithmetic_side_effects)]
                 Some((head, true)) => r.claim_at.map(|c| (c - r.at, head)),
                 Some((_, false)) => {
                     return Err(Error::Corrupt(format!(
@@ -9493,6 +9826,8 @@ impl Database {
             // Applied whole, and not handed to the sink.
             #[cfg(test)]
             unwinding::panic_at("applied");
+            // The notes only grow as a record applies.
+            #[allow(clippy::arithmetic_side_effects)]
             held.push(Applied {
                 start,
                 end: pos,
@@ -9505,6 +9840,8 @@ impl Database {
             // linked before it lands. The batch goes on over the records
             // after it: linked a record at a time, a stream of single `put`s
             // would lose the batch's candidates found on every core.
+            // The records landed, each a byte of them at least.
+            #[allow(clippy::arithmetic_side_effects)]
             if batch.docs.is_empty() {
                 n += self.land_applied(bytes, &mut held, &mut notes)?;
             }
@@ -9512,7 +9849,11 @@ impl Database {
         if !batch.docs.is_empty() {
             self.index_batch(&mut batch);
         }
-        n += self.land_applied(bytes, &mut held, &mut notes)?;
+        // The records landed, each a byte of them at least.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n += self.land_applied(bytes, &mut held, &mut notes)?;
+        }
         self.spare.notes = notes;
         Ok(n)
     }
@@ -9526,6 +9867,7 @@ impl Database {
     /// ([`Self::handing`]), the record whole in memory -- the file may
     /// hold it -- and those after it put back ([`Handing`]). The file
     /// holds those the sink took.
+    #[deny(clippy::arithmetic_side_effects)]
     fn land_applied(
         &mut self,
         bytes: &[u8],
@@ -9567,16 +9909,22 @@ impl Database {
                     r
                 }
                 Some((c, head)) => {
-                    let w = came.len() - SUM - c;
+                    // Its sum held as it was applied: its claim at `c`, 1 to
+                    // 4 bytes of it, then the sum, end it.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let (s, w) = (came.len() - SUM, came.len() - SUM - c);
                     let claim = if claim_width(claim) <= w { claim } else { 0 };
                     let mut trailer = [0u8; CLAIM_MAX + SUM];
                     trailer[..w].copy_from_slice(&claim.to_le_bytes()[..w]);
-                    match trailer[..w] == came[c..c + w] {
+                    match trailer[..w] == came[c..s] {
                         true => db.handing().record(seq, came),
                         false => {
                             let sum = crc32c(head, &trailer[..w]);
-                            trailer[w..w + SUM].copy_from_slice(&sum.to_le_bytes());
-                            let parts = [&came[..c], &trailer[..w + SUM]];
+                            // 4 bytes of claim at most, and the sum.
+                            #[allow(clippy::arithmetic_side_effects)]
+                            let end = w + SUM;
+                            trailer[w..end].copy_from_slice(&sum.to_le_bytes());
+                            let parts = [&came[..c], &trailer[..end]];
                             db.handing().record_parts(seq, came, &parts)
                         }
                     }
@@ -9591,15 +9939,28 @@ impl Database {
             // the record into the file as it came but for its claim, or
             // framed anew around the same body.
             let record = framed_anew.as_deref().unwrap_or(came);
+            // The writes landed since the last hand-over, each a byte the
+            // file took at least; and the file's length, which no file
+            // system takes to 2^63.
             #[cfg(not(target_arch = "wasm32"))]
+            #[allow(clippy::arithmetic_side_effects)]
             if db.mapped {
                 handover::note_record(&mut db.landed, &mut db.landed_bytes, at, record);
                 db.landed_writes += h.writes as u64;
             }
-            *db.appended.get_mut() += record.len() as u64;
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *db.appended.get_mut() += record.len() as u64;
+            }
             db.dirty = true;
+            // The held records' writes are the notes in turn: each record's
+            // among them.
+            #[allow(clippy::arithmetic_side_effects)]
             let its = &notes[noted..noted + h.writes];
-            noted += h.writes;
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                noted += h.writes;
+            }
             // A replica takes what its primary landed, and marks what it
             // breaks broken, never refusing it ([`Self::read_statements`]).
             // Asked only of a replica holding statements: a block of 50 000
@@ -9631,6 +9992,7 @@ impl Database {
 
     /// A schema change from a primary -- a record of its own, or one of a
     /// block's -- made here as it was there, and noted in `notes`.
+    #[deny(clippy::arithmetic_side_effects)]
     fn apply_schema(
         &mut self,
         kind: u8,
@@ -9704,7 +10066,12 @@ impl Database {
                     schema.name
                 )));
             }
-            self.next_coll_id = self.next_coll_id.max(cid + 1);
+            // Below `u32::MAX`: a record naming it or one past it is
+            // refused as it is read ([`unmade_collection`]).
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.next_coll_id = self.next_coll_id.max(cid + 1);
+            }
             let mut c = Collection::new(cid, schema);
             c.bound = self.statements.events_of(&c.schema.name);
             self.order.push(c.schema.name.clone());
@@ -9781,6 +10148,7 @@ impl Database {
     /// each noted in `notes`. `since`: where the record's marks begin in
     /// the spare block's log, a store marked before the record's first
     /// write to it.
+    #[deny(clippy::arithmetic_side_effects)]
     fn apply_frames(
         &mut self,
         cid: u32,
@@ -9800,7 +10168,11 @@ impl Database {
         while p < body.len() {
             let at = p;
             let op = body[p];
-            p += 1;
+            // Past the op, just read.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                p += 1;
+            }
             let id = get_uvarint(body, &mut p)?;
             let plen = get_uvarint(body, &mut p)? as usize;
             let end = p.checked_add(plen).ok_or_else(cut)?;
@@ -20766,6 +21138,64 @@ mod tests {
         let mut summed = file.clone();
         assert_eq!(resum_all(&mut summed), 4);
         assert!(summed == file);
+    }
+
+    /// A land naming one spill twice is refused by the load and by a walk
+    /// of the file's tail, as one naming a spill the file does not hold
+    /// is: no writer names a spill more than once (`handover::land_record`,
+    /// each spill a block made). Taken, the load replayed the spill's
+    /// frames once for each name and counted its writes as often -- the
+    /// change counter past the writes the file holds, and a count no
+    /// longer held to the file's bytes -- and the walk of the tail sent a
+    /// replica the spill's frames that many times in the one block.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_land_naming_a_spill_twice_is_refused() {
+        use super::*;
+        use crate::schema::Field;
+        let schema = Schema::new("t", vec![Field::new("n", DataType::Int)]).unwrap();
+        let mut file = MAGIC.to_vec();
+        file.extend_from_slice(&framed(REC_CREATE, 1, &schema.encode()));
+        // A spill of one write: a delete of id 1.
+        let mut spill = Vec::new();
+        frame_into(&mut spill, REC_DATA, 1, &[OP_DEL, 1, 0]);
+        let at = file.len();
+        file.extend_from_slice(&framed(REC_SPILL, 0, &spill));
+        let body_at = record_at(&file, &mut { at }).unwrap().body_at as u64;
+        let landed = |names: u64| {
+            let mut body = Vec::new();
+            put_uvarint(&mut body, names);
+            for _ in 0..names {
+                put_uvarint(&mut body, body_at);
+                put_uvarint(&mut body, spill.len() as u64);
+            }
+            let mut file = file.clone();
+            file.extend_from_slice(&framed(REC_LAND, 0, &body));
+            file
+        };
+        // The writes the tail's walk reads from `at`, by their last numbers.
+        let lasts = |file: &[u8], at: TailAt| {
+            let (mut p, mut o, mut l) = (at, Vec::new(), Vec::new());
+            let keep = &mut |_: u64| true;
+            tail_read(file, &mut p, u64::MAX, usize::MAX, keep, &mut o, &mut l).map(|()| l)
+        };
+        // Named once: the create and the delete, the two writes it holds.
+        let once = landed(1);
+        let mut db = Database::new();
+        db.load(&once).unwrap();
+        assert_eq!(db.change_seq(), 2);
+        let at = tail_find(&once, 2).unwrap().unwrap();
+        assert_eq!(lasts(&once, at).unwrap(), [2]);
+        // Named twice: refused, where the load counted three writes and
+        // the walk sent the delete twice, its last write 3.
+        let twice = landed(2);
+        let named = |r: Result<()>| match r {
+            Err(Error::Corrupt(m)) => m.contains("names a spill the file does not hold"),
+            _ => false,
+        };
+        assert!(named(Database::new().load(&twice).map(|_| ())));
+        assert!(named(tail_find(&twice, 2).map(|_| ())));
+        assert!(named(lasts(&twice, at).map(|_| ())));
     }
 }
 
