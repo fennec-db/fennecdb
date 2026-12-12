@@ -915,7 +915,8 @@ profile does not, so a release binary meets any other one silently.
 
 *The rule.* The parsers of untrusted bytes hold their arithmetic to
 `arithmetic_side_effects`: denied at a module's top where the module is a
-parser (`codec.rs`, `schema.rs`, fennec-http's `http.rs`), on each reading
+parser (`codec.rs`, `schema.rs`, `json.rs`, fennec-http's `http.rs`,
+fennec-ql's `lexer.rs`), on each reading
 function where the module mixes reading with other work (the store's frame
 and image-index readers: `uvarint`, `index_entry`, `adopt_in_turn`,
 `adopt_shares`, `adopt_index`, `frames_fit`, `payload`, `replay_noting`,
@@ -1003,11 +1004,11 @@ once), by the module each fuzz target drives:
 | `engine.rs`, its 32 readers | `image`, `tail` | 115 of 285 | 1 checked, 1 saturating; 113 left |
 | `store/in_turn.rs` | (a compact's) | 65 | left |
 | `times.rs` | `times` | 43 | left |
-| `json.rs` | `json` | 63 | left |
+| `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs` | `stream` | 66 | left |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | left |
 | fennec-wire `client.rs`, `proto.rs` | (PostgreSQL's messages, not fuzzed) | 40 | left |
-| fennec-ql `lexer.rs` | `fennecql` | 121 | left |
+| fennec-ql `lexer.rs` | `fennecql` | 121 | 119 bounded, 2 rewritten (a string's run, the number arm's guard) |
 | `vector.rs`, the graph record's reader | `image` | 29 of 210 | left |
 | `engine/stored.rs`, its decoders | `image` | 4 of 11 | left |
 | `history.rs`, `History::parse` and `continues` | `image` | 3 | left |
@@ -1022,8 +1023,8 @@ rest of the walk, the survey, `load_records`) read so far as bounded by
 the framing's own checks -- a head's length is `checked_add`ed to its
 place before anything is sliced (`head_at`), a record's held to what is
 left (`record_at`, `framed_at`, `surveyed`) -- and take their deny, with
-each function's bound said, in the next one, beside `times`, `json`, the
-stream's readers, the SQLite reader, the wire and the lexer, and the rest
+each function's bound said, in the next one, beside `times`, the
+stream's readers, the SQLite reader and the wire, and the rest
 of what the `image` target reaches: the graph record's reader
 (`graph_varint`, `Read::varint`, `Read::lists_in_shares`, `Cursor::take`,
 `restore_graph`, `build_restored`, `fill_restored`), a named statement's
@@ -1037,6 +1038,41 @@ of this lint, and left with them: a cast that truncates (`as usize` of a
 varint's tenth byte, whose bits past the 64th are dropped rather than
 refused -- an encoding no writer makes, which reads as a value a shorter
 one also writes.
+
+The JSON reader and FennecQL's lexer took their deny after it (184
+sites), each at its module's top: `json.rs` writes JSON too, and its
+writer's eleven sums -- a reserve, a digit's place, a level's count -- are
+as plainly bounded, so the module is held whole, a reading function added
+later with it. Every sum is bounded and none checked, as no text reaches
+past its own length: a place stepping past what a test found there -- a
+byte, a character, a word `expect_word` matched, the three bytes of a
+`<->` -- a byte past the text's end at most (`skip_value` past a final
+backslash, `member_at` past a `:` it does not look at), a level under
+`MAX_JSON_DEPTH`, or a count of what the text holds: the lexer's
+characters, braces and lists, a kept list's numbers, the shell gate's
+brackets, which the shell feeds what its buffer holds, making the gate
+anew with it (`Reader::keep`). A sum in an `if`'s or a `while`'s test
+whose body sums on is a `let` of its own, the same expression
+(`lex_with`'s comment and escape tests, a number's fraction); a string's
+run steps by the `i + 1` its escape test reads; and the number arm no
+longer asks for the digit after a `-` that the arm for a lone `-` asked
+for first. Both are held by a test reading every cut of texts that reach
+every arm, head and tail, through every reader -- in a test build, whose
+overflow checks panic at a sum past its bound
+(`json::tests::a_text_cut_anywhere_is_read_or_refused_by_every_reader`,
+`lexer::tests::a_text_cut_anywhere_is_lexed_or_refused_every_way`). They
+fail where `skip_value`'s arm ending a value at a close at depth 0 is
+dropped (`[7, [0.5]]` read again at 0 and 2: `attempt to subtract with
+overflow`), where a name's dot reads on with no byte after it (`a.` at
+the text's end: an index out of bounds), and where a kept list's slot
+counts one number more (a slice past `nums`); main's code passes them, as
+nothing here was reached. FennecQL's corpus reads alike (`make
+fennecql-corpus`: 13 833 texts, 41 499 readings against main, 8 845
+frozen at v0.2.0). Not a finding of this lint, and left: a list kept as
+written (`lexer::Kept`) counts its numbers in its slot's low 32 bits and
+its place among the lists in the high 32, so a list keeping 2^32 numbers,
+or the 2^32nd list -- a text of 12 GiB or more -- would carry into the
+other half.
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 is the next step: a panic where a wrap would have gone on, caught as a
