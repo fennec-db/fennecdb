@@ -2,11 +2,12 @@
 //! (`fennec-server`'s `compare`, `docs/design/replication.md`, *A replica
 //! compares itself*): its primary's digest asked at `/_replication/digest`
 //! with the replication token, the copy pinned at exactly the change that
-//! answer names -- by the follower, the copy's only writer, between two of
-//! its primary's records, the walk left to the comparison's own thread --
-//! and how the last comparison came out, for the status and `/_metrics`.
+//! answer's head names before the primary walks -- by the follower, the
+//! copy's only writer, between two of its primary's records, the walk left
+//! to the comparison's own thread -- and how the last comparison came out,
+//! for the status and `/_metrics`.
 
-use super::{connect, lineage_of, lock, read_head, Follower, Link, Watched, SILENCE};
+use super::{connect, lineage_of, lock, read_head_seq, Follower, Link, Watched, SILENCE};
 use fennec_core::engine::{records_through, Pinned};
 use fennec_core::prelude::Database;
 use std::io::{self, BufReader, Read, Write};
@@ -35,8 +36,9 @@ pub fn comparisons() -> [u64; 3] {
 /// Where a comparison stands with the follower ([`Follower::stand_at`]).
 #[derive(Default)]
 pub(crate) struct Standing {
-    /// The change a comparison waits for the copy to stand at, 0 for none:
-    /// the follower's one look a message, before it applies one.
+    /// The change a comparison waits for the copy to stand at, 0 for none,
+    /// and once the copy was pinned there or passed it: the follower's one
+    /// look a message, before it applies one.
     at: AtomicU64,
     slot: Mutex<Slot>,
     told: Condvar,
@@ -48,13 +50,16 @@ pub(crate) struct Standing {
     on: AtomicBool,
 }
 
+/// A comparison's wait for the copy: none, the change it waits for, the
+/// copy pinned there, or the change it waited for and where the copy
+/// stood past it.
 #[derive(Default)]
 enum Slot {
     #[default]
     Idle,
     Waiting(u64),
     At(Box<Pinned>, Option<u32>),
-    Past(u64),
+    Past(u64, u64),
 }
 
 /// What [`Follower::stand_at`] came to.
@@ -117,26 +122,48 @@ impl Follower {
         // Read as the stream's answer is, its readers' code shared: a
         // reader of its own was 3.3 KB of the server's text (arm64).
         let mut r = BufReader::new(Watched { s, stop: None });
-        let (status, length) = read_head(&mut r)?;
-        let mut body = vec![0u8; length.unwrap_or(0).min(DIGEST_MOST)];
-        r.read_exact(&mut body)?;
+        let mut seq = None;
+        let (status, length) = read_head_seq(&mut r, &mut seq)?;
+        // The change the answer is of comes in its head, before the
+        // primary's walk, which reads every document: the copy is waited
+        // for from here, its follower landing on meanwhile. Waited for once
+        // the body came, it stood past that change whenever its lag was
+        // shorter than the walk.
+        if let (200, Some(seq)) = (status, seq) {
+            self.wait_for(seq);
+        }
+        // The body ends with the connection (`digest::kept_answer`); an
+        // error's has its length.
+        let mut body = Vec::new();
+        let read = match length {
+            Some(n) => {
+                body.resize(n.min(DIGEST_MOST), 0);
+                r.read_exact(&mut body)
+            }
+            None => r.take(DIGEST_MOST as u64).read_to_end(&mut body).map(drop),
+        };
+        if let Err(e) = read {
+            self.stand_down();
+            return Err(e);
+        }
         Ok((status, body))
     }
 
     /// The copy pinned as it stands at `seq`: at once where it stands
     /// there, else by the follower as it lands the record that brings it
-    /// there ([`Self::land`]), waited for `within` at most. Passed over
-    /// where it stands past `seq` already, or lands past it.
+    /// there ([`Self::land`]), waited for `within` at most -- from the
+    /// answer's head on, where it named `seq` ([`Self::ask_digest`]).
+    /// Passed over where it stands past `seq` already, or lands past it.
     #[inline(never)]
     pub fn stand_at(&self, seq: u64, within: Duration) -> Stood {
         let st = &self.standing;
-        *lock(&st.slot) = Slot::Waiting(seq);
-        st.at.store(seq, Ordering::SeqCst);
-        {
-            // The follower writes the copy under the write lock alone, and
-            // looks at the slot under it: here it stands still.
-            let g = self.db.read().unwrap_or_else(|e| e.into_inner());
-            stood(&mut lock(&st.slot), &g);
+        let waited = match &*lock(&st.slot) {
+            Slot::Waiting(want) | Slot::Past(want, _) => *want == seq,
+            Slot::At(pin, _) => pin.change_seq() == seq,
+            Slot::Idle => false,
+        };
+        if !waited {
+            self.wait_for(seq);
         }
         let deadline = Instant::now() + within;
         let mut slot = lock(&st.slot);
@@ -146,7 +173,7 @@ impl Follower {
                     st.at.store(0, Ordering::SeqCst);
                     return Stood::At(pin, lineage);
                 }
-                Slot::Past(here) => {
+                Slot::Past(_, here) => {
                     st.at.store(0, Ordering::SeqCst);
                     return Stood::Past(here);
                 }
@@ -164,6 +191,25 @@ impl Follower {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+
+    /// A comparison waiting for the copy to stand at `seq`, settled at
+    /// once where it stands there or past it.
+    fn wait_for(&self, seq: u64) {
+        let st = &self.standing;
+        *lock(&st.slot) = Slot::Waiting(seq);
+        st.at.store(seq, Ordering::SeqCst);
+        // The follower writes the copy under the write lock alone, and
+        // looks at the slot under it: here it stands still.
+        let g = self.db.read().unwrap_or_else(|e| e.into_inner());
+        stood(st, &mut lock(&st.slot), &g);
+    }
+
+    /// A comparison ended: nothing waited for, no pin held.
+    pub fn stand_down(&self) {
+        let st = &self.standing;
+        st.at.store(0, Ordering::SeqCst);
+        *lock(&st.slot) = Slot::Idle;
     }
 
     /// `records`, the first of their writes numbered `first` -- one past
@@ -216,7 +262,7 @@ impl Follower {
     #[inline(never)]
     fn look(&self, g: &Database) {
         let mut slot = lock(&self.standing.slot);
-        if stood(&mut slot, g) {
+        if stood(&self.standing, &mut slot, g) {
             self.standing.told.notify_all();
         }
     }
@@ -276,9 +322,10 @@ impl Follower {
 }
 
 /// `slot` settled where it waits and `g` stands at its change or past it:
-/// whether it was.
+/// whether it was. Settled, the follower looks no more: a primary's walk
+/// may hold the comparison seconds before it takes what was settled.
 #[inline(never)]
-fn stood(slot: &mut Slot, g: &Database) -> bool {
+fn stood(st: &Standing, slot: &mut Slot, g: &Database) -> bool {
     let Slot::Waiting(want) = *slot else {
         return false;
     };
@@ -286,8 +333,9 @@ fn stood(slot: &mut Slot, g: &Database) -> bool {
     *slot = match here.cmp(&want) {
         std::cmp::Ordering::Less => return false,
         std::cmp::Ordering::Equal => Slot::At(Box::new(g.pin_digest()), lineage_of(g.history())),
-        std::cmp::Ordering::Greater => Slot::Past(here),
+        std::cmp::Ordering::Greater => Slot::Past(want, here),
     };
+    st.at.store(0, Ordering::SeqCst);
     true
 }
 
@@ -419,6 +467,78 @@ mod tests {
             Stood::Past(here) => panic!("passed over at {here}, not pinned at {at}"),
             Stood::Unreached => panic!("never pinned at {at}"),
         }
+        assert_eq!(f.standing.at.load(Ordering::SeqCst), 0);
+    }
+
+    /// The answer's head names the change before the primary's walk: the
+    /// copy, behind it as the head comes, is waited for from then on, and
+    /// pinned there though it lands past it before the body comes. Waited
+    /// for once the body came, it stood past it -- passed over, every time
+    /// the walk took longer than the copy's lag.
+    #[test]
+    fn a_copy_is_waited_for_from_the_answers_head() {
+        let tap = Tap::default();
+        let p = RwLock::new(Database::with_sink(Box::new(tap.clone())));
+        run(&mut p.write().unwrap(), "create collection c (x int)");
+        run(&mut p.write().unwrap(), "put c {x: 0}");
+        let held = tap.0.lock().unwrap().0.clone();
+        let first = p.read().unwrap().change_seq() + 1;
+        run(&mut p.write().unwrap(), "put c {x: 1}");
+        let at = p.read().unwrap().change_seq();
+        let body = crate::digest::json(&p).unwrap();
+        let theirs = p.read().unwrap().pin_digest().digest().unwrap();
+        run(&mut p.write().unwrap(), "put c {x: 2}");
+        run(&mut p.write().unwrap(), "put c {x: 3}");
+        let tail = tap.0.lock().unwrap().0[held.len()..].to_vec();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut db = Database::new();
+        db.follow(p.read().unwrap().history().lineage.clone())
+            .unwrap();
+        db.apply(&held).unwrap();
+        let db = Arc::new(RwLock::new(db));
+        let f = Follower::new(&url, "t".into(), Arc::clone(&db), None, false).unwrap();
+        // The primary: its head at once, its body once its walk is done --
+        // during which the copy lands on, past the change named.
+        let primary = {
+            let (f, db, body) = (Arc::clone(&f), Arc::clone(&db), body.clone());
+            std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    assert_eq!(s.read(&mut byte).unwrap(), 1);
+                    head.push(byte[0]);
+                }
+                s.write_all(
+                    format!("HTTP/1.1 200 OK\r\nConnection: close\r\nFennec-Seq: {at}\r\n\r\n")
+                        .as_bytes(),
+                )
+                .unwrap();
+                // Bounds the wait for what the head must bring about.
+                let until = Instant::now() + Duration::from_secs(30);
+                while f.standing.at.load(Ordering::SeqCst) != at && Instant::now() < until {
+                    std::thread::yield_now();
+                }
+                f.land(&mut db.write().unwrap(), first, &tail).unwrap();
+                s.write_all(body.as_bytes()).unwrap();
+            })
+        };
+        let (status, got) = f.ask_digest().unwrap();
+        primary.join().unwrap();
+        assert_eq!((status, &got[..]), (200, body.as_bytes()));
+        assert_eq!(db.read().unwrap().change_seq(), at + 2);
+        match f.stand_at(at, Duration::from_secs(60)) {
+            Stood::At(pin, lineage) => {
+                assert_eq!(pin.change_seq(), at);
+                assert_eq!(pin.digest().unwrap(), theirs);
+                assert_eq!(lineage, lineage_of(p.read().unwrap().history()));
+            }
+            Stood::Past(here) => panic!("passed over at {here}: waited for once the body came"),
+            Stood::Unreached => panic!("never pinned at {at}"),
+        }
+        f.stand_down();
         assert_eq!(f.standing.at.load(Ordering::SeqCst), 0);
     }
 

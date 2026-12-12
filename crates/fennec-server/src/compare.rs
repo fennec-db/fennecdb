@@ -6,14 +6,16 @@
 //! dropped one, says nothing.
 //!
 //! The primary is asked its digest (`GET /_replication/digest`, the
-//! replication token), which names the change S it was made at; the copy
-//! is pinned at exactly S by its follower, its only writer, between two of
-//! its primary's records (`Follower::stand_at`), and walked here, beside
-//! the follower, which applies on meanwhile. A copy standing past S when
-//! the answer comes is passed over, counted, and asked again a period on.
-//! A mismatch is said in an error line and counted, never repaired: what
-//! re-seeds a copy is the operator's. A primary that answers 404 -- 0.2.0,
-//! before the route -- is said once and asked no more until a restart.
+//! replication token), whose head names the change S it is made at before
+//! the primary walks; the copy is pinned at exactly S by its follower, its
+//! only writer, between two of its primary's records
+//! (`Follower::stand_at`), and walked here, beside the follower, which
+//! applies on meanwhile. A copy standing past S when the head comes is
+//! passed over, counted, and asked again a period on. A mismatch is said
+//! in an error line and counted, never repaired: what re-seeds a copy is
+//! the operator's. A primary from before the route -- 0.2.0, whose 404
+//! names the path -- is said once and asked no more until a restart; any
+//! other 404 is asked again a period on.
 //!
 //! A node's copies of its tenants go through the same follower, compared
 //! one after another a round.
@@ -35,6 +37,12 @@ pub const DEFAULT_EVERY: Duration = Duration::from_secs(3600);
 
 /// The most differing collections an error line names one by one.
 const NAMED: usize = 20;
+
+/// 0.2.0's answer to `/_replication/digest`, a path under `/_replication`
+/// it does not know, on a file and a tenant alike (its tenant's path is
+/// stripped): the one 404 that says the primary is older than the route. A
+/// node's 404 for a tenant it does not hold yet is asked again.
+const OLDER: &[u8] = b"{\"error\":\"path `/_replication/digest`\"}";
 
 /// The longest a round waits for a copy behind its primary to reach the
 /// change named: one further behind is passed over, and the copies after
@@ -101,6 +109,9 @@ pub fn once(
         t => format!("tenant `{t}`: "),
     };
     let primary = f.primary_url();
+    // However it ends, the copy is let go: an answer's head has its
+    // follower wait for it, or pin it (`Follower::ask_digest`).
+    let _down = Down(f);
     let (status, body) = match ask() {
         Ok(a) => a,
         Err(e) => {
@@ -112,11 +123,14 @@ pub fn once(
         200 => match read(&body) {
             Ok(a) => a,
             Err(why) => {
-                fennec_http::log!("{of}replica compare: {primary}'s digest does not read: {why}");
+                fennec_http::log!(
+                    "{of}replica compare: {primary}'s digest does not read: {why}: {}",
+                    peer_words(&body)
+                );
                 return None;
             }
         },
-        404 => {
+        404 if body == OLDER => {
             fennec_http::log!(
                 "{of}replica compare: {primary} answers no digest (404: older than this \
                  replica, 0.2.0 among them): this copy is compared with it no more until \
@@ -175,6 +189,15 @@ pub fn once(
         theirs.seq
     );
     Some(told(f, theirs.seq, Outcome::Differs))
+}
+
+/// Lets a comparison's copy go as it drops (`Follower::stand_down`).
+struct Down<'a>(&'a Follower);
+
+impl Drop for Down<'_> {
+    fn drop(&mut self) {
+        self.0.stand_down();
+    }
 }
 
 /// `outcome` at change `seq`, told to `f`'s status and counts.
@@ -409,6 +432,32 @@ mod tests {
         assert!(!f.asks_digest());
         assert_eq!(f.last_compared().unwrap().outcome, Outcome::Unanswered);
         assert!(f.running(), "the copy stopped following");
+        f.halt();
+    }
+
+    /// Any other 404 -- a node that does not hold the tenant yet, which it
+    /// will once the tenant is made there -- is no older primary: said, and
+    /// asked again the next round. Taken for one, the copy was compared no
+    /// more until its server restarted.
+    #[test]
+    fn a_404_that_is_not_an_older_primarys_is_asked_again() {
+        let (_db, f) = copy();
+        f.start("fennec-replica-test".into()).unwrap();
+        let asked = AtomicUsize::new(0);
+        let missing = || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Ok((
+                404,
+                br#"{"error":"no tenant `beta` on this node"}"#.to_vec(),
+            ))
+        };
+        let followers = [(String::new(), Arc::clone(&f))];
+        for _ in 0..3 {
+            round(&followers, Duration::from_secs(60), |_| missing());
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert!(f.asks_digest());
+        assert!(f.last_compared().is_none(), "{:?}", f.last_compared());
         f.halt();
     }
 }

@@ -2102,11 +2102,12 @@ fn answer(
         (Method::Get, ["_replication", "status"]) => Some(status(db, repl)),
         // What the copy holds, summed, for a replica comparing itself with
         // it at one change: the replication token reads every row through
-        // the stream already, so it learns nothing new here.
-        (Method::Get, ["_replication", "digest"]) => Some(match repl.kept.json(db) {
-            Ok(body) => Response::json(200, body.to_string()),
-            Err((status, why)) => Response::error(status, &why),
-        }),
+        // the stream already, so it learns nothing new here. The change is
+        // named before the walk, and the answer ends with the connection.
+        (Method::Get, ["_replication", "digest"]) => {
+            crate::digest::kept_answer(out, db, &repl.kept);
+            None
+        }
         _ => Some(rest(repl, req)),
     }
 }
@@ -4452,8 +4453,17 @@ pub(crate) fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
 /// its newline came: a stand-in sending a line with no end grew a
 /// replica's memory with every byte, for as long as it sent one in each
 /// `SILENCE`.
-#[deny(clippy::arithmetic_side_effects)]
 pub(crate) fn read_head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>)> {
+    read_head_seq(r, &mut None)
+}
+
+/// [`read_head`], the answer's `Fennec-Seq` put in `seq`: the change a
+/// primary's digest is of, named before its walk ([`crate::digest::kept_answer`]).
+#[deny(clippy::arithmetic_side_effects)]
+pub(crate) fn read_head_seq(
+    r: &mut impl BufRead,
+    seq: &mut Option<u64>,
+) -> io::Result<(u16, Option<usize>)> {
     use crate::http::{Line, MAX_HEADER_BYTES};
     let mut left = MAX_HEADER_BYTES;
     let long = || {
@@ -4491,6 +4501,8 @@ pub(crate) fn read_head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>)
         if let Some((k, v)) = l.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
                 length = v.trim().parse().ok();
+            } else if k.trim().eq_ignore_ascii_case("fennec-seq") {
+                *seq = v.trim().parse().ok();
             }
         }
     }
