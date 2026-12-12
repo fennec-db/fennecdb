@@ -990,17 +990,23 @@ the engine frames a record inside the file before it hands it over, so no
 file reaches it, but the sum panicked in a debug build and in a release one
 came out as an end before the start. A chunked body's room under
 `max_body` is a checked subtraction rather than one the loop's earlier
-chunks bound. A land naming one spill twice is refused, by a load and by
-a walk of the file's tail, as one naming a spill the file does not hold
-was (`engine::unheld_spill`;
-`engine::tests::a_land_naming_a_spill_twice_is_refused`): main opened a
+chunks bound. A land naming one spill twice is refused as its parts are
+read (`engine::land_parts`), by a load and by a walk of the file's tail
+(`engine::tests::a_land_naming_a_spill_twice_is_refused`): main opened a
 file of a create and a spilled delete whose land named the spill twice at
 change 3, two writes in it, and the tail's walk sent a replica the delete
 twice in its block. The load's count of the tail's writes, which the
 change counter is made of, was then held only to the land's names times
 the spill's frames, which a file of tens of gigabytes takes past 2^64.
-Taken out of the spills as it is named, a spill counts once, and the
-count is at most the file's length.
+A land names its spills where the block wrote them, in turn
+(`handover::land_record`), so one naming a spill at or before the one
+named before it is no writer's: refused, each spill counts once, and the
+count is at most the file's length. Refused where the land's parts are
+read, a function of its own, rather than where a land takes its spills:
+taken out of the list there as it was named (`swap_remove`), a spill laid
+`load_records`' loop out anew -- `load_from` 57 instructions longer on
+x86_64, its registers moved throughout -- and the land's check costs
+`land_parts` 28 instructions (x86_64) and 22 (aarch64), run once a land.
 
 *The survey* (clippy 0.1.100, `cargo clippy --workspace --
 -W clippy::arithmetic_side_effects`, libraries and binaries, each site
@@ -1012,7 +1018,7 @@ once), by the module each fuzz target drives:
 | `codec.rs` | `codec` | 27 | 26 bounded, 1 wrapping by design |
 | `schema.rs` | `codec`, `image` | 28 | 28 bounded |
 | `store.rs`, its readers | `image` | 52 of 212 | 48 bounded, 1 checked, 3 rewritten |
-| `engine.rs`, its 38 readers | `image`, `tail` | 128 of 280 | 122 bounded (one by a refusal), 6 rewritten; the counter's 1 checked, 1 saturating |
+| `engine.rs`, its 38 readers | `image`, `tail` | 128 of 280 | 125 bounded (one by a refusal), 3 rewritten; the counter's 1 checked, 1 saturating |
 | `store/in_turn.rs` | (a compact's) | 65 | 65 bounded |
 | `times.rs` | `times` | 43 | left |
 | `json.rs` | `json` | 63 | left |
@@ -1059,13 +1065,28 @@ buckets of 16 MiB or one record (`through_scratch`'s scratch file, below
 writes (`load_records`' `seq_seen`, the change counter's part) held to the
 file's bytes needs each spill counted once, and a land naming one spill
 twice -- which no writer makes, each spill named by the block that wrote
-it -- was replayed and counted once for each name (below). Rewritten, with
-no sum left: the zeros a judgment's bytes end in, stepped back over by
-`checked_sub` (`judge_after`); a slot taken before its push rather than
-the length less one after it (`load_data`); and a fixed-width slice as
-`[at..][..8]` (`plain_image`, `reader_survey`). Nothing else changed:
-the attributes and blocks, and the lets that name a sum used twice once,
-compile as main's code does (below).
+it -- was replayed and counted once for each name (above). Rewritten, with
+no sum left: the zeros a judgment's bytes end in, taken off by a slice's
+pattern (`judge_after`: `while let [rest @ .., 0]`), and a test's reader
+slicing `[at..][..n]` (`reader_survey`). Every other site keeps main's
+expression under its allow, and the code is main's: fennec-core's release
+assembly (`cargo rustc --release --lib --features statements -- --emit
+asm`, both trees, registers, stack slots and labels blanked) differs in
+no function on x86_64 or aarch64 but `land_parts` (the land's check),
+`judge_after` on aarch64 (2 instructions more a judgment, before its
+loop), `Window::bytes` on x86_64 (two instructions in another order) and
+`reader_survey`'s closure (10 and 11 fewer). Four shapes that read the
+same moved the code and were taken back: a sum named once by a `let` and
+used twice (`Region::frame`'s `at + p`, which grew `compact_live` by 12
+instructions on x86_64, and `Judging::sum`'s, `sum_to`'s and
+`claimed_into`'s), a fixed-width slice as `[at..][..8]` (`plain_image`, 7
+more), a slot taken before its push (`load_data`, 26 fewer, its layout
+moved), and a `checked_sub` stepping back over the zeros (`judge_after`,
+19 more on x86_64: a bounds check its loop had not needed). A sum in an
+`if`'s condition whose body does more than refuse is a `let` in a block
+of the condition, so that it is still asked only where the test before it
+passed (`Window::bytes`); as a `let` before the `if`, it moved 2
+instructions on aarch64.
 
 Left for the next one: `times`, `json`, the stream's readers, the SQLite
 reader, the wire and the lexer, and the rest of what the `image` target

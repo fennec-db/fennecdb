@@ -114,12 +114,12 @@ the block overwrote is pointed at where it is in the file now
 (`store::Moved`), so a rollback puts it back. The block lands as a land
 record (kind 11) naming its spills by where their bodies are, then its
 writes since the last; a load applies a spill only where a land names it,
-and cuts off the spills a file ends with. A land names each spill once: one
-naming a spill the file does not hold since the last write, or one it named
-already, is refused by a load and by a walk of the file's tail
-(`unheld_spill`) -- taken twice, a spill's writes were replayed and counted
-twice, the change counter past the writes the file holds
-([conventions](conventions.md#arithmetic)). A rollback, a lapsed lease or a
+and cuts off the spills a file ends with. A land names its spills in the
+order the block wrote them, each once: one naming a spill at or before the
+one it named before it is refused as its parts are read (`land_parts`), by
+a load and by a walk of the file's tail -- taken twice, a spill's writes
+were replayed and counted twice, the change counter past the writes the
+file holds ([conventions](conventions.md#arithmetic)). A rollback, a lapsed lease or a
 crash leaves them dead in the file until a compact. The land never travels:
 the sink is handed the spills' bodies (`Sink::land`), and a primary's feed
 sends the block as the one block record it would have been
