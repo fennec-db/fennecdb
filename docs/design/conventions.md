@@ -656,11 +656,11 @@ of its own ([crates.md](crates.md#how-deep-a-value-nests)); the types below
 those are not taken apart. The engine's `Filter`, `Test` and `Chain` are
 made from a statement as it runs, and no statement holds one. An inner
 `get`'s trees are measured within the tree around it, by `Expr::depth`
-through `Select::each_tree`, which names a select's fields one by one in
-fennec-core: so the roots `roots` finds in a select are compared with
-`each_tree`'s, and a clause that walk leaves out fails the first select
-holding one rather than standing unmeasured under an `in`. #781's walk took
-a select, a write's values and its filter, and nothing else: a named
+through `Select::each_tree` in fennec-core: so the roots `roots` finds in a
+select are compared with `each_tree`'s, and a clause that walk leaves out
+fails the first select holding one rather than standing unmeasured under
+an `in`. #781's walk took a select, a write's values and its filter, and
+nothing else: a named
 statement's `check`, its binding's and its hook's condition and its body, a
 call's arguments and claims, and a `set`'s or a `del`'s `order` keys went
 unlooked at, where the parser's own debug assertion stood at each top-level
@@ -675,6 +675,57 @@ fuzz profile without ASan, it takes 59 ns a statement where #781's took 31
 (73 against 48 at another reading, the same difference), and parsing one
 2 675: some 1% more of a `fennecql` run, which parses and walks each text
 twice.
+
+*A select's own walks are taken apart too.* `each_tree` named a select's
+fields one by one, so a field a select gained was found missing there only
+at run time, by that comparison, and only in a fuzzing run. It now takes
+the select apart as `roots` does, with no `..`, and with it every type it
+reads an expression of -- `Near`, `Match`, `Rerank`, `Mark`, `Facet`, each
+`lookup` level, a `Column`, an `order` key -- so the field does not
+compile there either.
+The comparison stays: it holds a field named `_` there that `roots` walks.
+The walks of a select that must stay in step with it are taken apart the
+same way, each naming `_` what it leaves out and why: `lists_held` (not
+`near`'s, `match`'s or `rerank`'s, answered once whatever the rows),
+`max_param` (not a disjunctive facet's filter, terms of the select's own,
+nor a `lookup` level's `order`, an expression there refused by `check`),
+`reads_vectors` (neither of those, nor `match`'s words, `rerank`'s vector,
+measured against a vector field's, or a highlight's tags) and `named`'s
+`Depends::select`, the names a definition depends on. `each_tree` and
+the first three are held to one select holding an expression at all 22
+places, a two-level `lookup`'s among them (`query::tests::PLACES`):
+`each_tree` meets each once and in that order, each of the three asks,
+a place at a time, the places the table says, and a walk of a place
+taken out fails naming it (the rerank's in `each_tree`, a facet's filter
+in `lists_held`, a `lookup` level's filter in `max_param`, each tried).
+A field added to `Select` fails to compile at the six patterns that take
+it apart (`cargo check`, tried): these five and the one of `named`'s
+digest of a definition (`Canon`), which took it apart already.
+
+*Where a pattern stands is a cost.* A pattern binding a field takes its
+address where it stands. Bound at a walk's top, a field handed on after
+calls to `f` was an address the browser module held in a local across
+them -- WebAssembly has no register to work an address out again in --
+12 bytes of `each_tree` and 4 of `lists_held`. So `each_tree`'s pattern
+stands after the walks of `near`, `match`, `rerank`, the highlights and
+the facets, which take those through `self` and are named `_` in it, and
+`lists_held`'s names `lookup` `_`, walked last through `self`: the
+module's code is then the base's byte for byte, its data differing only
+in the line numbers the panics of `query.rs` carry. Natively the
+registers are another matter: in the native library (`fennec-ffi`'s
+profile, symbols kept, built from the base's two files and then from
+these) every function is the base's size on aarch64, seven holding other
+registers or an order of their own -- `max_param`, `reads_vectors`,
+`each_tree` and four it is inlined into -- and on x86-64 every one but
+`Select::reads_vectors`, 16 bytes shorter in nops alone, one compare
+moved within a block; both libraries are the base's length.
+
+Left as they were, and so not held by the compiler: the statement-level
+walks (`Statement::lists_held`, `max_param`, `reads_vectors`), which still
+end in a `_` arm, and the planner's `select_needs` (`Database::exactly`),
+which asks a `lookup` level's filter alone, its list, keys, `having` and
+`order` not, for no reason written: taken apart, those would be named `_`
+with none to give, or walked, a change of behaviour of their own.
 
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an
