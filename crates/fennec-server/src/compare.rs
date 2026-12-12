@@ -17,6 +17,10 @@
 //!
 //! A node's copies of its tenants go through the same follower, compared
 //! one after another a round.
+//!
+//! Every step is kept out of line (`#[inline(never)]`): an hourly path,
+//! which inlined into the thread's closure took 7.5 KB more of the
+//! server's text (arm64).
 
 use fennec_core::json::parse;
 use fennec_core::value::Value;
@@ -59,6 +63,7 @@ pub fn start(every: Duration, followers: Followers) -> io::Result<()> {
 /// A round: each copy of `followers` compared in turn, `ask` asking its
 /// primary, unless the primary answered no digest before, or the copy
 /// follows no more -- promoted, or refused its primary.
+#[inline(never)]
 pub fn round(
     followers: &[(String, Arc<Follower>)],
     within: Duration,
@@ -84,6 +89,7 @@ struct Answer {
 /// primary's digest, the copy waited for `within` at most to reach the
 /// change it names. How it came out, and `None` where it could not be
 /// made -- the primary unreachable, its answer unread -- said in the log.
+#[inline(never)]
 pub fn once(
     who: &str,
     f: &Follower,
@@ -172,6 +178,7 @@ pub fn once(
 }
 
 /// `outcome` at change `seq`, told to `f`'s status and counts.
+#[inline(never)]
 fn told(f: &Follower, seq: u64, outcome: Outcome) -> Outcome {
     let at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -194,18 +201,17 @@ fn whole(collections: &[(String, u64, u64)]) -> (u64, u64) {
 
 /// Each collection that differs between the primary's and the copy's, in
 /// words, `NAMED` of them at most; empty where none does.
+#[inline(never)]
 fn differences(theirs: &[(String, u64, u64)], ours: &[(String, u64, u64)]) -> String {
-    let side = |c: Option<&(String, u64, u64)>| match c {
-        Some(&(_, rows, sum)) => format!("{rows} rows, digest {sum:016x}"),
-        None => "no such collection".into(),
-    };
-    let mut names: Vec<&str> = theirs.iter().chain(ours).map(|c| c.0.as_str()).collect();
-    names.sort_unstable();
-    names.dedup();
     let (mut out, mut differ) = (String::new(), 0usize);
-    for name in names {
-        let p = theirs.iter().find(|c| c.0 == name);
-        let r = ours.iter().find(|c| c.0 == name);
+    // The primary's collections, then the copy's it does not hold: no
+    // sort, which was 2.7 KB of the server's text (arm64).
+    let others = ours.iter().filter(|c| !theirs.iter().any(|t| t.0 == c.0));
+    for (name, p, r) in theirs
+        .iter()
+        .map(|t| (&t.0, Some(t), ours.iter().find(|c| c.0 == t.0)))
+        .chain(others.map(|c| (&c.0, None, Some(c))))
+    {
         if p.map(|c| (c.1, c.2)) == r.map(|c| (c.1, c.2)) {
             continue;
         }
@@ -216,9 +222,15 @@ fn differences(theirs: &[(String, u64, u64)], ours: &[(String, u64, u64)]) -> St
         if !out.is_empty() {
             out.push_str("; ");
         }
-        let mut quoted = String::new();
-        fennec_core::json::escape_into(&mut quoted, name);
-        let _ = write!(out, "{quoted}: {} there, {} here", side(p), side(r));
+        fennec_core::json::escape_into(&mut out, name);
+        out.push_str(": ");
+        for (c, end) in [(p, " there, "), (r, " here")] {
+            let _ = match c {
+                Some(&(_, rows, sum)) => write!(out, "{rows} rows, digest {sum:016x}"),
+                None => write!(out, "no such collection"),
+            };
+            out.push_str(end);
+        }
     }
     if differ > NAMED {
         let _ = write!(out, "; and {} more", differ - NAMED);
@@ -227,6 +239,7 @@ fn differences(theirs: &[(String, u64, u64)], ours: &[(String, u64, u64)]) -> St
 }
 
 /// A primary's answer read (`fennec_http::digest`'s JSON).
+#[inline(never)]
 fn read(body: &[u8]) -> Result<Answer, String> {
     let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
     let Value::Object(members) = parse(text).map_err(|e| e.to_string())? else {

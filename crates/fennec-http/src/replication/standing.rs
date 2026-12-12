@@ -6,7 +6,7 @@
 //! its primary's records, the walk left to the comparison's own thread --
 //! and how the last comparison came out, for the status and `/_metrics`.
 
-use super::{connect, lineage_of, lock, read_head, Follower, Link, SILENCE};
+use super::{connect, lineage_of, lock, read_head, Follower, Link, Watched, SILENCE};
 use fennec_core::engine::{records_through, Pinned};
 use fennec_core::prelude::Database;
 use std::io::{self, BufReader, Read, Write};
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 const DIGEST_WAIT: Duration = Duration::from_secs(300);
 
 /// The most of an answer read: a collection's entry is some 70 bytes.
-const DIGEST_MOST: u64 = 16 << 20;
+const DIGEST_MOST: usize = 16 << 20;
 
 /// Comparisons made, passed over and found to differ, as `/_metrics`
 /// counts them: a process is one file's replica or one node's copies, whose
@@ -100,6 +100,7 @@ pub struct Compared {
 impl Follower {
     /// The primary's digest as `GET <base>/_replication/digest` answers it
     /// to the replication token: its status and body.
+    #[inline(never)]
     pub fn ask_digest(&self) -> io::Result<(u16, Vec<u8>)> {
         let mut s = Link::new(connect(&self.upstream.addr)?);
         s.tcp().set_read_timeout(Some(DIGEST_WAIT))?;
@@ -113,11 +114,12 @@ impl Follower {
         );
         s.write_all(request.as_bytes())?;
         s.flush()?;
-        let mut r = BufReader::new(s);
+        // Read as the stream's answer is, its readers' code shared: a
+        // reader of its own was 3.3 KB of the server's text (arm64).
+        let mut r = BufReader::new(Watched { s, stop: None });
         let (status, length) = read_head(&mut r)?;
-        let mut body = Vec::new();
-        let most = length.map_or(DIGEST_MOST, |n| (n as u64).min(DIGEST_MOST));
-        r.take(most).read_to_end(&mut body)?;
+        let mut body = vec![0u8; length.unwrap_or(0).min(DIGEST_MOST)];
+        r.read_exact(&mut body)?;
         Ok((status, body))
     }
 
@@ -125,6 +127,7 @@ impl Follower {
     /// there, else by the follower as it lands the record that brings it
     /// there ([`Self::land`]), waited for `within` at most. Passed over
     /// where it stands past `seq` already, or lands past it.
+    #[inline(never)]
     pub fn stand_at(&self, seq: u64, within: Duration) -> Stood {
         let st = &self.standing;
         *lock(&st.slot) = Slot::Waiting(seq);
@@ -167,7 +170,7 @@ impl Follower {
     /// where the copy stands -- landed in `g`, the copy pinned between two
     /// of them where a comparison waits for the change one ends at: the
     /// records up to it landed, the pin taken, then the rest. A load of an
-    /// atomic a message where none waits.
+    /// atomic a message where none waits, `apply` called from one place.
     pub(super) fn land(
         &self,
         g: &mut Database,
@@ -175,30 +178,42 @@ impl Follower {
         records: &[u8],
     ) -> fennec_core::error::Result<usize> {
         let want = self.standing.at.load(Ordering::SeqCst);
-        if want == 0 {
-            return g.apply(records);
+        let mut end = match want {
+            0 => records.len(),
+            _ => self.cut_at(g, first, want, records),
+        };
+        let (mut from, mut landed) = (0, 0usize);
+        loop {
+            landed = landed.saturating_add(g.apply(&records[from..end])?);
+            if want != 0 {
+                self.look(g);
+            }
+            if end == records.len() {
+                return Ok(landed);
+            }
+            (from, end) = (end, records.len());
         }
+    }
+
+    /// Where in `records` a comparison waiting for change `want` has them
+    /// cut -- after the record ending there -- once the copy is told where
+    /// it stands before them; their end where none ends there.
+    #[cold]
+    #[inline(never)]
+    fn cut_at(&self, g: &Database, first: u64, want: u64, records: &[u8]) -> usize {
         self.look(g);
-        let split = match want.checked_sub(first) {
+        match want.checked_sub(first) {
             Some(_) => records_through(records, first, want)
                 .ok()
                 .flatten()
-                .filter(|&end| end < records.len()),
-            None => None,
-        };
-        let landed = match split {
-            Some(end) => {
-                let head = g.apply(&records[..end])?;
-                self.look(g);
-                head.saturating_add(g.apply(&records[end..])?)
-            }
-            None => g.apply(records)?,
-        };
-        self.look(g);
-        Ok(landed)
+                .unwrap_or(records.len()),
+            None => records.len(),
+        }
     }
 
     /// A waiting comparison told where `g` stands, under the write lock.
+    #[cold]
+    #[inline(never)]
     fn look(&self, g: &Database) {
         let mut slot = lock(&self.standing.slot);
         if stood(&mut slot, g) {
@@ -213,6 +228,7 @@ impl Follower {
     }
 
     /// How a comparison came out, counted and kept for the status.
+    #[inline(never)]
     pub fn compared(&self, c: Compared) {
         let i = match c.outcome {
             Outcome::Equal => Some(0),
@@ -261,6 +277,7 @@ impl Follower {
 
 /// `slot` settled where it waits and `g` stands at its change or past it:
 /// whether it was.
+#[inline(never)]
 fn stood(slot: &mut Slot, g: &Database) -> bool {
     let Slot::Waiting(want) = *slot else {
         return false;

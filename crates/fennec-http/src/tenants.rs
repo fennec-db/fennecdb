@@ -1302,8 +1302,8 @@ impl Tenants {
         self.registry().values().cloned().collect()
     }
 
-    /// The followers of the copies open here, by tenant, sorted: what a
-    /// node's comparisons with their primaries go through in turn
+    /// The followers of the copies open here, by tenant, in no order: what
+    /// a node's comparisons with their primaries go through in turn
     /// (`--replica-compare`).
     pub fn followers(&self) -> Vec<(String, Arc<Follower>)> {
         let slots: Vec<(String, Arc<Slot>)> = self
@@ -1320,7 +1320,6 @@ impl Tenants {
                 }
             }
         }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 
