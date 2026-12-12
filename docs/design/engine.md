@@ -232,34 +232,50 @@ every holder, a change to the protocol. So a holder makes the lock file only
 where a write follows, and asks first what can refuse the write. A promotion
 of a name gone looks beside it with no lock ([tenants.md](tenants.md#scaling-out-by-tenant)).
 `fennec backup`, `fennec restore`, a tenant's in `restore --tenants` and
-`fennec import` into a name with nothing at it -- no file, no link, nothing
-a swap left beside it (`held::anything_at`, `fs::anything_beside`: eight
-`lstat`s) -- ask their source before the lock: the primary's answer read up
-to the image's length (`archive::backup_from`), the restore worked out off
-the archive's segments (`Archive::plan`: the change or the moment held, an
-image to start from, every segment read), a sealed backup opened whole with
-its key and held to a backup's role (`archive::open_sealed`), the import's
-source opened and its plan made; the second halves (`backup_into`,
-`restore_planned`, `unseal_into`, the load) write under the lock as before.
-Each took the lock first before, and a primary unreached, a token refused,
-an archive with no image or without the change or the moment asked for, a
-wrong key, a tenant's line with no image, a SQLite file or a PostgreSQL not
-there left `<file>.lock` beside no file
-(`a_write_its_source_refuses_leaves_no_lock_file`, eight refusals, each
-naming its lock file on the code before). Where something is at the name,
-or `--force` says to replace it, the lock comes first as before: a file
-held is refused naming its holder, and one there unasked (exit 2) before a
-primary or an archive is asked; `--force` takes it first so that nothing
-made at the name meanwhile is replaced unseen. In the window the source
-opens, a second process opening the name -- a shell, an app, a node -- is no
-longer refused: it makes the file and writes it, and the look under the
-lock meets it as a file there before, the copy refused (exit 2; a tenant's,
-"there already") and the import appending to it as to a file the user had,
-never removing it (`a_file_made_while_a_backup_asks_its_primary_is_never_written_over`,
-a relay holding the primary's answer while a shell writes the name; on the
-code before, the shell was refused). One still holding the lock when the
-source is done refuses the copy, named
-(`a_name_held_with_nothing_at_it_is_refused_once_its_source_is_asked`).
+`fennec import`, `--follow` too, into a name with nothing at it -- no file,
+no link, nothing a swap left beside it (`held::anything_at`,
+`fs::anything_beside`: eight `lstat`s), `--force` given or not -- ask their
+source before the lock: the primary's answer read up to the image's length
+(`archive::backup_from`), the restore worked out off the archive
+(`Archive::plan`: the change or the moment held, an image to start from,
+every segment read, the writes from the image to the stop in them as the
+copy takes them, the image's first frame opened with the key and its head
+held to the archive -- a mebibyte at most, the image read whole only as it
+is copied), a sealed backup opened whole with its key and held to a
+backup's role (`archive::open_sealed`), the import's source opened and its
+plan made, a follower's server reached, signed in to and asked for its
+`wal_level`, the table, its plan and whether the publication and the slot
+are there and fit, nothing made on it (`follow::ask`); the second halves
+(`backup_into`, `restore_planned`, `unseal_into`, the load,
+`follow::run_asked`, which makes the publication and the slot) write under
+the lock as before. Each took the lock first before, and a primary
+unreached, a token refused, an archive with no image or without the change
+or the moment asked for, a change in a gap between two archivers' runs, a
+wrong key or none, a tenant's line with no image, a SQLite file or a
+PostgreSQL not there, followed or not, left `<file>.lock` beside no file
+(`a_write_its_source_refuses_leaves_no_lock_file`, thirteen refusals, each
+naming its lock file on the code before; the gap, which needs an archiver
+stopped past a primary's buffer, in fennec-http's
+`an_archiver_stopped_goes_on_and_one_behind_takes_an_image`, the plan's
+refusal and no `.restoring` begun). Where something is at the name, the
+lock comes first as before: a file held is refused naming its holder, and
+one there unasked (exit 2) before a primary or an archive is asked. In the
+window the source opens, a second process opening the name -- a shell, an
+app, a node -- is no longer refused: it makes the file and writes it, and
+the look under the lock meets it as a file there before, the copy refused
+(exit 2; a tenant's, "there already") and the import appending to it as to
+a file the user had, never removing it. `--force` replaces what was at the
+name when it was given; where nothing was, a file made meanwhile is refused
+the same way (exit 2, "was made while the backup read its source"), never
+replaced unseen -- the reason it took the lock first before
+(`a_file_made_while_a_backup_asks_its_primary_is_never_written_over`, a
+relay holding the primary's answer while a shell writes the name, with and
+without `--force`; on the code before, the shell was refused). One still
+holding the lock when the source is done refuses the copy, named
+(`a_name_held_with_nothing_at_it_is_refused_once_its_source_is_asked`). A
+follower's publication or slot made by another between its look and its
+making is refused as PostgreSQL refuses it, under the lock: the open of a
+new file is all that runs between.
 
 What still leaves a lock file beside no file is a write begun under the lock
 it needs, the lock file the name's for its next try, as a deleted tenant's
@@ -271,7 +287,8 @@ image is judged before it is taken; taken only for the rename, on Windows,
 where no rename is held to its writer's handle, an install could rename
 another's half-written image into the tenant's place --; a backup, a restore
 or a `.save` failing as it writes (a stream cut, a segment the plan read and
-the copy does not, a disk full); an import failing once its open made the
+the copy does not, an image sealed before version 3 whose key is first tried
+as it is copied, a disk full); an import failing once its open made the
 file, which it removes as one it made; a tenant's open or create that made
 its file and could not make it durable (`take_back_made`), and a delete; the
 open of a server, a router's directory, the shell, `mcp --file` or an app

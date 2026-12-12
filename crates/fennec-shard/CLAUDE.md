@@ -31,8 +31,10 @@ promoted -- or refused as the open is, 500 in its words, what it kept kept
 (`half_swapped`), a promotion taking the tenant's lock for it only where
 something is beside the name (`fs::anything_beside`), so one of a name the
 node never held leaves no lock file, which nothing removes -- as `fennec
-backup`, `restore` (`--tenants` too) and `import` into a name with nothing
-at it ask their source first (`held::anything_at`) -- where an install
+backup`, `restore` (`--tenants` too) and `import` (`--follow` too) into a
+name with nothing at it ask their source first, `--force` or not
+(`held::anything_at`, `Archive::plan`, `follow::ask`), a file made
+meanwhile refused -- where an install
 refused as it takes its image keeps its own, the lock holding
 `.importing` from its first byte; a router has
 no `--force` for it -- a move fails, a

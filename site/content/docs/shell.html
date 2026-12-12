@@ -81,12 +81,14 @@ or an app has open is closed there first. <code>-c</code>, a pipe and a script
 are refused alike, and so are <code>fennec import</code> into the file, a
 <code>backup</code> or <code>restore</code> into it and <code>.save</code> over
 it. Into a name with nothing at it, <code>backup</code>, <code>restore</code>
-and <code>fennec import</code> take the lock once their source is open — the
-primary answered, the archive's restore worked out, the sealed backup opened,
-the SQLite file or the PostgreSQL table read — so one their source refuses
-leaves no <code>.lock</code> file behind. A file another process makes at the
-name meanwhile is met as one there already — a backup or a restore refused, an
-import adding to it — and never replaced. A lock
+and <code>fennec import</code>, with <code>--force</code> or
+<code>--follow</code> too, take the lock once their source is open — the
+primary answered, the archive's restore worked out and its key tried, the
+sealed backup opened, the SQLite file or the PostgreSQL table read — so one
+their source refuses leaves no <code>.lock</code> file behind. A file another
+process makes at the name meanwhile is met as one there already — a backup or
+a restore refused, with <code>--force</code> too, which replaces only what was
+at the name when it began; an import adding to it — and never replaced. A lock
 file a write left after it began, or a deleted tenant's, stays: it is the
 name's for the next open. Where the lock cannot be taken at all, in a directory you may only read,
 the refusal points to <code>--read-only</code>, which takes no lock and writes

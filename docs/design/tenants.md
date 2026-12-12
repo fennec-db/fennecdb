@@ -92,7 +92,8 @@ its file -- was 500 "open in another process" under #782's look.
 directory byte for byte across promotions of a name never held, of a
 deleted tenant's (its lock file there) and of one whose lock is held.
 `fennec backup`, `restore` -- a tenant's in `restore --tenants` too -- and
-`import` into a name with nothing at it ask their source the same way,
+`import` (`--follow` too) into a name with nothing at it ask their source
+the same way, `--force` or not,
 before the lock ([engine.md](engine.md#single-writer), *What a lock file is
 left beside*). An install cannot: the lock holds `<t>.fennec.importing`
 from its first byte against another process's install of the name and a
