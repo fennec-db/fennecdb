@@ -633,7 +633,18 @@ reopened primary reads it: `Head::decode`, the newest entry from the
 hint, `read_slot`, each entry held to the bytes it names; the first byte
 says whether its head's CRC and its entries' checks are made anew,
 `times::resum`, so that a mutation reaches past them,
-[replication.md](replication.md#a-reopened-primarys-records)). `make fuzz`
+[replication.md](replication.md#a-reopened-primarys-records)) and `tz`
+(the zone table `bucket(at, 1d, 'Europe/Berlin')` reads, which the browser
+module is handed by the page, `add_chunk`: `Table::parse`, a zone found by
+its name, and asked at the input's three times and both ends of an `i64`
+what `bucket` and a schedule ask -- its offset, the stretch of one offset
+around the time, the first instant whose clock reads it, and a quarter
+hour's, an hour's, a day's, a week's, a month's and a year's bucket,
+`tz::asked`; its seeds the table the build carries, whole under eight
+zones' names and as a table of each zone alone, which a mutation reaches
+through, and Berlin's of one cut inside each part and altered where a
+count, a place, a rule or a time is read,
+[lookup-and-aggregates.md](lookup-and-aggregates.md#time-zones)). `make fuzz`
 lists them, `make fuzz TARGET=<name>` runs one; a new parser of untrusted
 bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
@@ -1122,7 +1133,7 @@ once), by the module each fuzz target drives:
 | `times.rs` | `times` | 43 | 41 bounded, 1 checked, 1 rewritten |
 | `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
 | `num.rs`, the numbers the JSON reader and the lexer find | `json`, `fennecql` | 100 of 136 | 95 bounded (`clinger`'s significant digits in a `usize`, its fraction held to 2^14 places), 5 rewritten; the digits' shift of the power 1 checked |
-| `tz.rs`, the zone table's reader and the clock worked out from it | (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
+| `tz.rs`, the zone table's reader and the clock worked out from it | `tz` (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |

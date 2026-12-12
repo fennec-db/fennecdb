@@ -297,3 +297,7 @@ end of an `i64` of milliseconds -- the October change of 292 278 994 --
 is past every time, the year's other change deciding alone, and a table
 whose rule or transitions run past an `i64` holds no zone, as one whose
 bytes run past it holds none ([conventions.md](conventions.md#arithmetic)).
+The browser module's table comes from the page, so its reader is fuzzed:
+the `tz` target reads the build's table, whole, a zone at a time, cut and
+altered, and asks a zone what `bucket` and a schedule ask at three times
+and both ends of an `i64` ([conventions.md](conventions.md#fuzzing)).
