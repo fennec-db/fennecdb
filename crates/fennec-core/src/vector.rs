@@ -397,20 +397,35 @@ fn flat_sqs8(v: [&[f32]; 8]) -> [f32; 8] {
 /// was a quarter of opening a 100 000 x 128 graph. The same values, a
 /// longer one left to `get_uvarint`.
 #[inline(always)]
+#[deny(clippy::arithmetic_side_effects)]
 fn graph_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
     let p = *pos;
-    if let Some(&[a, b, c]) = bytes.get(p..p + 3) {
+    // A place in `bytes`, as every read of a record leaves one -- at most
+    // its length, which `isize::MAX` bounds -- so three past it fits.
+    #[allow(clippy::arithmetic_side_effects)]
+    let three = bytes.get(p..p + 3);
+    if let Some(&[a, b, c]) = three {
         let (a7, b7) = ((a & 0x7f) as u64, (b & 0x7f) as u64);
+        // Each past a byte of the three `get` found: at most the length.
         if a < 0x80 {
-            *pos = p + 1;
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos = p + 1;
+            }
             return Some(a as u64);
         }
         if b < 0x80 {
-            *pos = p + 2;
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos = p + 2;
+            }
             return Some(a7 | b7 << 7);
         }
         if c < 0x80 {
-            *pos = p + 3;
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos = p + 3;
+            }
             return Some(a7 | b7 << 7 | (c as u64) << 14);
         }
     }
@@ -509,6 +524,8 @@ struct Read<'a> {
     halves: Option<&'a [u8]>,
 }
 
+// The record's reader: every sum of what it read bounded or checked.
+#[deny(clippy::arithmetic_side_effects)]
 impl<'a> Read<'a> {
     fn new(count: usize, m0: usize) -> Option<Read<'a>> {
         Some(Read {
@@ -555,19 +572,28 @@ impl<'a> Read<'a> {
                 (DEAD, true) | (_, false) => DEAD,
                 _ => return None,
             };
-            pos += 1;
+            // Past the byte `get` found: at most the length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                pos += 1;
+            }
             let levels = get_uvarint(bytes, &mut pos).ok()? as usize;
             // A byte a level at least, its list's length: past what is left,
             // the lists below were allocated for levels no record holds.
+            // `pos` is at most the length, a varint read up to it.
+            #[allow(clippy::arithmetic_side_effects)]
             if levels == 0 || levels > bytes.len() - pos {
                 return None;
             }
             r.docs.push(doc);
             r.flags.push(flag);
             if flag == DEAD {
-                r.tombs.push(bytes.get(pos..pos.checked_add(stored)?)?);
-                pos += stored;
+                let end = pos.checked_add(stored)?;
+                r.tombs.push(bytes.get(pos..end)?);
+                pos = end;
             }
+            // At least 1, refused above at 0.
+            #[allow(clippy::arithmetic_side_effects)]
             let mut lists = Vec::with_capacity(levels - 1);
             for l in 0..levels {
                 let k = get_uvarint(bytes, &mut pos).ok()? as usize;
@@ -586,6 +612,9 @@ impl<'a> Read<'a> {
                 }
                 match l {
                     0 => {
+                        // `node` is under `count`, and `count * m0` was
+                        // checked as level 0's arrays were sized (`new`).
+                        #[allow(clippy::arithmetic_side_effects)]
                         r.l0[node * m0..][..k].copy_from_slice(&lvl);
                         r.l0_len.push(k as u16);
                     }
@@ -689,6 +718,7 @@ impl<'a> Read<'a> {
     }
 }
 
+#[deny(clippy::arithmetic_side_effects)]
 impl Read<'_> {
     /// The lists of a flat record from where `at` stands: level 0's into
     /// `l0`, a node's at its stride, then each node's `levels` above into
@@ -731,29 +761,50 @@ impl Read<'_> {
         count: usize,
     ) -> Option<()> {
         let bytes = at.bytes;
+        // `count` over `LIST_SHARE` (2048): one more fits.
+        #[allow(clippy::arithmetic_side_effects)]
         let mut starts = Vec::with_capacity(count.div_ceil(LIST_SHARE) + 1);
         let mut pos = at.pos;
         for (node, &k) in self.l0_len.iter().enumerate() {
             if node % LIST_SHARE == 0 {
                 starts.push(pos);
             }
-            pos += match k {
-                0 => 0,
-                1 => lw,
-                k => lw + 1 + (k as usize - 1) * *bytes.get(pos + lw)? as usize,
-            };
+            // Where the list of `k` links ends, `k` being `m0` at most, under
+            // 2^16: its first link's `lw` bytes (4 at most) past `pos`, which
+            // is in the record (below), and past one link its steps' width
+            // byte and `k - 1` steps of that width, 255 bytes at most each.
+            // Under 2^24 past `pos`.
+            #[allow(clippy::arithmetic_side_effects)]
+            let end = pos
+                + match k {
+                    0 => 0,
+                    1 => lw,
+                    k => lw + 1 + (k as usize - 1) * *bytes.get(pos + lw)? as usize,
+                };
+            // A list ending past the record is no list of it: its share
+            // would fail to take it. Refused here, `pos` stays in the
+            // record, so the sum above stays under `isize::MAX + 2^24`.
+            if end > bytes.len() {
+                return None;
+            }
+            pos = end;
         }
         starts.push(pos);
         let Read {
             l0, l0_len, upper, ..
         } = self;
+        // `m0` is `2 * m`, under 2^16 (`schema::MAX_M`).
+        #[allow(clippy::arithmetic_side_effects)]
         let shares: Vec<Mutex<&mut [u32]>> =
             l0.chunks_mut(LIST_SHARE * m0).map(Mutex::new).collect();
         let upper = Mutex::new((upper, Cursor { bytes, pos }));
         let threads = crate::threads();
-        let mut states = vec![(); threads.min(shares.len() + 1)];
+        // A `Vec`'s length and one: under `isize::MAX` and one.
+        #[allow(clippy::arithmetic_side_effects)]
+        let tasks = shares.len() + 1;
+        let mut states = vec![(); threads.min(tasks)];
         // The levels above first: theirs is the longest task.
-        let ended = spread(shares.len() + 1, &mut states, |_, i| {
+        let ended = spread(tasks, &mut states, |_, i| {
             let Some(i) = i.checked_sub(1) else {
                 let mut up = upper.lock().unwrap_or_else(|e| e.into_inner());
                 let (lists, c) = &mut *up;
@@ -764,10 +815,15 @@ impl Read<'_> {
                 bytes,
                 pos: starts[i],
             };
-            for (stride, &k) in share.chunks_exact_mut(m0).zip(&l0_len[i * LIST_SHARE..]) {
+            // Share `i` is level 0's `i`th of `LIST_SHARE` nodes' lists, so
+            // its first node is under `count`, and `starts` holds one place
+            // more than there are shares.
+            #[allow(clippy::arithmetic_side_effects)]
+            let (first, next) = (i * LIST_SHARE, starts[i + 1]);
+            for (stride, &k) in share.chunks_exact_mut(m0).zip(&l0_len[first..]) {
                 c.links(lw, &mut stride[..k as usize], count)?;
             }
-            (c.pos == starts[i + 1]).then_some(())
+            (c.pos == next).then_some(())
         });
         drop(shares);
         if ended.len() != starts.len() || ended.contains(&None) {
@@ -780,6 +836,7 @@ impl Read<'_> {
 
 /// Each node's lists above level 0, `levels[node]` of them, into `upper`
 /// from where `at` stands.
+#[deny(clippy::arithmetic_side_effects)]
 fn upper_lists(
     upper: &mut Vec<Vec<Vec<u32>>>,
     at: &mut Cursor<'_>,
@@ -819,10 +876,12 @@ struct Cursor<'a> {
     pos: usize,
 }
 
+#[deny(clippy::arithmetic_side_effects)]
 impl<'a> Cursor<'a> {
     fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let part = self.bytes.get(self.pos..self.pos.checked_add(len)?)?;
-        self.pos += len;
+        let end = self.pos.checked_add(len)?;
+        let part = self.bytes.get(self.pos..end)?;
+        self.pos = end;
         Some(part)
     }
 
@@ -863,11 +922,16 @@ impl<'a> Cursor<'a> {
 }
 
 /// [`steps_into`] with the width known only as it runs.
+#[deny(clippy::arithmetic_side_effects)]
 fn steps_any(steps: &[u8], w: usize, mut prev: u64, out: &mut [u32]) -> u64 {
     for (slot, b) in out.iter_mut().zip(steps.chunks_exact(w)) {
         let mut x = [0u8; 8];
         x[..w].copy_from_slice(b);
-        prev += u64::from_le_bytes(x);
+        // As in `steps_into`: under 2^32 steps of under 2^32 each.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            prev += u64::from_le_bytes(x);
+        }
         *slot = prev as u32;
     }
     prev
@@ -875,11 +939,20 @@ fn steps_any(steps: &[u8], w: usize, mut prev: u64, out: &mut [u32]) -> u64 {
 
 /// Adds `W`-byte steps up from `prev` into `out`, returning the last: a sum
 /// in `u64`, so no list of `u32` steps overflows it.
+#[deny(clippy::arithmetic_side_effects)]
 fn steps_into<const W: usize>(steps: &[u8], mut prev: u64, out: &mut [u32]) -> u64 {
     for (slot, b) in out.iter_mut().zip(steps.as_chunks::<W>().0) {
         let mut w = [0u8; 8];
         w[..W].copy_from_slice(b);
-        prev += u64::from_le_bytes(w);
+        // `prev` begins as a link of 4 bytes at most, and each step is of 4
+        // at most (`Cursor::links`), in a list of at most `count` links --
+        // `m0` at level 0 -- which is under 2^32: held to `MAX_NODES` in a
+        // 64-bit build and to a quarter of the body in a 32-bit one
+        // (`restore_graph`). Under 2^32 * 2^32.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            prev += u64::from_le_bytes(w);
+        }
         *slot = prev as u32;
     }
     prev
@@ -6087,6 +6160,7 @@ impl VectorIndex {
     /// single id is missing or validation fails it returns `None` and the
     /// caller rebuilds the index from scratch: the graph is derived data, so
     /// an inconsistency means a rebuild rather than data loss.
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn restore_graph(
         bytes: &[u8],
         expect_dim: usize,
@@ -6112,7 +6186,11 @@ impl VectorIndex {
         if !waits && !kept && !plain {
             return None;
         }
-        pos += 1;
+        // Past the byte `first` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 1;
+        }
         // `as usize`, where a 32-bit build keeps the low bits: the graph was
         // written with its field's dimension and spec, which the schema
         // read whole (`codec::get_usize`) or refused the file, so a cut one
@@ -6128,7 +6206,11 @@ impl VectorIndex {
             2 => Metric::Dot,
             _ => return None,
         };
-        pos += 1;
+        // Past the byte `get` found: at most the length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 1;
+        }
         let mut spec = VectorIndexSpec {
             metric,
             m: get_uvarint(bytes, &mut pos).ok()? as usize,
@@ -6143,7 +6225,11 @@ impl VectorIndex {
             1 => VecPrec::F16,
             _ => return None,
         };
-        pos += 1;
+        // Past the byte `get` found.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            pos += 1;
+        }
         if prec != expect_prec {
             return None;
         }
@@ -6154,7 +6240,11 @@ impl VectorIndex {
                 c if c == Quant::Bit.code() => return None,
                 c => Quant::from_code(c)?,
             };
-            pos += 1;
+            // Past the byte `get` found.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                pos += 1;
+            }
         }
         // The record's own `m`, which sizes level 0's lists before its spec
         // is held to the field's (`Database::restore_graph`): the field's is
@@ -6173,8 +6263,9 @@ impl VectorIndex {
             }
             if k > 0 {
                 let len = k.checked_mul(dim)?.checked_mul(4)?;
-                let at = bytes.get(pos..pos.checked_add(len)?)?;
-                pos += len;
+                let end = pos.checked_add(len)?;
+                let at = bytes.get(pos..end)?;
+                pos = end;
                 let at = at.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b));
                 let centres = Centres::new(at.collect(), dim);
                 ix.data = Arena::Bit(Bits::new(Arc::new(centres), dim, prec == VecPrec::F16));
@@ -6204,7 +6295,10 @@ impl VectorIndex {
         // Past what a graph holds: built again from the documents, which
         // are held to it there (an open's rebuild refuses a field holding
         // more vectors than that, naming it).
+        // A quarter of the body at most, beside a test's count of nodes in
+        // other graphs, `MAX_NODES` at most (0 outside the tests).
         #[cfg(target_pointer_width = "64")]
+        #[allow(clippy::arithmetic_side_effects)]
         if count + nodes_beside() > MAX_NODES {
             return None;
         }
@@ -6219,6 +6313,7 @@ impl VectorIndex {
     /// layout: the documents' vectors come in -- read and made unit ones,
     /// eight at a time natively -- in node order, a tombstone's out of the
     /// record, and the links as they were read.
+    #[deny(clippy::arithmetic_side_effects)]
     fn build_restored(
         mut self,
         read: Read<'_>,
@@ -6234,14 +6329,20 @@ impl VectorIndex {
         let mut dead = 0;
         for (node, (&doc, &flag)) in read.docs.iter().zip(&read.flags).enumerate() {
             if flag == DEAD {
-                dead += 1;
+                // One a node: at most their count.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    dead += 1;
+                }
                 continue;
             }
             if flag == WAITING {
                 self.pending.push(node as u32);
             }
             // Two live nodes of one document would count as two of the
-            // documents the engine holds this graph to.
+            // documents the engine holds this graph to. A node is under
+            // the count, `MAX_NODES` (`u32::MAX`) at most (`restore_graph`).
+            #[allow(clippy::arithmetic_side_effects)]
             if self.by_doc.insert(doc, node as u32 + 1).is_some() {
                 return None;
             }
@@ -6254,6 +6355,8 @@ impl VectorIndex {
         // documents, built again.
         let mut raw = Vec::new();
         for &(node, doc) in &read.aliases {
+            // A node under the count, as `Read::flat` held each.
+            #[allow(clippy::arithmetic_side_effects)]
             if read.flags[node as usize] == DEAD || self.by_doc.insert(doc, node + 1).is_some() {
                 return None;
             }
@@ -6287,6 +6390,7 @@ impl VectorIndex {
     /// was 7.6 of a 22 ms open at 100 000 x 128. A code arena is filled in
     /// turn, as a code can depend on the ones before it.
     #[cfg(target_family = "wasm")]
+    #[deny(clippy::arithmetic_side_effects)]
     fn fill_restored(&mut self, read: &Read<'_>, lookup: &Lookup<'_>) -> bool {
         // The browser has one thread, and the shares would only add to
         // its module: 1.3 KB brotli, for the same 18 ms load.
@@ -6297,13 +6401,20 @@ impl VectorIndex {
     // `set_len` over the arena a restore filled.
     #[allow(unsafe_code)]
     #[cfg(not(target_family = "wasm"))]
+    #[deny(clippy::arithmetic_side_effects)]
     fn fill_restored(&mut self, read: &Read<'_>, lookup: &Lookup<'_>) -> bool {
         let (count, dim) = (read.docs.len(), self.dim);
         let unit = self.spec.metric == Metric::Cosine;
-        let Some(len) = count.checked_mul(dim).filter(|_| dim > 0) else {
+        // None to fill, in turn: no share either.
+        let Some(len) = count.checked_mul(dim).filter(|&len| len > 0) else {
             return self.fill_in_turn(read, lookup, unit);
         };
-        let share = FILL_SHARE * dim;
+        // A share's slots, every node's where the graph is one share: at
+        // most `len`, checked above. `FILL_SHARE * dim` alone passed a
+        // 32-bit `usize` from 2^22 dimensions on (Android's armv7), a field
+        // of `vector<4194304>` making it 0 and the chunks below a panic.
+        #[allow(clippy::arithmetic_side_effects)]
+        let share = FILL_SHARE.min(count) * dim;
         let parts: Vec<Mutex<Part<'_>>> = match &mut self.data {
             Arena::F32(d) => {
                 d.reserve_exact(len);
@@ -6326,13 +6437,20 @@ impl VectorIndex {
         let mut before = 0;
         for flags in read.flags.chunks(FILL_SHARE) {
             tombs.push(before);
-            before += flags.iter().filter(|&&f| f == DEAD).count();
+            // Nodes counted once each: at most their count.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                before += flags.iter().filter(|&&f| f == DEAD).count();
+            }
         }
         let mut raws: Vec<[Vec<f32>; 8]> = (0..Self::threads().min(parts.len()))
             .map(|_| Default::default())
             .collect();
         let filled = spread(parts.len(), &mut raws, |raws, i| {
             let mut part = parts[i].lock().unwrap_or_else(|e| e.into_inner());
+            // Share `i`'s first node, under the count: the shares are
+            // `FILL_SHARE` nodes each but the last.
+            #[allow(clippy::arithmetic_side_effects)]
             let at = (i * FILL_SHARE, tombs[i]);
             fill_share(&mut part, at, read, raws, (dim, unit), lookup)
         });
@@ -6358,6 +6476,7 @@ impl VectorIndex {
     }
 
     /// [`Self::fill_restored`] a node after another, on this thread.
+    #[deny(clippy::arithmetic_side_effects)]
     fn fill_in_turn(&mut self, read: &Read<'_>, lookup: &Lookup<'_>, unit: bool) -> bool {
         let dim = self.dim;
         let (mut raw, mut batch) = (Vec::with_capacity(dim), Vec::new());
@@ -6379,7 +6498,11 @@ impl VectorIndex {
             }
             if BATCH_NORMS {
                 batch.extend_from_slice(&raw);
-                if batch.len() == 8 * dim {
+                // `raw` holds `dim` floats, 4 bytes each under `isize::MAX`:
+                // eight times `dim` is under twice that.
+                #[allow(clippy::arithmetic_side_effects)]
+                let full = batch.len() == 8 * dim;
+                if full {
                     flush_units(&mut self.data, &mut batch, dim, unit);
                 }
             } else {
@@ -7343,6 +7466,27 @@ mod tests {
                     assert!(
                         VectorIndex::restore_graph(&bad, dim, prec, lookup).is_none(),
                         "{what}: bad link of node {node}"
+                    );
+                }
+                // Cut inside level 0's lists, which natively a walk reads
+                // first to find where each share starts: refused there, a
+                // list ending past the record, so the walk's sum stays in
+                // it (before, as the share took the list).
+                let count = new.doc_ids.len();
+                if count >= LISTS_SHARED {
+                    let mut at = vec![flat[0]];
+                    new.write_head(&mut at, true);
+                    let mut at = at.len();
+                    for _ in 0..3 {
+                        get_uvarint(&flat, &mut at).unwrap(); // count, entry, top level
+                    }
+                    // The widths, the documents, the flags, the levels and
+                    // level 0's lengths.
+                    let lists = at + 2 + count * flat[at + 1] as usize + 4 * count;
+                    let cut = &flat[..lists + 1000];
+                    assert!(
+                        VectorIndex::restore_graph(cut, dim, prec, lookup).is_none(),
+                        "{what}: cut in level 0's lists"
                     );
                 }
             }
