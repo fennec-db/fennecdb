@@ -691,16 +691,35 @@ same way, each naming `_` what it leaves out and why: `lists_held` (not
 nor a `lookup` level's `order`, an expression there refused by `check`),
 `reads_vectors` (neither of those, nor `match`'s words, `rerank`'s vector,
 measured against a vector field's, or a highlight's tags) and `named`'s
-`Depends::select`, the names a definition depends on. `each_tree` and
-the first three are held to one select holding an expression at all 22
-places, a two-level `lookup`'s among them (`query::tests::PLACES`):
-`each_tree` meets each once and in that order, each of the three asks,
-a place at a time, the places the table says, and a walk of a place
-taken out fails naming it (the rerank's in `each_tree`, a facet's filter
-in `lists_held`, a `lookup` level's filter in `max_param`, each tried).
-A field added to `Select` fails to compile at the six patterns that take
-it apart (`cargo check`, tried): these five and the one of `named`'s
-digest of a definition (`Canon`), which took it apart already.
+`Depends::select`, the names a definition depends on, with the helpers
+they read through: `Lookup::list_exprs`, a level's list for three of
+them, takes its columns apart, and `Depends::sorts` its order keys. The
+walks of a select's filters -- its `where`, a disjunctive facet's (which
+`has_subquery` leaves, terms of the `where`) and each level's -- take it
+apart too, naming `_` every place that is no filter of rows:
+`has_subquery`, `calls_now` and `each_filter_mut`, which hands each filter
+to what ANDs a token's rules, `@ttl`'s expiry and an inner `get`'s list
+into it, so that a filter a select gained, missed there, would select
+rows a token's rules hide. So do two in fennec-http's access: `holds_get`,
+which refuses at startup an inner `get` standing outside a rule's inner
+`get`'s `where`, and `reads_time`, whether a stream's inner `get` reads
+the time.
+`each_tree` and the first three are held to one select holding an
+expression at all 22 places, a two-level `lookup`'s among them
+(`query::tests::PLACES`): `each_tree` meets each once and in that order,
+each of the three asks, a place at a time, the places the table says, and
+a walk of a place taken out fails naming it (the rerank's in `each_tree`,
+a facet's filter in `lists_held`, a `lookup` level's filter in
+`max_param`, each tried). The filters' walks are held to the table's last
+two columns and `each_filter_mut` to the filters it hands over, in order
+(`the_walks_of_the_filters_ask_the_places_they_say`), access's two to a
+table of their own (`holds_get_and_reads_time_ask_the_places_they_say`),
+a place taken out of each failing it (tried). A field added to `Select`
+fails to compile at the eleven patterns that take it apart (`cargo
+check`, tried): these ten and the one of `named`'s digest of a definition
+(`Canon`), which took it apart already; one added to a `Column` or an
+order key at every walk reading one, `list_exprs` and `Depends::sorts`
+among them.
 
 *Where a pattern stands is a cost.* A pattern binding a field takes its
 address where it stands. Bound at a walk's top, a field handed on after
@@ -709,23 +728,35 @@ them -- WebAssembly has no register to work an address out again in --
 12 bytes of `each_tree` and 4 of `lists_held`. So `each_tree`'s pattern
 stands after the walks of `near`, `match`, `rerank`, the highlights and
 the facets, which take those through `self` and are named `_` in it, and
-`lists_held`'s names `lookup` `_`, walked last through `self`: the
-module's code is then the base's byte for byte, its data differing only
-in the line numbers the panics of `query.rs` carry. Natively the
-registers are another matter: in the native library (`fennec-ffi`'s
-profile, symbols kept, built from the base's two files and then from
-these) every function is the base's size on aarch64, seven holding other
-registers or an order of their own -- `max_param`, `reads_vectors`,
-`each_tree` and four it is inlined into -- and on x86-64 every one but
-`Select::reads_vectors`, 16 bytes shorter in nops alone, one compare
-moved within a block; both libraries are the base's length.
+`lists_held`'s names `lookup` `_`, walked last through `self`, as do
+`each_filter_mut`'s (4 bytes) and `calls_now`'s (its length, the address
+worked out before the facets were asked): the module's code is then the
+base's byte for byte, its data differing only in the line numbers the
+panics of `query.rs` carry. Natively the registers are another matter:
+in the native library (`fennec-ffi`'s profile, symbols kept, built on
+macOS from the base's two files and then from these) every function is
+the base's size on aarch64, seven holding other registers or an order of
+their own -- `max_param`, `reads_vectors`, `each_tree` and four it is
+inlined into -- and on x86-64 every one but `Select::reads_vectors`, 16
+bytes shorter in nops alone, one compare moved within a block; both
+libraries are the base's length. CI's size job, on x86-64 Linux, read the
+first push's: the native library 48 bytes shorter, all in
+`Select::max_param`, `fennec` and `fennec-server` main's length.
 
 Left as they were, and so not held by the compiler: the statement-level
 walks (`Statement::lists_held`, `max_param`, `reads_vectors`), which still
 end in a `_` arm, and the planner's `select_needs` (`Database::exactly`),
 which asks a `lookup` level's filter alone, its list, keys, `having` and
 `order` not, for no reason written: taken apart, those would be named `_`
-with none to give, or walked, a change of behaviour of their own.
+with none to give, or walked, a change of behaviour of their own. So is
+what asks a select for what it needs of it by name rather than walking
+the places it holds: the engine's run of it, the checks of its shape
+(`picked_among`'s, `pinnable`'s) and access's `fields::hold`, which
+guards each use of a withheld field clause by clause, rewriting some;
+a field a select gains meets those as its feature is written. And
+`reads_time`, taken apart, asks no ranking's vector or text, for no
+reason written either: a `now()` there does not count as the inner `get`
+reading the time, and asking would change what a stream answers again.
 
 *The fuzzer is the repository's own.* A mutator of its own
 (`src/mutate.rs`: a bit flipped, a byte or a word set to a value on an

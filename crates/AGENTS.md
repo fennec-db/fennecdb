@@ -28,10 +28,11 @@ every expression tree a statement holds to the limit, its places found by
 `targets::roots`, which takes every variant and field of `Statement` and
 what it holds apart, as fennec-core's walks of a select take it
 (`Select::each_tree`, which `Expr::depth` measures an inner `get` by,
-`lists_held`, `max_param`, `reads_vectors`, `named`'s `Depends`): one the
-language gains does not compile there until it is walked or named `_`, and
-a place walked owes its test (`targets::tests`, fennec-core's
-`query::tests::PLACES`). [A parser's
+`lists_held`, `max_param`, `reads_vectors`, `named`'s `Depends`, and its
+filters' `has_subquery`, `calls_now`, `each_filter_mut`) and access's
+(`holds_get`, `reads_time`): one the language gains does not compile there
+until it is walked or named `_`, and a place walked owes its test
+(`targets::tests`, fennec-core's `query::tests::PLACES`). [A parser's
 arithmetic](../docs/design/conventions.md#arithmetic) is held to clippy's
 `arithmetic_side_effects`, denied at a parser module's top or on a mixed
 one's reading functions (that file lists the parsers still owed it): each
