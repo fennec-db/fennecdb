@@ -23,9 +23,9 @@ file only under its lock after checking the open map, and closes one only when
 the map holds the last `Arc` -- a second `Database` over one file corrupts it
 exactly as a second process would. `freeze` takes a per-tenant gate
 exclusively so a write that passed the frozen check cannot land after the final
-export; every write holds it shared and looks at the flag under it -- a
-request for its handling, a scheduled run, and each batch of the `@ttl`
-sweep (`tenants::Fence`, `sweep::pass_held`), which before held neither and
+export; whatever writes rows holds it shared and looks at the flag under
+it -- a request for its handling, a scheduled run, and each batch of the
+`@ttl` sweep (`tenants::Fence`, `sweep::pass_held`), which before held neither and
 deleted rows past their time on a frozen source after its export. A move is freeze, copy the image, install, flip the directory in one
 statement, delete the source; the change sequence travels in the image, so a
 caught-up subscriber resumes on the target without a reseed. A tenant's

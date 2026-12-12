@@ -18,8 +18,8 @@ past it. A copy a failover may promote stays open once
 opened, its follower running or not, and the node's scrape counts it
 (`fennec_copies_disconnected`). A tenant's role is its file's, not the node's
 `--replica-of`; a move is `freeze` (an exclusive gate, held shared by
-every write -- a request, a scheduled run, a sweep's batch (`Fence`): no
-write lands after the export), copy (relayed as it comes, never held:
+whatever writes rows -- a request, a scheduled run, a sweep's batch
+(`Fence`): no write lands after the export), copy (relayed as it comes, never held:
 `Pool::call_streamed`), install, the two copies' digests compared
 (`Router::compared`, waited for as the image takes to walk: the same rows
 at one change, or the move undone as a failed install is, both named; a

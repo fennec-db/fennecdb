@@ -104,8 +104,8 @@ impl From<Refused> for Kept {
 }
 
 /// What holds a tenant still for a move: a gate held shared by whatever
-/// writes it -- a request for the length of its handling, a scheduled
-/// run, a sweep's batch -- and exclusively by `freeze`, and the flag each
+/// writes its rows -- a request for the length of its handling, a
+/// scheduled run, a sweep's batch -- and exclusively by `freeze`, and the flag each
 /// looks at under it. A write that passed the frozen check but has not
 /// taken the database lock yet would otherwise land *after* the export
 /// that was meant to be final. Shared with the sweeper
