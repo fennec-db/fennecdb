@@ -5,7 +5,8 @@ nested under its parent (Grafana's i18next 19.9.2, the shape `npm ci`
 installs and `npm install --package-lock-only` keeps), named with its
 place; the copy a parent reaches by the walk up `node_modules`, and through
 a dependency's dependency; a copy no rule binds left alone; a parent
-written with its version binding that version's copies only; `.`, `$name`
+written with its version binding that version's copies and the ones its
+`.` moved, only; `.`, `$name`
 and a caret range read as npm reads them; a spelling the check does not
 read refused, never passed; and an entry that binds no copy refused, by
 its package.json and its key -- a name the lock file holds nowhere
@@ -114,6 +115,26 @@ class Held(unittest.TestCase):
         errors = self.errors(manifest, {"^glob": at("7.2.3"), "^test-exclude": at("6.0.0")})
         self.assertEqual(len(errors), 2)
 
+    def test_a_parent_written_with_its_version_binds_the_copy_its_dot_moved(self):
+        # npm 11.19.0's lock file for send 0.18.0, which asks debug 2.6.9:
+        # the entry moves that debug to 2.6.8, and npm binds the moved copy
+        # by the version `.` gave it (arborist's getNodeRule), so its ms is
+        # held too -- 2.1.3 hoisted, no 2.0.0 left beneath it.
+        sent = {"^send": at("0.18.0", debug="2.6.9", ms="2.1.3"), "^debug": at("2.6.8", ms="2.0.0"),
+                "^ms": at("2.1.3")}
+        for dot in ("2.6.8", "$debug"):
+            with self.subTest(dot=dot):
+                rule = {"dependencies": {"debug": "2.6.8", "send": "0.18.0"},
+                        "overrides": {"debug@2.6.9": {".": dot, "ms": "2.1.3"}}}
+                self.assertEqual(oc.check(rule, lock(**sent)), ([], 2))
+                self.assertEqual(self.errors(rule, {**sent, "^debug>ms": at("2.0.0")}),
+                                 ["`ms` is 2.0.0 at node_modules/debug/node_modules/ms, "
+                                  "and the override under `debug@2.6.9` asks 2.1.3"])
+        # At neither version, the entry binds nothing.
+        self.assertEqual(self.errors({"overrides": {"debug@2.6.9": {".": "2.6.8", "ms": "2.1.3"}}},
+                                     {**sent, "^debug": at("4.4.1", ms="^2.1.3")}),
+                         ["`debug@2.6.9` binds no copy: the lock file holds no `debug` at 2.6.9 nor at 2.6.8"])
+
     def test_a_scoped_parent_is_read_whole(self):
         rule = {"overrides": {"@typescript-eslint/typescript-estree": {"minimatch": "11.0.10"}}}
         packages = {"^@typescript-eslint/typescript-estree": at("8.38.0", minimatch="^9.0.4"),
@@ -127,6 +148,10 @@ class Held(unittest.TestCase):
                 "^a": at("1.0.0", b="^1.0.0"), "^b": at("1.0.0")}
         for overrides, said in (({"ws": ">=8.23.0"}, "neither"), ({"miniflare": {"ws": "8.x"}}, "neither"),
                                 ({"miniflare@>=5": {"ws": "8.23.1"}}, "neither"), ({"glob": "$glob"}, "neither"),
+                                # Read before the copies it binds are looked for: no miniflare is at
+                                # 4.0.0, and `~5.0.0` would bind the 5.0.0 the file holds.
+                                ({"miniflare@4.0.0": {".": "~5.0.0", "ws": "8.23.1"}}, "neither"),
+                                ({"miniflare": {"ws@8.21.0": "8.23.1"}}, "names a version, a spelling"),
                                 ({"a": {"b": {"c": "1.0.0"}}}, "a depth this check does not read")):
             with self.subTest(overrides=overrides):
                 errors = self.errors({"overrides": overrides}, held)

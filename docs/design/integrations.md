@@ -498,11 +498,17 @@ beneath it afresh, past the week the lock file's tree waited.
 **An override that binds no copy is refused.** Since 2026-12-12
 `overrides_check.py` refuses, by its `package.json` and its key, an entry
 whose name the lock file holds nowhere, a scoped one whose parent it holds
-nowhere -- at the key's version where the key names one, the ws entry's
-shape once its miniflare had gone -- and a child no copy of that parent
-reaches. Such an entry holds nothing back, `npm ci` takes the lock file
-with it or without it, and it says a copy is still held up, so it outlives
-its reason unseen. examples/dispatch's `"tmp": "0.2.7"` and `"uuid":
+nowhere -- where the key names a version, at that version or the one the
+entry's `.` gives, the ws entry's shape once its miniflare had gone -- and
+a child no copy of that parent reaches. Such an entry holds nothing back,
+`npm ci` takes the lock file with it or without it, and it says a copy is
+still held up, so it outlives its reason unseen. npm binds a copy to a
+keyed entry by either version (arborist's `OverrideSet.getNodeRule`): npm
+11.19.0 resolving send 0.18.0 under `"debug@2.6.9": {".": "2.6.8", "ms":
+"2.1.3"}` writes a debug at 2.6.8 with no ms 2.0.0 beneath it, which the
+check, reading the key's version alone, refused as binding nothing. A
+child key that names a version (`"ws@8.21.0"`) is refused as a spelling
+not read. examples/dispatch's `"tmp": "0.2.7"` and `"uuid":
 "11.1.1"` were the shop's, written for `@lhci/cli`'s tmp 0.1.0 and 0.0.33
 and uuid 8.3.2 (e589e4de, dd18146e), and came with the example's first
 commit into a tree that has held neither at any commit; they went with the

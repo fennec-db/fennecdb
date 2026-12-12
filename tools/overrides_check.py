@@ -21,8 +21,9 @@ A version is read as written -- exact, `^x.y.z`, or `$name`, the root's own
 range for that name -- and any other spelling is refused, never passed
 unread. An entry that binds no copy is refused too, naming the package.json
 and the entry: a name the lock file holds nowhere, a parent it holds
-nowhere (at the version the key names, if it names one), or a child no copy
-of that parent reaches. It holds nothing back, so it outlives its reason
+nowhere (where the key names a version, at that version or the one the
+entry's `.` gives, as npm binds a copy by either), or a child no copy of
+that parent reaches. It holds nothing back, so it outlives its reason
 unseen and says something is still held up: `tmp` and `uuid` in
 examples/dispatch, copied from the shop's `@lhci/cli` tree into one that
 never held either, and the ws entry under a miniflare wrangler 4.171.0
@@ -116,12 +117,17 @@ def check(manifest, lock):
     def unread(written):
         return f"`{written}` is neither an exact version nor a caret range, the two this check reads"
 
+    def own(written):
+        """`$name` as the root's own range for that name; any other as written."""
+        if written.startswith("$"):
+            specs = (manifest.get(kind, {}).get(written[1:]) for kind in ("devDependencies",) + KINDS)
+            return next((spec for spec in specs if spec), written)
+        return written
+
     def hold(places, name, written, under=""):
         nonlocal count
         count += 1
-        if written.startswith("$"):
-            own = (manifest.get(kind, {}).get(written[1:]) for kind in ("devDependencies",) + KINDS)
-            written = next((spec for spec in own if spec), written)
+        written = own(written)
         if satisfies("0.0.0", written) is None:
             errors.append(f"`{name}`{under}: {unread(written)}")
             return
@@ -139,13 +145,19 @@ def check(manifest, lock):
                 continue
             hold(bound, name, rule)
             continue
-        if pinned and satisfies("0.0.0", pinned) is None:
-            errors.append(f"`{key}`: {unread(pinned)}")
+        # npm binds a copy to a keyed entry by the key's version or by the
+        # one the entry's `.` gives it (arborist's OverrideSet.getNodeRule):
+        # the copy `.` moved is at the second, and its children are held.
+        dot = own(rule["."]) if isinstance(rule.get("."), str) else None
+        if spelt := next((s for s in (pinned, dot) if s and satisfies("0.0.0", s) is None), None):
+            errors.append(f"`{key}`: {unread(spelt)}")
             continue
+        versions = [s for s in dict.fromkeys((pinned, dot)) if s] if pinned else []
         parents = [p for p in copies(packages, name)
-                   if not pinned or satisfies(entry(packages, p)[0].get("version", ""), pinned)]
+                   if not versions or any(satisfies(entry(packages, p)[0].get("version", ""), s) for s in versions)]
         if not parents:
-            errors.append(f"`{key}` binds no copy: the lock file holds no `{name}`{' at ' + pinned if pinned else ''}")
+            errors.append(f"`{key}` binds no copy: the lock file holds no `{name}`"
+                          f"{' at ' + ' nor at '.join(versions) if versions else ''}")
             continue
         beneath = set().union(*(reached(packages, p) for p in parents))
         for child, written in rule.items():
@@ -154,7 +166,9 @@ def check(manifest, lock):
             elif child == ".":
                 hold(parents, name, written)
             elif not (bound := [p for p in copies(packages, child) if p in beneath]):
-                errors.append(f"`{child}` under `{key}` binds no copy: no `{key}` the lock file holds reaches one")
+                errors.append(f"`{child}` under `{key}` " + ("names a version, a spelling this check does not read"
+                                                             if named(child)[1] else
+                                                             f"binds no copy: no `{key}` the lock file holds reaches one"))
             else:
                 hold(bound, child, written, f" under `{key}`")
     return errors, count
