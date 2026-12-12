@@ -7016,7 +7016,7 @@ impl Parser {
             // PostgreSQL's `meta->>'source'`, lexed `-` and `>`. A `>` may
             // stand first, where a query string's list begins (`select=>`),
             // refused below as no value.
-            Tok::Gt if self.before() == Some(&Tok::Minus) => self.err(JSON_PATH),
+            Tok::Gt if matches!(self.before(), Some(Tok::Minus)) => self.err(JSON_PATH),
             other => self.err(format!("expected a value, found {}", other.describe())),
         }
     }
