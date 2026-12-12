@@ -102,6 +102,7 @@ pub fn parse_i64(s: &str) -> Option<i64> {
 /// Inlined, as `read_f64` is: a call of its own around the reader cost a
 /// number a dozen instructions.
 #[inline]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn parse_f64(s: &str) -> Option<f64> {
     match read(s) {
         (x, None) => Some(x),
@@ -174,6 +175,7 @@ pub fn shown(text: &str) -> String {
 /// one nearer 0 than the smallest `f64` but past half of it rounds up to it
 /// (3e-324), as rounding to the nearest says.
 #[inline]
+#[deny(clippy::arithmetic_side_effects)]
 pub fn read_f64(s: &str) -> Result<f64, Unread> {
     match read(s) {
         (x, None) => Ok(x),
@@ -1216,15 +1218,16 @@ fn inv_pow5(i: u32) -> u128 {
 /// in a test build, whose width a test reaches with a fraction of 2^16
 /// digits where an `i32`'s would take 2^32
 /// (`a_fraction_past_the_power_s_width_is_read_by_the_general_path`).
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
 type Power = i32;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 type Power = i16;
 
 /// The most digits of a fraction [`clinger`] reads; past them it leaves the
 /// number to the general path. Past 1 024 of them no exponent of three
 /// digits brings a number back to a power the fast path takes, 10^-25 at
 /// the least; 2^14, with the exponent's 999 beside it, fits an `i16`.
+#[cfg(not(target_arch = "wasm32"))]
 const FRACTION: usize = 1 << 14;
 
 /// The number at `j` as the general path reads it -- a float through

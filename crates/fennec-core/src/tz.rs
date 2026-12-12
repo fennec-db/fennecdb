@@ -758,10 +758,18 @@ impl<'a> Table<'a> {
         // Past the byte `get` found.
         #[allow(clippy::arithmetic_side_effects)]
         let kind = *b.get(p + 1)?;
-        // The seconds a varint holds, 2^63 at most, and `kept`, any `i64`
-        // the header holds: checked, a zone past an `i64` is no zone, as
-        // one whose bytes run past the table is.
-        let since = |kept: i64, secs: i64| secs.checked_mul(1000)?.checked_add(kept);
+        // The seconds a varint holds, 0 to 2^63, and `kept`, any `i64` the
+        // header holds: checked, a zone past an `i64` is no zone, as one
+        // whose bytes run past the table is. The seconds held to what a
+        // thousandth of an `i64` holds rather than multiplied checked: in
+        // the browser module a `checked_mul` was a 128-bit product, 38
+        // bytes more.
+        let since = |kept: i64, secs: i64| match secs {
+            // At most `i64::MAX` once multiplied, under the guard.
+            #[allow(clippy::arithmetic_side_effects)]
+            s if s <= i64::MAX / 1000 => (s * 1000).checked_add(kept),
+            _ => None,
+        };
         let (rule, rule_from) = match kind {
             255 => (None, i64::MAX),
             // Past the two bytes `get` found.
