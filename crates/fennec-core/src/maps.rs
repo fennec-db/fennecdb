@@ -589,7 +589,12 @@ mod tests {
         assert!(seen.iter().copied().eq(0..N));
         let sizes: Vec<usize> = m.shards.iter().map(|s| s.len()).collect();
         let (lo, hi) = (sizes.iter().min().unwrap(), sizes.iter().max().unwrap());
-        assert!(*lo > 870 && *hi < 1_480, "{lo} to {hi}");
+        // A simulation's `Fx` spreads them wider, 845 to 1 451 keys a shard
+        // in every run: a shard is bits 49 to 56 of the hash, bits 17 to 24
+        // of `Fx`'s last product, which hear only the low 25 bits of what it
+        // multiplied. A server's SipHash keeps them within its own bounds.
+        let (least, most) = if cfg!(fennec_sim) { (800, 1_500) } else { (870, 1_480) };
+        assert!(*lo > least && *hi < most, "{lo} to {hi}");
 
         // Removals, updates and keys put back answer as a plain map's, and
         // keys that come and go -- idempotency keys past their time -- leave
