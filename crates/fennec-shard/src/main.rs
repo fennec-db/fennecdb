@@ -697,3 +697,12 @@ fn main() {
         exit::now(Code::Failed);
     }
 }
+
+// A release holds no simulation: under `--cfg fennec_sim` the clocks and
+// the index maps' hasher are a simulator's (`fennec_core::time::sim`,
+// `fennec_core::maps::Keys`). A cfg reaches rustc from RUSTFLAGS,
+// CARGO_ENCODED_RUSTFLAGS, a target's rustflags or build.rustflags alike,
+// so the crate refuses it here, whichever set it. Last in the file, so
+// that no line a panic's location names moves.
+#[cfg(fennec_sim)]
+compile_error!("fennec-shard is never built with --cfg fennec_sim, a simulation's build");
