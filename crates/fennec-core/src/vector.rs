@@ -6545,8 +6545,8 @@ impl VectorIndex {
         let dim = self.dim;
         let (mut raw, mut batch) = (Vec::with_capacity(dim), Vec::new());
         let mut tombs = read.tombs.iter();
-        // The record's count, refused natively where no allocator gives it
-        // room, as every record the restore cannot take is: built again.
+        // The record's count, refused where no allocator gives it room -- in the browser, a
+        // `bit` arena's words -- as every record the restore cannot take is: built again.
         if !self.data.try_reserve(read.docs.len(), dim) {
             return false;
         }

@@ -13,8 +13,7 @@ and counted by reading every document's field only when the nodes are fewer
 than the documents: the scan was 5.4 ms of a 36 ms open at 100 000 x 128,
 where every document held one. Anything off means a silent full
 rebuild, a record whose arrays no allocator gives among it -- level 0's
-lists, and natively the arena, asked fallibly; a `bit` arena's words still
-trap the browser module ([below](#restored-arena)). A corrupt graph can therefore never lose data. It is restored where
+lists and the arena, asked fallibly ([below](#restored-arena)). A corrupt graph can therefore never lose data. It is restored where
 its last record is -- a checkpoint's image holds one after each collection's
 data; `survey` walks the record heads for it first, since restoring each
 record read every vector again -- against the documents as they stood there,
@@ -86,12 +85,11 @@ nothing then, its 878 227 bytes the base's length, every function its size
 (`size_report.py`'s names): its float and `int8` slots are
 chunks asked as rows come, so only a `bit` arena's words are reserved for
 the record's count, and there a crafted record of a megabyte or more, its
-sums made, still traps the module, as it did -- held to `isize::MAX`
+sums made, still trapped the module, as it had -- held to `isize::MAX`
 bytes by hand the module was 90 bytes longer (`cargo build -p fennec-wasm
 --target wasm32-unknown-unknown --profile wasm`, 878 317 against 878 227;
 asked with `try_reserve` as natively, 257), and its brotli 26 past its
-budget (`tools/size-budgets.json`): left, for a budget written anew or
-bytes won back elsewhere. Natively, built for
+budget (`tools/size-budgets.json`): left then, and taken since (below). Natively, built for
 release with the base's `vector.rs` and with this one (`cargo rustc -p
 fennec-core --release --lib --target <t> -- --emit asm`, registers,
 labels and constants blanked), fennec-core differs on aarch64 and x86_64
@@ -145,10 +143,10 @@ tried through it too, their room asked as the lists' -- `zeroed` for
 was 117 bytes longer and its gzip 98 (364 472 against a budget of 364 434,
 the lists' 3 leaving 57 of room); with the old words forgotten rather
 than dropped, 108 and 97; the reserve and the cells in the same arm, 249
-and 207; asked with `try_reserve`, 257 (above). They stay reserved, and a
-crafted record of a megabyte still traps the module, as the probe shows
-(`memory allocation of 589824 bytes failed` under its bound): left, for a
-budget written anew or bytes won back elsewhere. The mapped
+and 207; asked with `try_reserve`, 257 (above). They stayed reserved, and
+a crafted record of a megabyte trapped the module, as the probe showed
+(`memory allocation of 589824 bytes failed` under its bound), until their
+bytes were taken from the module's budget (below). The mapped
 file's pages it reads are most of what is left of that; `MADV_WILLNEED` took
 off 3%. The browser fills in turn: the shares were 1.3 KB brotli of its
 module for the same load. Each document's node is a `DocMap` (`store.rs`),
@@ -156,6 +154,38 @@ a dense array where the ids are, as the store's id index, which the text
 index's lengths share: filled as a `HashMap` it was 2.1 of a 16.7 ms open.
 Its array starts at a floor that a cut raises as the oldest ids go
 ([storage.md](storage.md#the-documents-maps)).
+
+The browser module asks for a `bit` arena's words now, and its budget took
+the bytes. `Arena::try_reserve`'s wasm arm asks them first through
+`bit_words` -- `alloc` on `Layout::array::<u64>`, the room handed to the
+arena as a `Vec` of no length, whose `reserve` then asks nothing -- and a
+null pointer, a product past a `usize` or bytes past `isize::MAX` is a
+graph built again, as natively; the cells, a byte a node, are reserved as
+before. Built by `make wasm` and measured as CI's test job measures it
+(`wc -c`, Python's `gzip -9` with mtime 0, `brotli -q 11`), the module is
+100 bytes longer (878 323), its gzip 64 (364 441) and its brotli 112
+(301 248), all of it in `build_restored`, where the fill inlines
+(`size_report.py`'s names). The cheapest shape found: `try_reserve_exact`
+in its place was 123, 79 and 87; `alloc_zeroed`, 110, 88 and 191; the old
+words forgotten rather than dropped, 9 raw and 11 brotli shorter for the
+same gzip, and a leak wherever the arena held any. gzip passed its budget
+of 364 434 by 7, as every shape tried has, so its entry was written anew
+by the file's rule (`tools/size_budgets.py`: the measurement and 0.75% of
+it): measured 364 441, budget 367 175. The guard is 64 of those bytes;
+the rest of the budget's move is the room the module had spent since
+361 721 was written, given back around the new figure. Raw and brotli
+stay inside theirs, so their entries are as they were. `bit_words` sits
+past every function the module ships and `try_reserve` keeps its line
+count, so the lines its panics carry are the base's. The lite and
+featureless modules are the base's to the byte, and natively nothing is
+compiled differently: fennec-core's release assembly (`cargo rustc -p
+fennec-core --release --lib --target <t> -- --emit asm`) is the base's,
+byte for byte, on aarch64 and x86_64. fennec-core's tests do not build for
+a wasm target, so `store::refused_past` cannot reach this arm; the probe
+built for wasm32-wasip1 and run in Node under its bounded allocator holds
+it: the 8 192 x 512 bit graph under 400 KiB goes from the base's trap to a
+graph built again, and over the bound to the record's bytes, and with the
+null pointer answered `true` it traps again.
 
 ## Flat graph records
 
