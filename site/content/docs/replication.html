@@ -1096,13 +1096,16 @@ bytes up to their checksums, which whoever can write to it can make. With
 one (<a href="#sealed">Sealed archives</a>) a bucket can still withhold
 objects — a restore is as fresh as the bucket lets it be, since a seal
 proves bytes, not freshness — choose between two genuine branches of the
-line, or answer nothing; it cannot forge or splice what was sealed, make a
-restore hold more than a bounded share of memory, or write outside the
-directory it fetches into. Each object is held to the size its listing
-gave and the changes its key names before it is placed, and named there by
-its numbers, never by its key; a key that names nothing of a line, or an
-object that does not hold what its key says, is refused by its key and
-nothing is written. Losing the key loses the line.</p>
+line, or deny the restore: answer nothing, or list an object larger than
+the disk or the memory it needs; it cannot forge or splice what was
+sealed, or write outside the directory it fetches into. Each object
+streams to disk, held to the size its listing gave and the changes its key
+names before it is placed, and named there by its numbers, never by its
+key; a key that names nothing of a line, or an object that does not hold
+what its key says, is refused by its key and nothing is written. A sealed
+image or backup is then opened in memory whole, as a sealed file is: a
+restore of a sealed one needs memory for twice the database. Losing the
+key loses the line.</p>
 
 <details class="deep"><summary>The keys of a line</summary>
 <p>Under the prefix, each object is created once and never overwritten, and

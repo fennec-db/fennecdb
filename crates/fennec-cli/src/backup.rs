@@ -725,7 +725,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
             "backup" => Source::Image(archive::backup_from(primary())?),
             "restore" if place.is_some() => {
                 let p = place.as_ref().expect("looked at above");
-                Source::Bucket(bucket::restore_from(p, key.as_ref(), target)?)
+                Source::Bucket(bucket::restore_from(p, key.as_ref(), target, Path::new(b))?)
             }
             // A sealed backup file: the database it holds, its key asked
             // for with the line.
@@ -781,6 +781,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 Source::Bucket(bucket::From::Object(bytes)) => {
                     archive::unseal_into(Path::new(a), &bytes, Path::new(b))
                         .map(|seq| println!("{b}: the database at change {seq}"))
+                }
+                // Copied from disk as it is read, never held whole.
+                Source::Bucket(bucket::From::Fetched(fetched)) => {
+                    archive::unseal_into_by(Path::new(a), Path::new(b), &mut |f| {
+                        std::io::copy(&mut std::fs::File::open(&fetched.file)?, f).map(|_| ())
+                    })
+                    .map(|seq| println!("{b}: the database at change {seq}"))
                 }
                 Source::Bucket(bucket::From::Line(line)) => {
                     let scratch = bucket::scratch_beside(Path::new(b));

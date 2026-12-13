@@ -163,13 +163,53 @@ pub fn backup(p: &Place, key: Option<&Key>, upstream: &Upstream) -> io::Result<(
 
 /// What `fennec restore s3://…` restores from, asked as far as it can
 /// refuse before anything is written: the line, its image looked for; or
-/// a backup's object fetched, opened with its key where it is sealed.
+/// a backup's object fetched to disk beside the restore's file -- plain, as
+/// it came; sealed, opened with its key as a sealed file is, whole.
 pub enum From {
     Line(Box<Line>),
+    Fetched(Fetched),
     Object(Vec<u8>),
 }
 
-pub fn restore_from(p: &Place, key: Option<&Key>, to: Target) -> io::Result<From> {
+/// A plain backup's object fetched into `file`, in a directory of this
+/// run's own beside the restore's file, removed as it drops.
+pub struct Fetched {
+    dir: PathBuf,
+    pub file: PathBuf,
+}
+
+impl Drop for Fetched {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The object `name` streamed into a directory of its own beside `out`,
+/// never held in memory: a backup is a whole database, and a bucket's
+/// object as large as it lists.
+fn fetch_object(p: &Place, name: &str, out: &Path) -> io::Result<Fetched> {
+    let dir = scratch_beside(out);
+    fennec_core::fs::create_dir_private(&dir)?;
+    let fetched = Fetched {
+        file: dir.join("backup.fennec"),
+        dir,
+    };
+    let mut f = fennec_core::fs::create_private(&fetched.file)?;
+    let mut w = io::BufWriter::new(&mut f);
+    p.bucket
+        .get(name, fennec_bucket::OBJECT_MOST, &mut w)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => {
+                io::Error::new(e.kind(), format!("{}: no such object", p.url))
+            }
+            _ => e,
+        })?;
+    io::Write::flush(&mut w)?;
+    drop(w);
+    Ok(fetched)
+}
+
+pub fn restore_from(p: &Place, key: Option<&Key>, to: Target, out: &Path) -> io::Result<From> {
     let Some(name) = &p.object else {
         let line = line(p, key.cloned())?;
         let sel = read::select(&line, &View::read(&line)?, to)?;
@@ -181,19 +221,21 @@ pub fn restore_from(p: &Place, key: Option<&Key>, to: Target) -> io::Result<From
         }
         return Ok(From::Line(Box::new(line)));
     };
-    let mut bytes = Vec::new();
-    p.bucket
-        .get(name, fennec_bucket::OBJECT_MOST, &mut bytes)
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => {
-                io::Error::new(e.kind(), format!("{}: no such object", p.url))
-            }
-            _ => e,
-        })?;
-    if bytes.starts_with(&fennec_core::engine::MAGIC[..]) {
-        return Ok(From::Object(bytes));
+    let fetched = fetch_object(p, name, out)?;
+    // What it is, from its first bytes: as many as a sealed file's head
+    // and first frame take, read before the rest.
+    let mut first = Vec::new();
+    io::Read::read_to_end(
+        &mut io::Read::take(
+            std::fs::File::open(&fetched.file)?,
+            fennec_http::seal::FIRST_MAX as u64,
+        ),
+        &mut first,
+    )?;
+    if first.starts_with(&fennec_core::engine::MAGIC[..]) {
+        return Ok(From::Fetched(fetched));
     }
-    if !fennec_http::seal::is_sealed(&bytes) {
+    if !fennec_http::seal::is_sealed(&first) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{}: neither a sealed backup nor a database file", p.url),
@@ -205,8 +247,14 @@ pub fn restore_from(p: &Place, key: Option<&Key>, to: Target) -> io::Result<From
             format!("{}: a sealed backup opens with --key-file", p.url),
         ));
     };
-    let (plain, bound) = fennec_http::seal::open_whole(key, &bytes)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", p.url)))?;
+    let corrupt = |e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", p.url));
+    // Its key and what it is, held before the rest is read into memory.
+    let vouched = fennec_http::seal::vouched_in(key, &first).map_err(corrupt)?;
+    let (plain, bound) = match vouched.filter(|b| b.role != fennec_http::seal::Role::Backup) {
+        Some(b) => (Vec::new(), Some(b)),
+        None => fennec_http::seal::open_whole(key, &std::fs::read(&fetched.file)?)
+            .map_err(corrupt)?,
+    };
     if let Some(b) = bound.filter(|b| b.role != fennec_http::seal::Role::Backup) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

@@ -497,6 +497,15 @@ fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
     let (code, text) = run(&s, &["key", key.to_str().unwrap()]);
     assert_eq!(code, 0, "{text}");
     let k = key.to_str().unwrap();
+    // What a restore fetched to disk beside its file: let go of once done
+    // or refused.
+    let fetched = |d: &Path| {
+        std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".fetch-"))
+            .collect::<Vec<_>>()
+    };
     for (url, sealed) in [
         ("s3://bucket/b/plain.fennec", false),
         ("s3://bucket/b/sealed.fennec", true),
@@ -518,11 +527,13 @@ fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
             let (code, text) = run(&s, &args);
             assert_ne!(code, 0, "{text}");
             assert!(!out.exists());
+            assert_eq!(fetched(&d), Vec::<String>::new());
             args.extend(["--key-file", k]);
         }
         let (code, text) = run(&s, &args);
         assert_eq!(code, 0, "{text}");
         assert_eq!(restored_ns(&out), vec![1, 2, 3]);
+        assert_eq!(fetched(&d), Vec::<String>::new());
     }
     // Into a line that holds nothing: a generation of its own, ended at
     // the image, which a restore starts from and an archiver goes on from.

@@ -3500,11 +3500,24 @@ it puts its last segment while its lease lasts and its `.end`, and its
 fence goes on watching the next claim, taking the line back where none
 comes; stopped, it puts its last segment and its `.end`. An image of the
 primary is taken on a stream beside, every `--image-every`, and
-`--keep`'s prune run after each. `fennec backup <primary> s3://…` puts its
+`--keep`'s prune run after each. That stream is a connection of its own,
+which may reach another database at the primary's address -- a load
+balancer moved, a primary restored to an earlier moment that it reached
+before the stream did -- while the stream stays on the one the line holds:
+its image is put only where its history leads from the line's history at
+the change the stream received last, both read before the image is asked
+for (`images_beside`, the `Followed` pair), and is otherwise refused by
+name and asked again in a minute. Put, it was the newest image of a live
+generation, the one a restore to the end starts from.
+`fennec backup <primary> s3://…` puts its
 image under the newest generation that began, where its range holds the
 image's change and the image's history leads from the line's end; on a
 line no generation began, it claims one, puts the image, and ends it at the
-image's change at once. `fennec verify s3://…` fetches what a restore from
+image's change at once. `fennec restore s3://…/<name>.fennec` streams the
+object into a directory of its own beside the file, never into memory, and
+copies a plain one into place from there; a sealed one has its key and its
+role held by its first frame (`seal::vouched_in`) and is then opened whole
+in memory, as a sealed file is. `fennec verify s3://…` fetches what a restore from
 the oldest image to the end reads, and the newest image beside it; `fennec
 prune s3://…` holds no lease. fennec-cli's `tests/bucket.rs` holds them
 against the stand-in S3 server.

@@ -3789,6 +3789,16 @@ pub fn open_sealed(sealed: &Path, key: &Key) -> io::Result<Vec<u8>> {
 /// [`unseal`]'s second half: `bytes`, what [`open_sealed`] read off
 /// `sealed`, written into `out`.
 pub fn unseal_into(sealed: &Path, bytes: &[u8], out: &Path) -> io::Result<u64> {
+    unseal_into_by(sealed, out, &mut |f| f.write_all(bytes))
+}
+
+/// [`unseal_into`] of what `write` writes: a database from `sealed`, a
+/// backup's object fetched to disk among them, copied as it is read.
+pub fn unseal_into_by(
+    sealed: &Path,
+    out: &Path,
+    write: &mut dyn FnMut(&mut File) -> io::Result<()>,
+) -> io::Result<u64> {
     // A file through a link is the one it leads to, as a restore's.
     let given = out;
     let out = &fennec_core::fs::resolved(out);
@@ -3799,7 +3809,7 @@ pub fn unseal_into(sealed: &Path, bytes: &[u8], out: &Path) -> io::Result<u64> {
     // the rename left the name gone.
     let tmp = fennec_core::fs::beside(out, "restoring");
     let mut f = fennec_core::fs::create_like(&tmp, out)?;
-    f.write_all(bytes)?;
+    write(&mut f)?;
     #[cfg(test)]
     cut_at("as it wrote")?;
     // Opened to check it whole, as a restore checks its file: by its name,
