@@ -365,6 +365,13 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
             "{url}: the line holds writes through change {end} and no image to start from"
         ))));
     }
+    // A line its holder was still giving its first image when the restore
+    // looked holds one now: restored after the claim.
+    let restoring = match restoring {
+        None if restore_here && !first_image => restore_begun(&line, file, &scratch)
+            .map_err(|e| refuse(failed(format!("could not restore from {url}: {e}"))))?,
+        r => r,
+    };
     match restoring {
         Some((a, r)) => {
             let seq = catch_up(&line, &a, r, &scratch, end)
