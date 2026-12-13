@@ -41,7 +41,7 @@
 //! in an earlier version goes on from an image of its end sealed in this
 //! one, and an older file is read only before it (`Archive::older`).
 
-use crate::replication::{fresh_id, Message, Upstream};
+use crate::replication::{fresh_id, Asking, Message, Receiver, Upstream};
 use crate::seal::{self, Binding, Frames, Key, Role};
 use fennec_core::codec::get_uvarint;
 use fennec_core::engine::PinnedImage;
@@ -62,6 +62,94 @@ const LOG_MAGIC: &[u8; 8] = b"FENECLG\x01";
 /// to a crash of the archiver is sent again: it resumes from what its disk
 /// holds.
 const SYNC_EVERY: Duration = Duration::from_millis(250);
+
+/// The fewest bytes of writes an image by bytes waits for ([`Own::due`]):
+/// a database of a few kilobytes taking writes was imaged as often as its
+/// writes outweighed it, every few seconds, each an image's file, fsync and
+/// name in the directory. A restore replays a mebibyte of writes in
+/// milliseconds.
+const IMAGE_FLOOR: u64 = 1 << 20;
+
+/// How often [`Own`]'s images beside the stream look whether one is due.
+const IMAGE_LOOK: Duration = Duration::from_millis(200);
+
+/// How long an image beside the stream that failed waits to be tried
+/// again: a full disk is not asked once a look.
+const IMAGE_RETRY: Duration = Duration::from_secs(60);
+
+/// How often a server's own archive lets go of what `--archive-keep` no
+/// longer needs besides after each image: the window moves when no image
+/// comes too.
+const PRUNE_EVERY: Duration = Duration::from_secs(600);
+
+/// What a server archiving its own stream asks of [`Archive::follow_on`]
+/// besides `fennec archive`'s loop (`fennec-server --archive-to`): images
+/// of the live database, each pinned and sent on a stream of its own beside
+/// the writes' -- not built from the archive, as `consolidate` builds
+/// `fennec archive`'s -- and where the archive stands, which the server's
+/// shutdown waits for.
+pub struct Own {
+    /// The longest between two images once writes came after the last
+    /// (`--archive-image-every`); one comes sooner once the writes taken
+    /// since outweigh the last, [`IMAGE_FLOOR`] at least.
+    image_every: Duration,
+    /// What no restore within it needs, let go of after each image and
+    /// every [`PRUNE_EVERY`] (`--archive-keep`).
+    keep: Option<Duration>,
+    /// The last change the archive holds, stored as each batch is taken.
+    at: AtomicU64,
+    /// The latest time a write is archived at: no image is named before it.
+    latest: AtomicU64,
+    /// The history the writes' stream is on: an image on another is passed
+    /// over.
+    history: AtomicU64,
+    /// The writes' bytes taken since the last image.
+    since_image: AtomicU64,
+    /// The last image's change, time and bytes: `None` until the writes'
+    /// stream first said hello, which takes the first image.
+    image: Mutex<Option<(u64, u64, u64)>>,
+}
+
+impl Own {
+    pub fn new(image_every: Duration, keep: Option<Duration>) -> Own {
+        Own {
+            image_every,
+            keep,
+            at: AtomicU64::new(0),
+            latest: AtomicU64::new(0),
+            history: AtomicU64::new(0),
+            since_image: AtomicU64::new(0),
+            image: Mutex::new(None),
+        }
+    }
+
+    /// The last change the archive holds, as the stream's writes are taken.
+    pub fn at(&self) -> u64 {
+        self.at.load(Ordering::SeqCst)
+    }
+
+    /// `bytes` of writes taken, the archive now at `w`'s place.
+    fn took(&self, w: &Writer, bytes: usize) {
+        self.since_image.fetch_add(bytes as u64, Ordering::SeqCst);
+        self.latest.store(w.latest, Ordering::SeqCst);
+        self.at.store(w.at, Ordering::SeqCst);
+    }
+
+    /// Why an image is due, if one is: writes came after the last, and
+    /// either their bytes outweigh it or `image_every` has passed since it.
+    fn due(&self) -> Option<&'static str> {
+        let (seq, time, len) = (*self.image.lock().unwrap_or_else(|e| e.into_inner()))?;
+        if self.at() <= seq {
+            return None;
+        }
+        if self.since_image.load(Ordering::SeqCst) >= len.max(IMAGE_FLOOR) {
+            return Some("the writes since the last outweighed it");
+        }
+        let every = self.image_every.as_millis() as u64;
+        (now_ms().saturating_sub(time) >= every)
+            .then_some("--archive-image-every passed since the last")
+    }
+}
 
 /// Where a restore stops.
 #[derive(Clone, Copy, Debug)]
@@ -166,6 +254,12 @@ pub struct Archive {
     /// first write to the tenant meanwhile waits for that one rather than
     /// assembling a second.
     sealing: Mutex<()>,
+    /// The time the last image taken off a stream here was named by
+    /// ([`Self::image_time`]): a server's own archive takes images beside
+    /// its stream ([`Own`]), and two of one change named in the same
+    /// millisecond, the stream's and one beside it, were one side file
+    /// written by both.
+    timed: AtomicU64,
 }
 
 /// The directory archives are made in, synced once for every one made in
@@ -216,6 +310,44 @@ fn sync_dir_of(path: &Path) -> io::Result<()> {
 
 fn corrupt(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+/// A sync of the segment a stream's writes go into that failed. Never tried
+/// again, as the database's own is not (`Database::fail`): a failed fsync
+/// may have let go of the pages it was to write -- Linux marks them clean --
+/// and a sync after it succeed over their loss, so a session going on from
+/// the file would count as archived writes its disk does not hold. It ends
+/// the follow whatever else ended the stream, a stop's cut among them
+/// ([`Archive::follow_on`]).
+#[derive(Debug)]
+struct Unsynced(io::Error);
+
+impl std::fmt::Display for Unsynced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the archive's segment could not be synced: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unsynced {}
+
+/// `e`, a failed sync of a session's segment, marked [`Unsynced`].
+fn unsynced(e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), Unsynced(e))
+}
+
+fn is_unsynced(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<Unsynced>())
+}
+
+/// What a session says once it synced what it took: the sync's failure over
+/// whatever ended its stream. A stop's cut, a dropped connection or a record
+/// refused is mended by the next session; writes the disk may not hold are
+/// not, and said as the stream's end they were connected again from.
+fn ended(took: io::Result<()>, synced: io::Result<()>) -> io::Result<()> {
+    match synced {
+        Ok(()) => took,
+        Err(e) => Err(unsynced(e)),
+    }
 }
 
 /// A file of the other kind than the archive: a sealed one with no key, or
@@ -714,6 +846,7 @@ impl Archive {
             tenant: tenant.map(str::to_string),
             identity: Mutex::new(None),
             sealing: Mutex::new(()),
+            timed: AtomicU64::new(0),
         })
     }
 
@@ -1604,13 +1737,60 @@ impl Archive {
         &self,
         upstream: &Upstream,
         stop: &AtomicBool,
-        report: &dyn Fn(&str),
+        report: &(dyn Fn(&str) + Sync),
+    ) -> io::Result<()> {
+        // Marked an archiver's: no promotion takes a write from it, so the
+        // primary's hooks never wait for it.
+        let upstream = upstream.clone().archiving();
+        let open = |a: Asking| upstream.open(a.since, a.history, a.image);
+        self.follow_on(&open, None, stop, report)
+    }
+
+    /// [`Self::follow`] of the streams `open` opens: a primary's, or a
+    /// server's own over a loopback pair (`fennec-server --archive-to`,
+    /// [`crate::replication::serve_self`]), whose images `own` takes beside
+    /// the stream, each on a stream of its own that brings the image alone
+    /// ([`Asking::alone`]): an image of the database's size never holds the
+    /// writes up, and the writes' stream is never made again for one.
+    pub fn follow_on(
+        &self,
+        open: &(dyn Fn(Asking) -> io::Result<Receiver> + Sync),
+        own: Option<&Own>,
+        stop: &AtomicBool,
+        report: &(dyn Fn(&str) + Sync),
+    ) -> io::Result<()> {
+        // Set as the writes' loop ends, however it ends.
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            if let Some(own) = own {
+                s.spawn(|| self.images_beside(open, own, stop, &ended, report));
+            }
+            let session = || self.session(open, own, stop, report);
+            let followed = Self::follow_loop(stop, report, session);
+            ended.store(true, Ordering::SeqCst);
+            followed
+        })
+    }
+
+    /// The writes' streams, one `session` after another until `stop` is
+    /// set.
+    fn follow_loop(
+        stop: &AtomicBool,
+        report: &(dyn Fn(&str) + Sync),
+        mut session: impl FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
         let mut pause = Duration::from_millis(100);
         while !stop.load(Ordering::SeqCst) {
-            match self.session(upstream, stop, report) {
+            match session() {
                 Ok(()) => pause = Duration::from_millis(100),
-                Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+                // Never tried again, at a stop or not: an archive it cannot
+                // go on with, and a sync that failed ([`Unsynced`]).
+                Err(e) if e.kind() == io::ErrorKind::InvalidData || is_unsynced(&e) => {
+                    return Err(e)
+                }
+                // The stop's own cut of the stream (a server's shutdown):
+                // nothing to say, and nothing to connect again to.
+                Err(_) if stop.load(Ordering::SeqCst) => break,
                 Err(e) => {
                     report(&format!("{e}; connecting again"));
                     pause = (pause * 2).min(Duration::from_secs(5));
@@ -1626,17 +1806,21 @@ impl Archive {
 
     fn session(
         &self,
-        upstream: &Upstream,
+        open: &(dyn Fn(Asking) -> io::Result<Receiver> + Sync),
+        own: Option<&Own>,
         stop: &AtomicBool,
-        report: &dyn Fn(&str),
+        report: &(dyn Fn(&str) + Sync),
     ) -> io::Result<()> {
         let mut w = self.writer()?;
         let (at, history) = w.place();
         // A restore starts from an image, so an archive without one asks for
         // one, even where the primary could have sent every write instead.
-        // Marked an archiver's: no promotion takes a write from it, so the
-        // primary's hooks never wait for it.
-        let mut rx = (upstream.clone().archiving()).open(at, history, w.wants_image())?;
+        let mut rx = open(Asking {
+            since: at,
+            history,
+            image: w.wants_image(),
+            alone: false,
+        })?;
         let Message::Hello {
             image,
             seq,
@@ -1680,11 +1864,31 @@ impl Archive {
         // tenant's beside its stream as it starts (`Self::seal_end`), or at
         // a tenant's first write that comes before it.
         self.seal_before_version(w.at, w.latest, w.images)?;
+        if let Some(own) = own {
+            self.stands(own, &w)?;
+        }
+        // What it took synced however the stream ends -- a stop, a cut, a
+        // record refused -- not left to the next session's first sync: a
+        // server's shutdown cuts its own stream once the archive holds what
+        // it synced last, and exits.
+        let took = self.take_all(&mut w, &mut rx, own, stop, report);
+        ended(took, w.sync())
+    }
 
+    /// The stream's writes into the archive until `stop` is set or the
+    /// stream ends.
+    fn take_all(
+        &self,
+        w: &mut Writer,
+        rx: &mut Receiver,
+        own: Option<&Own>,
+        stop: &AtomicBool,
+        report: &(dyn Fn(&str) + Sync),
+    ) -> io::Result<()> {
         let mut told = Instant::now();
         loop {
             if stop.load(Ordering::SeqCst) {
-                return w.sync();
+                return Ok(());
             }
             match rx.receive()? {
                 // A record that fails its sum made again: the next stream
@@ -1693,22 +1897,177 @@ impl Archive {
                     first,
                     times,
                     records,
-                } => match self.take(&mut w, first, &times, &records) {
-                    Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                        return Err(io::Error::other(e.to_string()))
+                } => {
+                    match self.take(w, first, &times, &records) {
+                        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                            return Err(io::Error::other(e.to_string()))
+                        }
+                        r => r?,
                     }
-                    r => r?,
-                },
-                Message::Alive { .. } => w.sync()?,
+                    if let Some(own) = own {
+                        own.took(w, records.len());
+                    }
+                }
+                Message::Alive { .. } => w.sync().map_err(unsynced)?,
                 Message::End(why) => return Err(io::Error::other(why)),
                 _ => return Err(io::Error::other("the primary sent a message it should not")),
             }
-            if told.elapsed() >= Duration::from_secs(10) {
+            // A server's own archive says nothing of each ten seconds' writes:
+            // a line of its log for as long as writes come.
+            if own.is_none() && told.elapsed() >= Duration::from_secs(10) {
                 let n = w.taken();
                 if n > 0 {
                     report(&format!("{n} writes archived, at change {}", w.at));
                 }
                 told = Instant::now();
+            }
+        }
+    }
+
+    /// Where a session of [`Own`]'s stream starts: the archive's place, its
+    /// history and latest time, its last image and the bytes of the segments
+    /// begun after it, which the images beside the stream go by.
+    fn stands(&self, own: &Own, w: &Writer) -> io::Result<()> {
+        let image = match self.images()?.last() {
+            Some(&(seq, time)) => {
+                let size = |path: PathBuf| fs::metadata(path).map_or(0, |m| m.len());
+                let after: u64 = (self.segments()?.into_iter())
+                    .filter(|&first| first > seq)
+                    .map(|first| size(self.segment_path(first)))
+                    .sum();
+                own.since_image.store(after, Ordering::SeqCst);
+                Some((seq, time, size(self.image_path(seq, time))))
+            }
+            None => None,
+        };
+        *own.image.lock().unwrap_or_else(|e| e.into_inner()) = image;
+        own.history.store(w.history.current(), Ordering::SeqCst);
+        own.latest.store(w.latest, Ordering::SeqCst);
+        own.at.store(w.at, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// [`Own`]'s images, beside the writes' stream until it has `ended`:
+    /// each taken once due ([`Own::due`]), then what `keep` no longer needs
+    /// let go of, as it is every [`PRUNE_EVERY`] besides. One that fails is
+    /// tried again [`IMAGE_RETRY`] on.
+    fn images_beside(
+        &self,
+        open: &(dyn Fn(Asking) -> io::Result<Receiver> + Sync),
+        own: &Own,
+        stop: &AtomicBool,
+        ended: &AtomicBool,
+        report: &(dyn Fn(&str) + Sync),
+    ) {
+        let mut pruned = Instant::now();
+        let mut next = Instant::now();
+        let going = || !stop.load(Ordering::SeqCst) && !ended.load(Ordering::SeqCst);
+        while going() {
+            std::thread::sleep(IMAGE_LOOK);
+            let mut prune = pruned.elapsed() >= PRUNE_EVERY;
+            match own.due().filter(|_| Instant::now() >= next) {
+                None => {}
+                Some(why) => match self.image_beside(open, own) {
+                    Ok(Some((seq, len))) => {
+                        report(&format!(
+                            "image at change {seq} ({:.1} MB), taken beside the stream: {why}",
+                            len as f64 / 1e6
+                        ));
+                        prune = true;
+                    }
+                    Ok(None) => {}
+                    // A stop cuts the image's stream: nothing to say.
+                    Err(_) if !going() => return,
+                    Err(e) => {
+                        report(&format!(
+                            "no image taken: {e}; trying again in {} s",
+                            IMAGE_RETRY.as_secs()
+                        ));
+                        next = Instant::now() + IMAGE_RETRY;
+                    }
+                },
+            }
+            let Some(keep) = own.keep.filter(|_| prune) else {
+                continue;
+            };
+            pruned = Instant::now();
+            match self.prune(keep.as_millis() as u64, now_ms()) {
+                Ok((0, 0)) => {}
+                Ok((i, s)) => report(&format!("let go of {i} images and {s} segments")),
+                Err(e) => report(&format!("nothing let go: {e}")),
+            }
+        }
+    }
+
+    /// One of [`Own`]'s images, on a stream asked for it alone, into the
+    /// archive as it comes and checked as it streams, as a hello's is; the
+    /// segment the writes' stream is in then ends at its next write, as
+    /// after an image `consolidate` takes, so that `prune` lets go of the
+    /// writes before it whole. The change it is of and its bytes, or `None`
+    /// where it is passed over: on another history than the writes' stream
+    /// -- a promotion between the two, which that stream takes up as it says
+    /// hello again -- or of no change past the last image.
+    fn image_beside(
+        &self,
+        open: &(dyn Fn(Asking) -> io::Result<Receiver> + Sync),
+        own: &Own,
+    ) -> io::Result<Option<(u64, u64)>> {
+        let mut rx = open(Asking {
+            since: 0,
+            history: 0,
+            image: true,
+            alone: true,
+        })?;
+        let Message::Hello {
+            image: true,
+            seq,
+            lineage,
+            ..
+        } = rx.receive()?
+        else {
+            return Err(io::Error::other("the server sent no image"));
+        };
+        let Message::Image(len) = rx.receive()? else {
+            return Err(io::Error::other("the server promised an image"));
+        };
+        let last = own
+            .image
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_or(0, |i| i.0);
+        let theirs = History {
+            lineage,
+            following: true,
+        };
+        if theirs.current() != own.history.load(Ordering::SeqCst) || seq <= last {
+            return Ok(None);
+        }
+        let time = self.image_time(own.latest.load(Ordering::SeqCst));
+        let path = self.image_path(seq, time);
+        self.put_with(&path, Role::Image, seq, time, &mut |out| {
+            rx.take_image(len, out)
+        })?;
+        self.roll.store(true, Ordering::SeqCst);
+        own.since_image.store(0, Ordering::SeqCst);
+        *own.image.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, time, len));
+        Ok(Some((seq, len)))
+    }
+
+    /// The time an image taken off a stream now is named by: the clock, but
+    /// never before `latest`, the latest write the archive holds -- a clock
+    /// behind the one that timed the writes dated the image before writes it
+    /// follows, and `prune`, reading image times as in order, took it for
+    /// the base of a window those writes are in, letting go of the image a
+    /// restore inside it starts from -- and after the last one named here
+    /// ([`Archive::timed`]).
+    fn image_time(&self, latest: u64) -> u64 {
+        let want = now_ms().max(latest);
+        let mut last = self.timed.load(Ordering::SeqCst);
+        loop {
+            let time = want.max(last.saturating_add(1));
+            match (self.timed).compare_exchange(last, time, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return time,
+                Err(now) => last = now,
             }
         }
     }
@@ -1788,11 +2147,11 @@ impl Archive {
                 // it follows, and `prune`, reading image times as in order,
                 // took it for the base of a window those writes are in,
                 // letting go of the image a restore inside it starts from.
-                let time = now_ms().max(w.latest);
+                let time = self.image_time(w.latest);
                 let path = self.image_path(seq, time);
                 self.put_with(&path, Role::Image, seq, time, image)?;
                 if let Some(s) = &mut w.segment {
-                    s.sync()?;
+                    s.sync().map_err(unsynced)?;
                 }
                 w.segment = None;
                 w.at = seq;
@@ -1962,7 +2321,7 @@ impl Archive {
                 Some(s) if s.next == seq && s.len < SEGMENT && !rolled => s,
                 _ => {
                     if let Some(s) = &mut w.segment {
-                        s.park()?;
+                        s.park().map_err(unsynced)?;
                     }
                     // A line's first segment of this version follows an
                     // image of this version of the change before it.
@@ -2048,7 +2407,7 @@ impl Archive {
             // The batch's writes a frame, whole records in it.
             s.flush_by(frame)?;
             if s.synced.elapsed() >= SYNC_EVERY {
-                s.sync()?;
+                s.sync().map_err(unsynced)?;
             }
         }
         Ok(())
@@ -3204,6 +3563,59 @@ fn names_synced(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's failed sync is what it says, whatever ended its stream,
+    /// and it ends the follow, a stop's too, where a cut stream is said as
+    /// nothing. Mutations: `took.and(synced)` in `ended` says the cut, and
+    /// the follow, stopped, ends `Ok` (`--archive-to`'s log said `synced`);
+    /// `is_unsynced` out of `follow_loop` ends it `Ok` at a stop and opens a
+    /// second session over the file off one.
+    #[test]
+    fn a_failed_sync_ends_the_follow_at_a_stop_too() {
+        let failed = || io::Error::other("Input/output error");
+        let cut = || io::Error::from(io::ErrorKind::UnexpectedEof);
+        let e = ended(Err(cut()), Err(failed())).unwrap_err();
+        assert!(is_unsynced(&e), "{e}");
+        assert!(e.to_string().contains("could not be synced"), "{e}");
+        assert!(is_unsynced(&ended(Ok(()), Err(failed())).unwrap_err()));
+        assert!(!is_unsynced(&ended(Err(cut()), Ok(())).unwrap_err()));
+
+        let said = Mutex::new(Vec::<String>::new());
+        let report = |line: &str| said.lock().unwrap().push(line.to_string());
+        let stop = AtomicBool::new(false);
+        for stopping in [true, false] {
+            stop.store(false, Ordering::SeqCst);
+            let mut sessions = 0;
+            let followed = Archive::follow_loop(&stop, &report, || {
+                sessions += 1;
+                // The stop's cut, or a second session: the last there is.
+                if stopping || sessions > 1 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                ended(Err(cut()), Err(failed()))
+            });
+            assert!(followed.is_err_and(|e| is_unsynced(&e)), "{stopping}");
+            assert_eq!(sessions, 1, "{stopping}");
+        }
+        assert!(said.lock().unwrap().is_empty());
+
+        // A cut alone: said as nothing at a stop, connected again from off
+        // one.
+        for stopping in [true, false] {
+            stop.store(false, Ordering::SeqCst);
+            let mut sessions = 0;
+            let followed = Archive::follow_loop(&stop, &report, || {
+                sessions += 1;
+                if stopping || sessions > 1 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                ended(Err(cut()), Ok(()))
+            });
+            assert!(followed.is_ok(), "{stopping}");
+            assert_eq!(sessions, if stopping { 1 } else { 2 });
+        }
+        assert_eq!(said.lock().unwrap().len(), 1);
+    }
 
     /// A round's file is named by its end, never by a name a file left
     /// stays under; every round's, this one's and the one name before,

@@ -460,10 +460,13 @@ Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules
 
 ### `crates/fennec-server/CLAUDE.md`
 
-Covers `crates/fennec-server/`.
+Covers `crates/fennec-server/`; its archive's rule binds fennec-http's `serve_self` and `Archive::follow_on` too.
 
 *Durability*
 - Every way a server stops is the one shutdown.
+
+*Replication and archives*
+- The server archives itself over a socket pair, the stream a replica gets.
 
 *Integrations and deploy*
 - Started as root, a server becomes its user before it touches a file.
