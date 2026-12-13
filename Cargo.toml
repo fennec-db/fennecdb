@@ -16,6 +16,7 @@ members = [
     "crates/fennec-bucket",
     "crates/fennec-bench",
     "crates/fennec-fuzz",
+    "crates/fennec-sim",
 ]
 
 [workspace.package]

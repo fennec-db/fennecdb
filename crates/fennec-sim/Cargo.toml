@@ -1,0 +1,26 @@
+[package]
+name = "fennec-sim"
+description = "fennecdb's deterministic simulator: the real sync, request path and engine on one thread under a scheduler that owns the network, the clocks and the disks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# A tool of the repository's, never published: `make sim`, ci.yml's `sim`
+# job and sim.yml (docs/design/simulation.md). Its library is built under
+# `--cfg fennec_sim` alone, which every crate that ships refuses, so nothing
+# that ships may name it: tools/deps_check.py holds that, and that it names
+# the four crates below and nothing else.
+publish = false
+# No test target: a seed is a run of the binary, a process of its own, never
+# a libtest test, whose threads would share one process's statics
+# (`seeds/<subject>.txt` are the pinned ones).
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fennec-core = { workspace = true, features = ["std-fs", "full"] }
+fennec-ql = { workspace = true, features = ["statements"] }
+fennec-abi = { workspace = true, features = ["sync"] }
+fennec-http.workspace = true

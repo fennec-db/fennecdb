@@ -1,0 +1,501 @@
+//! The runner (docs/design/simulation.md, section 5): `fennec-sim run`
+//! starts itself once a run, two a seed, `--jobs` at a time; reads each
+//! child's lines; kills one with no line for 5 s of real time, or past 50
+//! times its expected time, as "blocked" (S-step-2's backstop for a wait no
+//! seam lists); and compares each seed's two hashes, a difference failing
+//! the seed as "not deterministic" with the first line where the two
+//! traces part. A child, `fennec-sim one`, runs one seed on one thread and
+//! prints its hash and verdict; nothing carries from one run to the next,
+//! since every run is a process of its own.
+
+use crate::oracle::{self, Outcome};
+use crate::plan::Plan;
+use crate::shrink;
+use crate::{Ask, SUBJECTS};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// No line from a child for this long is a blocked step.
+const STEP: Duration = Duration::from_secs(5);
+/// A run past this many times its expected time is blocked.
+const SLOWER: u64 = 50;
+/// Events a second a run is expected at, under the whole oracle on a
+/// GitHub runner's core, with room: what a run's expected time is its
+/// events over (section 5 measured 54 000 on a Mac with S-step-3).
+const RATE: u64 = 20_000;
+/// A child says how far it is this often, in events.
+pub const PROGRESS: u64 = 1024;
+
+const USAGE: &str = "fennec-sim: a deterministic simulation (docs/design/simulation.md)
+  run [--subject sync] [--first F] [--seeds N] [--steps S] [--jobs J] [--pinned FILE] [--plan FILE] [--progress]
+      seeds F to F+N-1 and each pinned one, each run twice, a process a run
+  one [--subject sync] --seed K [--steps S] [--check] [--trace] [--skeleton] [--plan FILE|-]
+      one run, its trace with --trace; what `run` starts
+  shrink [--subject sync] --seed K [--steps S]
+      a failing seed's plan shrunk, within SIM_SHRINK_SECS (120)";
+
+pub(crate) fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+pub(crate) fn num(args: &[String], name: &str, default: u64) -> Result<u64, String> {
+    match opt(args, name) {
+        None => Ok(default),
+        Some(v) => v.parse().map_err(|_| format!("{name} takes a number, not `{v}`")),
+    }
+}
+
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+pub(crate) fn subject(args: &[String]) -> Result<String, String> {
+    let s = opt(args, "--subject").unwrap_or("sync");
+    match SUBJECTS.contains(&s) {
+        true => Ok(s.to_string()),
+        false => Err(format!("no subject `{s}`: {SUBJECTS:?}")),
+    }
+}
+
+/// A plan read from a file, or from stdin for `-`.
+fn read_plan(path: &str) -> Result<Plan, String> {
+    let mut text = String::new();
+    match path {
+        "-" => std::io::stdin().read_to_string(&mut text).map(|_| ()),
+        p => std::fs::read_to_string(p).map(|t| text = t),
+    }
+    .map_err(|e| format!("{path}: {e}"))?;
+    Plan::parse(&text)
+}
+
+pub fn main(args: Vec<String>) -> i32 {
+    let rest = args.get(1..).unwrap_or(&[]);
+    let done = match args.first().map(String::as_str) {
+        Some("run") => run(rest),
+        Some("one") => one(rest),
+        Some("shrink") => shrink::main(rest),
+        _ => Err(USAGE.to_string()),
+    };
+    match done {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
+}
+
+/// A child: one run on this thread, its lines on stdout.
+fn one(args: &[String]) -> Result<i32, String> {
+    // The engine's shares on one thread: what it would spread over others
+    // gives the same answer by its own rule, and a thread is no run's.
+    fennec_core::one_thread();
+    let plan = opt(args, "--plan").map(read_plan).transpose()?;
+    let mut ask = Ask {
+        subject: subject(args)?,
+        seed: num(args, "--seed", 1)?,
+        steps: num(args, "--steps", 3000)?,
+        check: flag(args, "--check"),
+        trace: flag(args, "--trace"),
+        plan,
+        skeleton: flag(args, "--skeleton"),
+    };
+    if let Some(p) = &ask.plan {
+        (ask.seed, ask.subject) = (p.seed, p.subject.clone());
+    }
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::run_one(&ask)));
+    let out = match ran {
+        Ok(o) => o,
+        // S-step-1: a panic is a failure with its message, and what led
+        // to it.
+        Err(p) => {
+            let m = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            Outcome {
+                hash: oracle::hash(),
+                verdict: Some(oracle::Failure::new("panic", m)),
+                ..Outcome::default()
+            }
+        }
+    };
+    let mut o = std::io::stdout().lock();
+    let failed = out.verdict.is_some();
+    if failed {
+        for l in oracle::tail() {
+            let _ = writeln!(o, "tail {l}");
+        }
+        for k in &out.fired {
+            let _ = writeln!(o, "fired {}", k.text());
+        }
+        let _ = writeln!(o, "faults {}", out.faults);
+    }
+    if let Some(u) = out.plan.until {
+        let _ = writeln!(o, "until {u}");
+    }
+    if let Some(s) = &out.skeleton {
+        let _ = writeln!(o, "skeleton {}", s.replace('\n', " "));
+    }
+    let (what, why) = match &out.verdict {
+        Some(f) => (f.what.replace(' ', "-"), f.message.replace('\n', " | ")),
+        None => ("ok".to_string(), String::new()),
+    };
+    let _ = writeln!(o, "why {why}");
+    let _ = writeln!(
+        o,
+        "result {:016x} {what} events={} {} slowest={}",
+        out.hash, out.events, out.stats, out.slowest
+    );
+    let _ = o.flush();
+    Ok(i32::from(failed))
+}
+
+/// What a child said.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Ran {
+    pub hash: Option<u64>,
+    /// The check that failed it, `ok`, `blocked`, or `crashed`.
+    pub what: String,
+    pub why: String,
+    pub line: String,
+    pub tail: Vec<String>,
+    pub fired: Vec<String>,
+    pub faults: String,
+    pub until: Option<u64>,
+    pub skeleton: Option<String>,
+    pub trace: Vec<String>,
+    pub events: u64,
+}
+
+impl Ran {
+    pub fn ok(&self) -> bool {
+        self.what == "ok"
+    }
+}
+
+/// A child to start: its arguments, what it is fed on stdin, and its
+/// budget of real time.
+pub(crate) struct Job {
+    pub args: Vec<String>,
+    pub stdin: Option<String>,
+    pub budget: Duration,
+}
+
+/// What a run of `steps` events may take before it is blocked.
+pub(crate) fn budget(steps: u64) -> Duration {
+    // A run is its steps and its liveness phase, about as many again.
+    let expected_ms = (steps.max(1000) * 2 + 4000) * 1000 / RATE;
+    Duration::from_millis((expected_ms * SLOWER).max(10_000))
+}
+
+enum Said {
+    Line(usize, String),
+    End(usize),
+}
+
+/// Runs `jobs`, `parallel` at a time, each a process of its own, and
+/// hands each one's result to `done` as it ends, by its place.
+pub(crate) fn pool(jobs: Vec<Job>, parallel: usize, mut done: impl FnMut(usize, Ran)) {
+    struct Running {
+        child: std::process::Child,
+        began: Instant,
+        heard: Instant,
+        budget: Duration,
+        ran: Ran,
+        killed: Option<String>,
+    }
+    let exe = std::env::current_exe().expect("the runner knows its own binary");
+    let (tx, rx) = mpsc::channel();
+    let mut running: Vec<Option<Running>> = (0..jobs.len()).map(|_| None).collect();
+    let (mut next, mut live) = (0, 0);
+    let mut jobs: Vec<Option<Job>> = jobs.into_iter().map(Some).collect();
+    while next < jobs.len() || live > 0 {
+        while live < parallel.max(1) && next < jobs.len() {
+            let job = jobs[next].take().expect("each job starts once");
+            let mut child = Command::new(&exe)
+                .args(&job.args)
+                .stdin(if job.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("the runner starts a run");
+            if let (Some(text), Some(mut w)) = (job.stdin, child.stdin.take()) {
+                let _ = w.write_all(text.as_bytes());
+            }
+            let out = child.stdout.take().expect("piped");
+            let tx = tx.clone();
+            let at = next;
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if tx.send(Said::Line(at, line)).is_err() {
+                        return;
+                    }
+                }
+                let _ = tx.send(Said::End(at));
+            });
+            let now = Instant::now();
+            running[next] = Some(Running {
+                child,
+                began: now,
+                heard: now,
+                budget: job.budget,
+                ran: Ran::default(),
+                killed: None,
+            });
+            next += 1;
+            live += 1;
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Said::Line(at, line)) => {
+                if let Some(r) = running[at].as_mut() {
+                    r.heard = Instant::now();
+                    take_line(&mut r.ran, line);
+                }
+            }
+            Ok(Said::End(at)) => {
+                if let Some(mut r) = running[at].take() {
+                    let status = r.child.wait();
+                    live -= 1;
+                    if let Some(why) = r.killed {
+                        r.ran.what = "blocked".into();
+                        r.ran.why = why;
+                        r.ran.hash = None;
+                    } else if r.ran.hash.is_none() {
+                        r.ran.what = "crashed".into();
+                        r.ran.why = format!("the run ended with no verdict: {status:?}");
+                    }
+                    done(at, r.ran);
+                }
+            }
+            Err(_) => {}
+        }
+        // The watchdog.
+        for r in running.iter_mut().flatten() {
+            if r.killed.is_some() {
+                continue;
+            }
+            let last = r.ran.line.clone();
+            let why = if r.heard.elapsed() > STEP {
+                Some(format!("no line for {} s of real time, the last: {last}", STEP.as_secs()))
+            } else if r.began.elapsed() > r.budget {
+                Some(format!("past {} s, {SLOWER} times its expected time, the last line: {last}", r.budget.as_secs()))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                let _ = r.child.kill();
+                r.killed = Some(why);
+            }
+        }
+    }
+}
+
+fn take_line(r: &mut Ran, line: String) {
+    let (word, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+    match word {
+        "progress" => {}
+        "tail" => r.tail.push(rest.to_string()),
+        "fired" => r.fired.push(rest.to_string()),
+        "faults" => r.faults = rest.to_string(),
+        "until" => r.until = rest.parse().ok(),
+        "skeleton" => r.skeleton = Some(rest.to_string()),
+        "trace" => r.trace.push(rest.to_string()),
+        "why" => r.why = rest.to_string(),
+        "result" => {
+            let mut w = rest.split(' ');
+            r.hash = w.next().and_then(|h| u64::from_str_radix(h, 16).ok());
+            r.what = w.next().unwrap_or("").to_string();
+            r.events = w
+                .next()
+                .and_then(|e| e.strip_prefix("events="))
+                .and_then(|e| e.parse().ok())
+                .unwrap_or(0);
+        }
+        _ => {}
+    }
+    r.line = line;
+}
+
+/// The arguments of a child running `seed`.
+pub(crate) fn one_args(subject: &str, seed: u64, steps: u64, more: &[&str]) -> Vec<String> {
+    let mut a: Vec<String> = ["one", "--subject", subject, "--seed", &seed.to_string(), "--steps", &steps.to_string()]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    a.extend(more.iter().map(|s| s.to_string()));
+    a
+}
+
+/// What a seed is: its number and its events, or a plan.
+#[derive(Clone)]
+struct Seed {
+    seed: u64,
+    steps: u64,
+    plan: Option<Plan>,
+    pinned: Option<String>,
+}
+
+impl Seed {
+    fn job(&self, subject: &str, more: &[&str]) -> Job {
+        let mut more = more.to_vec();
+        if self.plan.is_some() {
+            more.extend(["--plan", "-"]);
+        }
+        Job {
+            args: one_args(subject, self.seed, self.steps, &more),
+            stdin: self.plan.as_ref().map(Plan::text),
+            budget: budget(self.steps),
+        }
+    }
+    fn replay(&self) -> String {
+        match &self.plan {
+            Some(_) => "make sim PLAN=<the plan> TRACE=1".into(),
+            None => format!("make sim SEED={} STEPS={} TRACE=1", self.seed, self.steps),
+        }
+    }
+}
+
+/// The seeds a file pins: `<seed> <steps> <why>`, a line each.
+fn pinned(path: &str) -> Result<Vec<Seed>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let mut w = line.splitn(3, ' ');
+        let bad = || format!("{path}: `{line}` is no `<seed> <steps> <why>`");
+        let seed = w.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+        let steps = w.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+        out.push(Seed { seed, steps, plan: None, pinned: Some(w.next().unwrap_or("").to_string()) });
+    }
+    Ok(out)
+}
+
+/// `fennec-sim run`: every seed twice, a process a run.
+fn run(args: &[String]) -> Result<i32, String> {
+    let subject = subject(args)?;
+    let first = num(args, "--first", 1)?;
+    let count = num(args, "--seeds", 1)?;
+    let steps = num(args, "--steps", 3000)?;
+    let jobs = num(args, "--jobs", 1)? as usize;
+    let progress = flag(args, "--progress");
+    let mut seeds: Vec<Seed> = match opt(args, "--plan") {
+        Some(p) => {
+            let plan = read_plan(p)?;
+            vec![Seed { seed: plan.seed, steps, plan: Some(plan), pinned: None }]
+        }
+        None => (first..first.saturating_add(count)).map(|seed| Seed { seed, steps, plan: None, pinned: None }).collect(),
+    };
+    if let Some(p) = opt(args, "--pinned") {
+        seeds.extend(pinned(p)?);
+    }
+    let mut runs = Vec::new();
+    for s in &seeds {
+        // The first run makes the dearest check; the second is there for
+        // the hash, and the check changes nothing its trace sees.
+        runs.push(s.job(&subject, &["--check"]));
+        runs.push(s.job(&subject, &[]));
+    }
+    let began = Instant::now();
+    let mut halves: Vec<Option<Ran>> = vec![None; runs.len()];
+    let (mut failed, mut nondet, mut events) = (Vec::new(), 0, 0u64);
+    let mut slowest = (0.0f64, String::new());
+    let mut verdicts: Vec<(usize, Ran, Ran)> = Vec::new();
+    pool(runs, jobs, |at, ran| {
+        events += ran.events;
+        if let Some(s) = ran.line.split(" slowest=").nth(1) {
+            let ms = s.rsplit(':').next().and_then(|m| m.trim_end_matches("ms").parse::<f64>().ok()).unwrap_or(0.0);
+            if ms > slowest.0 {
+                slowest = (ms, s.to_string());
+            }
+        }
+        halves[at] = Some(ran);
+        let pair = at - at % 2;
+        if progress && at % 2 == 0 {
+            println!("seed {} ran once", seeds[pair / 2].seed);
+        }
+        if let (Some(a), Some(b)) = (&halves[pair], &halves[pair + 1]) {
+            verdicts.push((pair / 2, a.clone(), b.clone()));
+            halves[pair] = None;
+            halves[pair + 1] = None;
+        }
+    });
+    verdicts.sort_by_key(|v| v.0);
+    for (i, a, b) in verdicts {
+        let s = &seeds[i];
+        let name = match &s.pinned {
+            Some(why) => format!("seed {} (pinned: {why})", s.seed),
+            None => format!("seed {}", s.seed),
+        };
+        if progress {
+            println!("{name}: {} / {}", a.what, b.what);
+        }
+        match (a.ok(), b.ok(), a.hash == b.hash) {
+            (true, true, true) => {}
+            (true, true, false) | (true, false, _) | (false, true, _) if a.what != "blocked" && b.what != "blocked" => {
+                nondet += 1;
+                println!("{name}: NOT DETERMINISTIC: {} {:?} then {} {:?}", a.what, a.hash, b.what, b.hash);
+                where_they_part(&subject, s);
+                failed.push(s.seed);
+            }
+            _ => {
+                let (bad, other) = if a.ok() { (&b, &a) } else { (&a, &b) };
+                let both = if other.what == bad.what { "in both runs" } else { "in one run" };
+                println!("{name}: FAILED ({}) {both}: {}", bad.what, bad.why);
+                report(&subject, s, bad);
+                failed.push(s.seed);
+            }
+        }
+    }
+    let secs = began.elapsed().as_secs_f64();
+    println!(
+        "fennec-sim {subject}: {} seeds of {steps} events, each run twice: {} failed, {nondet} not deterministic; {events} events in {secs:.1} s, {:.0} events/s on {jobs} jobs; the slowest step {}",
+        seeds.len(),
+        failed.len(),
+        events as f64 / secs.max(1e-9),
+        slowest.1
+    );
+    Ok(i32::from(!failed.is_empty()))
+}
+
+/// A failing seed as section 3 has it: the replay command, the commit and
+/// platform, its fault set, the last events, and its plan shrunk.
+fn report(subject: &str, s: &Seed, bad: &Ran) {
+    println!("  replay: {}", s.replay());
+    println!(
+        "  at {} on {}-{}",
+        std::env::var("SIM_COMMIT").unwrap_or_else(|_| "an unnamed commit".into()),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    println!("  faults: {}", bad.faults);
+    println!("  the last {} lines:", bad.tail.len());
+    for l in &bad.tail {
+        println!("    {l}");
+    }
+    if s.plan.is_none() && bad.what != "blocked" && bad.what != "crashed" {
+        shrink::shrink_and_say(subject, s.seed, s.steps, &bad.what, bad.until, None);
+    }
+}
+
+/// A seed whose two runs differ, run twice more with every line kept:
+/// the first line where the two traces part.
+fn where_they_part(subject: &str, s: &Seed) {
+    let runs = vec![s.job(subject, &["--trace", "--check"]), s.job(subject, &["--trace"])];
+    let mut got: Vec<Option<Ran>> = vec![None, None];
+    pool(runs, 2, |at, r| got[at] = Some(r));
+    let (Some(a), Some(b)) = (&got[0], &got[1]) else { return };
+    match a.trace.iter().zip(&b.trace).position(|(x, y)| x != y) {
+        Some(i) => {
+            println!("  the traces part at line {}:", i + 1);
+            println!("    first:  {}", a.trace[i]);
+            println!("    second: {}", b.trace[i]);
+        }
+        None if a.trace.len() != b.trace.len() => {
+            println!("  one trace is {} lines, the other {}", a.trace.len(), b.trace.len())
+        }
+        None => println!("  the traces agree line for line: what differs reaches a disk and no event"),
+    }
+    println!("  replay: {}", s.replay());
+}
