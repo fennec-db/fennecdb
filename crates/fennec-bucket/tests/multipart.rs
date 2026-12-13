@@ -95,7 +95,9 @@ fn a_200_holding_an_error_is_read_and_tried_again() {
 
 /// A completion that landed and lost its answer is sent again: the upload
 /// is gone, and the key holds the label it was begun with -- ours. A key
-/// someone else wrote is theirs.
+/// there before the call is theirs, the same bytes a later call sends
+/// again among them: the store keeps no sum of an object in parts
+/// (`Objects::create_with`).
 #[test]
 fn a_completion_is_ours_or_theirs_by_its_label() {
     let s = stand_in(None);

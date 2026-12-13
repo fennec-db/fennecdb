@@ -253,11 +253,19 @@ or may run twice, which is every call the client makes:
 | CompleteMultipartUpload, `If-None-Match: *` | it may run twice: a `412`, or a `404 NoSuchUpload` where an earlier try ended the upload, is read by a HEAD of `x-amz-meta-fennec-upload` |
 
 It is sent again after the store's failure -- a `500`, `502`, `503` or
-`504`, a connection reset or closed, a timeout -- with full jitter under a
+`504`, a `429` (R2's answer to a create-only PUT racing others for its
+key, measured on 13 December 2026: the write did not run), a connection
+reset or closed, a timeout -- with full jitter under a
 bound doubling from 2 s to 30 s (AWS's advice for a throttled request),
 `Retry-After` waited out where it asks longer, on a new connection and a
 fresh lookup, until the bucket's patience (120 s unless told) is spent,
-the error then saying how many tries it took. A `409
+the error then saying how many tries it took. A refusal whose body has
+neither a length nor chunks -- a proxy's error page in front of a store,
+HAProxy's `503`, its end the connection's close -- is judged by its
+status alone, its body never read and its connection never reused: a
+`503` so framed waits its backoff as any `503` does, where refusing the
+framing would have failed the call at once. A `2xx` so framed is still
+refused, its body being what the request asked for. A `409
 ConditionalRequestConflict` on a PUT is sent again; on a completed upload
 it is the caller's, to begin anew. Never sent again: an answer of the
 store's own -- a `403`, a `404`, a `400`, a `301`, whose redirect is never
@@ -265,7 +273,9 @@ followed and whose `x-amz-bucket-region` the error names -- nor an answer
 the client refuses (a head or a body past its bounds, XML that does not
 read), nor a failure of the caller's own writer. Two are sent again at
 once, once a call: a request on a connection kept alive that the store had
-closed before a byte of its answer came, and one the store refused as
+closed before a byte of its answer came -- a timeout is not that, but the
+store's slowness, and waits its backoff rather than spend a second bound
+at once -- and one the store refused as
 `RequestTimeTooSkewed`, after the client takes the store's `Date` as its
 clock's offset, signs with it and says once in the log how far off the
 clock is -- a HEAD's `403`, which has no body to name the skew, counts as
@@ -286,7 +296,17 @@ design:** the design reads a refused create by `x-amz-meta-fennec-sum`,
 but a multipart object's metadata is fixed when its upload begins, before
 its bytes are known; so an upload is begun with a random label
 (`x-amz-meta-fennec-upload`, 128 bits), which becomes the object's, and a
-refused completion is read by it.
+refused completion is read by it. So above 16 MiB `Ours` is the call's
+own upload, landed and its answer lost, and a key there before the call
+is `Theirs` whatever it holds, the same bytes a later call sends again
+among them -- the trait says so (`Objects::create_with`), for a store in
+memory to answer as a bucket does. Neither way out was taken: a label a
+resend repeats would have to come from the bytes, which an image streamed
+once off its pair gives only after the upload has begun, or from the
+caller, which would call two different bodies one; and reading the object
+back to hash it is a download of its size. A caller sends a body past
+16 MiB again under a key of its own -- an image's key names its
+generation, its change and its time -- or reads it back to judge it.
 
 **The probe.** `Bucket::probe` creates `.probe-<random>` twice with
 `If-None-Match: *` and deletes it: `200` then `412` passes; a second
@@ -327,7 +347,8 @@ unanswered, a connection closed before anything landed, a read cut off
 after so many bytes, a status for the next requests, a request held at a
 gate and then served or hung until the gate opens, by method, key, query
 or access key, a write slowed to a rate, a completed upload's `200` holding
-an `<Error>`, a store ignoring `If-None-Match`, `If-Match` on a missing key
+an `<Error>`, a proxy's refusal whose page runs to the connection's
+close, a store ignoring `If-None-Match`, `If-Match` on a missing key
 writing it (MinIO's measured answer), a listing out of order, outside its
 prefix, of a size of 2^60, naming its own page as the next, or chunked
 without end.
@@ -345,7 +366,9 @@ the secrets; `tests/store.rs` runs every call against a real store named by
 `FENNEC_BUCKET_URL` and `FENNEC_BUCKET_ENDPOINT`, ignored unless asked for
 -- run on 13 December 2026 against SeaweedFS (`chrislusf/seaweedfs`) in
 Docker, its own local key pair, on a port Docker picked: the probe, every
-call and a three-part object passed.
+call and a three-part object passed. It is the one ignored test
+`tools/skips-allowlist.json` counts for the crate, on Linux and macOS
+alike.
 
 ## Limits
 
