@@ -6835,6 +6835,7 @@ pub(crate) fn search_stored(
 /// they are refused. Here, past every function the browser module ships,
 /// the lines its panics name are the ones they were: a line more above
 /// them moved its brotli by up to 0.3 KB (docs/design/hnsw.md).
+// A zeroed allocation, refused or handed to a `Vec`.
 #[allow(unsafe_code)]
 fn zeroed(n: usize) -> Option<Vec<u32>> {
     let layout = std::alloc::Layout::array::<u32>(n).ok()?;
