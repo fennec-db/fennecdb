@@ -190,6 +190,24 @@ it: the 8 192 x 512 bit graph under 400 KiB goes from the base's trap to a
 graph built again, and over the bound to the record's bytes, and with the
 null pointer answered `true` it traps again.
 
+The module's own test holds the arm since (`web/fennec.test.js`, *a bit
+graph no allocator gives room for is built again in the module*). The
+module's image of a `vector<131072> @hnsw(cosine, m=4, ef_construction=16,
+ef_search=16, quant=bit)` field holding three documents is handed back
+ending in a graph record of the field's, as version 4 lays one out: one
+centre of zeros, 2^17 nodes -- each a document, live, one level, no links,
+770 kB of them, the count within the quarter of them `restore_graph` holds
+it to -- whose codes are 2^17 x 2 049 words, 2 148 532 224 bytes, past
+wasm32's `isize::MAX`. `bit_words` refuses them at `Layout::array`, the
+graph is built again from the documents, and `near` finds each one; with
+the wasm arm of `try_reserve` turned back to `self.reserve(nodes, dim);
+true`, the load traps (`the module stopped (unreachable)`). The record is
+1.3 MB, and the test 115 ms. The allocator's own refusal, a null pointer
+under `isize::MAX`, is past a test: the module declares no maximum to its
+memory, which grows to wasm32's 4 GiB, so a request under 2 GiB is given,
+and the instance keeps it -- a module's memory never shrinks. The probe's
+bounded allocator above is what reaches that arm.
+
 ## Flat graph records
 
 **A graph record is laid out flat.** Versions 7, an image's, and 8, a

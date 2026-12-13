@@ -1406,6 +1406,42 @@ test('a varint\'s tenth byte holds its 64th bit alone in the module, as natively
   await assert.rejects(read([...Array(9).fill(0xff), 0x81, 0]), refused, 'an eleventh byte');
 });
 
+// A graph record the module cannot take room for is built again, not a
+// trap (`Arena::try_reserve`): a `bit` field's claiming 2^17 nodes of 2^17
+// dimensions, within the quarter of its bytes `restore_graph` holds a count
+// to, asks 2^17 times 2 049 words for their codes -- 2 GiB and more, past
+// the `isize::MAX` bytes a 32-bit allocator gives -- which `bit_words`
+// refuses before it asks. Reserved, that panicked, and the module trapped
+// with the page's database in it. The allocator's own refusal, a null
+// pointer under `isize::MAX`, is past a test: the module's memory grows to
+// 4 GiB, and a request it gives is kept.
+test('a bit graph no allocator gives room for is built again in the module', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const [dim, count] = [2 ** 17, 2 ** 17];
+  const db = await Fennec.open(wasm);
+  db.run(`create collection c (n int, e vector<${dim}> @hnsw(cosine, m=4, ef_construction=16, ef_search=16, quant=bit))`);
+  const vs = [0, 1, 2].map((i) => Float32Array.from({ length: dim }, (_, j) => (j === i ? 1 : 0)));
+  await db.from('c').insert(vs.map((e, n) => ({ n, e })));
+  // The field's graph as version 4 writes one: its name, the version, the
+  // dimension, cosine (0), m, ef_construction, ef_search, f32s (0), signs
+  // from a centre (3), one centre of zeros; the count, node 0 the entry,
+  // level 0 the top; and each node its document, live (0), one level, no
+  // links.
+  const nodes = [];
+  for (let doc = 1; doc <= count; doc++) nodes.push(...varint(doc), 0, 1, 0);
+  const graph = Buffer.concat([
+    Buffer.from([...varint(1), 0x65, 4, ...varint(dim), 0, 4, 16, 16, 0, 3, 1]),
+    Buffer.alloc(dim * 4),
+    Buffer.from([...varint(count), 1, 0, ...nodes]),
+  ]);
+  assert.ok(count <= nodes.length / 4, 'the count within the bytes a node needs');
+  const back = await Fennec.open(wasm);
+  back.load(new Uint8Array(Buffer.concat([Buffer.from(db.snapshot()), checkedRecord(4, 1, graph)])));
+  for (const [i, v] of vs.entries()) {
+    assert.deepEqual(back.rows('get c select n near e $1 limit 1', [v]).map((r) => r.n), [i]);
+  }
+});
+
 test('end to end on wasm',{ skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);
