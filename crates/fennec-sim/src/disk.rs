@@ -143,13 +143,15 @@ mod tests {
         }
         db.sync().unwrap();
         let synced = disk.file().bytes.len();
-        db.execute(&fennec_ql::parse_one("put t {n: 2}").unwrap()).unwrap();
+        db.execute(&fennec_ql::parse_one("put t {n: 2}").unwrap())
+            .unwrap();
         let len = disk.file().bytes.len();
         // Inside the unsynced record, with zeros after.
         let (mut db, _) = disk.reopen(Some(((synced + len) / 2, Cut::Zeros(7))));
         assert_eq!(disk.file().bytes.len(), synced);
         assert_eq!(rows(&db), 1);
-        db.execute(&fennec_ql::parse_one("put t {n: 3}").unwrap()).unwrap();
+        db.execute(&fennec_ql::parse_one("put t {n: 3}").unwrap())
+            .unwrap();
         let (db, _) = disk.reopen(None);
         assert_eq!(rows(&db), 2);
     }

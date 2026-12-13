@@ -3204,10 +3204,15 @@ mod tests {
     fn a_reseed_keeps_a_queued_writes_rows_ascending() {
         const N: u64 = 32;
         let rows: Vec<String> = (1..=N)
-            .map(|i| format!(r#"{{"id":{i},"key":"k{i}","title":"t","status":"open","priority":{i}}}"#))
+            .map(|i| {
+                format!(r#"{{"id":{i},"key":"k{i}","title":"t","status":"open","priority":{i}}}"#)
+            })
             .collect();
         let seed = |seq: u64| {
-            format!("event: seed\ndata: {{\"seq\":{seq},\"rows\":[{}]}}\n\n", rows.join(","))
+            format!(
+                "event: seed\ndata: {{\"seq\":{seq},\"rows\":[{}]}}\n\n",
+                rows.join(",")
+            )
         };
         let mut db = Database::new();
         let mut sync = Sync::start(&mut db, CONFIG).unwrap();

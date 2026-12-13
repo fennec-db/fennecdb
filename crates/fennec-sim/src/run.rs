@@ -37,13 +37,18 @@ const USAGE: &str = "fennec-sim: a deterministic simulation (docs/design/simulat
       a failing seed's plan shrunk, within SIM_SHRINK_SECS (120)";
 
 pub(crate) fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 pub(crate) fn num(args: &[String], name: &str, default: u64) -> Result<u64, String> {
     match opt(args, name) {
         None => Ok(default),
-        Some(v) => v.parse().map_err(|_| format!("{name} takes a number, not `{v}`")),
+        Some(v) => v
+            .parse()
+            .map_err(|_| format!("{name} takes a number, not `{v}`")),
     }
 }
 
@@ -112,7 +117,9 @@ fn one(args: &[String]) -> Result<i32, String> {
     // Where a panic was, which its payload does not say: kept by the hook
     // for the verdict's message.
     std::panic::set_hook(Box::new(|info| {
-        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
+        let at = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()));
         PANICKED.with(|p| *p.borrow_mut() = at);
     }));
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::run_one(&ask)));
@@ -233,7 +240,11 @@ pub(crate) fn pool(jobs: Vec<Job>, parallel: usize, mut done: impl FnMut(usize, 
             let job = jobs[next].take().expect("each job starts once");
             let mut child = Command::new(&exe)
                 .args(&job.args)
-                .stdin(if job.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+                .stdin(if job.stdin.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
                 .stdout(Stdio::piped())
                 // The server's own log lines (a compact's, a schema
                 // change's): a run's verdict, a panic's message among it,
@@ -298,9 +309,15 @@ pub(crate) fn pool(jobs: Vec<Job>, parallel: usize, mut done: impl FnMut(usize, 
             }
             let last = r.ran.line.clone();
             let why = if r.heard.elapsed() > STEP {
-                Some(format!("no line for {} s of real time, the last: {last}", STEP.as_secs()))
+                Some(format!(
+                    "no line for {} s of real time, the last: {last}",
+                    STEP.as_secs()
+                ))
             } else if r.began.elapsed() > r.budget {
-                Some(format!("past {} s, {SLOWER} times its expected time, the last line: {last}", r.budget.as_secs()))
+                Some(format!(
+                    "past {} s, {SLOWER} times its expected time, the last line: {last}",
+                    r.budget.as_secs()
+                ))
             } else {
                 None
             };
@@ -341,10 +358,18 @@ fn take_line(r: &mut Ran, line: String) {
 
 /// The arguments of a child running `seed`.
 pub(crate) fn one_args(subject: &str, seed: u64, steps: u64, more: &[&str]) -> Vec<String> {
-    let mut a: Vec<String> = ["one", "--subject", subject, "--seed", &seed.to_string(), "--steps", &steps.to_string()]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut a: Vec<String> = [
+        "one",
+        "--subject",
+        subject,
+        "--seed",
+        &seed.to_string(),
+        "--steps",
+        &steps.to_string(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     a.extend(more.iter().map(|s| s.to_string()));
     a
 }
@@ -382,12 +407,21 @@ impl Seed {
 fn pinned(path: &str) -> Result<Vec<Seed>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let mut out = Vec::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
         let mut w = line.splitn(3, ' ');
         let bad = || format!("{path}: `{line}` is no `<seed> <steps> <why>`");
         let seed = w.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
         let steps = w.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
-        out.push(Seed { seed, steps, plan: None, pinned: Some(w.next().unwrap_or("").to_string()) });
+        out.push(Seed {
+            seed,
+            steps,
+            plan: None,
+            pinned: Some(w.next().unwrap_or("").to_string()),
+        });
     }
     Ok(out)
 }
@@ -403,9 +437,21 @@ fn run(args: &[String]) -> Result<i32, String> {
     let mut seeds: Vec<Seed> = match opt(args, "--plan") {
         Some(p) => {
             let plan = read_plan(p)?;
-            vec![Seed { seed: plan.seed, steps, plan: Some(plan), pinned: None }]
+            vec![Seed {
+                seed: plan.seed,
+                steps,
+                plan: Some(plan),
+                pinned: None,
+            }]
         }
-        None => (first..first.saturating_add(count)).map(|seed| Seed { seed, steps, plan: None, pinned: None }).collect(),
+        None => (first..first.saturating_add(count))
+            .map(|seed| Seed {
+                seed,
+                steps,
+                plan: None,
+                pinned: None,
+            })
+            .collect(),
     };
     if let Some(p) = opt(args, "--pinned") {
         seeds.extend(pinned(p)?);
@@ -425,7 +471,11 @@ fn run(args: &[String]) -> Result<i32, String> {
     pool(runs, jobs, |at, ran| {
         events += ran.events;
         if let Some(s) = ran.line.split(" slowest=").nth(1) {
-            let ms = s.rsplit(':').next().and_then(|m| m.trim_end_matches("ms").parse::<f64>().ok()).unwrap_or(0.0);
+            let ms = s
+                .rsplit(':')
+                .next()
+                .and_then(|m| m.trim_end_matches("ms").parse::<f64>().ok())
+                .unwrap_or(0.0);
             if ms > slowest.0 {
                 slowest = (ms, s.to_string());
             }
@@ -453,15 +503,24 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         match (a.ok(), b.ok(), a.hash == b.hash) {
             (true, true, true) => {}
-            (true, true, false) | (true, false, _) | (false, true, _) if a.what != "blocked" && b.what != "blocked" => {
+            (true, true, false) | (true, false, _) | (false, true, _)
+                if a.what != "blocked" && b.what != "blocked" =>
+            {
                 nondet += 1;
-                println!("{name}: NOT DETERMINISTIC: {} {:?} then {} {:?}", a.what, a.hash, b.what, b.hash);
+                println!(
+                    "{name}: NOT DETERMINISTIC: {} {:?} then {} {:?}",
+                    a.what, a.hash, b.what, b.hash
+                );
                 where_they_part(&subject, s);
                 failed.push(s.seed);
             }
             _ => {
                 let (bad, other) = if a.ok() { (&b, &a) } else { (&a, &b) };
-                let both = if other.what == bad.what { "in both runs" } else { "in one run" };
+                let both = if other.what == bad.what {
+                    "in both runs"
+                } else {
+                    "in one run"
+                };
                 println!("{name}: FAILED ({}) {both}: {}", bad.what, bad.why);
                 report(&subject, s, bad);
                 failed.push(s.seed);
@@ -502,10 +561,15 @@ fn report(subject: &str, s: &Seed, bad: &Ran) {
 /// A seed whose two runs differ, run twice more with every line kept:
 /// the first line where the two traces part.
 fn where_they_part(subject: &str, s: &Seed) {
-    let runs = vec![s.job(subject, &["--trace", "--check"]), s.job(subject, &["--trace"])];
+    let runs = vec![
+        s.job(subject, &["--trace", "--check"]),
+        s.job(subject, &["--trace"]),
+    ];
     let mut got: Vec<Option<Ran>> = vec![None, None];
     pool(runs, 2, |at, r| got[at] = Some(r));
-    let (Some(a), Some(b)) = (&got[0], &got[1]) else { return };
+    let (Some(a), Some(b)) = (&got[0], &got[1]) else {
+        return;
+    };
     match a.trace.iter().zip(&b.trace).position(|(x, y)| x != y) {
         Some(i) => {
             println!("  the traces part at line {}:", i + 1);
@@ -513,7 +577,11 @@ fn where_they_part(subject: &str, s: &Seed) {
             println!("    second: {}", b.trace[i]);
         }
         None if a.trace.len() != b.trace.len() => {
-            println!("  one trace is {} lines, the other {}", a.trace.len(), b.trace.len())
+            println!(
+                "  one trace is {} lines, the other {}",
+                a.trace.len(),
+                b.trace.len()
+            )
         }
         None => {
             let parted: Vec<String> = a

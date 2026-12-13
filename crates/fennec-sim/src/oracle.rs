@@ -147,18 +147,33 @@ mod sync_checks {
             let mut db = Database::new();
             if bytes.len() > fennec_core::engine::MAGIC.len() {
                 if let Err(e) = db.load(&bytes) {
-                    return self.violation("file differs", format!("the replica's file does not open: {e}"));
+                    return self.violation(
+                        "file differs",
+                        format!("the replica's file does not open: {e}"),
+                    );
                 }
             }
             let rows = |d: &Database| {
-                rows_of(d, "get tasks").iter().map(|r| format!("{} {:?}", r.id, r.values)).collect::<Vec<_>>()
+                rows_of(d, "get tasks")
+                    .iter()
+                    .map(|r| format!("{} {:?}", r.id, r.values))
+                    .collect::<Vec<_>>()
             };
             if rows(&self.client) != rows(&db) {
-                self.violation("file differs", "the file's rows differ from the live replica's".into());
+                self.violation(
+                    "file differs",
+                    "the file's rows differ from the live replica's".into(),
+                );
             }
-            let (pending, queued) = (self.pending(), rows_of(&db, "get _sync_queue select key").len() as i64);
+            let (pending, queued) = (
+                self.pending(),
+                rows_of(&db, "get _sync_queue select key").len() as i64,
+            );
             if pending != queued {
-                self.violation("file differs", format!("{pending} writes pending, the file's queue holds {queued}"));
+                self.violation(
+                    "file differs",
+                    format!("{pending} writes pending, the file's queue holds {queued}"),
+                );
             }
         }
 
@@ -166,27 +181,54 @@ mod sync_checks {
         pub(crate) fn check_end(&self) -> std::result::Result<(), Failure> {
             if let Some(v) = self.violations.first() {
                 let mut v = v.clone();
-                v.message = format!("{} (one of {} step checks failed)", v.message, self.violations.len());
+                v.message = format!(
+                    "{} (one of {} step checks failed)",
+                    v.message,
+                    self.violations.len()
+                );
                 return Err(v);
             }
             // S-end-1: liveness.
             let status = self.sync.status();
             let pending = self.pending();
             if pending != 0 {
-                let stuck = if self.stuck { ", ten minutes without progress" } else { "" };
-                return fail("liveness", format!("{pending} writes pending at {}{stuck}: {status}", self.settled_at));
+                let stuck = if self.stuck {
+                    ", ten minutes without progress"
+                } else {
+                    ""
+                };
+                return fail(
+                    "liveness",
+                    format!(
+                        "{pending} writes pending at {}{stuck}: {status}",
+                        self.settled_at
+                    ),
+                );
             }
             if let Some(f) = self.client.failure() {
                 return fail("liveness", format!("the replica stays failed: {f}"));
             }
             let head = self.server.read().change_seq();
-            let open: Vec<_> = self.server.streams.iter().filter(|s| s.open && s.inc == self.inc).collect();
+            let open: Vec<_> = self
+                .server
+                .streams
+                .iter()
+                .filter(|s| s.open && s.inc == self.inc)
+                .collect();
             if open.is_empty() || open.iter().any(|s| s.cursor != head) {
-                return fail("liveness", format!("no stream is open and caught up to the server's change {head}: {status}"));
+                return fail(
+                    "liveness",
+                    format!(
+                        "no stream is open and caught up to the server's change {head}: {status}"
+                    ),
+                );
             }
             if let Ok(st) = json::parse_json(&status) {
                 if let Some(Value::List(shapes)) = member(&st, "shapes") {
-                    if shapes.iter().any(|s| member(s, "connected") != Some(&Value::Bool(true))) {
+                    if shapes
+                        .iter()
+                        .any(|s| member(s, "connected") != Some(&Value::Bool(true)))
+                    {
                         return fail("liveness", format!("a shape is not connected: {status}"));
                     }
                 }
@@ -197,7 +239,10 @@ mod sync_checks {
                 .filter(|&id| id >= TEMP_BASE as u64)
                 .collect();
             if !temps.is_empty() {
-                return fail("liveness", format!("rows under temporary ids remain: {temps:?}"));
+                return fail(
+                    "liveness",
+                    format!("rows under temporary ids remain: {temps:?}"),
+                );
             }
             if !rows_of(&self.client, "get _sync_seed").is_empty() {
                 return fail("liveness", "a seed's parts remain in _sync_seed");
@@ -210,7 +255,10 @@ mod sync_checks {
                 v.sort();
                 v
             };
-            let (ours, theirs) = (proj(rows_of(&self.client, q)), proj(rows_of(&self.server.read(), q)));
+            let (ours, theirs) = (
+                proj(rows_of(&self.client, q)),
+                proj(rows_of(&self.server.read(), q)),
+            );
             if ours != theirs {
                 return fail("convergence", format!("the replica differs from the server's shape:\n  replica {ours:?}\n  server  {theirs:?}"));
             }
@@ -220,7 +268,10 @@ mod sync_checks {
             // twice; one resent past its key's lifetime is a documented
             // window.
             for (n, e) in &self.expect {
-                let rows = rows_of(&self.server.read(), &format!("get tasks where priority = {n} select title"));
+                let rows = rows_of(
+                    &self.server.read(),
+                    &format!("get tasks where priority = {n} select title"),
+                );
                 if e.window {
                     continue;
                 }
@@ -231,17 +282,39 @@ mod sync_checks {
                     continue;
                 }
                 match (e.present, rows.first()) {
-                    (true, None) => return fail("lost write", format!("an acknowledged write is lost: n={n} {e:?}")),
-                    (false, Some(r)) => return fail("undone delete", format!("an acknowledged delete is undone: n={n} {:?}", r.values)),
+                    (true, None) => {
+                        return fail(
+                            "lost write",
+                            format!("an acknowledged write is lost: n={n} {e:?}"),
+                        )
+                    }
+                    (false, Some(r)) => {
+                        return fail(
+                            "undone delete",
+                            format!("an acknowledged delete is undone: n={n} {:?}", r.values),
+                        )
+                    }
                     (true, Some(r)) if r.values[0] != Value::Text(e.title.clone()) => {
-                        return fail("stale write", format!("n={n}: the server holds {:?}, the last acknowledged write {:?}", r.values[0], e.title))
+                        return fail(
+                            "stale write",
+                            format!(
+                                "n={n}: the server holds {:?}, the last acknowledged write {:?}",
+                                r.values[0], e.title
+                            ),
+                        )
                     }
                     _ => {}
                 }
             }
             // S-end-4: the app's writes are valid by construction.
             if !self.refused.is_empty() {
-                return fail("refused", format!("the server refused a write the app made: {:?}", self.refused));
+                return fail(
+                    "refused",
+                    format!(
+                        "the server refused a write the app made: {:?}",
+                        self.refused
+                    ),
+                );
             }
             Ok(())
         }

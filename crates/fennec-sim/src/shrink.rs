@@ -19,7 +19,11 @@ pub fn main(args: &[String]) -> Result<i32, String> {
     let subject = subject(args)?;
     let seed = num(args, "--seed", 1)?;
     let steps = num(args, "--steps", 3000)?;
-    let r = once(Job { args: one_args(&subject, seed, steps, &["--check"]), stdin: None, budget: budget(steps) });
+    let r = once(Job {
+        args: one_args(&subject, seed, steps, &["--check"]),
+        stdin: None,
+        budget: budget(steps),
+    });
     if r.ok() {
         println!("seed {seed} passes: nothing to shrink");
         return Ok(0);
@@ -30,7 +34,10 @@ pub fn main(args: &[String]) -> Result<i32, String> {
 }
 
 fn secs() -> u64 {
-    std::env::var("SIM_SHRINK_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(120)
+    std::env::var("SIM_SHRINK_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(120)
 }
 
 fn once(job: Job) -> Ran {
@@ -53,7 +60,14 @@ fn ran(plan: &Plan, more: &[&str]) -> Ran {
 /// Shrinks the plan of `seed`, which failed `what` with its fault phase
 /// ended at `until`, and says what is left: the plan, and the scenario
 /// skeleton of its run.
-pub fn shrink_and_say(subject: &str, seed: u64, steps: u64, what: &str, until: Option<u64>, secs_given: Option<u64>) {
+pub fn shrink_and_say(
+    subject: &str,
+    seed: u64,
+    steps: u64,
+    what: &str,
+    until: Option<u64>,
+    secs_given: Option<u64>,
+) {
     let budget_secs = secs_given.unwrap_or_else(secs);
     if budget_secs == 0 {
         return;
@@ -92,7 +106,11 @@ pub fn shrink_and_say(subject: &str, seed: u64, steps: u64, what: &str, until: O
     // Stage 2: the faults that still happened, each turned off where the
     // failure stays without it.
     let mut fired: Vec<Key> = Vec::new();
-    for k in ran(&plan, &[]).fired.iter().filter_map(|k| Key::parse(&k.split(' ').collect::<Vec<_>>())) {
+    for k in ran(&plan, &[])
+        .fired
+        .iter()
+        .filter_map(|k| Key::parse(&k.split(' ').collect::<Vec<_>>()))
+    {
         if !fired.contains(&k) {
             fired.push(k);
         }
@@ -117,7 +135,11 @@ pub fn shrink_and_say(subject: &str, seed: u64, steps: u64, what: &str, until: O
         }
         chunk /= 2;
     }
-    let done = if Instant::now() < deadline { "shrunk" } else { "shrunk as far as SIM_SHRINK_SECS let it" };
+    let done = if Instant::now() < deadline {
+        "shrunk"
+    } else {
+        "shrunk as far as SIM_SHRINK_SECS let it"
+    };
     println!(
         "  {done} in {:.0} s: {} of its {entries} entries left, {} of its {faults} faults turned off; `make sim PLAN=<file>` replays it:",
         began.elapsed().as_secs_f64(),

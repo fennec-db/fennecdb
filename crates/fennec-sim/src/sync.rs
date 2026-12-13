@@ -140,7 +140,12 @@ pub fn draw_plan(seed: u64, steps: u64) -> Plan {
     if f.crashes {
         let mut t = 1000 + r.below(30_000);
         while t < horizon {
-            tops.push((t, Top::Crash { power: f.power && r.per_mille(500) }));
+            tops.push((
+                t,
+                Top::Crash {
+                    power: f.power && r.per_mille(500),
+                },
+            ));
             t += 1000 + r.below(30_000);
         }
     }
@@ -157,7 +162,11 @@ pub fn draw_plan(seed: u64, steps: u64) -> Plan {
         // idempotency keys' lifetime, a documented window.
         let mut t = 5000 + r.below(60_000);
         while t < horizon {
-            let node = if r.per_mille(500) { Node::App } else { Node::Server };
+            let node = if r.per_mille(500) {
+                Node::App
+            } else {
+                Node::Server
+            };
             let hours = 1 + r.below(720) as i64;
             let by = hours * 3_600_000 * if r.per_mille(500) { 1 } else { -1 };
             tops.push((t, Top::Clock { node, by }));
@@ -180,7 +189,13 @@ pub fn draw_plan(seed: u64, steps: u64) -> Plan {
             let last = at;
             for (link, at) in links.into_iter().zip(clogs) {
                 let until = last + 1 + r.below(15_000);
-                tops.push((at, Top::Clog { link, ms: until - at }));
+                tops.push((
+                    at,
+                    Top::Clog {
+                        link,
+                        ms: until - at,
+                    },
+                ));
             }
             t = last + 20_000 + r.below(60_000);
         }
@@ -193,7 +208,11 @@ pub fn draw_plan(seed: u64, steps: u64) -> Plan {
         entries: tops
             .into_iter()
             .enumerate()
-            .map(|(id, (at, top))| Entry { id: id as u64, at, top })
+            .map(|(id, (at, top))| Entry {
+                id: id as u64,
+                at,
+                top,
+            })
             .collect(),
         off: Vec::new(),
     }
@@ -214,13 +233,38 @@ pub(crate) enum Ev {
         body: String,
         answer: bool,
     },
-    Answer { inc: u64, id: u64, status: u16, seq: u64, body: String },
-    Open { inc: u64, id: u64, url: String },
-    Opened { inc: u64, id: u64 },
+    Answer {
+        inc: u64,
+        id: u64,
+        status: u16,
+        seq: u64,
+        body: String,
+    },
+    Open {
+        inc: u64,
+        id: u64,
+        url: String,
+    },
+    Opened {
+        inc: u64,
+        id: u64,
+    },
     /// A stream's bytes; `seeding` where they are a seed sent in parts.
-    Bytes { inc: u64, id: u64, bytes: Vec<u8>, seeding: bool },
-    Closed { inc: u64, id: u64, why: &'static str },
-    Timer { inc: u64, id: u64 },
+    Bytes {
+        inc: u64,
+        id: u64,
+        bytes: Vec<u8>,
+        seeding: bool,
+    },
+    Closed {
+        inc: u64,
+        id: u64,
+        why: &'static str,
+    },
+    Timer {
+        inc: u64,
+        id: u64,
+    },
     /// The server sends each open stream what changed.
     Pump,
     /// The plan's entry, by its place.
@@ -229,7 +273,9 @@ pub(crate) enum Ev {
     Heal,
     /// The app's process ends after a write whose fsync failed: it meets
     /// errors from there on and is opened again. The entry's id keys it.
-    Crash { entry: u64 },
+    Crash {
+        entry: u64,
+    },
     /// The liveness phase's pump.
     Live,
 }
@@ -239,7 +285,9 @@ impl Ev {
         match self {
             Ev::Arrive { .. } | Ev::Open { .. } | Ev::Pump | Ev::Live => Node::Server,
             Ev::Top(i) => match plan[*i].top {
-                Top::Other(_) | Top::Drop | Top::Schema(_) | Top::Compact | Top::Restart => Node::Server,
+                Top::Other(_) | Top::Drop | Top::Schema(_) | Top::Compact | Top::Restart => {
+                    Node::Server
+                }
                 _ => Node::App,
             },
             _ => Node::App,
@@ -248,8 +296,20 @@ impl Ev {
 
     fn word(&self, plan: &[Entry]) -> String {
         match self {
-            Ev::Arrive { id, copy, url, answer, .. } => format!("arrive {id}/{copy} {url} answer={answer}"),
-            Ev::Answer { id, status, seq, body, .. } => format!("answer {id} {status} {seq} {body}"),
+            Ev::Arrive {
+                id,
+                copy,
+                url,
+                answer,
+                ..
+            } => format!("arrive {id}/{copy} {url} answer={answer}"),
+            Ev::Answer {
+                id,
+                status,
+                seq,
+                body,
+                ..
+            } => format!("answer {id} {status} {seq} {body}"),
             Ev::Open { id, url, .. } => format!("open {id} {url}"),
             Ev::Opened { id, .. } => format!("opened {id}"),
             Ev::Bytes { id, bytes, .. } => format!("bytes {id} {}", String::from_utf8_lossy(bytes)),
@@ -292,7 +352,10 @@ fn filter(text: &str) -> Expr {
 }
 
 pub(crate) fn rows_of(db: &Database, q: &str) -> Vec<Row> {
-    match db.query(&fennec_ql::parse_one(q).expect("the oracle's query parses"), &[]) {
+    match db.query(
+        &fennec_ql::parse_one(q).expect("the oracle's query parses"),
+        &[],
+    ) {
         Ok(Response::Rows(rs)) => rs.rows,
         _ => Vec::new(),
     }
@@ -324,14 +387,28 @@ impl Server {
         self.db.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn request(&self, method: &str, path_q: &str, headers: &[(String, String)], body: &str) -> (u16, u64, String) {
+    fn request(
+        &self,
+        method: &str,
+        path_q: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> (u16, u64, String) {
         let (path, q) = path_q.split_once('?').unwrap_or((path_q, ""));
         // A server that asks for no token answers only under its machine's
         // name (crates/fennec-http/CLAUDE.md).
         let mut hs: Vec<(String, String)> = vec![("host".into(), "127.0.0.1:8080".into())];
-        hs.extend(headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone())));
+        hs.extend(
+            headers
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.clone())),
+        );
         let req = Request {
-            method: if method == "GET" { Method::Get } else { Method::Post },
+            method: if method == "GET" {
+                Method::Get
+            } else {
+                Method::Post
+            },
             target: path_q.to_string(),
             path: path.to_string(),
             query: fennec_http::http::parse_query(q),
@@ -340,14 +417,23 @@ impl Server {
             keep_alive: true,
         };
         let resp = fennec_http::handle(&self.db, &self.cfg, &req);
-        (resp.status, resp.seq.unwrap_or(0), String::from_utf8_lossy(&resp.body).into_owned())
+        (
+            resp.status,
+            resp.seq.unwrap_or(0),
+            String::from_utf8_lossy(&resp.body).into_owned(),
+        )
     }
 
     fn query(&self, q: &str) -> (u16, u64, String) {
         let mut body = String::from("{\"query\":");
         json::escape_into(&mut body, q);
         body.push('}');
-        self.request("POST", "/query", &[("content-type".into(), "application/json".into())], &body)
+        self.request(
+            "POST",
+            "/query",
+            &[("content-type".into(), "application/json".into())],
+            &body,
+        )
     }
 
     /// The shape's seed, in parts as sse.rs sends one past `SEED_PART`:
@@ -375,9 +461,20 @@ impl Server {
             part.rows = c.clone();
             let mut rows = String::new();
             json::rows_array_into(&mut rows, &part);
-            let num = if k == 0 { String::new() } else { format!(",\"part\":{k}") };
-            let more = if k + 1 < chunks.len() { ",\"more\":true" } else { "" };
-            out.extend_from_slice(format!("event: seed\ndata: {{\"seq\":{seq}{num},\"rows\":{rows}{more}}}\n\n").as_bytes());
+            let num = if k == 0 {
+                String::new()
+            } else {
+                format!(",\"part\":{k}")
+            };
+            let more = if k + 1 < chunks.len() {
+                ",\"more\":true"
+            } else {
+                ""
+            };
+            out.extend_from_slice(
+                format!("event: seed\ndata: {{\"seq\":{seq}{num},\"rows\":{rows}{more}}}\n\n")
+                    .as_bytes(),
+            );
         }
         (seq, out, chunks.len() > 1)
     }
@@ -560,7 +657,8 @@ impl World {
 
     pub(crate) fn violation(&mut self, what: &str, message: String) {
         let at = self.q.now;
-        self.violations.push(Failure::new(what, format!("at {at}: {message}")));
+        self.violations
+            .push(Failure::new(what, format!("at {at}: {message}")));
     }
 
     fn delay(&mut self, a: u64, b: u64, c: u64) -> u64 {
@@ -581,7 +679,10 @@ impl World {
             };
             n += acts.len();
             if n > oracle::ACTIONS_AN_EVENT {
-                return self.violation("bounded work", format!("an event handed back {n} actions and more"));
+                return self.violation(
+                    "bounded work",
+                    format!("an event handed back {n} actions and more"),
+                );
             }
             for a in acts {
                 self.perform(&a);
@@ -593,8 +694,13 @@ impl World {
         let id = int(member(a, "id"));
         let inc = self.inc;
         let what = text(member(a, "do"));
-        if matches!(what.as_str(), "request" | "stream" | "cancel" | "wait") && self.cancelled.contains(&id) {
-            self.violation("action", format!("`{what}` names {id}, which the core cancelled"));
+        if matches!(what.as_str(), "request" | "stream" | "cancel" | "wait")
+            && self.cancelled.contains(&id)
+        {
+            self.violation(
+                "action",
+                format!("`{what}` names {id}, which the core cancelled"),
+            );
         }
         match what.as_str() {
             "request" => {
@@ -602,7 +708,10 @@ impl World {
                 let method = text(member(a, "method"));
                 let body = text(member(a, "body"));
                 let headers: Vec<(String, String)> = match member(a, "headers") {
-                    Some(Value::Object(m)) => m.iter().map(|(k, v)| (k.to_ascii_lowercase(), text(Some(v)))).collect(),
+                    Some(Value::Object(m)) => m
+                        .iter()
+                        .map(|(k, v)| (k.to_ascii_lowercase(), text(Some(v))))
+                        .collect(),
                     _ => vec![],
                 };
                 if method == "POST" {
@@ -610,36 +719,98 @@ impl World {
                 }
                 if self.net.partitioned {
                     let t = 1 + self.draws.below(Key::new(Choice::Delay, inc, id, 9), 50);
-                    return self.q.after(t, Ev::Answer { inc, id, status: 0, seq: 0, body: "connection refused".into() });
+                    return self.q.after(
+                        t,
+                        Ev::Answer {
+                            inc,
+                            id,
+                            status: 0,
+                            seq: 0,
+                            body: "connection refused".into(),
+                        },
+                    );
                 }
                 let sent = self.q.now;
-                let lost_request = self.draws.fault(Key::new(Choice::RequestLost, inc, id, 0), self.faults.request_lost);
-                let lost_answer = self.draws.fault(Key::new(Choice::AnswerLost, inc, id, 0), self.faults.answer_lost);
+                let lost_request = self.draws.fault(
+                    Key::new(Choice::RequestLost, inc, id, 0),
+                    self.faults.request_lost,
+                );
+                let lost_answer = self.draws.fault(
+                    Key::new(Choice::AnswerLost, inc, id, 0),
+                    self.faults.answer_lost,
+                );
                 let d = self.delay(inc, id, 0);
                 let arrive = self.net.deliver(Link::Up, sent + d);
                 let late = arrive > sent + TIMEOUT;
                 if lost_request || lost_answer || late {
-                    self.q.at(sent + TIMEOUT, Ev::Answer { inc, id, status: 0, seq: 0, body: "timed out".into() });
+                    self.q.at(
+                        sent + TIMEOUT,
+                        Ev::Answer {
+                            inc,
+                            id,
+                            status: 0,
+                            seq: 0,
+                            body: "timed out".into(),
+                        },
+                    );
                 }
                 if !lost_request {
-                    let twice = self.draws.fault(Key::new(Choice::Twice, inc, id, 0), self.faults.twice);
+                    let twice = self
+                        .draws
+                        .fault(Key::new(Choice::Twice, inc, id, 0), self.faults.twice);
                     if twice {
                         // Sent again by something between, a proxy's
                         // retry: run twice, answered once.
                         let d = self.delay(inc, id, 2);
                         let at = self.net.deliver(Link::Up, sent + d);
-                        let (method, url, headers, body) = (method.clone(), url.clone(), headers.clone(), body.clone());
-                        self.q.at(at, Ev::Arrive { inc, id, sent, copy: 1, method, url, headers, body, answer: false });
+                        let (method, url, headers, body) =
+                            (method.clone(), url.clone(), headers.clone(), body.clone());
+                        self.q.at(
+                            at,
+                            Ev::Arrive {
+                                inc,
+                                id,
+                                sent,
+                                copy: 1,
+                                method,
+                                url,
+                                headers,
+                                body,
+                                answer: false,
+                            },
+                        );
                     }
                     let answer = !(lost_answer || late);
-                    self.q.at(arrive, Ev::Arrive { inc, id, sent, copy: 0, method, url, headers, body, answer });
+                    self.q.at(
+                        arrive,
+                        Ev::Arrive {
+                            inc,
+                            id,
+                            sent,
+                            copy: 0,
+                            method,
+                            url,
+                            headers,
+                            body,
+                            answer,
+                        },
+                    );
                 }
             }
             "stream" => {
                 let url = text(member(a, "url"));
                 if self.net.partitioned {
-                    let t = 1 + self.draws.below(Key::new(Choice::Delay, STREAM | inc, id, 9), 50);
-                    return self.q.after(t, Ev::Closed { inc, id, why: "connection refused" });
+                    let t = 1 + self
+                        .draws
+                        .below(Key::new(Choice::Delay, STREAM | inc, id, 9), 50);
+                    return self.q.after(
+                        t,
+                        Ev::Closed {
+                            inc,
+                            id,
+                            why: "connection refused",
+                        },
+                    );
                 }
                 let d = self.delay(STREAM | inc, id, 0);
                 let at = self.net.deliver(Link::Up, self.q.now + d);
@@ -666,11 +837,16 @@ impl World {
             "refused" => {
                 let q = text(member(a, "query"));
                 match !q.is_empty() && self.windowed.contains(&q) {
-                    true => self.window(&format!("a write resent past its key's lifetime refused: {q}")),
+                    true => self.window(&format!(
+                        "a write resent past its key's lifetime refused: {q}"
+                    )),
                     false => self.refused.push(json::to_string(a)),
                 }
             }
-            "token" => self.violation("action", "asked for a token: no server here asks for one".into()),
+            "token" => self.violation(
+                "action",
+                "asked for a token: no server here asks for one".into(),
+            ),
             "changed" | "status" => {}
             other => self.violation("action", format!("an action of no kind: `{other}`")),
         }
@@ -679,9 +855,15 @@ impl World {
     /// S-step-5: a write is sent one at a time, in its queue's order, under
     /// its idempotency key.
     fn sent_write(&mut self, id: u64, headers: &[(String, String)]) {
-        let key = headers.iter().find(|(k, _)| k == "idempotency-key").map(|(_, v)| v.clone());
+        let key = headers
+            .iter()
+            .find(|(k, _)| k == "idempotency-key")
+            .map(|(_, v)| v.clone());
         let Some(key) = key.filter(|k| !k.is_empty()) else {
-            return self.violation("action", format!("write {id} is sent with no idempotency-key"));
+            return self.violation(
+                "action",
+                format!("write {id} is sent with no idempotency-key"),
+            );
         };
         if let Some(out) = self.out_post {
             self.violation("action", format!("write {id} is sent while {out} is out"));
@@ -693,10 +875,16 @@ impl World {
         if self.client.failure().is_some() {
             return;
         }
-        let head = rows_of(&self.client, "get _sync_queue order id asc limit 1 select key");
+        let head = rows_of(
+            &self.client,
+            "get _sync_queue order id asc limit 1 select key",
+        );
         let first = head.first().map(|r| text(r.values.first()));
         if first.as_deref() != Some(key.as_str()) {
-            self.violation("action", format!("write {id} is sent under {key}, the queue's first is {first:?}"));
+            self.violation(
+                "action",
+                format!("write {id} is sent under {key}, the queue's first is {first:?}"),
+            );
         }
     }
 
@@ -721,23 +909,45 @@ impl World {
         let began = std::time::Instant::now();
         let cur = self.inc;
         match ev {
-            Ev::Arrive { inc, id, sent, copy, method, url, headers, body, answer } => {
-                self.arrive(inc, id, sent, copy, &method, &url, &headers, &body, answer)
-            }
-            Ev::Answer { inc, id, status, seq, body } if inc == cur => {
+            Ev::Arrive {
+                inc,
+                id,
+                sent,
+                copy,
+                method,
+                url,
+                headers,
+                body,
+                answer,
+            } => self.arrive(inc, id, sent, copy, &method, &url, &headers, &body, answer),
+            Ev::Answer {
+                inc,
+                id,
+                status,
+                seq,
+                body,
+            } if inc == cur => {
                 if self.out_post == Some(id) {
                     self.out_post = None;
                 }
                 if let Some(s) = &mut self.skeleton {
                     if status != 0 || self.out_post.is_none() {
-                        s.push(format!(r#"{{"do": "answer", "status": {status}, "seq": {seq}, "body": {}}}"#, json_or_text(&body)));
+                        s.push(format!(
+                            r#"{{"do": "answer", "status": {status}, "seq": {seq}, "body": {}}}"#,
+                            json_or_text(&body)
+                        ));
                     }
                 }
                 self.sync.response(&mut self.client, id, status, seq, &body)
             }
             Ev::Open { inc, id, url } => self.open(inc, id, &url),
             Ev::Opened { inc, id } if inc == cur => self.sync.opened(&mut self.client, id, 200, ""),
-            Ev::Bytes { inc, id, bytes, seeding } if inc == cur => self.bytes(id, &bytes, seeding),
+            Ev::Bytes {
+                inc,
+                id,
+                bytes,
+                seeding,
+            } if inc == cur => self.bytes(id, &bytes, seeding),
             Ev::Closed { inc, id, why } if inc == cur => {
                 if let Some(s) = &mut self.skeleton {
                     s.push(r#"{"do": "drop"}"#.into());
@@ -750,7 +960,11 @@ impl World {
                 }
                 self.sync.timer(&mut self.client, id)
             }
-            Ev::Answer { .. } | Ev::Opened { .. } | Ev::Bytes { .. } | Ev::Closed { .. } | Ev::Timer { .. } => {
+            Ev::Answer { .. }
+            | Ev::Opened { .. }
+            | Ev::Bytes { .. }
+            | Ev::Closed { .. }
+            | Ev::Timer { .. } => {
                 // A process that has gone hears nothing.
             }
             Ev::Pump | Ev::Live => {
@@ -771,8 +985,18 @@ impl World {
             }
             Ev::Crash { entry } => {
                 if !self.quiescing || self.client.failure().is_some() {
-                    let power = self.draws.fault(Key::new(Choice::PowerCut, entry, 1, 0), if self.faults.power { 500 } else { 0 });
-                    let cut = power.then(|| self.disk.power_cut(self.draws.value(Key::new(Choice::PowerCut, entry, 2, 0))));
+                    let power = self.draws.fault(
+                        Key::new(Choice::PowerCut, entry, 1, 0),
+                        if self.faults.power { 500 } else { 0 },
+                    );
+                    let cut = power.then(|| {
+                        self.disk.power_cut(self.draws.value(Key::new(
+                            Choice::PowerCut,
+                            entry,
+                            2,
+                            0,
+                        )))
+                    });
                     self.crash(cut);
                 }
             }
@@ -781,7 +1005,10 @@ impl World {
         if self.q.len() > oracle::QUEUED {
             self.violation("bounded work", format!("{} events queued", self.q.len()));
         }
-        if self.check_file && self.events.is_multiple_of(FILE_CHECK) && self.client.failure().is_none() {
+        if self.check_file
+            && self.events.is_multiple_of(FILE_CHECK)
+            && self.client.failure().is_none()
+        {
             self.same_as_its_file();
         }
         let took = began.elapsed().as_secs_f64() * 1000.0;
@@ -792,15 +1019,35 @@ impl World {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn arrive(&mut self, inc: u64, id: u64, sent: u64, copy: u64, method: &str, url: &str, headers: &[(String, String)], body: &str, answer: bool) {
+    fn arrive(
+        &mut self,
+        inc: u64,
+        id: u64,
+        sent: u64,
+        copy: u64,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+        answer: bool,
+    ) {
         let path = url.strip_prefix(URL).unwrap_or(url).to_string();
-        let refuse = method == "POST" && self.draws.fault(Key::new(Choice::Quota, inc, id, copy), self.faults.quota);
+        let refuse = method == "POST"
+            && self
+                .draws
+                .fault(Key::new(Choice::Quota, inc, id, copy), self.faults.quota);
         let (status, seq, out) = match refuse {
             true => {
                 // A tenant's quota: 503 where waiting makes room, 429 for a
                 // rate, each with its wait.
-                let v = self.draws.value(Key::new(Choice::Quota, inc, id, copy + 100));
-                let (status, quota) = if v.is_multiple_of(2) { (503, "rows") } else { (429, "writes") };
+                let v = self
+                    .draws
+                    .value(Key::new(Choice::Quota, inc, id, copy + 100));
+                let (status, quota) = if v.is_multiple_of(2) {
+                    (503, "rows")
+                } else {
+                    (429, "writes")
+                };
                 let ms = 1 + (v >> 8) % 5000;
                 (status, 0, format!("{{\"error\":\"injected: the tenant's quota\",\"quota\":\"{quota}\",\"retry_after_ms\":{ms}}}"))
             }
@@ -818,9 +1065,27 @@ impl World {
             match self.net.partitioned || at > sent + TIMEOUT {
                 true => {
                     let t = (sent + TIMEOUT).max(self.q.now);
-                    self.q.at(t, Ev::Answer { inc, id, status: 0, seq: 0, body: "timed out".into() })
+                    self.q.at(
+                        t,
+                        Ev::Answer {
+                            inc,
+                            id,
+                            status: 0,
+                            seq: 0,
+                            body: "timed out".into(),
+                        },
+                    )
                 }
-                false => self.q.at(at, Ev::Answer { inc, id, status, seq, body: out }),
+                false => self.q.at(
+                    at,
+                    Ev::Answer {
+                        inc,
+                        id,
+                        status,
+                        seq,
+                        body: out,
+                    },
+                ),
             }
         }
         self.pump_soon();
@@ -836,7 +1101,10 @@ impl World {
         let now = self.clocks[Node::Server as usize].wall(self.q.now);
         let first = *self.keys.entry(key.clone()).or_insert(now);
         if now - first >= self.server.ttl_ms() {
-            self.window(&format!("{key} resent {} ms after its first run", now - first));
+            self.window(&format!(
+                "{key} resent {} ms after its first run",
+                now - first
+            ));
             // The body holds the write's text with its values apart; the
             // app wrote it under its key, as its label.
             if let Some(label) = self.labels.get(key).cloned() {
@@ -852,7 +1120,9 @@ impl World {
 
     fn pump_soon(&mut self) {
         let seq = self.server.read().change_seq();
-        let t = 1 + self.draws.below(Key::new(Choice::Delay, u64::MAX, seq, 0), 20);
+        let t = 1 + self
+            .draws
+            .below(Key::new(Choice::Delay, u64::MAX, seq, 0), 20);
         self.q.after(t, Ev::Pump);
     }
 
@@ -866,7 +1136,14 @@ impl World {
             .and_then(|v| v.parse::<u64>().ok());
         let d = self.delay(STREAM | inc, id, 1);
         let at = self.net.deliver(Link::Stream, self.q.now + d);
-        self.server.streams.push(Stream { inc, id, cursor: since.unwrap_or(0), open: true, last_at: at, sends: 0 });
+        self.server.streams.push(Stream {
+            inc,
+            id,
+            cursor: since.unwrap_or(0),
+            open: true,
+            last_at: at,
+            sends: 0,
+        });
         self.q.at(at, Ev::Opened { inc, id });
         let i = self.server.streams.len() - 1;
         let (bytes, parts) = match since {
@@ -895,22 +1172,48 @@ impl World {
         let cut = self
             .draws
             .fault(Key::new(Choice::StreamCut, a, id, n), self.faults.cut)
-            .then(|| self.draws.below(Key::new(Choice::StreamCut, a, id, n | 1 << 32), bytes.len() as u64) as usize);
+            .then(|| {
+                self.draws.below(
+                    Key::new(Choice::StreamCut, a, id, n | 1 << 32),
+                    bytes.len() as u64,
+                ) as usize
+            });
         let end = cut.unwrap_or(bytes.len());
         let d = self.delay(a, id, n + 1);
-        let mut at = self.server.streams[i].last_at.max(self.net.deliver(Link::Stream, self.q.now + d));
-        let r = &mut Rng::seeded(self.draws.value(Key::new(Choice::Delay, a, id, n | 1 << 33)), 0);
+        let mut at = self.server.streams[i]
+            .last_at
+            .max(self.net.deliver(Link::Stream, self.q.now + d));
+        let r = &mut Rng::seeded(
+            self.draws
+                .value(Key::new(Choice::Delay, a, id, n | 1 << 33)),
+            0,
+        );
         let mut pos = 0;
         while pos < end {
             let k = (1 + r.below(64) as usize).min(end - pos);
             at += r.below(3);
-            self.q.at(at, Ev::Bytes { inc, id, bytes: bytes[pos..pos + k].to_vec(), seeding });
+            self.q.at(
+                at,
+                Ev::Bytes {
+                    inc,
+                    id,
+                    bytes: bytes[pos..pos + k].to_vec(),
+                    seeding,
+                },
+            );
             pos += k;
         }
         self.server.streams[i].last_at = at;
         if cut.is_some() {
             self.server.streams[i].open = false;
-            self.q.at(at + 1, Ev::Closed { inc, id, why: "connection reset" });
+            self.q.at(
+                at + 1,
+                Ev::Closed {
+                    inc,
+                    id,
+                    why: "connection reset",
+                },
+            );
         }
     }
 
@@ -924,8 +1227,13 @@ impl World {
         }
         self.sync.bytes(&mut self.client, id, bytes);
         if let Some(before) = before {
-            if !rows_of(&self.client, "get _sync_seed").is_empty() && self.rows("get tasks") != before {
-                self.violation("half seeded", "the shape's rows changed while its seed's parts wait in _sync_seed".into());
+            if !rows_of(&self.client, "get _sync_seed").is_empty()
+                && self.rows("get tasks") != before
+            {
+                self.violation(
+                    "half seeded",
+                    "the shape's rows changed while its seed's parts wait in _sync_seed".into(),
+                );
             }
         }
     }
@@ -937,8 +1245,14 @@ impl World {
         while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
             let frame: Vec<u8> = buf.drain(..end + 2).collect();
             let frame = String::from_utf8_lossy(&frame).into_owned();
-            let name = frame.lines().find_map(|l| l.strip_prefix("event: ")).unwrap_or("");
-            let data = frame.lines().find_map(|l| l.strip_prefix("data: {")).unwrap_or("}");
+            let name = frame
+                .lines()
+                .find_map(|l| l.strip_prefix("event: "))
+                .unwrap_or("");
+            let data = frame
+                .lines()
+                .find_map(|l| l.strip_prefix("data: {"))
+                .unwrap_or("}");
             if let Some(s) = &mut self.skeleton {
                 s.push(format!(r#"{{"do": "{name}", {data}"#));
             }
@@ -946,14 +1260,19 @@ impl World {
     }
 
     pub(crate) fn rows(&self, q: &str) -> Vec<String> {
-        rows_of(&self.client, q).iter().map(|r| format!("{} {:?}", r.id, r.values)).collect()
+        rows_of(&self.client, q)
+            .iter()
+            .map(|r| format!("{} {:?}", r.id, r.values))
+            .collect()
     }
 
     fn signal(&mut self, online: bool) {
         if let Some(s) = &mut self.skeleton {
             s.push(format!(r#"{{"do": "online", "online": {online}}}"#));
         }
-        let _ = self.sync.signal(&mut self.client, &format!("{{\"online\":{online}}}"));
+        let _ = self
+            .sync
+            .signal(&mut self.client, &format!("{{\"online\":{online}}}"));
     }
 
     fn drop_streams(&mut self) {
@@ -962,7 +1281,14 @@ impl World {
             if s.open {
                 s.open = false;
                 let (inc, id, at) = (s.inc, s.id, s.last_at);
-                self.q.at(at.max(self.q.now) + 1, Ev::Closed { inc, id, why: "connection reset" });
+                self.q.at(
+                    at.max(self.q.now) + 1,
+                    Ev::Closed {
+                        inc,
+                        id,
+                        why: "connection reset",
+                    },
+                );
             }
         }
     }
@@ -984,7 +1310,10 @@ impl World {
                 }
             }
             Top::Crash { power } => {
-                let cut = power.then(|| self.disk.power_cut(self.draws.value(Key::new(Choice::PowerCut, id, 0, 0))));
+                let cut = power.then(|| {
+                    self.disk
+                        .power_cut(self.draws.value(Key::new(Choice::PowerCut, id, 0, 0)))
+                });
                 self.crash(cut);
             }
             Top::Drop => self.drop_streams(),
@@ -1020,8 +1349,15 @@ impl World {
     fn restart(&mut self) {
         let before = self.server.read().change_seq();
         let (db, said) = self.server.disk.reopen(None);
-        self.say(Node::Server, &format!("restarted at {before}: {said}, now {}", db.change_seq()));
-        assert_eq!(before, db.change_seq(), "a restart keeps the change counter");
+        self.say(
+            Node::Server,
+            &format!("restarted at {before}: {said}, now {}", db.change_seq()),
+        );
+        assert_eq!(
+            before,
+            db.change_seq(),
+            "a restart keeps the change counter"
+        );
         *self.server.db.write().unwrap_or_else(|e| e.into_inner()) = db;
         self.drop_streams();
     }
@@ -1041,9 +1377,13 @@ impl World {
         // The old process goes first.
         self.client = Database::new();
         let (db, said) = self.disk.reopen(power);
-        self.say(Node::App, &format!("reopened, power={:?}: {said}", power.map(|p| p.1)));
+        self.say(
+            Node::App,
+            &format!("reopened, power={:?}: {said}", power.map(|p| p.1)),
+        );
         self.client = db;
-        self.sync = Sync::start(&mut self.client, &config(self.seed, self.inc)).expect("the sync starts on the file a crash left");
+        self.sync = Sync::start(&mut self.client, &config(self.seed, self.inc))
+            .expect("the sync starts on the file a crash left");
         // S-step-4: an open deletes a seed's parts.
         if !rows_of(&self.client, "get _sync_seed").is_empty() {
             self.violation("half seeded", "a seed's parts survive an open".into());
@@ -1060,7 +1400,12 @@ impl World {
         if self.client.failure().is_some() {
             return;
         }
-        let live: Vec<i64> = self.expect.iter().filter(|(_, e)| e.present || e.doubt).map(|(n, _)| *n).collect();
+        let live: Vec<i64> = self
+            .expect
+            .iter()
+            .filter(|(_, e)| e.present || e.doubt)
+            .map(|(n, _)| *n)
+            .collect();
         let roll = d[0] % 100;
         let pick = |k: u64| live[(k % live.len().max(1) as u64) as usize];
         let title = format!("u{}", d[2] % 1_000_000);
@@ -1074,35 +1419,67 @@ impl World {
                 format!(r#"put tasks {{title: "{t}", status: "open", priority: {n}}}"#),
                 vec![(n, t.clone())],
                 false,
-                format!(r#"{{"insert": "tasks", "docs": [{{"priority": {n}, "status": "open", "title": "{t}"}}]}}"#),
+                format!(
+                    r#"{{"insert": "tasks", "docs": [{{"priority": {n}, "status": "open", "title": "{t}"}}]}}"#
+                ),
             )
         } else if roll < 95 {
             let lo = pick(d[1]);
             // A range of rows a fifth of the time: a queued write holding
             // several, which a reseed reaches together (H1).
-            let hi = if roll.is_multiple_of(5) { lo + 1 + (d[1] >> 32) as i64 % 4 } else { lo };
+            let hi = if roll.is_multiple_of(5) {
+                lo + 1 + (d[1] >> 32) as i64 % 4
+            } else {
+                lo
+            };
             let del = roll >= 85;
-            let ns: Vec<(i64, String)> = live.iter().filter(|n| (lo..=hi).contains(*n)).map(|n| (*n, title.clone())).collect();
-            let filter = if hi == lo { format!("priority = {lo}") } else { format!("priority >= {lo} and priority <= {hi}") };
+            let ns: Vec<(i64, String)> = live
+                .iter()
+                .filter(|n| (lo..=hi).contains(*n))
+                .map(|n| (*n, title.clone()))
+                .collect();
+            let filter = if hi == lo {
+                format!("priority = {lo}")
+            } else {
+                format!("priority >= {lo} and priority <= {hi}")
+            };
             let form = match (del, hi == lo) {
                 (true, true) => format!(r#"{{"delete": "tasks", "where": {{"priority": {lo}}}}}"#),
-                (false, true) => format!(r#"{{"update": "tasks", "set": {{"title": "{title}"}}, "where": {{"priority": {lo}}}}}"#),
+                (false, true) => format!(
+                    r#"{{"update": "tasks", "set": {{"title": "{title}"}}, "where": {{"priority": {lo}}}}}"#
+                ),
                 _ => format!(r#"{{"fennecql": "{filter}"}}"#),
             };
             match del {
                 true => (format!("del tasks where {filter}"), ns, true, form),
-                false => (format!(r#"set tasks {{title: "{title}"}} where {filter}"#), ns, false, form),
+                false => (
+                    format!(r#"set tasks {{title: "{title}"}} where {filter}"#),
+                    ns,
+                    false,
+                    form,
+                ),
             }
         } else {
             let n = pick(d[1]);
-            (format!("del tasks where priority = {n}"), vec![(n, String::new())], true, format!(r#"{{"delete": "tasks", "where": {{"priority": {n}}}}}"#))
+            (
+                format!("del tasks where priority = {n}"),
+                vec![(n, String::new())],
+                true,
+                format!(r#"{{"delete": "tasks", "where": {{"priority": {n}}}}}"#),
+            )
         };
-        if self.draws.fault(Key::new(Choice::FsyncFails, entry, 0, 0), self.faults.fsync_fails) {
+        if self.draws.fault(
+            Key::new(Choice::FsyncFails, entry, 0, 0),
+            self.faults.fsync_fails,
+        ) {
             self.disk.file().fail_next_sync = true;
         }
         let p = fennec_abi::prepare(&sql, "", &[]).expect("the app's write prepares");
         if !self.sync.claims(&p.stmts).unwrap_or(false) {
-            return self.violation("action", format!("the sync does not claim the app's write: {sql}"));
+            return self.violation(
+                "action",
+                format!("the sync does not claim the app's write: {sql}"),
+            );
         }
         if let Some(s) = &mut self.skeleton {
             s.push(format!(r#"{{"do": "write", "write": {form}}}"#));
@@ -1110,17 +1487,29 @@ impl World {
         let wrote = self.sync.write(&mut self.client, &p, &sql);
         // The native library's handle syncs each write before it answers.
         let synced = wrote.is_ok() && self.client.sync().is_ok();
-        self.say(Node::App, &format!("app {sql}: {} synced={synced}", wrote.is_ok()));
+        self.say(
+            Node::App,
+            &format!("app {sql}: {} synced={synced}", wrote.is_ok()),
+        );
         self.app_writes += 1;
         if wrote.is_ok() {
-            let queued = rows_of(&self.client, "get _sync_queue order id desc limit 1 select key, label");
+            let queued = rows_of(
+                &self.client,
+                "get _sync_queue order id desc limit 1 select key, label",
+            );
             if let Some(r) = queued.first() {
-                self.labels.insert(text(r.values.first()), text(r.values.get(1)));
+                self.labels
+                    .insert(text(r.values.first()), text(r.values.get(1)));
             }
         }
         self.wrote.insert(sql, ns.iter().map(|(n, _)| *n).collect());
         for (n, title) in ns {
-            let e = self.expect.entry(n).or_insert(Expect { present: false, title: String::new(), doubt: false, window: false });
+            let e = self.expect.entry(n).or_insert(Expect {
+                present: false,
+                title: String::new(),
+                doubt: false,
+                window: false,
+            });
             match (wrote.is_ok(), synced) {
                 (true, true) => {
                     e.present = !del;
@@ -1133,7 +1522,9 @@ impl World {
         if wrote.is_ok() && !synced {
             self.doubts += 1;
             // The app meets errors from here on and opens the file again.
-            let t = 1 + self.draws.below(Key::new(Choice::PowerCut, entry, 3, 0), 1000);
+            let t = 1 + self
+                .draws
+                .below(Key::new(Choice::PowerCut, entry, 3, 0), 1000);
             self.q.after(t, Ev::Crash { entry });
         }
     }
@@ -1147,7 +1538,11 @@ impl World {
             }
             2 => {
                 let k = 1 + d[1] % k as u64;
-                let s = if d[2].is_multiple_of(2) { "open" } else { "closed" };
+                let s = if d[2].is_multiple_of(2) {
+                    "open"
+                } else {
+                    "closed"
+                };
                 format!(r#"set tasks {{status: "{s}"}} where key = "o{k}""#)
             }
             _ => {
@@ -1210,7 +1605,12 @@ impl World {
 
     pub(crate) fn settled(&self) -> bool {
         let head = self.server.read().change_seq();
-        let open: Vec<&Stream> = self.server.streams.iter().filter(|s| s.open && s.inc == self.inc).collect();
+        let open: Vec<&Stream> = self
+            .server
+            .streams
+            .iter()
+            .filter(|s| s.open && s.inc == self.inc)
+            .collect();
         !open.is_empty()
             && open.iter().all(|s| s.cursor == head)
             && !self.q.any(|e| !matches!(e, Ev::Pump | Ev::Live))
@@ -1222,7 +1622,11 @@ impl World {
 /// binding draws one from its secure source.
 fn config(seed: u64, inc: u64) -> String {
     let r = &mut Rng::seeded(seed, 1000 + inc);
-    format!(r#"{{"url":"{URL}","seed":"{:016x}{:016x}","shapes":{SHAPES}}}"#, r.draw(), r.draw())
+    format!(
+        r#"{{"url":"{URL}","seed":"{:016x}{:016x}","shapes":{SHAPES}}}"#,
+        r.draw(),
+        r.draw()
+    )
 }
 
 /// A body as JSON where it is, else as a JSON string.

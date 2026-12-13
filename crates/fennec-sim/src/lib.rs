@@ -108,7 +108,10 @@ const CHOICES: &[(Choice, &str)] = &[
 
 impl Choice {
     pub fn word(self) -> &'static str {
-        CHOICES.iter().find(|(c, _)| *c == self).map_or("?", |(_, w)| w)
+        CHOICES
+            .iter()
+            .find(|(c, _)| *c == self)
+            .map_or("?", |(_, w)| w)
     }
     pub fn from_word(w: &str) -> Option<Choice> {
         CHOICES.iter().find(|(_, x)| *x == w).map(|(c, _)| *c)
@@ -332,7 +335,10 @@ mod tests {
         let mut off = Draws::new(42, &[k]);
         assert!(on.fault(k, 1000));
         assert!(!off.fault(k, 1000));
-        assert_eq!(Key::parse(&k.text().split(' ').collect::<Vec<_>>()), Some(k));
+        assert_eq!(
+            Key::parse(&k.text().split(' ').collect::<Vec<_>>()),
+            Some(k)
+        );
     }
 
     /// Events due at one instant run in the order they were scheduled.

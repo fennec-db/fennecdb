@@ -21,7 +21,9 @@ impl Node {
         }
     }
     fn from_word(w: &str) -> Option<Node> {
-        [Node::App, Node::Server].into_iter().find(|n| n.word() == w)
+        [Node::App, Node::Server]
+            .into_iter()
+            .find(|n| n.word() == w)
     }
 }
 
@@ -187,11 +189,37 @@ mod tests {
             seed: 17,
             until: Some(90_000),
             entries: vec![
-                Entry { id: 0, at: 1, top: Top::App([1, 2, 3]) },
-                Entry { id: 4, at: 50, top: Top::Clock { node: Node::Server, by: -3_600_000 } },
-                Entry { id: 9, at: 70, top: Top::Clog { link: Link::Down, ms: 300 } },
-                Entry { id: 11, at: 80, top: Top::Crash { power: true } },
-                Entry { id: 12, at: 81, top: Top::Schema(false) },
+                Entry {
+                    id: 0,
+                    at: 1,
+                    top: Top::App([1, 2, 3]),
+                },
+                Entry {
+                    id: 4,
+                    at: 50,
+                    top: Top::Clock {
+                        node: Node::Server,
+                        by: -3_600_000,
+                    },
+                },
+                Entry {
+                    id: 9,
+                    at: 70,
+                    top: Top::Clog {
+                        link: Link::Down,
+                        ms: 300,
+                    },
+                },
+                Entry {
+                    id: 11,
+                    at: 80,
+                    top: Top::Crash { power: true },
+                },
+                Entry {
+                    id: 12,
+                    at: 81,
+                    top: Top::Schema(false),
+                },
             ],
             off: vec![Key::new(Choice::AnswerLost, 0, 12, 0)],
         };
