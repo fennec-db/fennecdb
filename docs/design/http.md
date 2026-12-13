@@ -703,6 +703,41 @@ A write without a key is rendered after the lock as before; with one, 16
 200 single puts a second over HTTP against 18 300 -- with its statements
 parsed each time and the collection made if missing every time, 14 600.
 
+**A key is stamped and judged by its database's clock**
+(`idempotent::now_ms`). `keep` stamps a key's `at`, and `answered` judges
+its age, by `Database::now_ms` -- the time `set_clock` gave the database
+where it gave one, the system's otherwise -- which is the clock the `@ttl`
+read that finds the key cuts its rows by. Both read `SystemTime` before,
+while that read went by the database's. A release sets no served
+database's clock, so there the two are one and nothing a release does
+changes. But a database whose clock is moved alone stamped a key by one
+clock and looked for it by the other: `test-clock`'s, which `make chaos`
+jumps by up to 30 days ahead or back (`Tenants::set_clocks`), and a
+simulation's. Ahead, a key was past its time for the look its resend
+made: the write ran again, and an insert on a `@unique` key was refused
+409, its client told a write the server held was refused (the simulation
+spike's F1, in 185 of its 200 seeds; the drill sends no key and never met
+it). Behind, a key outlived its time. The spike's first patch stamped and
+judged by `fennec_core::time::now_ms`, which mended its own build, whose
+seam is that function, but not `test-clock`'s, whose shift is each
+database's `set_clock`: a resend two days ahead was still 409.
+`tests/idempotency.rs`'s `a_key_is_stamped_and_judged_by_its_databases_clock`
+sends a keyed insert into a `@unique` key two days ahead, and two days
+behind, and sends it again: replayed both times, where the system's stamp
+answered the resend two days ahead 409; `a_key_lapses_by_its_databases_clock`
+holds a key two days behind to that clock's day, where the system's stamp
+replayed it past it. What still reads the system's clock is the sweeper, as
+`test_clock.rs` says of it: on a database set behind the system's, a key
+is deleted at the sweeper's first pass past its time by the system's
+clock, before its database counts it lapsed, and a resend after that runs
+again -- in a release the clocks are one there too. The database's clock
+is the system's read behind one branch on the database's `clock`: a release
+`fennec-server` (aarch64 macOS) keeps its `__text` at 5 272 852 bytes and
+grows 56 bytes of unwind tables (`__eh_frame` +48, `__unwind_info` +8;
+`size -m`), and `make instr-compare` read a keyed write at +10.7
+instructions of 65 781 and a write without a key at +0.4 of 21 334, both
+inside two standard errors (8 identities a build, 7 rounds, load about 2).
+
 **A key is its caller's** (`Scope::authority`). It was the subject's,
 `sub` alone (the G14 review): another issuer's user of the same `sub` --
 two identity providers taken, each with its `vera` -- or the same
