@@ -1453,4 +1453,17 @@ segments' writer; `handed_over_takes_back`: the line never taken back;
 alone), and `fennec-http`'s `a_bucket_homes_answers_are_asked_again` (the
 answer's re-check left out).
 
-**Measured.** MEASURED_PLACEHOLDER
+**Measured.** The perf gate (`tools/perf_gate.py run --base origin/main
+--runs 5` in `rust:1.100.0-alpine` under callgrind, 13 December 2026):
+every workload within ±0.02% of instructions an op (`core-group` +0.02%,
+`core-near` -0.02%, the HTTP writes `http-put`, `http-patch`,
+`http-put-keyed` +0.00%), heap bytes an op +0.00% throughout, every index's
+memory +0.00%. The bytes (aarch64-apple-darwin, the release profile, a
+symbol diff of unstripped builds, origin/main at 87770a14 against this
+change): the stripped server grows by 281 920 bytes, 7 406 128 to
+7 688 048; of `__text`'s +225 600, this module 49 KB, `main`'s flags and
+start 9 KB, the S3 client (`fennec-bucket`) 32 KB, the line (`bucket_line`:
+its reader 23.5 KB, writer 9.5, fence 8.5, keys 6, records 4.5) 52 KB, the
+restore's split 7 KB, the HTTP layer's gate, `/_ready` and metrics 9 KB,
+and the generic code of `std`, `core` and `alloc` they instantiate 48 KB;
+unwind tables, constants and strings the rest.
