@@ -96,7 +96,10 @@ pub const TOKEN_EXPIRED: &str = "token_expired";
 /// Backoff: from this, doubling, up to [`BACKOFF_MAX_MS`], with 30% jitter
 /// so a server back up is not met by every client at once.
 const BACKOFF_MS: u64 = 250;
-const BACKOFF_MAX_MS: u64 = 15_000;
+/// Public for `crates/fennec-sim`, which holds every wait the core asks
+/// for to it.
+#[doc(hidden)]
+pub const BACKOFF_MAX_MS: u64 = 15_000;
 
 /// The wait before a token is asked for again where the one handed over at
 /// the last ask was refused too: from this, doubling, up to
@@ -1827,7 +1830,7 @@ impl Sync {
             let hit: Vec<DocId> = match sent {
                 Sent::Ids(ids) => ids.iter().copied().filter(|id| mine.remove(id)).collect(),
                 Sent::AllBut(keep) => {
-                    let hit: Vec<DocId> = mine
+                    let mut hit: Vec<DocId> = mine
                         .iter()
                         .copied()
                         .filter(|id| !keep.contains(id))
@@ -1835,6 +1838,12 @@ impl Sync {
                     for id in &hit {
                         mine.remove(id);
                     }
+                    // `mine` is a std set, its order its random keys': the
+                    // undo `_sync_queue` keeps would hold the ids in another
+                    // order in each process. Nothing reads the order, but
+                    // the file is the replica's, and two processes write
+                    // one state the same (docs/design/simulation.md, H1).
+                    hit.sort_unstable();
                     hit
                 }
             };
@@ -3153,6 +3162,80 @@ impl FilterOf for Statement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CONFIG: &str = r#"{"url":"http://server","seed":"0123456789abcdef0123456789abcdef","shapes":[{"collection":"tasks","where":{"status":"open"},"key":"key"}]}"#;
+    const COLLECTIONS: &str = r#"[{"name":"tasks","fields":[{"name":"key","type":"text","index":"unique","required":false},{"name":"title","type":"text","index":null,"required":false},{"name":"status","type":"text","index":"hash","required":false},{"name":"priority","type":"int","index":null,"required":false}]}]"#;
+
+    /// Performs what the core asks until it asks nothing -- the schema
+    /// answered, each timer fired at once, a write left unanswered -- and
+    /// says the stream it opened last.
+    fn drive(sync: &mut Sync, db: &mut Database) -> Option<u64> {
+        let mut stream = None;
+        for _ in 0..100 {
+            let Ok(Value::List(acts)) = json::parse_json(&sync.actions()) else {
+                panic!("actions are a list")
+            };
+            if acts.is_empty() {
+                return stream;
+            }
+            for a in acts {
+                let id = shape::member(&a, "id").map_or(0, int_of) as u64;
+                let get = matches!(shape::member(&a, "method"), Some(Value::Text(m)) if m == "GET");
+                match shape::member(&a, "do").map(text_of).as_deref() {
+                    Some("request") if get => sync.response(db, id, 200, 0, COLLECTIONS),
+                    Some("stream") => {
+                        sync.opened(db, id, 200, "");
+                        stream = Some(id);
+                    }
+                    Some("wait") => sync.timer(db, id),
+                    _ => {}
+                }
+            }
+        }
+        panic!("the core never settled");
+    }
+
+    /// H1 (docs/design/simulation.md): a reseed reaching the rows of a
+    /// queued write appends them to its undo's `kept` ascending, whatever
+    /// order the write's std set holds them in, so two processes write one
+    /// state to `_sync_queue` the same. Thirty-two rows, not two: two come
+    /// ascending half the time with the sort taken out, 32 all but never.
+    #[test]
+    fn a_reseed_keeps_a_queued_writes_rows_ascending() {
+        const N: u64 = 32;
+        let rows: Vec<String> = (1..=N)
+            .map(|i| format!(r#"{{"id":{i},"key":"k{i}","title":"t","status":"open","priority":{i}}}"#))
+            .collect();
+        let seed = |seq: u64| {
+            format!("event: seed\ndata: {{\"seq\":{seq},\"rows\":[{}]}}\n\n", rows.join(","))
+        };
+        let mut db = Database::new();
+        let mut sync = Sync::start(&mut db, CONFIG).unwrap();
+        let s = drive(&mut sync, &mut db).expect("a stream");
+        sync.bytes(&mut db, s, seed(3).as_bytes());
+        drive(&mut sync, &mut db);
+        // One write over every row, left unanswered.
+        let sql = r#"set tasks {title: "x"} where status = "open""#;
+        let p = crate::prepare(sql, "", &[]).unwrap();
+        assert!(sync.claims(&p.stmts).unwrap());
+        sync.write(&mut db, &p, sql).unwrap();
+        drive(&mut sync, &mut db);
+        // The stream drops; the one opened again is seeded afresh.
+        sync.closed(&mut db, s, "connection reset");
+        let s = drive(&mut sync, &mut db).expect("a stream opened again");
+        sync.bytes(&mut db, s, seed(30).as_bytes());
+        drive(&mut sync, &mut db);
+        let get = crate::prepare("get _sync_queue select undo", "", &[]).unwrap();
+        let undo = match db.query(&get.stmts[0], &[]).unwrap() {
+            Response::Rows(rs) => text_of(&rs.rows[0].values[0]),
+            _ => panic!("the queue reads"),
+        };
+        let kept: Vec<DocId> = match json::parse_json(&undo).unwrap() {
+            Value::List(steps) => steps.iter().flat_map(|st| id_list(st, "kept")).collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(kept, (1..=N).collect::<Vec<_>>(), "{undo}");
+    }
 
     #[test]
     fn an_answer_says_its_quota_and_its_wait_or_nothing() {
