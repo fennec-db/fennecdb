@@ -618,14 +618,19 @@ alike.
 steps: with `Feed::sent_by` marking no stream lagging, its `wait_sent`
 never waiting, `standby_sent_by` always done, no keep-alive after a `W`
 when behind, `took_image` looking at no halt once the image is loaded, or
-`took_writes` handing its feed no times, fennec-http's tests fail. Four
-places none held: the keep-alive after a wait that found nothing, the
-image's wait for the disk, the lineage refusal and the refusal of a write
-out of turn. Inline tests now take the steps without a socket, on clocks
-the test moves by hand -- a primary writing through `Tee::new` into its
-feed, the stream's turns over it, a copy's hello and writes through its
-steps, the shape the simulation drives them in -- and fail under each of
-those four (`a_stream_and_a_copy_take_their_steps_without_a_socket`,
+`took_writes` handing its feed no times, fennec-http's tests fail. Six
+places none held: the keep-alive after a wait that found nothing; the
+turn's mark that a stream has caught up (`feed.sent(.., true)` where it
+finds nothing to send), the one call that has a stream that lagged waited
+for again, without which a durable write under `--sync always` would be
+answered before that stream had sent it for the rest of its life; the
+image's wait for the disk; the lineage refusal; the refusal of a hello to
+a copy that moved while it connected; and the refusal of a write out of
+turn. Inline tests now take the steps without a socket, on clocks the
+test moves by hand -- a primary writing through `Tee::new` into its feed,
+the stream's turns over it, a copy's hello and writes through its steps,
+the shape the simulation drives them in -- and fail under each of those
+six (`a_stream_and_a_copy_take_their_steps_without_a_socket`,
 `a_copys_steps_refuse_another_lineage_and_a_write_out_of_turn`,
 `an_image_waits_for_the_disk_by_its_clock`,
 `a_writes_wait_for_its_streams_is_decided_by_sent_by`).
@@ -655,12 +660,36 @@ three runs a side, user space alone). The follower lands a message in
 269 212 instructions before the split and 269 180 after. The stream
 first took 3 496 a message where the loop took 3 410: `Wait::on`, called
 out of line, cost 54 of them, and is inlined now as the wait was before.
-After that, 3 455 against 3 423 in one session. About 9 of the 32 are the
-turn's own: its dispatch on what the last turn did, and the `Turn` value.
-About 22 are the allocator's cost a call at the same 4 049 mallocs and
-4 019 frees, which moves with how valgrind interleaves the stream and the
-writer on one heap. Counted again once the wait was inlined, `make
-instr-compare` read `send` −14 a message of 34 931 (−0.04%, SE 199).
+After that, 3 455 against 3 423 in one session, and 3 450 against 3 420
+(+30.5) counted again by function, three runs a side. 8 to 12 are the
+stream's own code -- the dispatch on what the last turn did and the
+`Turn` value, the turn's code counted under `Feed::next` where the loop's
+was under `send` (571 232 instructions over a run before, 579 665 to
+583 801 after). About 21 are musl's `free`, at the same 4 049 mallocs and
+4 019 frees. That gap is not how valgrind interleaves the stream and the writer
+on one heap, as it was first read: `free` is the same in each run of a
+side (529 899 to 529 955 before, 551 156 to 551 346 after), and with the
+heap's layout moved by the temporary directory's length (three lengths a
+side, which moved the allocator's total by up to 14 000) it stayed 16 600
+to 18 700 apart. The same frees take another path through musl's `free`,
+for a reason not pinned down further: about 30 user-space instructions a
+turn of 3 420 are this change's cost. Counted again once the wait was
+inlined, `make instr-compare`, which counts a turn's kernel part too, read
+`send` −14 a message of 34 931 (−0.04%, SE 199).
+
+A durable write's wait, from which the split took `Feed::sent_by`, costs
+what it did. In the same callgrind runs the writer's thread counts
+789 706 454 instructions before and 789 711 022 after (+4 568 over 2 002
+writes, nearly all of it in the allocator, which moves by 16 000 from run
+to run), and the flush's closure that `wait_sent` and its `sent_in` are
+inlined into counts 119 173 on both sides in two run pairs of three and 72
+fewer after in the third. The example prints the writer's own count
+too; on macOS (`make instr-compare ... MODES=send PATTERN='^a write, its
+wait for the stream among it: ([\d.]+) instructions'`) it read 647 425
+before and 626 727 after, −3.20% (SE 5 471), but that count holds the
+writer's apply and its `F_FULLFSYNC`, whose kernel part moved a build's
+mean over a round between 608 000 and 668 000: the closure holding the
+wait, about 60 instructions a write, is callgrind's to count.
 
 Elsewhere nothing moved. The perf gate counted every workload within its
 runs' spread (`core-group` +0.04%, its spread 0.08%), and `make
@@ -668,7 +697,11 @@ instr-compare`'s own modes, the keyed request path, read `put` −24 (SE 32)
 and `keyed` −59 (SE 33). The release `fennec-server` (macOS arm64) has
 960 bytes more `__text` -- the steps and the turn as functions of their
 own -- and 476 fewer bytes of unwind tables; the file is 16 bytes smaller
-and every segment the same size.
+and every segment the same size. As CI's size job builds it, x86_64 musl,
+it has 2 176 bytes more `.text` (fennec-http's code +2 688: `took_image`
++5 424, `Follower::run` +1 424 and `connected` +1 008, where `adopt_by`,
+`arrived` and `loaded` are 3 568 smaller) and 468 fewer of unwind tables;
+the stripped file is 4 096 bytes smaller, a page of its layout.
 
 ### A copy's lag
 
