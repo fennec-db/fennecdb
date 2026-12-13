@@ -1177,18 +1177,21 @@ PostgreSQL server's certificate (`certificate`).
 
 ### The fuzzing it has
 
-The eight targets of `crates/fennec-fuzz` (`make fuzz` lists them) run
+The twelve targets of `crates/fennec-fuzz` (`make fuzz` lists them) run
 under AddressSanitizer a fixed count of runs on every pull request
 (`fuzz-smoke`: `http` 120 000, `json` 70 000, `fennecql` 180 000, `codec`
 60 000, `image` 35 000, `sqlite` 45 000, `certificate` 300 000, `stream`
-90 000) and half an hour each a week (`fuzz.yml`);
+90 000, `tail` 60 000, `times` 120 000, `tz` 200 000, `collate` 200 000)
+and half an hour each a week (`fuzz.yml`);
 [conventions.md](conventions.md#fuzzing) has how. `certificate` walks the
 certificate a PostgreSQL server shows to the hash its channel binding
 takes, and `stream` reads a primary's answer as a replica, an archiver
-and a backup read it. None reaches the cryptography above, a sealed
-file's or an archive's framing, JWT and JWKS reading, a webhook's
-headers, the SCRAM exchange or the rest of the PostgreSQL wire and
-`pgoutput`: SECURITY.md lists them as not fuzzed. The `json` target
+and a backup read it; `tail` and `times` a reopened primary's walk of its
+file and the times file beside it, and `tz` and `collate` the zone table
+and the collation chunks a page hands the browser module. None reaches
+the cryptography above, a sealed file's or an archive's framing, JWT and
+JWKS reading, a webhook's headers, the SCRAM exchange or the rest of the
+PostgreSQL wire and `pgoutput`: SECURITY.md lists them as not fuzzed. The `json` target
 reaches the parser a token's claims and a JWKS file are read with, and
 the `http` target the request a guard is asked of, not the guard. The
 `unsafe` code of the crates an app's or a page's pointers reach --

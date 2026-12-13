@@ -190,6 +190,34 @@ it: the 8 192 x 512 bit graph under 400 KiB goes from the base's trap to a
 graph built again, and over the bound to the record's bytes, and with the
 null pointer answered `true` it traps again.
 
+The module's own tests hold both of `bit_words`' refusals since
+(`web/fennec.test.js`, *a bit graph no allocator gives room for is built
+again in the module* and *a bit graph its memory cannot hold is built
+again in the module*). The module's image of a `vector<131072>
+@hnsw(cosine, m=4, ef_construction=16, ef_search=16, quant=bit)` field
+holding three documents is handed back ending in a graph record of the
+field's, as version 4 lays one out: one centre of zeros, then nodes --
+each a document, live, one level, no links, the count within the quarter
+of their bytes `restore_graph` holds it to -- each of whose codes is 2 049
+words. The first claims 2^17 nodes (770 kB of them, a 1.3 MB record),
+2 148 532 224 bytes of codes, past wasm32's `isize::MAX`: `bit_words`
+refuses them at `Layout::array`. The second claims 2^16 (377 kB, a 0.9 MB
+record), 1 074 266 112 bytes, under it, which only the allocator refuses,
+and only where the memory cannot grow so far: the module declares no
+maximum, so its memory grows to wasm32's 4 GiB unless its engine caps it,
+as a browser short of memory does. Node caps a whole process's
+(`--wasm-max-mem-pages`), so that test loads the image in a Node process
+of its own capped at 8 192 pages (512 MiB), handed over its stdin; the
+child first shows the cap taken -- a memory grown past it is refused --
+since a load under no cap is given the bytes and passes without reaching
+the arm. Each time the graph is built again from the documents and `near`
+finds each one. With the wasm arm of `try_reserve` turned back to
+`self.reserve(nodes, dim); true`, both loads trap (`the module stopped
+(unreachable)`); with `bit_words`' null check taken out, the first passes
+and the second traps (`memory access out of bounds`). The tests take 130
+and 150 ms, the second's mostly its process starting. #840's first push said the null pointer was past a
+test, the module's memory growing to 4 GiB; its review found Node's cap.
+
 ## Flat graph records
 
 **A graph record is laid out flat.** Versions 7, an image's, and 8, a

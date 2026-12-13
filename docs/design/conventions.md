@@ -633,7 +633,7 @@ reopened primary reads it: `Head::decode`, the newest entry from the
 hint, `read_slot`, each entry held to the bytes it names; the first byte
 says whether its head's CRC and its entries' checks are made anew,
 `times::resum`, so that a mutation reaches past them,
-[replication.md](replication.md#a-reopened-primarys-records)) and `tz`
+[replication.md](replication.md#a-reopened-primarys-records)), `tz`
 (the zone table `bucket(at, 1d, 'Europe/Berlin')` reads, which the browser
 module is handed by the page, `add_chunk`: `Table::parse`, a zone found by
 its name, and asked at the input's three times and both ends of an `i64`
@@ -644,9 +644,18 @@ hour's, an hour's, a day's, a week's, a month's and a year's bucket,
 zones' names and as a table of each zone alone, which a mutation reaches
 through, and Berlin's of one cut inside each part and altered where a
 count, a place, a rule or a time is read,
-[lookup-and-aggregates.md](lookup-and-aggregates.md#time-zones)). `make fuzz`
-lists them, `make fuzz TARGET=<name>` runs one; a new parser of untrusted
-bytes gets its target in the pull request that adds it, and
+[lookup-and-aggregates.md](lookup-and-aggregates.md#time-zones)) and
+`collate` (a chunk of `collate und`'s tables, which the browser module is
+handed by the page as it is the zone table, `add_chunk`: `Table::parse`,
+and asked what a comparison asks of it -- for each character of a text its
+entry, the elements of one that expands and the entry of the characters
+after it that sort as one with it, and the entries of each range's first
+and last code point, `collate::asked`; its seeds every chunk the build
+carries, whole with a text of its script, `tr`'s tailoring read as a chunk,
+and Cyrillic's, which holds every section, cut inside each and altered
+where a count, a word or a number is read, [text.md](text.md#collations)).
+`make fuzz` lists them, `make fuzz TARGET=<name>` runs one; a new parser of
+untrusted bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
 hold to the registry.
 
@@ -874,6 +883,8 @@ on a Mac beside the six's own smokes in the same run (19.8 s, where theirs
 took 13.2 to 29.5 s, 20.2 at the median), until CI's smoke says its own;
 `tz`'s, 200 000, likewise from the other ten's in one run at a load near 3
 (6.2 to 36.4 s, 16.7 at the median; its 200 000 took 19.6 s);
+`collate`'s, 200 000, beside `tz`'s in one build at a load near 2.5
+(16.7 s of CPU, `tz`'s 16.0; CI's runner gave `tz` 12.3 s at #837);
 `stream`'s from a plain build's CPU time beside
 `http`'s (3.9 s for 120 000 runs of each on a Mac), then measured under
 ASan on the pinned nightly once it adopted the images it accepts: 34.8 s
@@ -891,9 +902,9 @@ time, or a commit slowing every run ends at the job's timeout naming no
 target: `--smoke` caps each target at six minutes of CPU time
 (`SMOKE_CAP`, twelve times its 30 s on CI and three times the most a Mac
 under ASan spent, `http`'s 110 s; nine targets just under it end inside
-the job's 57 minutes with the build, and of the eleven there are, slowed
+the job's 57 minutes with the build, and of the twelve there are, slowed
 alike, `fennecql` meets its cap first, at 8.2 times its 44 s on CI, the
-eleven then 36 minutes at most: ci.yml's comment on the job), by a timer of the process's CPU
+twelve then 37 minutes at most: ci.yml's comment on the job), by a timer of the process's CPU
 time (`ITIMER_PROF`) set once, whose handler says the target and the run
 it reached and exits 4. A bound, never a pass; CPU time, which a machine
 others load lengthens less than the clock (`http` 375 s by the clock and
@@ -1029,9 +1040,9 @@ on each reading function where the module mixes reading with other work
 `adopt_in_turn`, `adopt_shares`, `adopt_index`, `frames_fit`, `payload`,
 `replay_noting`, `replay_mapped`, `read_fields_in`, `read_vector_into`;
 the engine's record readers, the named statements' and the history's
-decoders, the graph record's reader and a sparse vector's text, listed
-below). Each finding is resolved by what is true of it, never by a
-blanket allow:
+decoders, the graph record's reader, a sparse vector's text and the
+collation chunks' reader, listed below). Each finding is resolved by what
+is true of it, never by a blanket allow:
 
 - *Bounded.* A sum of values held below a limit a check before it set:
   the plain operator, the check and the bound said beside it, under an
@@ -1138,6 +1149,7 @@ once), by the module each fuzz target drives:
 | `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
 | `num.rs`, the numbers the JSON reader and the lexer find, and the floats every answer writes | `json`, `fennecql` | 136 | 131 bounded (`clinger`'s significant digits in a `usize`, its fraction held to 2^14 places; the writer's 36 by a float's widths), 5 rewritten; the digits' shift of the power 1 checked |
 | `tz.rs`, the zone table's reader and the clock worked out from it | `tz` (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
+| `collate.rs`, the chunks' reader: `uvarint` and `Table`'s `impl`, `parse` and the lookups | `collate` (the browser module's chunks, handed by the page) | 16 of 25 | 14 bounded, 1 checked (a word's sum), 1 rewritten (the zigzag, `codec::unzigzag`) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
@@ -1713,6 +1725,54 @@ it, the compiler laid the nine out, 137 instructions more natively.
 `check_reader` reads a byte at a time from a stream, its test where it
 refused an eleventh (-2 and +16 instructions).
 
+The browser module, built for size, keeps each loop a loop, and there the
+bound past 63 bits was a second test a byte that the tenth's leaves
+nothing to refuse: a tenth byte is refused or ends the varint, so no byte
+is read at a shift past 63. Under `cfg(target_family = "wasm")`
+`get_uvarint` and `head_at` are built without it, and the chunks' reader
+takes its shifts from `collate::shifts`, `(0..64).step_by(7)` natively and
+unbounded there (`iter::successors`, a counter once compiled): each loop
+asks the tenth's test alone, beside the byte's own end. The module, built
+by `make wasm` and measured as `site/build.py` measures it, is 878 154
+bytes against #838's 878 415 (-261), `gzip -9` 364 570 against 364 691
+(-121) and `brotli -q 11` 301 340 against 301 317 (+23, the layout's: the
+functions past the one that went are numbered anew, and `brotli -q 9` is
+-45, `zstd -19` -100); against main before the tenth's test, 878 223, 364
+377 and 301 136, it is -69, +193 and +204, the graph entry's refusal and
+the `bit` arena's among it. By function (`make size-report`'s names):
+`get_uvarint` 259 bytes to 230 (212 on main), `head_at` 485 to 468 (456),
+the chunks' table read, its reader inlined, 243 to 171 (222), and
+`StepBy<Range<i32>>::next`, 82 bytes it shared with `tz.rs`'s reader, gone,
+`tz::varint` taking it inlined, 205 to 145. The test build without the
+indexes is 642 107, 268 824 and 224 722 against main's 642 364, 268 799 and
+224 957, the one with no feature 580 801, 239 863 and 201 047 against 580
+864, 239 754 and 200 955. Of the shapes tried on the readers alone, built
+as the module is: the tenth's test asked on the varint's last byte and the
+bound kept, 298 bytes where the loop without the bound is 265 and the loop
+with both 293; nine bytes in a loop and the tenth after, 438, the nine laid
+out; for the chunks' reader `(0..).step_by(7)`, 159, and
+`(0..).map(|i| 7 * i)`, 170, where `successors` is 144. Natively nothing is compiled
+differently: fennec-core's release assembly (`cargo rustc -p fennec-core
+--release --lib --target <t> -- --emit asm`) is the base's byte for byte on
+aarch64-apple-darwin and x86_64-apple-darwin, `get_uvarint` 126 and 157
+instructions and `head_at` 190 and 270 as above, and the lines the
+module's panics carry are the base's (`shifts` past every function the
+module ships). The five tests above that read through these readers pass
+with each reader's module arm compiled natively -- the `cfg`s turned for a
+run, not kept -- and all five fail with the tenth's test then taken out,
+the arm's one bound. The module's own test runs `get_uvarint`'s arm
+(`web/fennec.test.js`, *a varint's tenth byte holds its 64th bit alone in
+the module*): an int whose zigzag's tenth byte is 1 reads as `i64::MAX`,
+and a tenth byte of 2 and one going on to an eleventh are refused; with the
+tenth's test taken out of the module, the 2 is read. A file of 200 000
+documents -- five ints, a text and a float each, an 11.5 MB image -- read in
+the module under Node 26, ten rounds after two, the two builds in turn:
+its load took 4.39 ms at the median against #838's 4.43 (4.30 to 4.65
+against 4.35 to 4.58), and a scan comparing the last int of each 15.85
+against 16.70 (15.75 to 16.37 against 16.67 to 17.58), a byte's test
+fewer 5% of the scan; two runs more, the first with the order turned,
+gave the scan 15.77 and 15.73 against 16.74 and 16.63, the load the same.
+
 A cast that truncates was surveyed in the modules the table above names
 (clippy 0.1.100's `cast_possible_truncation`, `cargo clippy -p fennec-core
 -p fennec-ql --lib --features fennec-core/statements -- -W
@@ -1736,6 +1796,8 @@ ship for 64-bit targets alone, where the cast keeps every bit:
 | `num.rs` | `json`, `fennecql` | 1 | 1 bounded, a power under 26 |
 | `json.rs`, `tz.rs`, `history.rs`, `sparse.rs`'s `parse`, fennec-ql's `lexer.rs`, `parser.rs`, `join.rs` | | 0 | -- |
 | fennec-http `http.rs`, `replication.rs`, `node_archive.rs`, `archive.rs`; fennec-import `sqlite.rs`; fennec-wire | `http`, `stream`, `sqlite` | 5, 3, 0 | 64-bit builds alone |
+| `synclog.rs`, the `<file>.sync` an open reads beside its file | (none: the log is the database's own) | 13 (and a `u32`'s) | 7 refused past a `usize`: `applied`'s copy of the file in memory -- its length, an entry's place and end, `in_memory`; 1 saturated (`lost_only`'s file past an entry); 5 bounded, the head's room three times, the print's 4 KiB and the log's own size; an entry's length a `u32`, whole in any `usize` |
+| fennec-ffi `jni.rs` | (an app's calls: armv7 Android's library) | 0 (3 of an `i32`) | none cuts: a `byte[]`'s length the VM gives, made 0 or more, under 2^31; `i32::MAX`; a test's stand-in VM |
 
 A length or count read as a varint goes through `codec::len_at!`: where a
 `usize` is narrower than a `u64`, `get_usize`, which refuses one past it
@@ -1804,11 +1866,95 @@ refusal's own function, made out of line: its `format!` in line took
 That is the path of a text the server does not keep parsed, past 1 KiB,
 which no workload of the perf gate's sends.
 
-Left: the collation chunks' reader is a parser of bytes the page hands the
-browser module, as the zone table is, and is neither fuzzed nor held to
-`arithmetic_side_effects`; its sum of a word and the difference read
-(`back + next()`) wraps in a release build to a word `u32::try_from`
-refuses, and panics in a test build. It is owed a target and the deny.
+The collation chunks' reader, a parser of bytes the page hands the
+browser module as it hands the zone table, which #837 left, is held now.
+`uvarint` and `Table`'s `impl` -- `parse` and the lookups that read
+places off a table, `range`, `contraction_at`, `search`, `contraction`,
+`more` -- deny the lint: 16 of `collate.rs`'s 25 findings, the other 9
+the comparator's, over code points and its own tables. 14 bounded: a
+place past the byte `get` found, the word `stride` back in `w`, a
+range's or a contraction's words under its count (every caller's test),
+a binary search's halves, and an entry's or an expansion's place -- a
+32-bit target's `w` under 2^30 words, an entry's `at` under 2^31 without
+`UNIFORM`, a code point's distance from its range's start under 2^21. 1
+rewritten: the zigzag, `codec::unzigzag`, the same instructions. 1
+checked: a word is the one a record back plus the difference read, and a
+difference near `i64::MAX` took that sum past an `i64` -- a panic in a
+test build, and in a release build a wrap below 0 that `u32::try_from`
+then refused. It is `checked_add`, refused as a word past a `u32` is
+(`a_word_s_difference_past_an_i64_is_refused`, a difference of
+`i64::MAX` from a word of 5, which panics with the sum unchecked). Its
+fuzz target, `collate`, came with it ([fuzzing](#fuzzing)): a chunk read
+as `add_chunk` reads one and asked what a comparison asks of it, through
+`collate::asked`, built for the fuzzer alone as `tz::asked` is; a seed of
+Cyrillic's with its second range's first difference `i64::MAX` reaches
+the sum, and with the sum unchecked the target's plain run of its seeds
+panics at the 25th. Eleven minutes of it under ASan on the Makefile's
+`FUZZ_NIGHTLY` (`fennec-fuzz run collate --seconds 660`, on a Mac beside
+builds and tests at a load of 2 to 3.3: 7 024 840 runs, 344 inputs kept,
+1 502 edges) found nothing. The check is `parse`'s alone, once a word as a
+chunk is read: 1 instruction more on aarch64 and 4 on x86_64 (`adds` and
+the overflow's flag beside the `u32`'s test), every other function of
+fennec-core's release assembly the base's (`cargo rustc -p fennec-core
+--release --lib --features statements --target <t> -- --emit asm`,
+labels blanked, compared by function). The browser module (`cargo build
+-p fennec-wasm --target wasm32-unknown-unknown --profile wasm`) is
+878 432 bytes against the base's 878 415, +17, `gzip -9` +4 and `brotli
+-q 11` +183, which the layout alone moves by a few hundred.
+
+The sync log (`synclog.rs`), read beside its file by every open that
+writes it (`recover`) and every reader that writes nothing (`applied`:
+`open_read_only`, `fennec verify`), was not in that survey: a file the
+database writes for itself, but one a crash tears and anyone who can
+write its directory can put there. Of its 14 casts, 13 are of a `u64`
+(the table's row); the entry's length is a `u32`, whole in any `usize`.
+Linux and Android keep the log (`ENABLED`), so armv7 Android's native
+library reads it with a 32-bit `usize`, and two readers cut there.
+`lost_only`, which asks under another device than the header's whether
+the file holds only the log's bytes or zeros, compared each entry on the
+file's length past it as a `usize`: a file 4 GiB and 5 bytes past an
+entry compared 5 bytes, and a log another writer had moved on from was
+taken as the file's. It is `codec::saturated` now, the entry's length
+where the file's passes a `usize`. `applied` holds the file in memory
+with the log put back, and kept the low bits of the file's length and of
+an entry's place and end: a copy of the file's first bytes, an entry past
+4 GiB written over its start, handed to the reader as the file. Each is
+refused past a `usize` (`in_memory`, `io::ErrorKind::FileTooLarge`): a
+32-bit process holds no copy that long, and reads no such file where no
+log names it either. Not the walk's end, as at a torn entry: the copy
+would lack what the next open that writes puts back (`recover`, whose
+places are the file's own, never a `usize`). A knob of the test build's
+(`HELD`) holds each place to its refusal at a few bytes
+(`a_copy_past_a_usize_is_refused`): with the entry's end or the file's
+length cast again, the copy is answered. Between 2 and 4 GiB a 32-bit
+copy is past `isize::MAX` and its allocation panics, as it did, rather
+than cut; refusing it too wants `try_reserve`, which a 64-bit build would
+pay for, and is left. The rest are bounded: the header's room (`HEAD`)
+three times, the print's 4 KiB (`fingerprint`) and the log's own size
+(`SyncLog::open`). The header's `base` is held to the file's length by
+`names` before any of them. The entry's sum with its head (`ENTRY_HEAD +
+len`, not a cast) passes a 32-bit `usize` from a length of 2^32 - 32: a
+release build's wrap to an end before its start `get` refused, but a
+build with overflow checks panicked. It is `checked_add`, the walk's end
+there on every profile, as at a torn entry; `log.get(ENTRY_HEAD..)` and
+then `get(..len)`, which adds nothing, laid `applied` out anew on x86_64,
+18 instructions longer. fennec-core's release assembly is the base's in
+every function of the log, on aarch64 and on x86_64: a 64-bit target's
+`usize::try_from` of a `u64` cannot fail, `in_memory` is `as usize`
+there, and the sum of a `u32` and 32 cannot pass a `usize`.
+
+fennec-ffi's `jni.rs` has 3 casts, none of a `u64` and none that cuts on
+armv7: the length of a `byte[]` the VM hands a call, a `jsize` made 0 or
+more before the cast (`.max(0)`), under 2^31; `MOST`, `i32::MAX`; and a
+test's stand-in VM, natively. A length the other way, to the VM, is
+`array_len`'s, refused past an `int` since 1.0's review. clippy's
+`cast_possible_truncation` for armv7 (`cargo clippy -p fennec-ffi
+--features jni --lib --target armv7-linux-androideabi -- -W
+clippy::cast_possible_truncation`) names none of them, and of the sync
+log's the five bounded alone; its three other findings there narrow no
+length read off bytes (a first generation's nanoseconds to a `u64`, an
+entry's length written as a `u32` under `ENTRY_MAX`, a refusal's code to
+a byte).
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 was to be the next step: a panic where a wrap would have gone on, caught
