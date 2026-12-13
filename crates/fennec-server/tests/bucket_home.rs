@@ -517,11 +517,14 @@ fn writes_outrunning_the_bucket_go_as_an_image() {
     });
     // A segment's put held while a put's worth (16 MiB) waits behind it
     // and 24 MiB more pass the ring's one: the stream backs up past what
-    // the ring keeps.
+    // the ring keeps. Four rows written over and over, so the image sent
+    // in their place is of four rows, not of the 40 MiB: put in a debug
+    // build's time, under load.
     let text = "x".repeat(64 << 10);
     let last = 640;
-    for id in 1..=last {
-        let (status, body) = c.query(&format!("insert t {{id: {id}, n: {id}, s: '{text}'}}"), &[]);
+    for n in 1..=last {
+        let id = n % 4 + 1;
+        let (status, body) = c.query(&format!("put t {{id: {id}, n: {n}, s: '{text}'}}"), &[]);
         assert_eq!(status, 200, "{body}");
     }
     assert!(held.reached(1, SPARE), "no segment's put was begun");
@@ -529,17 +532,23 @@ fn writes_outrunning_the_bucket_go_as_an_image() {
     held.open();
     assert!(
         a.logged("the writes outran the bucket", SPARE),
-        "the stream behind the ring was not put as an image"
+        "the stream behind the ring was not put as an image: {}",
+        a.log.lock().unwrap()
     );
-    assert_eq!(c.insert(last + 1), 200);
+    assert_eq!(c.insert(10), 200);
     let want = c.metric("fennec_change_sequence").unwrap();
     until(SPARE, "the bucket at the database's change", || {
         c.metric("fennec_archive_change").unwrap() >= want
     });
     let b = home(&s, &file("bh-outrun", "b"), "AKIDB");
-    let (status, body) = Client::of(&b).query("get t count", &[]);
+    let mut b = Client::of(&b);
+    assert_eq!(
+        b.ids(&[]).expect("the next server's rows"),
+        [1, 2, 3, 4, 10]
+    );
+    let (status, body) = b.query("get t where id = 1", &[]);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(column(&body, "count"), vec![(last + 1).to_string()]);
+    assert_eq!(column(&body, "n"), vec![last.to_string()]);
 }
 
 /// The candidate dies after the holder handed over -- its claim never
