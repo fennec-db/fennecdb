@@ -1723,8 +1723,17 @@ fn main() {
                 .map_err(|e| format!("could not start the stdin thread: {e}"))?;
         }
 
+        if let Some(m) = mirror {
+            let table = m.table.clone();
+            fennec_server::mirror::start(m, Arc::clone(&shared))
+                .map_err(|e| format!("could not start the follower: {e}"))?;
+            fennec_http::log!("following: {table}");
+        }
+
         // `--archive-to`: the file's own stream archived, from before the
-        // listener answers, so the archive holds every write it takes.
+        // listener answers, so the archive holds every write it takes; after
+        // the mirror, whose shutdown hook then runs first: a batch it lands
+        // as its follower stops is in what the archive's waits for.
         if let Some(to) = archive {
             let shown = to.dir.display().to_string();
             let feed = feed
@@ -1733,13 +1742,6 @@ fn main() {
             fennec_server::archive_self::start(to, Arc::clone(&shared), feed)
                 .map_err(|e| format!("could not archive into {shown}: {e}"))?;
             fennec_http::log!("archiving: into {shown}");
-        }
-
-        if let Some(m) = mirror {
-            let table = m.table.clone();
-            fennec_server::mirror::start(m, Arc::clone(&shared))
-                .map_err(|e| format!("could not start the follower: {e}"))?;
-            fennec_http::log!("following: {table}");
         }
 
         // `--metrics`: /_metrics alone on a listener of its own, readable
