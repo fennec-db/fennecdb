@@ -370,6 +370,25 @@ usage: fennec-server [options]
                             data capture), as many as --replication-buffer
                             holds, with no replicas. With --replication-token
                             it is on already
+      --archive-to <dir>    archive this file's writes into <dir> as
+                            `fennec archive` does -- images and the writes
+                            after them, with when each was made, for
+                            `fennec restore` to any moment -- from the stream
+                            a replica gets, over a loopback pair: no token,
+                            no listener, no second process. Best on another
+                            disk. A write is answered whatever the archive
+                            does; at a shutdown the archive takes the last
+                            synced writes and syncs. Needs --file, refuses
+                            --sync off
+      --archive-image-every <dur>  the longest between two images of the
+                            live database once writes came after the last
+                            (90s, 30m, 6h, 7d); one comes sooner once the
+                            writes since outweigh it  default: 24h
+      --archive-keep <dur>  let go of what no restore within it needs, as
+                            `fennec archive --keep`  default: keep all
+      --archive-key-file <path>  seal the archive with the key `fennec key`
+                            wrote; `fennec restore --key-file` opens it.
+                            Also read from FENNEC_KEY_FILE
 
       --follow <url>        mirror a table of the PostgreSQL server at
                             postgres://user@host/db into --file, and serve it:
@@ -630,6 +649,12 @@ fn main() {
     let mut jwt_secret_file: Option<String> = None;
     let mut policy_path: Option<String> = None;
     let mut tls_ca: Option<String> = None;
+    // `--archive-to` and the flags beside it: its key read once root is
+    // dropped, as every file a flag names.
+    let mut archive_to: Option<String> = None;
+    let mut archive_image_every: Option<Duration> = None;
+    let mut archive_keep: Option<Duration> = None;
+    let mut archive_key_file: Option<String> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut metrics: Option<String> = None;
@@ -919,6 +944,20 @@ fn main() {
             }
             "--promote" => promote = true,
             "--cdc" => cdc = true,
+            "--archive-to" => archive_to = Some(next(&mut i, "--archive-to")),
+            flag @ ("--archive-image-every" | "--archive-keep") => {
+                let v = next(&mut i, flag);
+                let d = fennec_server::archive_self::duration(&v).unwrap_or_else(|| {
+                    fail(&format!(
+                        "{flag} expects a duration like 24h or 7d, got `{v}`"
+                    ))
+                });
+                match flag {
+                    "--archive-image-every" => archive_image_every = Some(d),
+                    _ => archive_keep = Some(d),
+                }
+            }
+            "--archive-key-file" => archive_key_file = Some(next(&mut i, "--archive-key-file")),
             "--replication-buffer" => {
                 let v = next(&mut i, "--replication-buffer");
                 let mib: usize = v.parse().unwrap_or_else(|_| {
@@ -1241,6 +1280,57 @@ fn main() {
     if lease && dir.is_none() {
         fail("--lease is a tenant node's, whose router grants it: give --dir");
     }
+    // `--archive-to`: one file's own stream into a directory, refused with
+    // the flags before anything is opened or made.
+    match &archive_to {
+        None => {
+            let beside = [
+                ("--archive-image-every", archive_image_every.is_some()),
+                ("--archive-keep", archive_keep.is_some()),
+                ("--archive-key-file", archive_key_file.is_some()),
+            ];
+            if let Some((flag, _)) = beside.iter().find(|(_, given)| *given) {
+                fail(&format!("{flag} belongs to --archive-to <dir>"));
+            }
+        }
+        Some(to) if to.is_empty() => fail("--archive-to is empty: give the archive's directory"),
+        Some(to) if to.starts_with("s3://") => {
+            fail("--archive-to takes a directory: this version archives into no bucket (s3://)")
+        }
+        Some(_) if dir.is_some() => fail(
+            "--archive-to archives one file's stream: a --dir node's tenants are archived by \
+             `fennec archive --tenants <node> <root-dir>`",
+        ),
+        Some(_) if file.is_none() => fail("--archive-to archives a file's writes: give --file"),
+        Some(_) if sync == SyncPolicy::Off => fail(
+            "--sync off puts nothing on disk before shutdown, and an archive is sent only what \
+             is on disk: use --sync always or --sync <ms>",
+        ),
+        Some(_) => {}
+    }
+    // Its key, read as the user the server runs as: `--archive-key-file`,
+    // or `FENNEC_KEY_FILE` as `fennec archive` reads it. An empty one is
+    // refused, never taken for none, which writes the archive in the clear.
+    let archive_key = archive_to.as_ref().and_then(|_| {
+        let path = archive_key_file
+            .clone()
+            .or_else(|| std::env::var("FENNEC_KEY_FILE").ok())?;
+        if path.is_empty() {
+            fail(
+                "the key file is empty (--archive-key-file or FENNEC_KEY_FILE): name the key, \
+                 or leave both out for an archive in the clear",
+            );
+        }
+        not_stdin("--archive-key-file", &path);
+        let key = fennec_http::seal::Key::from_file(std::path::Path::new(&path));
+        Some(key.unwrap_or_else(|e| fail(&format!("--archive-key-file {path}: {e}"))))
+    });
+    let archive = archive_to.map(|to| fennec_server::archive_self::ArchiveTo {
+        dir: to.into(),
+        key: archive_key,
+        image_every: archive_image_every.unwrap_or(fennec_server::archive_self::IMAGE_EVERY),
+        keep: archive_keep,
+    });
     // A terminal ends only at Ctrl-D, and a server reading one from the
     // background is stopped whole by SIGTTIN, `<file>.lock` held: the stuck
     // server the flag is there to prevent.
@@ -1473,7 +1563,7 @@ fn main() {
     let mut feed = None;
     let mut db = match &file {
         Some(path) => {
-            let opened = if replicating || cdc {
+            let opened = if replicating || cdc || archive.is_some() {
                 replication::open_serving(path, replication_buffer, mmap).map(|(db, f)| {
                     feed = Some(f);
                     db
@@ -1554,11 +1644,14 @@ fn main() {
     }
 
     if let Some(path) = &file {
+        // A history of its own for a file whose stream an archive follows,
+        // as for one replicas do: on the root's, which proves nothing past
+        // change 0, every stream after the first began with an image.
         if let Err(e) = replication::settle_history(
             &mut db,
             path,
             ("a replica's file", "writes"),
-            replicating,
+            replicating || archive.is_some(),
             replica_of.is_some(),
             promote,
         ) {
@@ -1628,6 +1721,18 @@ fn main() {
         if stdin_close {
             durability::exit_on_stdin_close()
                 .map_err(|e| format!("could not start the stdin thread: {e}"))?;
+        }
+
+        // `--archive-to`: the file's own stream archived, from before the
+        // listener answers, so the archive holds every write it takes.
+        if let Some(to) = archive {
+            let shown = to.dir.display().to_string();
+            let feed = feed
+                .clone()
+                .ok_or("--archive-to opens its file with a feed")?;
+            fennec_server::archive_self::start(to, Arc::clone(&shared), feed)
+                .map_err(|e| format!("could not archive into {shown}: {e}"))?;
+            fennec_http::log!("archiving: into {shown}");
         }
 
         if let Some(m) = mirror {

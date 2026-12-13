@@ -2,6 +2,10 @@
  "commands": {
   "fennec-server": {
    "--admin-token": "value",
+   "--archive-image-every": "value",
+   "--archive-keep": "value",
+   "--archive-key-file": "value",
+   "--archive-to": "value",
    "--audit": "value",
    "--auth-delay": "value",
    "--auto-compact": "value",
