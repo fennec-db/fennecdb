@@ -147,7 +147,7 @@ the generation that put it (`names::Name`), a segment whole, never
 appended. The holder of generation `g` holds its claim `gen/<g>` and
 renews by creating the next slot under `lease/<g>/`; a candidate takes the
 slot after the newest it saw only once 1.1 leases passed on its own boot
-clock (`lease::Moment`), and a slot taken for `g + 1` ends `g` for any
+clock (`lease::Moment`) since the answer that showed it, and a slot taken for `g + 1` ends `g` for any
 candidate (`fence::Watch`). No claim and no `.start` is ever deleted, nor
 a slot of a generation that may live (`prune::prune`): a deleted
 create-only key takes a new create, which a candidate working from an old
@@ -161,7 +161,9 @@ only up to where the next began (`read::View::range`), a rollup only
 wholly inside it; every key and record it reads is parsed strictly
 (`names`, `records`, fuzzed as `bucket_names` and `bucket_records`), every
 object held to its listed size and its range before it is placed
-(`read::checked`), its local name made from its numbers. Above 16 MiB a
+(`read::checked`), its local name made from its numbers, read back whole
+within `read::CHECKING`, a segment past one PUT's writes only once its
+first write's head accounts for it (`read::one_write`). Above 16 MiB a
 store keeps no sum: an image takes a time no earlier call named, a large
 segment is judged by its bytes read back (`writer`). The transitions are
 pure and tested inline (`fence::Lease`, `Watch`, `Lag`), the guarantees

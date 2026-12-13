@@ -3081,7 +3081,13 @@ the newest slot by a listing of one key, polls the next slot and
 `gen/<g>.end`, and once 33 s -- 1.1 leases, the clocks' margin, as the
 router's lease waits a tenth beyond a node's -- passed on its own boot
 clock since it first saw that slot as the newest, creates the next itself,
-for `g + 1` (`fence::Watch`). Created: the holder's lease ended before, and
+for `g + 1` (`fence::Watch`). It first saw the slot when the answer
+showing it came, never when it asked: the holder may send the slot while
+the look is on its way -- a client retrying for up to two minutes, R2's
+reads slow by seconds -- and a wait dated from before that send ends
+inside the lease it bought. Dated so, a candidate cut off for 250 ms of a
+300 ms lease took the line while the holder's lease ran, both fences open
+(`a_slot_is_dated_from_when_it_was_seen`, #848's review). Created: the holder's lease ended before, and
 its next renewal meets the slot and learns it lost the line. Refused: the
 candidate reads the slot -- the holder's, it watches on from it; one taken
 for `g + 1` by another candidate, it claims `g + 1` at once, since a slot
@@ -3117,7 +3123,9 @@ live holder; read as won, two writers would hold one generation.
 
 *The fence's end.* The server's fence closes writes at the earlier of the
 lease's end and the lag bound, unmarked reads at the lease's end, and both
-once a want is seen (`Fence::writes_open`, `reads_open`). The lag bound: a
+once a want is seen (`Fence::writes_open`, `reads_open`); they open at the
+claim, before `.start` is put, so its server admits writes only once
+`LineWriter::begin` has put it. The lag bound: a
 tick each tenth of a renewal notes the newest change the database landed
 and the moment, beside the last change a segment's put returned with; the
 lag's end is the oldest note still unput plus 30 s, or 30 s from the tick
@@ -3144,15 +3152,37 @@ crossing the next start was put by a holder passed over, its segments
 serving -- chained from the image's change, a rollup where one covers the
 change wanted, the segments listed only after the last rollup of the chain
 (`read::select`); a change missing with writes kept after it is a gap,
-refused by the change. Each object is fetched, 32 at a time, into the
-scratch directory under its directory name (`read::fetch`), held to the
-size its listing said, and a segment or rollup to its range before it is
-placed: its seal opened and bound to the line and its first change, every
-record whole and summed by the directory's reader (`archive::segment_span`
-over `entries`), its last change the one its key or the next object kept
-says (`read::checked`). Then the directory code restores it
+refused by the change. A size a listing says is held before a byte is
+read: a rollup to one PUT's writes and its seal's overhead (the writer
+rolls no write past it up), `began` to a time's 32 digits, any segment to
+a write of 4 GiB (`read::sized`). Each object is fetched, 32 at a time,
+into the scratch directory, streamed to disk at `<name>.part`
+(`read::fetch`), held to the size its listing said, and a segment or
+rollup to its range before it is placed under its directory name: its
+seal opened and bound to the line and its first change, every record
+whole and summed by the directory's reader (`archive::segment_span` over
+`entries`), its last change the one its key or the next object kept says
+(`read::checked`). A segment past one PUT's writes is one write's alone,
+as the writer puts one: its first bytes -- the seal's head and two frames
+-- are held as they come to a first write whose bytes account for the
+object (`read::one_write`, `archive::one_write_len`), and refused there,
+nothing past them written; so is the newest segment a holder reads the
+line's end from (`read::line_end`). The checks read each object back whole,
+and its plain copy beside it where the line is sealed, within 64 MiB
+together (`read::CHECKING`), one write's segment past it alone, as the
+directory's restore after them holds it: checked as each fetch landed,
+80 MiB of sealed writes in rollups of 14 MiB held 174.1 MB at once, a
+day's 144 rollups a gibibyte; within the budget 65.0 MB
+(`message_peak.rs`'s `a_restore_from_a_bucket_checks_what_it_fetched_within_its_budget`,
+#848's review). Then the directory code restores it
 (`Archive::restore_begun`, each object let go of once applied: on a disk
-that is memory the restore holds the image twice at most). Every number a
+that is memory the restore holds the image twice at most). A restore goes
+on with the segments put since (`Archive::restore_on`): a change missing
+before the stop it is given is a gap, refused by the change, whether at
+its first segment or after others applied, and so is a damaged segment;
+what was applied stays, `Restoring::at` saying where the file stands, a
+record cut short by a failed write taken back, and the next call goes on
+from there. Every number a
 key or an object hands the reader is checked
 (`#![deny(clippy::arithmetic_side_effects)]` on `names`, `records` and
 `read`): a rollup a hostile bucket named as ending at the counter's end
@@ -3237,11 +3267,17 @@ reading; a write timed before the line's latest), `handed_over_takes_back`
 (the line never taken back), `taken_slot_lets_any_claim` (a taken slot
 ending nothing), `restore_reads_rollups` (a day of one-second segments
 restored from 143 rollups and the segments after them; rollups passed
-over), `hostile_bucket` (an object not held to its range or its size), and
+over), `hostile_bucket` (an object not held to its range or its size; a
+rollup past a PUT's writes or a `began` past a time's digits fetched; a
+segment past a PUT's writes read on past a head showing more, the newest
+one too), `a_slot_is_dated_from_when_it_was_seen` (a slot dated from
+before the look that saw it),
 `an_image_sent_again_takes_a_key_of_its_own` (an image resent under its
 key; a large segment not judged by its bytes), and
-`a_restore_goes_on_with_the_segments_put_since` (a gap gone on past;
-objects kept once applied). The transitions are pure, tested inline with
+`a_restore_goes_on_with_the_segments_put_since` (a gap gone on past, at
+the first segment or after one applied before a stop; objects kept once
+applied; where the file stands noted only once a refusal part way was
+answered). The transitions are pure, tested inline with
 moments made from milliseconds (`fence::tests`). Under load -- `docker
 run --cpus=3` beside three busy loops -- the whole suite passed twenty runs
 of twenty, once `late_delete_finds_nothing_needed` waited for the live
