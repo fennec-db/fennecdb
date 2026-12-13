@@ -7577,7 +7577,8 @@ mod tests {
     /// no socket and no clock but the test's: the primary's writes through
     /// `Tee::new` into its feed, the stream's turns over the feed, the
     /// copy's hello and writes through its steps -- the shape a simulation
-    /// drives them in. The turn says where the disk stands once it has
+    /// drives them in. A turn that finds nothing to send has a stream that
+    /// lagged waited for again; it says where the disk stands once it has
     /// waited with nothing to send, and after a `W` only once `ALIVE` has
     /// passed by its clock with the disk ahead (`Turns::told`).
     #[test]
@@ -7613,6 +7614,14 @@ mod tests {
         assert!(!force);
         turns.wrote(&feed, last);
         assert!(feed.sent_by(last, false), "the stream sent what it wrote");
+        // Late for a write, it lags: no durable write waits for it until a
+        // turn finds it has sent every write on disk (`Feed::sent`'s
+        // `caught_up`, the one mark that lets it be waited for again).
+        assert!(feed.sent_by(last + 1, true), "late, it is let lag");
+        assert!(
+            feed.sent_by(last + 1, false),
+            "lagging, it is not waited for"
+        );
 
         // Nothing more on disk: it waits, then says where the disk stands.
         assert!(matches!(
@@ -7628,6 +7637,10 @@ mod tests {
 
         // Behind its disk after a `W`, it says so once `ALIVE` has passed.
         durably(&mut p, "put c {x: 2}");
+        assert!(
+            !feed.sent_by(p.change_seq(), false),
+            "caught up since it lagged, it is waited for again"
+        );
         let Turn::Writes { last, .. } = turns.turn(&feed, &clocks, never) else {
             panic!("the next write");
         };
@@ -7655,8 +7668,9 @@ mod tests {
     }
 
     /// A copy's steps refuse what is not theirs, and change nothing: a hello
-    /// of another lineage than the copy was told, and a first write that is
-    /// not the next, which asks for an image.
+    /// of another lineage than the copy was told, one to a copy that moved
+    /// since it asked, and a first write that is not the next, which asks
+    /// for an image.
     #[test]
     fn a_copys_steps_refuse_another_lineage_and_a_write_out_of_turn() {
         let (mut p, feed) = teed();
@@ -7675,6 +7689,9 @@ mod tests {
         assert!(copy.read().unwrap().history().lineage != p.history().lineage);
 
         f.expect_lineage(Some(theirs));
+        assert!(f
+            .took_hello(hello_of(&p, &feed, 0), 1, &clocks)
+            .is_err_and(|e| e.to_string().contains("moved while")));
         f.took_hello(hello_of(&p, &feed, 0), 0, &clocks).unwrap();
         let mut force = false;
         let e = f
