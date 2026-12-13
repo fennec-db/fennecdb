@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use crate::codec::{decode_str, encode_str, get_uvarint, put_uvarint};
+use crate::codec::{decode_str, encode_str, get_uvarint, len_at, put_uvarint};
 #[cfg(feature = "statements")]
 use crate::codec::{unzigzag, zigzag};
 use crate::error::{Error, Result};
@@ -557,7 +557,7 @@ pub(super) fn decode(body: &[u8]) -> Result<Record> {
         p += 8;
     }
     let name = decode_str(body, &mut p)?;
-    let n = get_uvarint(body, &mut p)? as usize;
+    let n = len_at!(body, &mut p);
     let mut depends = Vec::with_capacity(n.min(body.len()));
     for _ in 0..n {
         depends.push(decode_str(body, &mut p)?);

@@ -2833,7 +2833,7 @@ impl Store {
         {
             pos += 1;
         }
-        let n = crate::codec::get_uvarint(buf, &mut pos)? as usize;
+        let n = crate::codec::len_at!(buf, &mut pos);
         // Its bytes counted without overflowing, as the codec counts them
         // (`codec::decode_value`): `n * 4` of a count near 2^62 overflowed
         // -- in a release build it wrapped to a few bytes, and the reserve
@@ -2899,7 +2899,7 @@ impl Store {
                 pos += 1;
             }
             let id = get_uvarint(bytes, &mut pos)?;
-            let len = get_uvarint(bytes, &mut pos)? as usize;
+            let len = len_at!(bytes, &mut pos);
             // Held to what is left rather than added: a length near 2^64
             // wrapped `pos + len` past the test, and the frame was sliced
             // backwards (the fuzzer's `image` target found it). `pos` is at
@@ -3045,7 +3045,7 @@ impl Store {
                 pos += 1;
             }
             let id = get_uvarint(bytes, &mut pos)?;
-            let plen = get_uvarint(bytes, &mut pos)? as usize;
+            let plen = len_at!(bytes, &mut pos);
             // Held to what is left, as in `replay_noting`.
             #[allow(clippy::arithmetic_side_effects)]
             if plen > bytes.len() - pos {

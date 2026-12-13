@@ -240,6 +240,48 @@ pub fn get_usize(buf: &[u8], pos: &mut usize) -> Result<usize> {
     get_within(buf, pos, usize::MAX as u64).map(|n| n as usize)
 }
 
+/// A length or a count of what follows, as [`put_uvarint`] wrote it, read
+/// whole into a `usize` or the bytes refused, `?` the caller's (with `ok`,
+/// `.ok()?`): where a `usize` is narrower than a `u64`, [`get_usize`];
+/// `as usize` kept a 32-bit build's low bits, a text of 2^32 + 3 bytes its
+/// first 3 and the bytes after them read as the values that follow -- a
+/// value the 64-bit builds refuse, read as another by the browser module
+/// and armv7's native library. There every site calls `get_usize` where it
+/// called `get_uvarint`, and its test is in the module once. In a 64-bit
+/// build it is `get_uvarint(..)? as usize` as written, every bit kept:
+/// `get_usize` inlined there, its `Result` handed on, moved the callers'
+/// stack slots and laid their error paths out anew, and a graph's restore
+/// inlined into `load_from` took 48 instructions more (aarch64); as a block
+/// with a `let` in each build, `Schema::decode` took a stack slot more.
+#[cfg(target_pointer_width = "64")]
+macro_rules! len_at {
+    ($buf:expr, $pos:expr) => {
+        ($crate::codec::get_uvarint($buf, $pos)? as usize)
+    };
+    ($buf:expr, $pos:expr, ok) => {
+        ($crate::codec::get_uvarint($buf, $pos).ok()? as usize)
+    };
+}
+#[cfg(not(target_pointer_width = "64"))]
+macro_rules! len_at {
+    ($buf:expr, $pos:expr) => {
+        $crate::codec::get_usize($buf, $pos)?
+    };
+    ($buf:expr, $pos:expr, ok) => {
+        $crate::codec::get_usize($buf, $pos).ok()?
+    };
+}
+pub(crate) use len_at;
+
+/// A length or a place read off the bytes as a `usize`, `usize::MAX` where
+/// it holds more: summed saturating or held to the bytes after it, as every
+/// caller does, it is refused as one past the end is, where `as usize` kept
+/// a 32-bit build's low bits. A 64-bit build's code is `as usize`'s.
+#[inline(always)]
+pub(crate) fn saturated(n: u64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
 /// [`get_uvarint`] held to `most`, the widest a target's `usize` holds, so
 /// a test reads it at a wasm32 build's width natively. Refused as a varint
 /// past 64 bits is, the one string: its own was 48 bytes of the module.
@@ -542,7 +584,7 @@ fn decode_at(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
         }
         TAG_GEO => decode_point(buf, pos, depth),
         TAG_TEXT => {
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             let raw = take(buf, pos, n)?;
             Ok(Value::Text(
                 std::str::from_utf8(raw)
@@ -551,7 +593,7 @@ fn decode_at(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
             ))
         }
         TAG_BYTES => {
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             Ok(Value::Bytes(take(buf, pos, n)?.to_vec()))
         }
         // A count of items is multiplied saturating, which `take` refuses as
@@ -561,11 +603,11 @@ fn decode_at(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
         // for its whole `Vec` -- capacity overflow, a panic -- before any
         // byte was looked for.
         TAG_VECTOR => {
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             Ok(Value::Vector(f32s(take(buf, pos, n.saturating_mul(4))?)))
         }
         TAG_VECTOR_F16 => {
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             let raw = take(buf, pos, n.saturating_mul(2))?;
             let mut v = Vec::with_capacity(n);
             for chunk in raw.as_chunks::<2>().0 {
@@ -579,7 +621,7 @@ fn decode_at(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
             // The dimension and each step are `u32`s as written, read whole
             // or refused: `as u32` read a dimension of 2^32 + 16 as 16.
             let dim = get_within(buf, pos, u32::MAX as u64)? as u32;
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             let mut entries = Vec::with_capacity(n.min(1 << 16));
             let mut at = 0u32;
             for _ in 0..n {
@@ -613,7 +655,7 @@ fn decode_list(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
     if depth >= MAX_DEPTH {
         return Err(too_deep());
     }
-    let n = get_uvarint(buf, pos)? as usize;
+    let n = len_at!(buf, pos);
     let mut items = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
         // Under MAX_DEPTH, tested above.
@@ -648,7 +690,7 @@ fn decode_object(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Value> {
     if depth >= MAX_DEPTH {
         return Err(too_deep());
     }
-    let n = get_uvarint(buf, pos)? as usize;
+    let n = len_at!(buf, pos);
     let mut members = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
         let k = decode_str(buf, pos)?;
@@ -754,17 +796,17 @@ fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<
             Ok(())
         }
         TAG_TEXT | TAG_BYTES => {
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             take(buf, pos, n)?;
             Ok(())
         }
         TAG_VECTOR => {
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             take(buf, pos, n.saturating_mul(4))?;
             Ok(())
         }
         TAG_VECTOR_F16 => {
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             take(buf, pos, n.saturating_mul(2))?;
             Ok(())
         }
@@ -786,7 +828,7 @@ fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<
             }
             let n = get_uvarint(buf, pos)?;
             for _ in 0..n {
-                let k = get_uvarint(buf, pos)? as usize;
+                let k = len_at!(buf, pos);
                 take(buf, pos, k)?;
                 // Under MAX_DEPTH, tested above.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -796,7 +838,7 @@ fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<
         }
         TAG_SPARSE => {
             get_uvarint(buf, pos)?;
-            let n = get_uvarint(buf, pos)? as usize;
+            let n = len_at!(buf, pos);
             for _ in 0..n {
                 get_uvarint(buf, pos)?;
             }
@@ -835,7 +877,7 @@ pub fn decode_path_into(buf: &[u8], mut at: usize, keys: &str, slot: &mut Value)
         let n = get_uvarint(buf, &mut at)?;
         let mut found = false;
         for _ in 0..n {
-            let len = get_uvarint(buf, &mut at)? as usize;
+            let len = len_at!(buf, &mut at);
             let key = take(buf, &mut at, len)?;
             match key.cmp(k.as_bytes()) {
                 std::cmp::Ordering::Less => skip_at(buf, &mut at, depth)?,
@@ -975,7 +1017,7 @@ pub fn encode_str(out: &mut Vec<u8>, s: &str) {
 /// The text at `pos`, a text's tag already read, into `s` in place of what
 /// it held.
 pub fn decode_text_into(buf: &[u8], pos: &mut usize, s: &mut String) -> Result<()> {
-    let n = get_uvarint(buf, pos)? as usize;
+    let n = len_at!(buf, pos);
     let raw = take(buf, pos, n)?;
     s.clear();
     s.push_str(std::str::from_utf8(raw).map_err(|_| Error::Corrupt("invalid utf8".into()))?);
@@ -985,13 +1027,13 @@ pub fn decode_text_into(buf: &[u8], pos: &mut usize, s: &mut String) -> Result<(
 /// A text's bytes where they lie, its tag already read: what a row written
 /// out as JSON escapes with no `String` of its own.
 pub fn text_at<'a>(buf: &'a [u8], pos: &mut usize) -> Result<&'a str> {
-    let n = get_uvarint(buf, pos)? as usize;
+    let n = len_at!(buf, pos);
     let raw = take(buf, pos, n)?;
     std::str::from_utf8(raw).map_err(|_| Error::Corrupt("invalid utf8".into()))
 }
 
 pub fn decode_str(buf: &[u8], pos: &mut usize) -> Result<String> {
-    let n = get_uvarint(buf, pos)? as usize;
+    let n = len_at!(buf, pos);
     let raw = take(buf, pos, n)?;
     Ok(std::str::from_utf8(raw)
         .map_err(|_| Error::Corrupt("invalid utf8".into()))?

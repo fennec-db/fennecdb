@@ -12,7 +12,7 @@
 // index is a type of no value (`off.rs`), and the compiler drops the rest.
 #![cfg_attr(not(feature = "vector"), allow(dead_code, unused_imports))]
 
-use crate::codec::{get_uvarint, put_uvarint};
+use crate::codec::{get_uvarint, len_at, put_uvarint};
 use crate::schema::{Metric, Quant, VectorIndexSpec};
 use crate::store::DocMap;
 use crate::value::{DocId, VecPrec};
@@ -577,7 +577,7 @@ impl<'a> Read<'a> {
             {
                 pos += 1;
             }
-            let levels = get_uvarint(bytes, &mut pos).ok()? as usize;
+            let levels = len_at!(bytes, &mut pos, ok);
             // A byte a level at least, its list's length: past what is left,
             // the lists below were allocated for levels no record holds.
             // `pos` is at most the length, a varint read up to it.
@@ -599,7 +599,7 @@ impl<'a> Read<'a> {
             #[allow(clippy::arithmetic_side_effects)]
             let mut lists = Vec::with_capacity(levels - 1);
             for l in 0..levels {
-                let k = get_uvarint(bytes, &mut pos).ok()? as usize;
+                let k = len_at!(bytes, &mut pos, ok);
                 if k > count || (l == 0 && k > m0) {
                     return None; // a corrupt length, or past the arena's stride
                 }
@@ -607,7 +607,9 @@ impl<'a> Read<'a> {
                 let mut prev = 0u64;
                 for _ in 0..k {
                     let nb = prev.checked_add(graph_varint(bytes, &mut pos)?)?;
-                    if nb as usize >= count {
+                    // Compared whole: `as usize` kept a 32-bit build's low
+                    // bits of a sum of steps past 2^32.
+                    if nb >= count as u64 {
                         return None; // out-of-range link: the graph is corrupt
                     }
                     prev = nb;
@@ -694,7 +696,9 @@ impl<'a> Read<'a> {
             r.tombs.push(at.take(stored)?);
         }
         if aliased {
-            let n = at.number(8)? as usize;
+            // Whole, or no record a 32-bit build holds: `as usize` kept its
+            // low bits, and the aliases past them read as the bytes after.
+            let n = usize::try_from(at.number(8)?).ok()?;
             r.aliases.reserve(n.min(count.saturating_mul(64)));
             for _ in 0..n {
                 let node = at.number(lw)?;
@@ -920,8 +924,9 @@ impl<'a> Cursor<'a> {
                 _ => steps_into::<4>(steps, prev, rest),
             };
         }
-        // Ascending, so the last is the largest.
-        ((prev as usize) < count).then_some(())
+        // Ascending, so the last is the largest; compared whole, as a sum of
+        // steps a 32-bit build's `usize` may not hold.
+        (prev < count as u64).then_some(())
     }
 }
 
@@ -6241,12 +6246,10 @@ impl VectorIndex {
         {
             pos += 1;
         }
-        // `as usize`, where a 32-bit build keeps the low bits: the graph was
-        // written with its field's dimension and spec, which the schema
-        // read whole (`codec::get_usize`) or refused the file, so a cut one
-        // is no file there is. Checked here as well, it was 88 bytes of the
-        // browser module.
-        let dim = get_uvarint(bytes, &mut pos).ok()? as usize;
+        // Read whole, as the schema reads the field's dimension and spec: as
+        // `as usize` a 32-bit build kept the low bits, and a record naming
+        // the field's dimension plus 2^32 restored as its graph.
+        let dim = len_at!(bytes, &mut pos, ok);
         if dim != expect_dim {
             return None;
         }
@@ -6263,9 +6266,9 @@ impl VectorIndex {
         }
         let mut spec = VectorIndexSpec {
             metric,
-            m: get_uvarint(bytes, &mut pos).ok()? as usize,
-            ef_construction: get_uvarint(bytes, &mut pos).ok()? as usize,
-            ef_search: get_uvarint(bytes, &mut pos).ok()? as usize,
+            m: len_at!(bytes, &mut pos, ok),
+            ef_construction: len_at!(bytes, &mut pos, ok),
+            ef_search: len_at!(bytes, &mut pos, ok),
             quant: Quant::None,
         };
         // The field's own precision: restored as f32, a `vector<N, f16>`
@@ -6307,7 +6310,7 @@ impl VectorIndex {
         let mut ix = VectorIndex::with_precision(dim, spec, prec);
         let mut centred = false;
         if spec.quant == Quant::Bit {
-            let k = get_uvarint(bytes, &mut pos).ok()? as usize;
+            let k = len_at!(bytes, &mut pos, ok);
             if k > 256 {
                 return None;
             }
@@ -6322,9 +6325,9 @@ impl VectorIndex {
                 centred = true;
             }
         }
-        let count = get_uvarint(bytes, &mut pos).ok()? as usize;
+        let count = len_at!(bytes, &mut pos, ok);
         let entry_raw = get_uvarint(bytes, &mut pos).ok()?;
-        let max_level = get_uvarint(bytes, &mut pos).ok()? as usize;
+        let max_level = len_at!(bytes, &mut pos, ok);
         // Whole vectors past the count they are coded at: not a record this
         // build wrote.
         if spec.quant == Quant::Bit && !centred && count >= BIT_TRAIN {
