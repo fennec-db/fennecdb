@@ -656,6 +656,8 @@ impl Segment {
         let Some((_, pending)) = &mut self.sealed else {
             return self.file()?.write_all(bytes);
         };
+        // A frame written before the next is sealed: a seal refused after
+        // it leaves the file holding every frame its chain counts.
         if !pending.is_empty() && pending.len() + bytes.len() > frame {
             self.flush_by(frame)?;
         }
@@ -674,23 +676,15 @@ impl Segment {
     }
 
     /// [`Self::flush`] in frames of `frame` bytes at most: more only where
-    /// one record is longer. Sealed on a copy of what the next frame is
-    /// sealed with, so a seal refused part way leaves it as it was.
+    /// one record is longer.
     fn flush_by(&mut self, frame: usize) -> io::Result<()> {
-        let Some((frames, pending)) = &mut self.sealed else {
+        let Some(sealed) = &mut self.sealed else {
             return Ok(());
         };
-        if pending.is_empty() {
+        let out = frames_waiting(sealed, frame)?;
+        if out.is_empty() {
             return Ok(());
         }
-        let frame = frame.clamp(1, seal::FRAME);
-        let mut out = Vec::with_capacity(pending.len() + pending.len() / frame * 32 + 32);
-        let mut next = frames.clone();
-        for chunk in pending.chunks(frame) {
-            next.seal(false, chunk, &mut out)?;
-        }
-        *frames = next;
-        pending.clear();
         self.file()?.write_all(&out)
     }
 
@@ -710,6 +704,147 @@ impl Segment {
         self.file = None;
         Ok(())
     }
+}
+
+/// What waits sealed as a frame, in frames of `frame` bytes at most: more
+/// only where one record is longer. Sealed on a copy of what the next
+/// frame is sealed with, so a seal refused part way leaves it as it was.
+fn frames_waiting(sealed: &mut (Frames, Vec<u8>), frame: usize) -> io::Result<Vec<u8>> {
+    let (frames, pending) = sealed;
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let frame = frame.clamp(1, seal::FRAME);
+    let mut out = Vec::with_capacity(pending.len() + pending.len() / frame * 32 + 32);
+    let mut next = frames.clone();
+    for chunk in pending.chunks(frame) {
+        next.seal(false, chunk, &mut out)?;
+    }
+    *frames = next;
+    pending.clear();
+    Ok(out)
+}
+
+/// A batch's writes as a primary's stream sends them -- `times`, and
+/// their records one after another -- each record whole beside its time.
+pub(crate) fn batch_writes<'a>(
+    times: &[u64],
+    records: &'a [u8],
+) -> io::Result<Vec<(u64, &'a [u8])>> {
+    let mut out = Vec::with_capacity(times.len());
+    let mut pos = 0;
+    for &time in times {
+        let len = record_len(&records[pos..])
+            .ok_or_else(|| io::Error::other("a write record cut short"))?;
+        out.push((time, &records[pos..pos + len]));
+        pos += len;
+    }
+    if pos != records.len() {
+        return Err(io::Error::other("records past the batch's times"));
+    }
+    Ok(out)
+}
+
+/// A segment of writes encoded whole, as its file reads once every write
+/// is in it and synced: the log's magic, then each of `writes` as
+/// [`Archive::take`] lays it -- `[time][record]`, the record framed as
+/// this version frames one and claiming the object durable up to it, as a
+/// segment put whole is -- sealed where `seal` says with what, the magic
+/// a frame of its own after the head and the entries framed as
+/// [`Segment::write_by`] frames a batch. An object a line in a bucket puts
+/// whole, never appended to (`bucket_line::writer`).
+pub(crate) fn segment_whole(
+    seal: Option<(&Key, &Binding)>,
+    writes: &[(u64, &[u8])],
+    checked: &mut bool,
+) -> io::Result<Vec<u8>> {
+    let mut entries = Vec::with_capacity(writes.len());
+    let mut at = LOG_MAGIC.len();
+    for &(time, record) in writes {
+        let mut e = Vec::with_capacity(record.len() + 16);
+        e.extend_from_slice(&time.to_le_bytes());
+        let pos = (at + 8) as u64;
+        fennec_core::engine::claimed_into(&mut e, record, pos, pos, checked)
+            .map_err(|e| corrupt(format!("a write at {pos}: {e}")))?;
+        at += e.len();
+        entries.push(e);
+    }
+    let Some((key, binding)) = seal else {
+        let mut out = Vec::with_capacity(at);
+        out.extend_from_slice(LOG_MAGIC);
+        for e in &entries {
+            out.extend_from_slice(e);
+        }
+        return Ok(out);
+    };
+    let mut out = Vec::new();
+    let mut frames = seal::begin(key, binding, &mut out)?;
+    frames.seal(false, LOG_MAGIC, &mut out)?;
+    // As `write_by` frames them, into one object: refused part way, no
+    // object is put.
+    let mut sealed = (frames, Vec::new());
+    for e in &entries {
+        if !sealed.1.is_empty() && sealed.1.len().saturating_add(e.len()) > seal::FRAME {
+            out.extend_from_slice(&frames_waiting(&mut sealed, seal::FRAME)?);
+        }
+        sealed.1.extend_from_slice(e);
+        if sealed.1.len() > seal::FRAME {
+            out.extend_from_slice(&frames_waiting(&mut sealed, seal::FRAME)?);
+        }
+    }
+    out.extend_from_slice(&frames_waiting(&mut sealed, seal::FRAME)?);
+    Ok(out)
+}
+
+/// [`segment_span`]'s answer: the last change and its time, where the last
+/// whole record ends, and how many records there are.
+pub(crate) type Span = (Option<(u64, u64)>, usize, usize);
+
+/// What a segment's plain bytes hold, as a restore reads them: the last
+/// change and the time it was appended at, none where it holds no write,
+/// and where its last whole record ends -- short of its length where a
+/// record is cut short after it, which an object put whole never is. A
+/// line in a bucket holds each object it fetches to the changes its key
+/// and the next object's say before it is placed (`bucket_line::read`).
+/// Last, how many records it holds.
+pub(crate) fn segment_span(plain: &[u8], first: u64) -> io::Result<Span> {
+    let (list, end) = entries(plain, Damage::Judge)?;
+    let mut last = None;
+    let mut seq = first;
+    for &(time, _, _, n) in &list {
+        let to = seq
+            .checked_add(n - 1)
+            .ok_or_else(|| corrupt("a segment's changes run past the counter's end".into()))?;
+        last = Some((to, time));
+        seq = to
+            .checked_add(1)
+            .ok_or_else(|| corrupt("a segment's changes run past the counter's end".into()))?;
+    }
+    Ok((last, end, list.len()))
+}
+
+/// How many bytes a segment's plain bytes take where it holds its first
+/// write alone, as that write's head says: the magic, the write's time and
+/// its record whole. Read off the segment's first bytes before the rest:
+/// a line in a bucket reads a segment past what one PUT of writes holds
+/// whole only once this accounts for it (`bucket_line::read::one_write`).
+/// Refused where the head is cut short in `head` or does not read.
+pub(crate) fn one_write_len(head: &[u8]) -> io::Result<u64> {
+    let at = LOG_MAGIC.len() + 8;
+    if head.len() <= at || &head[..LOG_MAGIC.len()] != LOG_MAGIC {
+        return Err(corrupt("not an archive segment's head".into()));
+    }
+    let record = &head[at..];
+    let mut pos = 1;
+    let mut len = 0;
+    for _ in 0..2 {
+        len = get_uvarint(record, &mut pos)
+            .map_err(|_| corrupt("its first record's head does not read".into()))?;
+    }
+    (at as u64)
+        .checked_add(pos as u64)
+        .and_then(|n| n.checked_add(len))
+        .ok_or_else(|| corrupt("its first record's length runs past the counter".into()))
 }
 
 /// An archive being written from a stream: where it stands, the history it
@@ -738,6 +873,35 @@ pub(crate) type Incoming<'a> = &'a mut Writes<'a>;
 /// What writes a file's bytes into the writer it is handed: an image
 /// taken off a stream, or one written from a pin ([`Archive::put_with`]).
 pub(crate) type Writes<'a> = dyn FnMut(&mut dyn Write) -> io::Result<()> + 'a;
+
+/// What `write` writes, into `out`: after `head`, sealed a frame at a time
+/// where `frames` is the seal begun under it ([`seal::Sealing`]: a frame
+/// held at a time, never the file), plain through a buffer of a message's
+/// size otherwise. [`Archive::put_with`]'s file, and an object of a line
+/// in a bucket that a store takes in parts (`bucket_line::writer`), which
+/// is no file: the sealing writer, split from where it writes.
+pub(crate) fn written_into(
+    head: &[u8],
+    frames: Option<Frames>,
+    write: &mut Writes<'_>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    match frames {
+        // A frame of a mebibyte a write: no buffer besides.
+        Some(frames) => {
+            out.write_all(head)?;
+            let mut sealing = seal::Sealing::new(frames, out);
+            write(&mut sealing)?;
+            sealing.finish()?;
+        }
+        None => {
+            let mut out = io::BufWriter::with_capacity(crate::replication::MESSAGE, out);
+            write(&mut out)?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
 
 /// What a stream's hello did to an archive.
 #[derive(Debug, PartialEq)]
@@ -1415,20 +1579,7 @@ impl Archive {
         let tmp = path.with_extension("tmp");
         let f = fennec_core::fs::create_like(&tmp, path)?;
         let written = (|| -> io::Result<()> {
-            match frames {
-                // A frame of a mebibyte a write: no buffer besides.
-                Some(frames) => {
-                    (&f).write_all(&head)?;
-                    let mut sealing = seal::Sealing::new(frames, &f);
-                    write(&mut sealing)?;
-                    sealing.finish()?;
-                }
-                None => {
-                    let mut out = io::BufWriter::with_capacity(crate::replication::MESSAGE, &f);
-                    write(&mut out)?;
-                    out.flush()?;
-                }
-            }
+            written_into(&head, frames, write, &mut &f)?;
             f.sync_all()
         })();
         if let Err(e) = written {
@@ -2421,10 +2572,23 @@ impl Archive {
     /// [`Self::restore`]'s second half: the database [`Self::plan`] worked
     /// out written into `out`.
     pub fn restore_planned(&self, out: &Path, plan: Plan) -> io::Result<Restored> {
+        self.restore_begun(out, plan, false)?.finish()
+    }
+
+    /// [`Self::restore_planned`] as far as its file is written, at
+    /// `<out>.restoring`, held open to go on ([`Self::restore_on`]) before
+    /// it is finished ([`Restoring::finish`]): a server taking a line in a
+    /// bucket from a live holder restores the line as it stands, then asks
+    /// the holder to hand over and applies only the segments put since
+    /// (docs/design/replication.md#an-archive-in-a-bucket). With `let_go`,
+    /// each file of the archive is removed once its bytes are in: fetched
+    /// into a scratch directory on a disk that is memory, the restore holds
+    /// the image twice at most.
+    pub fn restore_begun(&self, out: &Path, plan: Plan, let_go: bool) -> io::Result<Restoring> {
         // Through a link, the file it leads to (`fennec_core::fs::resolved`),
         // as an open writes it: renamed over, the link would be another file.
-        let given = out;
-        let out = &fennec_core::fs::resolved(out);
+        let given = out.to_path_buf();
+        let out = fennec_core::fs::resolved(out);
         // Written at `<file>.restoring`, then renamed to `<file>.saving`
         // once it is done and from there over the file.
         // The file reads whole long before it is done -- the archive's
@@ -2439,8 +2603,87 @@ impl Archive {
         // share -- leaves `.saving` whole and done, which the open finishes
         // as a swap's image; at `<stem>.restoring`, which no open looked at,
         // the next open made an empty database beside it.
-        let tmp = fennec_core::fs::beside(out, "restoring");
-        let (r, written) = self.assemble_into(&tmp, plan)?;
+        let tmp = fennec_core::fs::beside(&out, "restoring");
+        let (r, file) = self.assemble_into(&tmp, plan, let_go)?;
+        Ok(Restoring {
+            given,
+            out,
+            tmp,
+            file,
+            r,
+        })
+    }
+
+    /// More of this archive's writes applied to a restore begun -- the
+    /// segments after the change it stands at, up to `stop` or, without
+    /// one, as far as they run unbroken -- each removed once applied with
+    /// `let_go`. A change missing before `stop` -- a segment beginning
+    /// past the change wanted, at the first or after others applied -- is
+    /// a gap, refused by the change, as a damaged segment is. What was
+    /// applied stays applied, refused or not: [`Restoring::at`] is where
+    /// the file stands after the call, whole to it, and the next call goes
+    /// on from there.
+    pub fn restore_on(
+        &self,
+        restoring: &mut Restoring,
+        stop: Option<u64>,
+        let_go: bool,
+    ) -> io::Result<()> {
+        let mut want = restoring.r.seq + 1;
+        let bounded = stop.is_some();
+        let stop = stop.unwrap_or(u64::MAX);
+        let segments = self.segments()?;
+        if let Some(&first) = segments.first() {
+            if first > want && want <= stop {
+                return Err(lacks(want, restoring.r.image, first.saturating_sub(1)));
+            }
+        }
+        let applied = self.apply(&mut restoring.file, &segments, &mut want, stop, let_go);
+        // Noted before a refusal is answered: a segment refused after
+        // others were applied, and their files let go of, left the file
+        // holding writes past the change it said, which the next call
+        // appended again after (#848's review).
+        restoring.r.seq = want - 1;
+        applied?;
+        restoring.file.sync_all()?;
+        // `apply` stops at a gap as at the stop: a stop short of it is the
+        // gap, as `assemble_into` holds the first restore to its own.
+        if bounded && want <= stop {
+            return Err(lacks(want, restoring.r.image, stop));
+        }
+        Ok(())
+    }
+}
+
+/// A restore whose file is written and not yet in its place
+/// ([`Archive::restore_begun`]): gone on with by [`Archive::restore_on`],
+/// put in place by [`Self::finish`]. Dropped unfinished, its file stays at
+/// `<out>.restoring`, which no open takes in.
+pub struct Restoring {
+    given: PathBuf,
+    out: PathBuf,
+    tmp: PathBuf,
+    file: File,
+    r: Restored,
+}
+
+impl Restoring {
+    /// The change its file stands at.
+    pub fn at(&self) -> u64 {
+        self.r.seq
+    }
+
+    /// [`Archive::restore_planned`]'s second half: the file opened to check
+    /// it whole, forked, checkpointed and renamed over `out`.
+    pub fn finish(self) -> io::Result<Restored> {
+        let Restoring {
+            given,
+            out,
+            tmp,
+            file: written,
+            r,
+        } = self;
+        let (given, out) = (given.as_path(), out.as_path());
         // The mode of the file it replaces, set on the handle that wrote it
         // (`fennec_core::fs::mode_like`), never by a name a link could
         // move: the checkpoint below renames its image over with this
@@ -2504,7 +2747,9 @@ impl Archive {
         sync_dir_of(out)?;
         Ok(r)
     }
+}
 
+impl Archive {
     /// The last change the segments hold and when it was appended: the
     /// last segment's last whole record, or the one's before it where the
     /// last holds none -- caught as it was made, the end is in the segment
@@ -2600,7 +2845,7 @@ impl Archive {
         self.sweep(&mut said);
         let tmp = self.dir.join(scratch_name(end, &said));
         let image = self.walk(Target::End).and_then(|plan| {
-            let (r, f) = self.assemble_into(&tmp, plan)?;
+            let (r, f) = self.assemble_into(&tmp, plan, false)?;
             let corrupted = |e: fennec_core::error::Error| corrupt(e.to_string());
             let mut db = fennec_core::engine::Database::new();
             db.load_mapped(fennec_core::fs::mapped(&f).map_err(corrupted)?)
@@ -3094,7 +3339,7 @@ impl Archive {
     /// stop, copied into `tmp` -- a fennecdb file, not yet opened -- and
     /// `tmp` as it was written: one handle, open to read it back, from its
     /// making to its last write.
-    fn assemble_into(&self, tmp: &Path, plan: Plan) -> io::Result<(Restored, File)> {
+    fn assemble_into(&self, tmp: &Path, plan: Plan, let_go: bool) -> io::Result<(Restored, File)> {
         let Plan {
             segments,
             stop,
@@ -3119,30 +3364,13 @@ impl Archive {
                 f
             }
         };
+        if let_go {
+            fs::remove_file(self.image_path(image, taken))?;
+        }
         #[cfg(test)]
         cut_at("as it wrote")?;
         let mut want = image + 1;
-        for (k, &first) in segments.iter().enumerate() {
-            let next = segments.get(k + 1).copied().unwrap_or(u64::MAX);
-            if want > stop || next <= want || first > stop {
-                continue;
-            }
-            let bytes = self.read_segment(&self.segment_path(first), first)?.plain;
-            let (list, _) = entries(&bytes, Damage::Judge)?;
-            let mut seq = first;
-            for &(_, start, end, n) in &list {
-                let (from, to) = (seq, seq + n - 1);
-                seq += n;
-                if to < want {
-                    continue;
-                }
-                if to > stop || from != want {
-                    break;
-                }
-                f.write_all(&bytes[start..end])?;
-                want = to + 1;
-            }
-        }
+        self.apply(&mut f, &segments, &mut want, stop, let_go)?;
         if want != stop + 1 {
             return Err(lacks(want, image, stop));
         }
@@ -3154,6 +3382,61 @@ impl Archive {
             tenant: self.tenant_named()?,
         };
         Ok((r, f))
+    }
+
+    /// The writes of `segments` from change `want` up to `stop` appended to
+    /// `f`, a restore's file -- a segment passed over where the next begins
+    /// at or before the change wanted, each one's writes running unbroken
+    /// from its first change -- and `want` moved past the last; each
+    /// segment removed once its writes are in with `let_go`, and those
+    /// wholly before `want` too. Refused part way, `f` ends at the last
+    /// record whole in it, the change before `want`: a write cut short is
+    /// taken back.
+    fn apply(
+        &self,
+        f: &mut File,
+        segments: &[u64],
+        want: &mut u64,
+        stop: u64,
+        let_go: bool,
+    ) -> io::Result<()> {
+        let mut whole = f.stream_position()?;
+        for (k, &first) in segments.iter().enumerate() {
+            let next = segments.get(k + 1).copied().unwrap_or(u64::MAX);
+            if *want > stop || first > stop {
+                continue;
+            }
+            if next <= *want {
+                if let_go {
+                    fs::remove_file(self.segment_path(first))?;
+                }
+                continue;
+            }
+            let bytes = self.read_segment(&self.segment_path(first), first)?.plain;
+            let (list, _) = entries(&bytes, Damage::Judge)?;
+            let mut seq = first;
+            for &(_, start, end, n) in &list {
+                let (from, to) = (seq, seq + n - 1);
+                seq += n;
+                if to < *want {
+                    continue;
+                }
+                if to > stop || from != *want {
+                    break;
+                }
+                if let Err(e) = f.write_all(&bytes[start..end]) {
+                    let _ = f.set_len(whole);
+                    let _ = f.seek(io::SeekFrom::Start(whole));
+                    return Err(e);
+                }
+                whole += (end - start) as u64;
+                *want = to + 1;
+            }
+            if let_go && seq <= *want {
+                fs::remove_file(self.segment_path(first))?;
+            }
+        }
+        Ok(())
     }
 
     /// The image a restore starts from, asked as far as it refuses without

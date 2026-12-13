@@ -46,6 +46,14 @@ undocumented_unsafe_blocks = "deny"
 # every target refuses one outside, clippy's run or not.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+# `--cfg fennec_sim` is a deterministic simulation's build: its clocks are
+# the ones its scheduler sets (fennec_core::time::sim) and its index maps
+# hash as the browser's do (maps::Keys). A rustc cfg set by RUSTFLAGS in a
+# target directory of its own, not a Cargo feature: no manifest can name
+# it, so feature unification never carries it into a release, and every
+# crate that ships refuses to build under it (`compile_error!` at its
+# root). Declared here so rustc knows the name.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fennec_sim)'] }
 
 # The internal crates carry a version as well as a path: cargo refuses to
 # publish a dependency that has only a path, and keeping them here means a

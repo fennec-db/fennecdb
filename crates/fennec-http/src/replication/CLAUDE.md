@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-http's replication and archives -- what a primary ships and a copy takes, a write's time on a copy and in an archive, a reopened primary's records, a node's tenants archived over one stream, `/_changes`, `Fennec-After`, sealed archives and a replica's comparison with its primary -- for code in `crates/fennec-http/src/replication.rs` and `crates/fennec-http/src/replication/`, which binds the archives (`archive.rs`, `node_archive.rs`, `node_stream.rs`, `seal.rs`), the digest (`digest.rs`), `/_changes` (`cdc.rs`, `consumer_write`), a wait for a change (`Hub::reached`), a copy's role and a tenant's close (`Tenants::open_as`, `close`, `followers`), fennec-core's `wal`, `changes_in`, `Database::pin_image` and `adopt_side`, and the comparison `crates/fennec-server/` and fennec-shard's standby router start (`--replica-compare`, `compare::start`, `start_one`) too; the server's own archive (`serve_self`, `Archive::follow_on`) is held by [fennec-server's rule](../../../fennec-server/CLAUDE.md) too; the times kept beside a file are [fennec-core's](../../../fennec-core/src/fs/CLAUDE.md), the rest of fennec-http's rules in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
+fennec-http's replication and archives -- what a primary ships and a copy takes, a write's time on a copy and in an archive, a reopened primary's records, a node's tenants archived over one stream, `/_changes`, `Fennec-After`, sealed archives, a replica's comparison with its primary and an archive in a bucket -- for code in `crates/fennec-http/src/replication.rs` and `crates/fennec-http/src/replication/`, which binds the archives (`archive.rs`, `node_archive.rs`, `node_stream.rs`, `seal.rs`, an archive in a bucket's `bucket_line.rs` and `bucket_line/`), the digest (`digest.rs`), `/_changes` (`cdc.rs`, `consumer_write`), a wait for a change (`Hub::reached`), a copy's role and a tenant's close (`Tenants::open_as`, `close`, `followers`), fennec-core's `wal`, `changes_in`, `Database::pin_image` and `adopt_side`, and the comparison `crates/fennec-server/` and fennec-shard's standby router start (`--replica-compare`, `compare::start`, `start_one`) too; the server's own archive (`serve_self`, `Archive::follow_on`) is held by [fennec-server's rule](../../../fennec-server/CLAUDE.md) too; the times kept beside a file are [fennec-core's](../../../fennec-core/src/fs/CLAUDE.md), the rest of fennec-http's rules in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
 
 ## Invariants
 
@@ -25,7 +25,7 @@ before `Changing` (`Follower::halted`); a message's growth is asked with
 `try_reserve_exact`, refused in words (`read_kind`); a peer's words reach
 a log line or the status cut and escaped (`peer_words`). A stream says
 where its disk
-stands every `ALIVE`, behind as caught up (`stream`'s `told`), which a
+stands every `ALIVE`, behind as caught up (`Turns::told`), which a
 copy's `behind` counts from. A
 restart reads a copy's role from its file: one made to follow says so on
 disk before the follow is answered (`Tenants::open_as` syncs it), and an
@@ -139,3 +139,34 @@ its body, is said once and not asked again, any other asked again. The
 primary walks one at a time, keeping its last digest by history, change
 and compacts (`digest::Kept`). Whatever else comes to write a replica's
 copy is held to the pin first.
+
+**[An archive in a bucket is one writer's, by generations claimed with create-only keys no one deletes while they fence.](../../../../docs/design/replication.md#an-archive-in-a-bucket)**
+A line in a bucket (`bucket_line.rs`, `bucket_line/`) puts every object
+once with `If-None-Match: *` (`objects::Objects`), each data key naming
+the generation that put it (`names::Name`), a segment whole, never
+appended. The holder of generation `g` holds its claim `gen/<g>` and
+renews by creating the next slot under `lease/<g>/`; a candidate takes the
+slot after the newest it saw only once 1.1 leases passed on its own boot
+clock (`lease::Moment`) since the answer that showed it, and a slot taken for `g + 1` ends `g` for any
+candidate (`fence::Watch`). No claim and no `.start` is ever deleted, nor
+a slot of a generation that may live (`prune::prune`): a deleted
+create-only key takes a new create, which a candidate working from an old
+view would win. A create answered with an error -- a store's throttling
+past the client's patience among them -- is neither taken nor ours
+(`Judged::Again`), sent again from its first send. The holder's fence
+closes writes at the earlier of its lease's end and the lag bound, which
+moves later only as a tick comes or a put returns (`fence::Lag`), and
+unmarked reads at the lease's end. A reader takes a generation's writes
+only up to where the next began (`read::View::range`), a rollup only
+wholly inside it; every key and record it reads is parsed strictly
+(`names`, `records`, fuzzed as `bucket_names` and `bucket_records`), every
+object held to its listed size and its range before it is placed
+(`read::checked`), its local name made from its numbers, read back whole
+within `read::CHECKING`, a segment past one PUT's writes only once its
+first write's head accounts for it (`read::one_write`). Above 16 MiB a
+store keeps no sum: an image takes a time no earlier call named, a large
+segment is judged by its bytes read back (`writer`). The transitions are
+pure and tested inline (`fence::Lease`, `Watch`, `Lag`), the guarantees
+against `mem::MemObjects` and its faults in `tests/bucket_line.rs`; a
+change to a key, a record or a transition changes them and the design
+file together.

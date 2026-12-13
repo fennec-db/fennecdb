@@ -182,7 +182,7 @@ writes, its socket full -- read `behind` 0, and so did a node's
 `fennec_copies_behind`, a promotion's answer and the router's line, and
 `FennecTenantCopiesBehind` never fired on it. A stream behind now sends
 one after the writes it sends once `ALIVE` has passed since it last told
-(`stream`'s `told`; the review's third round): 33 bytes every 2 s a
+(`Turns::told`; the review's third round): 33 bytes every 2 s a
 lagging stream, a stream that has sent every write on disk saying
 nothing. It looks, at the clock once a `W` message and at the feed's
 `durable` once `ALIVE` has passed, after `Feed::sent` has let the writes
@@ -508,6 +508,200 @@ records and `rebind` binds its statements, which no target reached before
 (the review's second round, where it was suspected and not settled), and
 every collection of the copy is read after (`an_answers_image_is_adopted_by_a_mapped_copy`
 holds the path to the adoption). The seeds' answer holds such an image.
+
+### The follower's steps and the stream's turn
+
+Both ends of a stream are a shell of I/O around steps that take a
+message, or decide one, with no socket and no clock of their own, so
+that a simulation can drive the real code one event at a time on a
+network and clocks it owns (the simulation design's wave 1, track 1C;
+its later waves call these steps).
+
+**The follower.** `Follower::session` is the I/O: the dial
+(`connect_unless`), the request, each message read (`Receiver::receive`),
+and the halt's look between messages. Each message it reads goes to a
+step on `Follower`, `#[doc(hidden)] pub` -- fennec-http's Rust API is no
+frozen surface ([compatibility.md](compatibility.md)), but hidden all the
+same:
+
+- `took_hello`: the refusal of a primary of another lineage than the copy
+  was told it follows (`expect`); where no image is promised, the check
+  that the copy stands where it asked from, its `follow` of the primary's
+  history, and the copy connected (`Lag::connected`, the status, the
+  hello's callback told `Said::Taken`). It answers a `Greeted`: whether an
+  image comes, and what the image's step needs of the hello.
+- `took_image`: the image's bytes read off a reader -- the session's
+  socket, or bytes a simulation hands it -- into the file beside the
+  copy's as they come (`arrived`); the halt's two looks, as it has
+  arrived and once it is loaded; `loaded`, `adopt_by`, `follow`, this
+  server's feed's lineage and start; then the copy connected as above.
+  `false` where a halt came.
+- `took_writes`: the refusal of a first write that is not the next, the
+  apply under the write lock with a waiting comparison's pin
+  (`Follower::land`, unchanged in `standing.rs`), the times to this
+  server's feed (`sent_times`), the flush and fsync under `--sync
+  always` (`sync_each`), and `Lag::wrote`; it answers the change the copy
+  holds, which the next keep-alive is read against.
+- `took_alive`: `Lag::alive`, the copy listening since the session says.
+
+`session` calls them in the order the messages come, as its body ran
+before. `catch_unwind` stays around `land` and `Changing` around each
+change of the copy, inside the steps; the session's panic stays caught
+around the whole (`session_caught`); the halt's looks stay where they
+were in that order, between messages in the session and between the
+image's arrival, load and adoption in `took_image`.
+
+Two places differ from the simulation design's list. It put
+`Lag::connected` in `took_hello`; with an image the copy is connected
+only once the image is adopted, so each of the two steps ends with it.
+And it listed `took_image` as the load and the adoption, the image's
+arrival the session's; the arrival is in the step, from a reader, since
+what has arrived (`Arrived`) is the session's own type and a reader is
+what a simulation can hand it.
+
+**Their time.** A step reads its time through `Clocks` -- the wall
+clock's milliseconds (`at_ms`), which stamps and a copy's lag are counted
+in, and the monotonic clock's `Instant` (`moment`), which a copy's
+contact and a stream's `ALIVE` are -- where its code read the system's,
+never once before it: a copy's lag is read once a message is applied and
+synced, and once a hello's image is loaded and adopted. A time read before
+`took_writes` would have read every message's lag short by its apply and
+its fsync, and one before `took_image` a copy's by the image's load,
+which is what it is behind by. A server's are `SystemClocks`, inlined to
+the reads they stand for. The design named the monotonic one a `Moment`;
+it is an `Instant`, as the status reads it (`contact.elapsed()`), which a
+simulation makes from its run's start -- not `lease::Moment`, the boot
+clock, private to `lease.rs`.
+
+**The stream.** `send`, the body of a replica's stream and the server's
+own archive's (`stream`, `serve_self`), judges where its reader stands,
+pins an image where it needs one, waits for the disk to hold it, writes
+the head, the hello and the image, then takes its turns. The image's
+wait is a step of its own (`image_waits`): none once the disk holds the
+image's change, `Wait::Disk` until then, and an end past `DURABLE_WAIT`,
+answered 503. Each turn's decision is `Turns::turn`, given the feed, the
+clocks and the shutdown's look; it does no I/O and answers a `Turn`:
+
+- `Writes`: a `W` of the records after the cursor, from the ring or,
+  where the ring let go of the place, the file (`FileTail`), plain where
+  the reader reads no sums;
+- `Alive`: a keep-alive, after a `W` once `ALIVE` has passed since the
+  last and the disk is ahead of the cursor, or after a wait that found no
+  write (`Turns::told` once it is out);
+- `Wait(Wait::Write)`: every write on disk sent -- `Feed::sent`, caught
+  up, said first -- and the feed's wait, `ALIVE` at most, which the
+  shutdown ends (`Wait::on`);
+- `End(why)`: the shutdown's, which says nothing, or an `E` -- a record
+  that does not read, a place neither the ring nor the file holds, a
+  feed started over, a database closing.
+
+Its caller writes and flushes each message, says a `W` is out
+(`Turns::wrote`: the cursor moved, `Feed::sent`), keeps the status's list
+of streams and waits. Every look is where the loop before the split had
+it: after a `W`, the keep-alive's look comes before the shutdown's, and a
+place found in the file is read at once, after the shutdown's look alone.
+The turn is `pub(crate)`: its reader of the file is the crate's, and the
+simulation's wave that runs a stream makes what it needs of it public.
+
+**The feed's waits.** A durable write's wait for its streams and a hook's
+for a standby are a decision and a condvar: `Feed::sent_by(upto, late)`
+-- every stream keeping up has sent `upto`, or, `late`, those that have
+not are marked lagging and counted -- and `Feed::standby_sent_by(upto)`.
+`wait_sent` and `standby_sent` call them on the senders their lock holds
+(`sent_in`, `standby_in`), and read the clock only once a stream is
+waited for, as before: a write no stream holds up reads it once. A
+simulation holds a write's answer until `sent_by` says so. `Tee::new(file,
+feed)` makes the sink `open` wraps a file's in, and a simulation's disk
+alike.
+
+*What holds them.* The replication tests that were there hold most of the
+steps: with `Feed::sent_by` marking no stream lagging, its `wait_sent`
+never waiting, `standby_sent_by` always done, no keep-alive after a `W`
+when behind, `took_image` looking at no halt once the image is loaded, or
+`took_writes` handing its feed no times, fennec-http's tests fail. Six
+places none held: the keep-alive after a wait that found nothing; the
+turn's mark that a stream has caught up (`feed.sent(.., true)` where it
+finds nothing to send), the one call that has a stream that lagged waited
+for again, without which a durable write under `--sync always` would be
+answered before that stream had sent it for the rest of its life; the
+image's wait for the disk; the lineage refusal; the refusal of a hello to
+a copy that moved while it connected; and the refusal of a write out of
+turn. Inline tests now take the steps without a socket, on clocks the
+test moves by hand -- a primary writing through `Tee::new` into its feed,
+the stream's turns over it, a copy's hello and writes through its steps,
+the shape the simulation drives them in -- and fail under each of those
+six (`a_stream_and_a_copy_take_their_steps_without_a_socket`,
+`a_copys_steps_refuse_another_lineage_and_a_write_out_of_turn`,
+`an_image_waits_for_the_disk_by_its_clock`,
+`a_writes_wait_for_its_streams_is_decided_by_sent_by`).
+
+*What it costs.* No gate workload runs either path, and a gate edit needs
+the owner's word, so a counting example of their own came first, in a
+commit alone so that `tools/instr/compare.py` builds it at both sides:
+`crates/fennec-http/examples/repl_turns.rs`, a primary and a copy in one
+process over loopback. `land` has a copy's follower land N `W` messages of
+one 100-row record each, played back from a recorded stream; `send` has a
+primary's stream send N writes, one `W` each as it reaches the disk under
+`--sync always`, to a client reading them. Each counts the process over
+the messages less what the example's own threads retired
+(`PROC_PIDTHREADCOUNTS`). Counted whole, `send` held the writer's
+`F_FULLFSYNC`, and its kernel's part moved the figure from 36 000 to
+151 000 instructions a message from one run to the next.
+
+`make instr-compare PKG=fennec-http EXAMPLE=repl_turns MODES=land,send`
+against that commit (8 identities, 7 rounds, each run begun under a load
+of 4)
+read `land` +753 instructions a message of 320 740 (+0.23%, SE 2 376) and
+`send` +357 of 34 558 (+1.03%, SE 216): both inside two standard errors.
+`send` swings by 5% within one identity, because a turn's kernel part, its
+write and its wakes, races the writer. So the stream's thread and the
+follower's were counted under callgrind too (aarch64 musl, in Docker,
+three runs a side, user space alone). The follower lands a message in
+269 212 instructions before the split and 269 180 after. The stream
+first took 3 496 a message where the loop took 3 410: `Wait::on`, called
+out of line, cost 54 of them, and is inlined now as the wait was before.
+After that, 3 455 against 3 423 in one session, and 3 450 against 3 420
+(+30.5) counted again by function, three runs a side. 8 to 12 are the
+stream's own code -- the dispatch on what the last turn did and the
+`Turn` value, the turn's code counted under `Feed::next` where the loop's
+was under `send` (571 232 instructions over a run before, 579 665 to
+583 801 after). About 21 are musl's `free`, at the same 4 049 mallocs and
+4 019 frees. That gap is not how valgrind interleaves the stream and the writer
+on one heap, as it was first read: `free` is the same in each run of a
+side (529 899 to 529 955 before, 551 156 to 551 346 after), and with the
+heap's layout moved by the temporary directory's length (three lengths a
+side, which moved the allocator's total by up to 14 000) it stayed 16 600
+to 18 700 apart. The same frees take another path through musl's `free`,
+for a reason not pinned down further: about 30 user-space instructions a
+turn of 3 420 are this change's cost. Counted again once the wait was
+inlined, `make instr-compare`, which counts a turn's kernel part too, read
+`send` −14 a message of 34 931 (−0.04%, SE 199).
+
+A durable write's wait, from which the split took `Feed::sent_by`, costs
+what it did. In the same callgrind runs the writer's thread counts
+789 706 454 instructions before and 789 711 022 after (+4 568 over 2 002
+writes, nearly all of it in the allocator, which moves by 16 000 from run
+to run), and the flush's closure that `wait_sent` and its `sent_in` are
+inlined into counts 119 173 on both sides in two run pairs of three and 72
+fewer after in the third. The example prints the writer's own count
+too; on macOS (`make instr-compare ... MODES=send PATTERN='^a write, its
+wait for the stream among it: ([\d.]+) instructions'`) it read 647 425
+before and 626 727 after, −3.20% (SE 5 471), but that count holds the
+writer's apply and its `F_FULLFSYNC`, whose kernel part moved a build's
+mean over a round between 608 000 and 668 000: the closure holding the
+wait, about 60 instructions a write, is callgrind's to count.
+
+Elsewhere nothing moved. The perf gate counted every workload within its
+runs' spread (`core-group` +0.04%, its spread 0.08%), and `make
+instr-compare`'s own modes, the keyed request path, read `put` −24 (SE 32)
+and `keyed` −59 (SE 33). The release `fennec-server` (macOS arm64) has
+960 bytes more `__text` -- the steps and the turn as functions of their
+own -- and 476 fewer bytes of unwind tables; the file is 16 bytes smaller
+and every segment the same size. As CI's size job builds it, x86_64 musl,
+it has 2 176 bytes more `.text` (fennec-http's code +2 688: `took_image`
++5 424, `Follower::run` +1 424 and `connected` +1 008, where `adopt_by`,
+`arrived` and `loaded` are 3 568 smaller) and 468 fewer of unwind tables;
+the stripped file is 4 096 bytes smaller, a page of its layout.
 
 ### A copy's lag
 
@@ -3032,6 +3226,261 @@ for no stream of the archive's (the own stream among the senders);
 start, exit 2, before anything is made (`--sync off`'s taken out); the pair
 closing a connection another made to its port first (the address check
 taken out, `archive_self::tests`).
+
+## An archive in a bucket
+
+**An archive in a bucket is one writer's, by generations claimed with
+create-only keys no one deletes while they fence**
+(`fennec_http::bucket_line`). A server on a platform whose disk resets --
+Cloud Run, App Runner, a container rescheduled -- has its archive as its
+home, and two containers started from one bucket share no file: the
+`<file>.lock` that keeps a second process off a file on one machine keeps
+nothing off a bucket. Both would restore, both would write, each one's
+writes among the other's. The line in a bucket is the directory archive's
+files as objects, each created once, and a fence of create-only keys that
+lets one generation write at a time. This change builds the line, its
+fence, its writer, its reader and its prune in fennec-http; no binary links
+them yet: the server's `--archive-to s3://…` and `--restore-from` take
+them in a later change, which installs the fence through
+`Database::set_fence` and answers by it.
+
+*The objects.* Under the line's prefix (`names::Name`): `fennec-line`, the
+line's id and whether it is sealed, created once by its first writer;
+`began`; per generation `g` its claim `gen/<g>`, `gen/<g>.want`,
+`gen/<g>.start` (where its writes begin: the line's end as its claim read
+it, the latest time a write through it is archived at, its history) and
+`gen/<g>.end`; renewal slots `lease/<g>/<9999999999-n>`, numbered down so
+a listing of one key is the newest; and the data, each key naming the
+generation that put it: `history.g<g>.<n>`, `image-<seq>-<time>.g<g>.fennec`,
+`writes-<first>.g<g>.log` and `roll-<first>-<last>.g<g>.log`. Every create
+carries `If-None-Match: *` (`objects::Objects`); nothing is appended: a
+segment is the writes of one put, whole (`archive::segment_whole`, the
+directory segment's encoding as bytes), so the bucket never holds a torn
+record. A key a bucket lists is read strictly -- every number all digits,
+as wide as written and in its range, the generation's suffix exact, a
+rollup's first at or before its last -- and an object's name in a scratch
+directory is made from those numbers, never copied from the key
+(`Name::local`). The records (`records`) are `key value` lines, a
+kilobyte, each key known and said once, each number in its range;
+`.start` and `.end` steer a restore and are sealed where the line is, as a
+history is, the binding's change the generation's, so another
+generation's record put in its place opens as another's.
+
+*The fence.* The holder of `g` holds its claim as slot 0 and takes slot
+`n + 1` every renewal (10 s); its lease runs to the first send of the
+newest slot it took plus 30 s on the boot clock (`lease::Moment`, which
+counts a suspend), a send that timed out and was sent again counted from
+its first send, when it may have landed (`fence::Lease`). A candidate finds
+the newest slot by a listing of one key, polls the next slot and
+`gen/<g>.end`, and once 33 s -- 1.1 leases, the clocks' margin, as the
+router's lease waits a tenth beyond a node's -- passed on its own boot
+clock since it first saw that slot as the newest, creates the next itself,
+for `g + 1` (`fence::Watch`). It first saw the slot when the answer
+showing it came, never when it asked: the holder may send the slot while
+the look is on its way -- a client retrying for up to two minutes, R2's
+reads slow by seconds -- and a wait dated from before that send ends
+inside the lease it bought. Dated so, a candidate cut off for 250 ms of a
+300 ms lease took the line while the holder's lease ran, both fences open
+(`a_slot_is_dated_from_when_it_was_seen`, #848's review). Created: the holder's lease ended before, and
+its next renewal meets the slot and learns it lost the line. Refused: the
+candidate reads the slot -- the holder's, it watches on from it; one taken
+for `g + 1` by another candidate, it claims `g + 1` at once, since a slot
+taken for the next generation ends this one whoever took it, and its taker
+may have died before claiming. A renewal and a takeover race for one
+create-only key, a compare-and-swap with `If-None-Match` alone: a
+candidate creating a second object while the holder's renewal was on its
+way would leave the holder believing that renewal bought it a lease more.
+
+**A create-only key fences only while it exists**: every store the line
+targets creates a deleted key again (AWS's conditional writes, R2's "while
+its object exists", MinIO measured). So no claim is ever deleted -- a
+candidate working from an old view would claim a number already used --
+nor any `.start`, nor any slot of a generation that may live: a deleted
+slot takes a new create, and a candidate whose polls were throttled for
+minutes and who creates the slot after the one it last saw would win a
+number the holder had already renewed through. With every slot kept, a
+candidate's create of slot `k` proves the holder never took `k` and never
+will, however old its view. Prune lets a generation's slots go only once
+it is over -- its `.end`, or its newest slot taken for the next and the
+next claimed (`prune::prune`).
+
+**A create the store answers with an error is neither taken nor ours**
+(`Judged::Again`). R2 answered some concurrent create-only PUTs to one key
+429 Too Many Requests, measured with eight racers a connection each over
+100 rounds (13 December 2026): exactly one 200 every round, and in one
+round two 429s where the rest were 412. `fennec-bucket` sends a 429 again
+after a backoff as it does a 503, but a fence reaches the store through
+`Objects` and may meet the error once the client's patience runs out: the
+fence sends the create again, from its first send's moment, and reads the
+412 or 200 that follows. Read as taken, a throttled renewal would end a
+live holder; read as won, two writers would hold one generation.
+
+*The fence's end.* The server's fence closes writes at the earlier of the
+lease's end and the lag bound, unmarked reads at the lease's end, and both
+once a want is seen (`Fence::writes_open`, `reads_open`); they open at the
+claim, before `.start` is put, so its server admits writes only once
+`LineWriter::begin` has put it. The lag bound: a
+tick each tenth of a renewal notes the newest change the database landed
+and the moment, beside the last change a segment's put returned with; the
+lag's end is the oldest note still unput plus 30 s, or 30 s from the tick
+where none is (`fence::Lag`). It moves later only as a tick comes or a put
+returns, so a stalled thread closes the fence on time; the ticks run on a
+thread of their own that touches no bucket, apart from the protocol's,
+whose requests may hang.
+
+*The handover.* A starting server restores the line as it stands as a
+reader, then asks (`Fence::ask`, `gen/<g>.want`); the holder, at its next
+want poll (2 s), closes its fence, puts its last segment and creates its
+`.end` (`Fence::hand_over`); the candidate claims `g + 1` on seeing it. A
+candidate that dies after the handover leaves the old holder watching for
+the next claim: none within 33 s, it claims `g + 1` itself at the end it
+put (`How::TookBack`); a next generation that began (`.start`) leaves it
+out for good, its file behind the line.
+
+*The reader.* A restore lists `gen/` and reads each `.start`; generation
+`g`'s writes are read after its start up to the start of the next
+generation that began, a generation that never began passed over
+(`read::View::range`). The newest image whose generation's range holds its
+change; the rollups lying wholly in their generation's range -- one
+crossing the next start was put by a holder passed over, its segments
+serving -- chained from the image's change, a rollup where one covers the
+change wanted, the segments listed only after the last rollup of the chain
+(`read::select`); a change missing with writes kept after it is a gap,
+refused by the change. A size a listing says is held before a byte is
+read: a rollup to one PUT's writes and its seal's overhead (the writer
+rolls no write past it up), `began` to a time's 32 digits, any segment to
+a write of 4 GiB (`read::sized`). Each object is fetched, 32 at a time,
+into the scratch directory, streamed to disk at `<name>.part`
+(`read::fetch`), held to the size its listing said, and a segment or
+rollup to its range before it is placed under its directory name: its
+seal opened and bound to the line and its first change, every record
+whole and summed by the directory's reader (`archive::segment_span` over
+`entries`), its last change the one its key or the next object kept says
+(`read::checked`). A segment past one PUT's writes is one write's alone,
+as the writer puts one: its first bytes -- the seal's head and two frames
+-- are held as they come to a first write whose bytes account for the
+object (`read::one_write`, `archive::one_write_len`), and refused there,
+nothing past them written; so is the newest segment a holder reads the
+line's end from (`read::line_end`). The checks read each object back whole,
+and its plain copy beside it where the line is sealed, within 64 MiB
+together (`read::CHECKING`), one write's segment past it alone, as the
+directory's restore after them holds it: checked as each fetch landed,
+80 MiB of sealed writes in rollups of 14 MiB held 174.1 MB at once, a
+day's 144 rollups a gibibyte; within the budget 65.0 MB
+(`message_peak.rs`'s `a_restore_from_a_bucket_checks_what_it_fetched_within_its_budget`,
+#848's review). Then the directory code restores it
+(`Archive::restore_begun`, each object let go of once applied: on a disk
+that is memory the restore holds the image twice at most). A restore goes
+on with the segments put since (`Archive::restore_on`): a change missing
+before the stop it is given is a gap, refused by the change, whether at
+its first segment or after others applied, and so is a damaged segment;
+what was applied stays, `Restoring::at` saying where the file stands, a
+record cut short by a failed write taken back, and the next call goes on
+from there. Every number a
+key or an object hands the reader is checked
+(`#![deny(clippy::arithmetic_side_effects)]` on `names`, `records` and
+`read`): a rollup a hostile bucket named as ending at the counter's end
+walked the chain forever, before the chain ended there.
+
+*The writer.* `writer::LineWriter::begin` puts `.start` and the
+generation's first history, and aborts the uploads in parts an earlier
+generation left in progress (a crash mid-image), where R2 would keep them
+seven days and AWS until a lifecycle rule; a batch of the stream's writes becomes
+segments of at most 16 MiB less 64 KiB of writes, each one PUT judged by
+its sum, its bytes kept until it lands and sent again as they were
+(`flush`), each write archived at its time or the latest before it, so the
+line's times run in order. A single write larger goes alone in parts,
+where the store keeps no sum (`Objects::create_with` above 16 MiB): a key
+there before the call is read back and judged by its bytes. An image's key
+carries a time this writer never named before, so a call after one that
+failed once its upload landed writes a new key, never one a store would
+call another's for want of a sum (`writer::Images::image`). A rollup is
+the segments put since the last, put again as one every ten minutes or as
+it reaches a PUT's size; one whose put fails is let go, its segments
+serving.
+
+*Where the code differs from the design it was built from.* Rollups hold
+one PUT's worth, not 64 MiB, and the segments they cover are kept in
+memory, not in `<file>.roll~`: a rollup put whole is judged by its sum and
+needs no file beside the database; a restore of D bytes of writes fetches
+about D / 16 MiB rollups, 32 at a time. `.start`'s history is the history's
+id, the lineage in `history.g<g>.<n>`. `.start` is never pruned: one
+deleted widens the range of the generation before it over a passed-over
+holder's late objects. `archive.rs` gained, beside `written_into` (the
+sealing writer split from the file), `segment_whole` and the restore's
+split, `batch_writes` (a batch cut into its records) and `segment_span`
+(an object's range, read by the directory's own reader rather than a
+second parser of the same bytes).
+
+*What it costs.* Nothing on a request's or a write's path: no binary links
+the line yet, and what `archive.rs` gained is on an archive's path alone
+(the perf gate, this change's). Linked, measured by a scratch probe that
+calls each entry a server would (`Fence::start` and its methods,
+`LineWriter`, `Images::image`, `read::restore`, `prune::prune`) over an
+`Objects` it cannot see through, `fennec-server` (aarch64-apple-darwin,
+release) grows by 132 576 bytes, 7 406 144 to 7 538 720; this change alone,
+unlinked, by 48. Measured each alone before two cuts below, over the
+probe's floor: `Line`'s open 16.5 KB; the fence 66 KB, the reader's
+selection and the line's end with it; the writer 16.6 KB; selection and
+fetch 49.6 KB; the directory restore after them 16.7 KB; prune 33 KB --
+together 149 104, shared code once. Taken out: three stable sorts of what
+a listing already ordered (about 7.5 KB) and six copies of the records'
+field parser, one a count of keys (about 6 KB). The design's estimate for
+this part, 15 to 20 KB, counted the fence alone; the reader, its fetch 32
+at a time, prune and the restore's split are here too, and the server's
+size budget rises with the change that links them. The review's fixes --
+the fetch's budget, a large segment's head asked as it comes, the sizes
+held before a fetch -- took it to 149 120 bytes (7 555 264): 5 632 bytes
+of text by a symbol diff of unstripped builds, 5.5 KB of it the fetch's
+thread, the rest of the 16 544 the file's 16 KiB pages.
+
+*What it does not cover*, as a node's lease does not: a virtual machine
+paused by its host wakes with its boot clock where it stopped, and may land
+a write that passed the fence before the pause (its puts are of a
+generation that ended, never read; the write's answer can reach a client);
+a store that is not strongly consistent, or whose conditional check is not
+atomic, lets two writers in -- AWS S3, R2 and SeaweedFS document theirs
+atomic; and a hostile bucket can withhold objects or choose among genuine
+branches of a sealed line, since the generation is in the key and not in
+the seal's binding (a new seal version, not worth it now).
+
+*Tests* (`tests/bucket_line.rs`, against `mem::MemObjects`: a store in
+memory whose clients each have faults of their own -- creates throttled,
+answers lost after the write ran, a client cut off, puts and deletes held
+and let go later, a listing's sizes that lie -- on the boot clock at a
+hundredth of the server's timings, each test waiting on an event,
+bounded), each failing under the mutation named:
+`slot_race` (eight racers, a thousand rounds, a fifth of the creates
+throttled: exactly one wins each; a throttled create read as taken),
+`stale_candidate_meets_412` (a candidate's HEADs refused while the holder
+renews for ten leases and a prune runs beside: every take meets 412, no
+live slot deleted; a candidate taking at once, a live generation's slots
+let go), `holder_cut_off_stops_writing` (the lease's end not held),
+`late_put_of_an_ended_generation_is_passed_over` (a generation read past
+the next start; a rollup crossing it kept; an earlier generation's uploads
+in progress kept), `late_delete_finds_nothing_needed`
+(a claim or a `.start` deleted by prune), `lag_closes_the_fence` (the lag
+bound ignored), `start_is_the_lines_end` (the line's end not the claim's
+reading; a write timed before the line's latest), `handed_over_takes_back`
+(the line never taken back), `taken_slot_lets_any_claim` (a taken slot
+ending nothing), `restore_reads_rollups` (a day of one-second segments
+restored from 143 rollups and the segments after them; rollups passed
+over), `hostile_bucket` (an object not held to its range or its size; a
+rollup past a PUT's writes or a `began` past a time's digits fetched; a
+segment past a PUT's writes read on past a head showing more, the newest
+one too), `a_slot_is_dated_from_when_it_was_seen` (a slot dated from
+before the look that saw it),
+`an_image_sent_again_takes_a_key_of_its_own` (an image resent under its
+key; a large segment not judged by its bytes), and
+`a_restore_goes_on_with_the_segments_put_since` (a gap gone on past, at
+the first segment or after one applied before a stop; objects kept once
+applied; where the file stands noted only once a refusal part way was
+answered). The transitions are pure, tested inline with
+moments made from milliseconds (`fence::tests`). Under load -- `docker
+run --cpus=3` beside three busy loops -- the whole suite passed twenty runs
+of twenty, once `late_delete_finds_nothing_needed` waited for the live
+generation's first renewal before its prune rather than assuming it, and
+twenty of twenty again with the review's fixes and their tests.
 
 ## Change data capture
 

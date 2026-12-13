@@ -1,0 +1,309 @@
+//! The keys of a line in a bucket, under its prefix: what each names, read
+//! strictly and written back as it was read
+//! (docs/design/replication.md#an-archive-in-a-bucket).
+//!
+//! ```text
+//! fennec-line                                  the line: its id, sealed or not
+//! began                                        when its first image was taken
+//! gen/<g:010>                                  the claim of generation g
+//! gen/<g:010>.want                             a starting server asks g to hand over
+//! gen/<g:010>.start                            where g's writes begin
+//! gen/<g:010>.end                              where g stopped
+//! lease/<g:010>/<9999999999-n:010>             renewal slot n of g, numbered down
+//! history.g<g:010>.<n:06>                      g's n-th history
+//! image-<seq:020>-<time:013>.g<g:010>.fennec   an image, as a directory's
+//! writes-<first:020>.g<g:010>.log              a segment, put whole
+//! roll-<first:020>-<last:020>.g<g:010>.log     the segments first..last as one
+//! ```
+//!
+//! A key from a listing is a bucket's bytes: a number is all digits, as
+//! wide as written, in its range, checked; the generation's suffix exact;
+//! a rollup's `first <= last`. What a key names is written back to the
+//! same key ([`Name::key`]), and the name a fetched object takes in a
+//! scratch directory is derived from the numbers, never from the key's
+//! text ([`Name::local`]).
+
+#![deny(clippy::arithmetic_side_effects)]
+
+/// The line's own record.
+pub const LINE: &str = "fennec-line";
+/// When the line's first image was taken, as a directory's `began`.
+pub const BEGAN: &str = "began";
+/// Where the generations' records are listed.
+pub const GENS: &str = "gen/";
+/// Where the renewal slots are, a prefix a generation.
+pub const LEASES: &str = "lease/";
+pub const IMAGES: &str = "image-";
+pub const SEGMENTS: &str = "writes-";
+pub const ROLLUPS: &str = "roll-";
+pub const HISTORIES: &str = "history.g";
+
+/// The most a generation's number or a slot's may be: ten digits.
+pub const NUMBER_MOST: u64 = 9_999_999_999;
+/// The most an image's time may be: thirteen digits of milliseconds, the
+/// year 2286.
+pub const TIME_MOST: u64 = 9_999_999_999_999;
+/// The most a history's number within its generation may be.
+pub const HISTORY_MOST: u64 = 999_999;
+
+/// What a key of a line names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Name {
+    Line,
+    Began,
+    Claim(u64),
+    Want(u64),
+    Start(u64),
+    End(u64),
+    /// Renewal slot `n` (from 1; the claim is slot 0) of generation `gen`.
+    Slot {
+        gen: u64,
+        n: u64,
+    },
+    History {
+        gen: u64,
+        n: u64,
+    },
+    Image {
+        seq: u64,
+        time: u64,
+        gen: u64,
+    },
+    Segment {
+        first: u64,
+        gen: u64,
+    },
+    Rollup {
+        first: u64,
+        last: u64,
+        gen: u64,
+    },
+}
+
+/// The digits of `s`, exactly `width` of them, as a number of at most
+/// `most`.
+fn number(s: &str, width: usize, most: u64) -> Option<u64> {
+    if s.len() != width || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u64>().ok().filter(|&n| n <= most)
+}
+
+/// A generation's number, ten digits, from 1.
+fn generation(s: &str) -> Option<u64> {
+    number(s, 10, NUMBER_MOST).filter(|&g| g >= 1)
+}
+
+/// `<rest>.g<g:010><suffix>` split: `rest` and the generation.
+fn with_gen<'a>(s: &'a str, suffix: &str) -> Option<(&'a str, u64)> {
+    let s = s.strip_suffix(suffix)?;
+    let (rest, g) = s.rsplit_once(".g")?;
+    Some((rest, generation(g)?))
+}
+
+impl Name {
+    /// The key it is written under, below the line's prefix.
+    pub fn key(&self) -> String {
+        match *self {
+            Name::Line => LINE.to_string(),
+            Name::Began => BEGAN.to_string(),
+            Name::Claim(g) => format!("{GENS}{g:010}"),
+            Name::Want(g) => format!("{GENS}{g:010}.want"),
+            Name::Start(g) => format!("{GENS}{g:010}.start"),
+            Name::End(g) => format!("{GENS}{g:010}.end"),
+            Name::Slot { gen, n } => {
+                format!("{}{gen:010}/{:010}", LEASES, NUMBER_MOST.saturating_sub(n))
+            }
+            Name::History { gen, n } => format!("{HISTORIES}{gen:010}.{n:06}"),
+            Name::Image { seq, time, gen } => {
+                format!("{IMAGES}{seq:020}-{time:013}.g{gen:010}.fennec")
+            }
+            Name::Segment { first, gen } => format!("{SEGMENTS}{first:020}.g{gen:010}.log"),
+            Name::Rollup { first, last, gen } => {
+                format!("{ROLLUPS}{first:020}-{last:020}.g{gen:010}.log")
+            }
+        }
+    }
+
+    /// What `key` names, or `None` where it names nothing of a line: a
+    /// number not all digits, not as wide as written or out of its range,
+    /// a generation 0, a slot 0, a rollup ending before it begins.
+    pub fn parse(key: &str) -> Option<Name> {
+        if key == LINE {
+            return Some(Name::Line);
+        }
+        if key == BEGAN {
+            return Some(Name::Began);
+        }
+        if let Some(rest) = key.strip_prefix(GENS) {
+            let (g, what) = match rest.split_once('.') {
+                Some((g, what)) => (g, Some(what)),
+                None => (rest, None),
+            };
+            let g = generation(g)?;
+            return match what {
+                None => Some(Name::Claim(g)),
+                Some("want") => Some(Name::Want(g)),
+                Some("start") => Some(Name::Start(g)),
+                Some("end") => Some(Name::End(g)),
+                Some(_) => None,
+            };
+        }
+        if let Some(rest) = key.strip_prefix(LEASES) {
+            let (g, down) = rest.split_once('/')?;
+            let gen = generation(g)?;
+            let down = number(down, 10, NUMBER_MOST)?;
+            let n = NUMBER_MOST.checked_sub(down)?;
+            return (n >= 1).then_some(Name::Slot { gen, n });
+        }
+        if let Some(rest) = key.strip_prefix(HISTORIES) {
+            let (g, n) = rest.split_once('.')?;
+            let gen = generation(g)?;
+            let n = number(n, 6, HISTORY_MOST).filter(|&n| n >= 1)?;
+            return Some(Name::History { gen, n });
+        }
+        if let Some(rest) = key.strip_prefix(IMAGES) {
+            let (rest, gen) = with_gen(rest, ".fennec")?;
+            let (seq, time) = rest.split_once('-')?;
+            return Some(Name::Image {
+                seq: number(seq, 20, u64::MAX)?,
+                time: number(time, 13, TIME_MOST)?,
+                gen,
+            });
+        }
+        if let Some(rest) = key.strip_prefix(SEGMENTS) {
+            let (first, gen) = with_gen(rest, ".log")?;
+            let first = number(first, 20, u64::MAX).filter(|&f| f >= 1)?;
+            return Some(Name::Segment { first, gen });
+        }
+        if let Some(rest) = key.strip_prefix(ROLLUPS) {
+            let (rest, gen) = with_gen(rest, ".log")?;
+            let (first, last) = rest.split_once('-')?;
+            let first = number(first, 20, u64::MAX).filter(|&f| f >= 1)?;
+            let last = number(last, 20, u64::MAX).filter(|&l| l >= first)?;
+            return Some(Name::Rollup { first, last, gen });
+        }
+        None
+    }
+
+    /// The generation it is of, where it is of one.
+    pub fn gen(&self) -> Option<u64> {
+        match *self {
+            Name::Line | Name::Began => None,
+            Name::Claim(g) | Name::Want(g) | Name::Start(g) | Name::End(g) => Some(g),
+            Name::Slot { gen, .. }
+            | Name::History { gen, .. }
+            | Name::Image { gen, .. }
+            | Name::Segment { gen, .. }
+            | Name::Rollup { gen, .. } => Some(gen),
+        }
+    }
+
+    /// Its name in a directory archive, which a restore fetches it to:
+    /// made from its numbers alone, so that no key reaches a path outside
+    /// the scratch directory. A rollup is a segment from its first change.
+    /// `None` for the fence's records, which no directory holds.
+    pub fn local(&self) -> Option<String> {
+        match *self {
+            Name::Began => Some("began".into()),
+            Name::History { .. } => Some("history".into()),
+            Name::Image { seq, time, .. } => Some(format!("image-{seq:020}-{time:013}.fennec")),
+            Name::Segment { first, .. } | Name::Rollup { first, .. } => {
+                Some(format!("writes-{first:020}.log"))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_name_reads_back_from_its_key() {
+        let names = [
+            Name::Line,
+            Name::Began,
+            Name::Claim(1),
+            Name::Want(NUMBER_MOST),
+            Name::Start(42),
+            Name::End(7),
+            Name::Slot { gen: 3, n: 1 },
+            Name::Slot {
+                gen: 3,
+                n: NUMBER_MOST,
+            },
+            Name::History { gen: 2, n: 1 },
+            Name::Image {
+                seq: u64::MAX,
+                time: TIME_MOST,
+                gen: 9,
+            },
+            Name::Image {
+                seq: 0,
+                time: 0,
+                gen: 1,
+            },
+            Name::Segment { first: 1, gen: 1 },
+            Name::Rollup {
+                first: 5,
+                last: 5,
+                gen: 1,
+            },
+        ];
+        for n in names {
+            assert_eq!(Name::parse(&n.key()), Some(n), "{}", n.key());
+        }
+    }
+
+    #[test]
+    fn a_slot_numbered_down_sorts_newest_first() {
+        let older = Name::Slot { gen: 1, n: 7 }.key();
+        let newer = Name::Slot { gen: 1, n: 8 }.key();
+        assert!(newer < older, "{newer} {older}");
+        assert_eq!(newer, "lease/0000000001/9999999991");
+    }
+
+    #[test]
+    fn a_key_out_of_its_shape_names_nothing() {
+        for key in [
+            "gen/0000000000",
+            "gen/000000001",
+            "gen/00000000001",
+            "gen/0000000001.wants",
+            "gen/+000000001",
+            "lease/0000000001/9999999999",
+            "lease/0000000001/99999999999",
+            "lease/0000000001/-000000001",
+            "history.g0000000001.000000",
+            "history.g0000000001.1",
+            "image-00000000000000000001-0000000000001.g0000000001.fennec.x",
+            "image-18446744073709551616-0000000000001.g0000000001.fennec",
+            "image-00000000000000000001-00000000000001.g0000000001.fennec",
+            "writes-00000000000000000000.g0000000001.log",
+            "writes-00000000000000000001.g0000000001.log/../x",
+            "writes-00000000000000000001.g0000000000.log",
+            "roll-00000000000000000009-00000000000000000008.g0000000001.log",
+            "writes-0000000000000000001\u{0661}.g0000000001.log",
+            ".probe-0123",
+            "",
+        ] {
+            assert_eq!(Name::parse(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_local_name_is_made_from_the_numbers() {
+        let r = Name::Rollup {
+            first: 11,
+            last: 20,
+            gen: 2,
+        };
+        assert_eq!(
+            r.local().as_deref(),
+            Some("writes-00000000000000000011.log")
+        );
+        assert_eq!(Name::Claim(1).local(), None);
+    }
+}

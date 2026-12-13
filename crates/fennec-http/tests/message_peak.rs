@@ -847,3 +847,83 @@ fn a_studio_file_is_answered_holding_no_copy_of_it() {
         );
     }
 }
+
+/// The records a database appends, each write's: what a stream sends.
+#[derive(Clone, Default)]
+struct Taken(std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+
+impl fennec_core::engine::Sink for Taken {
+    fn append(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+        Ok(())
+    }
+    fn record(&mut self, _: u64, bytes: &[u8]) -> fennec_core::error::Result<()> {
+        self.0.lock().unwrap().push(bytes.to_vec());
+        Ok(())
+    }
+    fn rewrite(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+        Ok(())
+    }
+}
+
+/// A restore from a bucket checks what it fetched -- each rollup and
+/// segment read back whole, its seal opened beside it -- within
+/// `read::CHECKING` of memory however many of its 32 fetches land at once:
+/// 40 writes of 2 MiB, sealed, put as rollups of about 14 MiB and the
+/// segments after them, each held twice as it is checked. Checked as each
+/// fetch landed, they held about 170 MiB together, and a day of rollups a
+/// gibibyte (#848's review).
+#[test]
+fn a_restore_from_a_bucket_checks_what_it_fetched_within_its_budget() {
+    use fennec_http::archive::Target;
+    use fennec_http::bucket_line::mem::MemObjects;
+    use fennec_http::bucket_line::names::Name;
+    use fennec_http::bucket_line::records::Start;
+    use fennec_http::bucket_line::writer::LineWriter;
+    use fennec_http::bucket_line::{read, Line};
+    let _alone = alone();
+    let key = fennec_http::seal::Key::from_hex(&"5a".repeat(32)).unwrap();
+    let m = MemObjects::new();
+    let line = std::sync::Arc::new(Line::open_or_make(m.client(), Some(key), 1).unwrap());
+    m.put_raw(&Name::Claim(1).key(), b"");
+    let taken = Taken::default();
+    let mut db = fennec_core::engine::Database::new();
+    db.set_sink(Box::new(taken.clone()));
+    let run = |db: &mut fennec_core::engine::Database, sql: &str| {
+        db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+        taken.0.lock().unwrap().pop().unwrap()
+    };
+    run(&mut db, "create collection notes (s string)");
+    let start = Start {
+        change: 0,
+        time: 0,
+        history: db.history().current(),
+    };
+    let mut w = LineWriter::begin(std::sync::Arc::clone(&line), 1, start, db.history()).unwrap();
+    let image = db.snapshot();
+    w.images()
+        .image(db.change_seq(), image.len() as u64, &mut |out| {
+            out.write_all(&image)
+        })
+        .unwrap();
+    w.imaged(db.change_seq()).unwrap();
+    let s = "x".repeat(2 << 20);
+    for n in 0..40u64 {
+        let first = db.change_seq() + 1;
+        let record = run(&mut db, &format!("put notes {{s: '{s}'}}"));
+        w.segment(first, &[n + 1], &record).unwrap();
+    }
+    let sel = read::select(&line, &read::View::read(&line).unwrap(), Target::End).unwrap();
+    assert!(sel.writes.len() >= 5, "{} objects", sel.writes.len());
+    let dir = scratch().join("bucket-fetch");
+    let _ = std::fs::remove_dir_all(&dir);
+    count_all();
+    let fetched = read::fetch(&line, &sel, &dir).unwrap();
+    let peak = peak_now();
+    assert_eq!(fetched.end, db.change_seq());
+    eprintln!(
+        "a restore's fetch of {} sealed objects, 80 MiB of writes: {peak} held at the most",
+        sel.writes.len()
+    );
+    let most = (read::CHECKING + (8 << 20)) as isize;
+    assert!(peak <= most, "{peak} bytes held checking 80 MiB of writes");
+}

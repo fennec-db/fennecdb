@@ -1177,12 +1177,13 @@ PostgreSQL server's certificate (`certificate`).
 
 ### The fuzzing it has
 
-The fourteen targets of `crates/fennec-fuzz` (`make fuzz` lists them) run
+The sixteen targets of `crates/fennec-fuzz` (`make fuzz` lists them) run
 under AddressSanitizer a fixed count of runs on every pull request
 (`fuzz-smoke`: `http` 120 000, `json` 70 000, `fennecql` 180 000, `codec`
 60 000, `image` 35 000, `sqlite` 45 000, `certificate` 300 000, `stream`
 90 000, `tail` 60 000, `times` 120 000, `tz` 200 000, `collate` 200 000,
-`bucket_answer` 200 000, `bucket_xml` 130 000)
+`bucket_answer` 200 000, `bucket_xml` 130 000, `bucket_records` 180 000,
+`bucket_names` 250 000)
 and half an hour each a week (`fuzz.yml`);
 [conventions.md](conventions.md#fuzzing) has how. `certificate` walks the
 certificate a PostgreSQL server shows to the hash its channel binding
@@ -1191,9 +1192,13 @@ and a backup read it; `tail` and `times` a reopened primary's walk of its
 file and the times file beside it, `tz` and `collate` the zone table
 and the collation chunks a page hands the browser module, and
 `bucket_answer` and `bucket_xml` a store's answers and XML as the S3 client
-reads them ([crates.md](crates.md#the-bucket-client)), which no binary
+reads them ([crates.md](crates.md#the-bucket-client)), and
+`bucket_records` and `bucket_names` a line in a bucket's records and keys
+and a segment fetched from it held to its range, its seal opened
+([replication.md](replication.md#an-archive-in-a-bucket)), which no binary
 links yet. None reaches
-the cryptography above, a sealed file's or an archive's framing, JWT and
+the cryptography above, a sealed file's or an archive's framing but that
+fetched segment's, JWT and
 JWKS reading, a webhook's headers, the SCRAM exchange or the rest of the
 PostgreSQL wire and `pgoutput`: SECURITY.md lists them as not fuzzed. The `json` target
 reaches the parser a token's claims and a JWKS file are read with, and
