@@ -41,8 +41,10 @@ change adds owes its `size -m` beside the base's.
 
 **[Every run ends healed and
 settled.](../../docs/design/simulation.md#every-run-ends-healed-and-settled)**
-Faults stop, the network heals, a crashed node opens again and is told it
-is online, and the run is held to progress -- fewer writes pending each ten
+Faults stop -- the plan's and each message's keyed draws
+(`Faults::calm`), one fired after failing the run -- the network heals, a
+crashed node opens again and is told it is online, and the run is held to
+progress -- fewer writes pending each ten
 minutes of virtual time, up to 48 hours -- never to a fixed time, until
 nothing is pending, every stream has caught up and nothing but pumps is
 left to happen; only then are the end checks made.

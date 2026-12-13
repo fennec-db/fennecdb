@@ -38,9 +38,10 @@ either changes in `integrations/sync-scenarios.json` first;
 **[A sync's event or action kind is drawn in the
 simulator.](../../docs/design/simulation.md#the-sync-subject)**
 `crates/fennec-sim`'s sync subject feeds `Sync` its events -- answers, a
-stream's opening, bytes and end, timers, the network's signals, the app's
-writes; a token's with the simulator's tokens (wave 3) -- and performs every
-action it hands back, under faults: one it does not know fails its run. A
+stream's opening (200 alone), bytes and end, timers, `online` signals, the
+app's writes; `stop`, an opening refused and a token's are not drawn yet,
+the scenario file alone meeting them -- and performs every action it hands
+back, under faults: one it does not know fails its run. A
 new kind changes `integrations/sync-scenarios.json` first, then the
 simulator.
 

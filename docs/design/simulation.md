@@ -74,7 +74,9 @@ checked across processes, not a sample. A mismatch fails the seed as "not
 deterministic": the runner runs it twice more with every line kept and
 names the first where the traces part, or, where they agree line for line,
 the disk the two runs part on. A seed that fails in one process and passes
-in the other is nondeterministic, never a pass. libtest never runs a seed:
+in the other is nondeterministic, never a pass -- but where the check it
+failed is one the first run alone makes (S-step-3): that is the seed's
+failure, reported and shrunk as one (`run::judge`). libtest never runs a seed:
 its threads would share one process's statics, so the pinned seeds are a
 data file the binary reads (`seeds/<subject>.txt`); the crate's unit tests
 (`make sim-test`) hold its draws, queue, disk, clocks, network and plans.
@@ -118,14 +120,17 @@ sync as a scenario skeleton.
 
 **Measured** on this Mac (Apple M-series, 8 cores, the release build with
 debug assertions and overflow checks), 13 December 2026, under other
-sessions' load of 4 to 13:
+sessions' load of 4 to 13, and again on 14 December, at load 5 to 9, once
+the liveness phase's faults stopped (fewer events: a run settles sooner):
 
 | Run | Result |
 |---|---|
-| `make sim`: seeds 1-500 × 3 000 events, each run twice, 2 jobs | 0 failed, 0 not deterministic; 6 606 964 events in 124.6 s, 53 030 events a second (load 5 to 7) |
-| H1's sort taken out (`hit.sort_unstable()`), the same seeds | 196 of 500 not deterministic, every one with traces agreeing line for line, the app's disk differing |
-| A `SystemTime` read in the delay draw (`subsec_micros() % 2`), seeds 1-20 | 20 of 20 not deterministic, the first at trace line 25 (`opened 2` at 512 ms against 511) |
+| `make sim`: seeds 1-500 × 3 000 events, each run twice, 2 jobs | 0 failed, 0 not deterministic; 5 728 200 events in 144.6 s, 39 608 events a second (13 December, faults still drawn in the liveness phase: 6 606 964 events in 124.6 s) |
+| H1's sort taken out (`hit.sort_unstable()`), the same seeds | 185 of 500 not deterministic: 176 with traces agreeing line for line and the app's disk differing, 9 whose two traced reruns wrote the same order (196 of 500 on 13 December) |
+| A `SystemTime` read in the delay draw (`subsec_micros() % 2`), seeds 1-20 | 20 of 20 not deterministic, the first at trace line 8 (`server arrive` at 156 ms against 157) |
 | The same read as `subsec_nanos() % 2` | 0 of 20: macOS's wall clock has microsecond grain, so the draw never moved. A mutation that never fires shows nothing, and is checked by a run that does |
+| `Faults::calm` taken out of the liveness phase | 467 of 500 fail "fault after the faults stopped", in both runs |
+| S-step-3 failing every time it runs (`if true \|\| rows(..) != ..`), seeds 1-2 | 2 of 2 fail "file differs" in the first run, with their tails; one shrunk, in under a second of its 20, from 1 136 entries to 2 and a scenario skeleton (before `run::judge`, both read as not deterministic) |
 
 ## A failing seed is a bug
 
@@ -164,14 +169,22 @@ are the order); that order read while the replica was failed by an fsync
 error, whose file keeps the head its memory has answered until it is opened
 again; and the swizzle's clog times drawn apart rather than one after
 another, so an unclog could come before its clog -- found as a panic
-under F1's revert, reported with its file and line since.
+under F1's revert, reported with its file and line since. Review found two
+more: the liveness phase dropped the plan's entries but drew each
+message's faults on, so liveness was judged under them (now
+`Faults::calm`, and a fault fired there fails the run); and S-step-3's
+failure, made in a seed's first run alone, read as two runs parting, so it
+went unshrunk and without its tail (now `run::judge`).
 
 **F1 found again.** With the fix of #843 reverted in a scratch copy
 (`idempotent::now_ms` reading `SystemTime` while the key's `@ttl` read cuts
 by the database's clock, the simulation's), seeds 1-500 × 3 000 events:
 462 of 500 failed, 450 with a 409 refusal of a write the server held and 8
 with an acknowledged delete undone (4 more were the swizzle bug above). The
-spike had counted 185 of 200.
+spike had counted 185 of 200. Rerun once the liveness phase's faults
+stopped: 500 of 500 caught, 442 refused, 10 a delete undone, and 48 not
+deterministic, their traces agreeing and the server's disk differing, the
+key's time read off the real clock.
 
 ## The cfg never reaches a release
 
@@ -217,7 +230,9 @@ this change, section by section.
 The fault phase ends after the seed's count of events (`STEPS`, 3 000 on a
 pull request, 6 000 weekly) and the events due at that instant, or for a
 replayed plan at the time it names. Then the liveness phase: faults stop
-(the plan's entries left are dropped), the network heals, a crashed or
+(the plan's entries left are dropped, and each message's keyed faults -- a
+loss, a duplicate, a long delay, a cut, a quota's refusal -- are drawn at
+none, `Faults::calm`), the network heals, a crashed or
 failed replica is opened again, the app is told it is online, and a pump
 runs every 10 s of virtual time. The run is bounded by progress, not by a
 time: each ten minutes of virtual time fewer writes must be pending than
@@ -225,7 +240,12 @@ before, or none, up to 48 hours. A time bound alone failed healthy runs
 whose queues drained slowly under 20% long delays (the spike's second
 harness bug). The run is settled once nothing is pending, the stream of the
 current incarnation has caught up to the server's change, and nothing but
-pumps is left to happen; the end checks are made then.
+pumps is left to happen; the end checks are made then. A fault that fired
+in the liveness phase fails the run ("fault after the faults stopped")
+before them: the first harness of this crate dropped the plan's entries
+alone, and seeds went on losing requests, cutting streams and refusing
+writes for their quota long after the phase began, liveness judged under
+faults the rule says have stopped.
 
 ## The sync subject
 
@@ -265,11 +285,14 @@ drifting by up to 200 parts a million, and stepped an hour to 30 days ahead
 or back.
 
 **The rule.** The subject feeds `Sync` its events -- an answer, a stream's
-opening, its bytes and its end, a timer, the network's signals, the app's
-writes -- and performs every action it hands back. An action it does not
-know fails its run (S-step-5). A token's events wait for the simulator's
-tokens (wave 3, track 3B): its server asks for none, and a `token` action
-fails a run. A new event or action kind changes the scenario file first,
+opening, its bytes and its end, a timer, the network's `online` signal, the
+app's writes -- and performs every action it hands back. An action it does
+not know fails its run (S-step-5). A token's events wait for the
+simulator's tokens (wave 3, track 3B): its server asks for none, and a
+`token` action fails a run. Two kinds the scenario file meets are not drawn
+yet: the `stop` signal (a scenario's one step), and a stream's opening
+refused (`stream_status` other than 200, twenty steps), every opening
+being answered 200. A new event or action kind changes the scenario file first,
 where both runners meet it, then the simulator.
 
 ### The oracle
@@ -284,7 +307,9 @@ After each event:
   run alone (the second is there for the hash, and the check changes nothing
   its trace sees), the replica's disk bytes are opened: the same rows as the
   live replica, and as many writes in `_sync_queue` as `Sync::status` says
-  are pending.
+  are pending. Its failure in the first run, the second passing, is the
+  seed's failure, reported with its tail and its plan shrunk, never two
+  runs parting (`run::judge`).
 - **S-step-4, nothing reads a shape half seeded.** While `_sync_seed` holds
   parts of a seed after a stream's bytes, the shape's rows are as they were
   before them; after an open, no `_sync_seed` row is left.
@@ -304,8 +329,9 @@ At the end, settled:
 - **S-end-3, acknowledged writes.** Every acknowledged write reached the
   server once, and each row the app alone writes ends as its last
   acknowledged write left it, a delete included; a write in doubt may have
-  landed or not, never twice; a write resent past its key's lifetime is the
-  documented window above.
+  landed or not, never twice, until a delete acknowledged after it, which
+  is the row's end either way; a write resent past its key's lifetime is
+  the documented window above.
 - **S-end-4, no refusal.** The app's writes are valid by construction, so a
   `refused` action fails the run, but inside a documented window.
 - **Determinism**, the two runs' hashes, made by the runner.
