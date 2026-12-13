@@ -47,15 +47,28 @@ fn the_flags_and_exit_codes_are_the_dump() {
         f
     };
     assert_eq!(flags("fennec key"), Vec::<&str>::new());
-    assert_eq!(flags("fennec verify"), ["--key-file", "--tenants"]);
-    assert_eq!(flags("fennec prune"), ["--keep", "--key-file", "--tenants"]);
+    assert_eq!(
+        flags("fennec verify"),
+        ["--key-file", "--s3-endpoint", "--tenants"]
+    );
+    assert_eq!(
+        flags("fennec prune"),
+        ["--keep", "--key-file", "--s3-endpoint", "--tenants"]
+    );
     assert_eq!(
         flags("fennec restore"),
-        ["--force", "--key-file", "--tenants", "--to", "--to-change"]
+        [
+            "--force",
+            "--key-file",
+            "--s3-endpoint",
+            "--tenants",
+            "--to",
+            "--to-change"
+        ]
     );
     assert_eq!(
         flags("fennec backup"),
-        ["--force", "--key-file", "--tls-ca", "--token"]
+        ["--force", "--key-file", "--s3-endpoint", "--tls-ca", "--token"]
     );
     assert_eq!(
         flags("fennec archive"),
@@ -63,6 +76,7 @@ fn the_flags_and_exit_codes_are_the_dump() {
             "--image-every",
             "--keep",
             "--key-file",
+            "--s3-endpoint",
             "--tenants",
             "--tls-ca",
             "--token"
