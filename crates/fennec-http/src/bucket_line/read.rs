@@ -492,16 +492,20 @@ pub fn one_write(line: &Line, pick: &Pick, head: &[u8]) -> io::Result<()> {
 
 /// An object's bytes on their way to `out`, its first [`HEAD_READ`] held to
 /// [`one_write`] as they come: refused there, nothing past them is written.
-struct HeadFirst<'a, W: Write> {
+/// Over a `dyn Write`, its check in one place ([`Self::judge`]): generic
+/// over the two writers it is given, with the check where it fills and
+/// where it ends, the fix that added it grew a server linking the line by
+/// 16 560 bytes.
+struct HeadFirst<'a> {
     line: &'a Line,
     pick: &'a Pick,
-    out: W,
+    out: &'a mut dyn Write,
     head: Vec<u8>,
     judged: bool,
 }
 
-impl<'a, W: Write> HeadFirst<'a, W> {
-    fn new(line: &'a Line, pick: &'a Pick, out: W) -> Self {
+impl<'a> HeadFirst<'a> {
+    fn new(line: &'a Line, pick: &'a Pick, out: &'a mut dyn Write) -> Self {
         HeadFirst {
             line,
             pick,
@@ -511,17 +515,23 @@ impl<'a, W: Write> HeadFirst<'a, W> {
         }
     }
 
+    fn judge(&mut self) -> io::Result<()> {
+        one_write(self.line, self.pick, &self.head)?;
+        self.judged = true;
+        self.head = Vec::new();
+        Ok(())
+    }
+
     /// Judged where the object ended before [`HEAD_READ`] bytes.
-    fn finish(mut self) -> io::Result<W> {
+    fn finish(mut self) -> io::Result<()> {
         if !self.judged {
-            one_write(self.line, self.pick, &self.head)?;
+            self.judge()?;
         }
-        self.out.flush()?;
-        Ok(self.out)
+        self.out.flush()
     }
 }
 
-impl<W: Write> Write for HeadFirst<'_, W> {
+impl Write for HeadFirst<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if !self.judged {
             let room = usize::try_from(HEAD_READ)
@@ -530,9 +540,7 @@ impl<W: Write> Write for HeadFirst<'_, W> {
             let took = buf.get(..room.min(buf.len())).unwrap_or(buf);
             self.head.extend_from_slice(took);
             if took.len() == room {
-                one_write(self.line, self.pick, &self.head)?;
-                self.judged = true;
-                self.head = Vec::new();
+                self.judge()?;
             }
         }
         self.out.write_all(buf)?;
@@ -618,18 +626,18 @@ fn past_a_put(pick: &Pick) -> bool {
 fn fetch_to(line: &Line, pick: &Pick, tmp: &Path) -> io::Result<()> {
     let mut f = fennec_core::fs::create_private(tmp)?;
     let got = (|| -> io::Result<u64> {
-        let out = io::BufWriter::new(&mut f);
-        if past_a_put(pick) {
-            let mut out = HeadFirst::new(line, pick, out);
-            let n = line.objects.get(&pick.key, pick.size, &mut out)?;
-            out.finish()?;
-            Ok(n)
-        } else {
-            let mut out = out;
-            let n = line.objects.get(&pick.key, pick.size, &mut out)?;
-            out.flush()?;
-            Ok(n)
-        }
+        let mut out = io::BufWriter::new(&mut f);
+        let n = match past_a_put(pick) {
+            true => {
+                let mut head = HeadFirst::new(line, pick, &mut out);
+                let n = line.objects.get(&pick.key, pick.size, &mut head)?;
+                head.finish()?;
+                n
+            }
+            false => line.objects.get(&pick.key, pick.size, &mut out)?,
+        };
+        out.flush()?;
+        Ok(n)
     })();
     let n = match got {
         Ok(n) => n,
