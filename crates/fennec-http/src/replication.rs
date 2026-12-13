@@ -7497,4 +7497,237 @@ mod tests {
             assert!(r.contains(r#""count":2"#), "{r}");
         }
     }
+
+    // ------------------------------------- the steps, without a socket
+
+    /// Clocks a test moves by hand: `ms` the wall's milliseconds, and the
+    /// monotonic moment that many past `base`.
+    struct HandClocks {
+        ms: Cell<u64>,
+        base: Instant,
+    }
+
+    impl HandClocks {
+        fn at(ms: u64) -> HandClocks {
+            HandClocks {
+                ms: Cell::new(ms),
+                base: Instant::now(),
+            }
+        }
+    }
+
+    impl Clocks for HandClocks {
+        fn at_ms(&self) -> u64 {
+            self.ms.get()
+        }
+        fn moment(&self) -> Instant {
+            self.base + Duration::from_millis(self.ms.get())
+        }
+    }
+
+    /// A sink that keeps nothing and syncs at once.
+    struct Nowhere;
+
+    impl Sink for Nowhere {
+        fn append(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+            Ok(())
+        }
+        fn rewrite(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A primary writing through a `Tee` (`Tee::new`) into a feed, its
+    /// history forked, every write durable as it is flushed.
+    fn teed() -> (Database, Arc<Feed>) {
+        let feed = Feed::new(1 << 20);
+        let mut db = Database::with_sink(Box::new(Tee::new(Box::new(Nowhere), Arc::clone(&feed))));
+        feed.start(db.change_seq());
+        db.fork(fresh_id()).unwrap();
+        (db, feed)
+    }
+
+    fn durably(db: &mut Database, sql: &str) {
+        run(db, sql);
+        if let Some(d) = db.flush().unwrap() {
+            d().unwrap();
+        }
+    }
+
+    fn hello_of(db: &Database, feed: &Feed, since: u64) -> Message {
+        Message::Hello {
+            image: false,
+            seq: since,
+            durable: feed.durable(),
+            time_ms: 1_000,
+            lineage: db.history().lineage.clone(),
+        }
+    }
+
+    fn never() -> bool {
+        false
+    }
+
+    /// A primary's stream and a copy's follower, each a step at a time with
+    /// no socket and no clock but the test's: the primary's writes through
+    /// `Tee::new` into its feed, the stream's turns over the feed, the
+    /// copy's hello and writes through its steps -- the shape a simulation
+    /// drives them in. The turn says where the disk stands once it has
+    /// waited with nothing to send, and after a `W` only once `ALIVE` has
+    /// passed by its clock with the disk ahead (`Turns::told`).
+    #[test]
+    fn a_stream_and_a_copy_take_their_steps_without_a_socket() {
+        let (mut p, feed) = teed();
+        durably(&mut p, "create collection c (x int)");
+        durably(&mut p, "put c {x: 1}");
+        let clocks = HandClocks::at(1_000);
+        let (copy, f) = copy_of("http://127.0.0.1:9");
+        let greeted = f.took_hello(hello_of(&p, &feed, 0), 0, &clocks).unwrap();
+        assert!(!greeted.image);
+        assert!(f.progress().0, "connected once its hello is taken");
+
+        let key = 7;
+        feed.sending(key, 0);
+        let mut turns = Turns::new(key, 0, feed.epoch(), true, None, &clocks);
+        let Turn::Writes {
+            first,
+            last,
+            times,
+            records,
+        } = turns.turn(&feed, &clocks, never)
+        else {
+            panic!("the writes on disk first");
+        };
+        assert_eq!((first, last), (1, p.change_seq()));
+        let mut force = false;
+        let held = f
+            .took_writes(first, &times, &records, &mut force, &clocks)
+            .unwrap();
+        assert_eq!(held, p.change_seq());
+        assert_eq!(copy.read().unwrap().change_seq(), held);
+        assert!(!force);
+        turns.wrote(&feed, last);
+        assert!(feed.sent_by(last, false), "the stream sent what it wrote");
+
+        // Nothing more on disk: it waits, then says where the disk stands.
+        assert!(matches!(
+            turns.turn(&feed, &clocks, never),
+            Turn::Wait(Wait::Write { after, .. }) if after == last
+        ));
+        let Turn::Alive(body) = turns.turn(&feed, &clocks, never) else {
+            panic!("a keep-alive once a wait found nothing");
+        };
+        assert_eq!(body, u64s(&[last, last, 1_000]));
+        turns.told(&clocks);
+        f.took_alive(last, 1_000, held, clocks.moment(), &clocks);
+
+        // Behind its disk after a `W`, it says so once `ALIVE` has passed.
+        durably(&mut p, "put c {x: 2}");
+        let Turn::Writes { last, .. } = turns.turn(&feed, &clocks, never) else {
+            panic!("the next write");
+        };
+        turns.wrote(&feed, last);
+        durably(&mut p, "put c {x: 3}");
+        clocks.ms.set(1_000 + ALIVE.as_millis() as u64 - 1);
+        assert!(
+            matches!(turns.turn(&feed, &clocks, never), Turn::Writes { .. }),
+            "within ALIVE of the last keep-alive, the writes alone"
+        );
+        turns.wrote(&feed, p.change_seq());
+        durably(&mut p, "put c {x: 4}");
+        clocks.ms.set(1_000 + ALIVE.as_millis() as u64);
+        let Turn::Alive(body) = turns.turn(&feed, &clocks, never) else {
+            panic!("a keep-alive once ALIVE has passed, behind");
+        };
+        assert_eq!(
+            body,
+            u64s(&[p.change_seq(), p.change_seq(), clocks.at_ms()])
+        );
+        assert!(matches!(
+            turns.turn(&feed, &clocks, || true),
+            Turn::End(None)
+        ));
+    }
+
+    /// A copy's steps refuse what is not theirs, and change nothing: a hello
+    /// of another lineage than the copy was told, and a first write that is
+    /// not the next, which asks for an image.
+    #[test]
+    fn a_copys_steps_refuse_another_lineage_and_a_write_out_of_turn() {
+        let (mut p, feed) = teed();
+        durably(&mut p, "create collection c (x int)");
+        let clocks = HandClocks::at(5);
+        let (copy, f) = copy_of("http://127.0.0.1:9");
+        let theirs = (p.history().lineage[0].0 >> 32) as u32;
+        f.expect_lineage(Some(theirs.wrapping_add(1)));
+        let e = f
+            .took_hello(hello_of(&p, &feed, 0), 0, &clocks)
+            .err()
+            .expect("another lineage is refused");
+        assert!(e.to_string().contains("of lineage"), "{e}");
+        assert!(f.refused());
+        assert!(!f.progress().0);
+        assert!(copy.read().unwrap().history().lineage != p.history().lineage);
+
+        f.expect_lineage(Some(theirs));
+        f.took_hello(hello_of(&p, &feed, 0), 0, &clocks).unwrap();
+        let mut force = false;
+        let e = f
+            .took_writes(2, &[5], &record(8), &mut force, &clocks)
+            .unwrap_err();
+        assert!(e.to_string().contains("sent write 2"), "{e}");
+        assert!(force, "the copy asks for an image next");
+        assert_eq!(copy.read().unwrap().change_seq(), 0);
+    }
+
+    /// An image goes out once the disk holds its change: the turn before
+    /// the head waits for it, and ends past its deadline by the clock.
+    #[test]
+    fn an_image_waits_for_the_disk_by_its_clock() {
+        let (mut p, feed) = teed();
+        durably(&mut p, "create collection c (x int)");
+        run(&mut p, "put c {x: 1}");
+        let (seq, epoch) = (p.change_seq(), feed.epoch());
+        assert!(feed.durable() < seq);
+        let clocks = HandClocks::at(0);
+        let deadline = clocks.moment() + DURABLE_WAIT;
+        assert!(matches!(
+            image_waits(&feed, seq, epoch, deadline, &clocks),
+            Some(Turn::Wait(Wait::Disk { after, .. })) if after == seq - 1
+        ));
+        clocks.ms.set(DURABLE_WAIT.as_millis() as u64 + 1);
+        assert!(matches!(
+            image_waits(&feed, seq, epoch, deadline, &clocks),
+            Some(Turn::End(Some(_)))
+        ));
+        if let Some(d) = p.flush().unwrap() {
+            d().unwrap();
+        }
+        assert!(image_waits(&feed, seq, epoch, deadline, &clocks).is_none());
+    }
+
+    /// A durable write's wait and a hook's, decided apart from their
+    /// condvars: a stream keeping up is waited for until it has sent the
+    /// write, one late is let lag and counted, and a hook waits for a
+    /// standby alone, or none where there is none.
+    #[test]
+    fn a_writes_wait_for_its_streams_is_decided_by_sent_by() {
+        let feed = Feed::new(1 << 20);
+        feed.start(0);
+        assert!(feed.sent_by(1, false), "no stream: nothing to wait for");
+        assert!(feed.standby_sent_by(1), "no standby: nothing to wait for");
+        feed.sending_standby(1, 0, true);
+        assert!(!feed.sent_by(1, false));
+        assert!(!feed.standby_sent_by(1));
+        feed.sent(1, 1, false);
+        assert!(feed.sent_by(1, false) && feed.standby_sent_by(1));
+        assert!(!feed.sent_by(2, false));
+        assert!(feed.sent_by(2, true), "late, it is let lag");
+        assert_eq!(feed.waited_out(), 1);
+        assert!(feed.sent_by(3, false), "a lagging stream is not waited for");
+        assert!(
+            !feed.standby_sent_by(3),
+            "a hook waits for a lagging standby"
+        );
+    }
 }
