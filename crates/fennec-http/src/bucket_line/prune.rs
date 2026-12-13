@@ -116,7 +116,7 @@ pub fn prune(line: &Line, keep_ms: u64, now_ms: u64) -> io::Result<Pruned> {
         // A segment a restore reads ends where the next one it reads
         // begins; one no restore reads -- of no generation's range -- is
         // let go of once it begins before the image.
-        let mut segments: Vec<(u64, bool, String)> = keys(o, names::SEGMENTS)?
+        let segments: Vec<(u64, bool, String)> = keys(o, names::SEGMENTS)?
             .into_iter()
             .filter_map(|(n, k)| match n {
                 Name::Segment { first, gen } => {
@@ -128,13 +128,14 @@ pub fn prune(line: &Line, keep_ms: u64, now_ms: u64) -> io::Result<Pruned> {
                 _ => None,
             })
             .collect();
-        segments.sort();
+        // Listed in key order, which is the first change's: no sort.
         let read: Vec<u64> = segments.iter().filter(|s| s.1).map(|s| s.0).collect();
         for (first, is_read, k) in segments {
             let let_go = match is_read {
                 true => read
                     .iter()
-                    .find(|&&f| f > first)
+                    .filter(|&&f| f > first)
+                    .min()
                     .is_some_and(|&next| next.saturating_sub(1) <= seq),
                 false => first <= seq,
             };

@@ -82,9 +82,13 @@ impl View {
 
     /// The view as it was before generation `g`: its generations below it.
     pub fn below(&self, g: u64) -> View {
-        View {
-            gens: self.gens.range(..g).map(|(k, v)| (*k, v.clone())).collect(),
+        // Inserted one at a time: a collect sorts first, a copy of the
+        // sort of its own in a server that links the line.
+        let mut gens = BTreeMap::new();
+        for (k, v) in self.gens.range(..g) {
+            gens.insert(*k, v.clone());
         }
+        View { gens }
     }
 
     /// Where generation `g`'s writes are read: after its start up to the
@@ -271,8 +275,11 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
             return Err(damaged(&key, "is no segment"));
         };
         if view.holds(gen, first) {
-            if segments.last().is_some_and(|s| s.first == first) {
-                return Err(damaged(&key, "begins where another segment kept begins"));
+            if segments.last().is_some_and(|s| s.first >= first) {
+                return Err(damaged(
+                    &key,
+                    "begins at or before another segment kept listed before it",
+                ));
             }
             segments.push(Pick {
                 name: n,
@@ -283,7 +290,8 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
             });
         }
     }
-    segments.sort_by_key(|s| s.first);
+    // Listed in key order, which is the first change's, the generation's
+    // after it: no sort.
     for k in 0..segments.len().saturating_sub(1) {
         let next = segments[k.saturating_add(1)].first;
         segments[k].last = next.checked_sub(1);

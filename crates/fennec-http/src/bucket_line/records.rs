@@ -141,11 +141,24 @@ fn label(key: &str, v: &str) -> Result<String, String> {
 /// the record's lines read strictly -- `key value\n` each, after `head`
 /// where one is asked for -- a key not among `keys`, or said twice,
 /// refused.
+/// One body for every record's keys, not one a count of them: the
+/// generic made six copies of it, 6 KB of a server that links the line.
 fn fields<'a, const N: usize>(
     bytes: &'a [u8],
     head: Option<&str>,
     keys: [&str; N],
 ) -> Result<[Option<&'a str>; N], String> {
+    let mut out = [None; N];
+    fields_into(bytes, head, &keys, &mut out)?;
+    Ok(out)
+}
+
+fn fields_into<'a>(
+    bytes: &'a [u8],
+    head: Option<&str>,
+    keys: &[&str],
+    out: &mut [Option<&'a str>],
+) -> Result<(), String> {
     if bytes.len() > RECORD_MOST {
         return Err(format!("past {RECORD_MOST} bytes"));
     }
@@ -165,7 +178,6 @@ fn fields<'a, const N: usize>(
             return Err(format!("its first line is not `{head}`"));
         }
     }
-    let mut out = [None; N];
     for line in lines {
         let (k, v) = line
             .split_once(' ')
@@ -181,7 +193,7 @@ fn fields<'a, const N: usize>(
             return Err(format!("`{k}` said twice"));
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn needs<'a>(key: &str, v: Option<&'a str>) -> Result<&'a str, String> {
