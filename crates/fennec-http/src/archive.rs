@@ -1746,6 +1746,9 @@ impl Archive {
             match self.session(open, own, stop, report) {
                 Ok(()) => pause = Duration::from_millis(100),
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+                // The stop's own cut of the stream (a server's shutdown):
+                // nothing to say, and nothing to connect again to.
+                Err(_) if stop.load(Ordering::SeqCst) => break,
                 Err(e) => {
                     report(&format!("{e}; connecting again"));
                     pause = (pause * 2).min(Duration::from_secs(5));
