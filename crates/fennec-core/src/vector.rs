@@ -529,10 +529,10 @@ struct Read<'a> {
 impl<'a> Read<'a> {
     fn new(count: usize, m0: usize) -> Option<Read<'a>> {
         Some(Read {
+            l0: zeroed(count.checked_mul(m0)?)?, // first: refused, nothing to let go
             docs: Vec::with_capacity(count),
             flags: Vec::with_capacity(count),
             l0_len: Vec::with_capacity(count),
-            l0: vec![0; count.checked_mul(m0)?],
             upper: Vec::with_capacity(count),
             tombs: Vec::new(),
             aliases: Vec::new(),
@@ -2254,11 +2254,11 @@ impl Arena {
 
     /// The same in the browser module, refusing nothing: float and `int8`
     /// slots are chunks asked as rows come ([`Rows::reserve`] takes
-    /// nothing), and a `bit` arena's words are reserved as before. Held to
-    /// `isize::MAX` bytes by hand there, the module was 90 bytes longer and
-    /// its brotli 26 past its budget (`tools/size-budgets.json`), for a
-    /// crafted record of a megabyte or more, its sums made, which traps the
-    /// module and no other page: left (docs/design/hnsw.md).
+    /// nothing), and a `bit` arena's words are reserved as before. Asked of
+    /// the allocator as level 0's lists are ([`zeroed`]), they were 108 to
+    /// 117 bytes of the module, its gzip 40 past its budget
+    /// (`tools/size-budgets.json`), for a crafted record of a megabyte,
+    /// which traps the module and no other page: left (docs/design/hnsw.md).
     #[cfg(target_family = "wasm")]
     #[inline(always)]
     fn try_reserve(&mut self, nodes: usize, dim: usize) -> bool {
@@ -6545,8 +6545,8 @@ impl VectorIndex {
         let dim = self.dim;
         let (mut raw, mut batch) = (Vec::with_capacity(dim), Vec::new());
         let mut tombs = read.tombs.iter();
-        // The record's count, refused natively where no allocator gives it
-        // room, as every record the restore cannot take is: built again.
+        // The record's count, refused where no allocator gives it room, as
+        // every record the restore cannot take is: built again.
         if !self.data.try_reserve(read.docs.len(), dim) {
             return false;
         }
@@ -6820,6 +6820,36 @@ pub(crate) fn search_stored(
         hit.1 = score_from_distance(metric, -hit.1);
     }
     Ok(out)
+}
+
+/// `n` zeros, asked of the allocator as `vec![0; n]` asks them -- zeroed
+/// memory, which fresh pages give untouched, where `try_reserve` and
+/// `resize` would write each zero -- but `None` where it gives none: for
+/// level 0's lists ([`Read::new`]), `m0` a node whatever the record holds
+/// of them, by its own `m`. The field's bounds it no further: a field may
+/// declare `MAX_M` (`Schema::decode`), so a record of 32 KiB at it asks
+/// past a 32-bit build's `isize::MAX` bytes, where `vec!` panicked, and one
+/// of a megabyte 68 GB on any, which aborted where the allocator gave
+/// nothing: the open with either. A record the restore cannot take is a
+/// graph built again. Asked first, the lists leave nothing to let go where
+/// they are refused. Here, past every function the browser module ships,
+/// the lines its panics name are the ones they were: a line more above
+/// them moved its brotli by up to 0.3 KB (docs/design/hnsw.md).
+#[allow(unsafe_code)]
+fn zeroed(n: usize) -> Option<Vec<u32>> {
+    let layout = std::alloc::Layout::array::<u32>(n).ok()?;
+    if layout.size() == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: a layout of a size above zero, as `alloc_zeroed` asks.
+    let at = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<u32>();
+    if at.is_null() {
+        return None;
+    }
+    // SAFETY: `at` is the global allocator's, a `u32`'s alignment and `n`
+    // of them long -- the layout a `Vec<u32>` of capacity `n` gives back as
+    // it drops -- and each of its `n` values is zero bytes, a `u32`.
+    Some(unsafe { Vec::from_raw_parts(at, n, n) })
 }
 
 #[cfg(all(test, feature = "vector"))]
@@ -7477,6 +7507,79 @@ mod tests {
             let back = VectorIndex::restore_graph(&bytes, dim, prec, lookup).expect(&what);
             assert_eq!(back.serialize_graph(), bytes, "{what}");
         }
+    }
+
+    /// A graph record whose level-0 lists no allocator gives is a graph
+    /// built again, as every record the restore cannot take is: they are
+    /// `m0` a node whatever the record holds of them, sized by its own `m`
+    /// before its spec is held to the field's, whose `m` may be 32 767
+    /// itself, and `vec!` panicked past `isize::MAX` bytes -- a 32-bit
+    /// build's, from a record of 32 KiB -- or aborted where the allocator
+    /// gave nothing, the open with either (`zeroed`). This thread's
+    /// allocations are held under the lists' bytes and over every other
+    /// array of the restore (`store::refused_past`): 16 nodes at m = 1 024,
+    /// their lists 128 KiB, refused under the bound and restored over it;
+    /// and a record of 8 200 nodes at `MAX_M` over 32 800 bytes, its lists
+    /// 2 GiB -- past a 32-bit build's `isize::MAX` bytes, where nothing is
+    /// asked of the allocator -- refused before its body is read.
+    #[test]
+    fn a_graph_whose_level0_lists_no_allocator_gives_is_built_again() {
+        let (dim, mut rng) = (8, Rng(29));
+        let items: Vec<(u64, Vec<f32>)> = (0..16)
+            .map(|i| (i, (0..dim).map(|_| rng.next_f32() - 0.5).collect()))
+            .collect();
+        let held: HashMap<u64, Vec<f32>> = items.iter().cloned().collect();
+        let lookup = |doc: u64, out: &mut Vec<f32>| {
+            out.clear();
+            out.extend_from_slice(held.get(&doc).map_or(&[][..], |v| &v[..]));
+            held.contains_key(&doc)
+        };
+        let at = |m| VectorIndexSpec {
+            m,
+            ..VectorIndexSpec::default()
+        };
+        let mut ix = VectorIndex::new(dim, at(1024));
+        ix.insert_batch(&items);
+        let bytes = ix.serialize_graph();
+        {
+            let _bound = crate::store::refused_past((16 * 2048 * 4) / 2);
+            let back = VectorIndex::restore_graph(&bytes, dim, VecPrec::F32, lookup);
+            assert!(back.is_none(), "restored under the bound");
+        }
+        let back = VectorIndex::restore_graph(&bytes, dim, VecPrec::F32, lookup).unwrap();
+        assert_eq!(back.serialize_graph(), bytes);
+
+        let count = 8200;
+        let lists = (count as u64) * 2 * crate::schema::MAX_M as u64 * 4;
+        assert!(lists > i32::MAX as u64, "{lists} bytes of lists");
+        let mut b = vec![GRAPH_VERSION_ALIASED];
+        VectorIndex::new(dim, at(crate::schema::MAX_M)).write_head(&mut b, true);
+        put_uvarint(&mut b, count as u64);
+        put_uvarint(&mut b, 1); // the entry, node 0
+        put_uvarint(&mut b, 0); // the top level
+        b.resize(b.len() + 4 * count, 0);
+        let _bound = crate::store::refused_past(1 << 20);
+        assert!(VectorIndex::restore_graph(&b, dim, VecPrec::F32, lookup).is_none());
+    }
+
+    /// A `bit` arena's words for a record's count are asked of the
+    /// allocator natively (`Arena::try_reserve`), which the float, half and
+    /// `int8` arenas' test leaves out, as it needs 2 048 vectors coded:
+    /// refused where none is given, with this thread's allocations held
+    /// under them (`store::refused_past`) -- 1 024 nodes of 1 000
+    /// dimensions, 17 words a node, 136 KiB -- and given over the bound. A
+    /// count whose words pass a `usize` is refused before anything is asked.
+    #[test]
+    fn a_bit_arena_whose_words_no_allocator_gives_is_refused() {
+        let dim = 1000;
+        let centres = Arc::new(Centres::new(vec![0.0; dim], dim));
+        let arena = || Arena::Bit(Bits::new(centres.clone(), dim, false));
+        {
+            let _bound = crate::store::refused_past(64 << 10);
+            assert!(!arena().try_reserve(1024, dim), "given under the bound");
+        }
+        assert!(arena().try_reserve(1024, dim));
+        assert!(!arena().try_reserve(usize::MAX / 2, dim));
     }
 
     /// A graph written flat restores as the varint layout's record of it
