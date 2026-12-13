@@ -465,16 +465,26 @@ pub(crate) fn tokenize_kept(src: &str) -> Result<(Vec<Token>, Kept)> {
 pub const KEPT_TEXT: u64 = 1 << 33;
 
 /// A text of `len` bytes, read with its lists kept as written, or the
-/// limit it is past ([`KEPT_TEXT`]).
+/// limit it is past ([`KEPT_TEXT`]). The refusal is made out of line: its
+/// `format!` in line laid out `parse_one_listing` anew, `num::parse_i64` no
+/// longer inlined into it.
 #[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
 fn countable(len: usize) -> Result<()> {
-    match len as u64 > KEPT_TEXT {
-        false => Ok(()),
-        true => Err(Error::Query(format!(
-            "a put or an insert is at most {KEPT_TEXT} bytes (8 GiB), its lists counted in 32 \
-             bits: this one is {len}"
-        ))),
+    if len as u64 > KEPT_TEXT {
+        return Err(past_kept(len));
     }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+fn past_kept(len: usize) -> Error {
+    Error::Query(format!(
+        "a put or an insert is at most {KEPT_TEXT} bytes (8 GiB), its lists counted in 32 bits: \
+         this one is {len}"
+    ))
 }
 
 /// The numbers of the lists a text read into vectors, as written, in one
