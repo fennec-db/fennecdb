@@ -3234,7 +3234,11 @@ a listing already ordered (about 7.5 KB) and six copies of the records'
 field parser, one a count of keys (about 6 KB). The design's estimate for
 this part, 15 to 20 KB, counted the fence alone; the reader, its fetch 32
 at a time, prune and the restore's split are here too, and the server's
-size budget rises with the change that links them.
+size budget rises with the change that links them. The review's fixes --
+the fetch's budget, a large segment's head asked as it comes, the sizes
+held before a fetch -- took it to 149 120 bytes (7 555 264): 5 632 bytes
+of text by a symbol diff of unstripped builds, 5.5 KB of it the fetch's
+thread, the rest of the 16 544 the file's 16 KiB pages.
 
 *What it does not cover*, as a node's lease does not: a virtual machine
 paused by its host wakes with its boot clock where it stopped, and may land
@@ -3281,7 +3285,8 @@ answered). The transitions are pure, tested inline with
 moments made from milliseconds (`fence::tests`). Under load -- `docker
 run --cpus=3` beside three busy loops -- the whole suite passed twenty runs
 of twenty, once `late_delete_finds_nothing_needed` waited for the live
-generation's first renewal before its prune rather than assuming it.
+generation's first renewal before its prune rather than assuming it, and
+twenty of twenty again with the review's fixes and their tests.
 
 ## Change data capture
 
