@@ -3600,10 +3600,10 @@ pub fn backup(upstream: &Upstream, out: &Path, key: Option<&Key>) -> io::Result<
 /// A backup's image as its primary began to send it: nothing of it read
 /// yet, nothing written ([`backup_from`]).
 pub struct Taking {
-    rx: crate::replication::Receiver,
-    seq: u64,
-    lineage: Vec<(u64, u64)>,
-    len: u64,
+    pub(crate) rx: crate::replication::Receiver,
+    pub(crate) seq: u64,
+    pub(crate) lineage: Vec<(u64, u64)>,
+    pub(crate) len: u64,
 }
 
 /// [`backup`]'s first half: the primary asked, and its answer read up to
@@ -3709,6 +3709,55 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
         sync_dir_of(out)?;
     }
     Ok(seq)
+}
+
+/// [`backup`]'s second half into an object of a bucket, `name` created
+/// once (`objects::Objects::create_with`, in parts above 16 MiB): the file
+/// [`backup_into`] writes, its history forked, sealed as a backup where
+/// `key` is given -- what `fennec restore` takes back from the bucket.
+/// The change it holds.
+pub fn backup_into_object(
+    taking: Taking,
+    objects: &dyn crate::objects::Objects,
+    name: &str,
+    key: Option<&Key>,
+) -> io::Result<u64> {
+    let Taking {
+        mut rx,
+        seq,
+        lineage,
+        len,
+    } = taking;
+    let history = History {
+        lineage,
+        following: false,
+    };
+    let id = crate::replication::fork_id(&history, fresh_id());
+    let forked = history.forked(id, seq).record();
+    let mut head = Vec::new();
+    let mut frames = match key {
+        Some(key) => Some(seal::begin(key, &Binding::backup(), &mut head)?),
+        None => None,
+    };
+    let plain = len.saturating_add(forked.len() as u64);
+    let total = match frames {
+        Some(_) => crate::bucket_line::writer::sealed_len(head.len(), plain),
+        None => plain,
+    };
+    let mut write = |out: &mut dyn Write| {
+        rx.take_image(len, out)?;
+        out.write_all(&forked)
+    };
+    let created = objects.create_with(name, total, &mut |out| {
+        written_into(&head, frames.take(), &mut write, out)
+    })?;
+    match created {
+        crate::objects::Created::Theirs => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{name} is there already: a backup never writes over one"),
+        )),
+        _ => Ok(seq),
+    }
 }
 
 /// A backup file sealed with `key` (`backup` with a key), opened into

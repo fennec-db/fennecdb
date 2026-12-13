@@ -26,11 +26,16 @@
 //! each object held to its range, and the directory code reads it
 //! ([`read`]).
 //!
+//! `fennec archive` follows a primary into a line as a standby generation
+//! that never asks a holder to hand over, and `fennec backup` puts a base
+//! image into one ([`follow`]).
+//!
 //! Every reader of a bucket's bytes here is a parser of untrusted bytes:
 //! the keys ([`names`]) and the records ([`records`]) are fuzzed, as the
 //! S3 client's answers are.
 
 pub mod fence;
+pub mod follow;
 pub mod mem;
 pub mod names;
 pub mod prune;
