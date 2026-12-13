@@ -13,7 +13,7 @@ and counted by reading every document's field only when the nodes are fewer
 than the documents: the scan was 5.4 ms of a 36 ms open at 100 000 x 128,
 where every document held one. Anything off means a silent full
 rebuild, a record whose arrays no allocator gives among it -- level 0's
-lists and the arena, asked fallibly ([below](#restored-arena)). A corrupt graph can therefore never lose data. It is restored where
+lists and the arena (in the browser module a `bit` one's words), asked fallibly ([below](#restored-arena)). A corrupt graph can therefore never lose data. It is restored where
 its last record is -- a checkpoint's image holds one after each collection's
 data; `survey` walks the record heads for it first, since restoring each
 record read every vector again -- against the documents as they stood there,
@@ -173,7 +173,10 @@ of 364 434 by 7, as every shape tried has, so its entry was written anew
 by the file's rule (`tools/size_budgets.py`: the measurement and 0.75% of
 it): measured 364 441, budget 367 175. The guard is 64 of those bytes;
 the rest of the budget's move is the room the module had spent since
-361 721 was written, given back around the new figure. Raw and brotli
+361 721 was written, given back around the new figure. The pages quote
+the entry, so their 353 KB, the old figure, is 356 now: `site/build.py`
+holds a figure within 1% of the module, and 353 would have failed it from
+365 087 bytes, about 2 000 short of the new budget. Raw and brotli
 stay inside theirs, so their entries are as they were. `bit_words` sits
 past every function the module ships and `try_reserve` keeps its line
 count, so the lines its panics carry are the base's. The lite and
