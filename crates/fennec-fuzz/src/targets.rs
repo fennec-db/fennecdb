@@ -3152,6 +3152,7 @@ fn bucket_credentials_seeds() -> Vec<Vec<u8>> {
         r#"{"AccessKeyId":"A","SecretAccessKey":"\ud800","Expiration":"2026-12-13T21:05:31Z"}"#,
         r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
         r#"{"AccessKeyId":"A","Token":5}"#,
+        r#"{"AccessKeyId":"A","SecretAccessKey":"s","Expiration":"9999-12-31T23:59:60Z"}"#,
         "{}",
         "[]",
     ]
@@ -3169,7 +3170,8 @@ fn bucket_credentials(data: &[u8]) {
     use fennec_bucket::container::{expiration, parse, ANSWER_MOST};
     if let Ok(f) = parse(data) {
         assert!(data.len() <= ANSWER_MOST);
-        assert!((0..=253_402_300_799).contains(&f.expires));
+        // 9999's last second, or the leap second after it (10000's first).
+        assert!((0..=253_402_300_800).contains(&f.expires));
         assert_eq!(parse(data).map(|g| g.expires), Ok(f.expires));
     }
     let Ok(text) = std::str::from_utf8(data) else {
