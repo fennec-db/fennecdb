@@ -824,7 +824,10 @@ fennec restore /backups/sealed before.fennec --to-change 41873 --key-file archiv
 <p>A node of tenants (<a href="/docs/sharding-reference#the-node-fennec-server-dir"><code>fennec-server --dir</code></a>)
 is archived by one process over one connection: an archive a tenant under a
 root, each the archive above, which <code>fennec restore</code>,
-<code>verify</code> and <code>prune</code> read as they read any.</p>
+<code>verify</code> and <code>prune</code> read as they read any. The root
+is a directory: <code>--tenants</code> does not take <code>s3://</code> in
+this version, and a node's archives reach a bucket by a sync tool
+(<a href="#object-storage">With a sync tool instead</a>).</p>
 
 <pre data-lang="bash"># every tenant of the node into /backups/n1/&lt;tenant&gt;/, until interrupted
 fennec archive --tenants http://n1:8081 /backups/n1 --token "$REPL" --image-every 1h --keep 7d
@@ -1031,7 +1034,9 @@ an archive for <code>fennec archive</code>, <code>restore</code>,
 <code>fennec backup</code>; <code>s3://bucket/prefix/name.fennec</code> is
 one backup, written once. AWS S3, Cloudflare R2, MinIO, SeaweedFS and other
 S3-compatible stores; <code>--s3-endpoint</code> names one that is not
-AWS's.</p>
+AWS's. A node's tenants are archived into a directory alone
+(<code>--tenants</code> refuses <code>s3://</code> in this version), and
+copied to a bucket by a sync tool, as below.</p>
 
 <pre data-lang="bash">export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
 R2=https://&lt;account&gt;.r2.cloudflarestorage.com
@@ -1132,9 +1137,10 @@ two writers never both win one.</p>
 </details>
 
 <details class="deep"><summary>With a sync tool instead</summary>
-<p>A store that speaks no S3 — or a copy kept by a tool already in place —
-takes a directory archive the way any directory goes: a sync tool beside
-the archiver.</p>
+<p>A store that speaks no S3, a copy kept by a tool already in place, or
+a node's tenants (<code>fennec archive --tenants</code>, whose root is a
+directory) takes a directory archive the way any directory goes: a sync
+tool beside the archiver.</p>
 
 <pre data-lang="bash">rclone sync --local-no-check-updated /backups/archive r2:backups/archive   # every few minutes
 aws s3 sync /backups/archive s3://backups/archive --delete
