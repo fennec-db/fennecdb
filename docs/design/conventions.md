@@ -1149,7 +1149,7 @@ once), by the module each fuzz target drives:
 | `json.rs` | `json` | 63 | 62 bounded, 1 rewritten (`numbers`' two `j + 1` one now) |
 | `num.rs`, the numbers the JSON reader and the lexer find, and the floats every answer writes | `json`, `fennecql` | 136 | 131 bounded (`clinger`'s significant digits in a `usize`, its fraction held to 2^14 places; the writer's 36 by a float's widths), 5 rewritten; the digits' shift of the power 1 checked |
 | `tz.rs`, the zone table's reader and the clock worked out from it | `tz` (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
-| `collate.rs`, the chunks' reader: `uvarint` and `Table`'s `impl`, `parse` and the lookups | `collate` (the browser module's chunks, handed by the page) | 16 of 27 | 14 bounded, 1 checked (a word's sum), 1 rewritten (the zigzag, `codec::unzigzag`) |
+| `collate.rs`, the chunks' reader: `uvarint` and `Table`'s `impl`, `parse` and the lookups | `collate` (the browser module's chunks, handed by the page) | 16 of 25 | 14 bounded, 1 checked (a word's sum), 1 rewritten (the zigzag, `codec::unzigzag`) |
 | fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
@@ -1822,7 +1822,7 @@ The collation chunks' reader, a parser of bytes the page hands the
 browser module as it hands the zone table, which #837 left, is held now.
 `uvarint` and `Table`'s `impl` -- `parse` and the lookups that read
 places off a table, `range`, `contraction_at`, `search`, `contraction`,
-`more` -- deny the lint: 16 of `collate.rs`'s 27 findings, the other 11
+`more` -- deny the lint: 16 of `collate.rs`'s 25 findings, the other 9
 the comparator's, over code points and its own tables. 14 bounded: a
 place past the byte `get` found, the word `stride` back in `w`, a
 range's or a contraction's words under its count (every caller's test),
@@ -1884,12 +1884,16 @@ than cut; refusing it too wants `try_reserve`, which a 64-bit build would
 pay for, and is left. The rest are bounded: the header's room (`HEAD`)
 three times, the print's 4 KiB (`fingerprint`) and the log's own size
 (`SyncLog::open`). The header's `base` is held to the file's length by
-`names` before any of them, and the entry's sum with its head
-(`ENTRY_HEAD + len`) wraps on a 32-bit build past 2^32 - 32 to an end
-before its start, which `get` refuses as it refuses a torn entry.
-fennec-core's release assembly is the base's in every function of the
-log, on aarch64 and on x86_64: a 64-bit target's `usize::try_from` of a
-`u64` cannot fail, and `in_memory` is `as usize` there.
+`names` before any of them. The entry's sum with its head (`ENTRY_HEAD +
+len`, not a cast) passes a 32-bit `usize` from a length of 2^32 - 32: a
+release build's wrap to an end before its start `get` refused, but a
+build with overflow checks panicked. It is `checked_add`, the walk's end
+there on every profile, as at a torn entry; `log.get(ENTRY_HEAD..)` and
+then `get(..len)`, which adds nothing, laid `applied` out anew on x86_64,
+18 instructions longer. fennec-core's release assembly is the base's in
+every function of the log, on aarch64 and on x86_64: a 64-bit target's
+`usize::try_from` of a `u64` cannot fail, `in_memory` is `as usize`
+there, and the sum of a `u32` and 32 cannot pass a `usize`.
 
 fennec-ffi's `jni.rs` has 3 casts, none of a `u64` and none that cuts on
 armv7: the length of a `byte[]` the VM hands a call, a `jsize` made 0 or
@@ -1899,7 +1903,10 @@ test's stand-in VM, natively. A length the other way, to the VM, is
 `cast_possible_truncation` for armv7 (`cargo clippy -p fennec-ffi
 --features jni --lib --target armv7-linux-androideabi -- -W
 clippy::cast_possible_truncation`) names none of them, and of the sync
-log's the five bounded alone.
+log's the five bounded alone; its three other findings there narrow no
+length read off bytes (a first generation's nanoseconds to a `u64`, an
+entry's length written as a `u32` under `ENTRY_MAX`, a refusal's code to
+a byte).
 
 *Later.* With every parser held, the release profile's `overflow-checks`
 was to be the next step: a panic where a wrap would have gone on, caught

@@ -170,7 +170,10 @@ fn entry(log: &[u8], generation: u64, at: u64) -> Option<&[u8]> {
         return None;
     }
     let len = u32_at(4) as usize;
-    let bytes = log.get(ENTRY_HEAD..ENTRY_HEAD + len)?;
+    // Checked: a 32-bit build's sum passes a `usize` from a length of
+    // 2^32 - 32, a panic under overflow checks where the walk ends, as at a
+    // torn entry. A 64-bit build's code is the plain sum's.
+    let bytes = log.get(ENTRY_HEAD..ENTRY_HEAD.checked_add(len)?)?;
     (u64_at(24) == entry_hash(generation, at, bytes)).then_some(bytes)
 }
 
