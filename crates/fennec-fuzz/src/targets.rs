@@ -155,7 +155,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "bucket_records",
-        about: "fennec_http::bucket_line: a line's records as a reader of a bucket takes them -- fennec-line, a generation's claim, a slot, a want, a start and an end (records::*::parse), a kilobyte, each key known and said once, each number in its range, each written back and read as itself -- and a segment or a rollup fetched from a bucket, held to its range as a restore holds it before placing it (read::checked: its seal opened and bound to the line and its first change, every record whole and summed, its last change the one its key says), plain and sealed",
+        about: "fennec_http::bucket_line: a line's records as a reader of a bucket takes them -- fennec-line, a generation's claim, a slot, a want, a start and an end (records::*::parse), a kilobyte, each key known and said once, each number in its range, each written back and read as itself -- and a segment or a rollup fetched from a bucket, held to its range as a restore holds it before placing it (read::checked: its seal opened and bound to the line and its first change, every record whole and summed, its last change the one its key says), and the head of one past a PUT's size held to one write accounting for it before the rest is read (read::one_write), plain and sealed",
         max_len: 16 << 10,
         smoke: BUCKET_RECORDS_SMOKE,
         seeds: bucket_records_seeds,
@@ -2993,7 +2993,7 @@ fn bucket_records(data: &[u8]) {
 
 fn bucket_object(sealed: bool, bytes: &[u8]) {
     use fennec_http::bucket_line::names::Name;
-    use fennec_http::bucket_line::read::{checked, Pick};
+    use fennec_http::bucket_line::read::{checked, one_write, Pick};
     if bytes.len() < 17 {
         return;
     }
@@ -3009,6 +3009,16 @@ fn bucket_object(sealed: bool, bytes: &[u8]) {
         first,
         last,
     };
+    // The body as a head, its object's size the one the input says: taken,
+    // that size is at least what the first write's head accounts for, its
+    // magic, time and record's head among them.
+    let large = Pick {
+        size: said,
+        ..pick.clone()
+    };
+    if one_write(bucket_line(sealed), &large, body).is_ok() {
+        assert!(said > 17);
+    }
     if let Ok((end, _)) = checked(bucket_line(sealed), &pick, body.to_vec()) {
         assert!(end >= first);
         if let Some(l) = last {

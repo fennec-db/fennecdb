@@ -481,7 +481,8 @@ impl Fence {
     }
 
     /// Whether a write may land now: the lease holds and the archive is
-    /// not a lag behind, and no want closed it.
+    /// not a lag behind, and no want closed it. Open from the claim on, before
+    /// `.start` is put: its server admits writes once `LineWriter::begin` put it.
     pub fn writes_open(&self) -> bool {
         let now = raw(Moment::now());
         !self.shared.closed.load(Ordering::SeqCst)
@@ -675,7 +676,6 @@ fn watch(
             sh.set(Status::Waiting { gen: g, asked });
         }
     }
-    let now = Moment::now();
     if let Ok(true) = o.exists(
         &Name::Slot {
             gen: g,
@@ -684,7 +684,10 @@ fn watch(
         .key(),
     ) {
         if let Ok((n, Some(slot))) = newest_slot(o, g) {
-            if w.read(n, &slot, now) == Next::Claim {
+            // Dated once the listing answered, never before the look: the
+            // holder may have sent that slot while it was on its way, and
+            // a wait counted from before its send ends inside its lease.
+            if w.read(n, &slot, Moment::now()) == Next::Claim {
                 return claim(How::Silent);
             }
         }

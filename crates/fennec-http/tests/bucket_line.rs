@@ -179,6 +179,19 @@ fn restored(line: &Line, to: Target, name: &str) -> std::io::Result<(u64, Vec<i6
     Ok((restored.seq, ns))
 }
 
+/// Clients whose held puts and cut are let go of as it drops: a test that
+/// fails with a fence's thread waiting on one still stops.
+struct LetGo(Vec<Arc<Client>>);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        for c in &self.0 {
+            c.let_puts_go();
+            c.cut(false);
+        }
+    }
+}
+
 fn holding(f: &Fence) -> Status {
     f.wait(BOUND, |s| matches!(s, Status::Holding { .. }))
 }
@@ -342,6 +355,79 @@ fn holder_cut_off_stops_writing() {
         Status::Lost { by: 2 }
     );
     assert!(!holder.writes_open() && !holder.reads_open());
+}
+
+/// A candidate dates the newest slot from when its look's answer came,
+/// never from before it asked: cut off while the holder renews twice, its
+/// look returns with a slot taken late in the cut, and the holder, whose
+/// renewals are held from then on, keeps the lease that slot bought. Read
+/// candidate first, then holder, the two fences are never open together,
+/// and the candidate takes the line once the holder's lease ran out.
+/// Dated from a moment taken before the look, the candidate took the line
+/// up to the cut's length early, inside the holder's lease (#848's
+/// review).
+#[test]
+fn a_slot_is_dated_from_when_it_was_seen() {
+    let m = MemObjects::new();
+    let (ch, cc) = (m.client(), m.client());
+    let holder = Fence::start(line_of(Arc::clone(&ch), None), T, opts("a")).unwrap();
+    assert!(matches!(holding(&holder), Status::Holding { gen: 1, .. }));
+    holder.note_landed(0);
+    let candidate = Fence::start(line_of(Arc::clone(&cc), None), T, opts("b")).unwrap();
+    candidate.wait(BOUND, |s| matches!(s, Status::Waiting { .. }));
+    // Dropped before the fences, so that a failed assertion lets their
+    // threads' held requests go and the fences stop.
+    let _let_go = LetGo(vec![Arc::clone(&ch), Arc::clone(&cc)]);
+    let slots = || {
+        m.keys()
+            .iter()
+            .filter(|k| k.starts_with("lease/0000000001/"))
+            .count()
+    };
+    cc.cut(true);
+    let before = slots();
+    let cut = Instant::now();
+    while slots() < before + 2 {
+        assert!(cut.elapsed() < BOUND, "the holder renewed no more");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    ch.hold_puts("lease/");
+    // Read before the lift: no answer the candidate's look gets comes
+    // before it.
+    let lifted = Instant::now();
+    cc.cut(false);
+    let took = loop {
+        let open = candidate.writes_open();
+        assert!(
+            !(open && holder.writes_open()),
+            "both fences open {:?} after the cut was lifted",
+            lifted.elapsed()
+        );
+        if open {
+            break lifted.elapsed();
+        }
+        assert!(lifted.elapsed() < BOUND, "{:?}", candidate.status());
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    // Open the lease's length after the newest slot at the soonest: that
+    // slot was taken before the cut was lifted, so its lease runs out
+    // before 1.1 leases from the lift.
+    assert!(took >= T.wait(), "took the line {took:?} after the lift");
+    // The holder's fence stays shut from here on.
+    let after = Instant::now();
+    while after.elapsed() < T.valid {
+        assert!(candidate.writes_open() && !holder.writes_open());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    ch.let_puts_go();
+    assert_eq!(
+        holder.wait(BOUND, |s| matches!(s, Status::Lost { .. })),
+        Status::Lost { by: 2 }
+    );
+    assert!(matches!(
+        candidate.wait(BOUND, |s| matches!(s, Status::Holding { .. })),
+        Status::Holding { gen: 2, .. }
+    ));
 }
 
 /// A holder passed over puts a segment late, and a rollup crossing where
@@ -880,6 +966,60 @@ fn hostile_bucket() {
         &format!("{}: is sealed as another line's", seg(2)),
         "another",
     );
+
+    // Sizes a listing says, held before the bytes are read whole (#848's
+    // review): a segment past a PUT's writes is one write's alone, by its
+    // head -- the newest one too, as a holder reads the line's end; a
+    // rollup past a PUT's writes and a `began` past a time's digits are
+    // refused before they are fetched.
+    let large = (16 << 20) + 1;
+    let one = "one write's alone";
+    let (m, line, _, _) = build();
+    m.lie_size(&seg(5), large);
+    refused(&m, &line, &format!("{}: is {large} bytes", seg(5)), "one");
+    let e = read::line_end(&line, &read::View::read(&line).unwrap()).unwrap_err();
+    assert!(e.to_string().contains(one), "{e}");
+
+    let (m, line, _, mut w) = build();
+    w.roll().unwrap();
+    let rollup = m
+        .keys()
+        .into_iter()
+        .find(|k| k.starts_with("roll-"))
+        .unwrap();
+    m.lie_size(&rollup, large);
+    m.take_gets();
+    refused(&m, &line, &format!("{rollup}: says it holds"), "rolled");
+    assert!(!m.take_gets().contains(&rollup));
+
+    let (m, line, _, _) = build();
+    let began = Name::Began.key();
+    m.put_raw(&began, "1".repeat(64).as_bytes());
+    m.take_gets();
+    refused(&m, &line, &format!("{began}: is not a time"), "began");
+    assert!(!m.take_gets().contains(&began));
+
+    // Unsealed, a segment's bytes can be anything: three writes and zeros
+    // to past a PUT's size are refused by the first write's head, before
+    // the rest reaches the disk.
+    let m = MemObjects::new();
+    let line = line_of(m.client(), None);
+    let mut src = Source::new();
+    src.run("create collection notes (n int)");
+    m.put_raw(&Name::Claim(1).key(), b"");
+    let mut w = writer(&line, 1, 0, 0, &src, true);
+    for n in 1..=4 {
+        put(&mut w, &mut src, &format!("put notes {{n: {n}}}"), now_ms());
+    }
+    let mut forged = m.bytes(&seg(5)).unwrap();
+    for k in 2..=4 {
+        forged.extend_from_slice(&m.bytes(&seg(k)).unwrap()[8..]);
+    }
+    forged.resize(large as usize, 0);
+    m.put_raw(&seg(5), &forged);
+    let e = read::line_end(&line, &read::View::read(&line).unwrap()).unwrap_err();
+    assert!(e.to_string().contains(one), "{e}");
+    refused(&m, &line, &format!("{}: is {large} bytes", seg(5)), "forged");
 }
 
 /// An image sent again after a call that failed once its upload landed
@@ -938,7 +1078,12 @@ fn an_image_sent_again_takes_a_key_of_its_own() {
 /// finished -- a server taking a line from a live holder restores before
 /// it asks, and applies the rest after the handover. Each object let go of
 /// once applied; a segment beginning past the change wanted is a gap,
-/// refused, the restore left as it stood.
+/// refused, the restore left as it stood. Told where to stop, a gap after
+/// a segment applied is refused too, by the change missing, and a damaged
+/// segment after one: what was applied stays, and the restore says it
+/// stands there, going on from it once the rest is fetched (#848's
+/// review: it answered Ok short of its stop, and a refusal part way left
+/// writes in the file past the change it said).
 #[test]
 fn a_restore_goes_on_with_the_segments_put_since() {
     use fennec_http::archive::Archive;
@@ -993,10 +1138,39 @@ fn a_restore_goes_on_with_the_segments_put_since() {
         read::fetch(&line, &since(r.at() + 1), &scratch).unwrap();
         a.restore_on(&mut r, None, true).unwrap();
         assert_eq!(r.at(), src.at());
+        for n in 6..=8 {
+            put(&mut w, &mut src, &format!("put notes {{n: {n}}}"), now_ms());
+        }
+        let end = src.at();
+        let one = |first: u64| {
+            let s = since(first);
+            read::Selected {
+                writes: s.writes.into_iter().filter(|p| p.first == first).collect(),
+                ..s
+            }
+        };
+        read::fetch(&line, &one(end - 2), &scratch).unwrap();
+        read::fetch(&line, &one(end), &scratch).unwrap();
+        let e = a
+            .restore_on(&mut r, Some(end), true)
+            .expect_err("a gap before the stop")
+            .to_string();
+        assert!(e.contains(&format!("lacks change {}", end - 1)), "{sealed}: {e}");
+        assert_eq!(r.at(), end - 2, "{sealed}");
+        read::fetch(&line, &one(end - 1), &scratch).unwrap();
+        let last = scratch.join(Name::Segment { first: end, gen: 1 }.local().unwrap());
+        let mut bytes = std::fs::read(&last).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&last, &bytes).unwrap();
+        assert!(a.restore_on(&mut r, Some(end), true).is_err(), "{sealed}");
+        assert_eq!(r.at(), end - 1, "{sealed}: the segment applied before");
+        read::fetch(&line, &one(end), &scratch).unwrap();
+        a.restore_on(&mut r, Some(end), true).unwrap();
+        assert_eq!(r.at(), end);
         let restored = r.finish().unwrap();
         assert_eq!(restored.seq, src.at());
         let db = fennec_core::fs::open(&out).unwrap();
-        assert_eq!(db.collection("notes").unwrap().store.len(), 5, "{sealed}");
+        assert_eq!(db.collection("notes").unwrap().store.len(), 8, "{sealed}");
         drop(db);
         let _ = std::fs::remove_dir_all(&d);
     }

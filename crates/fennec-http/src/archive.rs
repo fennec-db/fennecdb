@@ -823,6 +823,30 @@ pub(crate) fn segment_span(plain: &[u8], first: u64) -> io::Result<Span> {
     Ok((last, end, list.len()))
 }
 
+/// How many bytes a segment's plain bytes take where it holds its first
+/// write alone, as that write's head says: the magic, the write's time and
+/// its record whole. Read off the segment's first bytes before the rest:
+/// a line in a bucket reads a segment past what one PUT of writes holds
+/// whole only once this accounts for it (`bucket_line::read::one_write`).
+/// Refused where the head is cut short in `head` or does not read.
+pub(crate) fn one_write_len(head: &[u8]) -> io::Result<u64> {
+    let at = LOG_MAGIC.len() + 8;
+    if head.len() <= at || &head[..LOG_MAGIC.len()] != LOG_MAGIC {
+        return Err(corrupt("not an archive segment's head".into()));
+    }
+    let record = &head[at..];
+    let mut pos = 1;
+    let mut len = 0;
+    for _ in 0..2 {
+        len = get_uvarint(record, &mut pos)
+            .map_err(|_| corrupt("its first record's head does not read".into()))?;
+    }
+    (at as u64)
+        .checked_add(pos as u64)
+        .and_then(|n| n.checked_add(len))
+        .ok_or_else(|| corrupt("its first record's length runs past the counter".into()))
+}
+
 /// An archive being written from a stream: where it stands, the history it
 /// is on, and the segment its writes go on in.
 pub(crate) struct Writer {
@@ -2593,8 +2617,12 @@ impl Archive {
     /// More of this archive's writes applied to a restore begun -- the
     /// segments after the change it stands at, up to `stop` or, without
     /// one, as far as they run unbroken -- each removed once applied with
-    /// `let_go`. A segment beginning past the change wanted is a gap,
-    /// refused, the restore left as it stood.
+    /// `let_go`. A change missing before `stop` -- a segment beginning
+    /// past the change wanted, at the first or after others applied -- is
+    /// a gap, refused by the change, as a damaged segment is. What was
+    /// applied stays applied, refused or not: [`Restoring::at`] is where
+    /// the file stands after the call, whole to it, and the next call goes
+    /// on from there.
     pub fn restore_on(
         &self,
         restoring: &mut Restoring,
@@ -2602,6 +2630,7 @@ impl Archive {
         let_go: bool,
     ) -> io::Result<()> {
         let mut want = restoring.r.seq + 1;
+        let bounded = stop.is_some();
         let stop = stop.unwrap_or(u64::MAX);
         let segments = self.segments()?;
         if let Some(&first) = segments.first() {
@@ -2609,9 +2638,19 @@ impl Archive {
                 return Err(lacks(want, restoring.r.image, first.saturating_sub(1)));
             }
         }
-        self.apply(&mut restoring.file, &segments, &mut want, stop, let_go)?;
-        restoring.file.sync_all()?;
+        let applied = self.apply(&mut restoring.file, &segments, &mut want, stop, let_go);
+        // Noted before a refusal is answered: a segment refused after
+        // others were applied, and their files let go of, left the file
+        // holding writes past the change it said, which the next call
+        // appended again after (#848's review).
         restoring.r.seq = want - 1;
+        applied?;
+        restoring.file.sync_all()?;
+        // `apply` stops at a gap as at the stop: a stop short of it is the
+        // gap, as `assemble_into` holds the first restore to its own.
+        if bounded && want <= stop {
+            return Err(lacks(want, restoring.r.image, stop));
+        }
         Ok(())
     }
 }
@@ -3350,7 +3389,9 @@ impl Archive {
     /// at or before the change wanted, each one's writes running unbroken
     /// from its first change -- and `want` moved past the last; each
     /// segment removed once its writes are in with `let_go`, and those
-    /// wholly before `want` too.
+    /// wholly before `want` too. Refused part way, `f` ends at the last
+    /// record whole in it, the change before `want`: a write cut short is
+    /// taken back.
     fn apply(
         &self,
         f: &mut File,
@@ -3359,6 +3400,7 @@ impl Archive {
         stop: u64,
         let_go: bool,
     ) -> io::Result<()> {
+        let mut whole = f.stream_position()?;
         for (k, &first) in segments.iter().enumerate() {
             let next = segments.get(k + 1).copied().unwrap_or(u64::MAX);
             if *want > stop || first > stop {
@@ -3382,7 +3424,12 @@ impl Archive {
                 if to > stop || from != *want {
                     break;
                 }
-                f.write_all(&bytes[start..end])?;
+                if let Err(e) = f.write_all(&bytes[start..end]) {
+                    let _ = f.set_len(whole);
+                    let _ = f.seek(io::SeekFrom::Start(whole));
+                    return Err(e);
+                }
+                whole += (end - start) as u64;
                 *want = to + 1;
             }
             if let_go && seq <= *want {
