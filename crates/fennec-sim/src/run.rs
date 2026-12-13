@@ -501,11 +501,9 @@ fn run(args: &[String]) -> Result<i32, String> {
         if progress {
             println!("{name}: {} / {}", a.what, b.what);
         }
-        match (a.ok(), b.ok(), a.hash == b.hash) {
-            (true, true, true) => {}
-            (true, true, false) | (true, false, _) | (false, true, _)
-                if a.what != "blocked" && b.what != "blocked" =>
-            {
+        match judge(&a, &b) {
+            Judged::Passed => {}
+            Judged::NotDeterministic => {
                 nondet += 1;
                 println!(
                     "{name}: NOT DETERMINISTIC: {} {:?} then {} {:?}",
@@ -514,14 +512,9 @@ fn run(args: &[String]) -> Result<i32, String> {
                 where_they_part(&subject, s);
                 failed.push(s.seed);
             }
-            _ => {
-                let (bad, other) = if a.ok() { (&b, &a) } else { (&a, &b) };
-                let both = if other.what == bad.what {
-                    "in both runs"
-                } else {
-                    "in one run"
-                };
-                println!("{name}: FAILED ({}) {both}: {}", bad.what, bad.why);
+            Judged::Failed { first, how } => {
+                let bad = if first { &a } else { &b };
+                println!("{name}: FAILED ({}) {how}: {}", bad.what, bad.why);
                 report(&subject, s, bad);
                 failed.push(s.seed);
             }
@@ -536,6 +529,49 @@ fn run(args: &[String]) -> Result<i32, String> {
         slowest.1
     );
     Ok(i32::from(!failed.is_empty()))
+}
+
+/// The checks a seed's first run alone makes (`--check`: S-step-3, the
+/// dearest): the second cannot fail one, so the first failing it while the
+/// second passes is the seed's failure, reported with its plan shrunk,
+/// never two runs parting.
+const CHECKED_ALONE: [&str; 1] = ["file-differs"];
+
+/// A seed's two runs, judged.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Judged {
+    Passed,
+    /// The hashes differ, or one run failed what the other passed.
+    NotDeterministic,
+    /// A failure, the first run's or the second's, and in which runs.
+    Failed {
+        first: bool,
+        how: &'static str,
+    },
+}
+
+/// `a`, the run that checks its file, and `b` judged together.
+pub(crate) fn judge(a: &Ran, b: &Ran) -> Judged {
+    match (a.ok(), b.ok(), a.hash == b.hash) {
+        (true, true, true) => Judged::Passed,
+        (false, true, _) if CHECKED_ALONE.contains(&a.what.as_str()) => Judged::Failed {
+            first: true,
+            how: "in the first run, which alone makes the check",
+        },
+        (true, true, false) | (true, false, _) | (false, true, _)
+            if a.what != "blocked" && b.what != "blocked" =>
+        {
+            Judged::NotDeterministic
+        }
+        _ => Judged::Failed {
+            first: !a.ok(),
+            how: if a.what == b.what {
+                "in both runs"
+            } else {
+                "in one run"
+            },
+        },
+    }
 }
 
 /// A failing seed as section 3 has it: the replay command, the commit and
@@ -591,8 +627,64 @@ fn where_they_part(subject: &str, s: &Seed) {
                 .filter(|(x, y)| x != y)
                 .map(|(x, _)| x.split(' ').next().unwrap_or("").to_string())
                 .collect();
-            println!("  the traces agree line for line: what differs reaches a disk and no event, the {parted:?} disk")
+            match parted.is_empty() {
+                true => println!("  the two traced reruns agree, traces and disks alike: the difference did not come again"),
+                false => println!("  the traces agree line for line: what differs reaches a disk and no event, the {parted:?} disk"),
+            }
         }
     }
     println!("  replay: {}", s.replay());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ran(what: &str, hash: u64) -> Ran {
+        Ran {
+            what: what.into(),
+            hash: Some(hash),
+            ..Ran::default()
+        }
+    }
+
+    /// S-step-3 runs in a seed's first run alone, so its failure there
+    /// with the second passing is the seed's failure, its plan shrunk and
+    /// its tail printed; any other failure in one run of two is two runs
+    /// parting.
+    #[test]
+    fn a_check_the_first_run_alone_makes_fails_the_seed() {
+        let alone = Judged::Failed {
+            first: true,
+            how: "in the first run, which alone makes the check",
+        };
+        assert_eq!(judge(&ran("file-differs", 1), &ran("ok", 2)), alone);
+        assert_eq!(
+            judge(&ran("lost-write", 1), &ran("ok", 2)),
+            Judged::NotDeterministic
+        );
+        assert_eq!(
+            judge(&ran("ok", 1), &ran("file-differs", 2)),
+            Judged::NotDeterministic
+        );
+        assert_eq!(
+            judge(&ran("ok", 1), &ran("ok", 2)),
+            Judged::NotDeterministic
+        );
+        assert_eq!(judge(&ran("ok", 3), &ran("ok", 3)), Judged::Passed);
+        assert_eq!(
+            judge(&ran("lost-write", 3), &ran("lost-write", 3)),
+            Judged::Failed {
+                first: true,
+                how: "in both runs"
+            }
+        );
+        assert_eq!(
+            judge(&ran("ok", 3), &ran("blocked", 4)),
+            Judged::Failed {
+                first: false,
+                how: "in one run"
+            }
+        );
+    }
 }

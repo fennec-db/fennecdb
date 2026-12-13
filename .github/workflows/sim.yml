@@ -74,7 +74,9 @@ jobs:
         run: make sim FIRST="$SIM_FIRST" SEEDS="$SIM_SEEDS" STEPS="$SIM_STEPS" JOBS="$(nproc)" PROGRESS=1 2>&1 | tee sim.log
 
       # Up to five failing seeds, each run once more with every event and
-      # action kept, as `make sim SEED=<n> TRACE=1` runs it.
+      # action kept, as `make sim SEED=<n> TRACE=1` runs it; `timeout`
+      # stands in for the runner's watchdog, which a seed failed as
+      # blocked would otherwise meet again for the job's whole hour.
       - name: Each failing seed's whole trace
         if: failure()
         shell: bash
@@ -82,7 +84,7 @@ jobs:
           mkdir -p sim-failed
           cp sim.log sim-failed/ || true
           for seed in $(sed -n 's/^seed \([0-9]*\).*: \(FAILED\|NOT DETERMINISTIC\).*/\1/p' sim.log | sort -un | head -5); do
-            target/sim/release/fennec-sim one --seed "$seed" --steps "$SIM_STEPS" --check --trace > "sim-failed/trace-$seed.txt" || true
+            timeout 300 target/sim/release/fennec-sim one --seed "$seed" --steps "$SIM_STEPS" --check --trace > "sim-failed/trace-$seed.txt" || true
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
