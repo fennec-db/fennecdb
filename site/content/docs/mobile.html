@@ -397,7 +397,10 @@ static and instance member of one name.</p>
     query's, not a shape's.</li>
   <li><b>A write shows at once.</b> It is applied to the replica as it is
     made, and sent. An insert gets a temporary id and a key, and the
-    server's copy takes its place when it arrives.</li>
+    server's copy takes its place when it arrives. While it waits behind
+    other writes, a row it changed that the server sends meanwhile shows the
+    server's value until the write reaches the server and the server sends
+    the row back changed.</li>
   <li><b>A refused write is put back.</b> When the server refuses it -- a
     <code>409</code> for a unique value held, a <code>403</code> from a
     token's rules, a <code>507</code> from a tenant's quota of bytes or rows
@@ -405,8 +408,9 @@ static and instance member of one name.</p>
     the app is told: <code>db.replica.refusals</code>. A row the server
     sent meanwhile stays as the server sent it.</li>
   <li><b>Offline, writes wait.</b> A write made while the server cannot be
-    reached waits in the file, and goes once it can, in order, once each.
-    An app closed meanwhile sends it when it opens again.</li>
+    reached waits in the file, and goes once it can, in order, once each
+    -- one whose answer was lost, for as long as the server keeps its key
+    (below). An app closed meanwhile sends it when it opens again.</li>
   <li><b>It catches up from where it stopped</b>, after a dropped
     connection, a server restart or a week in a drawer -- or is sent the
     whole shape again when the server's ring of changes no longer reaches
@@ -533,7 +537,11 @@ shape's collection through <code>run</code>, the builder or
 puts it back kept, and the write queued with an idempotency key -- all one
 block in the file. Writes go one at a time, in order, each under its key, so
 a write whose answer was lost is sent again and answered as the first time,
-not made again. A server's answer of <code>0</code> (no answer),
+not made again -- for as long as the server keeps the key,
+<code>--idempotency-ttl</code> (a day by default): an app offline longer
+than that may have such a write run again (<a
+href="sync.html#refusals-retries-and-offline">Once, by the key</a>). A
+server's answer of <code>0</code> (no answer),
 <code>408</code>, <code>429</code> or <code>5xx</code> is tried again with
 backoff, 250 ms doubling to 15 s, or after the wait a tenant's quota (to
 the millisecond, <code>retry_after_ms</code>), a move or a failover

@@ -1,0 +1,44 @@
+[package]
+name = "fennec-bucket"
+description = "An S3-compatible bucket for fennecdb's archives: SigV4, create-only PUTs, multipart, listings, and a stand-in S3 server for tests"
+version.workspace = true
+edition.workspace = true
+autotests = false
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Nothing else: SigV4's hashes and MACs, the wiped secret type and the dial
+# (a name looked up within a bound, HTTPS by its URL) are fennec-http's,
+# and TLS comes through its `tls` feature as every dial of the process does
+# (tools/deps_check.py holds the crate to this one dependency).
+fennec-http.workspace = true
+
+[dev-dependencies]
+# Its own tests run against the stand-in S3 server (`stand-in`): a crate
+# may name itself to turn a feature on for its tests, which a plain
+# `cargo test --workspace` then builds with it, and no binary linking the
+# crate does.
+fennec-bucket = { path = ".", features = ["stand-in"] }
+
+[features]
+# HTTPS endpoints (AWS's own, R2's): fennec-http's, which brings
+# fennec-tls. Without it an `https://` endpoint is refused by name.
+tls = ["fennec-http/tls"]
+# The stand-in S3 server (`src/stand_in.rs`) and its example binary: a
+# test's and a docs page's dry run, never a release's.
+stand-in = []
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[example]]
+name = "stand_in"
+required-features = ["stand-in"]

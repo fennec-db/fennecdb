@@ -115,7 +115,8 @@ has no overloading to keep the old form beside it. Write
 
 The same `Fennec`: reads and live queries are the file's, a write to a
 shape's collection shows at once and is sent -- queued in the file while
-the server cannot be reached, under an idempotency key so it lands once --
+the server cannot be reached, under an idempotency key so it lands once
+while the server keeps the key (a day by default, `--idempotency-ttl`) --
 and one the server refuses is put back and comes on `replica.refusals`, a
 tenant's quota of bytes or rows among them (its `quota` named) and a
 `require` not met (its `reason` named), the writes behind it going on; a

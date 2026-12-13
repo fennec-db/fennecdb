@@ -21,6 +21,7 @@ fennec-core = { workspace = true, features = ["std-fs", "full", "statements", "f
 fennec-ql = { workspace = true, features = ["statements"] }
 fennec-http.workspace = true
 fennec-import.workspace = true
+fennec-bucket.workspace = true
 
 [[test]]
 name = "all"

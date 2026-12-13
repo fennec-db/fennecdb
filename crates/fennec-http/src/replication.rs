@@ -2465,6 +2465,32 @@ pub(crate) fn plain_unless(sums: bool, bytes: Vec<u8>) -> fennec_core::error::Re
     }
 }
 
+/// What a stream is asked for, as `GET /_replication`'s query asks it:
+/// where its reader stands -- `since` changes in, on `history` -- and
+/// whether it wants an image whatever the positions say (`image`), or that
+/// image `alone`, the stream ending once it is out: a server's own archive
+/// takes one so, on a pair of its own, while its writes' stream goes on
+/// ([`serve_self`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Asking {
+    pub since: u64,
+    pub history: u64,
+    pub image: bool,
+    pub alone: bool,
+}
+
+/// A stream's request, read: [`Asking`], and what its reader is.
+struct Asked {
+    asking: Asking,
+    /// Its reader reads checked records (`sums=1`).
+    sums: bool,
+    /// A promotion could take a write from it ([`Feed::standby_sent`]).
+    standby: bool,
+    /// The server's own archive's ([`serve_self`]): no peer the status
+    /// lists, and no end at the shutdown's [`crate::conn::ending`].
+    own: bool,
+}
+
 /// Feeds a replica: a hello, an image when it needs one, then the writes as
 /// they reach the disk. It takes the connection over and returns when the
 /// replica goes away or has to start again.
@@ -2484,20 +2510,73 @@ fn stream(
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.as_str())
     };
-    let since: u64 = param("since").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let history = param("history")
-        .and_then(|v| u64::from_str_radix(v, 16).ok())
-        .unwrap_or(0);
-    let force = param("image") == Some("1");
-    // A follower that reads checked records says so. One that does not --
-    // an older binary, which refuses the first -- is sent each record as a
-    // version before checksums wrote it, the image too, so that a rolling
-    // upgrade keeps it following ([`fennec_core::engine::plain_records`]).
-    let sums = param("sums") == Some("1");
-    // An archiver says so, and a read replica: no promotion takes a write
-    // from either's stream, so no hook's answer waits for it
-    // ([`Feed::standby_sent`]).
-    let standby = param("archive") != Some("1") && param("reader") != Some("1");
+    let asking = Asking {
+        since: param("since").and_then(|v| v.parse().ok()).unwrap_or(0),
+        history: param("history")
+            .and_then(|v| u64::from_str_radix(v, 16).ok())
+            .unwrap_or(0),
+        image: param("image") == Some("1"),
+        alone: false,
+    };
+    let asked = Asked {
+        asking,
+        // A follower that reads checked records says so. One that does not
+        // -- an older binary, which refuses the first -- is sent each record
+        // as a version before checksums wrote it, the image too, so that a
+        // rolling upgrade keeps it following
+        // ([`fennec_core::engine::plain_records`]).
+        sums: param("sums") == Some("1"),
+        // An archiver says so, and a read replica: no promotion takes a
+        // write from either's stream, so no hook's answer waits for it
+        // ([`Feed::standby_sent`]).
+        standby: param("archive") != Some("1") && param("reader") != Some("1"),
+        own: false,
+    };
+    send(out, db, feed, Some(repl), asked);
+}
+
+/// The stream a server archives itself from (`fennec-server --archive-to`):
+/// [`stream`]'s own body over `conn`, the server's end of a loopback pair
+/// it made -- no listener, no token, no request read -- marked an
+/// archiver's and read with sums, its reader [`Receiver::of_own`]. Never
+/// listed among the replicas the status and `fennec_replicas` count, and
+/// never ended by the shutdown's [`crate::conn::ending`]: the shutdown
+/// waits for its archive to take what it synced last, then stops the
+/// reader, whose going away ends this. Returns as [`stream`] does.
+pub fn serve_self(conn: TcpStream, db: &Arc<RwLock<Database>>, feed: &Arc<Feed>, asking: Asking) {
+    let conn = crate::conn::Conn::Plain(conn);
+    let asked = Asked {
+        asking,
+        sums: true,
+        standby: false,
+        own: true,
+    };
+    send(&mut &conn, db, feed, None, asked);
+}
+
+/// A stream's body, a replica's ([`stream`]) or the server's own archive's
+/// ([`serve_self`]): `listed` where the status lists it.
+fn send(
+    out: &mut &crate::conn::Conn,
+    db: &Arc<RwLock<Database>>,
+    feed: &Arc<Feed>,
+    listed: Option<&Replication>,
+    asked: Asked,
+) {
+    let Asking {
+        since,
+        history,
+        image: force,
+        alone,
+    } = asked.asking;
+    let force = force || alone;
+    let (sums, standby) = (asked.sums, asked.standby);
+    // The shutdown's end of the streams, but the server's own archive's,
+    // which its shutdown ends once the archive took what it synced last.
+    let ending: fn() -> bool = match asked.own {
+        true => || false,
+        false => crate::conn::ending,
+    };
 
     // Where the replica stands is judged against the database and the feed
     // at one moment, under the read lock: a write in between would leave
@@ -2582,13 +2661,15 @@ fn stream(
     crate::audit::push_verified(&mut head);
     head.push_str("\r\n");
     let key = fresh_id();
-    lock(&repl.streams).push(Stream {
-        key,
-        peer: out.peer_addr().map(|a| a.to_string()).unwrap_or_default(),
-        sent: seq,
-        image: image.is_some(),
-    });
-    let _gone = Unlist(repl, key);
+    if let Some(repl) = listed {
+        lock(&repl.streams).push(Stream {
+            key,
+            peer: out.peer_addr().map(|a| a.to_string()).unwrap_or_default(),
+            sent: seq,
+            image: image.is_some(),
+        });
+    }
+    let _gone = listed.map(|repl| Unlist(repl, key));
 
     let mut hello = vec![VERSION, image.is_some() as u8];
     // The clock before the disk, as a keep-alive reads them ([`alive`]).
@@ -2611,13 +2692,21 @@ fn stream(
     });
     w.get_mut().image = None;
     drop(image);
-    if opened.is_err() {
+    // An image asked for alone ends here, never a stream a write waits for.
+    if opened.is_err() || alone {
         return;
     }
 
     // A durable write waits for this stream from here on: what it held
-    // before, the image's, it already has.
-    feed.sending_standby(key, seq, standby);
+    // before, the image's, it already has. Never for the server's own
+    // archive's: both ends of its stream are this process's, so a write it
+    // was sent is held by nothing a crash of the server spares, and the
+    // wait bought no answer anything. Under `--sync always`, one client in
+    // Docker, it cost a durable write 44 us at the median (0.162 to 0.206
+    // ms) and 23% of a client's writes a second.
+    if !asked.own {
+        feed.sending_standby(key, seq, standby);
+    }
     let _stopped = Stopped(feed, key);
     let mut cursor = seq;
     // The one shutdown wakes the stream to end it, its end over TLS a
@@ -2633,7 +2722,7 @@ fn stream(
     // a place, so a gap there ends the stream.
     let mut looked = tail.as_ref().map(|_| cursor);
     loop {
-        if crate::conn::ending() {
+        if ending() {
             return;
         }
         let next = match tail.as_mut() {
@@ -2665,8 +2754,10 @@ fn stream(
                 }
                 cursor = last;
                 feed.sent(key, cursor, false);
-                if let Some(s) = lock(&repl.streams).iter_mut().find(|s| s.key == key) {
-                    s.sent = cursor;
+                if let Some(repl) = listed {
+                    if let Some(s) = lock(&repl.streams).iter_mut().find(|s| s.key == key) {
+                        s.sent = cursor;
+                    }
                 }
                 // Behind, a stream says where the disk stands every
                 // `ALIVE` too, after the writes it sends: said only once
@@ -2693,7 +2784,7 @@ fn stream(
             }
             Next::Nothing => {
                 feed.sent(key, cursor, true);
-                feed.wait_unless(cursor, epoch, ALIVE, crate::conn::ending);
+                feed.wait_unless(cursor, epoch, ALIVE, ending);
                 if feed.durable() <= cursor {
                     if message(&mut w, b'K', &[&alive(feed)])
                         .and_then(|_| w.flush())
@@ -3073,6 +3164,20 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    /// The stream [`serve_self`] serves, read off `s`, the server's other end
+    /// of the pair: its head read as a primary's, a refusal in its words, and
+    /// every read bounded by [`SILENCE`] as a primary's stream is.
+    pub fn of_own(s: TcpStream) -> io::Result<Receiver> {
+        let s = Link::Plain(Arc::new(s));
+        s.tcp().set_read_timeout(Some(SILENCE))?;
+        s.tcp().set_write_timeout(Some(SILENCE))?;
+        let conn = s.socket();
+        let mut r = BufReader::with_capacity(MESSAGE + 64, Watched { s, stop: None });
+        let (status, length) = read_head(&mut r)?;
+        answered(&mut r, status, length, "server's own stream")?;
+        Ok(Receiver { r, conn })
+    }
+
     /// A handle to cut the stream from another thread: a read waiting on
     /// it returns -- through a TLS session too, which reads the socket's
     /// end as the stream's. The stream's own socket, never a `dup`

@@ -214,11 +214,13 @@ pub fn start_piped(args: &[&str]) -> Server {
 /// (`FENNEC_*_TOKEN`): a server a test starts reads only the tokens the
 /// test gives it. One exported in a developer's shell stood in for a flag a
 /// test left out -- a short one there refused at the start for a flag the
-/// test never named.
+/// test never named. `FENNEC_KEY_FILE` too, which seals the archive of
+/// a server given `--archive-to`.
 pub fn without_tokens(cmd: &mut Command) -> &mut Command {
     for (name, _) in std::env::vars_os() {
         if let Some(name) = name.to_str() {
-            if name.starts_with("FENNEC_") && name.ends_with("_TOKEN") {
+            if name.starts_with("FENNEC_") && name.ends_with("_TOKEN") || name == "FENNEC_KEY_FILE"
+            {
                 cmd.env_remove(name);
             }
         }

@@ -1,6 +1,6 @@
 # Replication and archives
 
-The long form of the invariants [crates/fennec-http/src/replication/CLAUDE.md](../../crates/fennec-http/src/replication/CLAUDE.md) (moved there from `crates/fennec-http/CLAUDE.md` to make room, beside `replication.rs` and `replication/`, with the comparison's from `crates/fennec-server/CLAUDE.md`, its code fennec-http's since #834) and [crates/fennec-import/CLAUDE.md](../../crates/fennec-import/CLAUDE.md) list under *Replication and archives*: replication, a write's time on a copy and in an archive, a reopened primary's records, a node's tenants archived over one stream, `/_changes`, `Fennec-After`, sealed archives, a replica's comparison with its primary and `--follow`; and the times kept beside a file, which [crates/fennec-core/src/fs/CLAUDE.md](../../crates/fennec-core/src/fs/CLAUDE.md) lists under *Durability*. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [crates/fennec-http/src/replication/CLAUDE.md](../../crates/fennec-http/src/replication/CLAUDE.md) (moved there from `crates/fennec-http/CLAUDE.md` to make room, beside `replication.rs` and `replication/`, with the comparison's from `crates/fennec-server/CLAUDE.md`, its code fennec-http's since #834) and [crates/fennec-import/CLAUDE.md](../../crates/fennec-import/CLAUDE.md) list under *Replication and archives*: replication, a write's time on a copy and in an archive, a reopened primary's records, a node's tenants archived over one stream, `/_changes`, `Fennec-After`, sealed archives, a replica's comparison with its primary and `--follow`, and [crates/fennec-server/CLAUDE.md](../../crates/fennec-server/CLAUDE.md) the server's own archive; and the times kept beside a file, which [crates/fennec-core/src/fs/CLAUDE.md](../../crates/fennec-core/src/fs/CLAUDE.md) lists under *Durability*. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## Replication
 
@@ -2869,6 +2869,169 @@ both, each within the other's spread. With the root synced a tenant, before
 0.21-0.35 s against 0.12-0.13; traced, the archiver synced nothing in a
 reconnect, and in the passes only at each tenant's first segment, sixteen
 in their first 0.2 s, so both were noise or that start alone.
+
+## The server archives itself
+
+**The server archives itself over a socket pair, the stream a replica
+gets** (`fennec-server --archive-to <dir>`, `fennec_server::archive_self`).
+An archive was a second process, `fennec archive`, following the server
+over HTTP: a replication token both sides hold, a listener it can reach --
+not so behind `--tls-cert` with a public name --, one of
+`--max-connections`, and a second machine or container to run in, which
+Heroku, App Runner and App Platform do not give. The server runs the
+archiver's own code instead, on a thread of its own, `fennec-archive`.
+
+*The stream.* `replication::serve_self` is `stream`'s body (`send`),
+entered with no request, token or listener: marked an archiver's (no
+promotion takes a write from it, so no hook's answer waits for it,
+`Feed::standby_sent`) and read with sums, as `fennec archive` asks. It is
+never listed among the replicas `/_replication/status` and `fennec_replicas`
+count, and never ended by the shutdown's `conn::ending`: `conn::end_all`
+sets it before the shutdown's waits run, so a stream that looked at it was
+gone before the archive could take the writes the shutdown syncs. Nor is it
+a sender a durable write waits for (`Feed::wait_sent`, which waits for a
+replica's stream to send a write before the write is answered, `SENT_WAIT`
+at most): both ends of its stream are the server's, so a write it was sent
+is kept by nothing a crash of the server spares, and the wait bought an
+answer nothing. It cost what *What it costs* below measured before the
+stream left the senders (`a_durable_write_waits_for_no_stream_of_its_own`,
+its mutation `sending_standby` for it too). It runs
+over a loopback pair `archive_self::pair` makes: a listener on
+`127.0.0.1:0`, a connection to it, and the end it accepts held to the
+address that connection was bound to -- a connection another process made
+to the port first is closed, never served -- the listener closed as the
+pair returns, both ends `TCP_NODELAY`. Without `--archive-to` none of it
+exists: the file is opened with no feed unless replicas or `/_changes` ask
+for one, as before, no thread, no pair; the write path is the one it was
+(`perf_gate.py`, below). Rejected: a sender on the feed in the process with
+no socket, a second consumer of `Feed` beside `stream`, whose layout
+`push_stays_within_128_bytes_of_the_ring_lock` and
+`the_times_stay_out_of_the_feed` hold -- the pair takes the stream whole and
+touches neither -- and HTTP to the server's own `/_replication`, which needs
+a token the operator sets, a listener the thread can reach and a slot.
+
+*The archive.* `Archive::follow_on` is `follow`'s loop over a function that
+opens a `Receiver` -- `Receiver::of_own` reads the pair's end as a
+primary's answer, its head and a refusal in its words -- and `follow` is its
+caller with `Upstream::open`: `fennec archive` runs the same code, its
+files the same, read by the same `fennec restore`, `verify` and `prune`. A
+session syncs what it took however it ends -- a stop, a cut, a record
+refused -- where it synced only at a stop before; a stop's own cut is said
+as nothing (`follow_loop`). A sync of its segment that fails is never tried
+again, at a stop or not (`Unsynced`), as the database's own is not
+(`Database::fail`): a failed fsync may let go of the pages it was to write
+-- Linux marks them clean -- and one after it succeed over their loss, so a
+session going on from the file would count as archived writes its disk does
+not hold. It is what the session says over whatever ended the stream
+(`ended`): `took.and(synced)` said the stream's end instead, and a stop's
+then logged `synced` and exited 0 over it
+(`a_failed_sync_ends_the_follow_at_a_stop_too`, its two mutations).
+`fennec archive` exits 1 on it, where it connected again.
+
+*Images.* `Own` takes images of the live database beside the writes'
+stream, each pinned as a replica's is (`Database::pin_image`) and sent on a
+pair of its own that asks for the image alone (`Asking::alone`: the stream
+returns once the image is out, never a sender a durable write waits for):
+the first as the archive begins (the writes' stream asks for it, as
+`fennec archive`'s does), then one once the writes' bytes since the last
+outweigh it, and one every `--archive-image-every` once a write came after
+the last -- 24 h unless given, Litestream's snapshot interval ("Defaults to
+`24h`"). Taken by bytes, a restore never replays more writes than an image
+holds, and an image costs no more than the writes since the last did. The
+bytes have a floor, a mebibyte (`IMAGE_FLOOR`): without it a database of a
+few kilobytes taking a write a second was imaged every few seconds, a file,
+an fsync and a name each, to spare a replay that costs milliseconds. The
+writes' stream is never made again for an image, so an image of the
+database's size never holds the writes' segments up:
+`an_image_by_bytes_lets_the_writes_go_on` holds an image half taken, its
+side file open, while the writes after it are archived. Once it lands, the
+segment being written ends at its next write, as after an image
+`consolidate` takes (`roll`), so `prune` lets the writes before it go whole;
+`--archive-keep` prunes after each image and every ten minutes besides, as
+`fennec archive --keep` does after each of its own. An image is named by a
+time after every one named in the process before (`Archive::image_time`,
+`timed`): the writes' stream's own and one beside it, pinned at one change
+within one millisecond, were one side file written by both. A failed image
+is tried again a minute on.
+
+*Its history.* A file an archive follows takes a history of its own at the
+start (`settle_history`), as one replicas follow does: on the root's, which
+proves nothing past change 0, every stream after the first was sent an
+image, which the archive refused as another database's -- a server killed
+and started again stopped, exit 1
+(`a_killed_servers_archive_goes_on_from_where_it_stands`, its mutation).
+
+*Stopping.* In the one shutdown, before its sync (`durability::before_shutdown`):
+the database flushed as the syncer flushes, the fsync after the lock, so the
+stream sends what it holds; the archive waited for until it holds that
+change, up to `CATCH_UP` (4 s) from the shutdown's start, as the mirror's
+wait counts, and after the mirror's own, started first so that a batch it
+lands as its follower stops is in the change waited for; its stop flag set
+and every stream it reads cut, both its
+ends, the server's first (`Cuts`: a stream opened as they are cut sees the
+flag under the same lock and is cut as it opens). The server's end is what
+ends the read: on Windows a read waiting on a socket goes on waiting when
+that socket is shut, so with the archive's end cut alone CI's `windows
+(server)` job saw the thread outlive the shutdown's wait and a cut stream
+read on; the server's end shut alone passes every test on macOS. Its thread waited for up to `STOP_WAIT` (1 s) as its session
+syncs the segment, which the log says (`archive <dir>: stopped at change N,
+synced`) once the thread ended `Ok`, `Ending` saying its error otherwise. Under `--sync 60000` nothing reaches the disk before the
+shutdown, so nothing reaches the archive before it either:
+`the_last_writes_are_archived_in_the_one_shutdown` restores every row from
+an archive that took them all there, and restores none with the flush or
+the wait taken out. Killed, the server's next start sends the archive what
+it lacks from the file, each record with its time (`Feed::file_tail`), no
+image.
+
+*Failing.* A directory archive fences nothing: a write is answered whatever
+the archive does, and an error is said and the stream made again with the
+archiver's backoff. An archive the thread cannot go on with (`InvalidData`:
+another line in the directory, a sealed one opened plain or with another
+key), a sync of its segment that failed, or a panic stops the server, exit 1, through the one shutdown
+(`Ending`, as the mirror's): a server answering with an archive that no
+longer moves would say so once, in its log.
+
+*Not here.* A bucket (`s3://`, refused by this version), `--restore-from`,
+`--archive-every` and `/_ready` are the S3 design's second wave; a bucket's
+line fences its writer, a directory's does not.
+
+*What it costs.* Without the flag, nothing: `make perf-gate` (25
+workloads under callgrind, instructions and heap bytes an op, and nine
+indexes' memory) moves none by more than 0.02%. With it, under `--sync
+always`, in Docker (Debian arm64, `--cpus=4`, rust 1.100.0, a release
+build, the server and its clients in one container, 2 000 puts of one
+50-byte row a round, five rounds alternating with and without, the
+medians, the host's load under 3): one client 0.165 to 0.168 ms at the
+median, 0.240 to 0.211 ms at p99, 5 980 to 5 850 writes a second; four
+clients 0.368 to 0.364 ms and 0.948 to 1.019 ms, 9 852 to 9 863 a second
+-- the archive's thread at work beside the writes, within the rounds'
+spread (p99 0.959 to 1.293 ms with it, 0.933 to 0.978 without). While a
+durable write still waited for the archive's stream, one client paid 0.162
+to 0.206 ms at the median and 6 170 to 4 745 writes a second. The binary
+grew 159 744 bytes (+1.86%, 8 592 208 to 8 751 952) as CI's build job
+builds it, x86_64 musl; by symbols, kept in a build of each: the archive's
+writer and what restore and prune read (`fennec_http::archive`, 71.6 KB),
+sealing (`seal` and `crypto`, 13.7 KB), the flags and their refusals
+(`fennec_server::main`, 11.9 KB), the thread and its stop (`archive_self`,
+7.6 KB) and the std threads, sockets and files they link (about 25 KB),
+their unwind tables and strings besides (`.eh_frame`, `.rodata`, 17.5 KB).
+The design's estimate, +105.3 KB, was the writer alone on aarch64 Mach-O.
+
+*What it holds* (`crates/fennec-server/tests/archive_self.rs`, each failing
+under the mutation it names): the last writes archived in the one shutdown,
+plain and sealed, restored to the file's rows (the flush or the wait taken
+out of `stop_archive`); a killed server's archive going on from where it
+stands, with no image (the file left on the root's history); the writes'
+stream opened again after a cut, every write archived once (`follow_loop`
+returning at an error); an image by bytes taken beside the writes, which go
+on while it is held (`Own::due` without its bytes; the writes' batches and
+the image under one lock); an image by the period once writes came, none
+while none did (`Own::due` without its period); a durable write waiting
+for no stream of the archive's (the own stream among the senders);
+`FENNEC_KEY_FILE` sealing it (the variable not read); each refusal at the
+start, exit 2, before anything is made (`--sync off`'s taken out); the pair
+closing a connection another made to its port first (the address check
+taken out, `archive_self::tests`).
 
 ## Change data capture
 

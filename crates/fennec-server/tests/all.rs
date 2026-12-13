@@ -5,6 +5,7 @@
 
 mod api_dump;
 mod api_golden;
+mod archive_self;
 mod calls;
 mod compat;
 mod crash;

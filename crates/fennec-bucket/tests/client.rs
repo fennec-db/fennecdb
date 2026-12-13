@@ -1,0 +1,224 @@
+//! Each call of the client against the stand-in: created once and never
+//! overwritten, read back whole or from a range, listed in order a page at
+//! a time, deleted, and the probe of a store's conditional writes.
+
+use crate::{bucket, stand_in};
+use fennec_bucket::stand_in::{test_key, Act, When};
+use fennec_http::objects::{Created, Objects};
+use std::io;
+
+#[test]
+fn a_create_is_created_ours_or_theirs() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    assert_eq!(b.create("a", b"one").unwrap(), Created::Created);
+    assert_eq!(s.object("bucket", "p/a").unwrap(), b"one");
+    // The sum it was created with is kept beside it.
+    let sum = s.meta("bucket", "p/a");
+    assert_eq!(sum[0].0, "fennec-sum");
+    assert_eq!(sum[0].1.len(), 64);
+    // The same body again: it had landed. Another: someone else's.
+    assert_eq!(b.create("a", b"one").unwrap(), Created::Ours);
+    assert_eq!(b.create("a", b"two").unwrap(), Created::Theirs);
+    assert_eq!(
+        s.object("bucket", "p/a").unwrap(),
+        b"one",
+        "never written over"
+    );
+    // Each create went out with If-None-Match, each refusal read by a HEAD.
+    let methods: Vec<String> = s.seen().iter().map(|r| r.method.clone()).collect();
+    assert_eq!(methods, ["PUT", "PUT", "HEAD", "PUT", "HEAD"]);
+}
+
+#[test]
+fn an_object_is_read_back_whole_and_held_to_its_most() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    b.create("k", b"hello world").unwrap();
+    let mut out = Vec::new();
+    assert_eq!(b.get("k", 11, &mut out).unwrap(), 11);
+    assert_eq!(out, b"hello world");
+    let mut out = Vec::new();
+    assert!(b.get("k", 10, &mut out).is_err(), "past its most");
+    assert!(out.is_empty(), "refused before a byte of it was read");
+    let e = b.get("missing", 10, &mut Vec::new()).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+    assert!(b.exists("k").unwrap());
+    assert!(!b.exists("missing").unwrap());
+    b.delete("k").unwrap();
+    b.delete("k").unwrap();
+    assert!(!b.exists("k").unwrap());
+}
+
+/// A read cut off goes on from where it was, by its range, held to the
+/// same object by its ETag.
+#[test]
+fn a_read_cut_off_goes_on_by_its_range() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    let body: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+    b.create("big", &body).unwrap();
+    s.next(When::method("GET"), Act::CutAfter(70_000), 1);
+    let mut out = Vec::new();
+    let n = b.get("big", 1 << 20, &mut out).unwrap();
+    assert_eq!((n, out.len()), (200_000, 200_000));
+    assert!(out == body);
+    let gets: Vec<_> = s
+        .seen()
+        .into_iter()
+        .filter(|r| r.method == "GET")
+        .map(|r| r.status)
+        .collect();
+    assert_eq!(gets, [200, 206]);
+    let ranged = s.seen().into_iter().filter(|r| r.method == "GET").count();
+    assert_eq!(ranged, 2);
+    // A writer of the caller's that fails is no store's failure: handed
+    // back, never asked again.
+    struct Full;
+    impl io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("the disk is full"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    s.forget();
+    assert!(b
+        .get("big", 1 << 20, &mut Full)
+        .unwrap_err()
+        .to_string()
+        .contains("the disk is full"));
+    assert_eq!(s.seen().len(), 1);
+}
+
+#[test]
+fn a_listing_is_every_key_in_order_a_page_at_a_time() {
+    let s = stand_in(None);
+    s.page(2);
+    let b = bucket(&s);
+    for k in ["seg/3", "seg/1", "seg/2", "gen/1", "seg/5"] {
+        b.create(k, k.as_bytes()).unwrap();
+    }
+    s.put("bucket", "outside", b"x");
+    s.put("bucket", "p", b"x");
+    let mut keys = Vec::new();
+    b.list("", "", &mut |k, n| {
+        keys.push((k.to_string(), n));
+        true
+    })
+    .unwrap();
+    assert_eq!(
+        keys,
+        [
+            ("gen/1", 5),
+            ("seg/1", 5),
+            ("seg/2", 5),
+            ("seg/3", 5),
+            ("seg/5", 5)
+        ]
+        .map(|(k, n)| (k.to_string(), n))
+    );
+    let mut after = Vec::new();
+    b.list("seg/", "seg/1", &mut |k, _| {
+        after.push(k.to_string());
+        k != "seg/3"
+    })
+    .unwrap();
+    assert_eq!(
+        after,
+        ["seg/2", "seg/3"],
+        "after its key, and stopped where told"
+    );
+    assert_eq!(b.first("seg/").unwrap().as_deref(), Some("seg/1"));
+    assert_eq!(b.first("none/").unwrap(), None);
+    let lists = s
+        .seen()
+        .iter()
+        .filter(|r| r.query.contains("list-type=2"))
+        .count();
+    // Three pages of two, a page stopped on, and a key a page twice.
+    assert_eq!(lists, 3 + 1 + 1 + 1, "two keys a page");
+}
+
+#[test]
+fn uploads_left_over_are_aborted_by_their_key() {
+    let s = stand_in(None);
+    s.page(2);
+    let b = bucket(&s);
+    // Uploads begun and never completed, as a crash leaves them, and one
+    // under another prefix.
+    for k in [
+        "p/img/g1-a",
+        "p/img/g1-b",
+        "p/img/g2-a",
+        "p/seg/x",
+        "q/img/g1-c",
+    ] {
+        s.upload("bucket", k);
+    }
+    let n = b
+        .abort_uploads("img/", &|k| k.starts_with("img/g1-"))
+        .unwrap();
+    assert_eq!(n, 2);
+    let mut left: Vec<String> = s.uploads().into_iter().map(|(_, k)| k).collect();
+    left.sort();
+    assert_eq!(left, ["p/img/g2-a", "p/seg/x", "q/img/g1-c"]);
+    let pages = s
+        .seen()
+        .iter()
+        .filter(|r| r.method == "GET" && r.query.contains("uploads="))
+        .count();
+    assert_eq!(pages, 2, "three uploads under the prefix, two a page");
+    // A failed upload aborts itself.
+    s.next(
+        When::method("POST").query("uploadId"),
+        Act::Status(400, "InvalidPart"),
+        1,
+    );
+    assert!(b
+        .create_with("img/g3", 17 << 20, &mut |w| w
+            .write_all(&vec![7u8; 17 << 20]))
+        .is_err());
+    assert_eq!(s.uploads().len(), 3, "{:?}", s.uploads());
+}
+
+#[test]
+fn the_probe_passes_a_store_that_honours_if_none_match_and_refuses_one_that_does_not() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    b.probe().unwrap();
+    assert!(s.keys("bucket").is_empty(), "the probe's key deleted");
+    s.ignore_if_none_match(true);
+    let e = b.probe().unwrap_err().to_string();
+    assert!(
+        e.contains("does not honour If-None-Match") && e.contains("was answered 200"),
+        "{e}"
+    );
+    assert!(
+        e.starts_with("s3://bucket/p: a second create of .probe-"),
+        "{e}"
+    );
+    s.ignore_if_none_match(false);
+    // A store that refuses the header, in its own words.
+    s.next(When::method("PUT"), Act::Status(501, "NotImplemented"), 1);
+    let e = b.probe().unwrap_err().to_string();
+    assert!(e.contains("501 NotImplemented"), "{e}");
+}
+
+/// A key under another prefix, or in another bucket, is another key.
+#[test]
+fn a_prefix_is_its_own_archive() {
+    let s = stand_in(None);
+    let (one, _) = crate::bucket_with(&s, "s3://bucket/one", &test_key(None));
+    let (two, _) = crate::bucket_with(&s, "s3://bucket/two/deep", &test_key(None));
+    let (root, _) = crate::bucket_with(&s, "s3://other", &test_key(None));
+    for b in [&one, &two, &root] {
+        assert_eq!(b.create("k", b"x").unwrap(), Created::Created);
+    }
+    assert_eq!(s.keys("bucket"), ["one/k", "two/deep/k"]);
+    assert_eq!(s.keys("other"), ["k"]);
+    let (missing, _) = crate::bucket_with(&s, "s3://nobucket", &test_key(None));
+    let e = missing.create("k", b"x").unwrap_err().to_string();
+    assert!(e.contains("404 NoSuchBucket"), "{e}");
+}

@@ -50,6 +50,7 @@ COUNTS = {
     # crate: (blocks, fns, impls, exports, allows)
     "fennec-abi": (8, 0, 0, 0, 2),
     "fennec-bench": (3, 0, 0, 0, 3),
+    "fennec-bucket": (0, 0, 0, 0, 0),
     "fennec-cli": (11, 0, 0, 0, 2),
     "fennec-core": (122, 18, 12, 0, 36),
     "fennec-ffi": (139, 33, 0, 25, 1),

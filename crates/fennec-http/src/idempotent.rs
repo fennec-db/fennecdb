@@ -25,7 +25,6 @@ use crate::access::Who;
 use crate::http::{Request, Response};
 use fennec_core::prelude::*;
 use std::sync::RwLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The collection the keys are kept in, one of the server's own.
 pub const KEYS: &str = fennec_core::declared::IDEMPOTENCY;
@@ -146,10 +145,17 @@ fn fnv(parts: &[&[u8]]) -> u64 {
     h
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+/// The time a key is stamped and judged at: its database's clock
+/// (`Database::now_ms`, `set_clock`'s time, else the system's), the one
+/// its `@ttl` read cuts the rows by. Read from the system's while that read
+/// went by the database's, on a database whose clock was moved alone --
+/// `test-clock`'s jump, a simulation's -- a key was past its time for its
+/// resend's look where the clock was set ahead, and the write ran again (a
+/// `@unique` key's 409 for a write the server held); and its age was the
+/// system's, so a key whose database's clock moved on past its time was
+/// still replayed. A release's two clocks are one.
+fn now_ms(db: &Database) -> i64 {
+    db.now_ms().unwrap_or(0)
 }
 
 /// The statements the keys take, parsed once: parsed for each keyed
@@ -328,7 +334,7 @@ fn answered(db: &Database, key: &Key, ttl_ms: i64) -> Option<Response> {
     // Past its time: as if never sent. A read leaves out a key past the
     // collection's expiry already; this is for a `--idempotency-ttl`
     // shortened since, until the next keyed write moves it.
-    if now_ms() - at >= ttl_ms {
+    if now_ms(db) - at >= ttl_ms {
         return None;
     }
     if *request != key.request {
@@ -372,7 +378,7 @@ pub fn keep(
         Value::Int(key.request),
         Value::Int(resp.status as i64),
         Value::Text(body),
-        Value::Timestamp(now_ms()),
+        Value::Timestamp(now_ms(db)),
     ];
     // A key sent again after its time is a new request: the row of the
     // first, if a read still finds it, is written over; one past the

@@ -310,6 +310,87 @@ fn a_key_past_its_time_is_a_new_request() {
     assert_eq!(n.count("logs"), "[{\"count\":2}]");
 }
 
+/// The system's time, in milliseconds since the epoch.
+fn system_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// A key is stamped and judged by its database's clock, the one its `@ttl`
+/// read cuts the rows by: a database whose clock `set_clock` moved alone --
+/// `test-clock`'s, a simulation's -- answers a resend as the first time.
+/// Stamped by the system's clock, a key written two days ahead was past its
+/// time for the read that looked for it: the insert ran again, and its
+/// `@unique` key refused it 409, the client told its write was refused
+/// though the server held it (the simulation spike's F1). And the sweeper
+/// deletes a key by that clock: two days behind, a pass by the system's
+/// clock deleted the key the resend was to be answered by, and the insert
+/// ran again, 409 (#843's review).
+#[test]
+fn a_key_is_stamped_and_judged_by_its_databases_clock() {
+    for shift in [2 * DAY_MS, -2 * DAY_MS] {
+        let n = start_over(
+            Duration::from_secs(24 * 3600),
+            &["create collection tasks (key text @unique, n int)"],
+        );
+        n.db.write().unwrap().set_clock(Some(system_ms() + shift));
+        let q = "insert tasks {key: \"x\", n: 1}";
+        // The answer lost on its way back, the client sends it again.
+        let first = n.query(ROOT, Some("k-123"), q);
+        assert_eq!(
+            (first.status, first.replayed),
+            (200, false),
+            "shift {shift}: {}",
+            first.body
+        );
+        // The sweeper comes by before the resend does.
+        assert_eq!(
+            fennec_http::sweep::pass("test", &n.db),
+            0,
+            "shift {shift}: a key its resend's read finds was swept"
+        );
+        let resent = n.query(ROOT, Some("k-123"), q);
+        assert_eq!(
+            (resent.status, resent.replayed, resent.body.as_str()),
+            (200, true, first.body.as_str()),
+            "shift {shift}: the resend ran again"
+        );
+        assert_eq!(n.count("tasks"), "[{\"count\":1}]", "shift {shift}");
+    }
+}
+
+/// And a key lapses by that clock: on a database two days behind the
+/// system, a key sent again once the database's clock moved on past its
+/// time -- a day and a minute, as a `test-clock` jump moves it -- is a new
+/// request. Its age read from the system's clock, it was a moment old, and
+/// replayed.
+#[test]
+fn a_key_lapses_by_its_databases_clock() {
+    let n = start(Duration::from_secs(24 * 3600));
+    let at = system_ms() - 2 * DAY_MS;
+    n.db.write().unwrap().set_clock(Some(at));
+    let first = n.query(ROOT, Some("k"), "put logs {t: \"a\"}");
+    assert_eq!(
+        (first.status, first.replayed),
+        (200, false),
+        "{}",
+        first.body
+    );
+    n.db.write().unwrap().set_clock(Some(at + DAY_MS + 60_000));
+    let again = n.query(ROOT, Some("k"), "put logs {t: \"a\"}");
+    assert_eq!(
+        (again.status, again.replayed),
+        (200, false),
+        "a key past its time by the database's clock is a new request: {}",
+        again.body
+    );
+    assert_eq!(n.count("logs"), "[{\"count\":2}]");
+}
+
 /// The keys are `@ttl`: one past its time is out of every read at once and
 /// the sweeper deletes it, where the write path once purged them itself.
 ///

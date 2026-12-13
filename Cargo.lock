@@ -431,6 +431,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fennec-bucket"
+version = "0.2.0"
+dependencies = [
+ "fennec-bucket",
+ "fennec-http",
+]
+
+[[package]]
 name = "fennec-cli"
 version = "0.2.0"
 dependencies = [
@@ -462,6 +470,7 @@ dependencies = [
 name = "fennec-fuzz"
 version = "0.2.0"
 dependencies = [
+ "fennec-bucket",
  "fennec-core",
  "fennec-http",
  "fennec-import",

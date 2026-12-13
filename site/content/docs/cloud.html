@@ -1093,7 +1093,11 @@ restore to a moment. Give the server a replication token, as
 <code>FENNEC_REPLICATION_TOKEN</code> in its environment beside the HTTP
 token (the flag, <code>--replication-token</code>, shows in <code>ps</code>),
 and run them from anywhere that reaches it; both read their token from that
-variable too, where <code>--token</code> is not given.</p>
+variable too, where <code>--token</code> is not given. Or let the server keep
+the archive itself, with no token or second process: <code>--archive-to
+&lt;dir&gt;</code> writes the same files into a directory on its machine,
+which the bucket commands below sync alike (<a
+href="/docs/replication#archive-to">The server archives itself</a>).</p>
 
 <pre data-lang="bash">fennec backup https://db.example.com nightly.fennec --token "$REPL"
 fennec archive https://db.example.com /backups/archive --token "$REPL" --image-every 1h --keep 7d
