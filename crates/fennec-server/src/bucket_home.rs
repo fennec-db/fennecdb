@@ -255,7 +255,11 @@ pub struct Held {
     end: u64,
     time: u64,
     /// The newest started generation's history: a file there before the
-    /// start is checked against it ([`Held::check`]).
+    /// start is checked against it ([`Held::check`]). None for a file the
+    /// start restored: it is the line's, on the lineage of the image it
+    /// began from, which a generation begun since on a restored file's
+    /// fork is not on (a restore takes no history object, as a directory
+    /// archive's takes no `history` file).
     history: Option<u64>,
     /// The line holds no image: the file goes as its first.
     first_image: bool,
@@ -403,7 +407,7 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
         gate,
         end,
         time,
-        history: history.filter(|_| end > 0),
+        history: history.filter(|_| end > 0 && !missing),
         first_image,
         last_image,
         every: b.every,

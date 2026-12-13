@@ -274,9 +274,13 @@ fn restore_after_kill() {
 
 /// A second server asks the holder to hand over; the holder closes its
 /// fence, puts its last segment and ends its generation; every write it
-/// answered is in the second server, and it answers writes 503 after.
-/// Mutation: the end record put before the last segment (no wait for the
-/// bucket to hold the writes) loses the writes answered last.
+/// answered is in the second server, and it answers writes 503 after. A
+/// third, on a missing file too, restores what the second -- itself a
+/// restored file's fork -- wrote. Mutations: the end record put before the
+/// last segment (no wait for the bucket to hold the writes) loses the
+/// writes answered last; a restored file held to the newest generation's
+/// history refuses the third (the recipe's third start, run against
+/// SeaweedFS).
 #[test]
 fn handover_loses_nothing() {
     let s = store();
@@ -308,6 +312,12 @@ fn handover_loses_nothing() {
     assert_eq!(Client::of(&a).insert(1_000_000), 503);
     assert!(b.logged("(handed over)", Duration::from_secs(5)));
     assert!(a.logged("handed generation 1 over", Duration::from_secs(5)));
+    assert_eq!(Client::of(&b).insert(2_000_000), 200);
+    let c = home(&s, &file("bh-handover", "c"), "AKIDA");
+    let third = Client::of(&c).ids(&[]).expect("the third server's rows");
+    for id in held.iter().chain([&2_000_000]) {
+        assert!(third.contains(id), "write {id} is not in the third server");
+    }
 }
 
 /// Two servers behind one address: the line handed over, a write through
