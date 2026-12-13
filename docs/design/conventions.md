@@ -1713,6 +1713,54 @@ it, the compiler laid the nine out, 137 instructions more natively.
 `check_reader` reads a byte at a time from a stream, its test where it
 refused an eleventh (-2 and +16 instructions).
 
+The browser module, built for size, keeps each loop a loop, and there the
+bound past 63 bits was a second test a byte that the tenth's leaves
+nothing to refuse: a tenth byte is refused or ends the varint, so no byte
+is read at a shift past 63. Under `cfg(target_family = "wasm")`
+`get_uvarint` and `head_at` are built without it, and the chunks' reader
+takes its shifts from `collate::shifts`, `(0..64).step_by(7)` natively and
+unbounded there (`iter::successors`, a counter once compiled): each loop
+asks the tenth's test alone, beside the byte's own end. The module, built
+by `make wasm` and measured as `site/build.py` measures it, is 878 154
+bytes against #838's 878 415 (-261), `gzip -9` 364 570 against 364 691
+(-121) and `brotli -q 11` 301 340 against 301 317 (+23, the layout's: the
+functions past the one that went are numbered anew, and `brotli -q 9` is
+-45, `zstd -19` -100); against main before the tenth's test, 878 223, 364
+377 and 301 136, it is -69, +193 and +204, the graph entry's refusal and
+the `bit` arena's among it. By function (`make size-report`'s names):
+`get_uvarint` 259 bytes to 230 (212 on main), `head_at` 485 to 468 (456),
+the chunks' table read, its reader inlined, 243 to 171 (222), and
+`StepBy<Range<i32>>::next`, 82 bytes it shared with `tz.rs`'s reader, gone,
+`tz::varint` taking it inlined, 205 to 145. The test build without the
+indexes is 642 107, 268 824 and 224 722 against main's 642 364, 268 799 and
+224 957, the one with no feature 580 801, 239 863 and 201 047 against 580
+864, 239 754 and 200 955. Of the shapes tried on the readers alone, built
+as the module is: the tenth's test asked on the varint's last byte and the
+bound kept, 298 bytes where the loop without the bound is 265 and the loop
+with both 293; nine bytes in a loop and the tenth after, 438, the nine laid
+out; for the chunks' reader `(0..).step_by(7)`, 159, and
+`(0..).map(|i| 7 * i)`, 170, where `successors` is 144. Natively nothing is compiled
+differently: fennec-core's release assembly (`cargo rustc -p fennec-core
+--release --lib --target <t> -- --emit asm`) is the base's byte for byte on
+aarch64-apple-darwin and x86_64-apple-darwin, `get_uvarint` 126 and 157
+instructions and `head_at` 190 and 270 as above, and the lines the
+module's panics carry are the base's (`shifts` past every function the
+module ships). The five tests above that read through these readers pass
+with each reader's module arm compiled natively -- the `cfg`s turned for a
+run, not kept -- and all five fail with the tenth's test then taken out,
+the arm's one bound. The module's own test runs `get_uvarint`'s arm
+(`web/fennec.test.js`, *a varint's tenth byte holds its 64th bit alone in
+the module*): an int whose zigzag's tenth byte is 1 reads as `i64::MAX`,
+and a tenth byte of 2 and one going on to an eleventh are refused; with the
+tenth's test taken out of the module, the 2 is read. A file of 200 000
+documents -- five ints, a text and a float each, an 11.5 MB image -- read in
+the module under Node 26, ten rounds after two, the two builds in turn:
+its load took 4.39 ms at the median against #838's 4.43 (4.30 to 4.65
+against 4.35 to 4.58), and a scan comparing the last int of each 15.85
+against 16.70 (15.75 to 16.37 against 16.67 to 17.58), a byte's test
+fewer 5% of the scan; two runs more, the first with the order turned,
+gave the scan 15.77 and 15.73 against 16.74 and 16.63, the load the same.
+
 A cast that truncates was surveyed in the modules the table above names
 (clippy 0.1.100's `cast_possible_truncation`, `cargo clippy -p fennec-core
 -p fennec-ql --lib --features fennec-core/statements -- -W
