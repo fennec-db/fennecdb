@@ -3156,21 +3156,27 @@ jobs:
   # docs/design/conventions.md#fuzzing: every parser of untrusted bytes --
   # an HTTP request, JSON, FennecQL, the codec, a .fennec file's open and a
   # replica's apply, a SQLite file, the certificate a PostgreSQL server
-  # shows, walked to its signature's hash, a primary's stream -- fuzzed for a
-  # count of runs each (about 30 s of this runner), built with AddressSanitizer
-  # and LLVM's coverage counters on the Makefile's dated nightly (a nightly
-  # only here, in sanitize, miri and fuzz.yml). A count, not a time: the same
-  # commit hands each target the same inputs on any runner, so the job passes
-  # or fails by the commit, never by the runner's speed, and anyone makes a
-  # finding again with `make fuzz-smoke` -- which is why it says a panic's
-  # message and an ASan report here, where fuzz.yml's runs, each week's own,
-  # say only the recipe. The test job runs the same targets over their seeds
-  # in a plain build; fuzz.yml gives each half an hour a week. Each target is
-  # capped at six minutes of CPU time (`SMOKE_CAP`), so a commit slowing every
-  # run ends at a named target's cap before this timeout: eight just under it
-  # -- these seven and `stream`, a primary's stream, which lands beside them
-  # -- are 48 minutes, and the build a minute and a half, with the seven and a
-  # half minutes to spare six had under 45.
+  # shows, walked to its signature's hash, a primary's stream, a file's tail
+  # as a reopened primary walks it, its `.times`, the zone table -- fuzzed
+  # for a count of runs each (4 to 44 s of this runner), built with
+  # AddressSanitizer and LLVM's coverage counters on the Makefile's dated
+  # nightly (a nightly only here, in sanitize, miri and fuzz.yml). A count,
+  # not a time: the same commit hands each target the same inputs on any
+  # runner, so the job passes or fails by the commit, never by the runner's
+  # speed, and anyone makes a finding again with `make fuzz-smoke` -- which
+  # is why it says a panic's message and an ASan report here, where
+  # fuzz.yml's runs, each week's own, say only the recipe. The test job runs
+  # the same targets over their seeds in a plain build; fuzz.yml gives each
+  # half an hour a week. Each target is capped at six minutes of CPU time
+  # (`SMOKE_CAP`), and the first past its cap ends the job, named. The
+  # eleven -- `tail`, `times` and `tz` came after the eight -- took 148 to
+  # 261 s together, the build 62 to 93 (main's runs at b530e60e and
+  # 76cb0fd7, ten of them; #829's at 27059df1, all eleven, `fennecql` the
+  # longest at 44 s), so a commit slowing every run alike meets
+  # `fennecql`'s cap at 8.2 times that, the eleven 36 minutes at most and
+  # the build, inside this timeout. Nine just under their caps fit in it,
+  # 54 minutes and the build; eleven are 66, which this timeout ends with
+  # no target named.
   fuzz-smoke:
     name: fuzz-smoke (each target a count of runs under ASan)
     runs-on: ubuntu-latest
