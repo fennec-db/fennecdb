@@ -150,9 +150,11 @@ In scope, and worth reporting:
   in scope as well: its token in an allowlisted environment, never on argv,
   one server per file ([`integrations/CLAUDE.md`](integrations/CLAUDE.md)).
 
-Where each surface's rules are kept, and held by tests: the HTTP server,
-replication and webhooks in
-[`crates/fennec-http/CLAUDE.md`](crates/fennec-http/CLAUDE.md), a
+Where each surface's rules are kept, and held by tests: the HTTP server
+and webhooks in
+[`crates/fennec-http/CLAUDE.md`](crates/fennec-http/CLAUDE.md), replication
+and archives in
+[`crates/fennec-http/src/replication/CLAUDE.md`](crates/fennec-http/src/replication/CLAUDE.md), a
 connection's time, ceiling and TLS in
 [`crates/fennec-http/src/conn/CLAUDE.md`](crates/fennec-http/src/conn/CLAUDE.md), the MCP
 endpoint in
