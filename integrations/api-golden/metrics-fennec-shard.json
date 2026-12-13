@@ -9,6 +9,18 @@
   "labels": [],
   "type": "gauge"
  },
+ "fennec_replica_comparisons_mismatched_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_replica_comparisons_skipped_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_replica_comparisons_total": {
+  "labels": [],
+  "type": "counter"
+ },
  "fennec_replica_connected": {
   "labels": [],
   "type": "gauge"

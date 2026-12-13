@@ -4,11 +4,13 @@
 //! follows a database -- it is one -- so it knows the same placements and
 //! forwards to the same nodes, refuses `/_shard/` changes while it follows,
 //! and takes them once promoted. A router lost is then a promotion, not an
-//! outage.
+//! outage. Its directory is compared with the primary's at one change, as a
+//! file's replica is (`--replica-compare`), by the binary.
 
+use crate::api_dump::Running;
 use fennec_http::replication::{fresh_id, Follower, Replication};
 use fennec_http::tenants::Tenants;
-use fennec_shard::directory::Directory;
+use fennec_shard::directory::{self, Directory, State};
 use fennec_shard::{Config, Router};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -429,4 +431,307 @@ fn a_standby_without_its_directory_asks_to_be_asked_again() {
     assert!(out.contains("Retry-After: 1\r\n"), "{out}");
     assert!(out.ends_with(r#""retry_after":1}"#), "{out}");
     drop(files);
+}
+
+// -------------------------------------------------- compared with its primary
+
+/// The router's binary: `main` reads `--replica-compare` and starts the
+/// comparisons, as fennec-server's does.
+const BIN: &str = env!("CARGO_BIN_EXE_fennec-shard");
+
+/// The routers' `--token`, which `/_shard/` changes and `/_metrics` ask.
+const ADMIN: &str = "standby-compare-admin";
+
+/// The binary over `file`, `args` after its own, listening on a port of the
+/// system's: killed when dropped.
+fn router_bin(file: &Path, args: &[&str]) -> Running {
+    let mut all = vec![
+        "--listen",
+        "127.0.0.1:0",
+        "--directory",
+        file.to_str().unwrap(),
+        "--token",
+        ADMIN,
+        "--replication-token",
+        TOKEN,
+        "--auth-delay",
+        "0",
+    ];
+    all.extend_from_slice(args);
+    crate::api_dump::listening(Path::new(BIN), &all)
+}
+
+/// A standby of the router at `primary` over `file`, comparing its
+/// directory every `compare` seconds.
+fn standby_bin(file: &Path, primary: u16, compare: &str) -> Running {
+    let upstream = format!("http://127.0.0.1:{primary}");
+    router_bin(
+        file,
+        &["--replica-of", &upstream, "--replica-compare", compare],
+    )
+}
+
+/// `/_replication/status` of the router at `port`.
+fn status_of(port: u16) -> String {
+    let (status, body) = call(port, "GET", "/_replication/status", "", Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+fn number_after(text: &str, key: &str) -> Option<u64> {
+    let at = text.find(key)? + key.len();
+    text[at..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The last comparison the status of the router at `port` shows: its
+/// change and result.
+fn compared(port: u16) -> Option<(u64, String)> {
+    let body = status_of(port);
+    let part = &body[body.find("\"compared\":{")?..];
+    let result = part.split("\"result\":\"").nth(1)?.split('"').next()?;
+    Some((number_after(part, "\"seq\":")?, result.to_string()))
+}
+
+/// Waits for the standby at `standby` to stand where the router at
+/// `primary` does: that change.
+fn caught_up(standby: u16, primary: u16) -> u64 {
+    let seq = |port| number_after(&status_of(port), "\"seq\":").unwrap();
+    let want = seq(primary);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while seq(standby) != want {
+        assert!(
+            Instant::now() < deadline,
+            "the standby stayed behind {want}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    want
+}
+
+/// Waits for a comparison at `seq`, or past it, to end: its result. Past
+/// it, where the primary wrote its directory again on its own, the
+/// comparison still covers every change up to `seq`.
+fn compared_at(standby: &Running, seq: u64) -> String {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some((s, r)) = compared(standby.port) {
+            if s >= seq {
+                return r;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no comparison at {seq}: {:?}\n{}",
+            compared(standby.port),
+            standby.log.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// One sample of the scrape of the router at `port`, by its exact name.
+fn metric(port: u16, name: &str) -> Option<f64> {
+    let (status, text) = crate::api_dump::get(port, "/_metrics", ADMIN);
+    assert_eq!(status, 200, "{text}");
+    text.lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+}
+
+/// Waits for `text` in the router's log.
+fn logged(r: &Running, text: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !r.log.lock().unwrap().contains(text) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// A standby router compares its directory with its primary's at one
+/// change, as a file's replica does: a node added, tenants placed and one
+/// deleted through the primary as the standby follows, the two compare
+/// equal at the primary's change, counted, no difference said.
+#[test]
+fn a_standby_router_compares_its_directory_equal_with_its_primarys() {
+    let n1 = node("cmp-eq");
+    let files = Files(dir_file("cmp-eq", "x").parent().unwrap().to_path_buf());
+    let primary = router_bin(&dir_file("cmp-eq", "primary.fennec"), &[]);
+    let p = primary.port;
+    let (status, body) = call(
+        p,
+        "PUT",
+        "/_shard/nodes/n1",
+        &format!(r#"{{"addr":"{}","token":"adm"}}"#, n1.addr),
+        Some(ADMIN),
+    );
+    assert_eq!(status, 201, "{body}");
+    let standby = standby_bin(&dir_file("cmp-eq", "standby.fennec"), p, "1");
+    for t in ["acme", "beta", "gamma"] {
+        let target = format!("/_shard/tenants/{t}");
+        let (status, body) = call(p, "PUT", &target, "", Some(ADMIN));
+        assert_eq!(status, 201, "{body}");
+    }
+    let (status, body) = call(p, "DELETE", "/_shard/tenants/beta", "", Some(ADMIN));
+    assert_eq!(status, 204, "{body}");
+
+    let at = caught_up(standby.port, p);
+    assert_eq!(compared_at(&standby, at), "equal");
+    let made = metric(standby.port, "fennec_replica_comparisons_total");
+    assert!(made.unwrap() >= 1.0, "{made:?}");
+    assert_eq!(
+        metric(standby.port, "fennec_replica_comparisons_mismatched_total"),
+        Some(0.0)
+    );
+    assert!(!standby.log.lock().unwrap().contains("differs"));
+    drop((standby, primary, files));
+}
+
+/// A standby router's directory changed underneath it -- a node's row
+/// altered in its file while it was down, the file's sums made again --
+/// stands at its primary's change holding another row: the comparison says
+/// so in an error line naming both digests, the change and the collection,
+/// counts it and shows it in the status, and the standby follows on,
+/// nothing repaired.
+#[test]
+fn a_standby_router_whose_directory_changed_underneath_says_so() {
+    let files = Files(dir_file("cmp-ne", "x").parent().unwrap().to_path_buf());
+    let (pf, sf) = (
+        dir_file("cmp-ne", "primary.fennec"),
+        dir_file("cmp-ne", "standby.fennec"),
+    );
+    {
+        let mut dir = Directory::open(&pf).unwrap();
+        let n1 = directory::Node {
+            addr: crate::unsent::refusing(),
+            token: "marker-aaaa".into(),
+            ..directory::Node::default()
+        };
+        dir.set_node("n1", n1).unwrap();
+        dir.place("acme", "n1", State::Active).unwrap();
+        dir.db().write().unwrap().sync().unwrap();
+    }
+    let primary = router_bin(&pf, &[]);
+    // Behind the primary's feed, which began at its open: sent an image,
+    // renamed into the standby's place whole.
+    let standby = standby_bin(&sf, primary.port, "0");
+    let at = caught_up(standby.port, primary.port);
+    drop(standby);
+
+    let mut bytes = std::fs::read(&sf).unwrap();
+    let mut changed = 0;
+    let at_marker = |b: &[u8]| b.windows(11).position(|w| w == b"marker-aaaa");
+    while let Some(i) = at_marker(&bytes) {
+        bytes[i + 7..i + 11].copy_from_slice(b"bbbb");
+        changed += 1;
+    }
+    assert!(changed > 0, "no marker in the standby's file");
+    fennec_core::engine::resum_all(&mut bytes);
+    std::fs::write(&sf, &bytes).unwrap();
+
+    let standby = standby_bin(&sf, primary.port, "1");
+    assert!(
+        logged(&standby, "error: this replica differs from its primary"),
+        "{}",
+        standby.log.lock().unwrap()
+    );
+    let line = standby
+        .log
+        .lock()
+        .unwrap()
+        .lines()
+        .find(|l| l.contains("error: this replica differs"))
+        .unwrap()
+        .to_string();
+    let named = number_after(&line, "at change ");
+    assert!(named.is_some_and(|c| c >= at), "{line}");
+    assert!(line.contains("\"nodes\": 1 rows, digest "), "{line}");
+    assert!(line.contains(" there, 1 rows, digest "), "{line}");
+    assert!(!line.contains("\"tenants\""), "{line}");
+    assert_eq!(compared_at(&standby, at), "differs");
+    let mismatched = metric(standby.port, "fennec_replica_comparisons_mismatched_total");
+    assert!(mismatched.unwrap() >= 1.0, "{mismatched:?}");
+    // Nothing repaired, and still following.
+    assert!(
+        status_of(standby.port).contains("\"role\":\"replica\""),
+        "{}",
+        status_of(standby.port)
+    );
+    drop((standby, primary, files));
+}
+
+/// `--replica-compare 0` on a standby router asks its primary nothing,
+/// while one beside it started after it asks within its second; a primary
+/// router answering 404 as 0.2.0's does is said once, and the standby goes
+/// on, answering.
+#[test]
+fn a_standby_router_told_0_asks_nothing_and_an_older_primary_is_said_once() {
+    let (port, asked) = crate::older::primary();
+    let files = Files(dir_file("cmp-old", "x").parent().unwrap().to_path_buf());
+    let upstream = format!("http://127.0.0.1:{port}");
+    let standby = |name: &str, token: &str, every: &str| {
+        let file = dir_file("cmp-old", name);
+        crate::api_dump::listening(
+            Path::new(BIN),
+            &[
+                "--listen",
+                "127.0.0.1:0",
+                "--directory",
+                file.to_str().unwrap(),
+                "--token",
+                ADMIN,
+                "--replication-token",
+                token,
+                "--replica-of",
+                &upstream,
+                "--replica-compare",
+                every,
+            ],
+        )
+    };
+    let quiet = standby("off.fennec", "token-of-the-standby-told-0", "0");
+    let asking = standby("on.fennec", "token-of-the-standby-told-1", "1");
+    assert!(
+        logged(&asking, "answers no digest (404"),
+        "{}",
+        asking.log.lock().unwrap()
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["token-of-the-standby-told-1"],
+        "asked by the standby told 0, or twice"
+    );
+    let (status, body) = call(
+        asking.port,
+        "GET",
+        "/_replication/status",
+        "",
+        Some("token-of-the-standby-told-1"),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""result":"unanswered""#), "{body}");
+    let (status, body) = call(
+        quiet.port,
+        "GET",
+        "/_replication/status",
+        "",
+        Some("token-of-the-standby-told-0"),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.contains("\"compared\""), "{body}");
+    assert_eq!(
+        asking
+            .log
+            .lock()
+            .unwrap()
+            .matches("answers no digest")
+            .count(),
+        1
+    );
+    drop((quiet, asking, files));
 }

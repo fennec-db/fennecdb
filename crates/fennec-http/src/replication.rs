@@ -67,6 +67,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod compare;
 mod standing;
 pub use standing::{comparisons, Compared, Outcome, Stood};
 

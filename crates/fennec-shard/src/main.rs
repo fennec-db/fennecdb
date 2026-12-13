@@ -13,7 +13,7 @@
 #![deny(unsafe_code)]
 
 use fennec_http::crypto::ct_eq;
-use fennec_http::replication::{self, Follower, Replication};
+use fennec_http::replication::{self, compare, Follower, Replication};
 use fennec_shard::directory::Directory;
 use fennec_shard::exit::{self, Code};
 use fennec_shard::{Config, Router};
@@ -146,6 +146,10 @@ usage: fennec-shard [options]
                             (https:// over TLS): the directory arrives from
                             it, /_shard/ changes are refused here, and
                             forwarding goes on as ever
+      --replica-compare <secs>  a standby compares its directory's digest
+                            with its primary router's at one change this
+                            often, and says a difference in an error line;
+                            0 turns it off. default: 3600
       --promote             take writes on a standby's directory file: its
                             history forks here. A standby's file opens only
                             with --replica-of or this
@@ -262,6 +266,7 @@ fn main() {
     let mut path = "shard.fennec".to_string();
     let mut replication_token: Option<String> = env("FENNEC_SHARD_REPLICATION_TOKEN");
     let mut replica_of: Option<String> = None;
+    let mut compare_every = compare::DEFAULT_EVERY;
     let mut promote = false;
     let mut replication_buffer = 8 << 20;
     let mut global_path: Option<String> = None;
@@ -384,6 +389,10 @@ fn main() {
                     fail(&e);
                 }
                 replica_of = Some(url)
+            }
+            "--replica-compare" => {
+                let secs = number(next(&mut i, "--replica-compare"), "--replica-compare");
+                compare_every = Duration::from_secs(secs);
             }
             "--promote" => promote = true,
             "--region" => {
@@ -661,6 +670,10 @@ fn main() {
         f.start("fennec-standby".into())
             .unwrap_or_else(|e| fail(&format!("could not start the standby thread: {e}")));
         fennec_http::log!("following: {url}");
+        // The directory compared with the primary's at one change, as a
+        // file's replica is: a failover routes every tenant by it.
+        compare::start_one(compare_every, &f)
+            .unwrap_or_else(|e| fail(&format!("could not start the comparisons' thread: {e}")));
         f
     });
     let repl = replication_token
