@@ -492,10 +492,8 @@ pub fn one_write(line: &Line, pick: &Pick, head: &[u8]) -> io::Result<()> {
 
 /// An object's bytes on their way to `out`, its first [`HEAD_READ`] held to
 /// [`one_write`] as they come: refused there, nothing past them is written.
-/// Over a `dyn Write`, its check in one place ([`Self::judge`]): generic
-/// over the two writers it is given, with the check where it fills and
-/// where it ends, the fix that added it grew a server linking the line by
-/// 16 560 bytes.
+/// Over a `dyn Write`, its check in one place ([`Self::judge`]): one copy
+/// for the fetch's file and `line_end`'s bytes alike.
 struct HeadFirst<'a> {
     line: &'a Line,
     pick: &'a Pick,
