@@ -32,12 +32,12 @@
         "budget": 878824
       },
       "gzip": {
-        "measured": 364616,
-        "budget": 367351
+        "measured": 364691,
+        "budget": 367427
       },
       "brotli": {
-        "measured": 301483,
-        "budget": 303745
+        "measured": 301317,
+        "budget": 303577
       }
     },
     "fennec-lite.wasm": {
