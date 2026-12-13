@@ -4570,6 +4570,22 @@ mod tests {
         assert_eq!(varint_len(u64::MAX), 10);
     }
 
+    /// An image index's varint, its first byte read in line and a longer
+    /// one by `get_uvarint`, holds its 64th bit in a tenth byte alone:
+    /// `u64::MAX` reads, and a tenth byte of 2, whose bits past the 64th
+    /// were dropped, is no index's, refused as one running off the end is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_index_varint_s_tenth_byte_holds_its_64th_bit_alone() {
+        let tenth = |last: u8| [&[0xff; 9][..], &[last]].concat();
+        let mut p = 0;
+        assert_eq!(uvarint(&tenth(1), &mut p), Some(u64::MAX));
+        assert_eq!(p, 10);
+        assert_eq!(uvarint(&tenth(2), &mut 0), None);
+        assert_eq!(uvarint(&[0xff; 9], &mut 0), None);
+        assert_eq!(uvarint(&[0x7f], &mut 0), Some(0x7f));
+    }
+
     /// A version written over or deleted leaves its whole frame dead, head
     /// and payload, so the live bytes -- `fennec_data_bytes`, read with no
     /// walk -- are the live frames to the byte, what a compact writes of

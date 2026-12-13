@@ -7583,6 +7583,24 @@ mod tests {
         assert!(!arena().try_reserve(usize::MAX / 2, dim));
     }
 
+    /// A graph record's varint, read in line to three bytes and past them by
+    /// `get_uvarint`, holds its 64th bit in a tenth byte alone: `u64::MAX`
+    /// reads, and a tenth byte of 2, whose bits past the 64th were dropped,
+    /// is refused, as a varint running off the end is.
+    #[test]
+    fn a_graph_varint_s_tenth_byte_holds_its_64th_bit_alone() {
+        let tenth = |last: u8| [&[0xff; 9][..], &[last]].concat();
+        let mut p = 0;
+        assert_eq!(graph_varint(&tenth(1), &mut p), Some(u64::MAX));
+        assert_eq!(p, 10);
+        assert_eq!(graph_varint(&tenth(2), &mut 0), None);
+        assert_eq!(graph_varint(&[0xff; 9], &mut 0), None);
+        assert_eq!(
+            graph_varint(&[0xff, 0xff, 0x7f], &mut 0),
+            Some((1 << 21) - 1)
+        );
+    }
+
     /// A graph written flat restores as the varint layout's record of it
     /// did -- links, levels, tombstones and their vectors, nodes waiting to
     /// be linked, every kind of arena -- and writes back the bytes it was

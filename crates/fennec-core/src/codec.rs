@@ -192,6 +192,12 @@ pub fn f32s(raw: &[u8]) -> Vec<f32> {
     v
 }
 
+/// A varint as [`put_uvarint`] writes it, refused where it runs off the end
+/// of `buf` or past 64 bits. A tenth byte holds the 64th bit alone: one
+/// above 1 is refused, where its bits past the 64th were dropped -- an
+/// encoding no writer makes, which read as a value a shorter one writes.
+/// Out of the loop, the tenth byte's test costs the bytes before it
+/// nothing: their loop tests 63 where it tested past it.
 pub fn get_uvarint(buf: &[u8], pos: &mut usize) -> Result<u64> {
     let mut result: u64 = 0;
     let mut shift = 0;
@@ -208,14 +214,26 @@ pub fn get_uvarint(buf: &[u8], pos: &mut usize) -> Result<u64> {
         if b & 0x80 == 0 {
             return Ok(result);
         }
-        // 63 at most before it, the test after refusing past that.
+        // 56 at most before it, the test after leaving the loop at 63.
         #[allow(clippy::arithmetic_side_effects)]
         {
             shift += 7;
         }
-        if shift > 63 {
-            return Err(Error::Corrupt("varint overflow".into()));
+        if shift == 63 {
+            break;
         }
+    }
+    match buf.get(*pos) {
+        Some(&b) if b <= 1 => {
+            // Past the byte `get` found: at most the slice's length.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                *pos += 1;
+            }
+            Ok(result | (b as u64) << 63)
+        }
+        Some(_) => Err(Error::Corrupt("varint overflow".into())),
+        None => Err(Error::Corrupt("varint ended early".into())),
     }
 }
 
@@ -1165,6 +1183,39 @@ mod tests {
             let mut p = 0;
             assert_eq!(get_uvarint(&b, &mut p).unwrap(), v);
         }
+    }
+
+    /// A varint's tenth byte holds its 64th bit alone: `u64::MAX` reads,
+    /// with the 2^63 a tenth byte of 1 gives, and one above 1 -- bits past
+    /// the 64th, which no writer makes and which read as the value its
+    /// first nine bytes hold -- is refused, as an eleventh byte and one
+    /// running off the end are.
+    #[test]
+    fn a_varint_s_tenth_byte_holds_its_64th_bit_alone() {
+        let tenth = |last: u8| [&[0xff; 9][..], &[last]].concat();
+        let mut p = 0;
+        assert_eq!(get_uvarint(&tenth(1), &mut p).unwrap(), u64::MAX);
+        assert_eq!(p, 10);
+        let high = [&[0x80; 9][..], &[1]].concat();
+        assert_eq!(get_uvarint(&high, &mut 0).unwrap(), 1 << 63);
+        let overflow =
+            |e: Result<u64>| matches!(&e, Err(Error::Corrupt(m)) if m == "varint overflow");
+        for last in [2, 3, 0x7f, 0x80, 0xff] {
+            assert!(overflow(get_uvarint(&tenth(last), &mut 0)), "{last:#x}");
+        }
+        assert!(overflow(get_uvarint(
+            &[&[0xff; 10][..], &[0]].concat(),
+            &mut 0
+        )));
+        let ended =
+            |e: Result<u64>| matches!(&e, Err(Error::Corrupt(m)) if m == "varint ended early");
+        assert!(ended(get_uvarint(&[0xff; 9], &mut 0)));
+        // A value read through a varint reports the varint's refusal.
+        let mut text = vec![TAG_TEXT];
+        text.extend(tenth(2));
+        assert!(
+            matches!(decode_value(&text, &mut 0), Err(Error::Corrupt(m)) if m == "varint overflow")
+        );
     }
 
     /// A list or an object nests as deep as a json value may be written,

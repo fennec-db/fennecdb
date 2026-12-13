@@ -934,7 +934,9 @@ pub fn check_reader(input: &mut dyn std::io::Read) -> Result<u64> {
                 let mut b = [0u8; 1];
                 r.read_exact(&mut b).map_err(|e| cut(e, at))?;
                 head.push(b[0]);
-                if shift > 63 {
+                // An eleventh byte, or a tenth above 1: bits past the 64th,
+                // which no writer makes ([`codec::get_uvarint`]).
+                if shift > 63 || (shift == 63 && b[0] > 1) {
                     return Err(Error::Corrupt(format!(
                         "the record at {at} has a bad length"
                     )));
@@ -2678,13 +2680,26 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
             if b & 0x80 == 0 {
                 break;
             }
-            // 63 at most before it: past that the head reads as none.
+            // 56 at most before it: the tenth byte read below.
             #[allow(clippy::arithmetic_side_effects)]
             {
                 shift += 7;
             }
-            if shift > 63 {
-                return Head::No;
+            // The tenth byte holds the 64th bit alone, as
+            // [`get_uvarint`] reads it: one above 1 is no head. Tested out
+            // of the loop, as there, the bytes before it cost nothing more.
+            if shift == 63 {
+                match bytes.get(q) {
+                    Some(&b) if b <= 1 => n |= u64::from(b) << 63,
+                    Some(_) => return Head::No,
+                    None => return Head::Past,
+                }
+                // Past the byte just read.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    q += 1;
+                }
+                break;
             }
         }
         *x = n;
@@ -21001,6 +21016,39 @@ fn near_floats(v: Value) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::{wider, Places};
+
+    /// A record's length is a varint whose tenth byte holds its 64th bit
+    /// alone, read so by a judgment's look at a head and by the stream's
+    /// reader (`fennec verify`, a replica's copied image): `u64::MAX`
+    /// reads -- a head past the bytes, a record running past the end -- and
+    /// a tenth byte of 2, whose bits past the 64th were dropped, is no
+    /// head and a bad length, as an eleventh byte is.
+    #[test]
+    fn a_length_s_tenth_byte_holds_its_64th_bit_alone() {
+        use super::*;
+        let head = |last: u8| {
+            let mut b = vec![REC_CREATE | CHECKED, 1];
+            b.extend([0xff; 9]);
+            b.push(last);
+            b
+        };
+        assert!(matches!(head_at(&head(1), 0, true), Head::Past));
+        assert!(matches!(head_at(&head(2), 0, true), Head::No));
+        assert!(matches!(head_at(&head(1)[..11], 0, true), Head::Past));
+        #[cfg(feature = "std-fs")]
+        {
+            let read = |last: u8| {
+                let file = [&MAGIC[..], &head(last)].concat();
+                check_reader(&mut &file[..]).unwrap_err().to_string()
+            };
+            assert!(
+                read(1).contains("runs past the end of the file"),
+                "{}",
+                read(1)
+            );
+            assert!(read(2).contains("has a bad length"), "{}", read(2));
+        }
+    }
 
     /// An `and` of more terms than [`MAX_EXPR_DEPTH`](super::MAX_EXPR_DEPTH)
     /// is bound as written, its tests as deep as its tree: laid out as a
