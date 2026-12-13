@@ -36,6 +36,18 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 ROOT_MAX = 34_000
 AREA_MAX = 24_000
 
+# Where the caps are said besides here, read off each as (root, area): the
+# root's first paragraph, and the name of the fmt job's step that runs
+# `--check`. That step went on naming the old cap after #715's raise, until
+# a commit of its own (d4d90508), and again in this raise's first draft, so
+# `--check` holds both to the figures above.
+SAID = {
+    "CLAUDE.md": re.compile(
+        r"passes\s+(\d[\d ]*?)\s+bytes\s+or\s+an\s+area's\s+(\d[\d ]*?)\."),
+    ".github/workflows/ci.yml": re.compile(
+        r"the root under (\d[\d ]*?) bytes, an area file under (\d[\d ]*?),"),
+}
+
 # The root's title and the line under it; the rest is shared word for word.
 CLAUDE_HEAD = (
     "# CLAUDE.md\n"
@@ -131,6 +143,17 @@ def on_disk():
 
 def check(paths, texts, listed):
     problems = []
+    for rel, said in SAID.items():
+        path = ROOT / rel
+        text = texts[rel] if rel in texts else (
+            path.read_text(encoding="utf-8") if path.exists() else "")
+        m = said.search(text)
+        caps = tuple(int(g.replace(" ", "")) for g in m.groups()) if m else None
+        if caps != (ROOT_MAX, AREA_MAX):
+            problems.append(
+                f"{rel} says the caps are {caps}, not ({ROOT_MAX}, {AREA_MAX})"
+                if caps else f"{rel} no longer says the caps as SAID in"
+                " tools/agents_md.py reads them: update one or the other")
     for rel in paths:
         path = ROOT / rel
         mirror = path.with_name("AGENTS.md")
