@@ -2710,9 +2710,12 @@ fn bucket_xml(data: &[u8]) {
 
 // ---------------------------------------------------------- bucket line
 
-/// `bucket_records`'s runs (`--smoke`): see the line beside each count.
-const BUCKET_RECORDS_SMOKE: u64 = 200_000;
-const BUCKET_NAMES_SMOKE: u64 = 200_000;
+/// `bucket_records`'s runs (`--smoke`), as `tz`'s: 180 000 took 17.3 s of
+/// CPU under ASan on a Mac, where `tz`'s 200 000 took 16.7 in the same
+/// build; 200 000, 18.6 (docs/design/conventions.md).
+const BUCKET_RECORDS_SMOKE: u64 = 180_000;
+/// `bucket_names`'s: 250 000 took 16.8 s there; 200 000, 13.4.
+const BUCKET_NAMES_SMOKE: u64 = 250_000;
 
 const BUCKET_RECORDS_TOKENS: &[&[u8]] = &[
     b"fennec line 1\n",

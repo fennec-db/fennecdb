@@ -3033,6 +3033,194 @@ start, exit 2, before anything is made (`--sync off`'s taken out); the pair
 closing a connection another made to its port first (the address check
 taken out, `archive_self::tests`).
 
+## An archive in a bucket
+
+**An archive in a bucket is one writer's, by generations claimed with
+create-only keys no one deletes while they fence**
+(`fennec_http::bucket_line`). A server on a platform whose disk resets --
+Cloud Run, App Runner, a container rescheduled -- has its archive as its
+home, and two containers started from one bucket share no file: the
+`<file>.lock` that keeps a second process off a file on one machine keeps
+nothing off a bucket. Both would restore, both would write, each one's
+writes among the other's. The line in a bucket is the directory archive's
+files as objects, each created once, and a fence of create-only keys that
+lets one generation write at a time. This change builds the line, its
+fence, its writer, its reader and its prune in fennec-http; no binary links
+them yet: the server's `--archive-to s3://…` and `--restore-from` take
+them in a later change, which installs the fence through
+`Database::set_fence` and answers by it.
+
+*The objects.* Under the line's prefix (`names::Name`): `fennec-line`, the
+line's id and whether it is sealed, created once by its first writer;
+`began`; per generation `g` its claim `gen/<g>`, `gen/<g>.want`,
+`gen/<g>.start` (where its writes begin: the line's end as its claim read
+it, the latest time a write through it is archived at, its history) and
+`gen/<g>.end`; renewal slots `lease/<g>/<9999999999-n>`, numbered down so
+a listing of one key is the newest; and the data, each key naming the
+generation that put it: `history.g<g>.<n>`, `image-<seq>-<time>.g<g>.fennec`,
+`writes-<first>.g<g>.log` and `roll-<first>-<last>.g<g>.log`. Every create
+carries `If-None-Match: *` (`objects::Objects`); nothing is appended: a
+segment is the writes of one put, whole (`archive::segment_whole`, the
+directory segment's encoding as bytes), so the bucket never holds a torn
+record. A key a bucket lists is read strictly -- every number all digits,
+as wide as written and in its range, the generation's suffix exact, a
+rollup's first at or before its last -- and an object's name in a scratch
+directory is made from those numbers, never copied from the key
+(`Name::local`). The records (`records`) are `key value` lines, a
+kilobyte, each key known and said once, each number in its range;
+`.start` and `.end` steer a restore and are sealed where the line is, as a
+history is, the binding's change the generation's, so another
+generation's record put in its place opens as another's.
+
+*The fence.* The holder of `g` holds its claim as slot 0 and takes slot
+`n + 1` every renewal (10 s); its lease runs to the first send of the
+newest slot it took plus 30 s on the boot clock (`lease::Moment`, which
+counts a suspend), a send that timed out and was sent again counted from
+its first send, when it may have landed (`fence::Lease`). A candidate finds
+the newest slot by a listing of one key, polls the next slot and
+`gen/<g>.end`, and once 33 s -- 1.1 leases, the clocks' margin, as the
+router's lease waits a tenth beyond a node's -- passed on its own boot
+clock since it first saw that slot as the newest, creates the next itself,
+for `g + 1` (`fence::Watch`). Created: the holder's lease ended before, and
+its next renewal meets the slot and learns it lost the line. Refused: the
+candidate reads the slot -- the holder's, it watches on from it; one taken
+for `g + 1` by another candidate, it claims `g + 1` at once, since a slot
+taken for the next generation ends this one whoever took it, and its taker
+may have died before claiming. A renewal and a takeover race for one
+create-only key, a compare-and-swap with `If-None-Match` alone: a
+candidate creating a second object while the holder's renewal was on its
+way would leave the holder believing that renewal bought it a lease more.
+
+**A create-only key fences only while it exists**: every store the line
+targets creates a deleted key again (AWS's conditional writes, R2's "while
+its object exists", MinIO measured). So no claim is ever deleted -- a
+candidate working from an old view would claim a number already used --
+nor any `.start`, nor any slot of a generation that may live: a deleted
+slot takes a new create, and a candidate whose polls were throttled for
+minutes and who creates the slot after the one it last saw would win a
+number the holder had already renewed through. With every slot kept, a
+candidate's create of slot `k` proves the holder never took `k` and never
+will, however old its view. Prune lets a generation's slots go only once
+it is over -- its `.end`, or its newest slot taken for the next and the
+next claimed (`prune::prune`).
+
+**A create the store answers with an error is neither taken nor ours**
+(`Judged::Again`). R2 answered some concurrent create-only PUTs to one key
+429 Too Many Requests, measured with eight racers a connection each over
+100 rounds (13 December 2026): exactly one 200 every round, and in one
+round two 429s where the rest were 412. `fennec-bucket` sends a 429 again
+after a backoff as it does a 503, but a fence reaches the store through
+`Objects` and may meet the error once the client's patience runs out: the
+fence sends the create again, from its first send's moment, and reads the
+412 or 200 that follows. Read as taken, a throttled renewal would end a
+live holder; read as won, two writers would hold one generation.
+
+*The fence's end.* The server's fence closes writes at the earlier of the
+lease's end and the lag bound, unmarked reads at the lease's end, and both
+once a want is seen (`Fence::writes_open`, `reads_open`). The lag bound: a
+tick each tenth of a renewal notes the newest change the database landed
+and the moment, beside the last change a segment's put returned with; the
+lag's end is the oldest note still unput plus 30 s, or 30 s from the tick
+where none is (`fence::Lag`). It moves later only as a tick comes or a put
+returns, so a stalled thread closes the fence on time; the ticks run on a
+thread of their own that touches no bucket, apart from the protocol's,
+whose requests may hang.
+
+*The handover.* A starting server restores the line as it stands as a
+reader, then asks (`Fence::ask`, `gen/<g>.want`); the holder, at its next
+want poll (2 s), closes its fence, puts its last segment and creates its
+`.end` (`Fence::hand_over`); the candidate claims `g + 1` on seeing it. A
+candidate that dies after the handover leaves the old holder watching for
+the next claim: none within 33 s, it claims `g + 1` itself at the end it
+put (`How::TookBack`); a next generation that began (`.start`) leaves it
+out for good, its file behind the line.
+
+*The reader.* A restore lists `gen/` and reads each `.start`; generation
+`g`'s writes are read after its start up to the start of the next
+generation that began, a generation that never began passed over
+(`read::View::range`). The newest image whose generation's range holds its
+change; the rollups lying wholly in their generation's range -- one
+crossing the next start was put by a holder passed over, its segments
+serving -- chained from the image's change, a rollup where one covers the
+change wanted, the segments listed only after the last rollup of the chain
+(`read::select`); a change missing with writes kept after it is a gap,
+refused by the change. Each object is fetched, 32 at a time, into the
+scratch directory under its directory name (`read::fetch`), held to the
+size its listing said, and a segment or rollup to its range before it is
+placed: its seal opened and bound to the line and its first change, every
+record whole and summed by the directory's reader (`archive::segment_span`
+over `entries`), its last change the one its key or the next object kept
+says (`read::checked`). Then the directory code restores it
+(`Archive::restore_begun`, each object let go of once applied: on a disk
+that is memory the restore holds the image twice at most). Every number a
+key or an object hands the reader is checked
+(`#![deny(clippy::arithmetic_side_effects)]` on `names`, `records` and
+`read`): a rollup a hostile bucket named as ending at the counter's end
+walked the chain forever, before the chain ended there.
+
+*The writer.* `writer::LineWriter::begin` puts `.start` and the
+generation's first history; a batch of the stream's writes becomes
+segments of at most 16 MiB less 64 KiB of writes, each one PUT judged by
+its sum, its bytes kept until it lands and sent again as they were
+(`flush`), each write archived at its time or the latest before it, so the
+line's times run in order. A single write larger goes alone in parts,
+where the store keeps no sum (`Objects::create_with` above 16 MiB): a key
+there before the call is read back and judged by its bytes. An image's key
+carries a time this writer never named before, so a call after one that
+failed once its upload landed writes a new key, never one a store would
+call another's for want of a sum (`writer::Images::image`). A rollup is
+the segments put since the last, put again as one every ten minutes or as
+it reaches a PUT's size; one whose put fails is let go, its segments
+serving.
+
+*Where the code differs from the design it was built from.* Rollups hold
+one PUT's worth, not 64 MiB, and the segments they cover are kept in
+memory, not in `<file>.roll~`: a rollup put whole is judged by its sum and
+needs no file beside the database; a restore of D bytes of writes fetches
+about D / 16 MiB rollups, 32 at a time. `.start`'s history is the history's
+id, the lineage in `history.g<g>.<n>`. `.start` is never pruned: one
+deleted widens the range of the generation before it over a passed-over
+holder's late objects. `archive.rs` gained, beside `written_into` (the
+sealing writer split from the file), `segment_whole` and the restore's
+split, `batch_writes` (a batch cut into its records) and `segment_span`
+(an object's range, read by the directory's own reader rather than a
+second parser of the same bytes).
+
+*What it does not cover*, as a node's lease does not: a virtual machine
+paused by its host wakes with its boot clock where it stopped, and may land
+a write that passed the fence before the pause (its puts are of a
+generation that ended, never read; the write's answer can reach a client);
+a store that is not strongly consistent, or whose conditional check is not
+atomic, lets two writers in -- AWS S3, R2 and SeaweedFS document theirs
+atomic; and a hostile bucket can withhold objects or choose among genuine
+branches of a sealed line, since the generation is in the key and not in
+the seal's binding (a new seal version, not worth it now).
+
+*Tests* (`tests/bucket_line.rs`, against `mem::MemObjects`: a store in
+memory whose clients each have faults of their own -- creates throttled,
+answers lost after the write ran, a client cut off, puts and deletes held
+and let go later, a listing's sizes that lie -- on the boot clock at a
+hundredth of the server's timings, each test waiting on an event,
+bounded), each failing under the mutation named:
+`slot_race` (eight racers, a thousand rounds, a fifth of the creates
+throttled: exactly one wins each; a throttled create read as taken),
+`stale_candidate_meets_412` (a candidate's HEADs refused while the holder
+renews for ten leases and a prune runs beside: every take meets 412, no
+live slot deleted; a candidate taking at once, a live generation's slots
+let go), `holder_cut_off_stops_writing` (the lease's end not held),
+`late_put_of_an_ended_generation_is_passed_over` (a generation read past
+the next start; a rollup crossing it kept), `late_delete_finds_nothing_needed`
+(a claim or a `.start` deleted by prune), `lag_closes_the_fence` (the lag
+bound ignored), `start_is_the_lines_end` (the line's end not the claim's
+reading; a write timed before the line's latest), `handed_over_takes_back`
+(the line never taken back), `taken_slot_lets_any_claim` (a taken slot
+ending nothing), `restore_reads_rollups` (a day of one-second segments
+restored from 143 rollups and the segments after them; rollups passed
+over), `hostile_bucket` (an object not held to its range or its size), and
+`an_image_sent_again_takes_a_key_of_its_own` (an image resent under its
+key; a large segment not judged by its bytes). The transitions are pure,
+tested inline with moments made from milliseconds (`fence::tests`).
+
 ## Change data capture
 
 **`/_changes` reads the writes on disk, documents and all** (`cdc.rs`,

@@ -3158,7 +3158,8 @@ jobs:
   # replica's apply, a SQLite file, the certificate a PostgreSQL server
   # shows, walked to its signature's hash, a primary's stream, a file's tail
   # as a reopened primary walks it, its `.times`, the zone table, the
-  # collation chunks, a store's answer and XML as the S3 client reads them
+  # collation chunks, a store's answer and XML as the S3 client reads them,
+  # a line's records, keys and fetched objects as its restore reads them
   # -- fuzzed for a count of runs each (4 to 44 s of this runner), built with
   # AddressSanitizer and LLVM's coverage counters on the Makefile's dated
   # nightly (a nightly only here, in sanitize, miri and fuzz.yml). A count,
@@ -3176,11 +3177,12 @@ jobs:
   # longest at 44 s); `collate`, after them, takes about `tz`'s 12 s (its
   # 200 000 runs 16.7 s of a Mac's CPU where `tz`'s took 16.0), and so do
   # `bucket_answer` and `bucket_xml`, the S3 client's (19.6 and 19.8 s of
-  # a Mac's CPU where `tz`'s took 20.0). So a commit slowing every run
-  # alike meets `fennecql`'s cap at 8.2 times that, the fourteen 41
-  # minutes at most and the build, inside this timeout. Nine just under
-  # their caps fit in it, 54 minutes and the build; fourteen are 84, which
-  # this timeout ends with no target named.
+  # a Mac's CPU where `tz`'s took 20.0), and `bucket_records` and
+  # `bucket_names`, a line in a bucket's (17.3 and 16.8 s where `tz`'s took
+  # 16.7). So a commit slowing every run alike meets `fennecql`'s cap at
+  # 8.2 times that, the sixteen 44 minutes at most and the build, inside
+  # this timeout. Nine just under their caps fit in it, 54 minutes and the
+  # build; sixteen are 96, which this timeout ends with no target named.
   fuzz-smoke:
     name: fuzz-smoke (each target a count of runs under ASan)
     runs-on: ubuntu-latest
