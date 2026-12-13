@@ -151,8 +151,9 @@ fn fnv(parts: &[&[u8]]) -> u64 {
 /// went by the database's, on a database whose clock was moved alone --
 /// `test-clock`'s jump, a simulation's -- a key was past its time for its
 /// resend's look where the clock was set ahead, and the write ran again (a
-/// `@unique` key's 409 for a write the server held); set behind, a key
-/// outlived its time. A release's two clocks are one.
+/// `@unique` key's 409 for a write the server held); and its age was the
+/// system's, so a key whose database's clock moved on past its time was
+/// still replayed. A release's two clocks are one.
 fn now_ms(db: &Database) -> i64 {
     db.now_ms().unwrap_or(0)
 }

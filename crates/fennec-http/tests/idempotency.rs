@@ -355,9 +355,10 @@ fn a_key_is_stamped_and_judged_by_its_databases_clock() {
 }
 
 /// And a key lapses by that clock: on a database two days behind the
-/// system, a key sent again once the database's clock passed its time is a
-/// new request. Stamped by the system's clock, it was replayed two days
-/// past its time.
+/// system, a key sent again once the database's clock moved on past its
+/// time -- a day and a minute, as a `test-clock` jump moves it -- is a new
+/// request. Its age read from the system's clock, it was a moment old, and
+/// replayed.
 #[test]
 fn a_key_lapses_by_its_databases_clock() {
     let n = start(Duration::from_secs(24 * 3600));

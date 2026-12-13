@@ -717,7 +717,8 @@ simulation's. Ahead, a key was past its time for the look its resend
 made: the write ran again, and an insert on a `@unique` key was refused
 409, its client told a write the server held was refused (the simulation
 spike's F1, in 185 of its 200 seeds; the drill sends no key and never met
-it). Behind, a key outlived its time. The spike's first patch stamped and
+it). And a key's age was the system's: a key whose database's clock moved
+on past its time was still replayed. The spike's first patch stamped and
 judged by `fennec_core::time::now_ms`, which mended its own build, whose
 seam is that function, but not `test-clock`'s, whose shift is each
 database's `set_clock`: a resend two days ahead was still 409.
@@ -725,12 +726,16 @@ database's `set_clock`: a resend two days ahead was still 409.
 sends a keyed insert into a `@unique` key two days ahead, and two days
 behind, and sends it again: replayed both times, where the system's stamp
 answered the resend two days ahead 409; `a_key_lapses_by_its_databases_clock`
-holds a key two days behind to that clock's day, where the system's stamp
-replayed it past it. What still reads the system's clock is the sweeper, as
-`test_clock.rs` says of it: on a database set behind the system's, a key
-is deleted at the sweeper's first pass past its time by the system's
-clock, before its database counts it lapsed, and a resend after that runs
-again -- in a release the clocks are one there too. The database's clock
+holds a key two days behind to that clock's day: moved on a day and a
+minute, the key is a new request, where the system's stamp replayed it. What
+still reads the system's clock is the sweeper, as `test_clock.rs` says of
+it, for every `@ttl` row: on a database set behind the system's, it deletes
+a key as early as the shift by its database's clock -- a day or more
+behind, at its next pass -- and a resend after that runs again, where a key
+stamped by the system's clock went when that clock said. In a release the
+clocks are one there too, and the drill sends no key; the sweeper reading
+each database's clock is a change to every `@ttl` row's sweep under
+`test-clock`, left to its own. The database's clock
 is the system's read behind one branch on the database's `clock`: a release
 `fennec-server` (aarch64 macOS) keeps its `__text` at 5 272 852 bytes and
 grows 56 bytes of unwind tables (`__eh_frame` +48, `__unwind_info` +8;
