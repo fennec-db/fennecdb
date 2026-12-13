@@ -4608,6 +4608,27 @@ backstop for it: it runs by hand, counts macOS's allocator rather than
 musl's, and reads no difference under some 500 instructions a request
 ([Instruction counts](#instruction-counts)).
 
+Nor is a self cost the allocator's instructions alone (measured on
+2026-12-13, aarch64 musl, the head of the pull request that brought
+`repl-land` and `repl-send`). Callgrind charges an instruction to the
+frame on top of its shadow call stack, not to the symbol it lies in, and
+musl's `free` and `malloc` each tail-jump into the allocator (`free` is
+one instruction, `b __libc_free`), which callgrind follows as a frame of
+its own that the allocator's return leaves on its stack: the caller's
+code that runs next is charged to `__libc_free` or `__libc_malloc_impl`
+until the stack is mended. Counted by the symbol each instruction's
+address lies in (`--dump-instr=yes`, read against `nm`), the program's
+code the checker prices as the allocator is 0.72% of `http-put`'s count,
+1.37% of `core-put`'s and `sync-apply`'s, 1.53% of `repl-send`'s and
+3.63% of `repl-land`'s -- there 6 823 instructions a message of
+`Database::apply_frames` and 2 291 of `Schema::read_doc`. A change to
+that code moves no figure, and the bytes see it only where it allocates.
+#849's "+21 instructions a turn in musl's `free`" was this: `send`'s own
+code ([replication.md](replication.md#the-followers-steps-and-the-streams-turn)).
+Pricing by address, from an instruction-level profile read against the
+program's symbols, would count it; the checker is as it was, its change
+the owner's to ask for.
+
 *The bytes.* The program's global allocator is `System`'s -- musl's in the
 build counted, not one in its place -- with every call counted and the
 bytes each asks for (`Counting` in `gate.rs`): an allocation's size, a
@@ -5121,6 +5142,54 @@ figure measures; a hot path a page quotes gets one.
 | `file-open` | a file of 100 000 rows opened, no index built | an open ([benchmarks-vector.html](../../site/content/docs/benchmarks-vector.html#against-sqlite-and-pgvector)); [lazy indexes](indexes.md#lazy-indexes) |
 | `file-compact` | a file of 10 000 rows each written twice, compacted | [compaction](storage.md#compaction) (`make compact-bench`) |
 | `sync-apply` | a replica's sync applying a change of 100 rows over the 1 000 it holds, into a file | rows in changes of 100 cost the replica what a put does ([mobile.html](../../site/content/docs/mobile.html#sync), `make sync-bench`) |
+| `repl-land` | a server replica's follower landing a `W` of one 100-row write (`Follower::took_writes`) into its file, no fsync a message | a write readable on a replica 0.04 ms after its answer, and a replica keeping up with a bulk load ([replication.html](../../site/content/docs/replication.html), *What it costs*; `make replica-bench`) |
+| `repl-send` | a primary's stream's turns for one write on its disk (`Turns::turn`): the turn that finds it, its `W` written short of the socket, the turn that waits | the same: a write goes to its replicas as it reaches the primary's disk |
+
+*The replication workloads.* `repl-land` and `repl-send` (since
+2026-12-13, on the owner's word) count a server's replication by the
+steps its two hot paths were split into
+([replication.md](replication.md#the-followers-steps-and-the-streams-turn)),
+taken with no socket: a copy's follower landing 1 000 `W` messages of one
+100-row write each, and a primary's stream's turns for the same writes.
+Two workloads, not one: a message's turns cost 1.4% of its landing
+(3 489 instructions an op against 251 476, aarch64 musl), so in one
+figure a stream 50% dearer would read +0.7% and pass. The primary is the
+replication module's own, its writes
+through a `Tee` into its feed as `replication::open` makes one, over a
+disk that writes nothing and hands each sync back undone (`Pending`),
+its history forked by a fixed id so its records are the same bytes run
+after run; its writes, the stream's turns that make the copy's messages
+and the copy's opening are the setup's. Both read one held moment of the
+clocks (`Held`): a stream reads the monotonic clock after each `W` to say
+where its disk stands once `ALIVE` has passed, and a run under callgrind
+on the system's clock would pass it at a message the machine's load
+picked. The copy's messages carry that held time as their writes'
+appending (the primary stamps each with its clock as it is pushed),
+which the copy's lag is read off. `repl-send` needs one step of the
+setup between its ops: a turn sends every write on disk up to a
+megabyte, so the setup's writes reach the disk one an op -- the `Tee`'s
+sync run without its wait for the streams, which is the writer's
+thread's (`replication::unwaited`). That step is out of the count
+(`uncounted`): the program asks callgrind to stop collecting around it
+and to collect again, as at the loop's ends, and takes what it asked of
+the allocator back off the tally, so its free -- the sync's closure,
+boxed by the `Tee` -- is no call the workload is priced for (taken back
+by nothing, the tally read 9 000 calls for 8 000). It is not
+`--toggle-collect` (*Rejected*, below): the setup still runs
+uninstrumented, and only that step runs instrumented and uncollected.
+Left out, as `repl_turns.rs` leaves them
+out: the primary's work, the socket's reads and writes, the stream's
+wait (a condvar's) and the copy's fsync (`sync_each` off, a server's
+under any `--sync` but `always`). The steps are public for it, hidden
+(`#[doc(hidden)]`), as the follower's were. Each counts the same run
+after run: over five runs (aarch64 musl, `rust:1.100.0-alpine`, valgrind
+3.25.1) `repl-land`'s loop counted 251 475 710 to 251 475 842
+instructions and `repl-send`'s 3 488 902 to 3 488 907, a spread of
+0.0001%, the heap's tally the same to the call (803.96 calls and 15 020
+bytes an op; 8 and 658.6). A run of `repl-land` takes some 5 s under
+callgrind there and one of `repl-send` 1 s: their five runs a side add
+about a minute of callgrind to the count job, which runs four at a
+time.
 
 *The I/O.* Callgrind counts no system call: a change that doubled a
 durable write's fsyncs, broke a `/batch` into a block a statement, or made
@@ -5870,11 +5939,14 @@ module's (wasm32, whose size `make wasm-sizes` and the size job hold). No
 workload writes vectors in its loop -- the graph each `near` reads is
 linked in its setup, uncounted, and no I/O workload has a vector, so a
 graph appended to the file (`link::keep`) or a shutdown's checkpoint is no
-count -- and none applies a primary's records as a server's replica does
-([replication.md](replication.md#replication)), nor counts what a
-replica's apply or a primary's feed writes and syncs; `sync-apply` is a
-sync replica's apply alone, in instructions. A change on those paths is
-measured by hand: `make instr-compare`, `make sweep`, `make replica-bench`,
+count. `repl-land` applies a primary's records as a server's replica
+does and `repl-send` takes a primary's stream's turns
+([replication.md](replication.md#the-followers-steps-and-the-streams-turn)),
+in instructions and bytes alone: none counts what a replica's apply or a
+primary's feed writes and syncs, nor a stream's socket and waits;
+`sync-apply` is a sync replica's apply. A change on those paths is
+measured by hand: `make instr-compare` (`EXAMPLE=repl_turns
+MODES=land,send` for replication's), `make sweep`, `make replica-bench`,
 `make roundtrip-bench` with `--strace` in `RT_ARGS`.
 
 *Rejected.* A glibc build: it ships nowhere, and its allocator is not

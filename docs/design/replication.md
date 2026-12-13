@@ -600,8 +600,13 @@ Its caller writes and flushes each message, says a `W` is out
 of streams and waits. Every look is where the loop before the split had
 it: after a `W`, the keep-alive's look comes before the shutdown's, and a
 place found in the file is read at once, after the shutdown's look alone.
-The turn is `pub(crate)`: its reader of the file is the crate's, and the
-simulation's wave that runs a stream makes what it needs of it public.
+The turn is public but hidden, as the follower's steps are -- `Turns`,
+`Turn`, `Wait`, `Feed::epoch`, `Feed::sending_standby`, and the encoding
+of a message (`message`, `u64s`) -- since the perf gate's `repl-send`
+takes a stream's turns from an example, outside the crate
+([benchmarks.md](benchmarks.md#the-gate)). Its reader of the file,
+`FileTail`, is public only as `Turns::new`'s argument, its fields the
+crate's: a caller outside hands it none.
 
 **The feed's waits.** A durable write's wait for its streams and a hook's
 for a standby are a decision and a condvar: `Feed::sent_by(upto, late)`
@@ -635,9 +640,10 @@ six (`a_stream_and_a_copy_take_their_steps_without_a_socket`,
 `an_image_waits_for_the_disk_by_its_clock`,
 `a_writes_wait_for_its_streams_is_decided_by_sent_by`).
 
-*What it costs.* No gate workload runs either path, and a gate edit needs
-the owner's word, so a counting example of their own came first, in a
-commit alone so that `tools/instr/compare.py` builds it at both sides:
+*What it costs.* No gate workload ran either path when they were split,
+and a gate edit needs the owner's word, so a counting example of their
+own came first, in a commit alone so that `tools/instr/compare.py` builds
+it at both sides:
 `crates/fennec-http/examples/repl_turns.rs`, a primary and a copy in one
 process over loopback. `land` has a copy's follower land N `W` messages of
 one 100-row record each, played back from a recorded stream; `send` has a
@@ -665,17 +671,45 @@ After that, 3 455 against 3 423 in one session, and 3 450 against 3 420
 stream's own code -- the dispatch on what the last turn did and the
 `Turn` value, the turn's code counted under `Feed::next` where the loop's
 was under `send` (571 232 instructions over a run before, 579 665 to
-583 801 after). About 21 are musl's `free`, at the same 4 049 mallocs and
-4 019 frees. That gap is not how valgrind interleaves the stream and the writer
-on one heap, as it was first read: `free` is the same in each run of a
-side (529 899 to 529 955 before, 551 156 to 551 346 after), and with the
-heap's layout moved by the temporary directory's length (three lengths a
-side, which moved the allocator's total by up to 14 000) it stayed 16 600
-to 18 700 apart. The same frees take another path through musl's `free`,
-for a reason not pinned down further: about 30 user-space instructions a
-turn of 3 420 are this change's cost. Counted again once the wait was
+583 801 after). About 21 were read as musl's `free`, at the same 4 049
+mallocs and 4 019 frees. That gap is not how valgrind interleaves the
+stream and the writer on one heap, as it was first read: `free` is the
+same in each run of a side (529 899 to 529 955 before, 551 156 to 551 346
+after), and with the heap's layout moved by the temporary directory's
+length (three lengths a side, which moved the allocator's total by up to
+14 000) it stayed 16 600 to 18 700 apart.
+
+Nor is it musl's `free`: it is `send`'s own code, which callgrind charged
+to `free`. musl's `free` is one instruction, `b __libc_free`, a tail jump
+callgrind follows as a frame of its own (`__libc_free'2`); the `ret` lands
+back in `send` with that frame still on callgrind's stack, and the code
+of `send` that runs next is charged to it. Counted again by the symbol
+each instruction's address lies in (`nm`, `--dump-instr=yes`; `repl_turns
+send 1000` at `ca08e8db` and at this change's head `a4c2f48b`, built
+`strip=none`, aarch64 musl in `rust:1.100.0-alpine`, valgrind 3.25.1,
+three runs a side, the stream's thread apart): `__libc_free` is 462 168
+to 462 260 instructions over a run before and 462 168 to 462 718 after,
+and `Feed::next` 406 842 on both, while callgrind's own charging put
+69 743 of `send`'s instructions under `__libc_free'2` before and 90 080
+after. `send`, the turn inlined into it, is 269 984 to 270 191 before and
+301 738 to 301 863 after -- the stream's whole +31.7 a message: 27 more
+of its instructions run once a `W` (249 against 222) and 2 more once a
+turn (22 against 20), the `W`'s values moved through the `Turn` value
+and the dispatch on what the last turn did. No buffer is held or freed
+otherwise: the same allocations, dropped in the same order by the code,
+and the allocator's own functions cost the same by address. So about 30
+user-space instructions a turn of 3 420, all the step's own, are this
+change's cost. Counted again once the wait was
 inlined, `make instr-compare`, which counts a turn's kernel part too, read
 `send` −14 a message of 34 931 (−0.04%, SE 199).
+
+The same charging reaches the perf gate, which prices the cost callgrind
+charges to the allocator's functions, `__libc_free'2` and
+`__libc_malloc_impl` among them, as the allocator's calls
+([benchmarks.md](benchmarks.md#the-gate), *The allocator, priced*): code
+of the program that runs after a tail-jumped `free` or `malloc` is
+priced as the allocator, and a change to it goes unseen by the figure,
+seen by the bytes only where it allocates.
 
 A durable write's wait, from which the split took `Feed::sent_by`, costs
 what it did. In the same callgrind runs the writer's thread counts
