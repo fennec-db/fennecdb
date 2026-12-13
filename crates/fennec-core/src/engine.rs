@@ -2673,8 +2673,7 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
             };
             // The tenth byte holds the 64th bit alone, as [`get_uvarint`]
             // reads it: one above 1, one going on to an eleventh among them,
-            // is no head. Asked of the tenth alone, the loop laid out in
-            // turn by the test past 63 below, as there.
+            // is no head. The test past 63 below is native alone, as there.
             if shift == 63 && b > 1 {
                 return Head::No;
             }
@@ -2687,11 +2686,12 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
             if b & 0x80 == 0 {
                 break;
             }
-            // 63 at most before it: past that the head reads as none.
+            // 56 at most before it: a tenth byte is refused or ends the varint.
             #[allow(clippy::arithmetic_side_effects)]
             {
                 shift += 7;
             }
+            #[cfg(not(target_family = "wasm"))]
             if shift > 63 {
                 return Head::No;
             }

@@ -196,11 +196,10 @@ pub fn f32s(raw: &[u8]) -> Vec<f32> {
 /// of `buf` or past 64 bits. A tenth byte holds the 64th bit alone: one
 /// above 1 is refused, where its bits past the 64th were dropped -- an
 /// encoding no writer makes, which read as a value a shorter one writes.
-/// The loop still refuses a byte past 63 bits, which the tenth's test
-/// leaves none of: bounded so, the compiler lays its ten bytes out in turn,
-/// as it did, the tenth's test asked of the tenth alone. Ended at the tenth
-/// byte instead, the loop was kept a loop, 64 instructions where the ten
-/// bytes laid out took 125 (aarch64), a test and a branch more a byte.
+/// That leaves the loop's test past 63 bits nothing to refuse: natively it
+/// bounds the loop, whose ten bytes the compiler lays out in turn (125
+/// instructions on aarch64, where a loop took 64 and a test a byte more);
+/// built for size, the module keeps a loop, and there it is left out.
 pub fn get_uvarint(buf: &[u8], pos: &mut usize) -> Result<u64> {
     let mut result: u64 = 0;
     let mut shift = 0;
@@ -221,11 +220,12 @@ pub fn get_uvarint(buf: &[u8], pos: &mut usize) -> Result<u64> {
         if b & 0x80 == 0 {
             return Ok(result);
         }
-        // 63 at most before it, the test after refusing past that.
+        // 56 at most before it: a tenth byte is refused or ends the varint.
         #[allow(clippy::arithmetic_side_effects)]
         {
             shift += 7;
         }
+        #[cfg(not(target_family = "wasm"))]
         if shift > 63 {
             return Err(Error::Corrupt("varint overflow".into()));
         }

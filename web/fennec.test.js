@@ -1327,6 +1327,32 @@ test('a read that misses its require puts its run back, in the module', { skip: 
   assert.throws(() => db.from('orders').where('sku', 'in', db.from('products').select('sku').require(1)).toFennecQL(), /takes no require/);
 });
 
+// A record as an image frames one, to end the module's own image in: a
+// checked `kind` (a claim of a byte, 0) of collection `cid`, its head the
+// kind, the collection and the length as varints, its body, its claim, and
+// the CRC32C of them all.
+const varint = (n) => {
+  const out = [];
+  for (; n >= 0x80; n = Math.floor(n / 0x80)) out.push((n % 0x80) | 0x80);
+  return [...out, n];
+};
+const crc32cTable = Array.from({ length: 256 }, (_, i) => {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0x82f63b78 & -(c & 1));
+  return c >>> 0;
+});
+const crc32c = (bytes) => {
+  let c = ~0;
+  for (const b of bytes) c = (c >>> 8) ^ crc32cTable[(c ^ b) & 0xff];
+  return ~c >>> 0;
+};
+const checkedRecord = (kind, cid, body) => {
+  const head = Buffer.concat([Buffer.from([0x80 | kind, ...varint(cid), ...varint(body.length + 5)]), Buffer.from(body), Buffer.from([0])]);
+  const sum = Buffer.alloc(4);
+  sum.writeUInt32LE(crc32c(head));
+  return Buffer.concat([head, sum]);
+};
+
 // The module's `usize` is 32 bits: a length read off the bytes is read
 // whole there or the bytes are refused, as a 64-bit build refuses them
 // (`codec::len_at!`), where `as usize` kept its low 32 bits -- a text
@@ -1338,26 +1364,10 @@ test('a length past 2^32 read off the bytes is refused in the module, as nativel
   const db = await Fennec.open(wasm);
   db.run('create collection c (t text)');
   const image = Buffer.from(db.snapshot());
-  // CRC32C, the sum a record ends in, over its head, body and claim.
-  const crc32c = (bytes) => {
-    let c = ~0;
-    for (const b of bytes) {
-      c ^= b;
-      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0x82f63b78 & -(c & 1));
-    }
-    return ~c >>> 0;
-  };
-  // A data record of collection 1 -- kind 3, checked, a claim of a byte,
-  // 0 -- holding one frame, as the module's own image could end in one.
-  const record = (frame) => {
-    const head = Buffer.from([0x83, 1, frame.length + 5, ...frame, 0]);
-    const sum = Buffer.alloc(4);
-    sum.writeUInt32LE(crc32c(head));
-    return Buffer.concat([head, sum]);
-  };
+  // A data record (kind 3) of collection 1 holding one frame.
   const read = async (frame) => {
     const back = await Fennec.open(wasm);
-    back.load(new Uint8Array(Buffer.concat([image, record(frame)])));
+    back.load(new Uint8Array(Buffer.concat([image, checkedRecord(3, 1, frame)])));
     return back.rows('get c');
   };
   // A put (op 1) of document 1, whose field at place 0 is a text (tag 4).
@@ -1368,6 +1378,32 @@ test('a length past 2^32 read off the bytes is refused in the module, as nativel
   const refused = /corrupt|could not load image/;
   await assert.rejects(read([1, 1, 9, 4, 0x83, ...past, ...Buffer.from('abc')]), refused, 'the text');
   await assert.rejects(read([1, 1, 0x89, ...past, ...text]), refused, 'the frame');
+});
+
+// A varint's tenth byte holds its 64th bit alone, one above 1 refused
+// (`codec::get_uvarint`), which leaves the loop's bound past 63 bits
+// nothing to refuse: the module, whose loop stays a loop, is built without
+// it, and the tenth's test is its one bound. Here the module's refusals are
+// the native build's: a tenth byte of 1 reads, 2 is refused, and so is one
+// going on to an eleventh byte.
+test('a varint\'s tenth byte holds its 64th bit alone in the module, as natively', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection c (n int)');
+  const image = Buffer.from(db.snapshot());
+  // A put (op 1) of document 1 whose field at place 0 is an int (tag 2),
+  // its zigzag the varint given, read back by a scan comparing it.
+  const read = async (bytes) => {
+    const back = await Fennec.open(wasm);
+    const frame = [1, 1, bytes.length + 1, 2, ...bytes];
+    back.load(new Uint8Array(Buffer.concat([image, checkedRecord(3, 1, frame)])));
+    return back.rows('get c select id where n = 9223372036854775807');
+  };
+  // 2^64 - 2, the zigzag of the largest int: a tenth byte of 1.
+  assert.deepEqual(await read([0xfe, ...Array(8).fill(0xff), 1]), [{ id: 1 }]);
+  const refused = /corrupt|could not load image/;
+  await assert.rejects(read([...Array(9).fill(0xff), 2]), refused, 'a tenth byte of 2');
+  await assert.rejects(read([...Array(9).fill(0xff), 0x81, 0]), refused, 'an eleventh byte');
 });
 
 test('end to end on wasm',{ skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {

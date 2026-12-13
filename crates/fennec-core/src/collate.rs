@@ -456,7 +456,7 @@ struct Table {
 /// compiler laid the nine out in turn, 137 instructions more natively.
 fn uvarint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     let mut n = 0u64;
-    for shift in (0..64).step_by(7) {
+    for shift in shifts() {
         let b = *bytes.get(*at)?;
         if shift == 63 && b > 1 {
             return None;
@@ -851,6 +851,28 @@ fn unpack(e: u32, c: u32) -> u64 {
 
 fn element(primary: u64, secondary: u32, tertiary: u32) -> u64 {
     primary << 14 | (secondary as u64) << 5 | tertiary as u64
+}
+
+/// The shifts of [`uvarint`]'s bytes: natively the ten a number has, which
+/// bound its loop and keep it a loop. In the browser module, built for
+/// size, that bound was a second test a byte beside the tenth's, which
+/// leaves it nothing: a tenth byte is refused or ends the number, so no
+/// shift past 63 is asked. There they go on, as a loop's counter, the
+/// tenth's test the one a byte. Here, past every function the module
+/// ships, the lines its panics carry are the base's.
+#[cfg(not(target_family = "wasm"))]
+fn shifts() -> impl Iterator<Item = i32> {
+    (0..64).step_by(7)
+}
+
+/// [`shifts`] in the browser module.
+#[cfg(target_family = "wasm")]
+#[deny(clippy::arithmetic_side_effects)]
+fn shifts() -> impl Iterator<Item = i32> {
+    // 63 at most: a tenth byte is refused or ends the number.
+    #[allow(clippy::arithmetic_side_effects)]
+    let next = |shift: &i32| Some(shift + 7);
+    std::iter::successors(Some(0), next)
 }
 
 // A build without the feature compares in no collation.
