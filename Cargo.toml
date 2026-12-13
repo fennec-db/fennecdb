@@ -13,6 +13,7 @@ members = [
     "crates/fennec-shard",
     "crates/fennec-cli",
     "crates/fennec-tls",
+    "crates/fennec-bucket",
     "crates/fennec-bench",
     "crates/fennec-fuzz",
 ]
@@ -68,6 +69,8 @@ fennec-import = { version = "0.2.0", path = "crates/fennec-import", default-feat
 # dependencies from outside the workspace a shipped crate may take
 # (docs/design/crates.md#zero-dependencies).
 fennec-tls = { version = "0.2.0", path = "crates/fennec-tls" }
+# The S3 client an archive writes a bucket with: fennec-http alone beneath it.
+fennec-bucket = { version = "0.2.0", path = "crates/fennec-bucket" }
 
 [profile.release]
 opt-level = 3
@@ -111,6 +114,15 @@ opt-level = "z"
 [profile.cli.package.rustls-webpki]
 opt-level = "z"
 [profile.cli.package.ring]
+opt-level = "z"
+
+# The S3 client (crates/fennec-bucket) waits on the network: an archive's
+# PUT is a round trip of milliseconds, its signing a few microseconds. Built
+# for size it is a third smaller (docs/design/crates.md#the-bucket-client),
+# in the server and in the shell alike.
+[profile.release.package.fennec-bucket]
+opt-level = "z"
+[profile.cli.package.fennec-bucket]
 opt-level = "z"
 
 # The native library an app links (fennec-ffi): release speed, and panics
