@@ -297,8 +297,9 @@ fn stale_candidate_meets_412() {
 
 /// A holder cut off from the bucket closes its fence by its lease's end,
 /// and a candidate takes the line 1.1 leases after the last slot it saw:
-/// when it holds, the old holder has taken nothing for a tenth of a lease
-/// at least. The holder, back, meets the taken slot and stays out.
+/// read after the new holder's status, the old one's fence is closed every
+/// time, so the two never overlapped. The holder, back, meets the taken
+/// slot and stays out.
 #[test]
 fn holder_cut_off_stops_writing() {
     let m = MemObjects::new();
@@ -311,17 +312,18 @@ fn holder_cut_off_stops_writing() {
     candidate.wait(BOUND, |s| matches!(s, Status::Waiting { .. }));
     ch.cut(true);
     let cut = Instant::now();
-    // Closed within a lease of the cut: its renewals hang.
-    while holder.writes_open() {
-        assert!(cut.elapsed() < BOUND);
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let closed = cut.elapsed();
-    assert!(
-        closed <= T.valid + T.renew,
-        "closed {closed:?} after the cut"
-    );
-    let took = candidate.wait(BOUND, |s| matches!(s, Status::Holding { .. }));
+    // The new holder's status read, then the old one's fence: open after
+    // the other held, the two would have overlapped.
+    let took = loop {
+        let status = candidate.status();
+        let open = holder.writes_open() || holder.reads_open();
+        if matches!(status, Status::Holding { .. }) {
+            assert!(!open, "the old holder open after the new one took the line");
+            break status;
+        }
+        assert!(cut.elapsed() < BOUND, "{status:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    };
     assert_eq!(
         took,
         Status::Holding {
@@ -331,9 +333,7 @@ fn holder_cut_off_stops_writing() {
             how: How::Silent
         }
     );
-    // From below: the candidate waited 1.1 leases from a slot it saw, so
-    // the old lease had ended a tenth of a lease before.
-    assert!(cut.elapsed() >= T.valid, "{:?}", cut.elapsed());
+    assert_eq!(holder.lease_left(), Duration::ZERO);
     assert!(!holder.writes_open() && !holder.reads_open());
     assert!(candidate.writes_open());
     ch.cut(false);
@@ -471,6 +471,28 @@ fn late_delete_finds_nothing_needed() {
     let (at, rows) = restored(&line2, Target::End, "late-delete").unwrap();
     assert_eq!(at, src.at());
     assert_eq!(rows, (1..=10).collect::<Vec<_>>());
+    // The new holder's prune after its image: the generation that ended
+    // lets go of its slots, its want, end and histories -- never a claim
+    // nor a start, which bound what each generation's range holds.
+    put_image(&mut w2, &src);
+    let before = m.keys();
+    let pruned = prune::prune(&line2, 0, now_ms() + 1).unwrap();
+    assert!(pruned.slots > 0 && pruned.records > 0, "{pruned:?}");
+    let kept = m.keys();
+    for k in [
+        "gen/0000000001",
+        "gen/0000000001.start",
+        "gen/0000000002",
+        "gen/0000000002.start",
+    ] {
+        assert!(kept.iter().any(|x| x == k), "{k} let go");
+    }
+    assert!(!kept.iter().any(|k| k.starts_with("lease/0000000001/")));
+    assert!(kept.iter().any(|k| k.starts_with("lease/0000000002/")));
+    assert!(before.iter().any(|k| k.starts_with("history.g0000000001")));
+    assert!(!kept.iter().any(|k| k.starts_with("history.g0000000001")));
+    let (at, rows) = restored(&line2, Target::End, "late-delete-pruned").unwrap();
+    assert_eq!((at, rows), (src.at(), (1..=10).collect::<Vec<_>>()));
     ch.cut(false);
 }
 
@@ -582,6 +604,23 @@ fn start_is_the_lines_end() {
         records.extend(src.run(&format!("put notes {{n: {n}}}")));
     }
     w2.segment(end + 1, &[1, 2, 3, 4], &records).unwrap();
+    // Archived at the line's latest, the clock's 4 notwithstanding.
+    let seg = Name::Segment {
+        first: end + 1,
+        gen: 2,
+    };
+    let bytes = m.bytes(&seg.key()).unwrap();
+    let pick = read::Pick {
+        name: seg,
+        key: seg.key(),
+        size: bytes.len() as u64,
+        first: end + 1,
+        last: Some(src.at()),
+    };
+    assert_eq!(
+        read::checked(&line, &pick, bytes).unwrap(),
+        (src.at(), latest)
+    );
     let start = String::from_utf8(line.read_record(Name::Start(2), 2).unwrap().unwrap()).unwrap();
     assert!(
         start.starts_with(&format!("change {end}\ntime {latest}\n")),
@@ -621,8 +660,9 @@ fn handed_over_takes_back() {
         Status::Wanted { gen: 1 }
     );
     assert!(!holder.writes_open() && !holder.reads_open());
-    holder.hand_over(End { change: 0, time: 0 }, BOUND).unwrap();
+    // From below: the clock read before the handover is asked.
     let handed = Instant::now();
+    holder.hand_over(End { change: 0, time: 0 }, BOUND).unwrap();
     let back = holder.wait(BOUND, |s| matches!(s, Status::Holding { gen: 2, .. }));
     assert_eq!(
         back,
