@@ -6865,6 +6865,7 @@ fn zeroed(n: usize) -> Option<Vec<u32>> {
 /// Here, past every function it ships, the lines its panics carry are the
 /// base's.
 #[cfg(target_family = "wasm")]
+// An allocation of the words, refused or handed to the arena's `Vec`.
 #[allow(unsafe_code)]
 #[deny(clippy::arithmetic_side_effects)]
 fn bit_words(arena: &mut Arena, nodes: usize) -> bool {
