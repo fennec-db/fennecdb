@@ -75,6 +75,18 @@ on its source. Over a network others can reach, give the nodes
 <code>--tls-cert</code> and <code>--tls-key</code> and follow
 <code>https://</code>.</p>
 
+<h3 id="reseeding-a-copy">Re-seeding one tenant's copy</h3>
+
+<p>With <code>--replica-compare</code> (an hour by default) the standby
+compares each tenant's copy with its primary's, and logs one that differs
+with its tenant, ending <q>Nothing is repaired: re-seed this replica from its
+primary</q>. Repair that copy alone, the node and its other copies running:
+<code>DELETE</code>, <code>PUT</code> and <code>POST .../follow</code> on the
+standby's <code>/_admin/tenants/&lt;tenant&gt;</code>, with its admin token.
+The steps, what each does and what the next comparison shows are in <a
+href="replication.html#reseed-tenant-copy">Re-seeding one tenant's copy on a
+running node</a>.</p>
+
 <details class="deep"><summary>How a standby follows every tenant</summary>
 <p>Every tenant file has a feed of its own, so a node's tenants are followed
 by another node's — the standby — tenant by tenant, through
