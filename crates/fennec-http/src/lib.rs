@@ -74,6 +74,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod node_archive;
 pub mod node_stream;
+pub mod objects;
 pub mod openapi;
 pub mod quota;
 pub mod rate;

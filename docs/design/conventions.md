@@ -653,7 +653,17 @@ after it that sort as one with it, and the entries of each range's first
 and last code point, `collate::asked`; its seeds every chunk the build
 carries, whole with a text of its script, `tr`'s tailoring read as a chunk,
 and Cyrillic's, which holds every section, cut inside each and altered
-where a count, a word or a number is read, [text.md](text.md#collations)).
+where a count, a word or a number is read, [text.md](text.md#collations)),
+`bucket_answer` (a store's answers as the S3 client reads them, one after
+another on a connection kept alive, whole or a few bytes at a time:
+`fennec_bucket::answer`'s `read_head`, held to 16 KiB and 100 fields, and
+its body by length or chunks held to the most the request takes,
+`framing` and `read_body`, what it read held to what the client relies
+on) and `bucket_xml` (the XML a store answers with: a ListObjectsV2 page,
+its keys inside the prefix and each after the one before, an upload's id,
+a completed upload's `200` that may hold an `<Error>`, a ListMultipartUploads
+page, an error reduced to its code and message, text unescaped,
+[crates.md](crates.md#the-bucket-client)).
 `make fuzz` lists them, `make fuzz TARGET=<name>` runs one; a new parser of
 untrusted bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
@@ -1034,7 +1044,8 @@ profile does not, so a release binary meets any other one silently.
 *The rule.* The parsers of untrusted bytes hold their arithmetic to
 `arithmetic_side_effects`: denied at a module's top where the module is a
 parser (`codec.rs`, `schema.rs`, `json.rs`, `num.rs`, `times.rs`, fennec-http's
-`http.rs`, fennec-ql's `lexer.rs`, a compact's reader `store/in_turn.rs`),
+`http.rs`, fennec-ql's `lexer.rs`, a compact's reader `store/in_turn.rs`,
+fennec-bucket's `answer.rs` and `xml.rs`),
 on each reading function where the module mixes reading with other work
 (the store's frame and image-index readers: `uvarint`, `index_entry`,
 `adopt_in_turn`, `adopt_shares`, `adopt_index`, `frames_fit`, `payload`,
