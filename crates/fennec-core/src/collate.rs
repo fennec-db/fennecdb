@@ -447,6 +447,29 @@ struct Table {
     n_contractions: usize,
 }
 
+/// The LEB128 number at `*at`, moving it past: `None` where it runs off the
+/// end of `bytes` or past 64 bits. Its tenth byte holds the 64th bit alone,
+/// so one above 1 is refused, as `codec::get_uvarint` refuses it: its bits
+/// past the 64th were dropped -- an encoding gen.py never writes, read as a
+/// number a shorter one writes. Tested in the loop, a compare a byte of a
+/// chunk, once a chunk: read after a loop of the nine bytes before it, the
+/// compiler laid the nine out in turn, 137 instructions more natively.
+fn uvarint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut n = 0u64;
+    for shift in (0..64).step_by(7) {
+        let b = *bytes.get(*at)?;
+        if shift == 63 && b > 1 {
+            return None;
+        }
+        *at += 1;
+        n |= ((b & 0x7F) as u64) << shift;
+        if b < 0x80 {
+            return Some(n);
+        }
+    }
+    None
+}
+
 impl Table {
     /// The table in `bytes`, and its number; `None` when they are not a
     /// table of `magic`'s kind and these tables' stamp, or its sections do
@@ -471,16 +494,8 @@ impl Table {
         }
         let mut at = 12;
         let mut next = || {
-            let mut n = 0u64;
-            for shift in (0..64).step_by(7) {
-                let b = *bytes.get(at)?;
-                at += 1;
-                n |= ((b & 0x7F) as u64) << shift;
-                if b < 0x80 {
-                    return Some(((n >> 1) as i64) ^ -((n & 1) as i64));
-                }
-            }
-            None
+            let n = uvarint(bytes, &mut at)?;
+            Some(((n >> 1) as i64) ^ -((n & 1) as i64))
         };
         let mut sections = [(0, 0); 4];
         for (section, stride) in sections.iter_mut().zip([3, 1, 1, 4]) {
@@ -1047,6 +1062,21 @@ mod tests {
         );
         assert_eq!(take_missing(), 0, "a native build carries every chunk");
         assert_eq!(missing_in(&Value::Text("ขอบคุณ 一 😀".into())), 0);
+    }
+
+    /// A chunk's numbers read to `u64::MAX`, whose tenth byte is 1; a tenth
+    /// byte above 1, whose bits past the 64th were dropped, is refused, as
+    /// an eleventh byte and one running off the end are.
+    #[test]
+    fn a_chunk_s_number_has_a_64th_bit_and_no_more() {
+        let tenth = |last: u8| [&[0xff; 9][..], &[last]].concat();
+        let mut at = 0;
+        assert_eq!(uvarint(&tenth(1), &mut at), Some(u64::MAX));
+        assert_eq!(at, 10);
+        for last in [2, 3, 0x7f, 0x80, 0xff] {
+            assert_eq!(uvarint(&tenth(last), &mut 0), None, "{last:#x}");
+        }
+        assert_eq!(uvarint(&[0xff; 9], &mut 0), None);
     }
 
     #[test]

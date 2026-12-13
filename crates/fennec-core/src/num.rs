@@ -40,6 +40,12 @@
 //! Every path is correctly rounded, and the tests check exactly that against
 //! `str::parse::<f64>()`: on the host the reference costs nothing, and only
 //! the wasm build pays for the table it replaces.
+//!
+//! Its arithmetic is held to clippy's `arithmetic_side_effects`, the
+//! reader's and the writer's, each bound said beside its sum
+//! (docs/design/conventions.md#arithmetic).
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use std::cmp::Ordering;
 
@@ -61,7 +67,6 @@ const MAX_DIGITS: usize = 800;
 /// standard library's was inlined where it was called, a copy of itself at
 /// each -- the JSON reader's, the lexer's, a date's -- 1.2 KB of the browser
 /// module in the one place it stayed whole; this is one function.
-#[deny(clippy::arithmetic_side_effects)]
 pub fn parse_i64(s: &str) -> Option<i64> {
     // The magnitude of `i64::MIN`; past a tenth of it another digit would
     // take any number out of the type, so nothing below can overflow.
@@ -102,7 +107,6 @@ pub fn parse_i64(s: &str) -> Option<i64> {
 /// Inlined, as `read_f64` is: a call of its own around the reader cost a
 /// number a dozen instructions.
 #[inline]
-#[deny(clippy::arithmetic_side_effects)]
 pub fn parse_f64(s: &str) -> Option<f64> {
     match read(s) {
         (x, None) => Some(x),
@@ -175,7 +179,6 @@ pub fn shown(text: &str) -> String {
 /// one nearer 0 than the smallest `f64` but past half of it rounds up to it
 /// (3e-324), as rounding to the nearest says.
 #[inline]
-#[deny(clippy::arithmetic_side_effects)]
 pub fn read_f64(s: &str) -> Result<f64, Unread> {
     match read(s) {
         (x, None) => Ok(x),
@@ -191,7 +194,6 @@ pub fn read_f64(s: &str) -> Result<f64, Unread> {
 ///
 /// Each step of `i` is past a byte a test found there: `i` is at most the
 /// text's length, which `isize::MAX` bounds.
-#[deny(clippy::arithmetic_side_effects)]
 fn read(s: &str) -> (f64, Option<Unread>) {
     let malformed = (0.0, Some(Unread::Malformed));
     let b = s.as_bytes();
@@ -312,7 +314,6 @@ fn read(s: &str) -> (f64, Option<Unread>) {
 /// The number `read` found -- its digits `int` and `frac`, and `exp` the
 /// exponent it read, from 0 to under 2^44 either side -- as the `f64`
 /// nearest it, or why it is none.
-#[deny(clippy::arithmetic_side_effects)]
 fn convert(neg: bool, int: &[u8], frac: &[u8], exp: i64) -> Result<f64, Unread> {
     // Leading zeros are not significant and would otherwise eat into the
     // 19-digit budget of the fast path: `0.00000001` must still take it.
@@ -472,7 +473,6 @@ const DIVIDED: i64 = 1 - STEP as i64;
 /// divided by `5^n` to a quotient of 55 bits or more, and its remainder,
 /// are the value's bits past the 53 kept and whether any below them is set.
 /// `w` is not 0, and `n` from 1 to `STEP - 1`.
-#[deny(clippy::arithmetic_side_effects)]
 fn divided(w: u64, n: usize) -> f64 {
     let d = SMALL[n];
     // A bit count from 0 to 64.
@@ -511,7 +511,6 @@ fn divided(w: u64, n: usize) -> f64 {
 ///
 /// The remainders, as Hacker's Delight's `divlu` takes them, wrap by design:
 /// each is the true one's low 64 bits.
-#[deny(clippy::arithmetic_side_effects)]
 fn div128(hi: u64, lo: u64, d: u64) -> (u64, u64) {
     const B: u64 = 1 << 32;
     let k = d.leading_zeros();
@@ -586,7 +585,6 @@ fn sign(neg: bool, v: f64) -> f64 {
 /// loops', which then spilled -- a number Clinger's path takes cost up to
 /// 20 instructions more.
 #[inline(never)]
-#[deny(clippy::arithmetic_side_effects)]
 fn near(w: u64, q: i32, wide: bool) -> Result<u64, u64> {
     // `q` from -342 to 308, and `pow5_bits` of it at most 795.
     #[allow(clippy::arithmetic_side_effects)]
@@ -632,7 +630,6 @@ fn near(w: u64, q: i32, wide: bool) -> Result<u64, u64> {
 /// the even one: its bits, an infinity's past the largest. `hi` is at least
 /// 2^59, so every bit rounding cuts above `lo` is in `hi`. `e2` is `near`'s,
 /// from -1 261 to 899.
-#[deny(clippy::arithmetic_side_effects)]
 fn rounded((hi, lo): (u128, u64), e2: i32) -> u64 {
     // `hi` at least 2^59: from 124 to 192.
     #[allow(clippy::arithmetic_side_effects)]
@@ -676,7 +673,6 @@ fn rounded((hi, lo): (u128, u64), e2: i32) -> u64 {
 /// bounds.
 #[cold]
 #[inline(never)]
-#[deny(clippy::arithmetic_side_effects)]
 fn exact(int: &[u8], frac: &[u8], top: i64, below: u64) -> u64 {
     // A test's count of the calls, each a number read.
     #[cfg(test)]
@@ -762,7 +758,6 @@ struct Big {
 
 /// `n` is at most `WORDS`, which [`exact`]'s widest number does not reach,
 /// and each word under 2^32.
-#[deny(clippy::arithmetic_side_effects)]
 impl Big {
     fn of(v: u64) -> Big {
         let mut b = Big {
@@ -847,7 +842,6 @@ impl Big {
 
 /// `mant * 2^e2` as an `f64`, built from the bits so no second rounding can
 /// creep in on the way. `e2` is a reader's, from -1 400 to 1 000 at most.
-#[deny(clippy::arithmetic_side_effects)]
 fn assemble(mant: u64, e2: i32) -> f64 {
     let (mut mant, mut e2) = (mant, e2);
     if mant == 0 {
@@ -904,11 +898,23 @@ pub fn f32_into(out: &mut String, x: f32) {
 }
 
 // ASCII digits read back as a `str` unchecked.
+//
+// Its sums and `shortest`'s are of a float's own widths, an `f64`'s 52 and
+// 11 bits or an `f32`'s 23 and 8, each bound said beside it: the ranges are
+// every exponent's, worked out for both widths with the extreme mantissas
+// (docs/design/conventions.md#arithmetic).
 #[allow(unsafe_code)]
 fn float_into(out: &mut String, bits: u64, mbits: u32, ebits: u32) {
+    // `mbits` 52 or 23 and `ebits` 11 or 8: masks of a bit or more, and the
+    // sign's place 63 or 31.
+    #[allow(clippy::arithmetic_side_effects)]
     let mantissa = bits & ((1 << mbits) - 1);
+    #[allow(clippy::arithmetic_side_effects)]
     let exponent = (bits >> mbits) as u32 & ((1 << ebits) - 1);
+    #[allow(clippy::arithmetic_side_effects)]
     let negative = bits >> (mbits + ebits) != 0;
+    // The exponent's mask again; the body has no sum.
+    #[allow(clippy::arithmetic_side_effects)]
     if exponent == (1 << ebits) - 1 {
         out.push_str(match (mantissa != 0, negative) {
             (true, _) => "NaN",
@@ -929,13 +935,23 @@ fn float_into(out: &mut String, bits: u64, mbits: u32, ebits: u32) {
     let mut n = text.len();
     let mut d = digits;
     while d > 0 {
-        n -= 1;
-        text[n] = b'0' + (d % 10) as u8;
+        // A digit a turn, of the 20 a `u64` has at most: from 20 down to 0.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n -= 1;
+        }
+        // A digit past `'0'`, `'9'` at most.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            text[n] = b'0' + (d % 10) as u8;
+        }
         d /= 10;
     }
     let text = &text[n..];
     // `{}` never writes an exponent: the digits before the point, then the
-    // rest, with zeros wherever the exponent reaches past them.
+    // rest, with zeros wherever the exponent reaches past them. 20 digits
+    // at most, and `shortest`'s exponent from -325 to 309.
+    #[allow(clippy::arithmetic_side_effects)]
     let point = text.len() as i32 + exp;
     // Pushed a `char` at a time, encoding each was 8% of the time a page of
     // vectors took to write, and checking the digits were UTF-8 another 6%.
@@ -965,8 +981,13 @@ const BITS: i32 = 125;
 /// values that round to this float, the nearest to it when there are several
 /// -- Ryu's d2d, for any width of float up to an `f64`.
 fn shortest(mantissa: u64, exponent: u32, mbits: u32, ebits: u32) -> (u64, i32) {
+    // 1 023 or 127, of `ebits` 11 or 8.
+    #[allow(clippy::arithmetic_side_effects)]
     let bias = (1 << (ebits - 1)) - 1;
-    // Two more bits, so the interval's bounds are whole numbers too.
+    // Two more bits, so the interval's bounds are whole numbers too. An
+    // exponent under 2^ebits, less the bias and the mantissa's bits: from
+    // -1 076 to 969.
+    #[allow(clippy::arithmetic_side_effects)]
     let (e2, m2) = match exponent {
         0 => (1 - bias - mbits as i32 - 2, mantissa),
         _ => (
@@ -976,18 +997,26 @@ fn shortest(mantissa: u64, exponent: u32, mbits: u32, ebits: u32) -> (u64, i32) 
     };
     // An even mantissa rounds to itself from a tie, so its bounds belong to it.
     let accept = m2 & 1 == 0;
+    // `m2` under 2^53, and not 0: `float_into` wrote a zero itself.
+    #[allow(clippy::arithmetic_side_effects)]
     let mv = 4 * m2;
     // The interval is narrower below a power of two, whose lower neighbour
     // is half as far away.
     let mm_shift = (mantissa != 0 || exponent <= 1) as u64;
+    // `mv` from 4 to under 2^55: `mm` 2 at least.
+    #[allow(clippy::arithmetic_side_effects)]
     let (mm, mp) = (mv - 1 - mm_shift, mv + 2);
 
     let (mut vr, mut vp, mut vm, e10);
     let mut vm_zeros = false;
     if e2 >= 0 {
+        // `log10_pow2` 1 or more from `e2` 4 on: `q` from 0 to 290.
+        #[allow(clippy::arithmetic_side_effects)]
         let q = log10_pow2(e2) - (e2 > 3) as i32;
         e10 = q;
         let mul = inv_pow5(q as u32);
+        // From 118 to 125, `e2` at most 969 and `q` 290.
+        #[allow(clippy::arithmetic_side_effects)]
         let j = -e2 + q + BITS + pow5_bits(q) - 1;
         (vr, vp, vm) = (
             mul_shift(mv, mul, j),
@@ -1002,22 +1031,45 @@ fn shortest(mantissa: u64, exponent: u32, mbits: u32, ebits: u32) -> (u64, i32) 
             if accept {
                 vm_zeros = pow5_factor(mm) >= q as u32;
             } else {
-                vp -= (pow5_factor(mp) >= q as u32) as u64;
+                // `mp × 2^e2 / 10^q`, at least `mp`: 2^25 or more.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    vp -= (pow5_factor(mp) >= q as u32) as u64;
+                }
             }
         }
     } else {
+        // `-e2` from 1 to 1 076, `log10_pow5` 1 or more from 2 on: `q`
+        // from 0 to 751, `e10` from -325 and `i` from 1 to 325.
+        #[allow(clippy::arithmetic_side_effects)]
         let q = log10_pow5(-e2) - (-e2 > 1) as i32;
-        e10 = q + e2;
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            e10 = q + e2;
+        }
+        #[allow(clippy::arithmetic_side_effects)]
         let i = -e2 - q;
         // `m × 5^i / 2^q`, which the multipliers only approximate -- closely
         // enough that the quotients are exact. Where `mp × 5^i` fits in 64
         // bits they are taken exactly instead: every f32 from 2^-24 to 2^25,
         // an embedding's components, whose 128-bit products wasm emulates.
-        if i < STEP as i32 && 64 - mp.leading_zeros() as i32 + pow5_bits(i) <= 64 {
+        if i < STEP as i32 && {
+            // `mp`'s 55 bits at most and a power under 5^26's 61.
+            #[allow(clippy::arithmetic_side_effects)]
+            let bits = 64 - mp.leading_zeros() as i32 + pow5_bits(i);
+            bits <= 64
+        } {
             let p = SMALL[i as usize];
-            (vr, vp, vm) = ((mv * p) >> q, (mp * p) >> q, (mm * p) >> q);
+            // `mp × 5^i` under 2^64, tested just above, `mv` and `mm` below
+            // `mp`; `q` at most 33 where `i` is under 26.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                (vr, vp, vm) = ((mv * p) >> q, (mp * p) >> q, (mm * p) >> q);
+            }
         } else {
             let mul = pow5(i as u32);
+            // From 118 to 125, as above.
+            #[allow(clippy::arithmetic_side_effects)]
             let j = q - (pow5_bits(i) - BITS);
             (vr, vp, vm) = (
                 mul_shift(mv, mul, j),
@@ -1029,39 +1081,60 @@ fn shortest(mantissa: u64, exponent: u32, mbits: u32, ebits: u32) -> (u64, i32) 
             if accept {
                 vm_zeros = mm_shift == 1;
             } else {
-                vp -= 1;
+                // `mp × 5^i / 2^q` with `q` at most 1: 2^27 or more.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    vp -= 1;
+                }
             }
         }
     }
 
     // Digits go while the bounds still differ above them; the last one cut
     // from `vr` rounds it.
+    // `removed` counts digits of `vp`, a turn each: 19 at most.
     let (mut removed, mut last) = (0, 0);
     while vp / 10 > vm / 10 {
         vm_zeros &= vm.is_multiple_of(10);
         last = vr % 10;
         (vr, vp, vm) = (vr / 10, vp / 10, vm / 10);
-        removed += 1;
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            removed += 1;
+        }
     }
     if vm_zeros {
         while vm.is_multiple_of(10) {
             last = vr % 10;
             (vr, vp, vm) = (vr / 10, vp / 10, vm / 10);
-            removed += 1;
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                removed += 1;
+            }
         }
     }
     // One up when `vr` is a bound the float does not own, or from a half or
     // more: an exact half too, where Ryu would go to the even neighbour.
     let up = (vr == vm && (!accept || !vm_zeros)) || last >= 5;
-    (vr + up as u64, e10 + removed)
+    // `vr` under 2^62, `mv` times at most 100; `e10` from -325 to 290.
+    #[allow(clippy::arithmetic_side_effects)]
+    let digits = (vr + up as u64, e10 + removed);
+    digits
 }
 
 /// `⌊m × mul / 2^j⌋`, `j` at least 64: the product's low 64 bits never
 /// reach it.
 fn mul_shift(m: u64, mul: u128, j: i32) -> u64 {
+    // 64 bits by 64, and by the multiplier's top 61 (it is under 2^125):
+    // under 2^128 and 2^125.
+    #[allow(clippy::arithmetic_side_effects)]
     let low = m as u128 * (mul as u64) as u128;
+    #[allow(clippy::arithmetic_side_effects)]
     let high = m as u128 * (mul >> 64);
-    (((low >> 64) + high) >> (j - 64)) as u64
+    // Their sum under 2^126, and `j` from 118 to 125 (`shortest`).
+    #[allow(clippy::arithmetic_side_effects)]
+    let shifted = (((low >> 64) + high) >> (j - 64)) as u64;
+    shifted
 }
 
 /// `⌈log2 5^e⌉`, 1 for `e = 0`. `e` is at most 364 (`inv_pow5`'s
@@ -1071,21 +1144,30 @@ fn pow5_bits(e: i32) -> i32 {
     ((e as u32 * 1_217_359) >> 19) as i32 + 1
 }
 
-/// `⌊log10 2^e⌋`.
+/// `⌊log10 2^e⌋`. `e` is at most 969 (`shortest`'s `e2`), whose product
+/// is under 2^27.
+#[allow(clippy::arithmetic_side_effects)]
 fn log10_pow2(e: i32) -> i32 {
     ((e as u32 * 78_913) >> 18) as i32
 }
 
-/// `⌊log10 5^e⌋`.
+/// `⌊log10 5^e⌋`. `e` is at most 1 076 (`shortest`'s `-e2`), whose product
+/// is under 2^30.
+#[allow(clippy::arithmetic_side_effects)]
 fn log10_pow5(e: i32) -> i32 {
     ((e as u32 * 732_923) >> 20) as i32
 }
 
 fn pow5_factor(mut v: u64) -> u32 {
     let mut n = 0;
+    // A five a turn of a `u64`, not 0 (`mm` 2 at least, `mp` 6): 27 at
+    // most.
     while v.is_multiple_of(5) {
         v /= 5;
-        n += 1;
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            n += 1;
+        }
     }
     n
 }
@@ -1164,7 +1246,6 @@ fn fix(table: &[u32], i: u32) -> u128 {
 }
 
 /// The multiplier for `5^i`, `i` up to 325 (an `f64`'s smallest subnormal).
-#[deny(clippy::arithmetic_side_effects)]
 fn pow5(i: u32) -> u128 {
     let base = i / STEP;
     // `base * STEP` at most `i`.
@@ -1190,7 +1271,6 @@ fn pow5(i: u32) -> u128 {
 
 /// The multiplier for `5^-i`, `i` up to 342: 290 for an `f64`'s largest
 /// written, 342 for the smallest read (`near`).
-#[deny(clippy::arithmetic_side_effects)]
 fn inv_pow5(i: u32) -> u128 {
     let base = i.div_ceil(STEP);
     // `base * STEP` at least `i`, and at most 364.
@@ -1253,7 +1333,6 @@ const FRACTION: usize = 1 << 14;
 /// `sig`, a `u32`, wrapped past 2^32 significant digits the same way.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
-#[deny(clippy::arithmetic_side_effects)]
 pub fn clinger(b: &[u8], j: &mut usize, float_seen: &mut bool) -> Option<f64> {
     let mut k = *j;
     let neg = b.get(k) == Some(&b'-');
@@ -1403,7 +1482,6 @@ pub fn clinger(b: &[u8], j: &mut usize, float_seen: &mut bool) -> Option<f64> {
 /// number, which no embedding is (its first `f32` is not whole), so it
 /// costs the quick read nothing. A list that does not split as it read is
 /// taken to hide one.
-#[deny(clippy::arithmetic_side_effects)]
 pub fn hides_rounding(list: &str, v: &[f32]) -> bool {
     // Its brackets cut by place: `trim_matches` was 324 bytes of the
     // browser module.
@@ -1423,7 +1501,9 @@ pub fn hides_rounding(list: &str, v: &[f32]) -> bool {
     n != v.len()
 }
 
+// The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     /// Clinger's path, and the division it takes past 53 bits, reads a
     /// number as `parse_f64` does, to the bit: up to 19 digits each side of

@@ -2,7 +2,7 @@
 
 use crate::case::CaseFold;
 use crate::changes::{ChangeLog, Since, SCHEMA_MARK};
-use crate::codec::{get_uvarint, put_uvarint};
+use crate::codec::{get_uvarint, len_at, put_uvarint, saturated};
 use crate::collate::{self, Collation, TextOrder};
 use crate::composite::CompositeIndex;
 use crate::crc::crc32c;
@@ -398,7 +398,7 @@ type LandParts<'a> = (Vec<(u64, u64)>, &'a [u8]);
 #[deny(clippy::arithmetic_side_effects)]
 fn land_parts(body: &[u8]) -> Result<LandParts<'_>> {
     let mut p = 0;
-    let n = get_uvarint(body, &mut p)? as usize;
+    let n = len_at!(body, &mut p);
     let mut named: Vec<(u64, u64)> = Vec::with_capacity(n.min(body.len()));
     for _ in 0..n {
         let at = get_uvarint(body, &mut p)?;
@@ -934,7 +934,9 @@ pub fn check_reader(input: &mut dyn std::io::Read) -> Result<u64> {
                 let mut b = [0u8; 1];
                 r.read_exact(&mut b).map_err(|e| cut(e, at))?;
                 head.push(b[0]);
-                if shift > 63 {
+                // An eleventh byte, or a tenth above 1: bits past the 64th,
+                // which no writer makes ([`codec::get_uvarint`]).
+                if shift > 63 || (shift == 63 && b[0] > 1) {
                     return Err(Error::Corrupt(format!(
                         "the record at {at} has a bad length"
                     )));
@@ -1201,7 +1203,7 @@ pub fn tail_find(bytes: &[u8], next: u64) -> Result<Option<TailAt>> {
         let r = record_at(bytes, &mut pos)?;
         seq = u64::from_le_bytes(r.body[..8].try_into().unwrap());
         let len = u64::from_le_bytes(r.body[8..16].try_into().unwrap());
-        pos = pos.saturating_add(len as usize);
+        pos = pos.saturating_add(saturated(len));
     }
     if next <= seq {
         return Ok(None);
@@ -1309,7 +1311,7 @@ fn frames_in(body: &[u8]) -> Result<u64> {
             pos += 1;
         }
         get_uvarint(body, &mut pos)?;
-        let len = get_uvarint(body, &mut pos)? as usize;
+        let len = len_at!(body, &mut pos);
         // Held to what is left rather than added, as the replay holds it:
         // a length near 2^64 wrapped `pos` back into the record in a
         // release build, its frames counted again, and a debug build's
@@ -1402,7 +1404,7 @@ impl ChangeWalk<'_> {
                 p += 1;
             }
             let id = get_uvarint(body, &mut p)?;
-            let plen = get_uvarint(body, &mut p)? as usize;
+            let plen = len_at!(body, &mut p);
             // Added checked, as the apply does: a length near 2^64 wrapped.
             let end = p.checked_add(plen).ok_or_else(cut)?;
             let payload = body.get(p..end).ok_or_else(cut)?;
@@ -1680,7 +1682,7 @@ pub fn checked_claim(record: &[u8], at: usize) -> Option<(bool, usize)> {
         0 => 0,
         // 1 or more, of four bytes: `(2^32 - 2) * 2^12` at most.
         #[allow(clippy::arithmetic_side_effects)]
-        v => at.saturating_sub(((v - 1) * CLAIM_UNIT) as usize),
+        v => at.saturating_sub(saturated((v - 1) * CLAIM_UNIT)),
     };
     Some((true, point))
 }
@@ -1909,7 +1911,7 @@ impl Rec<'_> {
             0 => None,
             // 1 or more, of four bytes: `(2^32 - 2) * 2^12` at most.
             #[allow(clippy::arithmetic_side_effects)]
-            v => at.checked_sub(((v - 1) * CLAIM_UNIT) as usize),
+            v => at.checked_sub(saturated((v - 1) * CLAIM_UNIT)),
         }
     }
 
@@ -2006,7 +2008,7 @@ fn record_at<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Rec<'a>> {
         c if c < u32::MAX as u64 => c as u32,
         c => return Err(unmade_collection(c)),
     };
-    let len = get_uvarint(bytes, &mut p)? as usize;
+    let len = len_at!(bytes, &mut p);
     let all = bytes
         .get(p..p.saturating_add(len))
         .ok_or_else(|| Error::Corrupt("a record cut short".into()))?;
@@ -2669,6 +2671,13 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
             let Some(&b) = bytes.get(q) else {
                 return Head::Past;
             };
+            // The tenth byte holds the 64th bit alone, as [`get_uvarint`]
+            // reads it: one above 1, one going on to an eleventh among them,
+            // is no head. Asked of the tenth alone, the loop laid out in
+            // turn by the test past 63 below, as there.
+            if shift == 63 && b > 1 {
+                return Head::No;
+            }
             // Past the byte just read.
             #[allow(clippy::arithmetic_side_effects)]
             {
@@ -2959,7 +2968,7 @@ fn survey(bytes: &[u8]) -> Result<Survey> {
             REC_SEQ => {
                 let mut w = [0u8; 8];
                 w.copy_from_slice(&r.body[8..16]);
-                body_end = walk.pos.saturating_add(u64::from_le_bytes(w) as usize);
+                body_end = walk.pos.saturating_add(saturated(u64::from_le_bytes(w)));
                 walk.edge = body_end;
             }
             REC_GRAPH if plain_after => continue,
@@ -3142,7 +3151,7 @@ pub(crate) fn surveyed(
             {
                 pos += REC_SEQ_LEN;
             }
-            body_end = pos.saturating_add(u64::from_le_bytes(v) as usize);
+            body_end = pos.saturating_add(saturated(u64::from_le_bytes(v)));
             continue;
         }
         // Where the survey's walk stops ([`whole_record`]): a kind it does
@@ -3180,7 +3189,7 @@ pub(crate) fn surveyed(
             };
             let mut at = 0;
             let need = match get_uvarint(w.bytes(start, body.min(10))?, &mut at) {
-                Ok(k) => at.saturating_add(k as usize).min(body),
+                Ok(k) => at.saturating_add(saturated(k)).min(body),
                 Err(_) => body.min(10),
             };
             match crate::codec::decode_str(w.bytes(start, need)?, &mut 0) {
@@ -8684,7 +8693,7 @@ impl Database {
                     w.copy_from_slice(&r.body[..8]);
                     seq_base = u64::from_le_bytes(w);
                     w.copy_from_slice(&r.body[8..16]);
-                    body_end = walk.pos.saturating_add(u64::from_le_bytes(w) as usize);
+                    body_end = walk.pos.saturating_add(saturated(u64::from_le_bytes(w)));
                     // Written whole and renamed into place, the image ends
                     // with a record whatever its last byte.
                     walk.edge = body_end;
@@ -10230,7 +10239,7 @@ impl Database {
                 p += 1;
             }
             let id = get_uvarint(body, &mut p)?;
-            let plen = get_uvarint(body, &mut p)? as usize;
+            let plen = len_at!(body, &mut p);
             let end = p.checked_add(plen).ok_or_else(cut)?;
             let frame = body.get(at..end).ok_or_else(cut)?;
             let payload = &body[p..end];
@@ -21001,6 +21010,39 @@ fn near_floats(v: Value) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::{wider, Places};
+
+    /// A record's length is a varint whose tenth byte holds its 64th bit
+    /// alone, read so by a judgment's look at a head and by the stream's
+    /// reader (`fennec verify`, a replica's copied image): `u64::MAX`
+    /// reads -- a head past the bytes, a record running past the end -- and
+    /// a tenth byte of 2, whose bits past the 64th were dropped, is no
+    /// head and a bad length, as an eleventh byte is.
+    #[test]
+    fn a_length_s_tenth_byte_holds_its_64th_bit_alone() {
+        use super::*;
+        let head = |last: u8| {
+            let mut b = vec![REC_CREATE | CHECKED, 1];
+            b.extend([0xff; 9]);
+            b.push(last);
+            b
+        };
+        assert!(matches!(head_at(&head(1), 0, true), Head::Past));
+        assert!(matches!(head_at(&head(2), 0, true), Head::No));
+        assert!(matches!(head_at(&head(1)[..11], 0, true), Head::Past));
+        #[cfg(feature = "std-fs")]
+        {
+            let read = |last: u8| {
+                let file = [&MAGIC[..], &head(last)].concat();
+                check_reader(&mut &file[..]).unwrap_err().to_string()
+            };
+            assert!(
+                read(1).contains("runs past the end of the file"),
+                "{}",
+                read(1)
+            );
+            assert!(read(2).contains("has a bad length"), "{}", read(2));
+        }
+    }
 
     /// An `and` of more terms than [`MAX_EXPR_DEPTH`](super::MAX_EXPR_DEPTH)
     /// is bound as written, its tests as deep as its tree: laid out as a

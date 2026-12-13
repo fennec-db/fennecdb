@@ -12,7 +12,7 @@
 // index is a type of no value (`off.rs`), and the compiler drops the rest.
 #![cfg_attr(not(feature = "vector"), allow(dead_code, unused_imports))]
 
-use crate::codec::{get_uvarint, put_uvarint};
+use crate::codec::{get_uvarint, len_at, put_uvarint};
 use crate::schema::{Metric, Quant, VectorIndexSpec};
 use crate::store::DocMap;
 use crate::value::{DocId, VecPrec};
@@ -577,7 +577,7 @@ impl<'a> Read<'a> {
             {
                 pos += 1;
             }
-            let levels = get_uvarint(bytes, &mut pos).ok()? as usize;
+            let levels = len_at!(bytes, &mut pos, ok);
             // A byte a level at least, its list's length: past what is left,
             // the lists below were allocated for levels no record holds.
             // `pos` is at most the length, a varint read up to it.
@@ -599,7 +599,7 @@ impl<'a> Read<'a> {
             #[allow(clippy::arithmetic_side_effects)]
             let mut lists = Vec::with_capacity(levels - 1);
             for l in 0..levels {
-                let k = get_uvarint(bytes, &mut pos).ok()? as usize;
+                let k = len_at!(bytes, &mut pos, ok);
                 if k > count || (l == 0 && k > m0) {
                     return None; // a corrupt length, or past the arena's stride
                 }
@@ -607,7 +607,9 @@ impl<'a> Read<'a> {
                 let mut prev = 0u64;
                 for _ in 0..k {
                     let nb = prev.checked_add(graph_varint(bytes, &mut pos)?)?;
-                    if nb as usize >= count {
+                    // Compared whole: `as usize` kept a 32-bit build's low
+                    // bits of a sum of steps past 2^32.
+                    if nb >= count as u64 {
                         return None; // out-of-range link: the graph is corrupt
                     }
                     prev = nb;
@@ -694,7 +696,9 @@ impl<'a> Read<'a> {
             r.tombs.push(at.take(stored)?);
         }
         if aliased {
-            let n = at.number(8)? as usize;
+            // Whole, or no record a 32-bit build holds: `as usize` kept its
+            // low bits, and the aliases past them read as the bytes after.
+            let n = usize::try_from(at.number(8)?).ok()?;
             r.aliases.reserve(n.min(count.saturating_mul(64)));
             for _ in 0..n {
                 let node = at.number(lw)?;
@@ -920,8 +924,9 @@ impl<'a> Cursor<'a> {
                 _ => steps_into::<4>(steps, prev, rest),
             };
         }
-        // Ascending, so the last is the largest.
-        ((prev as usize) < count).then_some(())
+        // Ascending, so the last is the largest; compared whole, as a sum of
+        // steps a 32-bit build's `usize` may not hold.
+        (prev < count as u64).then_some(())
     }
 }
 
@@ -6241,12 +6246,10 @@ impl VectorIndex {
         {
             pos += 1;
         }
-        // `as usize`, where a 32-bit build keeps the low bits: the graph was
-        // written with its field's dimension and spec, which the schema
-        // read whole (`codec::get_usize`) or refused the file, so a cut one
-        // is no file there is. Checked here as well, it was 88 bytes of the
-        // browser module.
-        let dim = get_uvarint(bytes, &mut pos).ok()? as usize;
+        // Read whole, as the schema reads the field's dimension and spec: as
+        // `as usize` a 32-bit build kept the low bits, and a record naming
+        // the field's dimension plus 2^32 restored as its graph.
+        let dim = len_at!(bytes, &mut pos, ok);
         if dim != expect_dim {
             return None;
         }
@@ -6263,9 +6266,9 @@ impl VectorIndex {
         }
         let mut spec = VectorIndexSpec {
             metric,
-            m: get_uvarint(bytes, &mut pos).ok()? as usize,
-            ef_construction: get_uvarint(bytes, &mut pos).ok()? as usize,
-            ef_search: get_uvarint(bytes, &mut pos).ok()? as usize,
+            m: len_at!(bytes, &mut pos, ok),
+            ef_construction: len_at!(bytes, &mut pos, ok),
+            ef_search: len_at!(bytes, &mut pos, ok),
             quant: Quant::None,
         };
         // The field's own precision: restored as f32, a `vector<N, f16>`
@@ -6307,7 +6310,7 @@ impl VectorIndex {
         let mut ix = VectorIndex::with_precision(dim, spec, prec);
         let mut centred = false;
         if spec.quant == Quant::Bit {
-            let k = get_uvarint(bytes, &mut pos).ok()? as usize;
+            let k = len_at!(bytes, &mut pos, ok);
             if k > 256 {
                 return None;
             }
@@ -6322,15 +6325,17 @@ impl VectorIndex {
                 centred = true;
             }
         }
-        let count = get_uvarint(bytes, &mut pos).ok()? as usize;
+        let count = len_at!(bytes, &mut pos, ok);
         let entry_raw = get_uvarint(bytes, &mut pos).ok()?;
-        let max_level = get_uvarint(bytes, &mut pos).ok()? as usize;
+        let max_level = len_at!(bytes, &mut pos, ok);
         // Whole vectors past the count they are coded at: not a record this
         // build wrote.
         if spec.quant == Quant::Bit && !centred && count >= BIT_TRAIN {
             return None;
         }
-        let entry = entry_raw.checked_sub(1).map(|e| e as u32);
+        // A node's place plus one, a `u32` (a place is under `MAX_NODES`):
+        // `as u32` after the `- 1` read an entry of 2^32 + 1 as node 0.
+        let entry = u32::try_from(entry_raw).ok()?.checked_sub(1);
         let stored = ix.data.stored_len(dim);
         let body = &bytes[pos..];
         // The arrays are sized by the count before a node is read, so it is
@@ -7581,6 +7586,68 @@ mod tests {
         }
         assert!(arena().try_reserve(1024, dim));
         assert!(!arena().try_reserve(usize::MAX / 2, dim));
+    }
+
+    /// A graph record's varint, read in line to three bytes and past them by
+    /// `get_uvarint`, holds its 64th bit in a tenth byte alone: `u64::MAX`
+    /// reads, and a tenth byte of 2, whose bits past the 64th were dropped,
+    /// is refused, as a varint running off the end is.
+    #[test]
+    fn a_graph_varint_s_tenth_byte_holds_its_64th_bit_alone() {
+        let tenth = |last: u8| [&[0xff; 9][..], &[last]].concat();
+        let mut p = 0;
+        assert_eq!(graph_varint(&tenth(1), &mut p), Some(u64::MAX));
+        assert_eq!(p, 10);
+        assert_eq!(graph_varint(&tenth(2), &mut 0), None);
+        assert_eq!(graph_varint(&[0xff; 9], &mut 0), None);
+        assert_eq!(
+            graph_varint(&[0xff, 0xff, 0x7f], &mut 0),
+            Some((1 << 21) - 1)
+        );
+    }
+
+    /// A graph record's entry, its node's place plus one, is read whole
+    /// into a `u32` or the record refused, as a node's link past the count
+    /// is: `as u32` read 2^32 more than a node as the node, which the
+    /// count let through, the graph restored around an entry its record
+    /// never named. Both are written five bytes long, longer than they need
+    /// be, which a varint reads as its value.
+    #[test]
+    fn a_graph_record_s_entry_past_a_u32_is_refused() {
+        let (dim, mut rng) = (8, Rng(31));
+        let items: Vec<(u64, Vec<f32>)> = (0..16)
+            .map(|i| (i, (0..dim).map(|_| rng.next_f32() - 0.5).collect()))
+            .collect();
+        let held: HashMap<u64, Vec<f32>> = items.iter().cloned().collect();
+        let lookup = |doc: u64, out: &mut Vec<f32>| {
+            out.clear();
+            out.extend_from_slice(held.get(&doc).map_or(&[][..], |v| &v[..]));
+            held.contains_key(&doc)
+        };
+        let mut ix = VectorIndex::new(dim, VectorIndexSpec::default());
+        ix.insert_batch(&items);
+        let bytes = ix.serialize_varint(false);
+        let mut head = vec![bytes[0]];
+        ix.write_head(&mut head, bytes[0] != GRAPH_VERSION);
+        assert!(bytes.starts_with(&head));
+        // Past the head and the count, 16 in a byte.
+        let at = head.len() + 1;
+        let e = u64::from(ix.entry.unwrap()) + 1;
+        assert_eq!(u64::from(bytes[at]), e);
+        let five = |v: u64| -> Vec<u8> {
+            (0..5u32)
+                .map(|i| ((v >> (7 * i)) & 0x7f) as u8 | if i < 4 { 0x80 } else { 0 })
+                .collect()
+        };
+        let with = |v: u64| [&bytes[..at], &five(v), &bytes[at + 1..]].concat();
+        let back = VectorIndex::restore_graph(&with(e), dim, VecPrec::F32, lookup).unwrap();
+        assert_eq!(back.entry, ix.entry);
+        let past = VectorIndex::restore_graph(&with((1 << 32) + e), dim, VecPrec::F32, lookup);
+        assert!(
+            past.is_none(),
+            "restored with entry {:?}",
+            past.map(|p| p.entry)
+        );
     }
 
     /// A graph written flat restores as the varint layout's record of it

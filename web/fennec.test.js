@@ -1327,7 +1327,50 @@ test('a read that misses its require puts its run back, in the module', { skip: 
   assert.throws(() => db.from('orders').where('sku', 'in', db.from('products').select('sku').require(1)).toFennecQL(), /takes no require/);
 });
 
-test('end to end on wasm', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+// The module's `usize` is 32 bits: a length read off the bytes is read
+// whole there or the bytes are refused, as a 64-bit build refuses them
+// (`codec::len_at!`), where `as usize` kept its low 32 bits -- a text
+// claiming 2^32 + 3 bytes with three there read as "abc", and a frame
+// claiming 2^32 + 9 as the 9 bytes after it. No native test builds that
+// arm of the macro; this one runs it.
+test('a length past 2^32 read off the bytes is refused in the module, as natively', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection c (t text)');
+  const image = Buffer.from(db.snapshot());
+  // CRC32C, the sum a record ends in, over its head, body and claim.
+  const crc32c = (bytes) => {
+    let c = ~0;
+    for (const b of bytes) {
+      c ^= b;
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0x82f63b78 & -(c & 1));
+    }
+    return ~c >>> 0;
+  };
+  // A data record of collection 1 -- kind 3, checked, a claim of a byte,
+  // 0 -- holding one frame, as the module's own image could end in one.
+  const record = (frame) => {
+    const head = Buffer.from([0x83, 1, frame.length + 5, ...frame, 0]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32LE(crc32c(head));
+    return Buffer.concat([head, sum]);
+  };
+  const read = async (frame) => {
+    const back = await Fennec.open(wasm);
+    back.load(new Uint8Array(Buffer.concat([image, record(frame)])));
+    return back.rows('get c');
+  };
+  // A put (op 1) of document 1, whose field at place 0 is a text (tag 4).
+  const text = [4, 7, ...Buffer.from('zqzqabc')];
+  assert.deepEqual(await read([1, 1, text.length, ...text]), [{ id: 1, t: 'zqzqabc' }]);
+  // 2^32, the last four of a varint's five bytes.
+  const past = [0x80, 0x80, 0x80, 0x10];
+  const refused = /corrupt|could not load image/;
+  await assert.rejects(read([1, 1, 9, 4, 0x83, ...past, ...Buffer.from('abc')]), refused, 'the text');
+  await assert.rejects(read([1, 1, 0x89, ...past, ...text]), refused, 'the frame');
+});
+
+test('end to end on wasm',{ skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);
   db.run(`create collection articles (

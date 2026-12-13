@@ -879,6 +879,26 @@ mod tests {
         b.push(v as u8);
     }
 
+    /// A table's numbers are under 2^63, nine bytes at most: `i64::MAX`
+    /// reads, and a tenth byte -- `u64::MAX`'s 1 among them, or a 2, whose
+    /// bits past the 64th `codec::get_uvarint` refuses -- is no number of
+    /// the table's, refused as one running off the end is.
+    #[test]
+    fn a_table_s_number_is_nine_bytes_at_most() {
+        let mut b = Vec::new();
+        varint(&mut b, i64::MAX as u64);
+        assert_eq!(b.len(), 9);
+        let mut p = 0;
+        assert_eq!(super::varint(&b, &mut p), Some(i64::MAX));
+        assert_eq!(p, 9);
+        for last in [1, 2] {
+            let mut ten = vec![0xff; 9];
+            ten.push(last);
+            assert_eq!(super::varint(&ten, &mut 0), None, "{last}");
+        }
+        assert_eq!(super::varint(&b[..8], &mut 0), None);
+    }
+
     /// A table of one zone, `X`, laid out as `tools/tz/gen.py` lays one
     /// out: its offsets +1h and +2h, EU's rule -- daylight time from the
     /// last Sunday of March at 02:00 to the last of October at 03:00 --

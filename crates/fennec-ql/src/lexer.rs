@@ -447,9 +447,44 @@ pub(crate) type Listed = ();
 /// (`parser::parse_one_listing`). Natively alone.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn tokenize_kept(src: &str) -> Result<(Vec<Token>, Kept)> {
+    countable(src.len())?;
     let mut kept = Kept::default();
     let toks = lex_with(src, true, false, Some(&mut kept), None)?;
     Ok((toks, kept))
+}
+
+/// The longest text a `put` or an `insert` is read in with its lists kept
+/// as written ([`Kept`]), 8 GiB. A list's slot counts its numbers in its low
+/// 32 bits and its place among the lists in the high 32, and a number and
+/// what parts it from the next take a byte each at least, a list's brackets
+/// two: 2^32 numbers in a list, or 2^32 + 1 lists, which would carry into
+/// the other half, need a longer text. Refused naming it, as a limit is,
+/// never a count carried: no body a server takes comes near it, and asked
+/// once a text it costs a `put` a compare.
+#[cfg(not(target_arch = "wasm32"))]
+pub const KEPT_TEXT: u64 = 1 << 33;
+
+/// A text of `len` bytes, read with its lists kept as written, or the
+/// limit it is past ([`KEPT_TEXT`]). The refusal is made out of line: its
+/// `format!` in line laid out `parse_one_listing` anew, `num::parse_i64` no
+/// longer inlined into it.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn countable(len: usize) -> Result<()> {
+    if len as u64 > KEPT_TEXT {
+        return Err(past_kept(len));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+fn past_kept(len: usize) -> Error {
+    Error::Query(format!(
+        "a put or an insert is at most {KEPT_TEXT} bytes (8 GiB), its lists counted in 32 bits: \
+         this one is {len}"
+    ))
 }
 
 /// The numbers of the lists a text read into vectors, as written, in one
@@ -2409,6 +2444,26 @@ mod tests {
             })
             .collect();
         assert_eq!(idents, vec!["get", "docs", "limit"]);
+    }
+
+    /// A `put`'s text is read with its lists kept to 8 GiB, a list's
+    /// numbers and its place among the lists counted in 32 bits each, which
+    /// no shorter text can carry past; one byte more is refused naming the
+    /// bound, where a list of 2^32 numbers carried into its place, and the
+    /// 2^32 + 1st list's place out of the word. Driven where it is decided,
+    /// as no test makes a text of 8 GiB.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_put_s_text_is_counted_to_8_gib_and_refused_past() {
+        assert_eq!(KEPT_TEXT, 8 << 30);
+        assert!(countable(KEPT_TEXT as usize).is_ok());
+        let past = countable(KEPT_TEXT as usize + 1).unwrap_err().to_string();
+        assert!(
+            past.contains("a put or an insert is at most 8589934592 bytes (8 GiB)")
+                && past.contains("this one is 8589934593"),
+            "{past}"
+        );
+        assert!(tokenize_kept("put t [1, 2.5]").is_ok());
     }
 
     /// Each place the lexer steps to is past what a test found there, at
