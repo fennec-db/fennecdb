@@ -512,12 +512,14 @@ fn caught_up(standby: u16, primary: u16) -> u64 {
     want
 }
 
-/// Waits for a comparison at `seq` to end: its result.
+/// Waits for a comparison at `seq`, or past it, to end: its result. Past
+/// it, where the primary wrote its directory again on its own, the
+/// comparison still covers every change up to `seq`.
 fn compared_at(standby: &Running, seq: u64) -> String {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some((s, r)) = compared(standby.port) {
-            if s == seq {
+            if s >= seq {
                 return r;
             }
         }
@@ -646,7 +648,8 @@ fn a_standby_router_whose_directory_changed_underneath_says_so() {
         .find(|l| l.contains("error: this replica differs"))
         .unwrap()
         .to_string();
-    assert!(line.contains(&format!("at change {at}:")), "{line}");
+    let named = number_after(&line, "at change ");
+    assert!(named.is_some_and(|c| c >= at), "{line}");
     assert!(line.contains("\"nodes\": 1 rows, digest "), "{line}");
     assert!(line.contains(" there, 1 rows, digest "), "{line}");
     assert!(!line.contains("\"tenants\""), "{line}");
