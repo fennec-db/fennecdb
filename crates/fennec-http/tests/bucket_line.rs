@@ -932,3 +932,72 @@ fn an_image_sent_again_takes_a_key_of_its_own() {
     let (at, rows) = restored(&line, Target::End, "big").unwrap();
     assert_eq!((at, rows), (src.at(), vec![1]));
 }
+
+/// A restore goes on: the line restored as it stands, then only the
+/// segments put since fetched and applied to the same file before it is
+/// finished -- a server taking a line from a live holder restores before
+/// it asks, and applies the rest after the handover. Each object let go of
+/// once applied; a segment beginning past the change wanted is a gap,
+/// refused, the restore left as it stood.
+#[test]
+fn a_restore_goes_on_with_the_segments_put_since() {
+    use fennec_http::archive::Archive;
+    for sealed in [false, true] {
+        let m = MemObjects::new();
+        let k = sealed.then(key);
+        let line = line_of(m.client(), k.clone());
+        m.put_raw(&Name::Claim(1).key(), b"");
+        let mut src = Source::new();
+        src.run("create collection notes (n int)");
+        let mut w = writer(&line, 1, 0, 0, &src, true);
+        for n in 1..=3 {
+            put(&mut w, &mut src, &format!("put notes {{n: {n}}}"), now_ms());
+        }
+        let d = dir("goes-on");
+        let (scratch, out) = (d.join("scratch"), d.join("restored.fennec"));
+        let view = read::View::read(&line).unwrap();
+        let sel = read::select(&line, &view, Target::End).unwrap();
+        read::fetch(&line, &sel, &scratch).unwrap();
+        let a = Archive::with_key(&scratch, k.clone()).unwrap();
+        let mut r = a
+            .restore_begun(&out, a.plan(Target::End).unwrap(), true)
+            .unwrap();
+        assert_eq!(r.at(), src.at());
+        // The image and the writes let go of; `began` and the history,
+        // a few bytes each, kept.
+        let left: Vec<String> = std::fs::read_dir(&scratch)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("image-") || n.starts_with("writes-"))
+            .collect();
+        assert!(left.is_empty(), "{sealed}: {left:?} kept");
+        // The holder goes on meanwhile.
+        for n in 4..=5 {
+            put(&mut w, &mut src, &format!("put notes {{n: {n}}}"), now_ms());
+        }
+        let since = |from: u64| {
+            let sel = read::select(&line, &read::View::read(&line).unwrap(), Target::End).unwrap();
+            read::Selected {
+                image: None,
+                writes: sel.writes.into_iter().filter(|p| p.first >= from).collect(),
+                history: None,
+                began: None,
+            }
+        };
+        // One put past a gap: refused, the restore as it stood.
+        let gap = since(r.at() + 2);
+        read::fetch(&line, &gap, &scratch).unwrap();
+        let e = a.restore_on(&mut r, None, true).unwrap_err().to_string();
+        assert!(e.contains(&format!("{}", r.at() + 1)), "{sealed}: {e}");
+        assert_eq!(r.at(), src.at() - 2);
+        read::fetch(&line, &since(r.at() + 1), &scratch).unwrap();
+        a.restore_on(&mut r, None, true).unwrap();
+        assert_eq!(r.at(), src.at());
+        let restored = r.finish().unwrap();
+        assert_eq!(restored.seq, src.at());
+        let db = fennec_core::fs::open(&out).unwrap();
+        assert_eq!(db.collection("notes").unwrap().store.len(), 5, "{sealed}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
