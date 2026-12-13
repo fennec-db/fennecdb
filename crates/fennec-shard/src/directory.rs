@@ -2803,4 +2803,35 @@ mod tests {
         d.remove_node("n1").unwrap();
         assert!(d.nodes().is_empty());
     }
+
+    /// A standby router's comparison holds every collection its directory
+    /// holds -- the digest walks a file's by name, one made on demand
+    /// (`hook_sets`) too -- and the design file, saying what that is for a
+    /// router (`docs/design/replication.md`, *A router's directory*), names
+    /// each: a collection the directory gains is named there with it.
+    #[test]
+    fn the_design_names_every_collection_a_directory_compares() {
+        const DESIGN: &str = include_str!("../../../docs/design/replication.md");
+        let said = DESIGN
+            .split_once("What it holds for a router is its file")
+            .and_then(|(_, rest)| rest.split("\n\n").next())
+            .expect("replication.md says what a router's comparison holds");
+        let mut d = Directory::in_memory();
+        let set = HookSet {
+            names: vec!["paid".into()],
+            version: "0123456789abcdef".into(),
+            behind: Vec::new(),
+        };
+        d.set_hook_set("acme", Some(&set)).unwrap();
+        let db = read(&d.db);
+        let compared: Vec<String> = db.digest().unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(compared, db.collection_names());
+        assert!(compared.iter().any(|n| n == "hook_sets"), "{compared:?}");
+        for name in &compared {
+            assert!(
+                said.contains(&format!("`{name}`")),
+                "replication.md leaves `{name}` out of what a router's comparison holds"
+            );
+        }
+    }
 }

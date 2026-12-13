@@ -9,9 +9,8 @@
 #![deny(unsafe_code)]
 
 use fennec_core::prelude::*;
-use fennec_http::replication::{self, Follower, Replication};
+use fennec_http::replication::{self, compare, Follower, Replication};
 use fennec_http::tenants::{Refused, Tenants};
-use fennec_server::compare;
 use fennec_server::durability::{self, SyncPolicy};
 use fennec_server::exit::{self, Code};
 use std::io::{IsTerminal, Read, Write};
@@ -1614,15 +1613,8 @@ fn main() {
                 f.start("fennec-replica".into())
                     .map_err(|e| format!("could not start the replica thread: {e}"))?;
                 fennec_http::log!("following: {url}");
-                if !compare_every.is_zero() {
-                    f.comparing();
-                }
-                let one = Arc::clone(&f);
-                compare::start(
-                    compare_every,
-                    Box::new(move || vec![(String::new(), Arc::clone(&one))]),
-                )
-                .map_err(|e| format!("could not start the comparisons' thread: {e}"))?;
+                compare::start_one(compare_every, &f)
+                    .map_err(|e| format!("could not start the comparisons' thread: {e}"))?;
                 Some(f)
             }
         };

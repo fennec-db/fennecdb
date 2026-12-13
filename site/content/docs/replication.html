@@ -302,6 +302,10 @@ fennec_replica_comparisons_mismatched_total 0</pre>
     in <code>/t/&lt;tenant&gt;/_replication/status</code>, and the counts
     summed across them as <code>fennec_copies_comparisons_total</code>,
     <code>_skipped_total</code> and <code>_mismatched_total</code>.</li>
+  <li><b>A standby router.</b> <code>fennec-shard --replica-of</code>
+    compares its directory with its primary router's the same way, with the
+    same flag, counters and status
+    (<a href="sharding-failover.html#standby-router">A standby router</a>).</li>
 </ul>
 
 <h2 id="read-your-writes">Reading your own writes</h2>

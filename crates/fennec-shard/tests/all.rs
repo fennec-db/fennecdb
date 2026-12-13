@@ -18,6 +18,10 @@ mod hooks;
 mod leases;
 mod listen;
 mod no_thread;
+// fennec-server's stand-in for a 0.2.0 primary, which a standby router's
+// comparison meets as a file's replica's does.
+#[path = "../../fennec-server/tests/older.rs"]
+mod older;
 mod openapi;
 mod region_leases;
 mod regions;

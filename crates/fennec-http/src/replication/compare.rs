@@ -18,15 +18,18 @@
 //! other 404 is asked again a period on.
 //!
 //! A node's copies of its tenants go through the same follower, compared
-//! one after another a round.
+//! one after another a round, and so does a standby router's directory
+//! (`fennec-shard --replica-of`): here, in the crate both binaries link,
+//! rather than in `fennec-server`, which the router cannot reach. Its rule
+//! is `crates/fennec-server/CLAUDE.md`'s.
 //!
 //! Every step is kept out of line (`#[inline(never)]`): an hourly path,
 //! which inlined into the thread's closure took 7.5 KB more of the
 //! server's text (arm64).
 
+use super::{parse_lineage, peer_words, Compared, Follower, Outcome, Stood};
 use fennec_core::json::parse;
 use fennec_core::value::Value;
-use fennec_http::replication::{parse_lineage, peer_words, Compared, Follower, Outcome, Stood};
 use std::fmt::Write as _;
 use std::io;
 use std::sync::Arc;
@@ -39,9 +42,10 @@ pub const DEFAULT_EVERY: Duration = Duration::from_secs(3600);
 const NAMED: usize = 20;
 
 /// 0.2.0's answer to `/_replication/digest`, a path under `/_replication`
-/// it does not know, on a file and a tenant alike (its tenant's path is
-/// stripped): the one 404 that says the primary is older than the route. A
-/// node's 404 for a tenant it does not hold yet is asked again.
+/// it does not know, on a file, a tenant (its tenant's path is stripped)
+/// and a router's directory alike, each through the same
+/// `replication::handle`: the one 404 that says the primary is older than
+/// the route. A node's 404 for a tenant it does not hold yet is asked again.
 const OLDER: &[u8] = b"{\"error\":\"path `/_replication/digest`\"}";
 
 /// The longest a round waits for a copy behind its primary to reach the
@@ -50,8 +54,23 @@ const OLDER: &[u8] = b"{\"error\":\"path `/_replication/digest`\"}";
 const REACH: Duration = Duration::from_secs(300);
 
 /// The followers a round compares, each named for its lines: a file's
-/// replica's, unnamed, or a node's copies, by tenant.
+/// replica's or a standby router's directory's, unnamed, or a node's
+/// copies, by tenant.
 pub type Followers = Box<dyn Fn() -> Vec<(String, Arc<Follower>)> + Send>;
+
+/// Starts the comparisons of one copy, `f`'s -- a file's replica's, a
+/// standby router's directory's -- every `every`, marking it compared for
+/// its scrape; none at 0. The one start both binaries make for one copy.
+pub fn start_one(every: Duration, f: &Arc<Follower>) -> io::Result<()> {
+    if !every.is_zero() {
+        f.comparing();
+    }
+    let one = Arc::clone(f);
+    start(
+        every,
+        Box::new(move || vec![(String::new(), Arc::clone(&one))]),
+    )
+}
 
 /// Starts the comparisons on a thread of their own, a round every
 /// `every`, each copy waited for a period at most, and `REACH`; none at 0.
@@ -115,7 +134,7 @@ pub fn once(
     let (status, body) = match ask() {
         Ok(a) => a,
         Err(e) => {
-            fennec_http::log!("{of}replica compare: could not ask {primary} for its digest: {e}");
+            crate::log!("{of}replica compare: could not ask {primary} for its digest: {e}");
             return None;
         }
     };
@@ -123,7 +142,7 @@ pub fn once(
         200 => match read(&body) {
             Ok(a) => a,
             Err(why) => {
-                fennec_http::log!(
+                crate::log!(
                     "{of}replica compare: {primary}'s digest does not read: {why}: {}",
                     peer_words(&body)
                 );
@@ -131,7 +150,7 @@ pub fn once(
             }
         },
         404 if body == OLDER => {
-            fennec_http::log!(
+            crate::log!(
                 "{of}replica compare: {primary} answers no digest (404: older than this \
                  replica, 0.2.0 among them): this copy is compared with it no more until \
                  this server restarts"
@@ -139,19 +158,19 @@ pub fn once(
             return Some(told(f, 0, Outcome::Unanswered));
         }
         s => {
-            fennec_http::log!(
+            crate::log!(
                 "{of}replica compare: {primary} answered {s}: {}",
                 peer_words(&body)
             );
             return None;
         }
     };
-    if theirs.version != i64::from(fennec_http::digest::VERSION) {
-        fennec_http::log!(
+    if theirs.version != i64::from(crate::digest::VERSION) {
+        crate::log!(
             "{of}replica compare: {primary} hashes a row by version {} and this replica by {}: \
              not compared",
             theirs.version,
-            fennec_http::digest::VERSION
+            crate::digest::VERSION
         );
         return Some(told(f, theirs.seq, Outcome::Skipped));
     }
@@ -168,7 +187,7 @@ pub fn once(
     let ours: Vec<(String, u64, u64)> = match pin.digest() {
         Ok(d) => d.into_iter().map(|(n, d)| (n, d.rows, d.sum)).collect(),
         Err(e) => {
-            fennec_http::log!(
+            crate::log!(
                 "{of}replica compare: this copy does not read at change {}: {e}",
                 theirs.seq
             );
@@ -182,7 +201,7 @@ pub fn once(
     }
     let (rows_p, sum_p) = whole(&theirs.collections);
     let (rows_r, sum_r) = whole(&ours);
-    fennec_http::log!(
+    crate::log!(
         "{of}error: this replica differs from its primary {primary} at change {}: the primary \
          holds {rows_p} rows, digest {sum_p:016x}, this replica {rows_r} rows, digest \
          {sum_r:016x}; {line}. Nothing is repaired: re-seed this replica from its primary",
@@ -261,7 +280,7 @@ fn differences(theirs: &[(String, u64, u64)], ours: &[(String, u64, u64)]) -> St
     out
 }
 
-/// A primary's answer read (`fennec_http::digest`'s JSON).
+/// A primary's answer read (`crate::digest`'s JSON).
 #[inline(never)]
 fn read(body: &[u8]) -> Result<Answer, String> {
     let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
@@ -312,8 +331,8 @@ fn read(body: &[u8]) -> Result<Answer, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::replication::comparisons;
     use fennec_core::prelude::Database;
-    use fennec_http::replication::comparisons;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::RwLock;
 
@@ -346,7 +365,7 @@ mod tests {
     }
 
     /// The answer a primary holding what `db` holds gives at `seq`, as
-    /// `fennec_http::digest` writes it, `change` made to its rows' sums.
+    /// `crate::digest` writes it, `change` made to its rows' sums.
     fn answer(db: &RwLock<Database>, seq: u64, change: impl Fn(&str, u64) -> u64) -> Vec<u8> {
         let g = db.read().unwrap();
         let mut out = format!(r#"{{"version":1,"lineage":null,"seq":{seq},"collections":{{"#);
