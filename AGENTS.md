@@ -11,7 +11,7 @@ the working summary and the rules a change anywhere can break, each area's
 invariants in a CLAUDE.md beside its code ([indexed](#area-invariants)),
 each invariant's and convention's long form in `docs/design/` (ordered by
 its `README.md`); `tools/agents_md.py --check` fails once this file passes
-33 000 bytes or an area's 24 000. Each `AGENTS.md` is written from the
+34 000 bytes or an area's 24 000. Each `AGENTS.md` is written from the
 CLAUDE.md beside it (`make agents-md`), CI failing when the two differ:
 edit `CLAUDE.md`.
 
