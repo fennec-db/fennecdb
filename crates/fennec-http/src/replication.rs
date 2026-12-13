@@ -4274,6 +4274,12 @@ impl Follower {
         }
     }
 
+    /// A session with the primary: its I/O -- the dial, the request and
+    /// each message read -- around the steps that take each message in the
+    /// order it comes ([`Self::took_hello`], [`Self::took_image`],
+    /// [`Self::took_writes`], [`Self::took_alive`]), on the system's
+    /// clocks. The halt is looked at here between messages, and by the
+    /// image's step as it arrives and once it is loaded.
     #[deny(clippy::arithmetic_side_effects)]
     fn session(&self, force_image: &mut bool) -> io::Result<()> {
         let (since, history) = {
@@ -4305,103 +4311,17 @@ impl Follower {
         let mut stream = self
             .upstream
             .request(s, since, history, *force_image, reading, stop)?;
-        let Message::Hello {
-            image,
-            seq,
-            durable,
-            time_ms,
-            lineage,
-        } = stream.receive()?
-        else {
-            return Err(io::Error::other("the primary did not say hello"));
-        };
-        // Read as it came, the first message of its connection: behind no
-        // write, the clocks are set side by side by it -- read after an
-        // image, its load taken for their difference, a copy 30 s behind
-        // as it caught up read 0.
-        let heard = now_ms();
-        let expected = *lock(&self.expect);
-        if let Some(want) = expected {
-            let theirs = lineage.first().map(|&(id, _)| (id >> 32) as u32);
-            if theirs != Some(want) {
-                self.refused.store(true, Ordering::SeqCst);
-                if let Some(hello) = lock(&self.hello).as_ref() {
-                    hello(Said::Refused { expected: want });
-                }
-                return Err(io::Error::other(format!(
-                    "the primary is of lineage {}, not {}: another tenant of the name, which \
-                     this copy takes nothing from",
-                    theirs.map_or("none".into(), lineage_text),
-                    lineage_text(want)
-                )));
-            }
-        }
-        if image {
+        let greeted = self.took_hello(stream.receive()?, since, &SystemClocks)?;
+        // The last write the copy holds: an image's, or where it stood. A
+        // keep-alive saying the disk is no further finds it current.
+        let mut held = greeted.seq;
+        if greeted.image {
             let Message::Image(len) = stream.receive()? else {
                 return Err(io::Error::other("the primary promised an image"));
             };
-            // Where the image goes and how the copy holds its documents,
-            // asked under the read lock, let go before a byte of it comes.
-            let (side, mapped) = {
-                let g = self.db.read().unwrap_or_else(|e| e.into_inner());
-                (g.image_side(), g.is_mapped())
-            };
-            // Written into the file beside the copy's as it comes, checked
-            // as it streams, with no lock held: reads, and the copy's own
-            // upkeep, go on meanwhile ([`arrived`]).
-            let image = arrived(&mut stream.r, len, &lineage, side)?;
-            // A halt is looked at as the image has arrived and once it is
-            // loaded ([`Self::halted`]): what is left to wait for once the
-            // copy changes is the adoption, the file's rename.
-            if self.halted("an image arrived") {
+            if !self.took_image(greeted, &mut stream.r, len, force_image, &SystemClocks)? {
                 return Ok(());
             }
-            #[cfg(test)]
-            std::thread::sleep(*lock(&self.image_held));
-            // Loaded before the lock is taken: reads go on meanwhile.
-            let fresh = loaded(image, mapped, seq)?;
-            if self.halted("an image loaded") {
-                return Ok(());
-            }
-            let _changing = Changing(&self.db, "adopted its primary's image");
-            let mut g = crate::held::write(&self.db);
-            fresh.adopt_by(&mut g).map_err(io::Error::other)?;
-            g.follow(lineage).map_err(io::Error::other)?;
-            if let Some(feed) = &self.feed {
-                // The image's history, which `follow` appends no record
-                // for where it is the one the image held.
-                feed.set_lineage(&g.history().lineage);
-                feed.start(g.change_seq());
-            }
-            // One an image taken, each its head and its bytes read: 2^64 of
-            // them never come.
-            #[allow(clippy::arithmetic_side_effects)]
-            {
-                lock(&self.state).images += 1;
-            }
-            *force_image = false;
-        } else {
-            let _changing = Changing(&self.db, "took its primary's history");
-            let mut g = crate::held::write(&self.db);
-            if g.change_seq() != since {
-                return Err(io::Error::other("the replica moved while it connected"));
-            }
-            g.follow(lineage).map_err(io::Error::other)?;
-        }
-        // The last write the copy holds: an image's, or where it stood. A
-        // keep-alive saying the disk is no further finds it current.
-        let mut held = seq;
-        {
-            let mut st = lock(&self.state);
-            st.connected = true;
-            st.primary_durable = durable;
-            st.contact = Some(Instant::now());
-            st.error = None;
-            st.lag
-                .connected(heard, time_ms, now_ms(), durable, held, image);
-        }
-        if let Some(hello) = lock(&self.hello).as_ref() {
-            hello(Said::Taken);
         }
 
         loop {
@@ -4433,96 +4353,304 @@ impl Follower {
                     times,
                     records,
                 } => {
-                    // The apply's own panic is caught below, the engine
-                    // having put back or failed what it held; one past it --
-                    // the times, the flush, the fsync -- fails the copy.
-                    let _changing = Changing(&self.db, "landed its primary's writes");
-                    let mut g = crate::held::write(&self.db);
-                    // The copy's change counter is never `u64::MAX`: an open
-                    // refuses it, and a write that would leave it there
-                    // (`engine::numbered`).
-                    #[allow(clippy::arithmetic_side_effects)]
-                    if first != g.change_seq() + 1 {
-                        *force_image = true;
-                        return Err(io::Error::other(format!(
-                            "the primary sent write {first}, the replica is at {}",
-                            g.change_seq()
-                        )));
-                    }
-                    // A panic applying them is caught here, the lock held: the
-                    // engine put back the records not landed, or failed the
-                    // database where one reached the sink. Let through, it
-                    // ended the follower's thread with nothing in the log --
-                    // the copy serving what it held, taking nothing more,
-                    // and a promotion's halt waiting for a thread gone.
-                    let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.land(&mut g, first, &records)
-                    }));
-                    // Each record that landed, the times its primary appended
-                    // it at, before the lock goes and before the flush makes
-                    // it sendable: entered in this server's feed, it was
-                    // stamped with this clock as it was applied, and a copy
-                    // of this one, its `/_changes` and an archive cut from it
-                    // read each write a replication lag late -- a restore to
-                    // a moment leaving out writes the primary had answered.
-                    // Counted from the message's own records, a `writes_in`
-                    // each, this read a third caller of it, which had the
-                    // release build's LTO stop inlining it into
-                    // `Feed::push`: a call more on every write a primary
-                    // makes. The apply's count of records it landed needs
-                    // none.
-                    if let Some(feed) = &self.feed {
-                        let landed = match &applied {
-                            Ok(Ok(n)) => Some(*n),
-                            _ => None,
-                        };
-                        feed.sent_times(first, landed, &times);
-                    }
-                    let failed = match applied {
-                        Ok(Ok(_)) => None,
-                        Ok(Err(e)) => Some(e.to_string()),
-                        Err(p) => Some(format!("a panic: {}", crate::schedule::panic_words(&*p))),
-                    };
-                    if let Some(e) = failed {
-                        *force_image = true;
-                        return Err(io::Error::other(format!("could not apply a write: {e}")));
-                    }
-                    let at = g.change_seq();
-                    let durable = if self.sync_each {
-                        g.flush().map_err(io::Error::other)?
-                    } else {
-                        None
-                    };
-                    drop(g);
-                    // The fsync runs without the lock, as a primary's does.
-                    if let Some(durable) = durable {
-                        if let Err(e) = durable() {
-                            self.db.write().unwrap_or_else(|p| p.into_inner()).fail(&e);
-                            return Err(io::Error::other(e.to_string()));
-                        }
-                    }
-                    held = at;
-                    let mut st = lock(&self.state);
-                    st.primary_durable = st.primary_durable.max(at);
-                    st.contact = Some(Instant::now());
-                    // Read off the writes as they became readable here: a
-                    // clock's read a message, beside its apply. Never the
-                    // clocks' difference: a backlog that lasts would be.
-                    if let Some(newest) = times.iter().copied().max() {
-                        st.lag.wrote(now_ms(), newest, at);
-                    }
+                    held = self.took_writes(first, &times, &records, force_image, &SystemClocks)?;
                 }
                 Message::Alive { durable, time_ms } => {
-                    let waited = listening.elapsed();
-                    let mut st = lock(&self.state);
-                    st.primary_durable = durable;
-                    st.contact = Some(Instant::now());
-                    st.lag.alive(now_ms(), time_ms, durable, held, waited);
+                    self.took_alive(durable, time_ms, held, listening, &SystemClocks);
                 }
                 Message::End(why) => return Err(io::Error::other(why)),
                 _ => return Err(io::Error::other("the primary sent a message it should not")),
             }
         }
+    }
+
+    /// A primary's hello taken, read at the moment `clocks` say: refused
+    /// where the primary is of another lineage than the copy was told it
+    /// follows ([`Self::expect_lineage`]); where it promises no image, the
+    /// copy -- standing where it stood at `since` as it asked -- follows
+    /// its history and is connected. Where it promises one,
+    /// [`Self::took_image`] takes it next. `Err` ends the session.
+    ///
+    /// A step of [`Self::session`], whose I/O and halts are the session's,
+    /// so that a simulation hands it messages of its own on clocks of its
+    /// own (`docs/design/replication.md`, *The follower's steps and the
+    /// stream's turn*).
+    #[doc(hidden)]
+    #[deny(clippy::arithmetic_side_effects)]
+    pub fn took_hello(
+        &self,
+        hello: Message,
+        since: u64,
+        clocks: &impl Clocks,
+    ) -> io::Result<Greeted> {
+        let Message::Hello {
+            image,
+            seq,
+            durable,
+            time_ms,
+            lineage,
+        } = hello
+        else {
+            return Err(io::Error::other("the primary did not say hello"));
+        };
+        // Read as it came, the first message of its connection: behind no
+        // write, the clocks are set side by side by it -- read after an
+        // image, its load taken for their difference, a copy 30 s behind
+        // as it caught up read 0.
+        let heard = clocks.at_ms();
+        let expected = *lock(&self.expect);
+        if let Some(want) = expected {
+            let theirs = lineage.first().map(|&(id, _)| (id >> 32) as u32);
+            if theirs != Some(want) {
+                self.refused.store(true, Ordering::SeqCst);
+                if let Some(hello) = lock(&self.hello).as_ref() {
+                    hello(Said::Refused { expected: want });
+                }
+                return Err(io::Error::other(format!(
+                    "the primary is of lineage {}, not {}: another tenant of the name, which \
+                     this copy takes nothing from",
+                    theirs.map_or("none".into(), lineage_text),
+                    lineage_text(want)
+                )));
+            }
+        }
+        let mut greeted = Greeted {
+            image,
+            seq,
+            durable,
+            time_ms,
+            heard,
+            lineage,
+        };
+        if !image {
+            {
+                let _changing = Changing(&self.db, "took its primary's history");
+                let mut g = crate::held::write(&self.db);
+                if g.change_seq() != since {
+                    return Err(io::Error::other("the replica moved while it connected"));
+                }
+                // The copy's from here: a hello promising no image is
+                // taken whole by this step.
+                g.follow(std::mem::take(&mut greeted.lineage))
+                    .map_err(io::Error::other)?;
+            }
+            self.connected(&greeted, clocks);
+        }
+        Ok(greeted)
+    }
+
+    /// The image `greeted` promised, its `len` bytes read off `r`, taken:
+    /// written into the file beside the copy's as it comes and checked as
+    /// it streams ([`arrived`]), loaded, then adopted -- the copy following
+    /// the primary's history and this server's feed started on it -- and
+    /// the copy connected at the moment `clocks` say once it is. A halt is
+    /// looked at as the image has arrived and once it is loaded
+    /// ([`Self::halted`]): `false` where one came, the copy holding what it
+    /// held. `Err` ends the session.
+    ///
+    /// A step of [`Self::session`], as [`Self::took_hello`] is.
+    #[doc(hidden)]
+    #[deny(clippy::arithmetic_side_effects)]
+    pub fn took_image(
+        &self,
+        mut greeted: Greeted,
+        r: &mut dyn Read,
+        len: u64,
+        force_image: &mut bool,
+        clocks: &impl Clocks,
+    ) -> io::Result<bool> {
+        // Where the image goes and how the copy holds its documents,
+        // asked under the read lock, let go before a byte of it comes.
+        let (side, mapped) = {
+            let g = self.db.read().unwrap_or_else(|e| e.into_inner());
+            (g.image_side(), g.is_mapped())
+        };
+        // Written into the file beside the copy's as it comes, checked
+        // as it streams, with no lock held: reads, and the copy's own
+        // upkeep, go on meanwhile ([`arrived`]).
+        let image = arrived(r, len, &greeted.lineage, side)?;
+        // A halt is looked at as the image has arrived and once it is
+        // loaded ([`Self::halted`]): what is left to wait for once the
+        // copy changes is the adoption, the file's rename.
+        if self.halted("an image arrived") {
+            return Ok(false);
+        }
+        #[cfg(test)]
+        std::thread::sleep(*lock(&self.image_held));
+        // Loaded before the lock is taken: reads go on meanwhile.
+        let fresh = loaded(image, mapped, greeted.seq)?;
+        if self.halted("an image loaded") {
+            return Ok(false);
+        }
+        {
+            let _changing = Changing(&self.db, "adopted its primary's image");
+            let mut g = crate::held::write(&self.db);
+            fresh.adopt_by(&mut g).map_err(io::Error::other)?;
+            g.follow(std::mem::take(&mut greeted.lineage))
+                .map_err(io::Error::other)?;
+            if let Some(feed) = &self.feed {
+                // The image's history, which `follow` appends no record
+                // for where it is the one the image held.
+                feed.set_lineage(&g.history().lineage);
+                feed.start(g.change_seq());
+            }
+            // One an image taken, each its head and its bytes read: 2^64 of
+            // them never come.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                lock(&self.state).images += 1;
+            }
+            *force_image = false;
+        }
+        self.connected(&greeted, clocks);
+        Ok(true)
+    }
+
+    /// The copy holding a prefix of its primary's history -- its image
+    /// adopted, or its place in that history found -- at the moment
+    /// `clocks` say: connected in its status, its lag set by the hello
+    /// ([`Lag::connected`]), and the hello's callback told.
+    #[deny(clippy::arithmetic_side_effects)]
+    fn connected(&self, greeted: &Greeted, clocks: &impl Clocks) {
+        {
+            let mut st = lock(&self.state);
+            st.connected = true;
+            st.primary_durable = greeted.durable;
+            st.contact = Some(clocks.moment());
+            st.error = None;
+            st.lag.connected(
+                greeted.heard,
+                greeted.time_ms,
+                clocks.at_ms(),
+                greeted.durable,
+                greeted.seq,
+                greeted.image,
+            );
+        }
+        if let Some(hello) = lock(&self.hello).as_ref() {
+            hello(Said::Taken);
+        }
+    }
+
+    /// A `W` message taken: its `records`, the first of their writes
+    /// numbered `first`, each appended at its primary at the time `times`
+    /// holds for it, landed on the copy under the write lock
+    /// ([`Self::land`], a waiting comparison's pin among them), the times
+    /// handed to this server's feed ([`Feed::sent_times`]), flushed and
+    /// synced where each message is (`sync_each`, `--sync always`), and
+    /// the copy's lag read off them at the moment `clocks` say once they
+    /// are ([`Lag::wrote`]). The change the copy holds after them; `Err`
+    /// ends the session, `force_image` set where the next must ask for an
+    /// image.
+    ///
+    /// A step of [`Self::session`], as [`Self::took_hello`] is.
+    #[doc(hidden)]
+    #[deny(clippy::arithmetic_side_effects)]
+    pub fn took_writes(
+        &self,
+        first: u64,
+        times: &[u64],
+        records: &[u8],
+        force_image: &mut bool,
+        clocks: &impl Clocks,
+    ) -> io::Result<u64> {
+        // The apply's own panic is caught below, the engine having put back
+        // or failed what it held; one past it -- the times, the flush, the
+        // fsync -- fails the copy.
+        let _changing = Changing(&self.db, "landed its primary's writes");
+        let mut g = crate::held::write(&self.db);
+        // The copy's change counter is never `u64::MAX`: an open refuses
+        // it, and a write that would leave it there (`engine::numbered`).
+        #[allow(clippy::arithmetic_side_effects)]
+        if first != g.change_seq() + 1 {
+            *force_image = true;
+            return Err(io::Error::other(format!(
+                "the primary sent write {first}, the replica is at {}",
+                g.change_seq()
+            )));
+        }
+        // A panic applying them is caught here, the lock held: the engine
+        // put back the records not landed, or failed the database where one
+        // reached the sink. Let through, it ended the follower's thread
+        // with nothing in the log -- the copy serving what it held, taking
+        // nothing more, and a promotion's halt waiting for a thread gone.
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.land(&mut g, first, records)
+        }));
+        // Each record that landed, the times its primary appended it at,
+        // before the lock goes and before the flush makes it sendable:
+        // entered in this server's feed, it was stamped with this clock as
+        // it was applied, and a copy of this one, its `/_changes` and an
+        // archive cut from it read each write a replication lag late -- a
+        // restore to a moment leaving out writes the primary had answered.
+        // Counted from the message's own records, a `writes_in` each, this
+        // read a third caller of it, which had the release build's LTO
+        // stop inlining it into `Feed::push`: a call more on every write a
+        // primary makes. The apply's count of records it landed needs
+        // none.
+        if let Some(feed) = &self.feed {
+            let landed = match &applied {
+                Ok(Ok(n)) => Some(*n),
+                _ => None,
+            };
+            feed.sent_times(first, landed, times);
+        }
+        let failed = match applied {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(p) => Some(format!("a panic: {}", crate::schedule::panic_words(&*p))),
+        };
+        if let Some(e) = failed {
+            *force_image = true;
+            return Err(io::Error::other(format!("could not apply a write: {e}")));
+        }
+        let at = g.change_seq();
+        let durable = if self.sync_each {
+            g.flush().map_err(io::Error::other)?
+        } else {
+            None
+        };
+        drop(g);
+        // The fsync runs without the lock, as a primary's does.
+        if let Some(durable) = durable {
+            if let Err(e) = durable() {
+                self.db.write().unwrap_or_else(|p| p.into_inner()).fail(&e);
+                return Err(io::Error::other(e.to_string()));
+            }
+        }
+        let mut st = lock(&self.state);
+        st.primary_durable = st.primary_durable.max(at);
+        st.contact = Some(clocks.moment());
+        // Read off the writes as they became readable here: a clock's read
+        // a message, beside its apply. Never the clocks' difference: a
+        // backlog that lasts would be.
+        if let Some(newest) = times.iter().copied().max() {
+            st.lag.wrote(clocks.at_ms(), newest, at);
+        }
+        Ok(at)
+    }
+
+    /// A keep-alive taken: its primary's disk at `durable` as of its stamp
+    /// `time_ms`, the copy holding `held` and listening for it since
+    /// `listening`, every message before it read and applied -- read at
+    /// the moment `clocks` say ([`Lag::alive`]).
+    ///
+    /// A step of [`Self::session`], as [`Self::took_hello`] is.
+    #[doc(hidden)]
+    #[deny(clippy::arithmetic_side_effects)]
+    pub fn took_alive(
+        &self,
+        durable: u64,
+        time_ms: u64,
+        held: u64,
+        listening: Instant,
+        clocks: &impl Clocks,
+    ) {
+        let waited = clocks.moment().saturating_duration_since(listening);
+        let mut st = lock(&self.state);
+        st.primary_durable = durable;
+        st.contact = Some(clocks.moment());
+        st.lag.alive(clocks.at_ms(), time_ms, durable, held, waited);
     }
 
     /// Runs the follower on a thread of its own, named `name` -- and again
@@ -4660,6 +4788,27 @@ impl Follower {
         let st = lock(&self.state);
         st.lag.at(now_ms(), st.contact.map(|t| t.elapsed()))
     }
+}
+
+/// A primary's hello as a copy took it ([`Follower::took_hello`]): what
+/// its session goes on with, and the image it promised, which
+/// [`Follower::took_image`] takes.
+#[doc(hidden)]
+pub struct Greeted {
+    /// An image comes next.
+    pub image: bool,
+    /// The change the primary stands at: where the copy stood, or its
+    /// image's.
+    pub seq: u64,
+    /// The last write on the primary's disk.
+    durable: u64,
+    /// The primary's clock as it said hello.
+    time_ms: u64,
+    /// The copy's as it read the hello.
+    heard: u64,
+    /// The primary's history, which the copy follows once it holds its
+    /// image; taken by the step that follows it.
+    lineage: Vec<(u64, u64)>,
 }
 
 /// What a copy knew of its primary as it was promoted
