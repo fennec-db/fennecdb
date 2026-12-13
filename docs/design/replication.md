@@ -3482,6 +3482,33 @@ of twenty, once `late_delete_finds_nothing_needed` waited for the live
 generation's first renewal before its prune rather than assuming it, and
 twenty of twenty again with the review's fixes and their tests.
 
+**The shell's generations** (`bucket_line/follow.rs`, `fennec archive
+<primary> s3://…`). The archiver is a standby generation: its fence claims
+the line once the newest generation is over or its holder was silent 1.1
+leases, and it never asks a holder to hand over -- two archivers under
+`Restart=always`, each asking as it starts, would hand the line back and
+forth. Holding generation `g` from the line's end `E`, it puts `.start` at
+`E` on the line's history (the newest history of a generation before `g`)
+and asks the primary for its writes from `E`, an image where the line
+holds none; an image of a history that does not lead from `E` is refused,
+and the generation ended at once (`.end`), so the next start takes the
+line without waiting out a lease. What comes is put as a segment every
+second, never before the lease is seen held (`leased`, waiting at most
+1.1 leases for a late renewal); a segment that failed is put again first
+and the writes waiting cut to those after it (`trim`). Asked to hand over,
+it puts its last segment while its lease lasts and its `.end`, and its
+fence goes on watching the next claim, taking the line back where none
+comes; stopped, it puts its last segment and its `.end`. An image of the
+primary is taken on a stream beside, every `--image-every`, and
+`--keep`'s prune run after each. `fennec backup <primary> s3://…` puts its
+image under the newest generation that began, where its range holds the
+image's change and the image's history leads from the line's end; on a
+line no generation began, it claims one, puts the image, and ends it at the
+image's change at once. `fennec verify s3://…` fetches what a restore from
+the oldest image to the end reads, and the newest image beside it; `fennec
+prune s3://…` holds no lease. fennec-cli's `tests/bucket.rs` holds them
+against the stand-in S3 server.
+
 ## Change data capture
 
 **`/_changes` reads the writes on disk, documents and all** (`cdc.rs`,
