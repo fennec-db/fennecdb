@@ -1019,7 +1019,12 @@ fn hostile_bucket() {
     m.put_raw(&seg(5), &forged);
     let e = read::line_end(&line, &read::View::read(&line).unwrap()).unwrap_err();
     assert!(e.to_string().contains(one), "{e}");
-    refused(&m, &line, &format!("{}: is {large} bytes", seg(5)), "forged");
+    refused(
+        &m,
+        &line,
+        &format!("{}: is {large} bytes", seg(5)),
+        "forged",
+    );
 }
 
 /// An image sent again after a call that failed once its upload landed
@@ -1155,7 +1160,10 @@ fn a_restore_goes_on_with_the_segments_put_since() {
             .restore_on(&mut r, Some(end), true)
             .expect_err("a gap before the stop")
             .to_string();
-        assert!(e.contains(&format!("lacks change {}", end - 1)), "{sealed}: {e}");
+        assert!(
+            e.contains(&format!("lacks change {}", end - 1)),
+            "{sealed}: {e}"
+        );
         assert_eq!(r.at(), end - 2, "{sealed}");
         read::fetch(&line, &one(end - 1), &scratch).unwrap();
         let last = scratch.join(Name::Segment { first: end, gen: 1 }.local().unwrap());
