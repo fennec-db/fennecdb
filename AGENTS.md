@@ -516,6 +516,7 @@ Covers `crates/fennec-abi/`; the scenario file is `integrations/sync-scenarios.j
 *The native library and sync*
 - A replica's sync is a state machine; the network is the binding's.
 - Both sync runners are held to one scenario file.
+- A sync's event or action kind is drawn in the simulator.
 - A seed's parts wait in the replica's file and land in one block.
 
 ### `crates/fennec-ffi/CLAUDE.md`
@@ -588,6 +589,16 @@ Covers `crates/fennec-bench/`; its rules bind `tools/perf_gate.py`, `crates/fenn
 - A pull request is held to its base in instructions and heap bytes an op, and in I/O to the call.
 - Two builds' instruction counts
 - A binary a release ships is held to its budget
+
+### `crates/fennec-sim/CLAUDE.md`
+
+Covers `crates/fennec-sim/`; its cfg rule binds every `cfg(fennec_sim)` seam and each shipped crate's root too.
+
+*Simulation*
+- A seed is one run.
+- A failing seed is a bug, the code's or the oracle's, never a seed skipped.
+- `--cfg fennec_sim` never reaches a release.
+- Every run ends healed and settled.
 
 ## Conventions
 

@@ -35,6 +35,15 @@ file.](../../docs/design/native-and-sync.md#sync-scenarios)** A behaviour of
 either changes in `integrations/sync-scenarios.json` first;
 `make sync-scenarios-check` fails unless both ran every scenario.
 
+**[A sync's event or action kind is drawn in the
+simulator.](../../docs/design/simulation.md#the-sync-subject)**
+`crates/fennec-sim`'s sync subject feeds `Sync` its events -- answers, a
+stream's opening, bytes and end, timers, the network's signals, the app's
+writes; a token's with the simulator's tokens (wave 3) -- and performs every
+action it hands back, under faults: one it does not know fails its run. A
+new kind changes `integrations/sync-scenarios.json` first, then the
+simulator.
+
 **[A seed's parts wait in the replica's file and land in one
 block.](../../docs/design/native-and-sync.md#seeds-in-parts)** Each part
 but the last is a row of `_sync_seed`, kept in a block of its own as it
