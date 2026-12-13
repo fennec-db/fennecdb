@@ -2956,9 +2956,13 @@ and started again stopped, exit 1
 the database flushed as the syncer flushes, the fsync after the lock, so the
 stream sends what it holds; the archive waited for until it holds that
 change, up to `CATCH_UP` (4 s) from the shutdown's start, as the mirror's
-wait counts; its stop flag set and every stream it reads cut (`Cuts`: a
-stream opened as they are cut sees the flag under the same lock and is cut
-as it opens); its thread waited for up to `STOP_WAIT` (1 s) as its session
+wait counts; its stop flag set and every stream it reads cut, both its
+ends, the server's first (`Cuts`: a stream opened as they are cut sees the
+flag under the same lock and is cut as it opens). The server's end is what
+ends the read: on Windows a read waiting on a socket goes on waiting when
+that socket is shut, so with the archive's end cut alone CI's `windows
+(server)` job saw the thread outlive the shutdown's wait and a cut stream
+read on; the server's end shut alone passes every test on macOS. Its thread waited for up to `STOP_WAIT` (1 s) as its session
 syncs the segment, which the log says (`archive <dir>: stopped at change N,
 synced`). Under `--sync 60000` nothing reaches the disk before the
 shutdown, so nothing reaches the archive before it either:

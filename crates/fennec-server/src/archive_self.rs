@@ -111,22 +111,25 @@ fn pair_on(listener: TcpListener) -> io::Result<(TcpStream, TcpStream)> {
 /// flag beside them, so a stream opened as the shutdown cuts the others
 /// is cut as it is opened.
 struct Cuts {
-    open: Mutex<Vec<Arc<TcpStream>>>,
+    /// Each stream's two ends: the archive's, which its `Receiver` holds,
+    /// and a handle on the server's, which `serve_self` writes to.
+    open: Mutex<Vec<(Arc<TcpStream>, TcpStream)>>,
     stop: AtomicBool,
 }
 
 impl Cuts {
-    /// `rx`'s socket kept to be cut, those already let go of forgotten.
-    fn hold(&self, rx: &Receiver) {
+    /// `rx`'s socket and `theirs`, the server's end of it, kept to be cut;
+    /// those the archive let go of forgotten.
+    fn hold(&self, rx: &Receiver, theirs: TcpStream) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        open.retain(|s| Arc::strong_count(s) > 1);
-        let s = rx.handle();
+        open.retain(|(s, _)| Arc::strong_count(s) > 1);
+        let ends = (rx.handle(), theirs);
         // Under the lock the shutdown cuts under: either it sees this
-        // socket, or this sees its flag.
+        // stream, or this sees its flag.
         if self.stop.load(Ordering::SeqCst) {
-            let _ = s.shutdown(Shutdown::Both);
+            cut(&ends);
         }
-        open.push(s);
+        open.push(ends);
     }
 
     /// Stops the archive: its flag, then every stream it reads cut, so a
@@ -134,10 +137,21 @@ impl Cuts {
     fn stop(&self) {
         let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         self.stop.store(true, Ordering::SeqCst);
-        for s in open.iter() {
-            let _ = s.shutdown(Shutdown::Both);
+        for ends in open.iter() {
+            cut(ends);
         }
     }
+}
+
+/// Both ends of a stream shut: the server's first, whose end of the
+/// connection reaches the archive's read as the end of the stream on every
+/// system. On Windows a read waiting on a socket goes on waiting when that
+/// socket is shut (`SD_RECEIVE` changes nothing a waiting `recv` sees), so
+/// the archive's own end cut alone held its thread past the shutdown's
+/// wait there; on Linux and macOS it returns at once.
+fn cut((ours, theirs): &(Arc<TcpStream>, TcpStream)) {
+    let _ = theirs.shutdown(Shutdown::Both);
+    let _ = ours.shutdown(Shutdown::Both);
 }
 
 /// A stream of the server's own, as `asking` asks it: a pair, its server's
@@ -150,12 +164,13 @@ fn own_stream(
     asking: Asking,
 ) -> io::Result<Receiver> {
     let (theirs, ours) = pair()?;
+    let held = theirs.try_clone()?;
     let (db, feed) = (Arc::clone(db), Arc::clone(feed));
     std::thread::Builder::new()
         .name("fennec-archive-feed".into())
         .spawn(move || replication::serve_self(theirs, &db, &feed, asking))?;
     let rx = Receiver::of_own(ours)?;
-    cuts.hold(&rx);
+    cuts.hold(&rx, held);
     Ok(rx)
 }
 

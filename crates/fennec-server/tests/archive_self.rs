@@ -338,7 +338,8 @@ impl Live {
 struct Streams {
     live: Arc<Live>,
     opened: AtomicUsize,
-    writes: Mutex<Option<Arc<TcpStream>>>,
+    /// The writes' stream's two ends: the archive's and the server's.
+    writes: Mutex<Option<(Arc<TcpStream>, TcpStream)>>,
     held: Arc<AtomicBool>,
 }
 
@@ -355,11 +356,12 @@ impl Streams {
     fn open(&self, asking: Asking) -> std::io::Result<Receiver> {
         self.opened.fetch_add(1, Ordering::SeqCst);
         let (theirs, ours) = pair()?;
+        let server = theirs.try_clone()?;
         let (db, feed) = (Arc::clone(&self.live.db), Arc::clone(&self.live.feed));
         std::thread::spawn(move || replication::serve_self(theirs, &db, &feed, asking));
         if !asking.alone {
             let rx = Receiver::of_own(ours)?;
-            *self.writes.lock().unwrap() = Some(rx.handle());
+            *self.writes.lock().unwrap() = Some((rx.handle(), server));
             return Ok(rx);
         }
         // The image's bytes through a relay that passes none while held.
@@ -369,10 +371,13 @@ impl Streams {
         Receiver::of_own(out)
     }
 
-    /// Cuts the writes' stream the archive reads now.
+    /// Cuts the writes' stream the archive reads now: both its ends, as
+    /// the shutdown's `Cuts` does -- on Windows a read waiting on the
+    /// archive's end alone goes on waiting when that end is shut.
     fn cut(&self) {
-        if let Some(s) = self.writes.lock().unwrap().take() {
-            s.shutdown(Shutdown::Both).unwrap();
+        if let Some((ours, theirs)) = self.writes.lock().unwrap().take() {
+            let _ = theirs.shutdown(Shutdown::Both);
+            ours.shutdown(Shutdown::Both).unwrap();
         }
     }
 }
