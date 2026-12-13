@@ -329,6 +329,23 @@ server's user alone. Up to 0.2.0 files took the umask's mode, usually
 change it (<code>chmod 600 data.fennec</code>). On Windows a file takes its
 folder's access list, as it always did.</p>
 
+<p id="bucket-credentials">A bucket's credentials -- a server's archive in
+one, as the shell's -- come from the environment alone, never a flag, which
+<code>ps</code> shows: <code>AWS_ACCESS_KEY_ID</code> and
+<code>AWS_SECRET_ACCESS_KEY</code>, with <code>AWS_SESSION_TOKEN</code> where
+the pair is a session's; where neither half is set, on ECS and Fargate, the
+container's (<code>AWS_CONTAINER_CREDENTIALS_RELATIVE_URI</code> against the
+agent at <code>169.254.170.2</code>, or
+<code>AWS_CONTAINER_CREDENTIALS_FULL_URI</code> with
+<code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code>), asked within 5 s, its answer
+held to 16 KiB, and asked again five minutes before it expires; a request
+it cannot sign fails at once, the endpoint asked again no sooner than 10 s
+on. The secret and the token are held as every secret here is, never
+shown and wiped as they are let go of; a store's error is said by its code
+and message alone, never the request it echoes. EC2's instance metadata,
+profiles in <code>~/.aws</code> and web identity are not read
+(<a href="/docs/replication#bucket-credentials">In object storage</a>).</p>
+
 <h2 id="tls">HTTPS</h2>
 
 <p>Give the server a certificate chain and its private key and it serves HTTPS
