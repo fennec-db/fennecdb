@@ -727,7 +727,10 @@ fn frames_waiting(sealed: &mut (Frames, Vec<u8>), frame: usize) -> io::Result<Ve
 
 /// A batch's writes as a primary's stream sends them -- `times`, and
 /// their records one after another -- each record whole beside its time.
-pub(crate) fn batch_writes<'a>(times: &[u64], records: &'a [u8]) -> io::Result<Vec<(u64, &'a [u8])>> {
+pub(crate) fn batch_writes<'a>(
+    times: &[u64],
+    records: &'a [u8],
+) -> io::Result<Vec<(u64, &'a [u8])>> {
     let mut out = Vec::with_capacity(times.len());
     let mut pos = 0;
     for &time in times {
@@ -793,6 +796,10 @@ pub(crate) fn segment_whole(
     Ok(out)
 }
 
+/// [`segment_span`]'s answer: the last change and its time, where the last
+/// whole record ends, and how many records there are.
+pub(crate) type Span = (Option<(u64, u64)>, usize, usize);
+
 /// What a segment's plain bytes hold, as a restore reads them: the last
 /// change and the time it was appended at, none where it holds no write,
 /// and where its last whole record ends -- short of its length where a
@@ -800,10 +807,7 @@ pub(crate) fn segment_whole(
 /// line in a bucket holds each object it fetches to the changes its key
 /// and the next object's say before it is placed (`bucket_line::read`).
 /// Last, how many records it holds.
-pub(crate) fn segment_span(
-    plain: &[u8],
-    first: u64,
-) -> io::Result<(Option<(u64, u64)>, usize, usize)> {
+pub(crate) fn segment_span(plain: &[u8], first: u64) -> io::Result<Span> {
     let (list, end) = entries(plain, Damage::Judge)?;
     let mut last = None;
     let mut seq = first;
@@ -2591,7 +2595,12 @@ impl Archive {
     /// one, as far as they run unbroken -- each removed once applied with
     /// `let_go`. A segment beginning past the change wanted is a gap,
     /// refused, the restore left as it stood.
-    pub fn restore_on(&self, restoring: &mut Restoring, stop: Option<u64>, let_go: bool) -> io::Result<()> {
+    pub fn restore_on(
+        &self,
+        restoring: &mut Restoring,
+        stop: Option<u64>,
+        let_go: bool,
+    ) -> io::Result<()> {
         let mut want = restoring.r.seq + 1;
         let stop = stop.unwrap_or(u64::MAX);
         let segments = self.segments()?;

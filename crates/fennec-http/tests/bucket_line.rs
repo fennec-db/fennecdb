@@ -44,7 +44,10 @@ fn opts(host: &str) -> Options {
 }
 
 fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("fennec-bucket-line-{name}-{}", fennec_http::crypto::id_u64()));
+    let d = std::env::temp_dir().join(format!(
+        "fennec-bucket-line-{name}-{}",
+        fennec_http::crypto::id_u64()
+    ));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -102,13 +105,20 @@ impl Source {
 
 /// `line`'s writer of generation `gen` from `start`, an image of `src`
 /// put first where `image`.
-fn writer(line: &Arc<Line>, gen: u64, change: u64, time: u64, src: &Source, image: bool) -> LineWriter {
+fn writer(
+    line: &Arc<Line>,
+    gen: u64,
+    change: u64,
+    time: u64,
+    src: &Source,
+    image: bool,
+) -> LineWriter {
     let start = Start {
         change,
         time,
         history: src.db.history().current(),
     };
-    let mut w = LineWriter::begin(Arc::clone(line), gen, start, &src.db.history()).unwrap();
+    let mut w = LineWriter::begin(Arc::clone(line), gen, start, src.db.history()).unwrap();
     if image {
         put_image(&mut w, src);
     }
@@ -120,7 +130,9 @@ fn put_image(w: &mut LineWriter, src: &Source) -> String {
     let bytes = src.image();
     let key = w
         .images()
-        .image(src.at(), bytes.len() as u64, &mut |out| out.write_all(&bytes))
+        .image(src.at(), bytes.len() as u64, &mut |out| {
+            out.write_all(&bytes)
+        })
         .unwrap();
     w.imaged(src.at()).unwrap();
     key
@@ -231,7 +243,10 @@ fn slot_race() {
 fn stale_candidate_meets_412() {
     let m = MemObjects::new();
     let (ch, cc) = (m.client(), m.client());
-    let (lh, lc) = (line_of(Arc::clone(&ch), None), line_of(Arc::clone(&cc), None));
+    let (lh, lc) = (
+        line_of(Arc::clone(&ch), None),
+        line_of(Arc::clone(&cc), None),
+    );
     ch.throttle(150);
     cc.throttle(150);
     let holder = Fence::start(lh, T, opts("a")).unwrap();
@@ -239,7 +254,10 @@ fn stale_candidate_meets_412() {
     let candidate = Fence::start(lc, T, opts("b")).unwrap();
     assert_eq!(
         candidate.wait(BOUND, |s| matches!(s, Status::Waiting { .. })),
-        Status::Waiting { gen: 1, asked: false }
+        Status::Waiting {
+            gen: 1,
+            asked: false
+        }
     );
     cc.fail_heads(true);
     let start = Instant::now();
@@ -248,14 +266,26 @@ fn stale_candidate_meets_412() {
         let line = Line::open(m.client(), None).unwrap().unwrap();
         prune::prune(&line, 0, now_ms()).unwrap();
         pruned += 1;
-        assert!(matches!(holder.status(), Status::Holding { gen: 1, .. }), "{:?}", holder.status());
-        assert!(matches!(candidate.status(), Status::Waiting { gen: 1, .. }), "{:?}", candidate.status());
+        assert!(
+            matches!(holder.status(), Status::Holding { gen: 1, .. }),
+            "{:?}",
+            holder.status()
+        );
+        assert!(
+            matches!(candidate.status(), Status::Waiting { gen: 1, .. }),
+            "{:?}",
+            candidate.status()
+        );
         std::thread::sleep(T.poll() * 5);
     }
     assert!(pruned > 10);
     // The holder renewed for ten leases: the candidate's takes, one each
     // 1.1 leases from its old view, each met a slot the holder took.
-    let slots = m.keys().iter().filter(|k| k.starts_with("lease/0000000001/")).count();
+    let slots = m
+        .keys()
+        .iter()
+        .filter(|k| k.starts_with("lease/0000000001/"))
+        .count();
     assert!(slots >= 20, "{slots} slots");
     assert!(
         !m.deleted().iter().any(|k| k.starts_with("lease/")),
@@ -287,7 +317,10 @@ fn holder_cut_off_stops_writing() {
         std::thread::sleep(Duration::from_millis(2));
     }
     let closed = cut.elapsed();
-    assert!(closed <= T.valid + T.renew, "closed {closed:?} after the cut");
+    assert!(
+        closed <= T.valid + T.renew,
+        "closed {closed:?} after the cut"
+    );
     let took = candidate.wait(BOUND, |s| matches!(s, Status::Holding { .. }));
     assert_eq!(
         took,
@@ -304,7 +337,10 @@ fn holder_cut_off_stops_writing() {
     assert!(!holder.writes_open() && !holder.reads_open());
     assert!(candidate.writes_open());
     ch.cut(false);
-    assert_eq!(holder.wait(BOUND, |s| matches!(s, Status::Lost { .. })), Status::Lost { by: 2 });
+    assert_eq!(
+        holder.wait(BOUND, |s| matches!(s, Status::Lost { .. })),
+        Status::Lost { by: 2 }
+    );
     assert!(!holder.writes_open() && !holder.reads_open());
 }
 
@@ -338,7 +374,10 @@ fn late_put_of_an_ended_generation_is_passed_over() {
             w
         });
         let candidate = Fence::start(line_of(m.client(), k.clone()), T, opts("b")).unwrap();
-        let Status::Holding { gen: 2, end, time, .. } = holding(&candidate) else {
+        let Status::Holding {
+            gen: 2, end, time, ..
+        } = holding(&candidate)
+        else {
             panic!("{:?}", candidate.status())
         };
         assert_eq!(end, late - 1);
@@ -351,13 +390,25 @@ fn late_put_of_an_ended_generation_is_passed_over() {
         let line2 = line_of(m.client(), k.clone());
         let mut w2 = writer(&line2, 2, end, time, &next, false);
         for n in 100..103 {
-            put(&mut w2, &mut next, &format!("put notes {{n: {n}}}"), now_ms());
+            put(
+                &mut w2,
+                &mut next,
+                &format!("put notes {{n: {n}}}"),
+                now_ms(),
+            );
         }
         cw.let_puts_go();
         let _ = zombie.join().unwrap();
-        let rollup = m.keys().into_iter().find(|k| k.starts_with("roll-")).expect("the zombie's rollup");
+        let rollup = m
+            .keys()
+            .into_iter()
+            .find(|k| k.starts_with("roll-"))
+            .expect("the zombie's rollup");
         assert!(rollup.ends_with(".g0000000001.log"), "{rollup}");
-        assert!(m.keys().iter().any(|k| k.starts_with(&format!("writes-{late:020}.g0000000001"))));
+        assert!(m
+            .keys()
+            .iter()
+            .any(|k| k.starts_with(&format!("writes-{late:020}.g0000000001"))));
         let (at, rows) = restored(&line2, Target::End, "late-put").unwrap();
         assert_eq!(at, next.at(), "sealed {sealed}");
         assert_eq!(rows, vec![1, 2, 3, 4, 5, 100, 101, 102], "sealed {sealed}");
@@ -393,19 +444,30 @@ fn late_delete_finds_nothing_needed() {
     };
     ch.cut(true);
     let candidate = Fence::start(line_of(m.client(), None), T, opts("b")).unwrap();
-    let Status::Holding { gen: 2, end, time, .. } = holding(&candidate) else {
+    let Status::Holding {
+        gen: 2, end, time, ..
+    } = holding(&candidate)
+    else {
         panic!("{:?}", candidate.status())
     };
     assert_eq!(end, src.at());
     let line2 = line_of(m.client(), None);
     let mut w2 = writer(&line2, 2, end, time, &src, false);
     for n in 9..=10 {
-        put(&mut w2, &mut src, &format!("put notes {{n: {n}}}"), now_ms());
+        put(
+            &mut w2,
+            &mut src,
+            &format!("put notes {{n: {n}}}"),
+            now_ms(),
+        );
     }
     cw.let_deletes_go();
     let pruned = zombie.join().unwrap();
     assert!(pruned.images + pruned.writes > 0, "{pruned:?}");
-    assert!(m.deleted().iter().all(|k| !k.starts_with("lease/") && !k.starts_with("gen/")));
+    assert!(m
+        .deleted()
+        .iter()
+        .all(|k| !k.starts_with("lease/") && !k.starts_with("gen/")));
     let (at, rows) = restored(&line2, Target::End, "late-delete").unwrap();
     assert_eq!(at, src.at());
     assert_eq!(rows, (1..=10).collect::<Vec<_>>());
@@ -457,7 +519,11 @@ fn lag_closes_the_fence() {
         assert!(landed.elapsed() < BOUND);
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(landed.elapsed() >= T.lag, "closed {:?} after the write", landed.elapsed());
+    assert!(
+        landed.elapsed() >= T.lag,
+        "closed {:?} after the write",
+        landed.elapsed()
+    );
     assert!(fence.reads_open(), "reads under the lease");
     cw.let_puts_go();
     let _w = putting.join().unwrap();
@@ -498,7 +564,13 @@ fn start_is_the_lines_end() {
         )
         .unwrap();
     let second = Fence::start(line_of(m.client(), None), T, opts("b")).unwrap();
-    let Status::Holding { gen: 2, end, time, how } = holding(&second) else {
+    let Status::Holding {
+        gen: 2,
+        end,
+        time,
+        how,
+    } = holding(&second)
+    else {
         panic!("{:?}", second.status())
     };
     assert_eq!((end, time, how), (src.at(), latest, How::Over));
@@ -511,7 +583,10 @@ fn start_is_the_lines_end() {
     }
     w2.segment(end + 1, &[1, 2, 3, 4], &records).unwrap();
     let start = String::from_utf8(line.read_record(Name::Start(2), 2).unwrap().unwrap()).unwrap();
-    assert!(start.starts_with(&format!("change {end}\ntime {latest}\n")), "{start}");
+    assert!(
+        start.starts_with(&format!("change {end}\ntime {latest}\n")),
+        "{start}"
+    );
     let (at, rows) = restored(&line, Target::End, "start-end").unwrap();
     assert_eq!((at, rows), (src.at(), (1..=7).collect::<Vec<_>>()));
     let (at, rows) = restored(&line, Target::Time(latest - 1), "start-before").unwrap();
@@ -534,11 +609,17 @@ fn handed_over_takes_back() {
     candidate.ask();
     assert_eq!(
         candidate.wait(BOUND, |s| matches!(s, Status::Waiting { asked: true, .. })),
-        Status::Waiting { gen: 1, asked: true }
+        Status::Waiting {
+            gen: 1,
+            asked: true
+        }
     );
     // Dies before the holder hands over: it claims nothing.
     candidate.stop();
-    assert_eq!(holder.wait(BOUND, |s| matches!(s, Status::Wanted { .. })), Status::Wanted { gen: 1 });
+    assert_eq!(
+        holder.wait(BOUND, |s| matches!(s, Status::Wanted { .. })),
+        Status::Wanted { gen: 1 }
+    );
     assert!(!holder.writes_open() && !holder.reads_open());
     holder.hand_over(End { change: 0, time: 0 }, BOUND).unwrap();
     let handed = Instant::now();
@@ -578,7 +659,11 @@ fn taken_slot_lets_any_claim() {
         taken_for: Some(2),
     }
     .encode();
-    let slot = Name::Slot { gen: 1, n: newest + 1 }.key();
+    let slot = Name::Slot {
+        gen: 1,
+        n: newest + 1,
+    }
+    .key();
     assert_eq!(fence::take(&*c, &slot, &body, BOUND), Judged::Won);
     let other = Fence::start(line_of(m.client(), None), T, opts("c")).unwrap();
     let started = Instant::now();
@@ -594,7 +679,10 @@ fn taken_slot_lets_any_claim() {
     // At once: no wait of 1.1 leases on a generation a slot ended.
     assert!(started.elapsed() < T.wait() + BOUND / 2);
     ch.cut(false);
-    assert_eq!(holder.wait(BOUND, |s| matches!(s, Status::Lost { .. })), Status::Lost { by: 2 });
+    assert_eq!(
+        holder.wait(BOUND, |s| matches!(s, Status::Lost { .. })),
+        Status::Lost { by: 2 }
+    );
 }
 
 /// A restore fetches few objects: a day of one-second segments, rolled up
@@ -613,7 +701,12 @@ fn restore_reads_rollups() {
     put_image(&mut w, &src);
     let t0 = now_ms();
     for s in 1..=DAY {
-        put(&mut w, &mut src, &format!("put notes {{n: {s}}}"), t0 + s * 1000);
+        put(
+            &mut w,
+            &mut src,
+            &format!("put notes {{n: {s}}}"),
+            t0 + s * 1000,
+        );
         if s % 600 == 0 {
             w.roll().unwrap();
         }
@@ -624,7 +717,10 @@ fn restore_reads_rollups() {
     let gets = m.take_gets();
     let rollups = gets.iter().filter(|k| k.starts_with("roll-")).count();
     let segments = gets.iter().filter(|k| k.starts_with("writes-")).count();
-    assert!(rollups <= 144 && segments <= 600, "{rollups} rollups, {segments} segments");
+    assert!(
+        rollups <= 144 && segments <= 600,
+        "{rollups} rollups, {segments} segments"
+    );
     assert_eq!(rollups, 143);
 }
 
@@ -670,21 +766,58 @@ fn hostile_bucket() {
 
     let (m, line, _, mut w) = build();
     w.roll().unwrap();
-    let lying = Name::Rollup { first: 1, last: 9, gen: 1 }.key();
-    let honest = m.keys().into_iter().find(|k| k.starts_with("roll-")).unwrap();
+    let lying = Name::Rollup {
+        first: 1,
+        last: 9,
+        gen: 1,
+    }
+    .key();
+    let honest = m
+        .keys()
+        .into_iter()
+        .find(|k| k.starts_with("roll-"))
+        .unwrap();
     m.put_raw(&lying, &m.bytes(&honest).unwrap());
     // Covering more than any other, it is the one the chain takes.
     refused(&m, &line, &lying, "rollup");
 
+    // One ending at the counter's end: the chain ends there, and the
+    // object is held to it.
+    let (m, line, _, mut w) = build();
+    w.roll().unwrap();
+    let honest = m
+        .keys()
+        .into_iter()
+        .find(|k| k.starts_with("roll-"))
+        .unwrap();
+    let endless = Name::Rollup {
+        first: 2,
+        last: u64::MAX,
+        gen: 1,
+    }
+    .key();
+    m.put_raw(&endless, &m.bytes(&honest).unwrap());
+    refused(&m, &line, &endless, "endless");
+
     let (m, line, _, _) = build();
     m.put_raw("writes-00000000000000000002.g0000000001.log.bak", b"x");
-    refused(&m, &line, "writes-00000000000000000002.g0000000001.log.bak: names nothing", "name");
+    refused(
+        &m,
+        &line,
+        "writes-00000000000000000002.g0000000001.log.bak: names nothing",
+        "name",
+    );
 
     // Another line's segment 2, sealed under the same key.
     let (other, _, _, _) = build();
     let (m, line, _, _) = build();
     m.put_raw(&seg(2), &other.bytes(&seg(2)).unwrap());
-    refused(&m, &line, &format!("{}: is sealed as another line's", seg(2)), "another");
+    refused(
+        &m,
+        &line,
+        &format!("{}: is sealed as another line's", seg(2)),
+        "another",
+    );
 }
 
 /// An image sent again after a call that failed once its upload landed
@@ -713,7 +846,8 @@ fn an_image_sent_again_takes_a_key_of_its_own() {
     c.drop_answers(1);
     let images = w.images();
     assert!(images
-        .image(src.at(), image.len() as u64, &mut |out| out.write_all(&image))
+        .image(src.at(), image.len() as u64, &mut |out| out
+            .write_all(&image))
         .is_err());
     let landed: Vec<String> = m
         .keys()
@@ -722,10 +856,14 @@ fn an_image_sent_again_takes_a_key_of_its_own() {
         .collect();
     assert_eq!(landed.len(), 1);
     // The same key sent again is another's to a store keeping no sum.
-    let again = c.create_with(&landed[0], image.len() as u64, &mut |out| out.write_all(&image));
+    let again = c.create_with(&landed[0], image.len() as u64, &mut |out| {
+        out.write_all(&image)
+    });
     assert_eq!(again.unwrap(), fennec_http::objects::Created::Theirs);
     let second = images
-        .image(src.at(), image.len() as u64, &mut |out| out.write_all(&image))
+        .image(src.at(), image.len() as u64, &mut |out| {
+            out.write_all(&image)
+        })
         .unwrap();
     assert_ne!(second, landed[0]);
     m.put_raw(&Name::Claim(1).key(), b"");

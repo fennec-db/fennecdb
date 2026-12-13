@@ -142,7 +142,12 @@ impl LineWriter {
     /// change -- none archived before `start.time`: its `.start` and its
     /// first history put. On a refusal nothing is taken; called again, a
     /// record that had landed is read as the same.
-    pub fn begin(line: Arc<Line>, gen: u64, start: Start, history: &History) -> io::Result<LineWriter> {
+    pub fn begin(
+        line: Arc<Line>,
+        gen: u64,
+        start: Start,
+        history: &History,
+    ) -> io::Result<LineWriter> {
         put_record(&line, Name::Start(gen), gen, &start.encode())?;
         let mut w = LineWriter {
             line,
@@ -209,7 +214,9 @@ impl LineWriter {
     pub fn history(&mut self, h: &History) -> io::Result<()> {
         let n = self.histories.saturating_add(1);
         if n > names::HISTORY_MOST {
-            return Err(io::Error::other("a generation's histories are past their count"));
+            return Err(io::Error::other(
+                "a generation's histories are past their count",
+            ));
         }
         let name = Name::History { gen: self.gen, n };
         let key = name.key();
@@ -222,8 +229,12 @@ impl LineWriter {
             Created::Created | Created::Ours => {}
             // Sealed afresh by each call: the one there is opened and read.
             Created::Theirs => {
-                let there = fetch_small(&*self.line.objects, &key, (bytes.len() as u64).saturating_mul(2).saturating_add(1024))?
-                    .ok_or_else(|| another(&key))?;
+                let there = fetch_small(
+                    &*self.line.objects,
+                    &key,
+                    (bytes.len() as u64).saturating_mul(2).saturating_add(1024),
+                )?
+                .ok_or_else(|| another(&key))?;
                 let opened = match self.line.key() {
                     Some(k) => seal::open_whole(k, &there).ok().map(|o| o.0),
                     None => Some(there),
@@ -300,10 +311,15 @@ impl LineWriter {
         for w in writes {
             records.extend_from_slice(w.1);
         }
-        let plain: usize = records.len().saturating_add(writes.len().saturating_mul(16));
+        let plain: usize = records
+            .len()
+            .saturating_add(writes.len().saturating_mul(16));
         self.checked = checked;
         self.pending = Some(Pending {
-            name: Name::Segment { first, gen: self.gen },
+            name: Name::Segment {
+                first,
+                gen: self.gen,
+            },
             bytes,
             last: first.saturating_add(n).saturating_sub(1),
             latest: writes.last().map_or(self.latest(), |w| w.0),
@@ -388,7 +404,11 @@ impl LineWriter {
         let writes = archive::batch_writes(&spill.times, &spill.records)?;
         let binding = self.line.binding(Role::Segment, first, 0, 0);
         let mut checked = false;
-        let bytes = archive::segment_whole(self.line.key().map(|k| (k, &binding)), &writes, &mut checked)?;
+        let bytes = archive::segment_whole(
+            self.line.key().map(|k| (k, &binding)),
+            &writes,
+            &mut checked,
+        )?;
         let key = Name::Rollup {
             first,
             last,
@@ -448,7 +468,11 @@ impl Images {
         };
         let b = match fetch_small(&*self.line.objects, names::BEGAN, 64)? {
             Some(bytes) => parse(&bytes)?,
-            None => match self.line.objects.create(names::BEGAN, format!("{time}\n").as_bytes())? {
+            None => match self
+                .line
+                .objects
+                .create(names::BEGAN, format!("{time}\n").as_bytes())?
+            {
                 Created::Created | Created::Ours => time,
                 Created::Theirs => parse(
                     &fetch_small(&*self.line.objects, names::BEGAN, 64)?
@@ -487,7 +511,9 @@ impl Images {
     pub fn image(&self, seq: u64, len: u64, write: &mut Writes<'_>) -> io::Result<String> {
         let time = self.time();
         if time > names::TIME_MOST {
-            return Err(io::Error::other(format!("an image's time {time} is past its name's digits")));
+            return Err(io::Error::other(format!(
+                "an image's time {time} is past its name's digits"
+            )));
         }
         let began = self.began(time)?;
         let key = Name::Image {
@@ -498,7 +524,11 @@ impl Images {
         .key();
         let mut head = Vec::new();
         let mut frames = match self.line.key() {
-            Some(k) => Some(seal::begin(k, &self.line.binding(Role::Image, seq, time, began), &mut head)?),
+            Some(k) => Some(seal::begin(
+                k,
+                &self.line.binding(Role::Image, seq, time, began),
+                &mut head,
+            )?),
             None => None,
         };
         let total = match frames {

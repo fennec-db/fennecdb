@@ -56,11 +56,28 @@ pub enum Name {
     Start(u64),
     End(u64),
     /// Renewal slot `n` (from 1; the claim is slot 0) of generation `gen`.
-    Slot { gen: u64, n: u64 },
-    History { gen: u64, n: u64 },
-    Image { seq: u64, time: u64, gen: u64 },
-    Segment { first: u64, gen: u64 },
-    Rollup { first: u64, last: u64, gen: u64 },
+    Slot {
+        gen: u64,
+        n: u64,
+    },
+    History {
+        gen: u64,
+        n: u64,
+    },
+    Image {
+        seq: u64,
+        time: u64,
+        gen: u64,
+    },
+    Segment {
+        first: u64,
+        gen: u64,
+    },
+    Rollup {
+        first: u64,
+        last: u64,
+        gen: u64,
+    },
 }
 
 /// The digits of `s`, exactly `width` of them, as a number of at most
@@ -213,12 +230,27 @@ mod tests {
             Name::Start(42),
             Name::End(7),
             Name::Slot { gen: 3, n: 1 },
-            Name::Slot { gen: 3, n: NUMBER_MOST },
+            Name::Slot {
+                gen: 3,
+                n: NUMBER_MOST,
+            },
             Name::History { gen: 2, n: 1 },
-            Name::Image { seq: u64::MAX, time: TIME_MOST, gen: 9 },
-            Name::Image { seq: 0, time: 0, gen: 1 },
+            Name::Image {
+                seq: u64::MAX,
+                time: TIME_MOST,
+                gen: 9,
+            },
+            Name::Image {
+                seq: 0,
+                time: 0,
+                gen: 1,
+            },
             Name::Segment { first: 1, gen: 1 },
-            Name::Rollup { first: 5, last: 5, gen: 1 },
+            Name::Rollup {
+                first: 5,
+                last: 5,
+                gen: 1,
+            },
         ];
         for n in names {
             assert_eq!(Name::parse(&n.key()), Some(n), "{}", n.key());
@@ -263,8 +295,15 @@ mod tests {
 
     #[test]
     fn a_local_name_is_made_from_the_numbers() {
-        let r = Name::Rollup { first: 11, last: 20, gen: 2 };
-        assert_eq!(r.local().as_deref(), Some("writes-00000000000000000011.log"));
+        let r = Name::Rollup {
+            first: 11,
+            last: 20,
+            gen: 2,
+        };
+        assert_eq!(
+            r.local().as_deref(),
+            Some("writes-00000000000000000011.log")
+        );
         assert_eq!(Name::Claim(1).local(), None);
     }
 }

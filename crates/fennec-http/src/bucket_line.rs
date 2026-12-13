@@ -106,7 +106,11 @@ pub struct Line {
 }
 
 /// `key`'s bytes, `None` where it is not there; refused past `most`.
-pub(crate) fn fetch_small(objects: &dyn Objects, key: &str, most: u64) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn fetch_small(
+    objects: &dyn Objects,
+    key: &str,
+    most: u64,
+) -> io::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     match objects.get(key, most, &mut out) {
         Ok(_) => Ok(Some(out)),
@@ -139,7 +143,11 @@ impl Line {
     /// The line in `objects`, made where there is none: `fennec-line`
     /// created once by the line's first writer, a fresh id in it; one made
     /// meanwhile by another is read and taken.
-    pub fn open_or_make(objects: Arc<dyn Objects>, key: Option<Key>, now_ms: u64) -> io::Result<Line> {
+    pub fn open_or_make(
+        objects: Arc<dyn Objects>,
+        key: Option<Key>,
+        now_ms: u64,
+    ) -> io::Result<Line> {
         if let Some(line) = Line::open(Arc::clone(&objects), key.clone())? {
             return Ok(line);
         }
@@ -213,7 +221,10 @@ impl Line {
         };
         let (plain, bound) = seal::open_whole(k, &bytes).map_err(|e| damaged(&key, e))?;
         if bound != Some(self.binding(Role::History, gen, 0, 0)) {
-            return Err(damaged(&key, "sealed as another line's or generation's record"));
+            return Err(damaged(
+                &key,
+                "sealed as another line's or generation's record",
+            ));
         }
         Ok(Some(plain))
     }

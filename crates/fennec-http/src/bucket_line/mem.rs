@@ -107,9 +107,7 @@ impl MemObjects {
 
     /// `key`'s bytes, if it is there.
     pub fn bytes(&self, key: &str) -> Option<Vec<u8>> {
-        lock(&self.store.objects)
-            .get(key)
-            .map(|o| o.bytes.to_vec())
+        lock(&self.store.objects).get(key).map(|o| o.bytes.to_vec())
     }
 
     /// Every key, ascending.
@@ -312,7 +310,10 @@ impl Objects for Client {
         if bytes.len() as u64 != len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{} bytes written of an object said to hold {len}", bytes.len()),
+                format!(
+                    "{} bytes written of an object said to hold {len}",
+                    bytes.len()
+                ),
             ));
         }
         self.put(key, bytes, len > SINGLE_MOST)
@@ -322,7 +323,10 @@ impl Objects for Client {
         self.pass(key, None)?;
         let o = lock(&self.store.objects).get(key).cloned();
         let Some(o) = o else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{key}: no such key")));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{key}: no such key"),
+            ));
         };
         lock(&self.store.gets).push(key.to_string());
         if o.bytes.len() as u64 > most {

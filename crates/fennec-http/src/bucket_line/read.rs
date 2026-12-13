@@ -4,6 +4,11 @@
 //! began -- fetched into a scratch directory under their directory names,
 //! each held to its range, and the directory code run on it
 //! (docs/design/replication.md#an-archive-in-a-bucket).
+//!
+//! Every number here came from a bucket's keys or bytes: its arithmetic is
+//! checked.
+
+#![deny(clippy::arithmetic_side_effects)]
 
 use super::names::{self, Name};
 use super::records::{End, Start};
@@ -41,16 +46,17 @@ impl View {
     pub fn read(line: &Line) -> io::Result<View> {
         let mut keys = Vec::new();
         let mut bad = None;
-        line.objects.list(names::GENS, "", &mut |k, _| match Name::parse(k) {
-            Some(n) => {
-                keys.push(n);
-                true
-            }
-            None => {
-                bad = Some(k.to_string());
-                false
-            }
-        })?;
+        line.objects
+            .list(names::GENS, "", &mut |k, _| match Name::parse(k) {
+                Some(n) => {
+                    keys.push(n);
+                    true
+                }
+                None => {
+                    bad = Some(k.to_string());
+                    false
+                }
+            })?;
         if let Some(k) = bad {
             return Err(damaged(&k, "names nothing of a line"));
         }
@@ -147,16 +153,17 @@ pub struct Selected {
 fn listed(line: &Line, prefix: &str, after: &str) -> io::Result<Vec<(Name, String, u64)>> {
     let mut out = Vec::new();
     let mut bad = None;
-    line.objects.list(prefix, after, &mut |k, size| match Name::parse(k) {
-        Some(n) => {
-            out.push((n, k.to_string(), size));
-            true
-        }
-        None => {
-            bad = Some(k.to_string());
-            false
-        }
-    })?;
+    line.objects
+        .list(prefix, after, &mut |k, size| match Name::parse(k) {
+            Some(n) => {
+                out.push((n, k.to_string(), size));
+                true
+            }
+            None => {
+                bad = Some(k.to_string());
+                false
+            }
+        })?;
     match bad {
         Some(k) => Err(damaged(&k, "names nothing of a line")),
         None => Ok(out),
@@ -182,9 +189,9 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
             Target::Change(c) => seq <= c,
             Target::Time(t) => time <= t,
         };
-        let newer = image
-            .as_ref()
-            .is_none_or(|i| matches!(i.name, Name::Image { seq: s, time: t, .. } if (seq, time) > (s, t)));
+        let newer = image.as_ref().is_none_or(
+            |i| matches!(i.name, Name::Image { seq: s, time: t, .. } if (seq, time) > (s, t)),
+        );
         if fits && newer && view.holds_image(gen, seq) {
             image = Some(Pick {
                 name: n,
@@ -239,19 +246,20 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
     // The segments after the rollups' chain, or after the last rollup
     // ending before the image: a day of one-second segments is listed
     // from its last ten minutes, not whole.
-    let mut want = base.saturating_add(1);
-    let mut walked = want;
-    while let Some(r) = covering(&rollups, walked) {
-        walked = r.last.unwrap_or(walked).saturating_add(1);
+    let want = base.saturating_add(1);
+    // A rollup ending at the counter's end ends the chain: nothing after.
+    let mut walked = Some(want);
+    while let Some(r) = walked.and_then(|w| covering(&rollups, w)) {
+        walked = r.last.and_then(|l| l.checked_add(1));
     }
-    let after = match walked > want {
-        true => walked - 1,
-        false => rollups
+    let after = match walked {
+        Some(w) if w == want => rollups
             .values()
             .filter_map(|r| r.last)
             .filter(|&l| l <= base)
             .max()
             .unwrap_or(0),
+        w => w.map_or(u64::MAX, |w| w.saturating_sub(1)),
     };
     let after = match after {
         0 => String::new(),
@@ -276,11 +284,15 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
         }
     }
     segments.sort_by_key(|s| s.first);
-    for k in 1..segments.len() {
-        segments[k - 1].last = Some(segments[k].first - 1);
+    for k in 0..segments.len().saturating_sub(1) {
+        let next = segments[k.saturating_add(1)].first;
+        segments[k].last = next.checked_sub(1);
     }
     let mut writes = Vec::new();
-    while want <= stop {
+    // The change wanted next: none once an open segment or the counter's
+    // end is reached.
+    let mut next = Some(want);
+    while let Some(want) = next.filter(|&w| w <= stop) {
         let pick = match covering(&rollups, want) {
             Some(r) => r.clone(),
             None => match segments
@@ -292,22 +304,21 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
                 None => break,
             },
         };
-        let open = pick.last.is_none();
-        want = pick.last.map_or(u64::MAX, |l| l.saturating_add(1));
+        next = pick.last.and_then(|l| l.checked_add(1));
         writes.push(pick);
-        if open {
-            break;
-        }
     }
-    if want <= stop && want != u64::MAX {
-        let beyond = rollups.keys().chain(segments.iter().map(|s| &s.first)).any(|&f| f > want);
+    if let Some(want) = next.filter(|&w| w <= stop) {
+        let beyond = rollups
+            .keys()
+            .chain(segments.iter().map(|s| &s.first))
+            .any(|&f| f > want);
         if beyond {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
                     "the line lacks change {want}: writes after it are kept, none holds it \
                      (a restore can reach the change before it on purpose, with --to-change {})",
-                    want - 1
+                    want.saturating_sub(1)
                 ),
             ));
         }
@@ -384,12 +395,19 @@ pub fn checked(line: &Line, pick: &Pick, bytes: Vec<u8>) -> io::Result<(u64, u64
             a.plain
         }
     };
-    let (span, end, records) = archive::segment_span(&plain, pick.first).map_err(|e| damaged(key, e))?;
+    let (span, end, records) =
+        archive::segment_span(&plain, pick.first).map_err(|e| damaged(key, e))?;
     if end != plain.len() {
-        return Err(damaged(key, "its last record is cut short: an object put whole never is"));
+        return Err(damaged(
+            key,
+            "its last record is cut short: an object put whole never is",
+        ));
     }
     if plain.len() > super::PLAIN_MOST && records != 1 {
-        return Err(damaged(key, "is past a segment's size, and holds more than one write"));
+        return Err(damaged(
+            key,
+            "is past a segment's size, and holds more than one write",
+        ));
     }
     let Some((last, time)) = span else {
         return Err(damaged(key, "holds no write"));
@@ -474,7 +492,10 @@ pub fn fetch(line: &Line, sel: &Selected, dir: &Path) -> io::Result<Fetched> {
                         let mut bytes = Vec::new();
                         File::open(&path)?.read_to_end(&mut bytes)?;
                         let span = checked(line, p, bytes)?;
-                        spans.lock().unwrap_or_else(|e| e.into_inner()).insert(k, span);
+                        spans
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(k, span);
                     }
                     if p.name == Name::Began {
                         let t = fs::read_to_string(&path)?;
@@ -485,7 +506,10 @@ pub fn fetch(line: &Line, sel: &Selected, dir: &Path) -> io::Result<Fetched> {
                     Ok(())
                 })();
                 if let Err(e) = done {
-                    failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
+                    failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert(e);
                 }
             });
         }
@@ -539,7 +563,10 @@ pub fn line_end(line: &Line, view: &View) -> io::Result<(u64, u64)> {
     let mut bytes = Vec::new();
     let n = line.objects.get(&last.key, last.size, &mut bytes)?;
     if n != last.size {
-        return Err(damaged(&last.key, format!("{n} bytes, where its listing said {}", last.size)));
+        return Err(damaged(
+            &last.key,
+            format!("{n} bytes, where its listing said {}", last.size),
+        ));
     }
     let (end, time) = checked(line, last, bytes)?;
     Ok((end, time.max(floor.1)))

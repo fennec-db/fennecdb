@@ -88,7 +88,13 @@ pub fn prune(line: &Line, keep_ms: u64, now_ms: u64) -> io::Result<Pruned> {
         .filter(|(n, _)| usable(n) && at(n).1 <= cutoff)
         .map(|(n, _)| at(n))
         .max()
-        .or_else(|| images.iter().filter(|(n, _)| usable(n)).map(|(n, _)| at(n)).min());
+        .or_else(|| {
+            images
+                .iter()
+                .filter(|(n, _)| usable(n))
+                .map(|(n, _)| at(n))
+                .min()
+        });
     if let Some((seq, time)) = base {
         let base_gen = images
             .iter()
@@ -184,7 +190,10 @@ fn delete_all(o: &dyn Objects, keys: &[String]) -> io::Result<()> {
             s.spawn(|| {
                 while let Some(k) = keys.get(next.fetch_add(1, Ordering::SeqCst)) {
                     if let Err(e) = o.delete(k) {
-                        failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
+                        failed
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get_or_insert(e);
                         return;
                     }
                 }

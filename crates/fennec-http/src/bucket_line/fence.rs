@@ -226,19 +226,35 @@ pub enum How {
 pub enum Status {
     Starting,
     /// A holder of `gen` may live: watched, asked to hand over or not.
-    Waiting { gen: u64, asked: bool },
+    Waiting {
+        gen: u64,
+        asked: bool,
+    },
     /// `gen` claimed, the line's end not read yet.
-    Claimed { gen: u64 },
+    Claimed {
+        gen: u64,
+    },
     /// `gen` held: its writes begin after `end`, none archived before
     /// `time` -- the line's end as the claim read it.
-    Holding { gen: u64, end: u64, time: u64, how: How },
+    Holding {
+        gen: u64,
+        end: u64,
+        time: u64,
+        how: How,
+    },
     /// Asked to hand over: writes and reads closed until the server puts
     /// its last segment and [`Fence::hand_over`].
-    Wanted { gen: u64 },
+    Wanted {
+        gen: u64,
+    },
     /// Handed over at its `.end`: the next claim watched for.
-    HandedOver { gen: u64 },
+    HandedOver {
+        gen: u64,
+    },
     /// Generation `by` holds the line: closed for good.
-    Lost { by: u64 },
+    Lost {
+        by: u64,
+    },
     /// Ended by [`Fence::end`].
     Ended,
 }
@@ -327,7 +343,9 @@ fn newest_slot(objects: &dyn Objects, gen: u64) -> io::Result<(u64, Option<Slot>
 fn read_slot(objects: &dyn Objects, gen: u64, n: u64) -> io::Result<Option<Slot>> {
     let key = Name::Slot { gen, n }.key();
     match fetch_small(objects, &key, super::records::RECORD_MOST as u64)? {
-        Some(b) => Slot::parse(&b).map(Some).map_err(|e| super::damaged(&key, e)),
+        Some(b) => Slot::parse(&b)
+            .map(Some)
+            .map_err(|e| super::damaged(&key, e)),
         None => Ok(None),
     }
 }
@@ -336,9 +354,21 @@ fn read_slot(objects: &dyn Objects, gen: u64, n: u64) -> io::Result<Option<Slot>
 enum Step {
     Look,
     Watch(Watch, bool),
-    Claim { gen: u64, sent: Option<Moment>, how: How },
-    Hold { lease: Lease, how: How, looked: Moment, end: bool },
-    HandedOver { gen: u64, since: Moment },
+    Claim {
+        gen: u64,
+        sent: Option<Moment>,
+        how: How,
+    },
+    Hold {
+        lease: Lease,
+        how: How,
+        looked: Moment,
+        end: bool,
+    },
+    HandedOver {
+        gen: u64,
+        since: Moment,
+    },
     Lost(u64),
     Done,
 }
@@ -378,7 +408,10 @@ impl Fence {
                     let mut lag = Lag::default();
                     while !sh.stop.load(Ordering::SeqCst) {
                         let now = Moment::now();
-                        let (landed, put) = (sh.landed.load(Ordering::SeqCst), sh.put.load(Ordering::SeqCst));
+                        let (landed, put) = (
+                            sh.landed.load(Ordering::SeqCst),
+                            sh.put.load(Ordering::SeqCst),
+                        );
                         lag.note(landed, put, now);
                         sh.lag_end.store(raw(lag.end(now, &t)), Ordering::SeqCst);
                         std::thread::sleep(t.poll());
@@ -534,7 +567,9 @@ fn run(sh: &Shared, line: &Line, t: Timings, o: &Options, me: Id) {
         if !matches!(step, Step::Hold { .. }) {
             let ending = lock(&sh.ending).take();
             if let Some((_, stop)) = ending {
-                *lock(&sh.ended) = Some(Err(io::Error::other("this fence holds no generation to end")));
+                *lock(&sh.ended) = Some(Err(io::Error::other(
+                    "this fence holds no generation to end",
+                )));
                 if stop {
                     sh.set(Status::Ended);
                     break;
@@ -608,7 +643,15 @@ fn look(sh: &Shared, line: &Line, t: Timings) -> Step {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn watch(sh: &Shared, line: &Line, t: Timings, me: Id, mut w: Watch, mut asked: bool, handed: Option<u64>) -> Step {
+fn watch(
+    sh: &Shared,
+    line: &Line,
+    t: Timings,
+    me: Id,
+    mut w: Watch,
+    mut asked: bool,
+    handed: Option<u64>,
+) -> Step {
     let o = &*line.objects;
     let g = w.gen;
     let claim = |how| Step::Claim {
@@ -633,7 +676,13 @@ fn watch(sh: &Shared, line: &Line, t: Timings, me: Id, mut w: Watch, mut asked: 
         }
     }
     let now = Moment::now();
-    if let Ok(true) = o.exists(&Name::Slot { gen: g, n: w.taking() }.key()) {
+    if let Ok(true) = o.exists(
+        &Name::Slot {
+            gen: g,
+            n: w.taking(),
+        }
+        .key(),
+    ) {
         if let Ok((n, Some(slot))) = newest_slot(o, g) {
             if w.read(n, &slot, now) == Next::Claim {
                 return claim(How::Silent);
@@ -652,14 +701,13 @@ fn watch(sh: &Shared, line: &Line, t: Timings, me: Id, mut w: Watch, mut asked: 
         .encode();
         match take_once(o, &Name::Slot { gen: g, n }.key(), &body) {
             Judged::Won => return claim(How::Silent),
-            Judged::Taken => match read_slot(o, g, n) {
-                Ok(Some(slot)) => {
+            Judged::Taken => {
+                if let Ok(Some(slot)) = read_slot(o, g, n) {
                     if w.read(n, &slot, Moment::now()) == Next::Claim {
                         return claim(How::Silent);
                     }
                 }
-                _ => {}
-            },
+            }
             Judged::Again => {}
         }
     }
@@ -668,13 +716,24 @@ fn watch(sh: &Shared, line: &Line, t: Timings, me: Id, mut w: Watch, mut asked: 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn claim(sh: &Shared, line: &Line, t: Timings, o: &Options, me: Id, gen: u64, sent: Option<Moment>, how: How) -> Step {
+fn claim(
+    sh: &Shared,
+    line: &Line,
+    t: Timings,
+    o: &Options,
+    me: Id,
+    gen: u64,
+    sent: Option<Moment>,
+    how: How,
+) -> Step {
     let sent = sent.unwrap_or_else(Moment::now);
     let body = Claim {
         holder: me,
         kind: o.kind,
         host: o.host.clone(),
-        lease_ms: u64::try_from(t.valid.as_millis()).unwrap_or(u64::MAX).max(1),
+        lease_ms: u64::try_from(t.valid.as_millis())
+            .unwrap_or(u64::MAX)
+            .max(1),
         version: o.version.clone(),
     }
     .encode();
@@ -789,10 +848,11 @@ fn handed_over(sh: &Shared, line: &Line, t: Timings, gen: u64, since: Moment) ->
     let o = &*line.objects;
     let next = gen.saturating_add(1);
     match o.exists(&Name::Claim(next).key()) {
-        Ok(true) => match newest_slot(o, next) {
-            Ok((n, _)) => return Step::Watch(Watch::new(next, n, Moment::now()), true),
-            Err(_) => {}
-        },
+        Ok(true) => {
+            if let Ok((n, _)) = newest_slot(o, next) {
+                return Step::Watch(Watch::new(next, n, Moment::now()), true);
+            }
+        }
         Ok(false) if Moment::now() >= since.after(t.wait()) => {
             return Step::Claim {
                 gen: next,

@@ -129,8 +129,7 @@ fn history(key: &str, v: &str) -> Result<u64, String> {
 fn label(key: &str, v: &str) -> Result<String, String> {
     let ok = !v.is_empty()
         && v.len() <= LABEL_MOST
-        && v
-            .bytes()
+        && v.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-+:".contains(&b));
     match ok {
         true => Ok(v.to_string()),
@@ -151,7 +150,10 @@ fn fields<'a, const N: usize>(
         return Err(format!("past {RECORD_MOST} bytes"));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| "not text".to_string())?;
-    if !text.bytes().all(|b| b == b'\n' || (b' '..=b'~').contains(&b)) {
+    if !text
+        .bytes()
+        .all(|b| b == b'\n' || (b' '..=b'~').contains(&b))
+    {
         return Err("a byte that is not printable".into());
     }
     let body = text
@@ -228,7 +230,11 @@ impl Claim {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Claim, String> {
-        let [h, k, o, l, v] = fields(bytes, None, ["holder", "kind", "host", "lease-ms", "version"])?;
+        let [h, k, o, l, v] = fields(
+            bytes,
+            None,
+            ["holder", "kind", "host", "lease-ms", "version"],
+        )?;
         Ok(Claim {
             holder: id("holder", needs("holder", h)?)?,
             kind: match needs("kind", k)? {
@@ -237,11 +243,12 @@ impl Claim {
                 _ => return Err("`kind` is neither server nor archiver".into()),
             },
             host: label("host", needs("host", o)?)?,
-            lease_ms: decimal("lease-ms", needs("lease-ms", l)?, LEASE_MS_MOST)
-                .and_then(|n| match n {
+            lease_ms: decimal("lease-ms", needs("lease-ms", l)?, LEASE_MS_MOST).and_then(|n| {
+                match n {
                     0 => Err("`lease-ms` is 0".into()),
                     n => Ok(n),
-                })?,
+                }
+            })?,
             version: label("version", needs("version", v)?)?,
         })
     }
@@ -360,16 +367,43 @@ mod tests {
     fn a_record_out_of_its_shape_is_refused_by_what_is_wrong() {
         let cases: &[(&[u8], &str)] = &[
             (b"change 1\ntime 2\n", "no `history`"),
-            (b"change 1\ntime 2\nhistory 0000000000000001", "does not end"),
-            (b"change 01\ntime 2\nhistory 0000000000000001\n", "not a number"),
-            (b"change 18446744073709551616\ntime 2\nhistory 0000000000000001\n", "past"),
-            (b"change 1\ntime 10000000000000\nhistory 0000000000000001\n", "past"),
-            (b"change 1\nchange 1\ntime 2\nhistory 0000000000000001\n", "twice"),
-            (b"change 1\ntime 2\nhistory 0000000000000001\nwho x\n", "unknown key"),
-            (b"change -1\ntime 2\nhistory 0000000000000001\n", "not a number"),
+            (
+                b"change 1\ntime 2\nhistory 0000000000000001",
+                "does not end",
+            ),
+            (
+                b"change 01\ntime 2\nhistory 0000000000000001\n",
+                "not a number",
+            ),
+            (
+                b"change 18446744073709551616\ntime 2\nhistory 0000000000000001\n",
+                "past",
+            ),
+            (
+                b"change 1\ntime 10000000000000\nhistory 0000000000000001\n",
+                "past",
+            ),
+            (
+                b"change 1\nchange 1\ntime 2\nhistory 0000000000000001\n",
+                "twice",
+            ),
+            (
+                b"change 1\ntime 2\nhistory 0000000000000001\nwho x\n",
+                "unknown key",
+            ),
+            (
+                b"change -1\ntime 2\nhistory 0000000000000001\n",
+                "not a number",
+            ),
             (b"change  1\ntime 2\nhistory 0000000000000001\n", "no value"),
-            (b"change 1\ntime 2\nhistory 000000000000000G\n", "not a history"),
-            (b"change 1\r\ntime 2\nhistory 0000000000000001\n", "printable"),
+            (
+                b"change 1\ntime 2\nhistory 000000000000000G\n",
+                "not a history",
+            ),
+            (
+                b"change 1\r\ntime 2\nhistory 0000000000000001\n",
+                "printable",
+            ),
         ];
         for (bytes, why) in cases {
             let e = Start::parse(bytes).unwrap_err();
@@ -378,7 +412,9 @@ mod tests {
         assert!(Slot::parse(b"holder 0101\n").is_err());
         assert!(Slot::parse(b"holder 0101010101010101010101010101010A\n").is_err());
         assert!(Slot::parse(b"holder 01010101010101010101010101010101\ntaken-for 0\n").is_err());
-        assert!(Claim::parse(&vec![b'a'; RECORD_MOST + 1]).unwrap_err().contains("past"));
+        assert!(Claim::parse(&vec![b'a'; RECORD_MOST + 1])
+            .unwrap_err()
+            .contains("past"));
         assert!(LineRecord::parse(b"fennec line 2\n").is_err());
         let mut c = Claim {
             holder: [1; 16],
