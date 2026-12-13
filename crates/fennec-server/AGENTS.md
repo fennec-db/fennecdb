@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-server's invariants -- every way it stops is the one shutdown, and a start as root becomes its user before it touches a file -- for code in `crates/fennec-server/`. A replica's comparison with its primary, which `main` starts (`--replica-compare`, `compare::start`), is fennec-http's: its rule is in [crates/fennec-http/src/replication/AGENTS.md](../fennec-http/src/replication/AGENTS.md), read before changing how the comparison is started. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-server's invariants -- every way it stops is the one shutdown, it archives itself over a socket pair, and a start as root becomes its user before it touches a file -- for code in `crates/fennec-server/`; the archive's rule binds fennec-http's `replication::serve_self` and `Archive::follow_on` too. A replica's comparison with its primary, which `main` starts (`--replica-compare`, `compare::start`), is fennec-http's: its rule is in [crates/fennec-http/src/replication/AGENTS.md](../fennec-http/src/replication/AGENTS.md), read before changing how the comparison is started. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -21,6 +21,22 @@ its own. What fails before anything writes the file or runs beside it -- a
 flag, the open, a port, both listeners bound straight after the open --
 exits where it fails, having written only `<file>.lock` and what the open
 does.
+
+### Replication and archives
+
+**[The server archives itself over a socket pair, the stream a replica gets.](../../docs/design/replication.md#the-server-archives-itself)**
+`--archive-to <dir>` (`archive_self`) runs `fennec archive`'s own loop and
+files (`Archive::follow_on`) on a thread, reading `replication::serve_self`
+-- `stream`'s body, no token or listener, never listed nor ended by
+`conn::ending` -- over a loopback pair whose accepted end is held to the
+connecting one's address (`pair`); an image is pinned on a pair of its own
+beside it (`Asking::alone`), never on the writes' stream. Without the flag
+none of it runs: no feed is opened for it, no thread, no pair. A directory
+archive fences nothing; one that cannot go on stops the server through the
+one shutdown, which first flushes the database, waits for the archive to
+hold it, then cuts its streams, its session syncing however it ends. The
+file takes a history of its own (`settle_history`), or each stream after
+the first is an image the archive refuses.
 
 ### Integrations and deploy
 
