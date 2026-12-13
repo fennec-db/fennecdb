@@ -4623,6 +4623,12 @@ code the checker prices as the allocator is 0.72% of `http-put`'s count,
 3.63% of `repl-land`'s -- there 6 823 instructions a message of
 `Database::apply_frames` and 2 291 of `Schema::read_doc`. A change to
 that code moves no figure, and the bytes see it only where it allocates.
+Nor is the share fixed: whether a return from musl's `free` mends the
+stack follows the path `free` took, which the heap's layout picks, so one
+build of `repl-land` had 8.38 to 9.44 million of its program's
+instructions charged to the allocator over four layouts, its code by
+address the same in each to 4 instructions (*the heap-shift control*,
+below).
 #849's "+21 instructions a turn in musl's `free`" was this: `send`'s own
 code ([replication.md](replication.md#the-followers-steps-and-the-streams-turn)).
 Pricing by address, from an instruction-level profile read against the
@@ -4714,6 +4720,27 @@ it -- `Filter::made` 42 instructions an op fewer on `http-get-row` under 1
 MiB, `Store::read` 16 more on `core-put` -- 0.18% at most, under a fifth of
 the threshold. The base at origin/main built with this program and this
 tree, the binaries the same to the byte, held within 0.02% of each other.
+Run again on 2026-12-14 at the head of the pull request that brought
+`repl-land` and `repl-send` (aarch64 musl, valgrind 3.25.1, five runs a
+side), the 25 workloads before them moved by -0.02% to +0.12% under 4 KiB,
+-0.11% to +0.11% under 64 KiB and -0.09% to +0.13% under 1 MiB, 24, 23
+and 23 within 0.1%; `repl-send` by -0.01%, -0.01% and -0.08%; and
+`repl-land` by +0.12%, +0.38% and -0.04% -- at the most two fifths of the
+threshold, three times any other workload. Not its code: read by address
+against `nm`, its program's instructions were 150 866 444 to 150 866 448
+in the four layouts, and `repl-send`'s 1 461 468 in each. What moved is
+the program's code callgrind charges to musl's frames (*The allocator,
+priced*, above), which the checker prices as the allocator at the base's
+cost a call: 9.33 million of `repl-land`'s instructions with no leak and
+8.38 million under 64 KiB, `Database::apply_frames` charged to
+`__libc_free` 4.66 and 3.72 million of them. Priced by address, the four
+layouts read the same within 4 instructions. Until the checker prices so
+-- its change, the owner's to ask for -- a change that moves the heap
+under a copy's apply can move `repl-land` on aarch64 by up to 0.4% with
+its code the same: a regression of 0.62% there can read +1% and fail.
+x86_64 was not measured here (valgrind under amd64
+emulation crashes in Docker on the M1); the holdout's control (below)
+runs there, by hand.
 
 *The holdout* (`.github/workflows/perf-holdout.yml`, run by hand at a
 quiet hour, by dispatch or the `perf-holdout` label): the fifteen most
@@ -5186,7 +5213,9 @@ after run: over five runs (aarch64 musl, `rust:1.100.0-alpine`, valgrind
 3.25.1) `repl-land`'s loop counted 251 475 710 to 251 475 842
 instructions and `repl-send`'s 3 488 902 to 3 488 907, a spread of
 0.0001%, the heap's tally the same to the call (803.96 calls and 15 020
-bytes an op; 8 and 658.6). A run of `repl-land` takes some 5 s under
+bytes an op; 8 and 658.6). Across heap layouts `repl-land` reads less
+alike on aarch64, by up to 0.38% (*the heap-shift control*, above). A
+run of `repl-land` takes some 5 s under
 callgrind there and one of `repl-send` 1 s: their five runs a side add
 about a minute of callgrind to the count job, which runs four at a
 time.
@@ -5968,7 +5997,13 @@ allocator's swings: they ran 360 to 1 170 instructions an op, past
 allocation more would cost only its call. A global allocator of the
 program's own, its cost a call fixed, in place of musl's: the build counted
 would no longer be the one that ships -- the counting one hands every call
-to musl's. The count by the pull request's own checker, as the first
+to musl's. For `repl-land`'s share of its code priced as the allocator
+(*the heap-shift control*), a parked thread beside it, so musl takes the
+locked paths a server's process does: the share moved from `free` to
+`malloc` (`Schema::read_doc`'s 2.29 million instructions charged to
+`__libc_malloc_impl` became 6.29) and what stayed with `free` still ran
+0.20 to 1.24 million over the same four layouts. The count by the pull
+request's own checker, as the first
 version had it: an entry in `ALLOCATOR` priced a function away in the pull
 request that added it. The count and the judgement in one job: the
 change's code had run before the judgement, on the same `PATH`. For the
