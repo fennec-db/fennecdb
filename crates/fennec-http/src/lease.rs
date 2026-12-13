@@ -142,24 +142,32 @@ struct State {
 /// new primaries until it ran out. On this one a suspend counts as the time
 /// it was, and a node woken past its lease holds none. The router counts
 /// on `Instant` still: a router suspended counts less, and fails over
-/// later, never sooner.
+/// later, never sooner. The archive in a bucket's fence measures its
+/// generation's lease on it too (`bucket_line::fence`), and its inline
+/// tests make moments from milliseconds ([`Self::from_ms`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Moment(u64);
+pub(crate) struct Moment(u64);
 
 impl Moment {
     /// Now, on the boot clock.
-    fn now() -> Moment {
+    pub(crate) fn now() -> Moment {
         Moment(boot::now())
     }
 
+    /// The moment `ms` milliseconds into the boot clock: a test's, which
+    /// drives a transition at the moments it names.
+    pub(crate) fn from_ms(ms: u64) -> Moment {
+        Moment(ms.saturating_mul(1_000_000))
+    }
+
     /// `d` after this moment; the clock's end where that is past it.
-    fn after(self, d: Duration) -> Moment {
+    pub(crate) fn after(self, d: Duration) -> Moment {
         let nanos = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         Moment(self.0.saturating_add(nanos))
     }
 
     /// From this moment to `later`, nothing where `later` is not later.
-    fn until(self, later: Moment) -> Duration {
+    pub(crate) fn until(self, later: Moment) -> Duration {
         Duration::from_nanos(later.0.saturating_sub(self.0))
     }
 }
