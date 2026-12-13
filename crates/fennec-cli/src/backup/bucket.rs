@@ -252,8 +252,9 @@ pub fn restore_from(p: &Place, key: Option<&Key>, to: Target, out: &Path) -> io:
     let vouched = fennec_http::seal::vouched_in(key, &first).map_err(corrupt)?;
     let (plain, bound) = match vouched.filter(|b| b.role != fennec_http::seal::Role::Backup) {
         Some(b) => (Vec::new(), Some(b)),
-        None => fennec_http::seal::open_whole(key, &std::fs::read(&fetched.file)?)
-            .map_err(corrupt)?,
+        None => {
+            fennec_http::seal::open_whole(key, &std::fs::read(&fetched.file)?).map_err(corrupt)?
+        }
     };
     if let Some(b) = bound.filter(|b| b.role != fennec_http::seal::Role::Backup) {
         return Err(io::Error::new(
