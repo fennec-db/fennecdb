@@ -6399,6 +6399,78 @@ mod tests {
         );
     }
 
+    /// A bucket home's answers asked again as they go out ([`handle_home`]):
+    /// a write that landed and is answered past the lease or the lag bound
+    /// says its outcome is unknown, never 200; a read let in under the lease
+    /// and answered past it is 503; past it an unmarked one is refused
+    /// unrun, and a marked one answered from the file. Mutation: the
+    /// answer's re-check left out (`answered_at_home` returning its answer).
+    #[test]
+    fn a_bucket_homes_answers_are_asked_again() {
+        use std::sync::atomic::AtomicUsize;
+        /// Under the lease for its first `under` looks at reads, past it
+        /// after; a landed write's answer `kept` or not.
+        struct Lapsing {
+            looks: AtomicUsize,
+            under: usize,
+            kept: bool,
+        }
+        impl Home for Lapsing {
+            fn writes(&self) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn reads(&self) -> std::result::Result<(), String> {
+                match self.looks.fetch_add(1, Ordering::SeqCst) < self.under {
+                    true => Ok(()),
+                    false => Err("the lease lapsed".into()),
+                }
+            }
+            fn answers(&self) -> std::result::Result<(), String> {
+                match self.kept {
+                    true => Ok(()),
+                    false => Err("the lease lapsed".into()),
+                }
+            }
+            fn figures(&self) -> HomeFigures {
+                HomeFigures::default()
+            }
+        }
+        let home = |under, kept| Lapsing {
+            looks: AtomicUsize::new(0),
+            under,
+            kept,
+        };
+        let db = Arc::new(RwLock::new(Database::new()));
+        rest_run(&mut db.write().unwrap(), "create collection t (n int)");
+        let cfg = Config::default();
+        let q = |s: &str| rest_post("/query", format!(r#"{{"query": "{s}"}}"#));
+        let run = |h: &Lapsing, cfg: &Config, s: &str| {
+            metrics::begin_request();
+            handle_home(h, &db, cfg, &q(s))
+        };
+        let landed = db.read().unwrap().change_seq();
+        let r = run(&home(1, false), &cfg, "insert t {id: 1, n: 1}");
+        let body = String::from_utf8_lossy(&r.body).into_owned();
+        assert_eq!(r.status, 500, "{body}");
+        assert!(body.contains(r#""outcome":"unknown""#), "{body}");
+        assert_eq!(db.read().unwrap().change_seq(), landed + 1);
+        assert_eq!(
+            run(&home(1, true), &cfg, "insert t {id: 2, n: 2}").status,
+            200
+        );
+        assert_eq!(run(&home(1, true), &cfg, "get t").status, 503);
+        assert_eq!(run(&home(2, true), &cfg, "get t").status, 200);
+        let r = run(&home(0, true), &cfg, "insert t {id: 3, n: 3}");
+        assert_eq!(r.status, 503);
+        assert_eq!(db.read().unwrap().change_seq(), landed + 2);
+        let marked = Config {
+            read_only: true,
+            marked: true,
+            ..Config::default()
+        };
+        assert_eq!(run(&home(0, false), &marked, "get t").status, 200);
+    }
+
     fn rest_post(target: &str, body: String) -> Request {
         Request {
             method: Method::Post,

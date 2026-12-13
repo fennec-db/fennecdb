@@ -126,6 +126,35 @@ fn the_metrics_are_the_dump_and_every_name_the_code_declares_is_in_one() {
         "0",
     ]);
     api_dump::merge(&mut seen, &scrape(&node, ADMIN));
+
+    // A file whose home is a bucket (`--archive-to s3://`), on the stand-in
+    // S3 server: its `fennec_archive_*` families.
+    let store = fennec_bucket::stand_in::StandIn::start(
+        &["golden"],
+        vec![fennec_bucket::stand_in::test_key(None)],
+    )
+    .unwrap();
+    let home_file = tmp("api-golden", "home.fennec");
+    let key = fennec_bucket::stand_in::test_key(None);
+    let home = crate::support::start_env(
+        &[
+            "--file",
+            home_file.to_str().unwrap(),
+            "--http-token",
+            TOKEN,
+            "--s3-endpoint",
+            &store.url(),
+            "--archive-to",
+            "s3://golden/home",
+            "--auth-delay",
+            "0",
+        ],
+        &[
+            ("AWS_ACCESS_KEY_ID", &key.access),
+            ("AWS_SECRET_ACCESS_KEY", key.secret.as_str()),
+        ],
+    );
+    api_dump::merge(&mut seen, &scrape(&home, TOKEN));
     let dump = api_dump::metrics_json(&seen);
     api_dump::hold("metrics-fennec-server.json", &dump);
 

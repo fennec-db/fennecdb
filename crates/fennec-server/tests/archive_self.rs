@@ -206,7 +206,13 @@ fn archive_flags_are_refused_where_they_cannot_hold() {
             &[],
             "--archive-key-file belongs",
         ),
-        (&["--file", f, "--archive-to", "s3://b/p"], &[], "no bucket"),
+        // A bucket's address held to its form before anything is opened
+        // (tests/bucket_home.rs holds the rest of a bucket's flags).
+        (
+            &["--file", f, "--archive-to", "s3://b/p"],
+            &[],
+            "a bucket is named by",
+        ),
         (
             &["--dir", n, "--archive-to", d],
             &[],
