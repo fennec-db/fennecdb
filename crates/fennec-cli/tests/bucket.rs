@@ -183,15 +183,51 @@ fn ask_to_stop(child: &Child) {
     }
 }
 
-/// `fennec <args>` run to its end: its exit code and what it said.
+/// `fennec <args>` run to its end, two minutes at most: its exit code and
+/// what it said. One that does not end -- an archive that should have
+/// been refused, following on -- is killed and fails the test.
 fn run(s: &StandIn, args: &[&str]) -> (i32, String) {
-    let out = fennec_cmd(s).args(args).output().unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+    let mut child = fennec_cmd(s)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = |r: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let out = said(
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
     );
-    (out.status.code().unwrap_or(-1), text)
+    let err = said(
+        child
+            .stderr
+            .take()
+            .map(|e| Box::new(e) as Box<dyn std::io::Read + Send>),
+    );
+    let end = Instant::now() + Duration::from_secs(120);
+    let code = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st.code().unwrap_or(-1);
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("`fennec {}` did not end within two minutes", args.join(" "));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let text = format!("{}{}", out.join().unwrap(), err.join().unwrap());
+    (code, text)
 }
 
 /// An archiver running, its lines kept as they come.

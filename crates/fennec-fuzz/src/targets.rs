@@ -3111,7 +3111,9 @@ fn bucket_names(data: &[u8]) {
 
 // ------------------------------------------------- container credentials
 
-/// `bucket_credentials`'s runs (`--smoke`), as `tz`'s.
+/// `bucket_credentials`'s runs (`--smoke`): 200 000 took 15.5 and 15.1 s
+/// of CPU under ASan on a Mac, where `tz`'s 200 000 took 18.3 and 17.2 in
+/// the same build (docs/design/conventions.md).
 const BUCKET_CREDENTIALS_SMOKE: u64 = 200_000;
 
 const BUCKET_CREDENTIALS_TOKENS: &[&[u8]] = &[
