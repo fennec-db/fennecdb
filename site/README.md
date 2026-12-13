@@ -607,7 +607,7 @@ first install on an Apple silicon Mac, the release is the figure's
 `data-version`, and the checksum is a bar the width of 64 hex digits, never
 digits that would be no file's sum. On a phone its boxes stand in a column
 and the terminal wraps at its width. Change a `say` line of `install.sh`
-and change the scene's lines with it. Its `356 KB` is held to the module and the image's `8 MB` to what CI's build
+and change the scene's lines with it. Its `356 KB` is held to the module and the image's `9 MB` to what CI's build
 job measures of its one file (`CLAIMS`), as the Install page's two are.
 
 ## The language sessions
