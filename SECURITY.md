@@ -179,7 +179,7 @@ these boundaries in one table, each with the code that enforces it, the
 test that proves it -- or "no test", where none does yet -- and what it
 does not defend.
 
-Twelve parsers are fuzzed, the targets of `crates/fennec-fuzz`: an HTTP request
+Fourteen parsers are fuzzed, the targets of `crates/fennec-fuzz`: an HTTP request
 (`http`), JSON (`json`), FennecQL (`fennecql`), the file format's codec
 (`codec`), a `.fennec` file's open, mapped as a server opens it, with a
 replica's apply (`image`), a SQLite file (`sqlite`), the walk of the
@@ -188,7 +188,9 @@ certificate a PostgreSQL server shows that picks a channel binding's hash
 backup read it, an image it sends adopted as a replica adopts one
 (`stream`), a reopened primary's walk of its file's records (`tail`) and
 of the times file beside it (`times`), and the time zone table and the
-collation chunks a page hands the browser module (`tz`, `collate`), under
+collation chunks a page hands the browser module (`tz`, `collate`), and a
+store's answers and XML as the S3 client reads them, which no binary links
+yet (`bucket_answer`, `bucket_xml`), under
 AddressSanitizer on every pull request and for longer each week (`make fuzz`
 lists them). **Not fuzzed today:** the PostgreSQL wire and `pgoutput`
 reader, the framing of a sealed file and of an archive, JWT and JWKS

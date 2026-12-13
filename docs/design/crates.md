@@ -1,6 +1,6 @@
 # The crates
 
-The long form of the invariants [CLAUDE.md](../../CLAUDE.md) lists under *The crates*: zero dependencies, limits that error rather than truncate and the build profiles -- and the toolchain's, which [tools/CLAUDE.md](../../tools/CLAUDE.md) keeps under that title (moved there to make room). Each section below but the last, and but the measurement under Profiles ([where the binaries' bytes went](#where-the-binaries-bytes-went)), is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [CLAUDE.md](../../CLAUDE.md) lists under *The crates*: zero dependencies, limits that error rather than truncate and the build profiles -- and the toolchain's, which [tools/CLAUDE.md](../../tools/CLAUDE.md) keeps under that title (moved there to make room). Each section below but the last, and but the measurement under Profiles ([where the binaries' bytes went](#where-the-binaries-bytes-went)) and [the bucket client](#the-bucket-client), is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## Zero dependencies
 
@@ -142,6 +142,210 @@ Bumping one means reading its `build.rs` at the new version and writing
 the version there; `deploy/test/image_cargo.py` (`make deploy-check`)
 holds libc's taken at its version and refused at another, and a
 workspace script's run kept from other bytes refused.
+
+### The bucket client
+
+`crates/fennec-bucket` is the S3 client an archive writes a bucket with,
+the first track of the archive to S3-compatible buckets: SigV4, requests
+over connections kept alive and bounded in time, the retry rule, a
+multipart writer, ListObjectsV2, the probe of a store's conditional writes,
+and `fennec_http::objects::Objects` for a `Bucket` -- with a stand-in S3
+server behind its `stand-in` feature, for the tests of what writes and
+reads a bucket. No binary links it yet, and no code of fennec-http calls
+the `Objects` trait yet: the archive's writer and its restore take them in
+later changes, so a server's requests and writes run no line of it today.
+
+**What it takes.** fennec-http alone -- `crypto` for SHA-256, HMAC and the
+wiped `Secret`, `dial` for a name looked up within a bound and HTTPS by its
+URL -- and TLS by fennec-http's `tls` feature, as every dial of the process
+takes it. `tools/deps_check.py`'s `WITHIN` holds it there: a normal or
+build dependency on another crate of the workspace fails, and so does a
+dev dependency but the one on itself its tests name to turn `stand-in` on
+(Cargo takes a crate naming itself so; a plain `cargo test --workspace`
+then builds its tests with the stand-in, and no binary linking the crate
+does). It holds no unsafe code (`#![forbid(unsafe_code)]`,
+`tools/unsafe_count.py`'s row of zeros). Built at `opt-level = "z"` in the
+release and `cli` profiles (`[profile.release.package.fennec-bucket]`): it
+waits on the network, a PUT a round trip of milliseconds where its
+signing is microseconds.
+
+**What it would cost.** Measured on 13 December 2026 (aarch64-apple-darwin,
+the release profile, sections summed as the design's appendix sums them:
+`__text`, `__const`, `__cstring`, `__eh_frame`, `__unwind_info`,
+`__gcc_except_tab`), in a scratch copy of the tree outside it, every call
+of the client -- the probe and each of `Objects`' through a `&dyn Objects`
+-- reached from `fennec-server`'s `main` behind an environment variable
+nobody sets: **+76 304 bytes** (`__text` +59 520; the stripped file 7 240 592 ->
+7 323 664, in 16 KiB pages), against 7 108 609 of `main`'s server. Built at
+opt-level 3 instead it was +104 100 (before the trim below, which took
+4 564 off the opt-level-z build): `z` is 22% less. Of the text, 36 KB is
+the client's own functions (`Bucket::once`, a request signed, sent and
+read, 8.9 KB of them), 20 KB what LTO inlined of it into `main` -- the
+address's and the credentials' reading, the endpoint, the probe -- and the
+rest unwinding tables and the messages' text. The design estimated 16 to
+20 KB for this client at `z` from a scratch client of a request at a time;
+this one adds the retry loop and its backoff, a read going on by its
+range, the multipart writer and its abort, the listings' checks and their
+pages, the probe, the clock's correction, the time bound on every read and
+write, and errors reduced to their code -- about four times the bytes, all
+of it what the design asks of Track A. Trimmed before it was measured
+again: a query's pairs sorted by hand rather than by the standard library's
+stable sort (3.2 KB of sorting code for at most five pairs), and the
+messages written through two helpers rather than a `format!` each. The server links none of it in this change, so
+no budget moves.
+
+**Addresses.** `s3://<bucket>[/<prefix>]`, every key of the archive under
+`<prefix>/`: the `Objects` keys are the archive's, the prefix put before
+each and taken off each key a listing names. A bucket is 3 to 63 of
+`a-z`, `0-9`, `.` and `-`; a prefix has no empty part. A named endpoint --
+`--s3-endpoint`, else `AWS_ENDPOINT_URL_S3`, else `AWS_ENDPOINT_URL` -- is
+addressed path-style, `<endpoint>/<bucket>/<key>`, and dialed as written
+(`dial::split_url`): HTTPS where it says `https://`, plain HTTP only where
+it says `http://`, which a request says once in the log where the host is
+not this machine, and never with a session token, which travels in a
+header -- that start is refused (the owner's decisions of 13 December:
+plain HTTP to a named endpoint beyond loopback allowed and said; path-style
+for every custom endpoint). Without one, AWS's own endpoint, virtual-host,
+HTTPS, in `AWS_REGION`'s region (else `AWS_DEFAULT_REGION`'s; neither is
+refused by name, a bucket named with a dot too, whose host no AWS
+certificate names). A named endpoint with no region signs for `us-east-1`,
+which R2 reads as `auto`. The `Host` a request names leaves out the
+scheme's own port, as the SDKs send it.
+
+**Credentials.** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_SESSION_TOKEN`, a variable set and empty taken as unset (the ECS
+container endpoint is a later track's). The secret and the token are
+`crypto::Secret`s, which print `Secret(..)` and wipe themselves; a
+`Credentials` and a `Bucket` print neither. The day's signing key is
+derived on the stack -- `"AWS4" + secret` in a block-sized array, or its
+hash where the secret is longer than a block -- each step wiped as the
+next is made, and kept for the day as an `HmacKey`, whose states wipe
+themselves (`sign::signing_key`; noted where each was wiped in a test
+build, `the_signing_keys_steps_are_wiped`). A request's head, which holds
+the token, is built into one buffer made with room for all of it and
+wiped, its whole capacity, once sent or failed (`wire::send`,
+`a_heads_bytes_are_wiped_once_sent`). An error answer is reduced to its
+`<Code>` and `<Message>`, each cut to 512 characters and the message shown
+as a peer's words are (`replication::peer_words_within`, 200 of them):
+never its `<StringToSign>` or `<CanonicalRequest>`, which AWS echoes on a
+`SignatureDoesNotMatch` and which carry the token's header -- the stand-in
+echoes them as AWS does, and `tests/secrets.rs` runs every error path
+with a secret and a token of marker bytes, neither found in any error,
+log line or `Debug`.
+
+**Every request bounded in time.** A connection within 5 s, its lookup and
+handshake included (`dial::connect`); a request within 10 s and a second
+more for every 256 KiB it sends or receives, a completed upload credited
+with its object's bytes, which the store assembles -- each read and write
+given the socket timeout of what is left, so a store trickling a byte at a
+time is cut at the bound.
+
+**The retry rule.** A request is sent again only where it cannot have run
+or may run twice, which is every call the client makes:
+
+| Call | Sent again because |
+|---|---|
+| GET, HEAD, ListObjectsV2, ListMultipartUploads | a read: it cannot have changed anything |
+| DELETE, an upload aborted | it may run twice: the second finds nothing |
+| UploadPart | it may run twice: the same number, the same bytes |
+| PUT, `If-None-Match: *` | it may run twice: a `412` is read by a HEAD of `x-amz-meta-fennec-sum`, the body's SHA-256 the signature already computed -- ours where equal, another writer's where not |
+| CreateMultipartUpload | it may run twice: an upload begun twice leaves one in progress, which `abort_uploads` takes away (R2 too, after 7 days) |
+| CompleteMultipartUpload, `If-None-Match: *` | it may run twice: a `412`, or a `404 NoSuchUpload` where an earlier try ended the upload, is read by a HEAD of `x-amz-meta-fennec-upload` |
+
+It is sent again after the store's failure -- a `500`, `502`, `503` or
+`504`, a connection reset or closed, a timeout -- with full jitter under a
+bound doubling from 2 s to 30 s (AWS's advice for a throttled request),
+`Retry-After` waited out where it asks longer, on a new connection and a
+fresh lookup, until the bucket's patience (120 s unless told) is spent,
+the error then saying how many tries it took. A `409
+ConditionalRequestConflict` on a PUT is sent again; on a completed upload
+it is the caller's, to begin anew. Never sent again: an answer of the
+store's own -- a `403`, a `404`, a `400`, a `301`, whose redirect is never
+followed and whose `x-amz-bucket-region` the error names -- nor an answer
+the client refuses (a head or a body past its bounds, XML that does not
+read), nor a failure of the caller's own writer. Two are sent again at
+once, once a call: a request on a connection kept alive that the store had
+closed before a byte of its answer came, and one the store refused as
+`RequestTimeTooSkewed`, after the client takes the store's `Date` as its
+clock's offset, signs with it and says once in the log how far off the
+clock is -- a HEAD's `403`, which has no body to name the skew, counts as
+one where its `Date` is five minutes from the clock signed with, as the
+SDKs read it. A read cut off goes on from where it was, by its range,
+held to the same object by its ETag (`If-Match`) and its length.
+
+**Multipart.** Above 16 MiB an object goes in parts of
+`max(16 MiB, ceil(len / 9 000))` rounded up to a MiB, every part the same
+but the last (R2's rule) and fewer than 10 000 of them (AWS's and R2's),
+up to S3's 5 TiB; one part buffered at a time, its room asked with
+`try_reserve_exact`, put before the next is filled. The completion is
+create-only and its `200` read to its end: AWS may answer `200` and put an
+`<Error>` in the body, which is sent again where it is `InternalError`,
+`SlowDown` or `ServiceUnavailable` and an error otherwise. A completion
+refused or failed aborts its upload. **Where the code differs from the
+design:** the design reads a refused create by `x-amz-meta-fennec-sum`,
+but a multipart object's metadata is fixed when its upload begins, before
+its bytes are known; so an upload is begun with a random label
+(`x-amz-meta-fennec-upload`, 128 bits), which becomes the object's, and a
+refused completion is read by it.
+
+**The probe.** `Bucket::probe` creates `.probe-<random>` twice with
+`If-None-Match: *` and deletes it: `200` then `412` passes; a second
+`200` -- the header ignored -- or a refusal of the header stops a writer
+in the store's words. It cannot show that a store checks and writes in one
+step under concurrency, which the docs say per store.
+
+**Its parsers.** `answer.rs` (an answer's head, held to 16 KiB and 100
+fields; a `1xx`, a folded line, two lengths unlike, a length beside
+chunks and a coding other than `chunked` refused; a body by its length or
+its chunks, refused once it would pass the most its caller takes, by its
+length before a byte of it is read; never to the connection's close) and
+`xml.rs` (a page held to 4 MiB and 1 000 entries, each key to 1 024 bytes,
+inside the prefix and after the key before it; text with XML's entities
+and character references, anything else refused; an error's code a word)
+deny `clippy::arithmetic_side_effects` at their tops
+([conventions.md](conventions.md#arithmetic)), and are fuzzed:
+`bucket_answer` and `bucket_xml` ([conventions.md](conventions.md#fuzzing)).
+A listing walked is held to 4 M keys and to a continuation that moves.
+
+**The stand-in.** `src/stand_in.rs`, behind `stand-in`, and its example
+binary (`examples/stand_in.rs`: port 0 of the loopback address, `listening
+on: http://<address>` on stderr, the key pair in `AWS_*`). Path-style PUT,
+GET with a range, HEAD, DELETE, ListObjectsV2 (`prefix`, `start-after`,
+`continuation-token`, `max-keys`, its page size settable to test the
+pages), the multipart calls and ListMultipartUploads -- each part but the
+last at least 5 MiB and the same size, as S3 and R2 hold them --
+`If-None-Match: *` on a PUT and a completion, `If-Match` (412, 404 on a
+missing key), user metadata. Every signature is checked from the bytes as
+they came, by code of its own -- the path decoded and encoded again, the
+query taken apart and sorted, the headers the request says it signed read
+off the wire, every `x-amz-` header held to have been signed, the payload
+held to its hash, the key derived again -- and compared with
+`crypto::ct_eq`, the token too; past 15 minutes of its clock a request is
+refused `RequestTimeTooSkewed`, its `Date` the stand-in's. A test sets
+faults through its handle: a write landed and its connection closed
+unanswered, a connection closed before anything landed, a read cut off
+after so many bytes, a status for the next requests, a request held at a
+gate and then served or hung until the gate opens, by method, key, query
+or access key, a write slowed to a rate, a completed upload's `200` holding
+an `<Error>`, a store ignoring `If-None-Match`, `If-Match` on a missing key
+writing it (MinIO's measured answer), a listing out of order, outside its
+prefix, of a size of 2^60, naming its own page as the next, or chunked
+without end.
+
+**Tests.** `src/sign.rs` holds the signer to `sigv4_vectors.txt`: fifteen
+cases of AWS's SigV4 suite as botocore carries it (those whose path needs
+no normalization, which S3 never does, a session token's among them) and
+S3's four worked examples (a GET with a range, a PUT, a subresource, a
+listing), each canonical request, string to sign and `Authorization`;
+the canonical request is also hashed as the client builds it. The
+crate's `tests/` run every call against the stand-in, the retry rule
+against its faults, conditional creates (`Created`, `Ours`, `Theirs`),
+multipart with its `200` holding an `<Error>`, the hostile listings and
+the secrets; `tests/store.rs` runs every call against a real store named by
+`FENNEC_BUCKET_URL` and `FENNEC_BUCKET_ENDPOINT`, ignored unless asked for
+-- run on 13 December 2026 against SeaweedFS (`chrislusf/seaweedfs`) in
+Docker, its own local key pair, on a port Docker picked: the probe, every
+call and a three-part object passed.
 
 ## Limits
 

@@ -2,6 +2,8 @@
 
 The conventions that bind code under `crates/`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md).
 
+Beside the crates the root's diagram draws, `fennec-bucket` is the S3 client an archive writes a bucket with (SigV4, requests bounded in time, multipart, a stand-in S3 server behind `stand-in`), on fennec-http alone (`tools/deps_check.py`'s `WITHIN`) and linked by no binary yet ([crates.md](../docs/design/crates.md#the-bucket-client)).
+
 ## Invariants
 
 ### Conventions
