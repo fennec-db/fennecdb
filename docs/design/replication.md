@@ -1485,6 +1485,32 @@ with the unwind tables: the head written as the walk starts, its
 `Fennec-Seq` read and the wait begun from it, the body read a buffer at a
 time (`read_to_end` through a `Take` was 1.5 KB more).
 
+**What it costs a router** (release builds on the same machine, the load
+2.9 with other builds beside it; a Python driver, its steps in the pull
+request). A standby router applies its primary's directory through the
+file replica's `Follower`, which since #830 loads one atomic a message
+where no comparison waits, the router's too: the comparison adds nothing
+to a message, and nothing to a request, no route of the router changed. A
+standby restarted behind its primary, timed from its spawn to its status
+standing at the primary's change, ten runs a mode rotated, every one
+streamed (no image): 100 020 directory changes (a read replica's trace
+recorded and taken away 50 000 times) off (`--replica-compare 0`) median
+79.5 ms, 76.5-116.3; on (`1`) 79.4 ms, 77.1-81.5; the build before this
+change 78.5 ms, 76.0-89.8. 10 000 changes (5 000 tenants placed) off 20.8
+ms (19.7-23.0), on 20.7 (18.0-22.3), before 20.3 (17.6-22.4). Each caught
+up before the first ask at a second: a comparison waiting while the copy
+catches up walks its messages to the change named, as a file's replica
+does, measured above. `fennec-shard` grew 16 512 bytes of text, 21 417
+with its read-only data and unwind tables (arm64, symbols compared with
+the base's build): the comparison's steps, the follower's half of it
+(`ask_digest`, `stand_at`, `wait_for`, the head's `Fennec-Seq` read on
+its own, `Pinned::digest`), which no router called before, and the flag.
+The router has no size budget; the bytes are the check of the file a
+failover routes every tenant by. `fennec-server` lost 4 224 bytes of
+text, 5 784 in all: the drop code the comparison instantiated in its own
+crate (`Box<Pinned>`'s, 1 804 bytes, and what it reached) is
+fennec-http's now, which the follower already had.
+
 **Weighed and not taken.**
 
 - *The change named in the body, after the walk.* The first build: one
