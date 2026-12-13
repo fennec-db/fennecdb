@@ -373,16 +373,7 @@ Covers `crates/fennec-ql/` and the shell in `crates/fennec-cli/`; its rules bind
 
 ### `crates/fennec-http/CLAUDE.md`
 
-Covers `crates/fennec-http/`, access, connections and a node's syncs aside (below); an open server's rule binds fennec-shard's router (`cors::foreign`, `cors::vouched`), replication fennec-core's `wal` and `changes_in`, held writes its wakes (`changes.rs`).
-
-*Replication and archives*
-- Replication ships only what is on disk, by the change counter.
-- A copy keeps the time its primary appended each write at, and an archive's times run in order.
-- A primary opened again sends the records its file holds, each timed.
-- A node's tenants are archived over one stream
-- `/_changes` reads the writes on disk, documents and all
-- A read can wait for a write on a replica
-- An archive and a backup can be sealed
+Covers `crates/fennec-http/`, access, connections, a node's syncs and replication aside (below); an open server's rule binds fennec-shard's router (`cors::foreign`, `cors::vouched`), held writes its wakes (`changes.rs`).
 
 *Quotas and retries*
 - A tenant is held to its quota by its node, a block as it lands.
@@ -453,15 +444,26 @@ Covers `crates/fennec-http/src/tenants/`; its rule binds `tenants.rs`'s syncs (`
 *Durability*
 - A node syncs each tenant on a thread of its own.
 
+### `crates/fennec-http/src/replication/CLAUDE.md`
+
+Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules bind the archives (`archive.rs`, `node_archive.rs`, `node_stream.rs`, `seal.rs`), `digest.rs`, `cdc.rs`, fennec-core's `wal` and `changes_in`, and fennec-server's and the standby router's `--replica-compare` too.
+
+*Replication and archives*
+- Replication ships only what is on disk, by the change counter.
+- A copy keeps the time its primary appended each write at, and an archive's times run in order.
+- A primary opened again sends the records its file holds, each timed.
+- A node's tenants are archived over one stream
+- `/_changes` reads the writes on disk, documents and all
+- A read can wait for a write on a replica
+- An archive and a backup can be sealed
+- A replica compares its digest with its primary's at one change.
+
 ### `crates/fennec-server/CLAUDE.md`
 
-Covers `crates/fennec-server/`, `standing.rs`, `Kept`.
+Covers `crates/fennec-server/`.
 
 *Durability*
 - Every way a server stops is the one shutdown.
-
-*Replication and archives*
-- A replica compares its digest with its primary's at one change.
 
 *Integrations and deploy*
 - Started as root, a server becomes its user before it touches a file.
