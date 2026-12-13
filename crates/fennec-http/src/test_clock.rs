@@ -15,9 +15,10 @@
 //! the node's machine, as its clock is.
 //!
 //! What it moves: what reads a database's clock -- `now()` in a statement,
-//! the rows a `@ttl` leaves out. Not the lease, which runs on the boot clock
+//! the rows a `@ttl` leaves out and the sweep deletes, an idempotency key's
+//! stamp and age. Not the lease, which runs on the boot clock
 //! (`lease::Moment`) and is no wall clock's to move, nor what reads the
-//! system's time itself (the sweep, a token's `exp`, the archive's stamps).
+//! system's time itself (a token's `exp`, the archive's stamps).
 //! A clock pinned by `set_clock` stands still, so it is set again every
 //! [`STEP`] while a shift holds: the time runs on in steps of it.
 //!

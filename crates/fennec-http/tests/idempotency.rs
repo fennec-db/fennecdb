@@ -326,7 +326,10 @@ const DAY_MS: i64 = 86_400_000;
 /// Stamped by the system's clock, a key written two days ahead was past its
 /// time for the read that looked for it: the insert ran again, and its
 /// `@unique` key refused it 409, the client told its write was refused
-/// though the server held it (the simulation spike's F1).
+/// though the server held it (the simulation spike's F1). And the sweeper
+/// deletes a key by that clock: two days behind, a pass by the system's
+/// clock deleted the key the resend was to be answered by, and the insert
+/// ran again, 409 (#843's review).
 #[test]
 fn a_key_is_stamped_and_judged_by_its_databases_clock() {
     for shift in [2 * DAY_MS, -2 * DAY_MS] {
@@ -343,6 +346,12 @@ fn a_key_is_stamped_and_judged_by_its_databases_clock() {
             (200, false),
             "shift {shift}: {}",
             first.body
+        );
+        // The sweeper comes by before the resend does.
+        assert_eq!(
+            fennec_http::sweep::pass("test", &n.db),
+            0,
+            "shift {shift}: a key its resend's read finds was swept"
         );
         let resent = n.query(ROOT, Some("k-123"), q);
         assert_eq!(
