@@ -747,7 +747,6 @@ fn verify(state: &State, r: &mut Request) -> Result<(), Reply> {
             return Err(denied("A signed header is not in the request"));
         };
         let v = String::from_utf8_lossy(&v)
-            .trim()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -1181,7 +1180,7 @@ fn complete_upload(state: &State, r: &Request, act: Option<Act>) -> Reply {
         let field = |name: &str| -> Option<String> {
             let a = p.find(&format!("<{name}>"))? + name.len() + 2;
             let b = p[a..].find(&format!("</{name}>"))? + a;
-            crate::xml::unescape(p[a..b].as_bytes()).ok()
+            crate::xml::unescape(&p.as_bytes()[a..b]).ok()
         };
         named.push((
             field("PartNumber").and_then(|n| n.parse::<u32>().ok()),

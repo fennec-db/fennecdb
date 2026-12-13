@@ -97,7 +97,16 @@ pub fn query_string(pairs: &[(&str, &str)]) -> Vec<u8> {
             (name, value)
         })
         .collect();
-    encoded.sort();
+    // A handful of pairs, sorted in place: the standard library's stable
+    // sort was 3.2 KB of a server linking this, an insertion sort a tenth
+    // of it.
+    for i in 1..encoded.len() {
+        let mut j = i;
+        while j > 0 && encoded[j - 1] > encoded[j] {
+            encoded.swap(j - 1, j);
+            j -= 1;
+        }
+    }
     let mut out = Vec::new();
     for (i, (n, v)) in encoded.iter().enumerate() {
         if i > 0 {

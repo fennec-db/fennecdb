@@ -518,15 +518,19 @@ impl Bucket {
 
     /// The words a call is named by in a message.
     fn what(&self, c: &Call<'_>) -> String {
-        let key = c.key.unwrap_or("(the bucket)");
-        match c.kind {
-            Kind::Part => format!("{} {key} (a part)", c.method),
-            Kind::Begin => format!("{} {key} (an upload begun)", c.method),
-            Kind::Complete => format!("{} {key} (an upload completed)", c.method),
-            Kind::Abort => format!("{} {key} (an upload aborted)", c.method),
-            Kind::List => format!("{} (a listing of {key})", c.method),
-            _ => format!("{} {key}", c.method),
-        }
+        let mut w = String::with_capacity(c.key.map_or(0, str::len).saturating_add(32));
+        w.push_str(c.method);
+        w.push(' ');
+        w.push_str(c.key.unwrap_or("(the bucket)"));
+        w.push_str(match c.kind {
+            Kind::Part => " (a part)",
+            Kind::Begin => " (an upload begun)",
+            Kind::Complete => " (an upload completed)",
+            Kind::Abort => " (an upload aborted)",
+            Kind::List => " (a listing)",
+            _ => "",
+        });
+        w
     }
 
     /// An answer the call does not take, as an error: its status and the
@@ -825,6 +829,17 @@ impl Bucket {
         }
     }
 
+    /// An error of the bucket's, in `words`.
+    fn named(&self, words: &str) -> io::Error {
+        other(format!("{}: {words}", self.name))
+    }
+
+    /// An error of a call's, in `words`: one place that writes it, where a
+    /// `format!` at each was some hundred bytes of the server a message.
+    fn said(&self, c: &Call<'_>, words: &str) -> io::Error {
+        other(format!("{}: {}: {words}", self.name, self.what(c)))
+    }
+
     /// A failure of the connection, named.
     fn failed(&self, c: &Call<'_>, e: io::Error) -> io::Error {
         io::Error::new(e.kind(), format!("{}: {}: {e}", self.name, self.what(c)))
@@ -870,10 +885,7 @@ impl Bucket {
         match self.create(&key, body)? {
             Created::Created | Created::Ours => {}
             Created::Theirs => {
-                return Err(other(format!(
-                    "{}: {key} was there before it was made",
-                    self.name
-                )))
+                return Err(self.named("the probe's key was there before it was made"))
             }
         }
         let full = self.full(&key)?;
@@ -912,11 +924,7 @@ impl Bucket {
         let a = self.request(&c, SMALL)?;
         match (a.head.status, &a.head.etag) {
             (200, Some(etag)) => Ok(etag.clone()),
-            (200, None) => Err(other(format!(
-                "{}: {}: 200 with no ETag",
-                self.name,
-                self.what(&c)
-            ))),
+            (200, None) => Err(self.said(&c, "200 with no ETag")),
             _ => Err(self.refused(&c, &a)),
         }
     }
@@ -1016,10 +1024,7 @@ impl Bucket {
             for (key, size) in listed.keys {
                 walked = walked.saturating_add(1);
                 if walked > LISTED_MOST {
-                    return Err(other(format!(
-                        "{}: the listing passed {LISTED_MOST} keys",
-                        self.name
-                    )));
+                    return Err(self.named("the listing passed its 4 194 304 keys"));
                 }
                 let rel = key.get(self.root.len()..).unwrap_or_default();
                 if !rel.is_empty() && !each(rel, size) {
@@ -1030,10 +1035,7 @@ impl Bucket {
             match listed.next {
                 None => return Ok(()),
                 Some(next) if cont.as_deref() == Some(next.as_str()) => {
-                    return Err(other(format!(
-                        "{}: the listing's next page is the page it read",
-                        self.name
-                    )))
+                    return Err(self.named("the listing's next page is the page it read"))
                 }
                 Some(next) => cont = Some(next),
             }
@@ -1328,11 +1330,9 @@ impl Objects for Bucket {
                         total = h.length;
                     }
                     if counted.n > 0 && etag.is_none() {
-                        return Err(other(format!(
-                            "{}: {}: cut off, and its answer named no ETag to go on from",
-                            self.name,
-                            self.what(&c)
-                        )));
+                        return Err(
+                            self.said(&c, "cut off, and its answer named no ETag to go on from")
+                        );
                     }
                     if !(f.nothing && tries.at_once()) {
                         tries.again(self.failed(&c, f.err), None)?;
@@ -1347,21 +1347,16 @@ impl Objects for Bucket {
                                 r.first == from && total.is_none_or(|t| r.total == t)
                             });
                             if !fits {
-                                return Err(other(format!(
-                                    "{}: {}: the rest of the object came as another range",
-                                    self.name,
-                                    self.what(&c)
-                                )));
+                                return Err(
+                                    self.said(&c, "the rest of the object came as another range")
+                                );
                             }
                             return Ok(counted.n);
                         }
                         200 | 206 => {
-                            return Err(other(format!(
-                                "{}: {}: answered {} where the rest of the object was asked",
-                                self.name,
-                                self.what(&c),
-                                h.status
-                            )))
+                            return Err(
+                                self.said(&c, "answered the whole object where its rest was asked")
+                            )
                         }
                         _ => match self.judge(&c, &a) {
                             Judged::Later(e) => {
@@ -1442,10 +1437,7 @@ impl Objects for Bucket {
             for (key, id) in &page.uploads {
                 walked = walked.saturating_add(1);
                 if walked > LISTED_MOST {
-                    return Err(other(format!(
-                        "{}: the listing of uploads passed {LISTED_MOST}",
-                        self.name
-                    )));
+                    return Err(self.named("the listing of uploads passed its 4 194 304"));
                 }
                 let rel = key.get(self.root.len()..).unwrap_or_default();
                 if stale(rel) {
@@ -1456,10 +1448,7 @@ impl Objects for Bucket {
             match page.next {
                 None => return Ok(aborted),
                 Some(next) if resume.as_ref() == Some(&next) => {
-                    return Err(other(format!(
-                        "{}: the listing of uploads' next page is the page it read",
-                        self.name
-                    )))
+                    return Err(self.named("the listing of uploads' next page is the page it read"))
                 }
                 Some(next) => resume = Some(next),
             }
