@@ -589,7 +589,11 @@ fn an_image_by_bytes_lets_the_writes_go_on() {
     streams.held.store(false, Ordering::SeqCst);
     wait_for(Duration::from_secs(20), || images(&archive).len() == 2);
     assert!(images(&archive)[1] >= due);
-    assert!(f.said("the writes since the last outweighed it"));
+    // Said once the image is there, after its rename: on Windows a flush
+    // of the file comes between (`renamed`), which this read raced.
+    wait_for(Duration::from_secs(20), || {
+        f.said("the writes since the last outweighed it")
+    });
     live.put(600, 10, 10);
     wait_for(Duration::from_secs(20), || f.own.at() == live.seq());
     f.finish(&streams);
@@ -615,7 +619,9 @@ fn an_image_by_the_period_once_writes_came() {
     assert_eq!(images(&archive).len(), 1);
     live.put(1, 5, 10);
     wait_for(Duration::from_secs(20), || images(&archive).len() == 2);
-    assert!(f.said("--archive-image-every passed since the last"));
+    wait_for(Duration::from_secs(20), || {
+        f.said("--archive-image-every passed since the last")
+    });
     live.put(6, 5, 10);
     wait_for(Duration::from_secs(20), || f.own.at() == live.seq());
     f.finish(&streams);
