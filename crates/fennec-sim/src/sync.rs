@@ -169,8 +169,15 @@ pub fn draw_plan(seed: u64, steps: u64) -> Plan {
         let mut t = 2000 + r.below(30_000);
         while t < horizon {
             let links: Vec<Link> = LINKS.into_iter().filter(|_| r.per_mille(600)).collect();
-            let clogs: Vec<u64> = (0..links.len() as u64).map(|i| t + i * (1 + r.below(2000))).collect();
-            let last = clogs.last().copied().unwrap_or(t);
+            let mut at = t;
+            let clogs: Vec<u64> = links
+                .iter()
+                .map(|_| {
+                    at += 1 + r.below(2000);
+                    at
+                })
+                .collect();
+            let last = at;
             for (link, at) in links.into_iter().zip(clogs) {
                 let until = last + 1 + r.below(15_000);
                 tops.push((at, Top::Clog { link, ms: until - at }));
@@ -1253,8 +1260,14 @@ pub fn run(ask: &Ask) -> Outcome {
     w.say(Node::App, &format!("verdict {verdict:?}"));
     // Every disk's bytes, so an order that reaches a file and no event --
     // a std set's iteration -- differs between two runs (section 3).
-    oracle::hash_bytes(&w.disk.file().bytes);
-    oracle::hash_bytes(&w.server.disk.file().bytes);
+    let disks = [("app", &w.disk), ("server", &w.server.disk)].map(|(name, d)| {
+        let file = d.file();
+        let bytes = &file.bytes;
+        oracle::hash_bytes(bytes);
+        let mut h = crate::Hash::default();
+        h.bytes(bytes);
+        (name, h.0)
+    });
     Outcome {
         hash: oracle::hash(),
         verdict,
@@ -1267,6 +1280,7 @@ pub fn run(ask: &Ask) -> Outcome {
         plan,
         fired: std::mem::take(&mut w.draws.fired),
         slowest: format!("{}:{:.1}ms", w.slowest.1, w.slowest.0),
+        disks: disks.to_vec(),
         skeleton: w.skeleton.take().map(|steps| {
             format!(
                 "{{\"name\": \"fennec-sim's sync subject, seed {}: TODO what it holds\", \"covers\": \"TODO\", \"steps\": [\n  {}\n]}}",

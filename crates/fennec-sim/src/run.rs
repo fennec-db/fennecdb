@@ -87,6 +87,10 @@ pub fn main(args: Vec<String>) -> i32 {
     }
 }
 
+thread_local! {
+    static PANICKED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// A child: one run on this thread, its lines on stdout.
 fn one(args: &[String]) -> Result<i32, String> {
     // The engine's shares on one thread: what it would spread over others
@@ -105,6 +109,12 @@ fn one(args: &[String]) -> Result<i32, String> {
     if let Some(p) = &ask.plan {
         (ask.seed, ask.subject) = (p.seed, p.subject.clone());
     }
+    // Where a panic was, which its payload does not say: kept by the hook
+    // for the verdict's message.
+    std::panic::set_hook(Box::new(|info| {
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
+        PANICKED.with(|p| *p.borrow_mut() = at);
+    }));
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::run_one(&ask)));
     let out = match ran {
         Ok(o) => o,
@@ -116,9 +126,10 @@ fn one(args: &[String]) -> Result<i32, String> {
                 .cloned()
                 .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
+            let at = PANICKED.with(|p| p.borrow_mut().take()).unwrap_or_default();
             Outcome {
                 hash: oracle::hash(),
-                verdict: Some(oracle::Failure::new("panic", m)),
+                verdict: Some(oracle::Failure::new("panic", format!("{m}, at {at}"))),
                 ..Outcome::default()
             }
         }
@@ -136,6 +147,9 @@ fn one(args: &[String]) -> Result<i32, String> {
     }
     if let Some(u) = out.plan.until {
         let _ = writeln!(o, "until {u}");
+    }
+    for (name, h) in &out.disks {
+        let _ = writeln!(o, "disk {name} {h:016x}");
     }
     if let Some(s) = &out.skeleton {
         let _ = writeln!(o, "skeleton {}", s.replace('\n', " "));
@@ -167,6 +181,7 @@ pub(crate) struct Ran {
     pub faults: String,
     pub until: Option<u64>,
     pub skeleton: Option<String>,
+    pub disks: Vec<String>,
     pub trace: Vec<String>,
     pub events: u64,
 }
@@ -220,6 +235,10 @@ pub(crate) fn pool(jobs: Vec<Job>, parallel: usize, mut done: impl FnMut(usize, 
                 .args(&job.args)
                 .stdin(if job.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
                 .stdout(Stdio::piped())
+                // The server's own log lines (a compact's, a schema
+                // change's): a run's verdict, a panic's message among it,
+                // is on stdout.
+                .stderr(Stdio::null())
                 .spawn()
                 .expect("the runner starts a run");
             if let (Some(text), Some(mut w)) = (job.stdin, child.stdin.take()) {
@@ -302,6 +321,7 @@ fn take_line(r: &mut Ran, line: String) {
         "faults" => r.faults = rest.to_string(),
         "until" => r.until = rest.parse().ok(),
         "skeleton" => r.skeleton = Some(rest.to_string()),
+        "disk" => r.disks.push(rest.to_string()),
         "trace" => r.trace.push(rest.to_string()),
         "why" => r.why = rest.to_string(),
         "result" => {
@@ -495,7 +515,16 @@ fn where_they_part(subject: &str, s: &Seed) {
         None if a.trace.len() != b.trace.len() => {
             println!("  one trace is {} lines, the other {}", a.trace.len(), b.trace.len())
         }
-        None => println!("  the traces agree line for line: what differs reaches a disk and no event"),
+        None => {
+            let parted: Vec<String> = a
+                .disks
+                .iter()
+                .zip(&b.disks)
+                .filter(|(x, y)| x != y)
+                .map(|(x, _)| x.split(' ').next().unwrap_or("").to_string())
+                .collect();
+            println!("  the traces agree line for line: what differs reaches a disk and no event, the {parted:?} disk")
+        }
     }
     println!("  replay: {}", s.replay());
 }

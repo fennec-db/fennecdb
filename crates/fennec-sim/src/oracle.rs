@@ -56,6 +56,9 @@ pub struct Outcome {
     pub slowest: String,
     /// The scenario skeleton of what the core met, where asked.
     pub skeleton: Option<String>,
+    /// Each disk's own hash at the end: which one two runs part on, where
+    /// their traces agree.
+    pub disks: Vec<(&'static str, u64)>,
 }
 
 struct Log {
