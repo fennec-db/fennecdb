@@ -182,7 +182,7 @@ writes, its socket full -- read `behind` 0, and so did a node's
 `fennec_copies_behind`, a promotion's answer and the router's line, and
 `FennecTenantCopiesBehind` never fired on it. A stream behind now sends
 one after the writes it sends once `ALIVE` has passed since it last told
-(`stream`'s `told`; the review's third round): 33 bytes every 2 s a
+(`Turns::told`; the review's third round): 33 bytes every 2 s a
 lagging stream, a stream that has sent every write on disk saying
 nothing. It looks, at the clock once a `W` message and at the feed's
 `durable` once `ALIVE` has passed, after `Feed::sent` has let the writes
@@ -508,6 +508,200 @@ records and `rebind` binds its statements, which no target reached before
 (the review's second round, where it was suspected and not settled), and
 every collection of the copy is read after (`an_answers_image_is_adopted_by_a_mapped_copy`
 holds the path to the adoption). The seeds' answer holds such an image.
+
+### The follower's steps and the stream's turn
+
+Both ends of a stream are a shell of I/O around steps that take a
+message, or decide one, with no socket and no clock of their own, so
+that a simulation can drive the real code one event at a time on a
+network and clocks it owns (the simulation design's wave 1, track 1C;
+its later waves call these steps).
+
+**The follower.** `Follower::session` is the I/O: the dial
+(`connect_unless`), the request, each message read (`Receiver::receive`),
+and the halt's look between messages. Each message it reads goes to a
+step on `Follower`, `#[doc(hidden)] pub` -- fennec-http's Rust API is no
+frozen surface ([compatibility.md](compatibility.md)), but hidden all the
+same:
+
+- `took_hello`: the refusal of a primary of another lineage than the copy
+  was told it follows (`expect`); where no image is promised, the check
+  that the copy stands where it asked from, its `follow` of the primary's
+  history, and the copy connected (`Lag::connected`, the status, the
+  hello's callback told `Said::Taken`). It answers a `Greeted`: whether an
+  image comes, and what the image's step needs of the hello.
+- `took_image`: the image's bytes read off a reader -- the session's
+  socket, or bytes a simulation hands it -- into the file beside the
+  copy's as they come (`arrived`); the halt's two looks, as it has
+  arrived and once it is loaded; `loaded`, `adopt_by`, `follow`, this
+  server's feed's lineage and start; then the copy connected as above.
+  `false` where a halt came.
+- `took_writes`: the refusal of a first write that is not the next, the
+  apply under the write lock with a waiting comparison's pin
+  (`Follower::land`, unchanged in `standing.rs`), the times to this
+  server's feed (`sent_times`), the flush and fsync under `--sync
+  always` (`sync_each`), and `Lag::wrote`; it answers the change the copy
+  holds, which the next keep-alive is read against.
+- `took_alive`: `Lag::alive`, the copy listening since the session says.
+
+`session` calls them in the order the messages come, as its body ran
+before. `catch_unwind` stays around `land` and `Changing` around each
+change of the copy, inside the steps; the session's panic stays caught
+around the whole (`session_caught`); the halt's looks stay where they
+were in that order, between messages in the session and between the
+image's arrival, load and adoption in `took_image`.
+
+Two places differ from the simulation design's list. It put
+`Lag::connected` in `took_hello`; with an image the copy is connected
+only once the image is adopted, so each of the two steps ends with it.
+And it listed `took_image` as the load and the adoption, the image's
+arrival the session's; the arrival is in the step, from a reader, since
+what has arrived (`Arrived`) is the session's own type and a reader is
+what a simulation can hand it.
+
+**Their time.** A step reads its time through `Clocks` -- the wall
+clock's milliseconds (`at_ms`), which stamps and a copy's lag are counted
+in, and the monotonic clock's `Instant` (`moment`), which a copy's
+contact and a stream's `ALIVE` are -- where its code read the system's,
+never once before it: a copy's lag is read once a message is applied and
+synced, and once a hello's image is loaded and adopted. A time read before
+`took_writes` would have read every message's lag short by its apply and
+its fsync, and one before `took_image` a copy's by the image's load,
+which is what it is behind by. A server's are `SystemClocks`, inlined to
+the reads they stand for. The design named the monotonic one a `Moment`;
+it is an `Instant`, as the status reads it (`contact.elapsed()`), which a
+simulation makes from its run's start -- not `lease::Moment`, the boot
+clock, private to `lease.rs`.
+
+**The stream.** `send`, the body of a replica's stream and the server's
+own archive's (`stream`, `serve_self`), judges where its reader stands,
+pins an image where it needs one, waits for the disk to hold it, writes
+the head, the hello and the image, then takes its turns. The image's
+wait is a step of its own (`image_waits`): none once the disk holds the
+image's change, `Wait::Disk` until then, and an end past `DURABLE_WAIT`,
+answered 503. Each turn's decision is `Turns::turn`, given the feed, the
+clocks and the shutdown's look; it does no I/O and answers a `Turn`:
+
+- `Writes`: a `W` of the records after the cursor, from the ring or,
+  where the ring let go of the place, the file (`FileTail`), plain where
+  the reader reads no sums;
+- `Alive`: a keep-alive, after a `W` once `ALIVE` has passed since the
+  last and the disk is ahead of the cursor, or after a wait that found no
+  write (`Turns::told` once it is out);
+- `Wait(Wait::Write)`: every write on disk sent -- `Feed::sent`, caught
+  up, said first -- and the feed's wait, `ALIVE` at most, which the
+  shutdown ends (`Wait::on`);
+- `End(why)`: the shutdown's, which says nothing, or an `E` -- a record
+  that does not read, a place neither the ring nor the file holds, a
+  feed started over, a database closing.
+
+Its caller writes and flushes each message, says a `W` is out
+(`Turns::wrote`: the cursor moved, `Feed::sent`), keeps the status's list
+of streams and waits. Every look is where the loop before the split had
+it: after a `W`, the keep-alive's look comes before the shutdown's, and a
+place found in the file is read at once, after the shutdown's look alone.
+The turn is `pub(crate)`: its reader of the file is the crate's, and the
+simulation's wave that runs a stream makes what it needs of it public.
+
+**The feed's waits.** A durable write's wait for its streams and a hook's
+for a standby are a decision and a condvar: `Feed::sent_by(upto, late)`
+-- every stream keeping up has sent `upto`, or, `late`, those that have
+not are marked lagging and counted -- and `Feed::standby_sent_by(upto)`.
+`wait_sent` and `standby_sent` call them on the senders their lock holds
+(`sent_in`, `standby_in`), and read the clock only once a stream is
+waited for, as before: a write no stream holds up reads it once. A
+simulation holds a write's answer until `sent_by` says so. `Tee::new(file,
+feed)` makes the sink `open` wraps a file's in, and a simulation's disk
+alike.
+
+*What holds them.* The replication tests that were there hold most of the
+steps: with `Feed::sent_by` marking no stream lagging, its `wait_sent`
+never waiting, `standby_sent_by` always done, no keep-alive after a `W`
+when behind, `took_image` looking at no halt once the image is loaded, or
+`took_writes` handing its feed no times, fennec-http's tests fail. Six
+places none held: the keep-alive after a wait that found nothing; the
+turn's mark that a stream has caught up (`feed.sent(.., true)` where it
+finds nothing to send), the one call that has a stream that lagged waited
+for again, without which a durable write under `--sync always` would be
+answered before that stream had sent it for the rest of its life; the
+image's wait for the disk; the lineage refusal; the refusal of a hello to
+a copy that moved while it connected; and the refusal of a write out of
+turn. Inline tests now take the steps without a socket, on clocks the
+test moves by hand -- a primary writing through `Tee::new` into its feed,
+the stream's turns over it, a copy's hello and writes through its steps,
+the shape the simulation drives them in -- and fail under each of those
+six (`a_stream_and_a_copy_take_their_steps_without_a_socket`,
+`a_copys_steps_refuse_another_lineage_and_a_write_out_of_turn`,
+`an_image_waits_for_the_disk_by_its_clock`,
+`a_writes_wait_for_its_streams_is_decided_by_sent_by`).
+
+*What it costs.* No gate workload runs either path, and a gate edit needs
+the owner's word, so a counting example of their own came first, in a
+commit alone so that `tools/instr/compare.py` builds it at both sides:
+`crates/fennec-http/examples/repl_turns.rs`, a primary and a copy in one
+process over loopback. `land` has a copy's follower land N `W` messages of
+one 100-row record each, played back from a recorded stream; `send` has a
+primary's stream send N writes, one `W` each as it reaches the disk under
+`--sync always`, to a client reading them. Each counts the process over
+the messages less what the example's own threads retired
+(`PROC_PIDTHREADCOUNTS`). Counted whole, `send` held the writer's
+`F_FULLFSYNC`, and its kernel's part moved the figure from 36 000 to
+151 000 instructions a message from one run to the next.
+
+`make instr-compare PKG=fennec-http EXAMPLE=repl_turns MODES=land,send`
+against that commit (8 identities, 7 rounds, each run begun under a load
+of 4)
+read `land` +753 instructions a message of 320 740 (+0.23%, SE 2 376) and
+`send` +357 of 34 558 (+1.03%, SE 216): both inside two standard errors.
+`send` swings by 5% within one identity, because a turn's kernel part, its
+write and its wakes, races the writer. So the stream's thread and the
+follower's were counted under callgrind too (aarch64 musl, in Docker,
+three runs a side, user space alone). The follower lands a message in
+269 212 instructions before the split and 269 180 after. The stream
+first took 3 496 a message where the loop took 3 410: `Wait::on`, called
+out of line, cost 54 of them, and is inlined now as the wait was before.
+After that, 3 455 against 3 423 in one session, and 3 450 against 3 420
+(+30.5) counted again by function, three runs a side. 8 to 12 are the
+stream's own code -- the dispatch on what the last turn did and the
+`Turn` value, the turn's code counted under `Feed::next` where the loop's
+was under `send` (571 232 instructions over a run before, 579 665 to
+583 801 after). About 21 are musl's `free`, at the same 4 049 mallocs and
+4 019 frees. That gap is not how valgrind interleaves the stream and the writer
+on one heap, as it was first read: `free` is the same in each run of a
+side (529 899 to 529 955 before, 551 156 to 551 346 after), and with the
+heap's layout moved by the temporary directory's length (three lengths a
+side, which moved the allocator's total by up to 14 000) it stayed 16 600
+to 18 700 apart. The same frees take another path through musl's `free`,
+for a reason not pinned down further: about 30 user-space instructions a
+turn of 3 420 are this change's cost. Counted again once the wait was
+inlined, `make instr-compare`, which counts a turn's kernel part too, read
+`send` −14 a message of 34 931 (−0.04%, SE 199).
+
+A durable write's wait, from which the split took `Feed::sent_by`, costs
+what it did. In the same callgrind runs the writer's thread counts
+789 706 454 instructions before and 789 711 022 after (+4 568 over 2 002
+writes, nearly all of it in the allocator, which moves by 16 000 from run
+to run), and the flush's closure that `wait_sent` and its `sent_in` are
+inlined into counts 119 173 on both sides in two run pairs of three and 72
+fewer after in the third. The example prints the writer's own count
+too; on macOS (`make instr-compare ... MODES=send PATTERN='^a write, its
+wait for the stream among it: ([\d.]+) instructions'`) it read 647 425
+before and 626 727 after, −3.20% (SE 5 471), but that count holds the
+writer's apply and its `F_FULLFSYNC`, whose kernel part moved a build's
+mean over a round between 608 000 and 668 000: the closure holding the
+wait, about 60 instructions a write, is callgrind's to count.
+
+Elsewhere nothing moved. The perf gate counted every workload within its
+runs' spread (`core-group` +0.04%, its spread 0.08%), and `make
+instr-compare`'s own modes, the keyed request path, read `put` −24 (SE 32)
+and `keyed` −59 (SE 33). The release `fennec-server` (macOS arm64) has
+960 bytes more `__text` -- the steps and the turn as functions of their
+own -- and 476 fewer bytes of unwind tables; the file is 16 bytes smaller
+and every segment the same size. As CI's size job builds it, x86_64 musl,
+it has 2 176 bytes more `.text` (fennec-http's code +2 688: `took_image`
++5 424, `Follower::run` +1 424 and `connected` +1 008, where `adopt_by`,
+`arrived` and `loaded` are 3 568 smaller) and 468 fewer of unwind tables;
+the stripped file is 4 096 bytes smaller, a page of its layout.
 
 ### A copy's lag
 

@@ -25,7 +25,7 @@ before `Changing` (`Follower::halted`); a message's growth is asked with
 `try_reserve_exact`, refused in words (`read_kind`); a peer's words reach
 a log line or the status cut and escaped (`peer_words`). A stream says
 where its disk
-stands every `ALIVE`, behind as caught up (`stream`'s `told`), which a
+stands every `ALIVE`, behind as caught up (`Turns::told`), which a
 copy's `behind` counts from. A
 restart reads a copy's role from its file: one made to follow says so on
 disk before the follow is answered (`Tenants::open_as` syncs it), and an
