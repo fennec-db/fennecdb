@@ -2252,16 +2252,16 @@ impl Arena {
         }
     }
 
-    /// The same in the browser module, refusing nothing: float and `int8`
-    /// slots are chunks asked as rows come ([`Rows::reserve`] takes
-    /// nothing), and a `bit` arena's words are reserved as before. Asked of
-    /// the allocator as level 0's lists are ([`zeroed`]), they were 108 to
-    /// 117 bytes of the module, its gzip 37 and 38 past its budget
-    /// (`tools/size-budgets.json`), for a crafted record of a megabyte,
-    /// which traps the module and no other page: left (docs/design/hnsw.md).
+    /// The same in the browser module: float and `int8` slots are chunks
+    /// asked as rows come ([`Rows::reserve`] takes nothing), and a `bit`
+    /// arena's words are asked of the allocator first, refused where it
+    /// gives none ([`bit_words`]), as natively.
     #[cfg(target_family = "wasm")]
     #[inline(always)]
     fn try_reserve(&mut self, nodes: usize, dim: usize) -> bool {
+        if !bit_words(self, nodes) {
+            return false;
+        }
         self.reserve(nodes, dim);
         true
     }
@@ -6851,6 +6851,43 @@ fn zeroed(n: usize) -> Option<Vec<u32>> {
     // of them long -- the layout a `Vec<u32>` of capacity `n` gives back as
     // it drops -- and each of its `n` values is zero bytes, a `u32`.
     Some(unsafe { Vec::from_raw_parts(at, n, n) })
+}
+
+/// A `bit` arena's room for `nodes` codes in the browser module
+/// ([`Arena::try_reserve`]): its words asked of the allocator as `reserve`
+/// asks them, but `false` where it gives none or their bytes pass a `usize`
+/// or `isize::MAX`; any other arena's room is given. Reserved, a crafted
+/// record's count trapped the module, and the page's database was gone
+/// until it reloaded. Asked so, the module is 100 bytes longer and its gzip
+/// 64; by `try_reserve_exact`, 123 and 79; zeroed, 110 and 88
+/// (docs/design/hnsw.md). Here, past every function it ships, the lines its
+/// panics carry are the base's.
+#[cfg(target_family = "wasm")]
+#[allow(unsafe_code)]
+#[deny(clippy::arithmetic_side_effects)]
+fn bit_words(arena: &mut Arena, nodes: usize) -> bool {
+    let Arena::Bit(b) = arena else {
+        return true;
+    };
+    let Some(n) = nodes.checked_mul(b.stride) else {
+        return false;
+    };
+    let Ok(layout) = std::alloc::Layout::array::<u64>(n) else {
+        return false;
+    };
+    if layout.size() == 0 {
+        return true;
+    }
+    // SAFETY: a layout of a size above zero, as `alloc` asks.
+    let at = unsafe { std::alloc::alloc(layout) }.cast::<u64>();
+    if at.is_null() {
+        return false;
+    }
+    // SAFETY: `at` is the global allocator's, a `u64`'s alignment and `n`
+    // of them long -- the layout a `Vec<u64>` of capacity `n` gives back as
+    // it drops -- and none of them is read before it is pushed: no length.
+    b.words = unsafe { Vec::from_raw_parts(at, 0, n) };
+    true
 }
 
 #[cfg(all(test, feature = "vector"))]
