@@ -54,6 +54,7 @@ pub mod admin;
 pub mod api;
 pub mod archive;
 pub mod audit;
+pub mod bucket_line;
 pub mod calls;
 pub mod cdc;
 pub mod conditional;

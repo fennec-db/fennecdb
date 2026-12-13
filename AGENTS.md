@@ -446,7 +446,7 @@ Covers `crates/fennec-http/src/tenants/`; its rule binds `tenants.rs`'s syncs (`
 
 ### `crates/fennec-http/src/replication/CLAUDE.md`
 
-Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules bind the archives (`archive.rs`, `node_archive.rs`, `node_stream.rs`, `seal.rs`), `digest.rs`, `cdc.rs`, fennec-core's `wal` and `changes_in`, and fennec-server's and the standby router's `--replica-compare` too.
+Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules bind the archives (`archive.rs`, `node_archive.rs`, `node_stream.rs`, `seal.rs`, `bucket_line.rs`), `digest.rs`, `cdc.rs`, fennec-core's `wal` and `changes_in`, and fennec-server's and the standby router's `--replica-compare` too.
 
 *Replication and archives*
 - Replication ships only what is on disk, by the change counter.
@@ -457,6 +457,7 @@ Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules
 - A read can wait for a write on a replica
 - An archive and a backup can be sealed
 - A replica compares its digest with its primary's at one change.
+- An archive in a bucket is one writer's, by generations claimed with create-only keys no one deletes while they fence.
 
 ### `crates/fennec-server/CLAUDE.md`
 

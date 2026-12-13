@@ -223,3 +223,4 @@ A proposal holds no invariant until it is built, and is listed apart:
 174. [A worn graph is rebuilt](hnsw.md#worn-graphs) (added after the move, under *Storage*)
 175. [What ships is stripped, its symbols beside it](crates.md#stripping-and-debug-info) (added after the move, under *The crates*)
 176. [The server archives itself over a socket pair, the stream a replica gets](replication.md#the-server-archives-itself) (added after the move, under *Replication and archives*)
+177. [An archive in a bucket is one writer's, by generations claimed with create-only keys no one deletes while they fence](replication.md#an-archive-in-a-bucket) (added after the move, under *Replication and archives*)

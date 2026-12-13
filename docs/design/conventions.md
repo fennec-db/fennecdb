@@ -663,7 +663,15 @@ on) and `bucket_xml` (the XML a store answers with: a ListObjectsV2 page,
 its keys inside the prefix and each after the one before, an upload's id,
 a completed upload's `200` that may hold an `<Error>`, a ListMultipartUploads
 page, an error reduced to its code and message, text unescaped,
-[crates.md](crates.md#the-bucket-client)).
+[crates.md](crates.md#the-bucket-client)), `bucket_records` (a line in a
+bucket's records -- `fennec-line`, a claim, a slot, a want, a start and an
+end, each written back and read as itself -- and a segment or rollup
+fetched from a bucket held to its range as a restore holds it before
+placing it, `bucket_line::read::checked`, plain and sealed: its sealed
+seeds kept as files, their nonces the system's) and `bucket_names` (a key
+a bucket lists read as a line's, written back to itself, its name in a
+scratch directory made of its numbers,
+[replication.md](replication.md#an-archive-in-a-bucket)).
 `make fuzz` lists them, `make fuzz TARGET=<name>` runs one; a new parser of
 untrusted bytes gets its target in the pull request that adds it, and
 `.github/workflows/fuzz.yml`'s matrix its name, which the crate's tests
