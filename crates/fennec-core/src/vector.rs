@@ -6545,8 +6545,8 @@ impl VectorIndex {
         let dim = self.dim;
         let (mut raw, mut batch) = (Vec::with_capacity(dim), Vec::new());
         let mut tombs = read.tombs.iter();
-        // The record's count, refused where no allocator gives it room, as
-        // every record the restore cannot take is: built again.
+        // The record's count, refused natively where no allocator gives it
+        // room, as every record the restore cannot take is: built again.
         if !self.data.try_reserve(read.docs.len(), dim) {
             return false;
         }
@@ -6826,7 +6826,7 @@ pub(crate) fn search_stored(
 /// memory, which fresh pages give untouched, where `try_reserve` and
 /// `resize` would write each zero -- but `None` where it gives none: for
 /// level 0's lists ([`Read::new`]), `m0` a node whatever the record holds
-/// of them, by its own `m`. The field's bounds it no further: a field may
+/// of them, by its own `m`. The field's `m` bounds them no further: one may
 /// declare `MAX_M` (`Schema::decode`), so a record of 32 KiB at it asks
 /// past a 32-bit build's `isize::MAX` bytes, where `vec!` panicked, and one
 /// of a megabyte 68 GB on any, which aborted where the allocator gave
