@@ -1440,8 +1440,8 @@ panicked past `isize::MAX` bytes before a vector was read, and
 are asked of the allocator now, `try_reserve_exact` and `try_reserve`
 (`Arena::try_reserve`, its products checked), and an arena none gives is
 a graph built again, as every record the restore cannot take is; the
-browser module's `bit` codes are left as they were
-([hnsw.md](hnsw.md#restored-arena)). Left beside them, and taken
+browser module's `bit` codes were left as they were then, and are asked
+of it too since (`bit_words`, [hnsw.md](hnsw.md#restored-arena)). Left beside them, and taken
 after: level 0's lists, a `vec![0; count * m0]` sized by the record's own
 `m` before its spec is held to the field's, which may declare `MAX_M`
 itself, so a record of 32 KiB at it asked past a 32-bit build's

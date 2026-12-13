@@ -238,7 +238,9 @@ ignored and the graph rebuilt, so it can never lose data.</p>
 <p>It is derived data, not a cache. On open, the version, the dimension, the
 precision and the link bounds are validated, and the live nodes against the
 documents: every one's document has to hold a vector, and every document
-holding one has to have a node. If any of it does not hold, the record is
+holding one has to have a node. If any of it does not hold, or the record
+asks for more memory than the allocator gives — a count a crafted file
+can claim, natively and in the browser module alike — the record is
 ignored and the index is rebuilt from scratch. A corrupt or stale graph
 therefore cannot cause data loss.</p>
 
