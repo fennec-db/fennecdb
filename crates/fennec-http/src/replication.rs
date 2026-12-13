@@ -7547,8 +7547,13 @@ mod tests {
         (db, feed)
     }
 
+    /// `sql` run, on every platform: the module's `run` is 64-bit Unix's.
+    fn exec(db: &mut Database, sql: &str) {
+        db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+    }
+
     fn durably(db: &mut Database, sql: &str) {
-        run(db, sql);
+        exec(db, sql);
         if let Some(d) = db.flush().unwrap() {
             d().unwrap();
         }
@@ -7686,7 +7691,7 @@ mod tests {
     fn an_image_waits_for_the_disk_by_its_clock() {
         let (mut p, feed) = teed();
         durably(&mut p, "create collection c (x int)");
-        run(&mut p, "put c {x: 1}");
+        exec(&mut p, "put c {x: 1}");
         let (seq, epoch) = (p.change_seq(), feed.epoch());
         assert!(feed.durable() < seq);
         let clocks = HandClocks::at(0);
