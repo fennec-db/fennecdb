@@ -19,7 +19,10 @@
 //! op's inputs are made before the loop, so what is counted is the engine's
 //! work. A name is its family's: `core-*` the engine through `Database`,
 //! `ql-*` the parser, `http-*` a request through `fennec_http::handle`,
-//! `file-*` a file's open and compaction, `sync-*` a replica's sync. A
+//! `file-*` a file's open and compaction, `sync-*` a replica's sync,
+//! `repl-*` a server's replication: a copy's landing of its primary's
+//! writes and a primary's stream's turns, each a step taken with no socket
+//! (`Follower::took_writes`, `Turns::turn`). A
 //! workload's statements are FennecQL texts, which 1.x keeps, so the same
 //! program builds against main and a pull request alike; each workload
 //! stands for the claim the table in docs/design/benchmarks.md names.
@@ -51,6 +54,9 @@
 use fennec_core::prelude::*;
 use fennec_http::access::{Access, CheckPlugin};
 use fennec_http::http::{Method, Request};
+use fennec_http::replication::{
+    self, message, u64s, Clocks, Feed, Follower, Message, Tee, Turn, Turns,
+};
 use fennec_http::Config;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -93,6 +99,8 @@ const WORKLOADS: &[(&str, usize, Setup)] = &[
     ("file-open", 1, file_open),
     ("file-compact", 1, file_compact),
     ("sync-apply", 20, sync_apply),
+    ("repl-land", 1_000, repl_land),
+    ("repl-send", 1_000, repl_send),
 ];
 
 fn main() {
@@ -1197,6 +1205,245 @@ fn sync_apply(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
     Box::new(move |i| {
         sync.bytes(&mut db, 1, &events[i]);
         black_box(sync.actions());
+    })
+}
+
+// ------------------------------------------------------------------ repl
+
+/// `f`, run between two of a workload's ops but out of its count:
+/// callgrind collects nothing while it runs, and what it asks of the
+/// allocator is taken back off the tally (`Counting`), so no call of it is
+/// priced as the workload's. For the setup's one step that must come
+/// between ops -- a write reaching the primary's disk before its stream's
+/// turn (`repl_send`) -- the rest of a setup being all before the loop.
+/// Natively, where the requests are no work, it is `f`.
+fn uncounted<R>(f: impl FnOnce() -> R) -> R {
+    callgrind::request(callgrind::TOGGLE_COLLECT);
+    let before = Heap::now();
+    let r = f();
+    let asked = Heap::now().since(&before);
+    CALLS.fetch_sub(asked.calls, Relaxed);
+    BYTES.fetch_sub(asked.bytes, Relaxed);
+    ZEROED.fetch_sub(asked.zeroed, Relaxed);
+    GROWN.fetch_sub(asked.grown, Relaxed);
+    callgrind::request(callgrind::TOGGLE_COLLECT);
+    r
+}
+
+/// The wall clock the replication workloads read, and every time their
+/// primary is said to have appended a write at: a fixed day.
+const HELD_MS: u64 = 1_765_000_000_000;
+
+/// The clocks a primary's stream and a copy's follower read here: one
+/// moment, held. A stream reads the monotonic clock after each `W`, to say
+/// where its disk stands once `ALIVE` has passed, and a copy the wall
+/// clock for its lag: on the system's, a run under callgrind would pass
+/// `ALIVE` at whichever message the machine's load put it, and send a
+/// keep-alive more or fewer.
+struct Held(Instant);
+
+impl Clocks for Held {
+    fn at_ms(&self) -> u64 {
+        HELD_MS
+    }
+    fn moment(&self) -> Instant {
+        self.0
+    }
+}
+
+/// The shutdown's look a stream takes each turn: never.
+fn never() -> bool {
+    false
+}
+
+/// A disk that keeps nothing and hands each flush's sync back undone: the
+/// workload decides when each write reaches the primary's disk, and so
+/// when its stream may send it -- a `Tee` makes a write sendable once its
+/// sync has run.
+struct Pending;
+
+impl Sink for Pending {
+    fn append(&mut self, _: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    fn rewrite(&mut self, _: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<Option<Durability>> {
+        Ok(Some(Box::new(|| Ok(()))))
+    }
+}
+
+/// A primary as `replication::open` makes one -- its writes through a
+/// `Tee` into its feed -- over a `Pending` disk: its history forked by a
+/// fixed id, so its records are the same bytes run after run, and `t (n
+/// int)` made and on its disk. Each write is `repl_turns.rs`'s, the same
+/// 100 rows written again (`put t [{id: 1, n: $1}, ...]`).
+struct Primary {
+    db: Database,
+    feed: Arc<Feed>,
+    put: Statement,
+}
+
+impl Primary {
+    fn new() -> Primary {
+        let feed = Feed::new(replication::DEFAULT_BUFFER);
+        let sink = Tee::new(Box::new(Pending), Arc::clone(&feed));
+        let mut db = Database::with_sink(Box::new(sink));
+        feed.start(db.change_seq());
+        db.fork(0x5eed_0000_0000_0001).unwrap();
+        let docs: Vec<String> = (1..=100).map(|id| format!("{{id: {id}, n: $1}}")).collect();
+        let put = stmt(&format!("put t [{}]", docs.join(", ")));
+        let mut p = Primary { db, feed, put };
+        run(&mut p.db, "create collection t (n int)", &[]);
+        on_disk(p.db.flush().unwrap().unwrap());
+        p
+    }
+
+    /// Write `i`, the rows' `n` set to it, handed to the disk: what makes
+    /// it durable, and its stream's to send, comes back to be run.
+    fn write(&mut self, i: usize) -> Durability {
+        self.db
+            .execute_with(&self.put, &[Value::Int(i as i64)])
+            .unwrap();
+        self.db.flush().unwrap().unwrap()
+    }
+}
+
+/// A write's sync run as a durable write's is, but for its wait for the
+/// streams keeping up to send it: that wait is the writer's thread's,
+/// which a stream on this one thread would hold for its `SENT_WAIT`.
+fn on_disk(durable: Durability) {
+    replication::unwaited(durable).unwrap();
+}
+
+/// The stream's `W` of the writes on disk it has not sent, and its turn
+/// after, which finds nothing more and waits: the `W`'s first write, the
+/// times its records were appended at, and the records.
+fn took(turns: &mut Turns, feed: &Feed, clocks: &Held) -> (u64, Vec<u64>, Vec<u8>) {
+    let Turn::Writes {
+        first,
+        last,
+        times,
+        records,
+    } = turns.turn(feed, clocks, never)
+    else {
+        panic!("a write on disk the stream had not sent, and no W of it");
+    };
+    turns.wrote(feed, last);
+    let Turn::Wait(_) = turns.turn(feed, clocks, never) else {
+        panic!("every write on disk sent, and no wait");
+    };
+    (first, times, records)
+}
+
+/// A server's replica landing its primary's writes: `W` messages of one
+/// write of 100 rows each, taken by its follower's step
+/// (`Follower::took_writes`) -- the apply under the copy's write lock, the
+/// times handed to its own feed, its lag -- into a file opened as
+/// `replication::open` opens one, with no fsync a message (`sync_each`
+/// off: `repl_turns.rs`'s `land`). The messages are the primary's
+/// stream's, one a write as each reached its disk, made in the setup: the
+/// primary's work, its stream's and the socket's reads are not counted.
+/// Each is sent at `HELD_MS`, which the copy's lag is read against.
+fn repl_land(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
+    let clocks = Held(Instant::now());
+    let mut p = Primary::new();
+    let mut turns = Turns::new(1, 0, p.feed.epoch(), true, None, &clocks);
+    let path = dir.join("copy.fennec");
+    let (mut copy, feed) =
+        replication::open(path.to_str().unwrap(), replication::DEFAULT_BUFFER).unwrap();
+    let lineage = copy.history().lineage.clone();
+    copy.follow(lineage).unwrap();
+    let copy = Arc::new(RwLock::new(copy));
+    let follower = Follower::new(
+        "http://127.0.0.1:9",
+        "t".into(),
+        Arc::clone(&copy),
+        Some(feed),
+        false,
+    )
+    .unwrap();
+    let hello = Message::Hello {
+        image: false,
+        seq: 0,
+        durable: p.feed.durable(),
+        time_ms: HELD_MS,
+        lineage: p.db.history().lineage.clone(),
+    };
+    follower.took_hello(hello, 0, &clocks).unwrap();
+    let mut force = false;
+    let (first, times, records) = took(&mut turns, &p.feed, &clocks);
+    let times = vec![HELD_MS; times.len()];
+    follower
+        .took_writes(first, &times, &records, &mut force, &clocks)
+        .unwrap();
+    let messages: Vec<(u64, Vec<u64>, Vec<u8>)> = (0..ops)
+        .map(|i| {
+            on_disk(p.write(i));
+            let (first, times, records) = took(&mut turns, &p.feed, &clocks);
+            assert_eq!(times.len(), 1, "write {i} went in a W of its own");
+            (first, vec![HELD_MS], records)
+        })
+        .collect();
+    drop(p);
+    Box::new(move |i| {
+        let (first, times, records) = &messages[i];
+        let held = (follower.took_writes(*first, times, records, &mut force, &clocks))
+            .unwrap_or_else(|e| panic!("the copy took write {i}: {e}"));
+        black_box(held);
+    })
+}
+
+/// A primary's stream sending its writes, one `W` each as it reaches the
+/// disk, as `send` takes its turns under `--sync always` with one writer:
+/// the turn that finds the write (`Turns::turn`), its `W` written as
+/// `send` writes one -- into a buffer the size of its socket's, flushed
+/// short of the socket (`io::sink`) -- the stream told it is out
+/// (`Turns::wrote`), and the turn that finds nothing more on disk and
+/// waits. The stream is among the feed's senders, as a replica's is. The
+/// writes are the primary's, made in the setup; each reaches the disk at
+/// its op, out of the count (`uncounted`), and the stream's wait for it,
+/// a condvar's, is no turn.
+fn repl_send(_: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
+    let clocks = Held(Instant::now());
+    let mut p = Primary::new();
+    let (key, at) = (1, p.db.change_seq());
+    p.feed.sending_standby(key, at, true);
+    let mut turns = Turns::new(key, at, p.feed.epoch(), true, None, &clocks);
+    assert!(
+        matches!(turns.turn(&p.feed, &clocks, never), Turn::Wait(_)),
+        "a stream caught up waits"
+    );
+    let mut writes: Vec<Option<Durability>> = (0..ops).map(|i| Some(p.write(i))).collect();
+    let mut out = std::io::BufWriter::with_capacity((1 << 20) + 64, std::io::sink());
+    Box::new(move |i| {
+        uncounted(|| on_disk(writes[i].take().unwrap()));
+        // `send`'s arm, as it is written: its temporaries and the `W`'s
+        // buffers let go of where it lets go of them, before the next turn.
+        match turns.turn(&p.feed, &clocks, never) {
+            Turn::Writes {
+                first,
+                last,
+                times,
+                records,
+            } => {
+                let n = times.len() as u64;
+                let sent = message(
+                    &mut out,
+                    b'W',
+                    &[&u64s(&[first, n]), &u64s(&times), &records],
+                )
+                .and_then(|_| out.flush());
+                sent.unwrap();
+                turns.wrote(&p.feed, last);
+            }
+            _ => panic!("write {i} on disk, and no W of it"),
+        }
+        match turns.turn(&p.feed, &clocks, never) {
+            Turn::Wait(_) => {}
+            _ => panic!("write {i} sent, and no wait"),
+        }
     })
 }
 
