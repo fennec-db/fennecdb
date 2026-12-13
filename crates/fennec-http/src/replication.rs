@@ -402,6 +402,13 @@ impl Sender {
     }
 }
 
+/// [`Feed::standby_sent_by`] on the senders, their lock held.
+#[inline(always)]
+fn standby_in(s: &[Sender], upto: u64) -> bool {
+    let mut standbys = s.iter().filter(|x| x.standby).peekable();
+    standbys.peek().is_none() || standbys.any(|x| x.sent >= upto)
+}
+
 thread_local! {
     /// Set while a durability runs that no answer waits on: see
     /// [`unwaited`].
@@ -875,20 +882,20 @@ impl Feed {
     }
 
     /// Waits until every stream that is keeping up has sent write `upto`,
-    /// `timeout` at most; a stream that has not by then is lagging.
+    /// `timeout` at most; a stream that has not by then is lagging. The
+    /// wait alone: what it waits for is [`Self::sent_by`]'s.
     pub fn wait_sent(&self, upto: u64, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         let mut s = lock(&self.senders);
         loop {
-            if !s.iter().any(|x| x.waited_for(upto)) {
+            if self.sent_in(&mut s, upto, false) {
                 return;
             }
+            // The clock is read only once a stream is waited for, as
+            // before the split: a write no stream holds up reads it once.
             let now = Instant::now();
             if now >= deadline {
-                for x in s.iter_mut().filter(|x| x.waited_for(upto)) {
-                    x.lagging = true;
-                }
-                self.waited_out.fetch_add(1, Ordering::Relaxed);
+                self.sent_in(&mut s, upto, true);
                 return;
             }
             s = self
@@ -897,6 +904,33 @@ impl Feed {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+
+    /// Whether a durable write of `upto` is done waiting for its streams:
+    /// every stream keeping up has sent it, or `late` -- its `SENT_WAIT`
+    /// has passed -- which marks those that have not lagging, counted in
+    /// [`Self::waited_out`]. [`Self::wait_sent`]'s decision, taken from
+    /// its wait, so that whatever holds a write's answer -- its condvar
+    /// there, a scheduler of its own elsewhere -- decides as it does.
+    #[doc(hidden)]
+    pub fn sent_by(&self, upto: u64, late: bool) -> bool {
+        self.sent_in(&mut lock(&self.senders), upto, late)
+    }
+
+    /// [`Self::sent_by`] on the senders, their lock held.
+    #[inline(always)]
+    fn sent_in(&self, s: &mut [Sender], upto: u64, late: bool) -> bool {
+        if !s.iter().any(|x| x.waited_for(upto)) {
+            return true;
+        }
+        if !late {
+            return false;
+        }
+        for x in s.iter_mut().filter(|x| x.waited_for(upto)) {
+            x.lagging = true;
+        }
+        self.waited_out.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Whether a stream a promotion could take a write from has sent write
@@ -911,11 +945,7 @@ impl Feed {
         let deadline = Instant::now() + timeout;
         let mut s = lock(&self.senders);
         loop {
-            let mut standbys = s.iter().filter(|x| x.standby).peekable();
-            if standbys.peek().is_none() {
-                return true;
-            }
-            if standbys.any(|x| x.sent >= upto) {
+            if standby_in(&s, upto) {
                 return true;
             }
             let now = Instant::now();
@@ -928,6 +958,16 @@ impl Feed {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+
+    /// Whether a hook's answer of `upto` is done waiting for a standby: one
+    /// a promotion could take a write from has sent it, or none is there
+    /// to. [`Self::standby_sent`]'s decision, taken from its wait as
+    /// [`Self::sent_by`] is; past its timeout the answer is `false`
+    /// whatever this says.
+    #[doc(hidden)]
+    pub fn standby_sent_by(&self, upto: u64) -> bool {
+        standby_in(&lock(&self.senders), upto)
     }
 
     /// Starts over at `seq`, every write up to it on disk and none kept:
@@ -1557,6 +1597,19 @@ pub struct Tee {
 }
 
 impl Tee {
+    /// The sink a database writes `file` through, its records entering
+    /// `feed` as they are appended and made sendable as an fsync covers
+    /// them: what [`open`] wraps a file's sink in, and what a sink of
+    /// another kind -- a simulation's disk -- is wrapped in alike.
+    pub fn new(file: Box<dyn Sink>, feed: Arc<Feed>) -> Tee {
+        Tee {
+            file,
+            feed,
+            #[cfg(all(unix, target_pointer_width = "64"))]
+            tail: 0,
+        }
+    }
+
     /// Where the file's appends end, written or not, and the 8 bytes
     /// before it: what each entry the feed notes now is bound to
     /// ([`Feed::note`]). `None` for a file that says no end.
@@ -1877,12 +1930,7 @@ fn open_as(
             Some(lock) => fennec_abi::lock::holding(lock)(file)?,
             None => file,
         };
-        Ok(Box::new(Tee {
-            file,
-            feed: made,
-            #[cfg(all(unix, target_pointer_width = "64"))]
-            tail: 0,
-        }) as Box<dyn Sink>)
+        Ok(Box::new(Tee::new(file, made)) as Box<dyn Sink>)
     });
     let db = match serving {
         true => fennec_core::fs::open_serving(path, mapped, wrap)?,
