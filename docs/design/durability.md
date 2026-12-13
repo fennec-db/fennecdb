@@ -1483,4 +1483,28 @@ start 9 KB, the S3 client (`fennec-bucket`) 32 KB, the line (`bucket_line`:
 its reader 23.5 KB, writer 9.5, fence 8.5, keys 6, records 4.5) 52 KB, the
 restore's split 7 KB, the HTTP layer's gate, `/_ready` and metrics 9 KB,
 and the generic code of `std`, `core` and `alloc` they instantiate 48 KB;
-unwind tables, constants and strings the rest.
+unwind tables, constants and strings the rest. CI's build job measures the
+x86_64 musl release server at 9 128 784 bytes against main's 8 751 952.
+
+A durable write's answer (`rust:1.100.0-alpine`, `--cpus=3`, release,
+`--sync always`, one client over keep-alive, 5 000 inserts after 500, five
+rounds with the sides alternated, the container's load 2.8-3.1): plain p50
+155.5-158.2 µs and p99 199.6-215.0; archived into a directory
+(`--archive-to <dir>`) p50 175.0-177.0 and p99 213.0-234.2; homed in the
+stand-in bucket p50 174.0-181.2 and p99 212.9-309.2. A home in a bucket
+costs what the server's own archive costs -- its stream woken by each write
+-- and the fence nothing that shows beside it; an earlier run on the commit
+before the receive's fix read the same (plain 144-161, directory 171-172,
+bucket 170-172 µs at p50).
+
+The restore's replay, the part the design's 5.1 left unmeasured: `fennec
+restore` of a directory archive whose image is the empty database, every
+write in its segments, three runs each in the same container: 200 000 rows
+in 400 blocks of 500 (182.4 MB of segments) in 0.687-0.773 s, 236-265 MB/s;
+30 000 one-row inserts (1.67 MB) in 0.059-0.060 s, 500 000 records a second,
+28 MB/s. A restore from the stand-in bucket of the bulk database, whose
+writes outran the bucket and went as one image, took 183.2 MB in 1.1 s; of
+the one-row database (an image at change 25 503 and the 4 498 writes after
+it), 1.3 MB in 0.1 s. Replay is then not the part that bounds a start: at
+these rates a gigabyte of writes after the image replays in 4-36 s, below
+the link's time to fetch it.

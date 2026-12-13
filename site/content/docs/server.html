@@ -741,7 +741,10 @@ its liveness probe <code>/_health</code>: a readiness probe failing takes an
 instance out of the routing without a restart, and a liveness probe on
 <code>/_ready</code> would restart a server that lost the line. Give its
 startup probe a deadline above the restore's time for the database's size,
-and run one instance.</p>
+and run one instance. A restore is the newest image and the writes after it
+fetched at the link's rate, then the writes replayed: measured on three
+cores, 236-265 MB/s for writes of 500 rows each and 500 000 one-row writes a
+second, so the fetch, not the replay, is what a deadline has to cover.</p>
 
 <p>What <code>/_metrics</code> shows of it:
 <code>fennec_archive_up</code> (1 while it holds the line, its
