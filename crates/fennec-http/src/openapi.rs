@@ -683,6 +683,21 @@ const OPS: &[Op] = &[
         ..DEFAULT
     },
     Op {
+        path: "/_replication/digest",
+        at: FILE | TENANT | ROUTER,
+        id: "replicationDigest",
+        tag: "Replication",
+        summary: "What the copy holds, summed, at its change: what a replica compares itself with (--replica-compare). The answer of /_digest, to the replication token, which reads every row through the stream already. Fennec-Seq names the change before the walk, which reads every document; the body ends with the connection",
+        flag: "--replication-token",
+        auth: Auth::Replication,
+        answer: Answer::Data(
+            200,
+            OBJECT,
+            "{version, lineage, seq, collections: {<collection>: {rows, digest}}}",
+        ),
+        ..DEFAULT
+    },
+    Op {
         path: "/_digest",
         at: FILE,
         id: "digest",

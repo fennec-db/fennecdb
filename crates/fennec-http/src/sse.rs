@@ -918,7 +918,7 @@ struct Reach {
     /// The collections the inner `get`s read, at any depth.
     reads: Vec<String>,
     /// An inner `get` reads the time: its filter, an `order` key, an item
-    /// of its list (`access::reads_time`).
+    /// of its list, a ranking's vector or text (`access::reads_time`).
     clock: bool,
     /// When the lists are due by the time, worked out as they were last
     /// answered ([`Reach::next_after`]): the next moment a row of `reads`

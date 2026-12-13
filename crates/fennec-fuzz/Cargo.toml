@@ -17,7 +17,7 @@ workspace = true
 # The crates whose parsers it runs, each without the features that take
 # anything from outside the workspace (fennec-http's and fennec-import's TLS):
 # it names no crate but the workspace's, as tools/deps_check.py holds.
-fennec-core = { workspace = true, features = ["std-fs", "full", "statements"] }
+fennec-core = { workspace = true, features = ["std-fs", "full", "statements", "fuzz"] }
 fennec-ql = { workspace = true, features = ["statements"] }
 fennec-http.workspace = true
 fennec-import.workspace = true

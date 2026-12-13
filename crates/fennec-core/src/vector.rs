@@ -2220,6 +2220,52 @@ impl Arena {
         }
     }
 
+    /// [`Self::reserve`] for a count a graph record says
+    /// ([`VectorIndex::fill_in_turn`]): `false` where no allocator gives the
+    /// slots, `nodes` times `dim` or a code's words, their product past a
+    /// `usize` among them. `reserve` panicked past `isize::MAX` bytes, which
+    /// a 32-bit build's slots pass at 2 GiB -- armv7's code arenas -- a
+    /// product past a `usize` wrapping first in a release build, and it
+    /// aborted short of memory: the open with it, before a vector was read. A node's scale or cell, 4 bytes at
+    /// most, is reserved as before: `restore_graph` holds the count to a
+    /// quarter of the record's bytes, so they are no more than the record.
+    #[cfg(not(target_family = "wasm"))]
+    fn try_reserve(&mut self, nodes: usize, dim: usize) -> bool {
+        let width = match self {
+            Arena::Bit(b) => b.stride,
+            _ => dim,
+        };
+        let Some(slots) = nodes.checked_mul(width) else {
+            return false;
+        };
+        match self {
+            Arena::F32(d) => d.try_reserve(slots).is_ok(),
+            Arena::F16(d) => d.try_reserve(slots).is_ok(),
+            Arena::I8(c, s) => {
+                s.reserve(nodes);
+                c.try_reserve(slots).is_ok()
+            }
+            Arena::Bit(b) => {
+                b.cells.reserve(nodes);
+                b.words.try_reserve(slots).is_ok()
+            }
+        }
+    }
+
+    /// The same in the browser module, refusing nothing: float and `int8`
+    /// slots are chunks asked as rows come ([`Rows::reserve`] takes
+    /// nothing), and a `bit` arena's words are reserved as before. Held to
+    /// `isize::MAX` bytes by hand there, the module was 90 bytes longer and
+    /// its brotli 26 past its budget (`tools/size-budgets.json`), for a
+    /// crafted record of a megabyte or more, its sums made, which traps the
+    /// module and no other page: left (docs/design/hnsw.md).
+    #[cfg(target_family = "wasm")]
+    #[inline(always)]
+    fn try_reserve(&mut self, nodes: usize, dim: usize) -> bool {
+        self.reserve(nodes, dim);
+        true
+    }
+
     /// What a node's code adds to every product it estimates: `κ` over bit
     /// codes, which a product of two codes takes from both, and nothing
     /// otherwise.
@@ -6410,7 +6456,9 @@ impl VectorIndex {
     fn fill_restored(&mut self, read: &Read<'_>, lookup: &Lookup<'_>) -> bool {
         let (count, dim) = (read.docs.len(), self.dim);
         let unit = self.spec.metric == Metric::Cosine;
-        // None to fill, in turn: no share either.
+        // None to fill, in turn: no share either. Past a `usize` -- a
+        // 32-bit build's, from a record of a few hundred bytes over a wide
+        // field -- in turn too, which refuses it (`Arena::try_reserve`).
         let Some(len) = count.checked_mul(dim).filter(|&len| len > 0) else {
             return self.fill_in_turn(read, lookup, unit);
         };
@@ -6420,16 +6468,26 @@ impl VectorIndex {
         // of `vector<4194304>` making it 0 and the chunks below a panic.
         #[allow(clippy::arithmetic_side_effects)]
         let share = FILL_SHARE.min(count) * dim;
+        // The arena's room for the record's count, refused where no
+        // allocator gives it, as every record the restore cannot take is:
+        // the graph built again from the vectors the documents hold. Past
+        // `isize::MAX` bytes -- 2 GiB of a 32-bit build's (armv7, the
+        // Android library) -- `reserve_exact` panicked, and short of memory
+        // it aborted, the open with it, before a vector was read.
         let parts: Vec<Mutex<Part<'_>>> = match &mut self.data {
             Arena::F32(d) => {
-                d.reserve_exact(len);
+                if d.try_reserve_exact(len).is_err() {
+                    return false;
+                }
                 d.spare_capacity_mut()[..len]
                     .chunks_mut(share)
                     .map(|c| Mutex::new(Part::F32(c)))
                     .collect()
             }
             Arena::F16(d) => {
-                d.reserve_exact(len);
+                if d.try_reserve_exact(len).is_err() {
+                    return false;
+                }
                 d.spare_capacity_mut()[..len]
                     .chunks_mut(share)
                     .map(|c| Mutex::new(Part::F16(c)))
@@ -6465,7 +6523,8 @@ impl VectorIndex {
         }
         // SAFETY: the arena was empty -- `restore` made the index anew
         // (`with_precision`) -- so its first `len` slots are the parts, laid
-        // end to end, and its capacity holds them (`reserve_exact`). Every
+        // end to end, and its capacity holds them (`try_reserve_exact`, which
+        // returned above where it did not). Every
         // share wrote each of its nodes' `dim` slots -- a tombstone's from
         // the record, a live node's from its document -- or said it had not,
         // which returned above, as a share that never ran does (`filled`
@@ -6486,7 +6545,11 @@ impl VectorIndex {
         let dim = self.dim;
         let (mut raw, mut batch) = (Vec::with_capacity(dim), Vec::new());
         let mut tombs = read.tombs.iter();
-        self.data.reserve(read.docs.len(), dim);
+        // The record's count, refused natively where no allocator gives it
+        // room, as every record the restore cannot take is: built again.
+        if !self.data.try_reserve(read.docs.len(), dim) {
+            return false;
+        }
         for (&doc, &flag) in read.docs.iter().zip(&read.flags) {
             if flag == DEAD {
                 if BATCH_NORMS {
@@ -7360,6 +7423,59 @@ mod tests {
                 .expect("an empty graph restores");
             assert_eq!(back.doc_ids.len(), 0, "{prec:?}");
             assert_eq!(back.serialize_graph(), bytes, "{prec:?}");
+        }
+    }
+
+    /// A graph record whose arena no allocator gives is a graph built
+    /// again, as every record the restore cannot take is: the room for its
+    /// count of vectors -- past `isize::MAX` bytes on a 32-bit build (armv7),
+    /// past the memory on any -- was `reserve_exact`'s
+    /// panic, or `reserve`'s, or the allocator's abort, before a vector was
+    /// read. This thread's allocations are held under each arena's bytes
+    /// and over every other array of the restore (`store::refused_past`):
+    /// 16 nodes of 4 096 floats or halves, filled in shares natively
+    /// (`fill_restored`), and their `int8` codes, filled in turn
+    /// (`fill_in_turn`), each refused
+    /// under the bound and restored over it.
+    #[test]
+    fn a_graph_whose_arena_no_allocator_gives_is_built_again() {
+        let (dim, mut rng) = (4096, Rng(17));
+        let items: Vec<(u64, Vec<f32>)> = (0..16)
+            .map(|i| (i, (0..dim).map(|_| rng.next_f32() - 0.5).collect()))
+            .collect();
+        // The arena's bytes: 16 * 4 096 floats, halves and codes.
+        for (quant, prec, arena) in [
+            (Quant::None, VecPrec::F32, 256 << 10),
+            (Quant::None, VecPrec::F16, 128 << 10),
+            (Quant::Int8, VecPrec::F32, 64 << 10),
+        ] {
+            let spec = VectorIndexSpec {
+                quant,
+                ..VectorIndexSpec::default()
+            };
+            let mut ix = VectorIndex::with_precision(dim, spec, prec);
+            ix.insert_batch(&items);
+            let bytes = ix.serialize_graph();
+            // A document of an f16 field holds its halves.
+            let held: HashMap<u64, Vec<f32>> = (items.iter())
+                .map(|(d, v)| match prec {
+                    VecPrec::F32 => (*d, v.clone()),
+                    VecPrec::F16 => (*d, halved(v)),
+                })
+                .collect();
+            let lookup = |doc: u64, out: &mut Vec<f32>| {
+                out.clear();
+                out.extend_from_slice(held.get(&doc).map_or(&[][..], |v| &v[..]));
+                held.contains_key(&doc)
+            };
+            let what = format!("{quant:?} {prec:?}");
+            {
+                let _bound = crate::store::refused_past(arena / 2);
+                let back = VectorIndex::restore_graph(&bytes, dim, prec, lookup);
+                assert!(back.is_none(), "{what}: restored under the bound");
+            }
+            let back = VectorIndex::restore_graph(&bytes, dim, prec, lookup).expect(&what);
+            assert_eq!(back.serialize_graph(), bytes, "{what}");
         }
     }
 

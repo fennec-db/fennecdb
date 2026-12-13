@@ -21,13 +21,40 @@ use std::cell::Cell;
 /// halved alike. A thread's own count, so that the tests running beside
 /// this one move none of its figures; only differences of it are read. The
 /// index is the crate's own, so only this binary reaches it: a binary of
-/// its own could not.
+/// its own could not. A thread's allocation past the bound a test set is
+/// refused ([`refused_past`]).
 struct Counting;
 
 thread_local! {
     /// The bytes this thread was handed less those it let go, wrapping: an
     /// allocation another thread lets go is taken off that thread's.
     static HELD: Cell<usize> = const { Cell::new(0) };
+    /// The most bytes one allocation of this thread is given: past it the
+    /// allocator gives none, as one short of memory does ([`refused_past`]).
+    static MOST: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// Whether this thread may be given a block of `size` bytes.
+fn given(size: usize) -> bool {
+    size <= MOST.with(Cell::get)
+}
+
+/// Every allocation of this thread past `bytes` refused, as an allocator
+/// short of memory refuses it, until what this returns is dropped: so a
+/// test reaches what a restore does with an arena no allocator gives --
+/// past `isize::MAX` bytes on a 32-bit build, past the memory on any --
+/// without asking for one (`vector::tests`). The thread's own, so that the
+/// tests running beside it are given what they ask.
+#[cfg(feature = "vector")]
+pub(crate) fn refused_past(bytes: usize) -> impl Drop {
+    struct Lifted;
+    impl Drop for Lifted {
+        fn drop(&mut self) {
+            MOST.with(|m| m.set(usize::MAX));
+        }
+    }
+    MOST.with(|m| m.set(bytes));
+    Lifted
 }
 
 /// The thread's count moved by `add` and `less`. A `const` thread local of
@@ -38,10 +65,15 @@ fn noted(add: usize, less: usize) {
 }
 
 // SAFETY: each method hands `System` the arguments it was handed, under
-// the contract `GlobalAlloc` gives them, and gives back what it answered;
-// the count beside it allocates nothing.
+// the contract `GlobalAlloc` gives them, and gives back what it answered,
+// or a null pointer, the refusal `GlobalAlloc`'s contract lets `alloc` and
+// `realloc` answer -- `realloc` leaving the block as it was; the count and
+// the bound beside it allocate nothing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if !given(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the layout `alloc` was handed, nonzero in size by its contract.
         let p = unsafe { System.alloc(layout) };
         if !p.is_null() {
@@ -51,6 +83,9 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if !given(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: as `alloc`.
         let p = unsafe { System.alloc_zeroed(layout) };
         if !p.is_null() {
@@ -67,6 +102,9 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if !given(new_size) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: a block `System` handed out with `layout`, and a new size
         // `realloc`'s contract holds, as it was handed them.
         let p = unsafe { System.realloc(ptr, layout, new_size) };

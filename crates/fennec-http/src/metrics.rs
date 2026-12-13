@@ -829,6 +829,14 @@ fn render(source: Source, tls: Option<&crate::conn::Tls>) -> String {
                 &[],
                 s.copies.lag_ms as f64 / 1000.0,
             );
+            crate::replication::comparisons_counted(
+                &mut out,
+                [
+                    "fennec_copies_comparisons_total",
+                    "fennec_copies_comparisons_skipped_total",
+                    "fennec_copies_comparisons_mismatched_total",
+                ],
+            );
             unlinked(&mut out, s.unlinked);
             if let Some(n) = s.node_streams {
                 out.family(

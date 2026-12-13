@@ -592,6 +592,47 @@ pub fn add_chunk(b: &[u8]) -> bool {
     table
 }
 
+/// The fuzzer's way in (`fennec-fuzz`'s `tz` target): `table` read as
+/// [`add_chunk`] reads the bytes a page hands the browser module, the zone
+/// named `name` found in it as [`zone_of`] finds one, and asked at each of
+/// `times`, and at both ends of an `i64`, what `bucket` and a schedule ask
+/// of a zone: its offset, the stretch of one offset around the time --
+/// where it last changed and where it next changes -- the first instant
+/// whose clock reads the time, and the start of a quarter hour's, an
+/// hour's, a day's, a week's, a month's and a year's bucket. `None` where
+/// the table holds no zone of that name; what each answers otherwise.
+///
+/// Built for the fuzzer alone (the `fuzz` feature): beside them it is a
+/// second caller of what `zone_of` and `bucket` inline, each their one
+/// caller -- `Table::find`, `Zone::first_at_or_after` -- and the compiler
+/// made each a call of its own, natively and in the browser module (168
+/// bytes); pinned inline, the helpers they inline moved out in turn.
+#[cfg(feature = "fuzz")]
+#[doc(hidden)]
+pub fn asked(table: &[u8], name: &str, times: &[i64]) -> Option<Vec<i64>> {
+    const MINUTE: i64 = 60_000;
+    let zone = Table::parse(table)?.find(name)?;
+    let intervals = [
+        Interval::Ms(15 * MINUTE, 0),
+        Interval::Ms(60 * MINUTE, 0),
+        Interval::Ms(DAY, 0),
+        // 1970-01-05 was a Monday, a week's start (`Interval::of`).
+        Interval::Ms(7 * DAY, 4 * DAY),
+        Interval::Months(1),
+        Interval::Months(12),
+    ];
+    let mut out = Vec::new();
+    for &t in times.iter().chain(&[i64::MIN, i64::MAX]) {
+        let p = zone.piece(t);
+        out.extend([zone.offset_at(t), p.start, p.end, p.off]);
+        out.push(zone.first_at_or_after(t));
+        for iv in intervals {
+            out.push(zone.bucket(iv, t).unwrap_or(i64::MIN));
+        }
+    }
+    Some(out)
+}
+
 static TABLE: std::sync::OnceLock<Option<Table<'static>>> = std::sync::OnceLock::new();
 
 fn table() -> Option<&'static Table<'static>> {

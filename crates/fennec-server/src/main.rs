@@ -11,6 +11,7 @@
 use fennec_core::prelude::*;
 use fennec_http::replication::{self, Follower, Replication};
 use fennec_http::tenants::{Refused, Tenants};
+use fennec_server::compare;
 use fennec_server::durability::{self, SyncPolicy};
 use fennec_server::exit::{self, Code};
 use std::io::{IsTerminal, Read, Write};
@@ -360,6 +361,10 @@ usage: fennec-server [options]
       --promote             open a replica's file to take writes: its history
                             forks here. A replica's file opens only with
                             --replica-of or this
+      --replica-compare <secs>  a replica compares its digest with its
+                            primary's at one change this often, and says a
+                            difference in an error line; 0 turns it off.
+                            default: 3600
       --replication-buffer <MiB>  writes kept for replicas that fall behind
                             default: 64. One further behind is sent an image
       --cdc                 keep the writes on disk for GET /_changes (change
@@ -595,6 +600,7 @@ fn main() {
     let mut ping = false;
     let mut replication_token: Option<String> = env_secret("FENNEC_REPLICATION_TOKEN");
     let mut replica_of: Option<String> = None;
+    let mut compare_every = compare::DEFAULT_EVERY;
     let mut promote = false;
     let mut cdc = false;
     let mut replication_buffer = replication::DEFAULT_BUFFER;
@@ -898,6 +904,13 @@ fn main() {
                     .unwrap_or_else(|_| fail(&format!("--changes expects a number, got `{v}`")))
             }
             "--replication-token" => replication_token = Some(next(&mut i, "--replication-token")),
+            "--replica-compare" => {
+                let v = next(&mut i, "--replica-compare");
+                let secs: u64 = v.parse().unwrap_or_else(|_| {
+                    fail(&format!("--replica-compare expects seconds, got `{v}`"))
+                });
+                compare_every = Duration::from_secs(secs);
+            }
             "--replica-of" => {
                 let url = next(&mut i, "--replica-of");
                 if let Err(e) = fennec_http::replication::Upstream::check_node(&url) {
@@ -1436,6 +1449,7 @@ fn main() {
             warm.flatten(),
             quota,
             stdin_close,
+            compare_every,
         );
     }
 
@@ -1600,6 +1614,15 @@ fn main() {
                 f.start("fennec-replica".into())
                     .map_err(|e| format!("could not start the replica thread: {e}"))?;
                 fennec_http::log!("following: {url}");
+                if !compare_every.is_zero() {
+                    f.comparing();
+                }
+                let one = Arc::clone(&f);
+                compare::start(
+                    compare_every,
+                    Box::new(move || vec![(String::new(), Arc::clone(&one))]),
+                )
+                .map_err(|e| format!("could not start the comparisons' thread: {e}"))?;
                 Some(f)
             }
         };
@@ -1722,6 +1745,7 @@ fn serve_dir(
     warm: Option<fennec_http::warm::Warm>,
     quota: fennec_http::quota::Quota,
     stdin_close: bool,
+    compare_every: Duration,
 ) -> ! {
     let tenants = match Tenants::new(dir) {
         Ok(t) => t,
@@ -1735,6 +1759,7 @@ fn serve_dir(
         .with_warm(warm)
         .with_quota(quota);
     let follows = repl.as_ref().and_then(|r| r.upstream.clone());
+    let replicating = repl.is_some();
     if let Some(r) = repl {
         tenants = tenants.with_replication(r);
     }
@@ -1812,6 +1837,14 @@ fn serve_dir(
         // before the endpoint takes a request.
         if let Some(s) = &scheduler {
             s.start(durability::stop_failed)?;
+        }
+        // The copies here compared with their primaries, one after another
+        // a round: a tenant follows its own primary on a node that
+        // replicates, whether or not the node follows one.
+        if replicating {
+            let t = Arc::clone(&tenants);
+            compare::start(compare_every, Box::new(move || t.followers()))
+                .map_err(|e| format!("could not start the comparisons' thread: {e}"))?;
         }
         // A test build's clock, moved by a file (`make chaos`), its thread
         // started with the node's as the scheduler's is.

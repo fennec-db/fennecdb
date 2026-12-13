@@ -885,8 +885,11 @@ last part (<a href="sync.html#seeds-in-parts">a seed in parts</a>).</p>
     renamed takes them out, deletions of the rows the stream was sent — no
     write to <code>board</code> needed. A note reaching its
     <code>@ttl</code> takes its message's rows out at its time, and a list
-    that reads the time (<code>now()</code>) is answered again a second after
-    its last answer ended. Under a <a
+    that reads the time (<code>now()</code>) — in its <code>where</code>,
+    an <code>order</code> key, its select list, <code>group</code>,
+    <code>having</code>, or what it ranks by (<code>near</code>,
+    <code>match</code>, <code>rerank</code>) — is answered again a second
+    after its last answer ended. Under a <a
     href="http-access.html#scoped-access">scoped token</a> the list holds
     the notes the token may read, and no other. Such a stream is seeded
     again when it resumes with <code>since</code>. Its list is answered as

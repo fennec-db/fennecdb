@@ -67,6 +67,7 @@
    "--ping": "switch",
    "--policy": "value",
    "--promote": "switch",
+   "--replica-compare": "value",
    "--replica-of": "value",
    "--replication-buffer": "value",
    "--replication-token": "value",

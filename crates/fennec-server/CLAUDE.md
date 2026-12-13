@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-server's invariants -- every way it stops is the one shutdown, and a start as root becomes its user before it touches a file -- for code in `crates/fennec-server/`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
+fennec-server's invariants -- every way it stops is the one shutdown, a start as root becomes its user before it touches a file, and a replica compares itself with its primary at one change -- for code in `crates/fennec-server/`; the comparison's rule binds fennec-http's follower (`replication/standing.rs`) and `/_replication/digest` (`digest::Kept`) too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
 
 ## Invariants
 
@@ -21,6 +21,27 @@ its own. What fails before anything writes the file or runs beside it -- a
 flag, the open, a port, both listeners bound straight after the open --
 exits where it fails, having written only `<file>.lock` and what the open
 does.
+
+### Replication and archives
+
+**[A replica compares its digest with its primary's at one change.](../../docs/design/replication.md#a-replica-compares-itself)**
+Every `--replica-compare` seconds (`compare::start`; 0, none) a replica,
+and each copy a `--dir` node holds (`Tenants::followers`), asks its
+primary's `GET /_replication/digest` with the replication token, and is
+pinned at exactly the change the answer's head names before the primary
+walks (`digest::kept_answer`) by its follower, its only writer, between
+two of its primary's records (`Follower::stand_at`, `land`,
+`engine::records_through`). The walk runs on the comparison's thread,
+never on the apply path, which loads one atomic a message where none
+waits. A copy past that change is skipped and counted, never compared
+where it stands; a difference is an error line naming both digests, the
+change and each collection that differs, counted
+(`fennec_replica_comparisons_*`, a node's `fennec_copies_comparisons_*`)
+and shown in `/_replication/status`, never repaired; 0.2.0's 404, told by
+its body, is said once and not asked again, any other asked again. The
+primary walks one at a time, keeping its last digest by history, change
+and compacts (`digest::Kept`). Whatever else comes to write a replica's
+copy is held to the pin first.
 
 ### Integrations and deploy
 
