@@ -27,7 +27,9 @@
 //! 36 000 to 151 000 instructions a message from one run to the next, ten
 //! times what a stream's turn costs; the writer's own count is printed
 //! beside it. The counts are macOS's; elsewhere it prints the nanoseconds
-//! alone. No gate workload covers either path
+//! alone. The perf gate counts the two steps alone, with no socket or
+//! thread, on every pull request (`examples/gate.rs`'s `repl-land` and
+//! `repl-send`); this counts them as a server runs them, over loopback
 //! (`docs/design/replication.md`, *The follower's steps and the stream's
 //! turn*).
 

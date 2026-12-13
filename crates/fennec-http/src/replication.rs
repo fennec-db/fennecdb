@@ -834,7 +834,8 @@ impl Feed {
 
     /// [`Self::sending`], for a stream a promotion could take a write from
     /// (`standby`) or none -- an archiver's.
-    pub(crate) fn sending_standby(&self, key: u64, at: u64, standby: bool) {
+    #[doc(hidden)]
+    pub fn sending_standby(&self, key: u64, at: u64, standby: bool) {
         self.sending_as(key, at, None, false);
         if let Some(x) = lock(&self.senders).iter_mut().find(|x| x.key == key) {
             x.standby = standby;
@@ -1101,7 +1102,10 @@ impl Feed {
         lock(&self.ring).durable
     }
 
-    pub(crate) fn epoch(&self) -> u64 {
+    /// The feed's start, which a stream follows ([`Turns::new`]): another
+    /// is its primary starting over.
+    #[doc(hidden)]
+    pub fn epoch(&self) -> u64 {
         lock(&self.ring).epoch
     }
 
@@ -1435,8 +1439,11 @@ impl Feed {
 /// where its reader is sent an image or a 410 as before. Mapped for as long
 /// as it is read; what it sends at once is held to the message's bound, so
 /// a feed of a database no one reads holds nothing more than before.
+/// Public, its fields not, only as [`Turns::new`]'s argument: a caller
+/// outside the crate hands it none.
+#[doc(hidden)]
 #[cfg(all(unix, target_pointer_width = "64"))]
-pub(crate) struct FileTail {
+pub struct FileTail {
     map: fennec_core::fs::Mapping,
     times: fennec_core::times::Times,
     at: fennec_core::engine::TailAt,
@@ -1595,9 +1602,10 @@ fn reached(f: &FileTimes, at: fennec_core::engine::TailAt, bytes: &[u8], epoch: 
 
 /// No platform but a 64-bit Unix keeps times beside its file: its feed
 /// reads nothing from it, and a reader past the ring takes an image.
+#[doc(hidden)]
 #[cfg(not(all(unix, target_pointer_width = "64")))]
 #[allow(dead_code)] // Never made: nothing is read from the file here.
-pub(crate) struct FileTail {
+pub struct FileTail {
     epoch: u64,
 }
 
@@ -2367,7 +2375,10 @@ fn status(db: &Arc<RwLock<Database>>, repl: &Replication) -> Response {
     Response::json(200, out)
 }
 
-pub(crate) fn message(out: &mut impl Write, tag: u8, parts: &[&[u8]]) -> io::Result<()> {
+/// A message of the stream into `out`: its `tag`, its body's length in
+/// eight bytes, then the body, `parts` end to end.
+#[doc(hidden)]
+pub fn message(out: &mut impl Write, tag: u8, parts: &[&[u8]]) -> io::Result<()> {
     let len: usize = parts.iter().map(|p| p.len()).sum();
     let mut head = [0u8; 9];
     head[0] = tag;
@@ -2534,7 +2545,9 @@ pub(crate) fn paced(
     Ok(n)
 }
 
-pub(crate) fn u64s(values: &[u64]) -> Vec<u8> {
+/// `values` as a message carries them, eight bytes each, little-endian.
+#[doc(hidden)]
+pub fn u64s(values: &[u64]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
@@ -2847,7 +2860,8 @@ fn send(
 
 /// What a stream does next ([`Turns::turn`]); a turn's I/O and its waits
 /// are its caller's.
-pub(crate) enum Turn {
+#[doc(hidden)]
+pub enum Turn {
     /// Send the writes `first` to `last`, a record each time of `times` in
     /// `records`, in a `W`, then say so ([`Turns::wrote`]).
     Writes {
@@ -2866,7 +2880,8 @@ pub(crate) enum Turn {
 }
 
 /// What a stream waits for ([`Wait::on`]).
-pub(crate) enum Wait {
+#[doc(hidden)]
+pub enum Wait {
     /// A write after `after` on the disk, the feed starting over or the
     /// shutdown: every write on disk is sent, and an `ALIVE` at most passes
     /// before it says so.
@@ -2919,9 +2934,11 @@ pub(crate) fn image_waits(
 /// out: where it stands and what it did last. The decision of each turn
 /// ([`Self::turn`]) does no I/O -- the writes, the waits and the status
 /// list are its caller's ([`send`]) -- so a stream's turns can be taken
-/// from a thread on a socket, or one at a time by a simulation over a
-/// network of its own.
-pub(crate) struct Turns {
+/// from a thread on a socket, one at a time by a simulation over a
+/// network of its own, or counted by the perf gate with no socket
+/// (`examples/gate.rs`'s `repl-send`), which is why it is public.
+#[doc(hidden)]
+pub struct Turns {
     /// The stream's key among the feed's senders.
     key: u64,
     /// The last write sent.
@@ -2960,7 +2977,7 @@ impl Turns {
     /// A stream that has told its replica of change `cursor` on the feed's
     /// start `epoch` -- its hello, at `clocks`' moment -- reading `tail`
     /// from the file first where it is given.
-    pub(crate) fn new(
+    pub fn new(
         key: u64,
         cursor: u64,
         epoch: u64,
@@ -2982,7 +2999,7 @@ impl Turns {
 
     /// The stream's next turn on `feed`, `ending()` the shutdown's end of
     /// it.
-    pub(crate) fn turn(&mut self, feed: &Feed, clocks: &impl Clocks, ending: fn() -> bool) -> Turn {
+    pub fn turn(&mut self, feed: &Feed, clocks: &impl Clocks, ending: fn() -> bool) -> Turn {
         match std::mem::replace(&mut self.last, Did::Nothing) {
             // Behind, a stream says where the disk stands every `ALIVE`
             // too, after the writes it sends: said only once it had caught
@@ -3072,14 +3089,14 @@ impl Turns {
 
     /// The writes up to `last` were sent: the writes waiting on this stream
     /// for them go ([`Feed::sent`]).
-    pub(crate) fn wrote(&mut self, feed: &Feed, last: u64) {
+    pub fn wrote(&mut self, feed: &Feed, last: u64) {
         self.cursor = last;
         feed.sent(self.key, last, false);
         self.last = Did::Wrote;
     }
 
     /// A keep-alive was sent, at `clocks`' moment.
-    pub(crate) fn told(&mut self, clocks: &impl Clocks) {
+    pub fn told(&mut self, clocks: &impl Clocks) {
         self.told = clocks.moment();
     }
 }
