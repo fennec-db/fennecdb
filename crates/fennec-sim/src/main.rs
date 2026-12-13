@@ -12,6 +12,12 @@ fn main() {
     std::process::exit(fennec_sim::run::main(args));
 }
 
+// The crates the runner runs, named in the build without the cfg too, whose
+// library is empty: cargo's `unused_dependencies` lint would call them
+// unused there.
+#[cfg(not(fennec_sim))]
+use {fennec_abi as _, fennec_core as _, fennec_http as _, fennec_ql as _};
+
 #[cfg(not(fennec_sim))]
 fn main() {
     eprintln!(
