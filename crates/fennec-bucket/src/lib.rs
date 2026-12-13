@@ -725,8 +725,17 @@ impl Bucket {
                 }
                 Ok(a)
             }
+            // A timeout -- the socket's (`WouldBlock` on Unix) or the
+            // request's time spent -- is the store's slowness, not a
+            // connection it had closed: it waits its backoff, never
+            // spending a second bound at once.
             Err(f) => Err(wire::Failed {
-                nothing: f.nothing && reused,
+                nothing: f.nothing
+                    && reused
+                    && !matches!(
+                        f.err.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ),
                 ..f
             }),
         }
@@ -742,7 +751,9 @@ impl Bucket {
                 .unwrap_or_default()
         };
         match s {
-            500 | 502 | 503 | 504 => Judged::Later(self.refused(c, a)),
+            // R2 answers a create-only PUT racing others for its key
+            // `429` (measured, 13 December 2026): the write did not run.
+            429 | 500 | 502 | 503 | 504 => Judged::Later(self.refused(c, a)),
             // A concurrent write or delete of the key (AWS): a create-only
             // PUT is sent again; a completed upload is begun anew, by its
             // caller.

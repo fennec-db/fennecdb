@@ -39,16 +39,18 @@ fn a_put_that_did_not_land_is_sent_again() {
     assert_eq!(statuses(&s, "PUT"), [0, 0, 200]);
 }
 
-/// The store's failures -- `503 SlowDown`, `500`, a connection reset --
-/// are tried again with backoff until the store answers.
+/// The store's failures -- `503 SlowDown`, `500`, R2's `429` on a key
+/// others race for, a connection reset -- are tried again with backoff
+/// until the store answers.
 #[test]
 fn throttling_and_failures_are_tried_again() {
     let s = stand_in(None);
     let b = bucket(&s);
     s.next(When::any(), Act::Status(503, "SlowDown"), 3);
     s.next(When::any(), Act::Status(500, "InternalError"), 1);
+    s.next(When::any(), Act::Status(429, "TooManyRequests"), 1);
     assert_eq!(b.create("k", b"x").unwrap(), Created::Created);
-    assert_eq!(statuses(&s, "PUT"), [503, 503, 503, 500, 200]);
+    assert_eq!(statuses(&s, "PUT"), [503, 503, 503, 500, 429, 200]);
     s.forget();
     s.next(When::method("GET"), Act::Drop, 1);
     let mut out = Vec::new();
@@ -92,6 +94,23 @@ fn a_refusal_is_not_tried_again() {
     assert!(matches!(e, Ok(false)));
 }
 
+/// A proxy's `503`, its page running to the connection's close, is the
+/// `503` it says: tried again with backoff, its page never read.
+#[test]
+fn a_proxys_unframed_503_is_tried_again() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    s.next(When::method("PUT"), Act::Unframed(503), 2);
+    assert_eq!(b.create("k", b"x").unwrap(), Created::Created);
+    assert_eq!(statuses(&s, "PUT"), [503, 503, 200]);
+    // Any other refusal so framed is the store's answer, named by its
+    // status.
+    s.next(When::method("PUT"), Act::Unframed(403), 1);
+    let e = b.create("j", b"x").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+    assert!(e.to_string().ends_with(": 403"), "{e}");
+}
+
 /// `Retry-After` is waited out, bounded by the longest backoff.
 #[test]
 fn a_backoff_waits_at_least_what_the_store_asks() {
@@ -111,7 +130,11 @@ fn a_backoff_waits_at_least_what_the_store_asks() {
 #[test]
 fn a_connection_closed_while_kept_alive_is_dialed_again() {
     let s = stand_in(None);
-    let b = bucket(&s).backoff(Duration::from_secs(30), Duration::from_secs(30));
+    // Without the try sent at once, the backoff, drawn under 30 s, passes
+    // the patience but in one run of 600.
+    let b = bucket(&s)
+        .backoff(Duration::from_secs(30), Duration::from_secs(30))
+        .patience(Duration::from_millis(50));
     b.create("a", b"x").unwrap();
     s.next(When::method("PUT"), Act::Drop, 1);
     let t = Instant::now();
@@ -164,6 +187,33 @@ fn a_hung_request_is_cut_at_its_bound() {
         "{:?}",
         t.elapsed()
     );
+    gate.open();
+}
+
+/// A request that timed out on a connection kept alive is the store's
+/// slowness, not a connection it had closed: it waits its backoff -- past
+/// the patience here -- and is not sent again at once.
+#[test]
+fn a_timeout_on_a_kept_connection_is_not_sent_again_at_once() {
+    let s = stand_in(None);
+    let b = bucket(&s)
+        .timeout(Duration::from_millis(300))
+        .backoff(Duration::from_secs(30), Duration::from_secs(30))
+        .patience(Duration::from_millis(100));
+    b.create("a", b"x").unwrap();
+    let gate = Gate::new();
+    s.fault(fennec_bucket::stand_in::Fault {
+        when: When::method("PUT"),
+        act: Act::Hang(gate.clone()),
+        times: None,
+    });
+    let e = b.create("b", b"x").unwrap_err();
+    assert!(
+        e.kind() == io::ErrorKind::TimedOut || e.kind() == io::ErrorKind::WouldBlock,
+        "{e}"
+    );
+    assert!(gate.reached(1, Duration::from_secs(10)));
+    assert!(!gate.reached(2, Duration::ZERO), "sent once: {e}");
     gate.open();
 }
 

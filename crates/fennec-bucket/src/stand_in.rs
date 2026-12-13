@@ -180,6 +180,10 @@ pub enum Act {
     CompleteError(&'static str),
     /// A listing that says what it should not.
     Listing(Hostile),
+    /// Answered with this status by a proxy in front, nothing served: an
+    /// HTML page with neither a length nor chunks, its end the
+    /// connection's close.
+    Unframed(u16),
 }
 
 /// A fault: what it does, to which requests, how many more times (`None`:
@@ -808,6 +812,7 @@ fn write_reply(w: &mut TcpStream, state: &State, reply: &Reply) -> io::Result<()
         409 => "Conflict",
         412 => "Precondition Failed",
         416 => "Requested Range Not Satisfiable",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
         501 => "Not Implemented",
         503 => "Service Unavailable",
@@ -894,6 +899,12 @@ fn serve(state: &State, conn: TcpStream) {
                     let _ = endless(&mut w, state);
                     return;
                 }
+                Some(Act::Unframed(status)) => {
+                    seen.status = status;
+                    lock(&state.seen).push(seen);
+                    let _ = write_unframed(&mut w, state, status);
+                    return;
+                }
                 Some(act) => handle(state, &req, Some(act)),
             },
         };
@@ -906,6 +917,17 @@ fn serve(state: &State, conn: TcpStream) {
             return;
         }
     }
+}
+
+/// A proxy's error page: `status`, `Connection: close` and a body that
+/// ends where the connection does.
+fn write_unframed(w: &mut TcpStream, state: &State, status: u16) -> io::Result<()> {
+    let page = format!(
+        "HTTP/1.1 {status} Proxy\r\nDate: {}\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<html><body><h1>{status}</h1>No server is available to handle this request.</body></html>\n",
+        imf_date(now(state))
+    );
+    w.write_all(page.as_bytes())?;
+    w.flush()
 }
 
 /// `reply`'s head, saying its body is `whole` bytes, and the bytes of the

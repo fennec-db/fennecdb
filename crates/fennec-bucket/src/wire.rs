@@ -189,6 +189,19 @@ pub fn exchange<S: Wire>(
     };
     let framing = match answer::framing(&h, bodiless) {
         Ok(f) => f,
+        // A refusal whose body runs to the connection's close -- a proxy's
+        // error page, HAProxy's `503` -- is judged by its status alone, a
+        // `503`'s backoff and all: its body is never read, and the
+        // connection, left in the middle of it, is never reused. A `2xx`'s
+        // body is what the request asked for, refused unframed.
+        Err(_) if !(200..300).contains(&h.status) => {
+            let mut head = h;
+            head.close = true;
+            return Ok(Answer {
+                head,
+                body: Vec::new(),
+            });
+        }
         Err(e) => return Err(fail(conn, e, Some(Box::new(h)))),
     };
     let mut held = Held::new(SMALL);
@@ -349,5 +362,48 @@ pub(crate) mod tests {
         .err()
         .unwrap();
         assert!(f.nothing);
+    }
+
+    /// A refusal with neither a length nor chunks is answered by its head,
+    /// its body unread and its connection not to be reused; a `2xx` so
+    /// framed is refused, its body being what was asked for.
+    #[test]
+    fn an_unframed_refusal_is_its_status() {
+        let page = b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<html>busy</html>";
+        let a = exchange(
+            &mut canned(page),
+            &mut b"x".to_vec(),
+            b"",
+            false,
+            (REQUEST, 0),
+            Want::Small(SMALL),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!((a.head.status, a.body.len()), (503, 0));
+        assert!(!reusable(&a));
+        let page = b"HTTP/1.1 403 Forbidden\r\n\r\n<html>no</html>";
+        let a = exchange(
+            &mut canned(page),
+            &mut b"x".to_vec(),
+            b"",
+            false,
+            (REQUEST, 0),
+            Want::Small(SMALL),
+        )
+        .ok()
+        .unwrap();
+        assert!(a.head.status == 403 && a.head.close && !reusable(&a));
+        let f = exchange(
+            &mut canned(b"HTTP/1.1 200 OK\r\n\r\nbytes"),
+            &mut b"x".to_vec(),
+            b"",
+            false,
+            (REQUEST, 0),
+            Want::Small(SMALL),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(f.err.kind(), io::ErrorKind::InvalidData);
     }
 }
