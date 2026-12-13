@@ -268,7 +268,10 @@ fn lost_only(main: &File, log: &[u8], h: &Header, len: u64) -> io::Result<bool> 
         if at >= len {
             break;
         }
-        held.resize(bytes.len().min((len - at) as usize), 0);
+        // The file's bytes past `at`, a `usize`'s most past it: `as usize`
+        // kept a 32-bit build's low bits, a file 4 GiB and 5 bytes past the
+        // entry compared on its first 5.
+        held.resize(bytes.len().min(crate::codec::saturated(len - at)), 0);
         main.read_exact_at(&mut held, at)?;
         if held.iter().zip(bytes).any(|(&f, &l)| f != l && f != 0) {
             return Ok(false);
@@ -306,7 +309,7 @@ pub(crate) fn applied(main: &File, log_path: &Path) -> io::Result<Option<Vec<u8>
     while let Some(bytes) = log.get(pos..).and_then(|l| entry(l, h.generation, at)) {
         let end = at + bytes.len() as u64;
         let same = match &out {
-            Some(o) => o.get(at as usize..end as usize) == Some(bytes),
+            Some(o) => o.get(in_memory(at)?..in_memory(end)?) == Some(bytes),
             None => {
                 end <= len && {
                     held.resize(bytes.len(), 0);
@@ -316,23 +319,54 @@ pub(crate) fn applied(main: &File, log_path: &Path) -> io::Result<Option<Vec<u8>
             }
         };
         if !same {
+            let (from, to) = (in_memory(at)?, in_memory(end)?);
             let o = match &mut out {
                 Some(o) => o,
                 None => {
-                    let mut whole = vec![0; len as usize];
+                    let mut whole = vec![0; in_memory(len)?];
                     main.read_exact_at(&mut whole, 0)?;
                     out.insert(whole)
                 }
             };
-            if o.len() < end as usize {
-                o.resize(end as usize, 0);
+            if o.len() < to {
+                o.resize(to, 0);
             }
-            o[at as usize..end as usize].copy_from_slice(bytes);
+            o[from..to].copy_from_slice(bytes);
         }
         at = end;
         pos += ENTRY_HEAD + bytes.len();
     }
     Ok(out)
+}
+
+/// A place in the file as a place in [`applied`]'s copy of it in memory:
+/// past a `usize` -- a 32-bit build's, the file or an entry past 4 GiB --
+/// more than the process holds, and refused, where `as usize` kept the low
+/// bits and put the entry back over the file's start. Never the end of the
+/// walk, as a torn entry is: the copy would then lack what the open that
+/// writes the file puts back (`recover`, whose places are the file's).
+/// A 64-bit build's code is `as usize`'s.
+#[inline(always)]
+fn in_memory(n: u64) -> io::Result<usize> {
+    #[cfg(test)]
+    if n > HELD.with(|h| h.get()) {
+        return Err(too_large());
+    }
+    usize::try_from(n).map_err(|_| too_large())
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        "the file with its sync log put back is more than a 32-bit build holds in memory",
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The most a test's copy of the file holds: a 32-bit build's `usize`
+    /// at a size a test makes, which no 64-bit `usize` reaches.
+    static HELD: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
 /// The log as a sink writes it.
@@ -619,6 +653,65 @@ mod tests {
         recover(&main, &path_for(&main_path)).unwrap();
         assert_eq!(std::fs::read(&main_path).unwrap(), b"0123456789abcdefg");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A copy of the file past what a `usize` holds is refused, wherever
+    /// its end comes from: an entry's, the file's own, an entry after the
+    /// one the copy was made for -- never the walk's end, a copy without
+    /// what `recover` puts back. As a 32-bit build holds 4 GiB, here
+    /// [`HELD`]'s bytes; as `as usize` cut them there, a copy of the file
+    /// went on with the entry over its start.
+    #[test]
+    fn a_copy_past_a_usize_is_refused() {
+        let held = |n: u64, main: &File, log: &Path| {
+            HELD.with(|h| h.set(n));
+            let copy = applied(main, log);
+            HELD.with(|h| h.set(u64::MAX));
+            copy
+        };
+        let too_large = |copy: io::Result<Option<Vec<u8>>>| {
+            copy.is_err_and(|e| e.kind() == io::ErrorKind::FileTooLarge)
+        };
+        // A log of `abc` at 10, the file's ten bytes synced, and after them
+        // `after`.
+        let one = |name: &str, after: &[u8]| {
+            let main_path = dir(name).join("db.fennec");
+            let main = rw(&main_path);
+            main.write_all_at(b"0123456789", 0).unwrap();
+            let mut log = SyncLog::open(&path_for(&main_path), &main).unwrap();
+            log.begin(&main, 10).unwrap();
+            log.append(10, b"abc").unwrap();
+            main.set_len(10).unwrap();
+            main.write_all_at(after, 10).unwrap();
+            (path_for(&main_path), main)
+        };
+        // The entry's end, 13, past the copy's 12.
+        let (log, main) = one("held-entry", b"");
+        assert_eq!(
+            held(13, &main, &log).unwrap().as_deref(),
+            Some(&b"0123456789abc"[..])
+        );
+        assert!(too_large(held(12, &main, &log)));
+        // The file's 17 past the copy's 14, where the entry's 13 is not.
+        let (log, main) = one("held-file", b"XXXXXXX");
+        assert_eq!(
+            held(17, &main, &log).unwrap().as_deref(),
+            Some(&b"0123456789abcXXXX"[..])
+        );
+        assert!(too_large(held(14, &main, &log)));
+        // The second entry's 17 past the copy's 16, once the first's was
+        // put back.
+        let d = dir("held-second");
+        let (main_path, main) = lost_seven(&d);
+        let log = path_for(&main_path);
+        assert_eq!(
+            held(17, &main, &log).unwrap().as_deref(),
+            Some(&b"0123456789abcdefg"[..])
+        );
+        assert!(too_large(held(16, &main, &log)));
+        for name in ["held-entry", "held-file", "held-second"] {
+            let _ = std::fs::remove_dir_all(dir(name));
+        }
     }
 
     /// The inode names the file: a log whose header names another -- the
