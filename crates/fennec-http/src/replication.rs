@@ -140,6 +140,44 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// The two clocks replication's steps read -- the follower's
+/// ([`Follower::took_writes`]) and the stream's turn (`Turns::turn`) --
+/// handed to each step rather than read inside it, so that a simulation
+/// runs the steps on clocks of its own: the wall clock's milliseconds since
+/// the epoch (`at_ms`), which stamps and a copy's lag are counted in, and
+/// the monotonic clock's moment, which a copy's contact and a stream's
+/// [`ALIVE`] are.
+///
+/// A step reads them where its code read the system's, never once before
+/// it: a copy's lag is read once a message is applied and synced, its
+/// contact after a hello's image is loaded, and a value read before the
+/// step would have moved both earlier by the apply, the fsync or the load;
+/// a stream reads the monotonic clock once a `W`, which a value a turn
+/// would have read on every turn. A server's are [`SystemClocks`].
+#[doc(hidden)]
+pub trait Clocks {
+    /// The wall clock, milliseconds since the epoch.
+    fn at_ms(&self) -> u64;
+    /// The monotonic clock.
+    fn moment(&self) -> Instant;
+}
+
+/// The system's clocks: what a server's follower and streams read.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClocks;
+
+impl Clocks for SystemClocks {
+    #[inline(always)]
+    fn at_ms(&self) -> u64 {
+        now_ms()
+    }
+    #[inline(always)]
+    fn moment(&self) -> Instant {
+        Instant::now()
+    }
+}
+
 /// The id of a history forked from `history` -- a promotion, a restore:
 /// `fresh`'s bottom half under the top half of the first history it took,
 /// which names its lineage, the database it was made as; a history begun
@@ -2682,13 +2720,15 @@ fn send(
     // An image goes out once the primary's disk holds all of it.
     if image.is_some() {
         let deadline = Instant::now() + DURABLE_WAIT;
-        while feed.durable() < seq {
-            if Instant::now() > deadline {
-                let _ = Response::error(503, "the primary's disk has not caught up")
-                    .write(out, false, false);
-                return;
+        while let Some(turn) = image_waits(feed, seq, epoch, deadline, &SystemClocks) {
+            match turn {
+                Turn::Wait(wait) => wait.on(feed, ending),
+                _ => {
+                    let _ = Response::error(503, "the primary's disk has not caught up")
+                        .write(out, false, false);
+                    return;
+                }
             }
-            feed.wait(seq - 1, epoch, Duration::from_millis(100));
         }
     }
 
@@ -2756,121 +2796,287 @@ fn send(
         feed.sending_standby(key, seq, standby);
     }
     let _stopped = Stopped(feed, key);
-    let mut cursor = seq;
     // The one shutdown wakes the stream to end it, its end over TLS a
     // `close_notify`.
     out.on_ending({
         let feed = Arc::clone(feed);
         move || feed.nudge()
     });
-    // When the replica was last told where this disk stands: the hello
-    // told it.
-    let mut told = Instant::now();
-    // Where the file was last looked in for a place the ring let go of: once
-    // a place, so a gap there ends the stream.
-    let mut looked = tail.as_ref().map(|_| cursor);
+    // The hello told the replica where this disk stands.
+    let mut turns = Turns::new(key, seq, epoch, sums, tail, &SystemClocks);
     loop {
-        if ending() {
-            return;
-        }
-        let next = match tail.as_mut() {
-            Some(t) if t.epoch == feed.epoch() => match t.next(feed.durable(), MESSAGE) {
-                Some((first, lasts, times, records)) => {
-                    Next::Records(first, lasts[lasts.len() - 1], times, records)
-                }
-                // Its end, a gap or the disk: the ring from here.
-                None => {
-                    tail = None;
-                    feed.next(cursor, epoch, MESSAGE)
-                }
-            },
-            Some(_) => Next::Moved,
-            None => feed.next(cursor, epoch, MESSAGE),
-        };
-        match next {
-            Next::Records(first, last, times, records) => {
+        match turns.turn(feed, &SystemClocks, ending) {
+            Turn::Writes {
+                first,
+                last,
+                times,
+                records,
+            } => {
                 let n = times.len() as u64;
-                let Ok(records) = plain_unless(sums, records) else {
-                    let _ = message(&mut w, b'E', &[b"a record the feed holds does not read"])
-                        .and_then(|_| w.flush());
-                    return;
-                };
                 let sent = message(&mut w, b'W', &[&u64s(&[first, n]), &u64s(&times), &records])
                     .and_then(|_| w.flush());
                 if sent.is_err() {
                     return;
                 }
-                cursor = last;
-                feed.sent(key, cursor, false);
+                turns.wrote(feed, last);
                 if let Some(repl) = listed {
                     if let Some(s) = lock(&repl.streams).iter_mut().find(|s| s.key == key) {
-                        s.sent = cursor;
+                        s.sent = last;
                     }
                 }
-                // Behind, a stream says where the disk stands every
-                // `ALIVE` too, after the writes it sends: said only once
-                // it had caught up, a replica up to the feed's buffer
-                // behind -- its reads slower than the writes, its socket
-                // full -- heard of no write it had not been sent, and its
-                // `behind`, a node's `fennec_copies_behind`, a promotion's
-                // answer and the router's line read 0. A replica of every
-                // release reads a keep-alive between any two messages.
-                // Asked once `feed.sent` let the writes waiting on this one
-                // go, and sent in a flush of its own: in the `W`'s flush,
-                // a `--sync always` write waited on the clock and, every
-                // `ALIVE`, on the keep-alive's bytes too. A stream that has
-                // sent every write on disk is not behind and says nothing.
-                if told.elapsed() >= ALIVE && feed.durable() > cursor {
-                    if message(&mut w, b'K', &[&alive(feed)])
-                        .and_then(|_| w.flush())
-                        .is_err()
-                    {
-                        return;
-                    }
-                    told = Instant::now();
+            }
+            Turn::Alive(body) => {
+                if message(&mut w, b'K', &[&body])
+                    .and_then(|_| w.flush())
+                    .is_err()
+                {
+                    return;
                 }
+                turns.told(&SystemClocks);
             }
-            Next::Nothing => {
-                feed.sent(key, cursor, true);
-                feed.wait_unless(cursor, epoch, ALIVE, ending);
-                if feed.durable() <= cursor {
-                    if message(&mut w, b'K', &[&alive(feed)])
-                        .and_then(|_| w.flush())
-                        .is_err()
-                    {
-                        return;
-                    }
-                    told = Instant::now();
+            Turn::Wait(wait) => wait.on(feed, ending),
+            Turn::End(why) => {
+                if let Some(why) = why {
+                    let _ = message(&mut w, b'E', &[why.as_bytes()]).and_then(|_| w.flush());
                 }
-            }
-            Next::Behind => {
-                // The ring let go of the place: the file may hold it still.
-                if looked != Some(cursor) {
-                    looked = Some(cursor);
-                    if let Some(t) = feed.file_tail(cursor, true).filter(|t| t.epoch == epoch) {
-                        tail = Some(t);
-                        continue;
-                    }
-                }
-                let _ = message(
-                    &mut w,
-                    b'E',
-                    &[b"fell behind the primary's buffer: connect again for an image"],
-                )
-                .and_then(|_| w.flush());
-                return;
-            }
-            Next::Moved => {
-                let _ = message(&mut w, b'E', &[b"the primary started over: connect again"])
-                    .and_then(|_| w.flush());
-                return;
-            }
-            Next::Gone => {
-                let _ =
-                    message(&mut w, b'E', &[b"the database is closing"]).and_then(|_| w.flush());
                 return;
             }
         }
+    }
+}
+
+/// What a stream does next ([`Turns::turn`]); a turn's I/O and its waits
+/// are its caller's.
+pub(crate) enum Turn {
+    /// Send the writes `first` to `last`, a record each time of `times` in
+    /// `records`, in a `W`, then say so ([`Turns::wrote`]).
+    Writes {
+        first: u64,
+        last: u64,
+        times: Vec<u64>,
+        records: Vec<u8>,
+    },
+    /// Send this keep-alive's body in a `K`, then say so ([`Turns::told`]).
+    Alive(Vec<u8>),
+    /// Wait, then turn again.
+    Wait(Wait),
+    /// End the stream, in an `E` saying why where there are words: none
+    /// for the shutdown's end.
+    End(Option<&'static str>),
+}
+
+/// What a stream waits for ([`Wait::on`]).
+pub(crate) enum Wait {
+    /// A write after `after` on the disk, the feed starting over or the
+    /// shutdown: every write on disk is sent, and an `ALIVE` at most passes
+    /// before it says so.
+    Write { after: u64, epoch: u64 },
+    /// The disk holding an image's change: a write after `after` on it, or
+    /// 100 ms, before it is looked at again ([`image_waits`]).
+    Disk { after: u64, epoch: u64 },
+}
+
+impl Wait {
+    /// The wait, on `feed`: a thread's, which a simulation's scheduler
+    /// stands in for.
+    pub(crate) fn on(self, feed: &Feed, ending: fn() -> bool) {
+        match self {
+            Wait::Write { after, epoch } => feed.wait_unless(after, epoch, ALIVE, ending),
+            Wait::Disk { after, epoch } => feed.wait(after, epoch, Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Whether an image of change `seq` waits before it goes out: `None` once
+/// the primary's disk holds all of it, [`Wait::Disk`] until then, and an
+/// end past `deadline`, which its caller answers 503. The image's own turn,
+/// before the stream's head, its time read through `clocks` once the disk
+/// is short of it.
+pub(crate) fn image_waits(
+    feed: &Feed,
+    seq: u64,
+    epoch: u64,
+    deadline: Instant,
+    clocks: &impl Clocks,
+) -> Option<Turn> {
+    if feed.durable() >= seq {
+        return None;
+    }
+    if clocks.moment() > deadline {
+        return Some(Turn::End(Some("the primary's disk has not caught up")));
+    }
+    // Short of `seq`, so `seq` is above 0.
+    #[allow(clippy::arithmetic_side_effects)]
+    let after = seq - 1;
+    Some(Turn::Wait(Wait::Disk { after, epoch }))
+}
+
+/// What a stream decides its turns by, once its hello (and an image) is
+/// out: where it stands and what it did last. The decision of each turn
+/// ([`Self::turn`]) does no I/O -- the writes, the waits and the status
+/// list are its caller's ([`send`]) -- so a stream's turns can be taken
+/// from a thread on a socket, or one at a time by a simulation over a
+/// network of its own.
+pub(crate) struct Turns {
+    /// The stream's key among the feed's senders.
+    key: u64,
+    /// The last write sent.
+    cursor: u64,
+    /// The feed's start the stream follows: another is the primary
+    /// starting over.
+    epoch: u64,
+    /// The reader reads checked records ([`plain_unless`]).
+    sums: bool,
+    /// Records read from the file where the ring let go of the place
+    /// ([`FileTail`]).
+    tail: Option<FileTail>,
+    /// Where the file was last looked in for a place the ring let go of:
+    /// once a place, so a gap there ends the stream.
+    looked: Option<u64>,
+    /// When the replica was last told where this disk stands.
+    told: Instant,
+    /// What the last turn had its caller do, which the next looks at
+    /// first.
+    last: Did,
+}
+
+/// What a stream's last turn did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Did {
+    /// Nothing to look back on: a keep-alive, an end of the file's records,
+    /// or the stream's first turn.
+    Nothing,
+    /// Sent writes ([`Turns::wrote`]).
+    Wrote,
+    /// Waited for a write, having sent every one on disk.
+    Waited,
+}
+
+impl Turns {
+    /// A stream that has told its replica of change `cursor` on the feed's
+    /// start `epoch` -- its hello, at `clocks`' moment -- reading `tail`
+    /// from the file first where it is given.
+    pub(crate) fn new(
+        key: u64,
+        cursor: u64,
+        epoch: u64,
+        sums: bool,
+        tail: Option<FileTail>,
+        clocks: &impl Clocks,
+    ) -> Turns {
+        Turns {
+            key,
+            cursor,
+            epoch,
+            sums,
+            looked: tail.as_ref().map(|_| cursor),
+            tail,
+            told: clocks.moment(),
+            last: Did::Nothing,
+        }
+    }
+
+    /// The stream's next turn on `feed`, `ending()` the shutdown's end of
+    /// it.
+    pub(crate) fn turn(&mut self, feed: &Feed, clocks: &impl Clocks, ending: fn() -> bool) -> Turn {
+        match std::mem::replace(&mut self.last, Did::Nothing) {
+            // Behind, a stream says where the disk stands every `ALIVE`
+            // too, after the writes it sends: said only once it had caught
+            // up, a replica up to the feed's buffer behind -- its reads
+            // slower than the writes, its socket full -- heard of no write
+            // it had not been sent, and its `behind`, a node's
+            // `fennec_copies_behind`, a promotion's answer and the router's
+            // line read 0. A replica of every release reads a keep-alive
+            // between any two messages. Asked once `feed.sent` let the
+            // writes waiting on this one go ([`Self::wrote`]), and sent in
+            // a flush of its own: in the `W`'s flush, a `--sync always`
+            // write waited on the clock and, every `ALIVE`, on the
+            // keep-alive's bytes too. A stream that has sent every write on
+            // disk is not behind and says nothing.
+            Did::Wrote
+                if clocks.moment().saturating_duration_since(self.told) >= ALIVE
+                    && feed.durable() > self.cursor =>
+            {
+                return Turn::Alive(alive(feed, clocks));
+            }
+            // Waited out an `ALIVE` with nothing to send: said so.
+            Did::Waited if feed.durable() <= self.cursor => {
+                return Turn::Alive(alive(feed, clocks));
+            }
+            _ => {}
+        }
+        loop {
+            if ending() {
+                return Turn::End(None);
+            }
+            let next = match self.tail.as_mut() {
+                Some(t) if t.epoch == feed.epoch() => match t.next(feed.durable(), MESSAGE) {
+                    Some((first, lasts, times, records)) => {
+                        Next::Records(first, lasts[lasts.len() - 1], times, records)
+                    }
+                    // Its end, a gap or the disk: the ring from here.
+                    None => {
+                        self.tail = None;
+                        feed.next(self.cursor, self.epoch, MESSAGE)
+                    }
+                },
+                Some(_) => Next::Moved,
+                None => feed.next(self.cursor, self.epoch, MESSAGE),
+            };
+            return match next {
+                Next::Records(first, last, times, records) => {
+                    match plain_unless(self.sums, records) {
+                        Ok(records) => Turn::Writes {
+                            first,
+                            last,
+                            times,
+                            records,
+                        },
+                        Err(_) => Turn::End(Some("a record the feed holds does not read")),
+                    }
+                }
+                Next::Nothing => {
+                    feed.sent(self.key, self.cursor, true);
+                    self.last = Did::Waited;
+                    Turn::Wait(Wait::Write {
+                        after: self.cursor,
+                        epoch: self.epoch,
+                    })
+                }
+                Next::Behind => {
+                    // The ring let go of the place: the file may hold it
+                    // still.
+                    if self.looked != Some(self.cursor) {
+                        self.looked = Some(self.cursor);
+                        if let Some(t) = feed
+                            .file_tail(self.cursor, true)
+                            .filter(|t| t.epoch == self.epoch)
+                        {
+                            self.tail = Some(t);
+                            continue;
+                        }
+                    }
+                    Turn::End(Some(
+                        "fell behind the primary's buffer: connect again for an image",
+                    ))
+                }
+                Next::Moved => Turn::End(Some("the primary started over: connect again")),
+                Next::Gone => Turn::End(Some("the database is closing")),
+            };
+        }
+    }
+
+    /// The writes up to `last` were sent: the writes waiting on this stream
+    /// for them go ([`Feed::sent`]).
+    pub(crate) fn wrote(&mut self, feed: &Feed, last: u64) {
+        self.cursor = last;
+        feed.sent(self.key, last, false);
+        self.last = Did::Wrote;
+    }
+
+    /// A keep-alive was sent, at `clocks`' moment.
+    pub(crate) fn told(&mut self, clocks: &impl Clocks) {
+        self.told = clocks.moment();
     }
 }
 
@@ -2881,8 +3087,8 @@ fn send(
 /// the other way, a write landed between the two was on the disk by the
 /// stamp and not in the message, and a copy without it was taken as
 /// current as of that time.
-fn alive(feed: &Feed) -> Vec<u8> {
-    let said = now_ms();
+fn alive(feed: &Feed, clocks: &impl Clocks) -> Vec<u8> {
+    let said = clocks.at_ms();
     u64s(&[feed.seq(), feed.durable(), said])
 }
 
