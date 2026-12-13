@@ -3,8 +3,10 @@
 //! `fennec archive` into a line as a standby generation, `verify`,
 //! `restore` and `prune` of it, `backup` into an object and into a line,
 //! a store that ignores `If-None-Match` refused, a hostile object refused
-//! by name with nothing written, and every refusal of the line made before
-//! a lock is taken (docs/design/replication.md#an-archive-in-a-bucket).
+//! by name with nothing written, an image beside the stream of another
+//! database at the primary's address never put, and every refusal of the
+//! line made before a lock is taken
+//! (docs/design/replication.md#an-archive-in-a-bucket).
 
 use fennec_bucket::stand_in::{test_key, StandIn};
 use fennec_bucket::{Address, Bucket, Credentials};
@@ -323,6 +325,39 @@ fn stand_in() -> StandIn {
     StandIn::start(&["bucket"], vec![test_key(None)]).unwrap()
 }
 
+/// A proxy on port 0 that sends each connection made to it to the address
+/// `to` holds as it is made: one made before stays where it went, as a
+/// load balancer's does when the name behind it moves.
+struct Proxy {
+    url: String,
+    to: Arc<Mutex<String>>,
+}
+
+fn proxy(to: &str) -> Proxy {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let to = Arc::new(Mutex::new(to.trim_start_matches("http://").to_string()));
+    let target = Arc::clone(&to);
+    std::thread::spawn(move || {
+        for c in listener.incoming().map_while(std::result::Result::ok) {
+            let addr = target.lock().unwrap().clone();
+            let Ok(s) = std::net::TcpStream::connect(&addr) else {
+                continue;
+            };
+            let (Ok(c2), Ok(s2)) = (c.try_clone(), s.try_clone()) else {
+                continue;
+            };
+            for (mut from, mut into) in [(c, s2), (s, c2)] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut into);
+                    let _ = into.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        }
+    });
+    Proxy { url, to }
+}
+
 #[test]
 fn archive_verify_restore_prune_over_a_bucket() {
     let d = scratch("round");
@@ -403,6 +438,49 @@ fn archive_verify_restore_prune_over_a_bucket() {
     let (code, text) = run(&s, &["restore", "s3://bucket/app", again.to_str().unwrap()]);
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&again), (1..=12).collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The archiver's image beside its stream comes on a connection of its
+/// own: where another database answers at the primary's address while the
+/// stream stays on the one the line holds, that image is not put, and the
+/// line restores the database it followed -- put, it was the newest image,
+/// which a restore to the end starts from.
+#[test]
+fn an_image_beside_the_stream_of_another_database_is_not_put() {
+    let d = scratch("beside");
+    let s = stand_in();
+    let p1 = primary(&d.join("p1.fennec"));
+    let p2 = primary(&d.join("p2.fennec"));
+    p1.exec("create collection notes (n int)");
+    p2.exec("create collection notes (n int)");
+    for n in 1..=5 {
+        p1.exec(&format!("put notes {{n: {n}}}"));
+    }
+    for n in 101..=120 {
+        p2.exec(&format!("put notes {{n: {n}}}"));
+    }
+    let px = proxy(&p1.url);
+    let a = Archiver::start(&s, &px.url, "s3://bucket/div", &["--image-every", "1s"]);
+    a.said("holding generation 1");
+    line_reaches(&s, "div", p1.seq());
+    a.said("image at change");
+    // Connections made from here on reach the other database.
+    *px.to.lock().unwrap() = p2.url.trim_start_matches("http://").to_string();
+    a.said("does not lead from the line's change");
+    p1.exec("put notes {n: 6}");
+    line_reaches(&s, "div", p1.seq());
+    assert_eq!(a.stop(), 0);
+    let theirs = format!("div/image-{:020}-", p2.seq());
+    assert!(
+        !s.keys("bucket").iter().any(|k| k.starts_with(&theirs)),
+        "{:?}",
+        s.keys("bucket")
+    );
+    let out = d.join("restored.fennec");
+    let (code, text) = run(&s, &["restore", "s3://bucket/div", out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(restored_ns(&out), (1..=6).collect::<Vec<_>>(), "{text}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

@@ -29,7 +29,7 @@ use crate::seal::{self, Role};
 use fennec_core::history::History;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn now_ms() -> u64 {
@@ -59,6 +59,14 @@ pub struct Archiving {
     /// Who claims, as a generation's claim says it.
     pub host: String,
     pub version: String,
+}
+
+/// What the stream follows, for the images beside it: the line's
+/// history's id, and the latest change received on it.
+type Followed = Mutex<(u64, u64)>;
+
+fn note(followed: &Followed, history: &History, at: u64) {
+    *followed.lock().unwrap_or_else(|e| e.into_inner()) = (history.current(), at);
 }
 
 /// How a generation held by the archiver ended.
@@ -280,11 +288,17 @@ fn hold(
         "holding generation {gen} of the line from change {end}"
     ));
     let beside = AtomicBool::new(false);
+    let followed: Followed = Mutex::new((history.current(), w.at()));
     let held = std::thread::scope(|s| {
-        s.spawn(|| images_beside(line, &images, fence, upstream, a, stop, &beside, report));
+        s.spawn(|| {
+            images_beside(
+                line, &images, &followed, fence, upstream, a, stop, &beside, report,
+            )
+        });
         let held = stream(
             &mut w,
             &mut history,
+            &followed,
             !imaged,
             fence,
             upstream,
@@ -333,6 +347,7 @@ fn hold(
 fn stream(
     w: &mut LineWriter,
     history: &mut History,
+    followed: &Followed,
     mut image: bool,
     fence: &Fence,
     upstream: &Upstream,
@@ -346,6 +361,7 @@ fn stream(
         let session = session(
             w,
             history,
+            followed,
             &mut image,
             &mut waiting,
             fence,
@@ -399,6 +415,7 @@ fn stream(
 fn session(
     w: &mut LineWriter,
     history: &mut History,
+    followed: &Followed,
     image: &mut bool,
     waiting: &mut Waiting,
     fence: &Fence,
@@ -469,6 +486,7 @@ fn session(
             *history = theirs;
         }
     }
+    note(followed, history, w.at());
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(Held::Stopped);
@@ -502,6 +520,7 @@ fn session(
                 waiting.times.extend_from_slice(&times);
                 waiting.records.extend_from_slice(&records);
                 fence.note_landed(waiting.next.saturating_sub(1));
+                note(followed, history, waiting.next.saturating_sub(1));
             }
             Message::Alive { .. } => {}
             Message::End(why) => return Err(io::Error::other(why)),
@@ -519,11 +538,17 @@ fn session(
 
 /// An image of the primary put every [`Archiving::image_every`] while the
 /// generation is held, each on a stream of its own that brings the image
-/// alone, and what `keep` no longer needs let go of after it.
+/// alone, and what `keep` no longer needs let go of after it. An image is
+/// put only where its history leads from what the stream `followed`, as
+/// read before it was asked for: a connection of its own, it may reach
+/// another database at the primary's address, or one restored to an
+/// earlier moment, while the stream stays on the one the line holds --
+/// put, that image was the newest a restore to the end starts from.
 #[allow(clippy::too_many_arguments)]
 fn images_beside(
     line: &Line,
     images: &Images,
+    followed: &Followed,
     fence: &Fence,
     upstream: &Upstream,
     a: &Archiving,
@@ -542,13 +567,34 @@ fn images_beside(
             continue;
         }
         let took = (|| -> io::Result<u64> {
+            // Read first: a write received after the image was taken is
+            // one the image need not hold.
+            let (id, at) = *followed.lock().unwrap_or_else(|e| e.into_inner());
             let mut rx = upstream.open(0, 0, true)?;
             let Message::Hello {
-                image: true, seq, ..
+                image: true,
+                seq,
+                lineage,
+                ..
             } = rx.receive()?
             else {
                 return Err(io::Error::other("the primary sent no image"));
             };
+            let theirs = History {
+                lineage,
+                following: false,
+            };
+            if !theirs.continues(id, at, seq) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "the primary is at change {seq} on a history that does not lead from \
+                         the line's change {at}, which the stream follows: another database, \
+                         or one restored to an earlier moment, answered at its address, and \
+                         its image is not put"
+                    ),
+                ));
+            }
             let Message::Image(len) = rx.receive()? else {
                 return Err(io::Error::other("the primary promised an image"));
             };
