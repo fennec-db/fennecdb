@@ -489,6 +489,59 @@ fn an_image_uploading_holds_no_segment() {
     image.open();
 }
 
+/// Writes faster than the bucket takes them, past the file's ring: the
+/// archive's stream falls behind it and is sent the database whole, put as
+/// an image past the bucket's end; the server goes on answering, the bucket
+/// reaches every write, and the next server holds them all. Mutation: the
+/// stream's image refused as a stream starting past the bucket's end (the
+/// server stopped, exit 1).
+#[test]
+fn writes_outrunning_the_bucket_go_as_an_image() {
+    let s = store();
+    let path = file("bh-outrun", "a");
+    let mut args = args_of(&s, &path);
+    // Each write on disk as it is answered, so the ring holds only what the
+    // stream has not sent: a stream that keeps up never falls behind it.
+    args.extend(["--replication-buffer", "1", "--sync", "always"].map(String::from));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let env = env_of("AKIDA");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let a = start_env(&args, &env);
+    let mut c = Client::of(&a);
+    made(&mut c);
+    let held = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/writes-"),
+        act: Act::Hold(held.clone()),
+        times: Some(1),
+    });
+    // A segment's put held while a put's worth (16 MiB) waits behind it
+    // and 24 MiB more pass the ring's one: the stream backs up past what
+    // the ring keeps.
+    let text = "x".repeat(64 << 10);
+    let last = 640;
+    for id in 1..=last {
+        let (status, body) = c.query(&format!("insert t {{id: {id}, n: {id}, s: '{text}'}}"), &[]);
+        assert_eq!(status, 200, "{body}");
+    }
+    assert!(held.reached(1, SPARE), "no segment's put was begun");
+    s.clear();
+    held.open();
+    assert!(
+        a.logged("the writes outran the bucket", SPARE),
+        "the stream behind the ring was not put as an image"
+    );
+    assert_eq!(c.insert(last + 1), 200);
+    let want = c.metric("fennec_change_sequence").unwrap();
+    until(SPARE, "the bucket at the database's change", || {
+        c.metric("fennec_archive_change").unwrap() >= want
+    });
+    let b = home(&s, &file("bh-outrun", "b"), "AKIDB");
+    let (status, body) = Client::of(&b).query("get t count", &[]);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(column(&body, "count"), vec![(last + 1).to_string()]);
+}
+
 /// The candidate dies after the holder handed over -- its claim never
 /// lands -- and the old holder, its file at the line's end, takes the line
 /// back as the next generation within 1.1 leases, and answers again.

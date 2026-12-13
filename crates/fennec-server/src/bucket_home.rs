@@ -874,8 +874,43 @@ struct Threads {
 }
 
 /// A failure the archive cannot go on past -- its own stream starting
-/// anywhere but where the bucket ends -- stops the server through the one
-/// shutdown, exit code 1.
+/// anywhere but where the bucket ends or at an image past it -- stops the
+/// server through the one shutdown, exit code 1.
+/// The image a stream behind the ring was sent, put, and the writer's
+/// place moved to it ([`LineWriter::imaged`]): the bucket ends there.
+fn caught_up_by_image(
+    th: &Threads,
+    rx: &mut fennec_http::replication::Receiver,
+    seq: u64,
+    len: u64,
+) -> io::Result<()> {
+    let sh = &th.gate.shipping;
+    let url = &th.gate.url;
+    let images = lock(&sh.writer)
+        .as_ref()
+        .map(|w| w.images())
+        .ok_or_else(|| io::Error::other("the archive stopped"))?;
+    let behind = seq.saturating_sub(sh.at.load(Ordering::SeqCst));
+    images.image(seq, len, &mut |out: &mut dyn io::Write| {
+        rx.take_image(len, out)
+    })?;
+    let mut held = lock(&sh.writer);
+    let w = held
+        .as_mut()
+        .ok_or_else(|| io::Error::other("the archive stopped"))?;
+    w.imaged(seq)?;
+    sh.at.fetch_max(w.at(), Ordering::SeqCst);
+    drop(held);
+    sh.images.fetch_add(1, Ordering::SeqCst);
+    sh.since_image.store(0, Ordering::SeqCst);
+    *lock(&sh.image) = Some((seq, now_ms(), len));
+    fennec_http::log!(
+        "{url}: the writes outran the bucket by {behind} changes: image at change {seq} ({:.1} MB) in their place",
+        len as f64 / 1e6
+    );
+    Ok(())
+}
+
 fn fatal(url: &str, e: &io::Error) {
     fennec_http::log!("{url}: the archive stopped: {e}");
     crate::durability::exit_with(Code::Failed);
@@ -883,14 +918,24 @@ fn fatal(url: &str, e: &io::Error) {
 }
 
 /// `fennec-archive`: the server's own stream, from where the bucket ends,
-/// its batches kept for the put.
+/// its batches kept for the put. Each stream is asked from the writer's
+/// place with what the one before left waiting dropped, under the writer's
+/// lock: never from the bucket's end while a batch past it waits, which
+/// the new stream would send again behind it. A stream that fell behind
+/// the file's ring -- writes faster than the bucket takes them -- is sent
+/// the database as it stands: put as an image past the bucket's end, the
+/// writes between left to it, as a directory archive's gap.
 fn receive(th: &Threads) {
     let sh = &th.gate.shipping;
     let url = &th.gate.url;
     let mut said = None::<Instant>;
     while !sh.stop.load(Ordering::SeqCst) {
-        let session = sh.session();
-        let since = sh.at.load(Ordering::SeqCst);
+        let (session, since) = {
+            let w = lock(&sh.writer);
+            let session = sh.restart();
+            let at = w.as_ref().map(|w| w.at());
+            (session, at.unwrap_or_else(|| sh.at.load(Ordering::SeqCst)))
+        };
         let asking = Asking {
             since,
             history: th.history,
@@ -901,6 +946,12 @@ fn receive(th: &Threads) {
             let mut rx = own_stream(&th.db, &th.feed, &th.cuts, asking)?;
             match rx.receive()? {
                 Message::Hello { image: false, seq, .. } if seq == since => {}
+                Message::Hello { image: true, seq, .. } if seq > since => {
+                    let Message::Image(len) = rx.receive()? else {
+                        return Err(io::Error::other("the stream promised an image"));
+                    };
+                    caught_up_by_image(th, &mut rx, seq, len)?;
+                }
                 Message::Hello { seq, .. } => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -955,6 +1006,9 @@ fn put(th: &Threads) {
         let Some(w) = held.as_mut() else {
             continue;
         };
+        // A batch of a stream given up while this waited for the writer:
+        // the next stream asks from the writer's place and sends it again.
+        let batch = batch.filter(|b| b.session == sh.session());
         if let Some(b) = batch.filter(|b| !b.times.is_empty()) {
             let bytes = b.records.len() as u64;
             match w.segment(b.first, &b.times, &b.records) {
