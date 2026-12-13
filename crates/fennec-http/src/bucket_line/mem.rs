@@ -40,6 +40,8 @@ struct Store {
     /// Every key fetched, in order, and every key deleted.
     gets: Mutex<Vec<String>>,
     deleted: Mutex<Vec<String>>,
+    /// Uploads in parts begun and neither completed nor aborted: a crash's.
+    uploads: Mutex<Vec<String>>,
     /// Creates that ignore `If-None-Match` and write over.
     overwrite: AtomicBool,
 }
@@ -134,6 +136,16 @@ impl MemObjects {
     /// The keys deleted so far, in order.
     pub fn deleted(&self) -> Vec<String> {
         lock(&self.store.deleted).clone()
+    }
+
+    /// An upload in parts of `key` left in progress, as a crash leaves one.
+    pub fn left_upload(&self, key: &str) {
+        lock(&self.store.uploads).push(key.to_string());
+    }
+
+    /// The uploads left in progress.
+    pub fn uploads(&self) -> Vec<String> {
+        lock(&self.store.uploads).clone()
     }
 }
 
@@ -395,7 +407,11 @@ impl Objects for Client {
         Ok(())
     }
 
-    fn abort_uploads(&self, _prefix: &str, _stale: &dyn Fn(&str) -> bool) -> io::Result<usize> {
-        Ok(0)
+    fn abort_uploads(&self, prefix: &str, stale: &dyn Fn(&str) -> bool) -> io::Result<usize> {
+        self.pass(prefix, None)?;
+        let mut uploads = lock(&self.store.uploads);
+        let before = uploads.len();
+        uploads.retain(|k| !(k.starts_with(prefix) && stale(k)));
+        Ok(before - uploads.len())
     }
 }

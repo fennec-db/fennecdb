@@ -149,6 +149,14 @@ impl LineWriter {
         history: &History,
     ) -> io::Result<LineWriter> {
         put_record(&line, Name::Start(gen), gen, &start.encode())?;
+        // Uploads in parts an earlier generation left in progress, a crash
+        // mid-image: aborted, where R2 would keep them seven days and AWS
+        // until a lifecycle rule. One that fails is left to those.
+        let _ = line.objects.abort_uploads("", &|k| {
+            Name::parse(k)
+                .and_then(|n| n.gen())
+                .is_some_and(|g| g < gen)
+        });
         let mut w = LineWriter {
             line,
             gen,

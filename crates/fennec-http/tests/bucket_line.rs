@@ -387,8 +387,24 @@ fn late_put_of_an_ended_generation_is_passed_over() {
         for n in 1..=5 {
             next.run(&format!("put notes {{n: {n}}}"));
         }
+        // A crash's uploads in parts, of the old generation and of the new.
+        let old_upload = Name::Image {
+            seq: 9,
+            time: 9,
+            gen: 1,
+        }
+        .key();
+        let own_upload = Name::Image {
+            seq: 9,
+            time: 9,
+            gen: 2,
+        }
+        .key();
+        m.left_upload(&old_upload);
+        m.left_upload(&own_upload);
         let line2 = line_of(m.client(), k.clone());
         let mut w2 = writer(&line2, 2, end, time, &next, false);
+        assert_eq!(m.uploads(), vec![own_upload]);
         for n in 100..103 {
             put(
                 &mut w2,

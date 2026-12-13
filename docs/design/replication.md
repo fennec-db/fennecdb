@@ -3159,7 +3159,9 @@ key or an object hands the reader is checked
 walked the chain forever, before the chain ended there.
 
 *The writer.* `writer::LineWriter::begin` puts `.start` and the
-generation's first history; a batch of the stream's writes becomes
+generation's first history, and aborts the uploads in parts an earlier
+generation left in progress (a crash mid-image), where R2 would keep them
+seven days and AWS until a lifecycle rule; a batch of the stream's writes becomes
 segments of at most 16 MiB less 64 KiB of writes, each one PUT judged by
 its sum, its bytes kept until it lands and sent again as they were
 (`flush`), each write archived at its time or the latest before it, so the
@@ -3185,6 +3187,24 @@ sealing writer split from the file), `segment_whole` and the restore's
 split, `batch_writes` (a batch cut into its records) and `segment_span`
 (an object's range, read by the directory's own reader rather than a
 second parser of the same bytes).
+
+*What it costs.* Nothing on a request's or a write's path: no binary links
+the line yet, and what `archive.rs` gained is on an archive's path alone
+(the perf gate, this change's). Linked, measured by a scratch probe that
+calls each entry a server would (`Fence::start` and its methods,
+`LineWriter`, `Images::image`, `read::restore`, `prune::prune`) over an
+`Objects` it cannot see through, `fennec-server` (aarch64-apple-darwin,
+release) grows by 132 576 bytes, 7 406 144 to 7 538 720; this change alone,
+unlinked, by 48. Measured each alone before two cuts below, over the
+probe's floor: `Line`'s open 16.5 KB; the fence 66 KB, the reader's
+selection and the line's end with it; the writer 16.6 KB; selection and
+fetch 49.6 KB; the directory restore after them 16.7 KB; prune 33 KB --
+together 149 104, shared code once. Taken out: three stable sorts of what
+a listing already ordered (about 7.5 KB) and six copies of the records'
+field parser, one a count of keys (about 6 KB). The design's estimate for
+this part, 15 to 20 KB, counted the fence alone; the reader, its fetch 32
+at a time, prune and the restore's split are here too, and the server's
+size budget rises with the change that links them.
 
 *What it does not cover*, as a node's lease does not: a virtual machine
 paused by its host wakes with its boot clock where it stopped, and may land
