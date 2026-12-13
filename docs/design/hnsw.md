@@ -13,7 +13,8 @@ and counted by reading every document's field only when the nodes are fewer
 than the documents: the scan was 5.4 ms of a 36 ms open at 100 000 x 128,
 where every document held one. Anything off means a silent full
 rebuild, a record whose arrays no allocator gives among it -- level 0's
-lists and the arena, asked fallibly ([below](#restored-arena)). A corrupt graph can therefore never lose data. It is restored where
+lists, and natively the arena, asked fallibly; a `bit` arena's words still
+trap the browser module ([below](#restored-arena)). A corrupt graph can therefore never lose data. It is restored where
 its last record is -- a checkpoint's image holds one after each collection's
 data; `survey` walks the record heads for it first, since restoring each
 record read every vector again -- against the documents as they stood there,
@@ -131,9 +132,9 @@ error paths gone; a checkpointed file of 100 000 x 128 opened by the
 `opens` example 10 times a run, five runs each way in turn at a load of
 1.5 to 2.2 on an 8-core Mac, took 5.945 to 6.012 ms at the median with
 the base and 5.896 to 6.060 with this one, each run's quartiles within
-5.865 and 6.159: the same zeroed allocation.
+5.858 and 6.159: the same zeroed allocation.
 
-In the browser module the lists cost nothing: `Read::new` is 5 bytes
+In the browser module the lists cost little: `Read::new` is 5 bytes
 shorter, the module 4 (878 223), its gzip 3 longer and its brotli 38
 (301 136, against a budget of 301 300). `zeroed` sits past every function
 the module ships, so the lines its panics carry are the base's: six lines

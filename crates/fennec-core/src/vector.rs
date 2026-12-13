@@ -2256,7 +2256,7 @@ impl Arena {
     /// slots are chunks asked as rows come ([`Rows::reserve`] takes
     /// nothing), and a `bit` arena's words are reserved as before. Asked of
     /// the allocator as level 0's lists are ([`zeroed`]), they were 108 to
-    /// 117 bytes of the module, its gzip 40 past its budget
+    /// 117 bytes of the module, its gzip 37 and 38 past its budget
     /// (`tools/size-budgets.json`), for a crafted record of a megabyte,
     /// which traps the module and no other page: left (docs/design/hnsw.md).
     #[cfg(target_family = "wasm")]
