@@ -614,6 +614,22 @@ simulation holds a write's answer until `sent_by` says so. `Tee::new(file,
 feed)` makes the sink `open` wraps a file's in, and a simulation's disk
 alike.
 
+*What holds them.* The replication tests that were there hold most of the
+steps: with `Feed::sent_by` marking no stream lagging, its `wait_sent`
+never waiting, `standby_sent_by` always done, no keep-alive after a `W`
+when behind, `took_image` looking at no halt once the image is loaded, or
+`took_writes` handing its feed no times, fennec-http's tests fail. Four
+places none held: the keep-alive after a wait that found nothing, the
+image's wait for the disk, the lineage refusal and the refusal of a write
+out of turn. Inline tests now take the steps without a socket, on clocks
+the test moves by hand -- a primary writing through `Tee::new` into its
+feed, the stream's turns over it, a copy's hello and writes through its
+steps, the shape the simulation drives them in -- and fail under each of
+those four (`a_stream_and_a_copy_take_their_steps_without_a_socket`,
+`a_copys_steps_refuse_another_lineage_and_a_write_out_of_turn`,
+`an_image_waits_for_the_disk_by_its_clock`,
+`a_writes_wait_for_its_streams_is_decided_by_sent_by`).
+
 *What it costs.* No gate workload runs either path, and a gate edit needs
 the owner's word, so a counting example of their own came first, in a
 commit alone so that `tools/instr/compare.py` builds it at both sides:
