@@ -1767,7 +1767,9 @@ built again, which answers as the restored one did. A graph record's
 entry, a node's place plus one cut by `as u32` -- not a `usize`, so not
 in the survey -- read 2^32 + 1 as node 0 in every build, the graph restored
 around an entry its record never named; refused since
-(`a_graph_record_s_entry_past_a_u32_is_refused`), once an open. The
+(`a_graph_record_s_entry_past_a_u32_is_refused`), a compare an open: 3
+instructions more in `load_from`, the restore inlined there, on aarch64
+and 4 on x86_64, every other function the same. The
 browser module (`cargo build -p fennec-wasm --target wasm32-unknown-unknown
 --profile wasm`, measured as `site/build.py` measures it) is 878 315 bytes
 against the base's 878 223, +92, `gzip -9` +237 and `brotli -q 11` +122
