@@ -1420,6 +1420,21 @@ code wins where they differ, and says so here:
   (`LineWriter::flush`); the stream is cut and asked again from what the
   bucket holds once it is put, rather than a batch cut at a record, which
   would take a reader of records' lengths the server does not link.
+- *Writes faster than the bucket takes them.* The stream backs up behind
+  one put's worth waiting (16 MiB), and past the file's ring
+  (`--replication-buffer`, 64 MiB) it is sent the database whole: put as an
+  image past the bucket's end and the writer moved to it
+  (`LineWriter::imaged`), the writes between left to the image, as a
+  directory archive leaves a gap. The first version took that image for a
+  stream starting in the wrong place and stopped the server: a bulk load of
+  180 MB into the stand-in at 17 MB/s did it in three seconds. Each stream
+  is asked from the writer's place with what waited dropped, under the
+  writer's lock, so a stream sent again never lands a write twice.
+- *A file the start restored* is not held to the newest generation's
+  history: a restore takes the image's lineage (a directory archive's
+  restore takes no `history` file either), and a generation begun on a
+  restored file's fork is not on it. The check is for a file that was
+  there; the recipe's third start against SeaweedFS was refused before.
 
 **Rejected.**
 
@@ -1442,7 +1457,9 @@ health check's path is split once for both `/_health` and `/_ready`.
 
 **Tests**, each failing under the mutation named: `tests/bucket_home.rs`
 (`restore_after_kill`: segments never put; `handover_loses_nothing`: the end
-put before the last segment; `lost_line_refuses_reads`: unmarked reads
+put before the last segment, and a restored file held to the newest
+generation's history (its third server, restored from the second);
+`writes_outrunning_the_bucket_go_as_an_image`: the stream's image refused; `lost_line_refuses_reads`: unmarked reads
 answered whatever the lease; `holder_cut_off_stops_writing`: the lease's end
 held by neither writes nor reads; `lag_closes_the_fence`: the lag bound
 ignored; `an_image_uploading_holds_no_segment`: the image taken under the

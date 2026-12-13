@@ -690,7 +690,9 @@ answered write is in the bucket within <code>--sync</code>,
 unreachable, PUTs throttled, writes faster than the uplink -- never more than
 about 31 s of answered writes are only on the local disk. A write past the
 bound is 503 with <code>Retry-After</code>, so a bulk import is slowed to the
-uplink. A handover loses no write. Past its lease a server answers no
+uplink; writes that outrun it by more than the replication ring
+(<code>--replication-buffer</code>, 64 MiB) go to the bucket as an image of
+the database in their place. A handover loses no write. Past its lease a server answers no
 unmarked read either: behind a load balancer a client writes through one
 instance and reads through another, and a read from a file the line has
 moved past would lose the client's own write without an error.</p>
