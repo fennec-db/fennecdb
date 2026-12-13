@@ -68,7 +68,13 @@ fn the_flags_and_exit_codes_are_the_dump() {
     );
     assert_eq!(
         flags("fennec backup"),
-        ["--force", "--key-file", "--s3-endpoint", "--tls-ca", "--token"]
+        [
+            "--force",
+            "--key-file",
+            "--s3-endpoint",
+            "--tls-ca",
+            "--token"
+        ]
     );
     assert_eq!(
         flags("fennec archive"),

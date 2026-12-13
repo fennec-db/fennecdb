@@ -300,7 +300,10 @@ impl Keys {
                     Err(e) => {
                         h.next = now.saturating_add(container::AGAIN);
                         if h.now.is_some() && now < h.expires {
-                            say(&format!("{e}: signing with those it gave before, which expire in {} s", h.expires.saturating_sub(now)));
+                            say(&format!(
+                                "{e}: signing with those it gave before, which expire in {} s",
+                                h.expires.saturating_sub(now)
+                            ));
                         }
                         h.failed = Some(e.to_string());
                     }
@@ -760,8 +763,7 @@ impl Bucket {
         sign::string_to_sign(&mut sts, &scope, &creq.finish());
         let signature = {
             let mut key = lock(&self.key);
-            let fresh =
-                !matches!(&*key, Some((day, e, _)) if day[..] == stamp[..8] && e == epoch);
+            let fresh = !matches!(&*key, Some((day, e, _)) if day[..] == stamp[..8] && e == epoch);
             if fresh {
                 let mut day = [0u8; 8];
                 day.copy_from_slice(&stamp[..8]);

@@ -196,8 +196,24 @@ const KIN: &str = r#"
 fn usage(command: &str) -> String {
     let parts: &[&str] = match command {
         "backup" => &[BACKUP, PRIMARY, SEALED, FORCE, BUCKET, KIN],
-        "archive" => &[ARCHIVE, PRIMARY, SEALED, TENANTS_ARCHIVE, BUCKET, DURATION, KIN],
-        "restore" => &[RESTORE, SEALED, FORCE, TENANTS_READ, TENANTS_RESTORE, BUCKET, KIN],
+        "archive" => &[
+            ARCHIVE,
+            PRIMARY,
+            SEALED,
+            TENANTS_ARCHIVE,
+            BUCKET,
+            DURATION,
+            KIN,
+        ],
+        "restore" => &[
+            RESTORE,
+            SEALED,
+            FORCE,
+            TENANTS_READ,
+            TENANTS_RESTORE,
+            BUCKET,
+            KIN,
+        ],
         "prune" => &[PRUNE, SEALED, TENANTS_READ, BUCKET, DURATION, KIN],
         "verify" => &[VERIFY, SEALED, TENANTS_READ, BUCKET, KIN],
         _ => &[KEY, KIN],
@@ -496,11 +512,15 @@ pub fn main(command: &str, args: &[String]) -> Code {
             }
             "archive" => {
                 on_signals();
-                let upstream = upstream.as_ref().expect("an archive's primary: made with the line");
+                let upstream = upstream
+                    .as_ref()
+                    .expect("an archive's primary: made with the line");
                 bucket::archive(p, key.clone(), upstream, (every, keep), &STOP)
             }
             "backup" => {
-                let upstream = upstream.as_ref().expect("a backup's primary: made with the line");
+                let upstream = upstream
+                    .as_ref()
+                    .expect("a backup's primary: made with the line");
                 bucket::backup(p, key.as_ref(), upstream)
             }
             _ => Ok(()),
@@ -767,10 +787,9 @@ pub fn main(command: &str, args: &[String]) -> Code {
                     fennec_http::bucket_line::read::restore(&line, Path::new(b), target, &scratch)
                         .map(|r| restored(b, &r))
                 }
-                Source::Planned(plan, arch) => {
-                    arch.restore_planned(Path::new(b), plan)
-                        .map(|r| restored(b, &r))
-                }
+                Source::Planned(plan, arch) => arch
+                    .restore_planned(Path::new(b), plan)
+                    .map(|r| restored(b, &r)),
             }
         }),
     };

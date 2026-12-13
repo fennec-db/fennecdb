@@ -49,7 +49,12 @@ impl Place {
 /// `url` read as `command` takes it, with `--s3-endpoint`'s `endpoint`:
 /// its address, where its store is, its region and the credentials the
 /// environment names, refused in words -- nothing asked of the store yet.
-pub fn place(command: &str, url: &str, endpoint: Option<&str>, tenants: bool) -> Result<Place, String> {
+pub fn place(
+    command: &str,
+    url: &str,
+    endpoint: Option<&str>,
+    tenants: bool,
+) -> Result<Place, String> {
     let object = url
         .rsplit_once('/')
         .filter(|(head, name)| *head != "s3:/" && name.ends_with(".fennec"));
@@ -141,8 +146,7 @@ pub fn backup(p: &Place, key: Option<&Key>, upstream: &Upstream) -> io::Result<(
     let taking = fennec_http::archive::backup_from(upstream)?;
     match &p.object {
         Some(name) => {
-            let seq =
-                fennec_http::archive::backup_into_object(taking, &*p.bucket, name, key)?;
+            let seq = fennec_http::archive::backup_into_object(taking, &*p.bucket, name, key)?;
             println!("{}: the database at change {seq}", p.url);
         }
         None => {

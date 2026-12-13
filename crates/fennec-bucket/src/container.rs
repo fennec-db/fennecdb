@@ -121,7 +121,9 @@ impl Endpoint {
         let (dial, path) = dial::split_url(&url)
             .map_err(|_| format!("{from} is no http:// or https:// URL this build dials"))?;
         if !path.starts_with('/') || !graphic(&path) {
-            return Err(format!("{from} names no path (a `/` and printable characters)"));
+            return Err(format!(
+                "{from} names no path (a `/` and printable characters)"
+            ));
         }
         let (tls, authority) = dial::tls_of(&dial);
         let name = match authority.rsplit_once(':') {
@@ -458,8 +460,13 @@ fn hex4(b: Option<&[u8]>) -> Result<u32, &'static str> {
     let b = b.ok_or("a \\u escape cut short")?;
     let mut v = 0u32;
     for &d in b {
-        let n = char::from(d).to_digit(16).ok_or("a \\u escape that is no hex")?;
-        v = v.checked_mul(16).and_then(|v| v.checked_add(n)).ok_or("a \\u escape")?;
+        let n = char::from(d)
+            .to_digit(16)
+            .ok_or("a \\u escape that is no hex")?;
+        v = v
+            .checked_mul(16)
+            .and_then(|v| v.checked_add(n))
+            .ok_or("a \\u escape")?;
     }
     Ok(v)
 }
@@ -539,7 +546,14 @@ pub fn expiration(t: &str) -> Option<i64> {
     {
         return None;
     }
-    let (y, mo, d, hh, mm, ss) = (n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?, n(17, 19)?);
+    let (y, mo, d, hh, mm, ss) = (
+        n(0, 4)?,
+        n(5, 7)?,
+        n(8, 10)?,
+        n(11, 13)?,
+        n(14, 16)?,
+        n(17, 19)?,
+    );
     let mut rest = b.get(19..)?;
     if let Some(frac) = rest.strip_prefix(b".") {
         let digits = frac.iter().take_while(|c| c.is_ascii_digit()).count();
@@ -708,7 +722,10 @@ mod tests {
             assert!(!e.contains("SECRETMARKER"), "{e}");
         }
         let long = format!(r#"{{"x":"{}"}}"#, "a".repeat(ANSWER_MOST));
-        assert_eq!(parse(long.as_bytes()).unwrap_err(), "an answer past its size");
+        assert_eq!(
+            parse(long.as_bytes()).unwrap_err(),
+            "an answer past its size"
+        );
         // A control character, and bytes that are no UTF-8.
         assert!(parse(b"{\"AccessKeyId\":\"a\x01\"}").is_err());
         assert!(parse(b"{\"AccessKeyId\":\"\xff\"}").is_err());
@@ -716,11 +733,7 @@ mod tests {
 
     #[test]
     fn an_expiration_is_one_form() {
-        assert_eq!(
-            expiration("1970-01-01T00:00:00Z"),
-            Some(0),
-            "the epoch"
-        );
+        assert_eq!(expiration("1970-01-01T00:00:00Z"), Some(0), "the epoch");
         assert!(expiration("2028-02-29T00:00:00Z").is_some(), "a leap day");
         for bad in [
             "2026-13-01T00:00:00Z",
@@ -755,7 +768,10 @@ mod tests {
         )]))
         .unwrap()
         .unwrap();
-        assert_eq!((e.dial.as_str(), e.host.as_str()), ("169.254.170.2:80", AGENT));
+        assert_eq!(
+            (e.dial.as_str(), e.host.as_str()),
+            ("169.254.170.2:80", AGENT)
+        );
         assert_eq!(e.path, "/v2/credentials/TASKMARKER");
         assert!(!e.named().contains("TASKMARKER") && !format!("{e:?}").contains("TASKMARKER"));
         // The relative one first, as the SDKs read them.

@@ -213,7 +213,10 @@ impl Archiver {
         let kept = Arc::clone(&lines);
         let err = child.stderr.take().unwrap();
         std::thread::spawn(move || {
-            for l in BufReader::new(err).lines().map_while(std::result::Result::ok) {
+            for l in BufReader::new(err)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
                 kept.lock().unwrap().push(l);
             }
         });
@@ -311,8 +314,12 @@ fn archive_verify_restore_prune_over_a_bucket() {
     // The first stopped ends its generation: the standby holds the line at
     // once, from its end.
     assert_eq!(a.stop(), 0);
-    assert!(s.keys("bucket").contains(&"app/gen/0000000001.end".to_string()));
-    b.said(&format!("holding generation 2 of the line from change {at_ten}"));
+    assert!(s
+        .keys("bucket")
+        .contains(&"app/gen/0000000001.end".to_string()));
+    b.said(&format!(
+        "holding generation 2 of the line from change {at_ten}"
+    ));
     for n in 11..=12 {
         p.exec(&format!("put notes {{n: {n}}}"));
     }
@@ -331,7 +338,13 @@ fn archive_verify_restore_prune_over_a_bucket() {
     let to = at_ten.to_string();
     let (code, text) = run(
         &s,
-        &["restore", "s3://bucket/app", mid.to_str().unwrap(), "--to-change", &to],
+        &[
+            "restore",
+            "s3://bucket/app",
+            mid.to_str().unwrap(),
+            "--to-change",
+            &to,
+        ],
     );
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&mid), (1..=10).collect::<Vec<_>>());
@@ -340,7 +353,12 @@ fn archive_verify_restore_prune_over_a_bucket() {
     assert_eq!(code, 2);
     // Prune: the slots of the generation that is over let go of, and what
     // a restore to the end needs kept.
-    let slots = |s: &StandIn| s.keys("bucket").iter().filter(|k| k.contains("/lease/0000000001/")).count();
+    let slots = |s: &StandIn| {
+        s.keys("bucket")
+            .iter()
+            .filter(|k| k.contains("/lease/0000000001/"))
+            .count()
+    };
     let (code, text) = run(&s, &["prune", "s3://bucket/app", "--keep", "7d"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("let go of"), "{text}");
@@ -394,15 +412,23 @@ fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
     }
     // Into a line that holds nothing: a generation of its own, ended at
     // the image, which a restore starts from and an archiver goes on from.
-    let (code, text) = run(&s, &["backup", &p.url, "s3://bucket/line", "--token", TOKEN]);
+    let (code, text) = run(
+        &s,
+        &["backup", &p.url, "s3://bucket/line", "--token", TOKEN],
+    );
     assert_eq!(code, 0, "{text}");
-    assert!(s.keys("bucket").contains(&"line/gen/0000000001.end".to_string()));
+    assert!(s
+        .keys("bucket")
+        .contains(&"line/gen/0000000001.end".to_string()));
     p.exec("put notes {n: 4}");
     let a = Archiver::start(&s, &p.url, "s3://bucket/line", &[]);
     a.said("holding generation 2");
     line_reaches(&s, "line", p.seq());
     // A second backup into the line: under the generation that holds it.
-    let (code, text) = run(&s, &["backup", &p.url, "s3://bucket/line", "--token", TOKEN]);
+    let (code, text) = run(
+        &s,
+        &["backup", &p.url, "s3://bucket/line", "--token", TOKEN],
+    );
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("generation 2"), "{text}");
     assert_eq!(a.stop(), 0);
@@ -495,12 +521,47 @@ fn every_refusal_of_the_line_comes_before_a_lock_or_a_request() {
         (vec!["restore", "s3://Bad_Bucket", o], "a bucket is named"),
         (vec!["restore", "s3://bucket/a//b", o], "no empty part"),
         (vec!["verify", "s3://bucket/b/x.fennec"], "not one object"),
-        (vec!["archive", "http://127.0.0.1:1", "s3://bucket/x.fennec", "--token", "t"], "not one object"),
-        (vec!["verify", "dir", "--s3-endpoint", "http://127.0.0.1:1"], "--s3-endpoint"),
+        (
+            vec![
+                "archive",
+                "http://127.0.0.1:1",
+                "s3://bucket/x.fennec",
+                "--token",
+                "t",
+            ],
+            "not one object",
+        ),
+        (
+            vec!["verify", "dir", "--s3-endpoint", "http://127.0.0.1:1"],
+            "--s3-endpoint",
+        ),
         (vec!["restore", "dir", "s3://bucket/out"], "on this machine"),
-        (vec!["restore", "s3://bucket/x", o, "--s3-endpoint", "ftp://h"], "no http:// or https://"),
-        (vec!["backup", "http://127.0.0.1:1", "s3://bucket/b/x.fennec", "--token", "t", "--force"], "never written over"),
-        (vec!["archive", "--tenants", "http://127.0.0.1:1", "s3://bucket/t", "--token", "t"], "not in this version"),
+        (
+            vec!["restore", "s3://bucket/x", o, "--s3-endpoint", "ftp://h"],
+            "no http:// or https://",
+        ),
+        (
+            vec![
+                "backup",
+                "http://127.0.0.1:1",
+                "s3://bucket/b/x.fennec",
+                "--token",
+                "t",
+                "--force",
+            ],
+            "never written over",
+        ),
+        (
+            vec![
+                "archive",
+                "--tenants",
+                "http://127.0.0.1:1",
+                "s3://bucket/t",
+                "--token",
+                "t",
+            ],
+            "not in this version",
+        ),
     ] {
         let (code, text) = run(&s, &args);
         assert_eq!(code, 2, "{args:?}: {text}");
@@ -515,7 +576,11 @@ fn every_refusal_of_the_line_comes_before_a_lock_or_a_request() {
         .unwrap();
     assert_eq!(out2.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out2.stderr).contains("AWS_ACCESS_KEY_ID"));
-    assert!(s.seen().is_empty(), "a refusal asked the store: {:?}", s.seen());
+    assert!(
+        s.seen().is_empty(),
+        "a refusal asked the store: {:?}",
+        s.seen()
+    );
     let made: Vec<_> = std::fs::read_dir(&d).unwrap().collect();
     assert!(made.is_empty(), "a refusal made a file: {made:?}");
     // A secret of marker bytes the store does not take: never said.

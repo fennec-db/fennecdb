@@ -282,7 +282,16 @@ fn hold(
     let beside = AtomicBool::new(false);
     let held = std::thread::scope(|s| {
         s.spawn(|| images_beside(line, &images, fence, upstream, a, stop, &beside, report));
-        let held = stream(&mut w, &mut history, !imaged, fence, upstream, a, stop, report);
+        let held = stream(
+            &mut w,
+            &mut history,
+            !imaged,
+            fence,
+            upstream,
+            a,
+            stop,
+            report,
+        );
         beside.store(true, Ordering::SeqCst);
         held
     });
@@ -293,10 +302,7 @@ fn hold(
                 time: w.latest(),
             };
             fence.end(end, ENDING)?;
-            report(&format!(
-                "generation {gen} ended at change {}",
-                w.at()
-            ));
+            report(&format!("generation {gen} ended at change {}", w.at()));
             Ok(Held::Stopped)
         }
         Ok(Held::HandedOver) => {
@@ -337,7 +343,16 @@ fn stream(
     let mut pause = Duration::from_millis(100);
     let mut waiting = Waiting::new(w.at());
     loop {
-        let session = session(w, history, &mut image, &mut waiting, fence, upstream, a, stop);
+        let session = session(
+            w,
+            history,
+            &mut image,
+            &mut waiting,
+            fence,
+            upstream,
+            a,
+            stop,
+        );
         let failed = match session {
             Ok(held) => {
                 // Put before the generation ends or is handed over.
@@ -477,7 +492,8 @@ fn session(
                 }
                 let mut n = 0u64;
                 for (_, record) in archive::batch_writes(&times, &records)? {
-                    n = n.saturating_add(fennec_core::engine::writes_in(record).unwrap_or(1).max(1));
+                    n = n
+                        .saturating_add(fennec_core::engine::writes_in(record).unwrap_or(1).max(1));
                 }
                 waiting.next = first.saturating_add(n);
                 if waiting.times.is_empty() {
@@ -617,7 +633,10 @@ pub fn backup_image(
     let t = Timings::SERVER;
     let fence = Fence::start(Arc::clone(&line), t, options)?;
     let status = fence.wait(t.wait(), |s| {
-        matches!(s, Status::Holding { .. } | Status::Waiting { .. } | Status::Lost { .. })
+        matches!(
+            s,
+            Status::Holding { .. } | Status::Waiting { .. } | Status::Lost { .. }
+        )
     });
     let Status::Holding { gen, end, time, .. } = status else {
         fence.stop();

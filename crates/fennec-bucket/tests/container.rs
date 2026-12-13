@@ -259,18 +259,42 @@ fn a_hostile_failing_or_silent_endpoint_is_refused_within_its_bound() {
     let s = StandIn::start(&["bucket"], vec![key("ASIAFIRST", SECRET_A, TOKEN_A)]).unwrap();
     let long = format!(r#"{{"x":"{}"}}"#, "a".repeat(20 << 10));
     let cases: Vec<(&str, Reply)> = vec![
-        ("a 500", Reply::Raw(b"HTTP/1.1 500 Internal\r\ncontent-length: 25\r\n\r\nSECRETMARKER in the body".to_vec())),
+        (
+            "a 500",
+            Reply::Raw(
+                b"HTTP/1.1 500 Internal\r\ncontent-length: 25\r\n\r\nSECRETMARKER in the body"
+                    .to_vec(),
+            ),
+        ),
         ("an answer past its size", ok(&long)),
         ("no JSON", ok("SECRETMARKER")),
-        ("no secret", ok(&format!(r#"{{"AccessKeyId":"ASIAFIRST","Expiration":"{}"}}"#, iso(now() + 3600)))),
-        ("a secret given twice", ok(&format!(
-            r#"{{"AccessKeyId":"ASIAFIRST","SecretAccessKey":"{SECRET_A}","SecretAccessKey":"{SECRET_B}","Expiration":"{}"}}"#,
-            iso(now() + 3600)
-        ))),
+        (
+            "no secret",
+            ok(&format!(
+                r#"{{"AccessKeyId":"ASIAFIRST","Expiration":"{}"}}"#,
+                iso(now() + 3600)
+            )),
+        ),
+        (
+            "a secret given twice",
+            ok(&format!(
+                r#"{{"AccessKeyId":"ASIAFIRST","SecretAccessKey":"{SECRET_A}","SecretAccessKey":"{SECRET_B}","Expiration":"{}"}}"#,
+                iso(now() + 3600)
+            )),
+        ),
         ("expired", pair("ASIAFIRST", SECRET_A, TOKEN_A, -60)),
-        ("a body with no length", Reply::Raw(format!("HTTP/1.1 200 OK\r\n\r\n{{\"SecretAccessKey\":\"{SECRET_A}\"}}").into_bytes())),
+        (
+            "a body with no length",
+            Reply::Raw(
+                format!("HTTP/1.1 200 OK\r\n\r\n{{\"SecretAccessKey\":\"{SECRET_A}\"}}")
+                    .into_bytes(),
+            ),
+        ),
         ("silent", Reply::Silent),
-        ("a trickle", Reply::Trickle(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec())),
+        (
+            "a trickle",
+            Reply::Trickle(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec()),
+        ),
     ];
     let within = Duration::from_millis(300);
     for (what, reply) in cases {
@@ -283,7 +307,8 @@ fn a_hostile_failing_or_silent_endpoint_is_refused_within_its_bound() {
         // the request, cut at its bound however the endpoint trickles.
         assert!(took < Duration::from_secs(3), "{what}: {took:?}");
         assert!(
-            e.to_string().contains("the container's credentials at 127.0.0.1"),
+            e.to_string()
+                .contains("the container's credentials at 127.0.0.1"),
             "{what}: {e}"
         );
         clean_err(what, &e);
@@ -296,7 +321,10 @@ fn a_hostile_failing_or_silent_endpoint_is_refused_within_its_bound() {
         for l in lines.lock().unwrap().iter() {
             clean("a log line", l);
         }
-        assert!(s.seen().iter().all(|r| r.key != format!("p/{what}")), "{what}");
+        assert!(
+            s.seen().iter().all(|r| r.key != format!("p/{what}")),
+            "{what}"
+        );
     }
     assert!(s.keys("bucket").is_empty(), "nothing was written");
 }
@@ -311,10 +339,15 @@ fn no_secret_the_container_gave_reaches_an_error_or_a_log_line() {
     let e = b.create("k", b"x").unwrap_err();
     assert!(e.to_string().contains("SignatureDoesNotMatch"), "{e}");
     clean_err("SignatureDoesNotMatch", &e);
-    clean_err("a GET refused", &b.get("k", 9, &mut Vec::new()).unwrap_err());
+    clean_err(
+        "a GET refused",
+        &b.get("k", 9, &mut Vec::new()).unwrap_err(),
+    );
     // The endpoint failing while the pair held has an hour left is not
     // asked: the pair signs on.
-    agent.answer(vec![Reply::Raw(b"HTTP/1.1 503 x\r\ncontent-length: 0\r\n\r\n".to_vec())]);
+    agent.answer(vec![Reply::Raw(
+        b"HTTP/1.1 503 x\r\ncontent-length: 0\r\n\r\n".to_vec(),
+    )]);
     clean_err("a HEAD refused", &b.exists("k").unwrap_err());
     for l in lines.lock().unwrap().iter() {
         clean("a log line", l);
