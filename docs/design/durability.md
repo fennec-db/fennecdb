@@ -1484,7 +1484,7 @@ its reader 23.5 KB, writer 9.5, fence 8.5, keys 6, records 4.5) 52 KB, the
 restore's split 7 KB, the HTTP layer's gate, `/_ready` and metrics 9 KB,
 and the generic code of `std`, `core` and `alloc` they instantiate 48 KB;
 unwind tables, constants and strings the rest. CI's build job measures the
-x86_64 musl release server at 9 128 784 bytes against main's 8 751 952.
+x86_64 musl release server at 9 132 880 bytes against main's 8 751 952.
 
 A durable write's answer (`rust:1.100.0-alpine`, `--cpus=3`, release,
 `--sync always`, one client over keep-alive, 5 000 inserts after 500, five
