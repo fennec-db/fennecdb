@@ -703,11 +703,11 @@ A write without a key is rendered after the lock as before; with one, 16
 200 single puts a second over HTTP against 18 300 -- with its statements
 parsed each time and the collection made if missing every time, 14 600.
 
-**A key is stamped and judged by its database's clock**
-(`idempotent::now_ms`). `keep` stamps a key's `at`, and `answered` judges
-its age, by `Database::now_ms` -- the time `set_clock` gave the database
-where it gave one, the system's otherwise -- which is the clock the `@ttl`
-read that finds the key cuts its rows by. Both read `SystemTime` before,
+**A key is stamped, judged and swept by its database's clock**
+(`idempotent::now_ms`, `sweep::pass_held`). `keep` stamps a key's `at`,
+and `answered` judges its age, by `Database::now_ms` -- the time
+`set_clock` gave the database where it gave one, the system's otherwise --
+which is the clock the `@ttl` read that finds the key cuts its rows by. Both read `SystemTime` before,
 while that read went by the database's. A release sets no served
 database's clock, so there the two are one and nothing a release does
 changes. But a database whose clock is moved alone stamped a key by one
@@ -727,21 +727,31 @@ sends a keyed insert into a `@unique` key two days ahead, and two days
 behind, and sends it again: replayed both times, where the system's stamp
 answered the resend two days ahead 409; `a_key_lapses_by_its_databases_clock`
 holds a key two days behind to that clock's day: moved on a day and a
-minute, the key is a new request, where the system's stamp replayed it. What
-still reads the system's clock is the sweeper, as `test_clock.rs` says of
-it, for every `@ttl` row: on a database set behind the system's, it deletes
-a key as early as the shift by its database's clock -- a day or more
-behind, at its next pass -- and a resend after that runs again, where a key
-stamped by the system's clock went when that clock said. In a release the
-clocks are one there too, and the drill sends no key; the sweeper reading
-each database's clock is a change to every `@ttl` row's sweep under
-`test-clock`, left to its own. The database's clock
-is the system's read behind one branch on the database's `clock`: a release
-`fennec-server` (aarch64 macOS) keeps its `__text` at 5 272 852 bytes and
-grows 56 bytes of unwind tables (`__eh_frame` +48, `__unwind_info` +8;
-`size -m`), and `make instr-compare` read a keyed write at +10.7
-instructions of 65 781 and a write without a key at +0.4 of 21 334, both
-inside two standard errors (8 identities a build, 7 rounds, load about 2).
+minute, the key is a new request, where the system's stamp replayed it. And
+the sweeper deletes a key by that clock too: `sweep::pass_held` reads
+`Database::now_ms` under the read lock its `expired` look takes. It read
+the system's, as `test_clock.rs` said of it, so on a database set behind
+the system's it deleted rows its reads still answered -- every `@ttl` row
+so, and, once keys were stamped by the database's clock, a key as early
+as the shift, at its next pass for a day or more: a resend after that ran
+again, 409 on a `@unique` key (#843's review). The test above runs a pass
+before each resend; sweep.rs's `a_pass_judges_a_row_by_its_databases_clock`
+holds a plain `@ttl` row to it: two days behind, a row a read answers
+stays, and two days ahead, one a read leaves out goes. Under `test-clock`
+every `@ttl` row is now swept as its reads leave it out; a release sets no
+served database's clock, and its sweep reads the system's as before. Each
+read is the system's clock behind one branch on the database's `clock`:
+a release `fennec-server` (aarch64 macOS, `size -m`) grows 56 bytes of
+unwind tables for the key's stamp (`__eh_frame` +48, `__unwind_info` +8),
+its `__text` kept at 5 272 852 bytes, and with the sweep's read besides,
+its `__text` is 64 bytes smaller and `__gcc_except_tab` 4 larger: 4 bytes
+fewer in all, the file the same 7 240 592. CI's size job read the key's
+stamp on the x86_64 musl server at +64 bytes of `.text` (`.eh_frame` +24,
+`.eh_frame_hdr` +8), the stripped file the same size. `make instr-compare`
+read a keyed write at +10.7 instructions of 65 781 and a write without a
+key at +0.4 of 21 334, both inside two standard errors (8 identities a
+build, 7 rounds, load about 2); the sweep runs on a thread of its own once
+a minute, on no request's path.
 
 **A key is its caller's** (`Scope::authority`). It was the subject's,
 `sub` alone (the G14 review): another issuer's user of the same `sub` --

@@ -2403,10 +2403,11 @@ A file, not a route: a route is one the OpenAPI document lists
 does, and the file is reachable only from the node's own machine, as its
 clock is. What it moves is what reads a database's clock: `now()` -- the
 registers' `at`, which a replica must hold as the primary wrote it, read
-in the digests -- and the rows a `@ttl` leaves out. Not the lease, which
-runs on the boot clock and is no wall clock's to move
+in the digests -- the rows a `@ttl` leaves out and the sweep deletes, and
+an idempotency key's stamp and age ([http.md](http.md#idempotency-keys)).
+Not the lease, which runs on the boot clock and is no wall clock's to move
 ([tenants.md](tenants.md#scaling-out-by-tenant)), nor what reads the
-system's time itself (the sweep, a token's `exp`, the archive's stamps).
+system's time itself (a token's `exp`, the archive's stamps).
 It stays out of a release by what is checked, not by care. Off, the
 feature compiles nothing (`#[cfg]`). `tools/release_features_check.py`, in
 CI's fmt job, holds that only fennec-http and fennec-server define it, as
