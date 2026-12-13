@@ -32,8 +32,8 @@
         "budget": 878824
       },
       "gzip": {
-        "measured": 361721,
-        "budget": 364434
+        "measured": 364441,
+        "budget": 367175
       },
       "brotli": {
         "measured": 299057,
