@@ -84,7 +84,11 @@ pub fn duration(v: &str) -> Option<Duration> {
 /// process made to the port first is closed, never served -- and the
 /// listener closed as this returns. The stream's end first.
 pub fn pair() -> io::Result<(TcpStream, TcpStream)> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    pair_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
+}
+
+/// [`pair`] on `listener`, which it closes.
+fn pair_on(listener: TcpListener) -> io::Result<(TcpStream, TcpStream)> {
     let ours = TcpStream::connect(listener.local_addr()?)?;
     let want = ours.local_addr()?;
     for _ in 0..PAIR_TRIES {
@@ -307,14 +311,23 @@ mod tests {
 
     /// The pair's ends reach each other, and nothing else is served: a
     /// connection made to the port first is closed, the server's own taken.
+    /// Mutation: the accepted end not held to the connecting one's address
+    /// hands the stream to the first connection.
     #[test]
     fn a_pair_is_its_two_ends() {
         use std::io::{Read, Write};
-        let (mut a, mut b) = pair().unwrap();
-        a.write_all(b"ping").unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut first = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut theirs, mut ours) = pair_on(listener).unwrap();
+        assert_eq!(theirs.peer_addr().unwrap(), ours.local_addr().unwrap());
+        theirs.write_all(b"ping").unwrap();
         let mut got = [0u8; 4];
-        b.read_exact(&mut got).unwrap();
+        ours.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"ping");
-        assert_eq!(a.peer_addr().unwrap(), b.local_addr().unwrap());
+        // The first was closed, never served.
+        first
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        assert!(matches!(first.read(&mut got), Ok(0) | Err(_)));
     }
 }
