@@ -316,7 +316,10 @@ crash and leaves its directory's log. A log that cannot be made is not
 tried again until the next open, each try being 260 KB of writes. `open_read_only`
 and `fennec verify` read the log's writes over the file and write neither
 (`synclog::applied`): after a power loss only a raw copy taken before the
-next open may lack the last durable writes. On macOS
+next open may lack the last durable writes. That copy is the file in
+memory, refused where it is longer than a `usize` -- armv7 Android's
+library, past 4 GiB -- rather than cut to its low bits
+([conventions.md](conventions.md#arithmetic)). On macOS
 `F_FULLFSYNC` flushes the drive either way, 3.9 ms appended or not, so
 there is no log (`ENABLED`; `fs::keep_sync_log` has a test thread keep
 one). In Docker a durable update went 624 -> 325 us p50 (`make
