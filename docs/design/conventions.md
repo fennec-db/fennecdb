@@ -890,8 +890,10 @@ in one run and expired in a later one. A count still needs a bound in
 time, or a commit slowing every run ends at the job's timeout naming no
 target: `--smoke` caps each target at six minutes of CPU time
 (`SMOKE_CAP`, twelve times its 30 s on CI and three times the most a Mac
-under ASan spent, `http`'s 110 s; eight targets just under it end inside
-the job's 57 minutes with the build), by a timer of the process's CPU
+under ASan spent, `http`'s 110 s; nine targets just under it end inside
+the job's 57 minutes with the build, and of the eleven there are, slowed
+alike, `fennecql` meets its cap first, at 8.2 times its 44 s on CI, the
+eleven then 36 minutes at most: ci.yml's comment on the job), by a timer of the process's CPU
 time (`ITIMER_PROF`) set once, whose handler says the target and the run
 it reached and exits 4. A bound, never a pass; CPU time, which a machine
 others load lengthens less than the clock (`http` 375 s by the clock and
@@ -1435,7 +1437,14 @@ are asked of the allocator now, `try_reserve_exact` and `try_reserve`
 (`Arena::try_reserve`, its products checked), and an arena none gives is
 a graph built again, as every record the restore cannot take is; the
 browser module's `bit` codes are left as they were
-([hnsw.md](hnsw.md#restored-arena)). `times.rs` takes the deny at its top, its writer counting
+([hnsw.md](hnsw.md#restored-arena)). Left beside them, and taken
+after: level 0's lists, a `vec![0; count * m0]` sized by the record's own
+`m` before its spec is held to the field's, which may declare `MAX_M`
+itself, so a record of 32 KiB at it asked past a 32-bit build's
+`isize::MAX` bytes and one of a megabyte 68 GB of any. They are asked
+through `zeroed` now, the same zeroed allocation with its refusal
+answered, on every target, the browser module's too, and refused they are
+a graph built again. `times.rs` takes the deny at its top, its writer counting
 with the head the reader took: 41 bounded -- a slot's place by the length
 a head was held to (`Head::size`), a slot's words 8 to 48 past it, the
 last write noted below the one a note is given (`Writer::note`'s return
@@ -1814,7 +1823,8 @@ bytes, the fuzzer's guard and coverage hooks -- and the item's otherwise:
 the function, `impl` or inline module holding the site, in a module about
 something else. So a 20 000-line `engine.rs` allows one `Drop` and not
 itself, and `vector.rs` its ten NEON entry points, a prefetch, a row read
-unchecked and a `set_len` rather than the HNSW graph around them. Tests
+unchecked, a `set_len` and a zeroed allocation (`zeroed`) rather than the
+HNSW graph around them. Tests
 and examples are crate roots of their own, compiled by no root's deny --
 104 of them besides fennec-ql's two, which forbid it, the perf gate's
 `fennec-http/examples/gate.rs` among them -- and their unsafe code is
@@ -1912,7 +1922,7 @@ fennec-wasm. Items -- in fennec-core, `crc.rs`'s `raw`, `engine.rs`'s
 and three `impl`s), `value.rs`'s `held`, `held_copy`, `each_held`, `mod
 tops` and `mod halves`, and `vector.rs`'s `dot`, `l2_sq`, `prefetch`,
 `dots4`, `l2s4`, `dots4_hf`, `l2s4_hf`, `distance_hf`, `distance_hh`,
-`dot_i8`, `l2_i8`, `row` and `fill_restored`; fennec-abi's two `mod
+`dot_i8`, `l2_i8`, `row`, `fill_restored` and `zeroed`; fennec-abi's two `mod
 record`s (Unix's, Windows'); fennec-http's `accept.rs` `widen`,
 `open_files` and `ended`, `conn.rs`'s `shut_reading`, `crypto.rs`'s
 `wiped` (a secret's wipe) and the lib tests' allocator `mod freed`,

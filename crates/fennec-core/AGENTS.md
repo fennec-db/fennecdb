@@ -60,7 +60,8 @@ held to it (`DataType::depth`), no reader of a type recursing.
 
 **[The HNSW graph is derived data, not a
 cache.](../../docs/design/hnsw.md#the-graph-is-derived)** Never written on the
-write path; an open that cannot validate it rebuilds it silently. A
+write path; an open that cannot validate it rebuilds it silently, one
+whose arrays no allocator gives too (`zeroed`, `Arena::try_reserve`). A
 tombstone carries its vector, a rewrite touches only indexes whose field
 changed, to the bit (`unindex_doc`), and an unfiltered `near` tombstones cut
 short walks again wider or searches exactly (`past_tombstones`).

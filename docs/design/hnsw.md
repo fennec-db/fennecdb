@@ -12,7 +12,8 @@ against the documents holding a vector -- one each, no two of one document,
 and counted by reading every document's field only when the nodes are fewer
 than the documents: the scan was 5.4 ms of a 36 ms open at 100 000 x 128,
 where every document held one. Anything off means a silent full
-rebuild. A corrupt graph can therefore never lose data. It is restored where
+rebuild, a record whose arrays no allocator gives among it -- level 0's
+lists and the arena, asked fallibly ([below](#restored-arena)). A corrupt graph can therefore never lose data. It is restored where
 its last record is -- a checkpoint's image holds one after each collection's
 data; `survey` walks the record heads for it first, since restoring each
 record read every vector again -- against the documents as they stood there,
@@ -79,8 +80,8 @@ past a bound below the arena's bytes and above the restore's other arrays'
 (`store::refused_past`) holds it, float, half and `int8` arenas
 (`a_graph_whose_arena_no_allocator_gives_is_built_again`): with
 `reserve_exact` or `reserve` back the test binary aborts, and with the
-refusal ignored the shares' slice panics. The browser module refuses
-nothing, its 878 227 bytes the base's length, every function its size
+refusal ignored the shares' slice panics. The browser module refused
+nothing then, its 878 227 bytes the base's length, every function its size
 (`size_report.py`'s names): its float and `int8` slots are
 chunks asked as rows come, so only a `bit` arena's words are reserved for
 the record's count, and there a crafted record of a megabyte or more, its
@@ -98,7 +99,55 @@ and 2 instructions shorter; `fill_in_turn`, 116 and 111 longer, the room
 asked inline where `Arena::reserve` was a call; and a rebuild's
 `VectorIndex::reserve`, which takes `Arena::reserve` inline now that it is
 its one caller (126 and 119 more, the 96 and 99 of that function gone).
-Each runs once a graph, nothing a read or a write runs. The mapped
+Each runs once a graph, nothing a read or a write runs.
+
+Level 0's lists are sized before any of that, as the record is read
+(`Read::new`): `m0` a node whatever the record holds of them, by the
+record's own `m`, before its spec is held to the field's
+(`Database::restore_graph`). Held to the field's first they would be no
+smaller -- a field may declare `MAX_M`, 32 767, itself (`Schema::decode`),
+and a graph at it holds `m0` slots a node however few links it has, so
+neither the field nor the record's bytes bound them -- and
+`vec![0; count * m0]` asked 2 149 515 200 bytes of a record of 32 800 at
+8 200 nodes, past a 32-bit build's `isize::MAX` (armv7's library, the
+browser module), a capacity-overflow panic, and 68 GB of a record of a
+megabyte, an abort wherever the allocator refused it. They are asked
+through `zeroed` now: `alloc_zeroed` on `Layout::array`, the call `vec!`
+made -- a calloc, whose fresh pages are untouched, where `try_reserve` and
+`resize` would write every zero -- a null pointer or a layout past
+`isize::MAX` a graph built again, as every record the restore cannot take
+is. Asked first, a refusal lets nothing go.
+`a_graph_whose_level0_lists_no_allocator_gives_is_built_again` holds it
+under `store::refused_past`: 16 nodes at m = 1 024, refused under 64 KiB
+and restored to their bytes over it, and the 32 800-byte record under 1
+MiB; with `vec!` back the test binary aborts on each (131 072 and
+2 149 515 200 bytes). On a 32-bit target, a probe outside the tree built
+for wasm32-wasip1 and run in Node under an allocator of its own took the
+base's restore to a trap at each -- `capacity overflow` with no bound,
+`memory allocation of 131072 bytes failed` under one -- and this one's to
+a graph built again. Natively (the assembly as above) only `Read::new`
+differs, 28 instructions shorter on aarch64 and 51 on x86_64, `vec!`'s
+error paths gone; a checkpointed file of 100 000 x 128 opened by the
+`opens` example 10 times a run, five runs each way in turn at a load of
+1.5 to 2.2 on an 8-core Mac, took 5.945 to 6.012 ms at the median with
+the base and 5.896 to 6.060 with this one, each run's quartiles within
+5.865 and 6.159: the same zeroed allocation.
+
+In the browser module the lists cost nothing: `Read::new` is 5 bytes
+shorter, the module 4 (878 223), its gzip 3 longer and its brotli 38
+(301 136, against a budget of 301 300). `zeroed` sits past every function
+the module ships, so the lines its panics carry are the base's: six lines
+fewer above them, the same lists were 185 bytes of brotli rather than 38,
+and the shapes below moved from 76 to 304 by their layout alone. Its `bit` words were
+tried through it too, their room asked as the lists' -- `zeroed` for
+`u64`s, emptied, the arena made anew -- and they do not fit: the module
+was 117 bytes longer and its gzip 98 (364 472 against a budget of 364 434,
+the lists' 3 leaving 57 of room); with the old words forgotten rather
+than dropped, 108 and 97; the reserve and the cells in the same arm, 249
+and 207; asked with `try_reserve`, 257 (above). They stay reserved, and a
+crafted record of a megabyte still traps the module, as the probe shows
+(`memory allocation of 589824 bytes failed` under its bound): left, for a
+budget written anew or bytes won back elsewhere. The mapped
 file's pages it reads are most of what is left of that; `MADV_WILLNEED` took
 off 3%. The browser fills in turn: the shares were 1.3 KB brotli of its
 module for the same load. Each document's node is a `DocMap` (`store.rs`),
