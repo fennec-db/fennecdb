@@ -405,9 +405,7 @@ jobs:
   clippy:
     name: clippy
     runs-on: ubuntu-latest
-    # 3.5 to 6 minutes in the 25 runs before a simulation's build was added
-    # (13 December), which adds another one or two.
-    timeout-minutes: 12
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -486,9 +484,10 @@ jobs:
       # linted and their tests run; and each crate that ships refusing it at
       # its root's `compile_error!`. `--keep-going` asks all five, and each
       # must say so in its own words: a crate that builds, or a failure
-      # before its guard, fails the step. In a target directory of its own,
-      # since a RUSTFLAGS change rebuilds everything, ring's C among it:
-      # 64 s from nothing on an 8-core Mac at 4 jobs.
+      # before its guard, fails the step; `--color never`, as the workflow's
+      # CARGO_TERM_COLOR paints `error` in escape codes `^error:` would miss.
+      # In a target directory of its own, since a RUSTFLAGS change rebuilds
+      # everything, ring's C among it: 42 s on the runner from nothing.
       - name: A simulation's build, and every crate that ships refusing it
         env:
           RUSTFLAGS: --cfg fennec_sim
@@ -496,7 +495,7 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/sim"
           cargo clippy -p fennec-core --all-targets -- -D warnings
           cargo test -p fennec-core --lib -- time:: maps::
-          if cargo check --keep-going -p fennec-server -p fennec-shard -p fennec-cli -p fennec-ffi -p fennec-wasm 2> "$RUNNER_TEMP/sim-guard.log"; then
+          if cargo check --color never --keep-going -p fennec-server -p fennec-shard -p fennec-cli -p fennec-ffi -p fennec-wasm 2> "$RUNNER_TEMP/sim-guard.log"; then
             echo "a crate that ships built under --cfg fennec_sim"
             exit 1
           fi
