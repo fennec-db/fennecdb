@@ -629,6 +629,15 @@ a node holding a copy first, so a returning node's old primaries follow --
 and a move re-points the replica or, onto its node, places another. Three
 nodes, 10 tenants each: one node's failover took 57 ms, 5 onto each other.
 
+A standby router's directory is compared with its primary's at one change,
+as a file's replica is (`--replica-compare`, `compare::start_one`;
+[replication.md](replication.md#a-replica-compares-itself), *A router's
+directory*): the file a failover routes every tenant by holds the
+primary's rows, or an error line says it does not. Not the maps the
+standby forwards by, which the file does not hold and the digest does not
+cover; `catching_up_gives_the_maps_a_reading_gives` holds them to a
+reading of the file.
+
 ### A move's copies compared
 
 **A move compares its two copies before its flip** (`Router::compared`).

@@ -1330,9 +1330,9 @@ holding other rows: an `apply` that lands a record wrong, and a compaction,
 on either side, that drops a row. Neither said anything; an operator
 comparing two `/_digest` answers by hand at one change would have found
 it. So every `--replica-compare` seconds (default 3600, 0 off) a replica
-compares itself with its primary at one change (`fennec-server`'s
-`compare.rs`, the follower's half in `fennec-http`'s
-`replication/standing.rs`).
+compares itself with its primary at one change (`fennec-http`'s
+`replication/compare.rs`, which `fennec-server` and `fennec-shard` start,
+the follower's half in `replication/standing.rs`).
 
 **At one change, the primary's.** The replica asks `GET
 /_replication/digest`, which answers `/_digest`'s document -- `{version,
@@ -1417,9 +1417,47 @@ in turn a round (`Tenants::followers`), a line naming its tenant, its
 last comparison in `/t/<t>/_replication/status`, and the counts summed as
 `fennec_copies_comparisons_*` -- a tenant's follower is let go as it
 closes, so per-copy counters would run backwards. Left: an app's replica
-(`fennec_abi::sync`, the browser), out of scope, and a router's directory
-replica, whose binary does not start the comparisons; its primary answers
-the route.
+(`fennec_abi::sync`, the browser), out of scope, and a region's router's
+copy of the global directory (below).
+
+**A router's directory.** A standby router (`fennec-shard --replica-of`)
+follows its primary's directory file through the same `Follower`, and a
+failover -- the standby promoted -- routes every tenant by that file, so
+it is compared as a file's replica is: the same `--replica-compare`
+(default 3600, 0 off), the same `fennec_replica_comparisons_*` in the
+router's `/_metrics` beside its directory's other `fennec_replica_*`, the
+same `"compared"` in its `/_replication/status`, the same error line, and
+the same once-told 404 from a 0.2.0 primary router, whose `/_replication`
+goes through the one `replication::handle` a file's does. #830 left it
+out: its comparison lived in `fennec-server`'s crate, which the router
+does not link. It moved into `fennec-http` (`replication::compare`), which
+both binaries link, and both start one copy's comparisons through the one
+`compare::start_one`; a copy in `fennec-shard` would have been the same
+steps twice, to drift apart.
+
+What it holds for a router is its file: the directory's rows -- `nodes`,
+`tenants`, `pairs`, `replicas`, `quotas`, `regions`, `scope`, `readers`,
+`traces`, `lineages` and `leasing` -- at one change, the same as the
+primary's. It does not hold what the standby derives from them and keeps
+in memory alone: its maps, by which it forwards each request, brought up
+from the change ring a change at a time (`Directory::catch_up`) or read
+again whole (`reload`) as the file moves; and what no file holds -- its
+pooled connections, its read replicas' health, a lease's clock, which a
+promoted standby starts from the `leasing` record (`Leases::inherited`).
+A map that drifted from a file that is right compares equal. That half is
+held by the maps' own test -- every change a ring can carry, caught up
+and read again, the two compared (`catching_up_gives_the_maps_a_reading_gives`)
+-- and by a restart, which reads them whole. Comparing the maps as well
+was not taken: it would read them again from the pin at each comparison,
+as a reload does (38 ms at 100 000 tenants,
+[tenants.md](tenants.md#scaling-out-by-tenant)), and set them beside maps
+the follower has moved past the pin meanwhile. A difference found is
+re-seeded as any copy is: the standby stopped, its directory file moved
+aside, started again, and sent an image. Left: a region's router's copy of the global directory
+(`--global-directory`), followed by a `Follower` of its own outside the
+router's `Replication`, so with no status or counters to show a
+comparison in; it is not compared, and the region's own directory, which
+its standbys follow, is.
 
 **What it costs** (`fennec-server` release builds on Apple Silicon,
 macOS 26, the load 1.5-2.1 on 8 cores throughout; a Python driver over

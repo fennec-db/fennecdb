@@ -65,7 +65,11 @@ answering what the copy knew of its primary (`replication::Heard`), which
 the router logs and counts (`fennec_router_promotions_total`), its line
 saying what the copy was not sent is lost unless it was connected, nothing
 behind and heard from within two keep-alives (`STALE_MS`). A node's words
-reach the router's log and errors escaped, a refusal whole (`words`).
+reach the router's log and errors escaped, a refusal whole (`words`). A standby
+router's directory is compared with its primary's at one change
+(`--replica-compare`, `compare::start_one`; fennec-server's rule): its
+file's rows, never the maps it forwards by, which
+`catching_up_gives_the_maps_a_reading_gives` holds to a reading.
 
 **[A failed attach is tried again, a file left taken back by
 identity.](../../docs/design/tenants.md#replicas-tried-again)** `try_again`

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-server's invariants -- every way it stops is the one shutdown, a start as root becomes its user before it touches a file, and a replica compares itself with its primary at one change -- for code in `crates/fennec-server/`; the comparison's rule binds fennec-http's follower (`replication/standing.rs`) and `/_replication/digest` (`digest::Kept`) too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-server's invariants -- every way it stops is the one shutdown, a start as root becomes its user before it touches a file, and a replica compares itself with its primary at one change -- for code in `crates/fennec-server/`; the comparison's rule binds fennec-http's comparison (`replication/compare.rs`), follower (`replication/standing.rs`) and `/_replication/digest` (`digest::Kept`), and fennec-shard's standby router (`main.rs`), too. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -25,8 +25,9 @@ does.
 ### Replication and archives
 
 **[A replica compares its digest with its primary's at one change.](../../docs/design/replication.md#a-replica-compares-itself)**
-Every `--replica-compare` seconds (`compare::start`; 0, none) a replica,
-and each copy a `--dir` node holds (`Tenants::followers`), asks its
+Every `--replica-compare` seconds (`compare::start`; 0, none) a replica --
+a file's, or a standby router's directory (`compare::start_one`) -- and
+each copy a `--dir` node holds (`Tenants::followers`), asks its
 primary's `GET /_replication/digest` with the replication token, and is
 pinned at exactly the change the answer's head names before the primary
 walks (`digest::kept_answer`) by its follower, its only writer, between

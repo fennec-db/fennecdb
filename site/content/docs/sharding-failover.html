@@ -388,6 +388,16 @@ fennec-shard --listen 127.0.0.1:8091 --directory standby.fennec --replication-to
     at an <code>https://</code> address: one from before cannot reach it, and
     forwards nothing to it once promoted
     (<a href="sharding-reference.html#https-nodes">Nodes that serve HTTPS</a>).</li>
+  <li><b>Compared:</b> every hour the standby compares its directory with
+    its primary's at one change, as a database's replica does
+    (<a href="replication.html#replica-compares">A replica compares itself</a>):
+    a difference is an error line in its log, a rise of
+    <code>fennec_replica_comparisons_mismatched_total</code> in its
+    <code>/_metrics</code>, and <code>"result": "differs"</code> in its
+    <code>/_replication/status</code>. <code>--replica-compare &lt;secs&gt;</code>
+    sets how often; <code>0</code> turns it off. Nothing is repaired: re-seed
+    a standby that differs — stop it, move its directory file aside, start it
+    again with the same flags, and it is sent the primary's directory.</li>
 </ul>
 
 <details class="deep"><summary>How a standby router follows the directory</summary>
@@ -417,4 +427,11 @@ change ring, as a subscription's rows do: the placements it put or deleted
 since the last one, 4 µs at 100 000 tenants, where reading every map again
 took 38 ms under the router's write lock. An image adopted, or more changes
 than the ring holds, and the maps are read again whole.</p>
+
+<p>The comparison holds the directory file: its nodes, placements, pairs,
+replicas, quotas, regions, read replicas and lineages are the primary's at
+the change compared. It does not read the maps the standby forwards by,
+which are built from that file in memory; a restart reads them whole. A
+region's router's copy of the global directory (<code>--global-directory</code>)
+is not compared.</p>
 </details>
