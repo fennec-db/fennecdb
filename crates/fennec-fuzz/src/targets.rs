@@ -131,6 +131,25 @@ pub static TARGETS: &[Target] = &[
         dictionary: COLLATE_TOKENS,
         run: collate,
     },
+    Target {
+        name: "bucket_answer",
+        about: "fennec_bucket::answer: a store's answer as the S3 client reads it -- its head held to 16 KiB and 100 fields (read_head), its body by its length or its chunks held to the most the request takes (framing, read_body) -- answers one after another on a connection kept alive, read whole or a few bytes at a time",
+        max_len: 64 << 10,
+        // About `tz`'s CPU time under ASan on a Mac (docs/design/conventions.md).
+        smoke: BUCKET_SMOKE,
+        seeds: bucket_answer_seeds,
+        dictionary: BUCKET_ANSWER_TOKENS,
+        run: bucket_answer,
+    },
+    Target {
+        name: "bucket_xml",
+        about: "fennec_bucket::xml: the XML a store answers with, read as the S3 client reads it -- a ListObjectsV2 page (list_page: its keys in order inside the prefix and after the key asked, their sizes, where the next page starts), an upload's id, a completed upload's 200 that may hold an <Error>, a ListMultipartUploads page, an error's code and message -- and text unescaped",
+        max_len: 64 << 10,
+        smoke: BUCKET_SMOKE,
+        seeds: bucket_xml_seeds,
+        dictionary: BUCKET_XML_TOKENS,
+        run: bucket_xml,
+    },
 ];
 
 /// The repository, where the fixtures the seeds are read from are.
@@ -2762,5 +2781,222 @@ mod tests {
         });
         assert_eq!(met, 17);
         trees_held(&Statement::Select(sel));
+    }
+}
+
+// --------------------------------------------------------------- bucket
+
+/// The runs each of the S3 client's targets is given by `make fuzz-smoke`.
+const BUCKET_SMOKE: u64 = 200_000;
+
+const BUCKET_ANSWER_TOKENS: &[&[u8]] = &[
+    b"HTTP/1.1 200 OK\r\n",
+    b"HTTP/1.1 206 Partial Content\r\n",
+    b"HTTP/1.1 503 Slow Down\r\n",
+    b"HTTP/1.0 ",
+    b"Content-Length: ",
+    b"Transfer-Encoding: chunked\r\n",
+    b"Connection: close\r\n",
+    b"Content-Range: bytes ",
+    b"ETag: \"",
+    b"x-amz-meta-fennec-sum: ",
+    b"x-amz-meta-fennec-upload: ",
+    b"x-amz-bucket-region: ",
+    b"Retry-After: ",
+    b"Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n",
+    b"\r\n",
+    b"0\r\n\r\n",
+    b";ext=1",
+    b"FFFFFFFFFFFFFFFF",
+    b"18446744073709551616",
+];
+
+/// Answers a store gives, each as the client reads it on a connection
+/// kept alive -- a PUT's, a GET's whole and ranged, a HEAD's, a listing's
+/// in chunks, a throttled one, a redirect, an error -- and answers past
+/// the bounds: a head of too many fields, a length past `u64`, a chunk of
+/// no end.
+fn bucket_answer_seeds() -> Vec<Vec<u8>> {
+    let date = "Date: Sun, 13 Dec 2026 10:00:00 GMT\r\n";
+    let answers = [
+        format!("HTTP/1.1 200 OK\r\n{date}ETag: \"0f\"\r\nContent-Length: 0\r\n\r\n"),
+        format!("HTTP/1.1 200 OK\r\n{date}Content-Length: 5\r\nETag: \"ab\"\r\n\r\nhello"),
+        format!("HTTP/1.1 206 Partial Content\r\n{date}Content-Range: bytes 2-4/10\r\nContent-Length: 3\r\n\r\nllo"),
+        format!("HTTP/1.1 200 OK\r\n{date}x-amz-meta-fennec-sum: {}\r\nContent-Length: 0\r\n\r\n", "e3".repeat(32)),
+        format!(
+            "HTTP/1.1 200 OK\r\n{date}Transfer-Encoding: chunked\r\n\r\n10\r\n<ListBucketResult\r\n3;x=y\r\n/>\n\r\n0\r\nTrailer: t\r\n\r\n"
+        ),
+        format!("HTTP/1.1 503 Slow Down\r\n{date}Retry-After: 2\r\nContent-Length: 46\r\n\r\n<Error><Code>SlowDown</Code></Error>          "),
+        format!("HTTP/1.1 301 Moved Permanently\r\nx-amz-bucket-region: eu-west-1\r\nContent-Length: 0\r\n\r\n"),
+        format!("HTTP/1.0 403 Forbidden\r\nConnection: close\r\n{date}Content-Length: 4\r\n\r\nnope"),
+        "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n".to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n".to_string(),
+        format!("HTTP/1.1 200 OK\r\n{}\r\n", "a: b\r\n".repeat(101)),
+    ];
+    let mut kept = Vec::new();
+    for a in &answers {
+        // Each alone and after the first, as a connection kept alive reads
+        // them.
+        kept.push(a.clone().into_bytes());
+        kept.push(format!("{}{a}", answers[1]).into_bytes());
+    }
+    let mut s = Vec::new();
+    for how in [0u8, 9, 18, 27, 36, 1, 3, 5] {
+        for k in &kept {
+            s.push([&[how][..], k].concat());
+        }
+    }
+    s.extend(kept_seeds("bucket_answer"));
+    s
+}
+
+/// The bytes after the first read as a store's answers, one after another
+/// on a connection kept alive: as a HEAD's or a body's (the first byte's
+/// lowest bit), each body held to a most the first byte picks, read whole
+/// or a few bytes at a time. What the client takes holds what it read.
+fn bucket_answer(data: &[u8]) {
+    use fennec_bucket::answer::{framing, read_body, read_head};
+    let Some((&how, bytes)) = data.split_first() else {
+        return;
+    };
+    let bodiless = how & 1 == 1;
+    let most = [0u64, 16, 4096, 1 << 20, u64::MAX][usize::from(how >> 1) % 5];
+    let step = 1 + usize::from(how >> 4) % 7;
+    let mut whole = std::io::Cursor::new(bytes);
+    let mut slow = std::io::BufReader::with_capacity(step, Trickle { bytes, step });
+    let mut r: &mut dyn BufRead = if how >> 4 == 0 { &mut whole } else { &mut slow };
+    for _ in 0..8 {
+        let Ok(h) = read_head(&mut r) else { return };
+        assert!((200..600).contains(&h.status));
+        assert!(!(h.chunked && h.length.is_some()));
+        for t in [&h.etag, &h.sum, &h.upload, &h.region].into_iter().flatten() {
+            assert!(t.len() <= 256 && t.bytes().all(|b| (0x20..0x7f).contains(&b)));
+        }
+        if let Some(r) = h.range {
+            assert!(r.first <= r.last && r.last < r.total);
+        }
+        let Ok(f) = framing(&h, bodiless) else { return };
+        let mut held = fennec_bucket::answer::Held::new(1 << 20);
+        let mut sink = std::io::sink();
+        let out: &mut dyn std::io::Write = if most <= 1 << 20 { &mut held } else { &mut sink };
+        match read_body(&mut r, f, most, out) {
+            Ok(n) => assert!(n <= most),
+            Err(_) => return,
+        }
+        assert!(held.bytes.len() as u64 <= most);
+    }
+}
+
+const BUCKET_XML_TOKENS: &[&[u8]] = &[
+    b"<ListBucketResult>",
+    b"</ListBucketResult>",
+    b"<Contents>",
+    b"</Contents>",
+    b"<Key>",
+    b"</Key>",
+    b"<Size>",
+    b"</Size>",
+    b"<IsTruncated>true</IsTruncated>",
+    b"<NextContinuationToken>",
+    b"</NextContinuationToken>",
+    b"<UploadId>",
+    b"</UploadId>",
+    b"<CompleteMultipartUploadResult>",
+    b"<ListMultipartUploadsResult>",
+    b"<Upload>",
+    b"</Upload>",
+    b"<NextKeyMarker>",
+    b"<NextUploadIdMarker>",
+    b"<Error>",
+    b"<Code>",
+    b"</Code>",
+    b"<Message>",
+    b"</Message>",
+    b"&amp;",
+    b"&lt;",
+    b"&#x",
+    b"&#",
+    b";",
+    b"p/",
+    b"18446744073709551615",
+];
+
+/// Answers a store gives -- listings, an upload begun, a completed upload
+/// and one whose `200` holds an error, a listing of uploads, an error --
+/// and listings that say what no store should: out of order, outside the
+/// prefix, a size past `u64`, a page cut short that names no next.
+fn bucket_xml_seeds() -> Vec<Vec<u8>> {
+    let list = |contents: &str, more: &str| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>b</Name><Prefix>p/</Prefix>{more}{contents}</ListBucketResult>"
+        )
+    };
+    let c = |k: &str, n: &str| format!("<Contents><Key>{k}</Key><LastModified>2026-12-13T00:00:00.000Z</LastModified><ETag>&quot;e&quot;</ETag><Size>{n}</Size></Contents>");
+    let docs = [
+        list(&format!("{}{}", c("p/a", "1"), c("p/b&amp;c", "18446744073709551615")), "<IsTruncated>false</IsTruncated>"),
+        list(&c("p/gen/0000000001", "64"), "<IsTruncated>true</IsTruncated><NextContinuationToken>t&lt;1</NextContinuationToken>"),
+        list(&format!("{}{}", c("p/b", "1"), c("p/a", "1")), "<IsTruncated>false</IsTruncated>"),
+        list(&c("q/a", "1"), ""),
+        list(&c("p/&#x41;&#66;", "1"), "<IsTruncated>true</IsTruncated>"),
+        "<InitiateMultipartUploadResult><Bucket>b</Bucket><Key>p/i</Key><UploadId>VXBsb2FkIElE</UploadId></InitiateMultipartUploadResult>".to_string(),
+        "<CompleteMultipartUploadResult><ETag>&quot;e-3&quot;</ETag></CompleteMultipartUploadResult>".to_string(),
+        "\n\n   <Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>".to_string(),
+        "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>p/b</NextKeyMarker><NextUploadIdMarker>2</NextUploadIdMarker><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload><Upload><Key>p/b</Key><UploadId>2</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
+        "<Error><Code>SignatureDoesNotMatch</Code><Message>m</Message><StringToSign>s</StringToSign></Error>".to_string(),
+    ];
+    let mut s = Vec::new();
+    for d in &docs {
+        for way in 0..7u8 {
+            s.push([&[way][..], d.as_bytes()].concat());
+        }
+    }
+    s.extend(kept_seeds("bucket_xml"));
+    s
+}
+
+/// The bytes after the first read by the parser the first byte picks.
+/// What a listing hands back holds what the client relies on: its keys
+/// inside the prefix, after the key asked and each after the one before,
+/// at most a page of them.
+fn bucket_xml(data: &[u8]) {
+    use fennec_bucket::xml::{completed, error, list_page, unescape, upload_id, uploads_page, MAX_ENTRIES, MAX_KEY};
+    let Some((&how, x)) = data.split_first() else {
+        return;
+    };
+    match how % 7 {
+        0 | 1 => {
+            let after = if how % 7 == 0 { "" } else { "p/a" };
+            if let Ok(p) = list_page(x, "p/", after) {
+                assert!(p.keys.len() <= MAX_ENTRIES);
+                let mut before = after;
+                for (k, _) in &p.keys {
+                    assert!(k.starts_with("p/") && k.len() <= MAX_KEY && k.as_str() > before);
+                    before = k;
+                }
+                assert!(p.next.as_ref().is_none_or(|t| !t.is_empty() && t.len() <= MAX_KEY));
+            }
+        }
+        2 => {
+            if let Ok(id) = upload_id(x) {
+                assert!(!id.is_empty() && id.len() <= MAX_KEY);
+            }
+        }
+        3 => {
+            let _ = completed(x);
+        }
+        4 => {
+            if let Ok(u) = uploads_page(x, "p/") {
+                assert!(u.uploads.len() <= MAX_ENTRIES);
+                assert!(u.uploads.iter().all(|(k, id)| k.starts_with("p/") && !id.is_empty()));
+            }
+        }
+        5 => {
+            if let Some((code, message)) = error(x) {
+                assert!(!code.is_empty() && code.chars().count() <= 512 && message.chars().count() <= 512);
+            }
+        }
+        _ => {
+            let _ = unescape(x);
+        }
     }
 }
