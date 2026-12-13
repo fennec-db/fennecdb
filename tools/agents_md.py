@@ -30,10 +30,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # What a CLAUDE.md may weigh: its rules in a few sentences each, the long
 # form in docs/design/. An area's cap leaves it room to grow before it is
-# split again. The root's was 32 000 until #715 and 33 000 until the
-# replication rules took a file of their own: its index grows with every
-# area file, and the owner raised it each time rather than cut a rule.
-ROOT_MAX = 34_000
+# split again. The root's was 32 000 until #715, 33 000 until the
+# replication rules took a file of their own, and 34 000 until the bucket
+# archive's server rule and the simulator's area file came: its index grows
+# with every area file, and the owner raised it each time rather than cut a
+# rule.
+ROOT_MAX = 35_000
 AREA_MAX = 24_000
 
 # Where the caps are said besides here, read off each as (root, area): the
