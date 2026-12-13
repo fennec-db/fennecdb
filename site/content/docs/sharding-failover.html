@@ -428,10 +428,13 @@ since the last one, 4 µs at 100 000 tenants, where reading every map again
 took 38 ms under the router's write lock. An image adopted, or more changes
 than the ring holds, and the maps are read again whole.</p>
 
-<p>The comparison holds the directory file: its nodes, placements, pairs,
-replicas, quotas, regions, read replicas and lineages are the primary's at
-the change compared. It does not read the maps the standby forwards by,
-which are built from that file in memory; a restart reads them whole. A
-region's router's copy of the global directory (<code>--global-directory</code>)
+<p>The comparison holds the directory file, every row of it: its nodes,
+placements, pairs, replicas, quotas, regions, read replicas, lineages and
+lease length, the files it noted as left on nodes, the identity of each
+tenant file it placed and each tenant's webhook set are the primary's at
+the change compared, and a collection the directory gains is compared
+with them. It does not read the maps the standby forwards by, which are
+built from that file in memory; a restart reads them whole. A region's
+router's copy of the global directory (<code>--global-directory</code>)
 is not compared.</p>
 </details>

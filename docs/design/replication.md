@@ -1435,11 +1435,20 @@ both binaries link, and both start one copy's comparisons through the one
 `compare::start_one`; a copy in `fennec-shard` would have been the same
 steps twice, to drift apart.
 
-What it holds for a router is its file: the directory's rows -- `nodes`,
-`tenants`, `pairs`, `replicas`, `quotas`, `regions`, `scope`, `readers`,
-`traces`, `lineages` and `leasing` -- at one change, the same as the
-primary's. It does not hold what the standby derives from them and keeps
-in memory alone: its maps, by which it forwards each request, brought up
+What it holds for a router is its file: every row of every collection
+the directory holds, at one change, the same as the primary's. The
+digest walks a file's collections by name (`Database::digest`), so one
+the directory gains is compared with no list to add it to. Today they
+are `nodes`, `tenants`, `pairs`, `replicas`, `quotas`, `regions`,
+`scope`, `readers`, `traces`, `lineages`, `leasing`, `leftovers` and
+`files`, which a router's open makes, and `hook_sets`, which a tenant's
+first webhook set makes; a test holds this list to the collections a
+directory makes
+(`the_design_names_every_collection_a_directory_compares`). Five of them
+the router reads where asked and never maps -- `traces`, `leasing`,
+`leftovers`, `files` and `hook_sets` -- so for those the file is all
+there is. It does not hold what the standby derives from the others and
+keeps in memory alone: its maps, by which it forwards each request, brought up
 from the change ring a change at a time (`Directory::catch_up`) or read
 again whole (`reload`) as the file moves; and what no file holds -- its
 pooled connections, its read replicas' health, a lease's clock, which a
@@ -1500,13 +1509,13 @@ change 78.5 ms, 76.0-89.8. 10 000 changes (5 000 tenants placed) off 20.8
 ms (19.7-23.0), on 20.7 (18.0-22.3), before 20.3 (17.6-22.4). Each caught
 up before the first ask at a second: a comparison waiting while the copy
 catches up walks its messages to the change named, as a file's replica
-does, measured above. `fennec-shard` grew 16 512 bytes of text, 21 417
+does, measured above. `fennec-shard` grew 16 640 bytes of text, 21 417
 with its read-only data and unwind tables (arm64, symbols compared with
 the base's build): the comparison's steps, the follower's half of it
 (`ask_digest`, `stand_at`, `wait_for`, the head's `Fennec-Seq` read on
 its own, `Pinned::digest`), which no router called before, and the flag.
 The router has no size budget; the bytes are the check of the file a
-failover routes every tenant by. `fennec-server` lost 4 224 bytes of
+failover routes every tenant by. `fennec-server` lost 4 288 bytes of
 text, 5 784 in all: the drop code the comparison instantiated in its own
 crate (`Box<Pinned>`'s, 1 804 bytes, and what it reached) is
 fennec-http's now, which the follower already had.
