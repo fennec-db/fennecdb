@@ -399,7 +399,8 @@ static and instance member of one name.</p>
     made, and sent. An insert gets a temporary id and a key, and the
     server's copy takes its place when it arrives. While it waits behind
     other writes, a row it changed that the server sends meanwhile shows the
-    server's value until the write reaches the server.</li>
+    server's value until the write reaches the server and the server sends
+    the row back changed.</li>
   <li><b>A refused write is put back.</b> When the server refuses it -- a
     <code>409</code> for a unique value held, a <code>403</code> from a
     token's rules, a <code>507</code> from a tenant's quota of bytes or rows
