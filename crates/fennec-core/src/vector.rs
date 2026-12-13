@@ -6856,12 +6856,14 @@ fn zeroed(n: usize) -> Option<Vec<u32>> {
 /// A `bit` arena's room for `nodes` codes in the browser module
 /// ([`Arena::try_reserve`]): its words asked of the allocator as `reserve`
 /// asks them, but `false` where it gives none or their bytes pass a `usize`
-/// or `isize::MAX`; any other arena's room is given. Reserved, a crafted
-/// record's count trapped the module, and the page's database was gone
-/// until it reloaded. Asked so, the module is 100 bytes longer and its gzip
-/// 64; by `try_reserve_exact`, 123 and 79; zeroed, 110 and 88
-/// (docs/design/hnsw.md). Here, past every function it ships, the lines its
-/// panics carry are the base's.
+/// or `isize::MAX`; any other arena's room is given. The words given take
+/// the place of the arena's, of which one a restore made anew holds none
+/// (`fill_in_turn`, the one caller). Reserved, a crafted record's count
+/// trapped the module, and the page's database was gone until it reloaded.
+/// Asked so, the module is 100 bytes longer and its gzip 64; by
+/// `try_reserve_exact`, 123 and 79; zeroed, 110 and 88 (docs/design/hnsw.md).
+/// Here, past every function it ships, the lines its panics carry are the
+/// base's.
 #[cfg(target_family = "wasm")]
 #[allow(unsafe_code)]
 #[deny(clippy::arithmetic_side_effects)]
@@ -6869,6 +6871,7 @@ fn bit_words(arena: &mut Arena, nodes: usize) -> bool {
     let Arena::Bit(b) = arena else {
         return true;
     };
+    debug_assert!(b.words.is_empty(), "words given in place of words held");
     let Some(n) = nodes.checked_mul(b.stride) else {
         return false;
     };
