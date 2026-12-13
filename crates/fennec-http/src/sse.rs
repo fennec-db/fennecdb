@@ -624,6 +624,13 @@ pub fn serve(
                 return;
             }
             Ok(Changes::Reseed) => {
+                // Seeded again only under a bucket home's lease, as a read
+                // is answered ([`crate::refused_at_home`]): past it the
+                // stream ends, and its client's next is refused 503.
+                if let Some(refused) = crate::refused_at_home(cfg) {
+                    let _ = event(out, "error", &String::from_utf8_lossy(&refused.body));
+                    return;
+                }
                 let began = now_ms() as i64;
                 match seed(
                     out,

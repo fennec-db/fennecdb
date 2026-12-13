@@ -497,6 +497,22 @@ impl Fence {
             && raw(Moment::now()) < self.shared.lease_end.load(Ordering::SeqCst)
     }
 
+    /// Whether a write that landed while [`Self::writes_open`] said so may
+    /// be answered as made now: the lease holds and the archive is within
+    /// its lag bound. A want's closing is no reason against it: the
+    /// handover puts every write landed before it.
+    pub fn answers_open(&self) -> bool {
+        let now = raw(Moment::now());
+        now < self.shared.lease_end.load(Ordering::SeqCst)
+            && now < self.shared.lag_end.load(Ordering::SeqCst)
+    }
+
+    /// What is left before the lag bound closes writes: the lag less how
+    /// long the oldest answered write the bucket does not hold has waited.
+    pub fn lag_left(&self) -> Duration {
+        Moment::now().until(moment(self.shared.lag_end.load(Ordering::SeqCst)))
+    }
+
     /// What is left of the lease, nothing where it ended.
     pub fn lease_left(&self) -> Duration {
         Moment::now().until(moment(self.shared.lease_end.load(Ordering::SeqCst)))

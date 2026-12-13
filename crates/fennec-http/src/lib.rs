@@ -254,6 +254,10 @@ pub struct Config {
     /// Serving a node's tenants ([`Server::with_tenants`]): a tenant's
     /// hooks are its own, and a definition says nothing of a hooks file.
     pub tenants: bool,
+    /// A file's home in a bucket (`--archive-to s3://`), whose lease every
+    /// request and answer is held to ([`handle_home`]); `None` asks
+    /// nothing.
+    pub home: Option<Arc<dyn Home>>,
 }
 
 impl Config {
@@ -306,6 +310,7 @@ impl Default for Config {
             tls: None,
             hooks: None,
             tenants: false,
+            home: None,
         }
     }
 }
@@ -1288,15 +1293,24 @@ fn serve_connection(
         // query would wait out a long `compact` for the lock, and a healthy
         // server would look dead; one that needed a token would put the
         // token in every orchestrator's configuration.
+        //
+        // `/_ready` beside it: whether the server answers requests, which a
+        // server whose home is a bucket does only under its generation's
+        // lease ([`ready`]). One look at the path for both.
         if matches!(req.method, Method::Get | Method::Head)
-            && req.segments() == ["_health"]
             && !matches!(backend, Backend::Metrics { .. })
         {
-            let resp = Response::json(200, &br#"{"ok":true}"#[..]);
-            if resp.write(&mut out, keep_alive, head_only).is_err() || !keep_alive {
-                return;
+            let probe = match req.segments().as_slice() {
+                ["_health"] => Some(Response::json(200, &br#"{"ok":true}"#[..])),
+                ["_ready"] => Some(ready(cfg)),
+                _ => None,
+            };
+            if let Some(resp) = probe {
+                if resp.write(&mut out, keep_alive, head_only).is_err() || !keep_alive {
+                    return;
+                }
+                continue;
             }
-            continue;
         }
 
         // A browser's preflight carries no `Authorization` -- the Fetch
@@ -1600,10 +1614,15 @@ fn serve_connection(
         if req.segments().first() == Some(&"_changes") {
             let consumer = matches!(req.method, Method::Post | Method::Patch | Method::Delete)
                 && matches!(req.segments().as_slice(), ["_changes", "consumers", _]);
+            let at_home = refused_at_home(cfg);
             let resp = match (authenticate(cfg, &req, None), repl.and_then(|r| r.feed())) {
                 (Err(deny), _) => deny,
                 (Ok(Who::Scoped(_)), _) => {
                     Response::error(403, "a scoped token cannot read the change stream")
+                }
+                // Past a bucket home's lease, read as any unmarked read is.
+                (Ok(_), Some(_)) if at_home.is_some() => {
+                    at_home.unwrap_or_else(|| Response::empty(503))
                 }
                 (Ok(_), None) => Response::error(
                     409,
@@ -1677,6 +1696,13 @@ fn serve_connection(
                     return;
                 }
             };
+            // Past a bucket home's lease an unmarked subscription is a
+            // read as any other, refused before its seed.
+            if let Some(refused) = refused_at_home(cfg) {
+                audit::http(&req, refused.status, peer);
+                let _ = cors(refused, cfg).write(&mut out, false, false);
+                return;
+            }
             // Held for as long as the stream lasts: past the tenant's
             // quota of streams, refused before its head.
             let _slot = match admit(&tenant, true) {
@@ -1745,9 +1771,10 @@ fn serve_connection(
         }
         timing::lap(timing::Phase::Route);
         let started = std::time::Instant::now();
-        let run = || match &tenant {
-            None => handle(db, cfg, &req),
-            Some(t) => handle_tenant(t, cfg, &req, hooked.as_ref()),
+        let run = || match (&tenant, &cfg.home) {
+            (None, None) => handle(db, cfg, &req),
+            (None, Some(home)) => handle_home(&**home, db, cfg, &req),
+            (Some(t), _) => handle_tenant(t, cfg, &req, hooked.as_ref()),
         };
         // A client gone while its request was held: a peek finds the
         // connection closed and nothing more of it read.
@@ -2469,6 +2496,177 @@ pub(crate) fn answered_under_lease(t: &tenants::Tenant, req: &Request, resp: Res
     }
 }
 
+/// A server whose home is a bucket (`fennec-server --archive-to s3://`):
+/// what its generation's lease lets it answer now, and why not
+/// (docs/design/durability.md#a-server-whose-home-is-a-bucket). The engine
+/// holds its writes to the same fence as a block lands
+/// (`Database::set_fence`); this is asked as a request is let in and again
+/// as its answer goes out ([`handle_home`]).
+pub trait Home: Send + Sync {
+    /// Whether a write may land now: the lease holds, the archive is within
+    /// its lag bound, the generation's start is put and no handover closed
+    /// it.
+    fn writes(&self) -> std::result::Result<(), String>;
+    /// Whether an unmarked read may be answered now: the lease holds and no
+    /// handover closed it -- past it another generation may be taking
+    /// writes.
+    fn reads(&self) -> std::result::Result<(), String>;
+    /// Whether a write that landed while [`Self::writes`] let it may be
+    /// answered as made: the lease and the lag bound hold. A handover's
+    /// closing is no reason against it, since the handover puts every write
+    /// landed before it.
+    fn answers(&self) -> std::result::Result<(), String>;
+    /// What `/_ready` and `/_metrics` say of it.
+    fn figures(&self) -> HomeFigures;
+}
+
+/// Where a server's home stands ([`Home::figures`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HomeFigures {
+    /// `holding`, `waiting`, `wanted`, `handed-over`, `lost`, `ended`.
+    pub state: &'static str,
+    pub generation: u64,
+    /// What is left of the lease, 0 where it lapsed.
+    pub lease_ms: u64,
+    /// How old the oldest answered write the bucket does not hold is.
+    pub behind_ms: u64,
+    /// The last change the bucket holds.
+    pub change: u64,
+    pub puts: u64,
+    pub put_bytes: u64,
+    pub put_errors: u64,
+    pub images: u64,
+}
+
+/// `GET /_ready`: 200 while the server answers requests -- always without
+/// a bucket, under its generation's lease with one -- and 503 naming why
+/// not, with no token and no lock, as `/_health`, which stays the liveness
+/// answer: a platform takes an instance that lost its line out of its
+/// routing, where a liveness probe failing restarted it, and a restart
+/// asks for the line back.
+fn ready(cfg: &Config) -> Response {
+    let Some(home) = &cfg.home else {
+        return Response::json(200, &br#"{"ok":true}"#[..]);
+    };
+    let f = home.figures();
+    let (status, mut body) = match home.reads() {
+        Ok(()) => (200, String::from("{\"ok\":true")),
+        Err(why) => {
+            let mut b = String::from("{\"ok\":false,\"error\":");
+            fennec_core::json::escape_into(&mut b, &why);
+            (503, b)
+        }
+    };
+    body.push_str(",\"state\":\"");
+    body.push_str(f.state);
+    body.push_str("\",\"generation\":");
+    http::push_number(&mut body, f.generation);
+    body.push('}');
+    let resp = Response::json(status, body);
+    match status {
+        200 => resp,
+        _ => resp.header("Retry-After", "1"),
+    }
+}
+
+/// The 503 an unmarked read meets past a bucket home's lease ([`Home`]):
+/// a subscription as it opens and as it is seeded again (`sse::serve`), a
+/// `/_changes` read. `None` where it may read.
+pub(crate) fn refused_at_home(cfg: &Config) -> Option<Response> {
+    let why = cfg.home.as_ref().filter(|_| !cfg.marked)?.reads().err()?;
+    Some(Response::retry_after(503, &why, 1))
+}
+
+/// [`handle`] on a server whose home is a bucket: a request let in as its
+/// generation's lease lets it, its answer asked again as it goes out
+/// ([`answered_at_home`]). A read marked `Fennec-Read: replica` is answered
+/// from the file whatever the lease, as a replica's is; past the lease an
+/// unmarked request is 503 -- another generation may be taking writes, and
+/// a read from a file the line has moved past loses its client's own write
+/// without an error -- and while the archive is a lag behind a write is
+/// refused unjudged, to come back, the reads beside it answered.
+fn handle_home(
+    home: &dyn Home,
+    db: &Arc<RwLock<Database>>,
+    cfg: &Config,
+    req: &Request,
+) -> Response {
+    if cfg.marked {
+        let resp = handle(db, cfg, req);
+        // A replayed key's kept answer is a write's ([`read_call`]), asked
+        // as every write's is.
+        return match resp.status < 300 && metrics::writing() {
+            true => answered_at_home(home, db, req, resp),
+            false => resp,
+        };
+    }
+    if let Err(why) = home.reads() {
+        return Response::retry_after(503, &why, 1);
+    }
+    let resp = match home.writes() {
+        Ok(()) => handle(db, cfg, req),
+        Err(why) => {
+            let read_only = Config {
+                read_only: true,
+                come_back: true,
+                ..cfg.clone()
+            };
+            let resp = handle(db, &read_only, req);
+            if resp.status == 403 {
+                return Response::retry_after(503, &why, 1);
+            }
+            resp
+        }
+    };
+    answered_at_home(home, db, req, resp)
+}
+
+/// [`answered_under_lease`] for a server whose home is a bucket: an answer
+/// asked again as it goes out. A write that landed and is answered past
+/// the lease or the lag bound says neither success nor failure
+/// ([`unknown_outcome`]): another generation may have taken the line
+/// without it, or it is more than the lag bound from the bucket. A 403 the
+/// fence gave as a block landed is told to come back. An unmarked read
+/// answered past the lease is 503: the line may have moved past it.
+fn answered_at_home(
+    home: &dyn Home,
+    db: &RwLock<Database>,
+    req: &Request,
+    resp: Response,
+) -> Response {
+    let landed = metrics::landed_at();
+    let wrote =
+        resp.status != 500 && (landed.is_some() || (resp.status < 300 && metrics::writing()));
+    if wrote {
+        return match home.answers() {
+            Ok(()) => resp,
+            Err(why) => {
+                let keyed = req.header("idempotency-key").is_some();
+                let words = format!(
+                    "the write landed, but by the time it was answered {why}: it may not be in \
+                     the line. {}",
+                    match keyed {
+                        true =>
+                            "Send it again with the same Idempotency-Key once the server is \
+                                 ready, or read it back",
+                        false => "Read it back once a server of the line is ready (GET /_ready)",
+                    }
+                );
+                unknown_outcome(db, &words, landed, resp)
+            }
+        };
+    }
+    if resp.status == 403 {
+        if let Err(why) = home.writes() {
+            return Response::retry_after(503, &why, 1);
+        }
+    }
+    match home.reads() {
+        Ok(()) => resp,
+        Err(why) => Response::retry_after(503, &why, 1),
+    }
+}
+
 /// The 500 of a write whose lease lapsed before its answer
 /// ([`answered_under_lease`]), as an fsync that failed answers: the outcome
 /// unknown, said in the body (`"outcome": "unknown"`) for a client to tell
@@ -2486,13 +2684,22 @@ fn outcome_unknown(
     landed: Option<u64>,
     resp: Response,
 ) -> Response {
-    let seq = landed.or(resp.seq);
-    let history = resp
-        .history
-        .or_else(|| http::history_of(&held::read(&t.db)));
     let keyed = req.header("idempotency-key").is_some();
+    unknown_outcome(&t.db, &lapsed_under(keyed), landed, resp)
+}
+
+/// [`outcome_unknown`]'s body, its words given: a tenant's lease from its
+/// router, or a file's from its bucket ([`answered_at_home`]).
+fn unknown_outcome(
+    db: &RwLock<Database>,
+    words: &str,
+    landed: Option<u64>,
+    resp: Response,
+) -> Response {
+    let seq = landed.or(resp.seq);
+    let history = resp.history.or_else(|| http::history_of(&held::read(db)));
     let mut out = String::from("{\"error\":");
-    fennec_core::json::escape_into(&mut out, &lapsed_under(keyed));
+    fennec_core::json::escape_into(&mut out, words);
     out.push_str(",\"outcome\":\"unknown\"");
     if let Some(n) = seq {
         out.push_str(",\"seq\":");
