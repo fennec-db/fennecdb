@@ -46,7 +46,13 @@ write before it changes anything (`put`, `update`'s pass of its own,
 were built without the chunk) -- and `Fennec.query`, the builder, `restore`
 and the sync layer fetch the chunks and run it again. So every stored
 collated value's chunks are there, which keeps a `@sorted` index in order.
-A chunk carries the tables' stamp, and another version's is refused. The
+A chunk carries the tables' stamp, and another version's is refused. Its
+bytes come from the page, so its reader is a parser of untrusted bytes:
+fuzzed by the `collate` target, which reads every chunk the build carries,
+`tr`'s tailoring as a chunk and Cyrillic's cut and altered, and asks each
+what a comparison asks; its arithmetic held to `arithmetic_side_effects`,
+a word's sum with the difference read checked
+([conventions.md](conventions.md#arithmetic)). The
 root cost the browser module 17.5 KB, 8.2 KB gzip and 6.8 KB brotli,
 over the 10.4 KB `tr` and the field had; the other chunks are 145 KB, 67
 KB gzip, 61 KB brotli, where plain words were 102 and 90.
