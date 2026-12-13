@@ -321,11 +321,16 @@ primary's:</p>
 #   Nothing is repaired: re-seed this replica from its primary
 
 N=http://standby:8082   # the node holding the copy
+P=http://primary:8080   # its primary
 curl -X DELETE $N/_admin/tenants/a                          -H "Authorization: Bearer $ADMIN"  # 204
 curl -X PUT    $N/_admin/tenants/a                          -H "Authorization: Bearer $ADMIN"
 # {"created":"a","lineage":null,"instance":null}
-curl -X POST   $N/_admin/tenants/a/follow                   -H "Authorization: Bearer $ADMIN"
-# {"following":"a","instance":"9a8471ca2f62a248"}
+
+# what the DELETE took along: the copy's webhook secrets and its quota
+curl -s $P/_admin/tenants/a/hook-secrets -H "Authorization: Bearer $PRIMARY_ADMIN" \
+  | curl -X PUT $N/_admin/tenants/a/hook-secrets -H "Authorization: Bearer $ADMIN" -d @-
+curl -s $P/_admin/tenants/a/quota -H "Authorization: Bearer $PRIMARY_ADMIN"   # read "set"
+curl -X PUT $N/_admin/tenants/a/quota -H "Authorization: Bearer $ADMIN" -d '{"rows": 1000}'
 
 # the next comparison, within --replica-compare seconds
 curl -s $N/t/a/_replication/status -H "Authorization: Bearer $REPL"
@@ -335,21 +340,41 @@ curl -s $N/t/a/_replication/status -H "Authorization: Bearer $REPL"
   <li><b>What each call does.</b> The <code>DELETE</code> removes the
     copy's file; its primary is not touched. The <code>PUT</code> makes an
     empty tenant, and a <code>PUT</code> over a copy that still exists is
-    <code>409</code>, so the delete comes first. The <code>follow</code>,
-    with no body, follows the node this one is the standby of
-    (<code>--replica-of</code>); <code>{"from": "http://primary:8080"}</code>
-    names another. The empty copy is sent an image of its primary's tenant
-    (<a href="#positions-and-histories">above</a>) and then follows it. The
-    <code>follow</code> is refused (<code>no tenant `a` on this node</code>)
-    where no <code>PUT</code> made the file first.</li>
+    <code>409</code>, so the delete comes first. On a node started with
+    <code>--replica-of</code> the <code>PUT</code> is also what makes the
+    copy follow: the empty copy is sent its primary's writes from the first,
+    or an image (<a href="#positions-and-histories">above</a>), and no
+    <code>POST .../follow</code> is needed. The <code>follow</code> is for a
+    node without <code>--replica-of</code>, and it is refused
+    (<code>no tenant `a` on this node</code>) where no <code>PUT</code> made
+    the file first.</li>
+  <li><b>What the delete takes along.</b> A copy's hook secrets and quota
+    are kept beside its file, so the <code>DELETE</code> removes them and
+    the new copy lists none (<code>GET .../hooks</code> answers a
+    <code>null</code> version, <code>GET .../quota</code> an empty
+    <code>set</code>). Where a router places the pair, the call after the
+    <code>PUT</code> is <code>POST /_shard/replicas</code> on it, which
+    copies the hook secrets back from a node holding them; the quota is set
+    again as the primary's lists it. By hand, copy
+    <code>GET .../hook-secrets</code> of the primary's node into
+    <code>PUT .../hook-secrets</code> of this one, and set the quota. A copy
+    left without the secrets that is then promoted
+    answers its tenant's webhooks 401, and no other node holds the
+    secrets.</li>
+  <li><b>A read replica's copy.</b> One a router placed with a
+    <code>lineage</code> or <code>reader</code> guard loses it with its
+    <code>.follows</code> file. Do not re-seed it by hand with
+    <code>follow</code> and <code>{"from": ...}</code>, which records neither
+    and would make the copy promotable; have the router create it
+    again.</li>
   <li><b>The other copies.</b> Nothing else on the node is closed or
     paused. In a run with two tenants and a writer on the other's primary,
-    that tenant's copy kept applying through the three calls and was
-    compared equal after them.</li>
+    that tenant's copy kept applying through the calls and was compared equal
+    after them.</li>
   <li><b>While it runs.</b> The tenant has no copy on this node between
-    the <code>DELETE</code> and the image's arrival, so a failover in that
-    time has no copy of it to promote. Do it where its primary is healthy
-    and no failover is under way.</li>
+    the <code>DELETE</code> and the new copy's catching up, so a failover in
+    that time has no copy of it to promote. Do it where its primary is
+    healthy and no failover is under way.</li>
   <li><b>It confirms itself.</b> <code>fennec_copies_comparisons_mismatched_total</code>
     stops rising and the copy's <code>compared.result</code> reads
     <code>equal</code> at a change at or past the one that differed. The

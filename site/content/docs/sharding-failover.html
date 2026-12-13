@@ -81,9 +81,12 @@ on its source. Over a network others can reach, give the nodes
 compares each tenant's copy with its primary's, and logs one that differs
 with its tenant, ending <q>Nothing is repaired: re-seed this replica from its
 primary</q>. Repair that copy alone, the node and its other copies running:
-<code>DELETE</code>, <code>PUT</code> and <code>POST .../follow</code> on the
-standby's <code>/_admin/tenants/&lt;tenant&gt;</code>, with its admin token.
-The steps, what each does and what the next comparison shows are in <a
+<code>DELETE</code> and <code>PUT</code> on the standby's
+<code>/_admin/tenants/&lt;tenant&gt;</code>, with its admin token, then
+<code>POST /_shard/replicas</code> on the router, which copies back the hook
+secrets the delete took along (a copy promoted without them answers its
+tenant's webhooks 401), and the tenant's quota set again. The steps, what each does and what the
+next comparison shows are in <a
 href="replication.html#reseed-tenant-copy">Re-seeding one tenant's copy on a
 running node</a>.</p>
 
