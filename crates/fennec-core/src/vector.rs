@@ -6333,7 +6333,9 @@ impl VectorIndex {
         if spec.quant == Quant::Bit && !centred && count >= BIT_TRAIN {
             return None;
         }
-        let entry = entry_raw.checked_sub(1).map(|e| e as u32);
+        // A node's place plus one, a `u32` (a place is under `MAX_NODES`):
+        // `as u32` after the `- 1` read an entry of 2^32 + 1 as node 0.
+        let entry = u32::try_from(entry_raw).ok()?.checked_sub(1);
         let stored = ix.data.stored_len(dim);
         let body = &bytes[pos..];
         // The arrays are sized by the count before a node is read, so it is
@@ -7601,6 +7603,50 @@ mod tests {
         assert_eq!(
             graph_varint(&[0xff, 0xff, 0x7f], &mut 0),
             Some((1 << 21) - 1)
+        );
+    }
+
+    /// A graph record's entry, its node's place plus one, is read whole
+    /// into a `u32` or the record refused, as a node's link past the count
+    /// is: `as u32` read 2^32 more than a node as the node, which the
+    /// count let through, the graph restored around an entry its record
+    /// never named. Both are written five bytes long, longer than they need
+    /// be, which a varint reads as its value.
+    #[test]
+    fn a_graph_record_s_entry_past_a_u32_is_refused() {
+        let (dim, mut rng) = (8, Rng(31));
+        let items: Vec<(u64, Vec<f32>)> = (0..16)
+            .map(|i| (i, (0..dim).map(|_| rng.next_f32() - 0.5).collect()))
+            .collect();
+        let held: HashMap<u64, Vec<f32>> = items.iter().cloned().collect();
+        let lookup = |doc: u64, out: &mut Vec<f32>| {
+            out.clear();
+            out.extend_from_slice(held.get(&doc).map_or(&[][..], |v| &v[..]));
+            held.contains_key(&doc)
+        };
+        let mut ix = VectorIndex::new(dim, VectorIndexSpec::default());
+        ix.insert_batch(&items);
+        let bytes = ix.serialize_varint(false);
+        let mut head = vec![bytes[0]];
+        ix.write_head(&mut head, bytes[0] != GRAPH_VERSION);
+        assert!(bytes.starts_with(&head));
+        // Past the head and the count, 16 in a byte.
+        let at = head.len() + 1;
+        let e = u64::from(ix.entry.unwrap()) + 1;
+        assert_eq!(u64::from(bytes[at]), e);
+        let five = |v: u64| -> Vec<u8> {
+            (0..5u32)
+                .map(|i| ((v >> (7 * i)) & 0x7f) as u8 | if i < 4 { 0x80 } else { 0 })
+                .collect()
+        };
+        let with = |v: u64| [&bytes[..at], &five(v), &bytes[at + 1..]].concat();
+        let back = VectorIndex::restore_graph(&with(e), dim, VecPrec::F32, lookup).unwrap();
+        assert_eq!(back.entry, ix.entry);
+        let past = VectorIndex::restore_graph(&with((1 << 32) + e), dim, VecPrec::F32, lookup);
+        assert!(
+            past.is_none(),
+            "restored with entry {:?}",
+            past.map(|p| p.entry)
         );
     }
 
