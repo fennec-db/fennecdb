@@ -364,7 +364,8 @@ fn sealed_most(plain: u64) -> u64 {
 /// seal opened and bound to the line and its first change, every record
 /// whole and summed, its first change its key's and its last the one its
 /// key or the next object kept says. Its last change and that write's time.
-fn checked(line: &Line, pick: &Pick, bytes: Vec<u8>) -> io::Result<(u64, u64)> {
+/// A bucket's bytes: fuzzed (`bucket_records`).
+pub fn checked(line: &Line, pick: &Pick, bytes: Vec<u8>) -> io::Result<(u64, u64)> {
     let key = &pick.key;
     let plain = match line.key() {
         None => bytes,

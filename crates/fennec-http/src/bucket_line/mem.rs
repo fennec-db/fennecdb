@@ -18,6 +18,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+/// How long a request of a client cut off waits before it is refused.
+const CUT_TIMEOUT: Duration = Duration::from_secs(1);
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -59,8 +62,13 @@ struct Faults {
     /// R2's 429 and S3's 503 `SlowDown` are, without running -- once the
     /// client's patience ran out, the caller's error.
     throttle: AtomicU32,
-    /// How many creates run and then lose their answer: the caller's error.
+    /// How many creates run and then lose their answer: the caller's error,
+    /// but for one in parts, whose completion the call reads again by its
+    /// label and finds its own.
     lose: AtomicU32,
+    /// How many creates run and then fail, in parts too: a call that gave
+    /// up after its upload landed.
+    drop: AtomicU32,
     /// Every request waits while this is set: a client cut off.
     cut: Mutex<bool>,
     /// The key prefixes whose creates, and whose deletes, wait until let go.
@@ -142,6 +150,11 @@ impl Client {
         self.faults.lose.store(n, Ordering::SeqCst);
     }
 
+    /// Its next `n` creates run and fail, those in parts too.
+    pub fn drop_answers(&self, n: u32) {
+        self.faults.drop.store(n, Ordering::SeqCst);
+    }
+
     /// Every request of it waits while `on`: cut off from the store.
     pub fn cut(&self, on: bool) {
         *lock(&self.faults.cut) = on;
@@ -178,15 +191,23 @@ impl Client {
         self.faults.requests.load(Ordering::SeqCst)
     }
 
-    /// Waits while the client is cut off, or `key` is under a prefix held
-    /// in `held`.
-    fn pass(&self, key: &str, held: Option<&Mutex<Vec<String>>>) {
+    /// Waits while `key` is under a prefix held in `held`, and while the
+    /// client is cut off -- a request's timeout at most, then refused, as a
+    /// partitioned client's request ends.
+    fn pass(&self, key: &str, held: Option<&Mutex<Vec<String>>>) -> io::Result<()> {
         self.faults.requests.fetch_add(1, Ordering::SeqCst);
+        let start = std::time::Instant::now();
         let mut cut = lock(&self.faults.cut);
         loop {
             let holding = held.is_some_and(|h| lock(h).iter().any(|p| key.starts_with(p.as_str())));
+            if *cut && start.elapsed() >= CUT_TIMEOUT {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{key}: no answer: the client is cut off"),
+                ));
+            }
             if !*cut && !holding {
-                return;
+                return Ok(());
             }
             cut = self
                 .faults
@@ -203,7 +224,10 @@ impl Client {
     }
 
     fn losing(&self) -> bool {
-        let lose = &self.faults.lose;
+        Client::one_of(&self.faults.lose)
+    }
+
+    fn one_of(lose: &AtomicU32) -> bool {
         let mut n = lose.load(Ordering::SeqCst);
         while n > 0 {
             match lose.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
@@ -218,13 +242,14 @@ impl Client {
     /// set; where it is, only `own` -- this call's upload that had landed
     /// -- is ours.
     fn put(&self, key: &str, bytes: Vec<u8>, parts: bool) -> io::Result<Created> {
-        self.pass(key, Some(&self.faults.held_puts));
+        self.pass(key, Some(&self.faults.held_puts))?;
         if self.throttled() {
             return Err(io::Error::other(format!(
                 "{key}: 429 Too Many Requests, tried until the client's patience ran out"
             )));
         }
         let lose = self.losing();
+        let dropped = Client::one_of(&self.faults.drop);
         let created = {
             let mut objects = lock(&self.store.objects);
             match objects.get(key) {
@@ -252,6 +277,12 @@ impl Client {
                 }
             }
         };
+        if dropped {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{key}: no answer within the client's patience"),
+            ));
+        }
         match lose {
             // A part upload's completion is read again by its label within
             // the call: its own, landed.
@@ -288,7 +319,7 @@ impl Objects for Client {
     }
 
     fn get(&self, key: &str, most: u64, out: &mut dyn Write) -> io::Result<u64> {
-        self.pass(key, None);
+        self.pass(key, None)?;
         let o = lock(&self.store.objects).get(key).cloned();
         let Some(o) = o else {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("{key}: no such key")));
@@ -305,7 +336,7 @@ impl Objects for Client {
     }
 
     fn exists(&self, key: &str) -> io::Result<bool> {
-        self.pass(key, None);
+        self.pass(key, None)?;
         if self.faults.heads_fail.load(Ordering::SeqCst) {
             return Err(io::Error::other(format!("{key}: 503 Slow Down")));
         }
@@ -318,7 +349,7 @@ impl Objects for Client {
         after: &str,
         each: &mut dyn FnMut(&str, u64) -> bool,
     ) -> io::Result<()> {
-        self.pass(prefix, None);
+        self.pass(prefix, None)?;
         let page: Vec<(String, u64)> = {
             let objects = lock(&self.store.objects);
             let sizes = lock(&self.store.sizes);
@@ -354,7 +385,7 @@ impl Objects for Client {
     }
 
     fn delete(&self, key: &str) -> io::Result<()> {
-        self.pass(key, Some(&self.faults.held_deletes));
+        self.pass(key, Some(&self.faults.held_deletes))?;
         lock(&self.store.objects).remove(key);
         lock(&self.store.deleted).push(key.to_string());
         Ok(())

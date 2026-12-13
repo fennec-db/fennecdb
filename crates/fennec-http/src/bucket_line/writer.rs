@@ -175,6 +175,25 @@ impl LineWriter {
         self.on_put = Some(Box::new(f));
     }
 
+    /// The line holds an image of change `seq` past the last change put --
+    /// the file a line's first writer found there, put as its first image
+    /// -- and the stream goes on after it: the writer's place moves to it,
+    /// the segments put before rolled up first, so that no rollup spans
+    /// the changes the image holds and no segment does.
+    pub fn imaged(&mut self, seq: u64) -> io::Result<()> {
+        self.flush()?;
+        if seq <= self.at {
+            return Ok(());
+        }
+        self.roll()?;
+        self.at = seq;
+        self.spill.first = seq.saturating_add(1);
+        if let Some(f) = &self.on_put {
+            f(seq);
+        }
+        Ok(())
+    }
+
     /// The last change in the bucket.
     pub fn at(&self) -> u64 {
         self.at
@@ -295,8 +314,10 @@ impl LineWriter {
         Ok(())
     }
 
-    /// The segment waiting put: kept, as it was, until it lands.
-    fn flush(&mut self) -> io::Result<()> {
+    /// The segment an earlier call could not put, put: kept, its bytes as
+    /// they were, until it lands. Once it has, the writes after [`Self::at`]
+    /// are given again.
+    pub fn flush(&mut self) -> io::Result<()> {
         let Some(p) = &self.pending else {
             return Ok(());
         };

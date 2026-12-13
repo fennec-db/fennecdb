@@ -7,6 +7,7 @@
 mod access;
 mod api;
 mod archive;
+mod bucket_line;
 mod bound;
 mod cdc;
 mod changes;
