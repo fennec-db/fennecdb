@@ -8,16 +8,23 @@
 //! the first `match` over 20 000 short texts builds its index in 7.5 ms
 //! against 8.0, a hash index 3.12 against 3.45, for 69 bytes brotli. A
 //! server keeps SipHash, keyed at random, against keys written to collide.
+//!
+//! A simulation's build (`--cfg fennec_sim`) hashes as the browser does: it
+//! runs each seed twice, each run a process of its own, and compares what
+//! the two did, so every map must hold its keys in one order in both. It
+//! may where a server may not: a simulation is never served, so no one
+//! writes its keys to collide, and no release is built with the cfg --
+//! every crate that ships refuses it.
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-/// What builds an index map's hashers: `Fx` in the browser, std's random
-/// keys everywhere else.
-#[cfg(target_arch = "wasm32")]
+/// What builds an index map's hashers: `Fx` in the browser and in a
+/// simulation's build, std's random keys everywhere else.
+#[cfg(any(target_arch = "wasm32", fennec_sim))]
 pub type Keys = std::hash::BuildHasherDefault<Fx>;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
 pub type Keys = std::collections::hash_map::RandomState;
 
 /// A map a derived index is built into.
@@ -582,7 +589,16 @@ mod tests {
         assert!(seen.iter().copied().eq(0..N));
         let sizes: Vec<usize> = m.shards.iter().map(|s| s.len()).collect();
         let (lo, hi) = (sizes.iter().min().unwrap(), sizes.iter().max().unwrap());
-        assert!(*lo > 870 && *hi < 1_480, "{lo} to {hi}");
+        // A simulation's `Fx` spreads them wider, 845 to 1 451 keys a shard
+        // in every run: a shard is bits 49 to 56 of the hash, bits 17 to 24
+        // of `Fx`'s last product, which hear only the low 25 bits of what it
+        // multiplied. A server's SipHash keeps them within its own bounds.
+        let (least, most) = if cfg!(fennec_sim) {
+            (800, 1_500)
+        } else {
+            (870, 1_480)
+        };
+        assert!(*lo > least && *hi < most, "{lo} to {hi}");
 
         // Removals, updates and keys put back answer as a plain map's, and
         // keys that come and go -- idempotency keys past their time -- leave
@@ -619,5 +635,21 @@ mod tests {
         }
         assert_eq!(m.len(), one.len());
         assert!(m.capacity() < 4 * m.len(), "{} {}", m.capacity(), m.len());
+    }
+
+    /// A server's maps each draw keys of their own, at random; the
+    /// browser's and a simulation's hash with `Fx`, every map and every run
+    /// alike.
+    #[test]
+    fn only_a_server_keys_its_maps_at_random() {
+        use std::hash::BuildHasher;
+        let (a, b) = (Keys::default(), Keys::default());
+        let drawn = a.hash_one("key") != b.hash_one("key");
+        assert_eq!(drawn, cfg!(not(any(target_arch = "wasm32", fennec_sim))));
+        if !drawn {
+            let mut fx = Fx::default();
+            "key".hash(&mut fx);
+            assert_eq!(a.hash_one("key"), fx.finish());
+        }
     }
 }

@@ -477,6 +477,36 @@ jobs:
       # compile it before the weekly drill did.
       - run: cargo clippy -p fennec-http -p fennec-server --features test-clock --all-targets -- -D warnings
 
+      # A simulation's build (`--cfg fennec_sim`, the root Cargo.toml's
+      # `unexpected_cfgs` says what it is), which no other job makes:
+      # fennec-core's seams under it -- the clocks a scheduler hands each
+      # thread (`time::sim`), `never_blocks`, the index maps' Fx hasher --
+      # linted and their tests run; and each crate that ships refusing it at
+      # its root's `compile_error!`. `--keep-going` asks all five, and each
+      # must say so in its own words: a crate that builds, or a failure
+      # before its guard, fails the step; `--color never`, as the workflow's
+      # CARGO_TERM_COLOR paints `error` in escape codes `^error:` would miss.
+      # In a target directory of its own, since a RUSTFLAGS change rebuilds
+      # everything, ring's C among it: 42 s on the runner from nothing.
+      - name: A simulation's build, and every crate that ships refusing it
+        env:
+          RUSTFLAGS: --cfg fennec_sim
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/sim"
+          cargo clippy -p fennec-core --all-targets -- -D warnings
+          cargo test -p fennec-core --lib -- time:: maps::
+          if cargo check --color never --keep-going -p fennec-server -p fennec-shard -p fennec-cli -p fennec-ffi -p fennec-wasm 2> "$RUNNER_TEMP/sim-guard.log"; then
+            echo "a crate that ships built under --cfg fennec_sim"
+            exit 1
+          fi
+          for c in fennec-server fennec-shard fennec-cli fennec-ffi fennec-wasm; do
+            if ! grep "^error: $c is never built with --cfg fennec_sim" "$RUNNER_TEMP/sim-guard.log"; then
+              cat "$RUNNER_TEMP/sim-guard.log"
+              echo "$c is not refused at its guard: it built past it, or failed before it"
+              exit 1
+            fi
+          done
+
       # SQL's joins held to what SQLite answers for the same rows: in the
       # bench crate, where SQLite is, which `make test` leaves out. About
       # 32 s to build and 0.3 s to run, with this job's target cached.

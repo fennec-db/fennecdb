@@ -182,13 +182,34 @@ pub fn parse(text: &str) -> Result<i64> {
 /// it is handed with each statement (`fennec_query`'s last argument,
 /// `Date.now()` in `fennec.js`, through `Database::set_clock`), and only a
 /// statement handed none reaches this.
+///
+/// A simulation's build (`--cfg fennec_sim`) reads the wall clock its
+/// scheduler handed this thread (`sim::set`), where it handed one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn now_ms() -> Result<i64> {
     use std::time::{SystemTime, UNIX_EPOCH};
+    #[cfg(fennec_sim)]
+    if let Some(ms) = sim::wall_ms() {
+        return Ok(ms);
+    }
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(d) => Ok(d.as_millis() as i64),
         Err(e) => Ok(-(e.duration().as_millis() as i64)),
     }
+}
+
+/// Monotonic time, as `Instant::now()` reads it: what a wait or a rate is
+/// measured by. A simulation's build (`--cfg fennec_sim`) reads the
+/// monotonic clock its scheduler handed this thread (`sim::set`), where
+/// it handed one. None on wasm32, where `Instant::now()` panics.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub fn instant() -> std::time::Instant {
+    #[cfg(fennec_sim)]
+    if let Some(at) = sim::instant() {
+        return at;
+    }
+    std::time::Instant::now()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -196,6 +217,70 @@ pub fn now_ms() -> Result<i64> {
     Err(Error::Query(
         "now() is unavailable on this target: the statement was handed no time".into(),
     ))
+}
+
+/// A deterministic simulation's clocks (`--cfg fennec_sim`, which no
+/// release is built with: every crate that ships refuses it). Its scheduler
+/// steps every node of a run on one thread, and before it steps one hands
+/// the thread that node's clocks ([`set`]), which `now_ms` and `instant`
+/// read in place of the system's. Per thread, so a thread the run did not
+/// mean to start reads the system's clock -- and the run's two passes
+/// differ, which the simulation catches -- rather than borrowing a node's.
+#[cfg(fennec_sim)]
+pub mod sim {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        /// The wall clock of the node this thread steps, in epoch
+        /// milliseconds.
+        static WALL: Cell<Option<i64>> = const { Cell::new(None) };
+        /// Its monotonic clock, in milliseconds since the run's start.
+        static MONOTONIC: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    /// The run's start, taken at its first [`set`]: what every node's
+    /// monotonic milliseconds count from. A run is a process of its own.
+    static START: OnceLock<Instant> = OnceLock::new();
+
+    /// Hands this thread the clocks of the node stepped next: its wall
+    /// clock, in epoch milliseconds, and its monotonic one, in milliseconds
+    /// since the run's start. They stand until the next `set` or [`clear`].
+    pub fn set(wall_ms: i64, monotonic_ms: u64) {
+        START.get_or_init(Instant::now);
+        WALL.set(Some(wall_ms));
+        MONOTONIC.set(Some(monotonic_ms));
+    }
+
+    /// Gives this thread back the system's clocks.
+    pub fn clear() {
+        WALL.set(None);
+        MONOTONIC.set(None);
+    }
+
+    /// The wall clock this thread was handed, if one: what `now_ms` reads.
+    pub fn wall_ms() -> Option<i64> {
+        WALL.get()
+    }
+
+    /// The instant this thread's monotonic clock stands at, if it was
+    /// handed one: the run's start plus its milliseconds. What `instant`
+    /// reads.
+    pub fn instant() -> Option<Instant> {
+        let ms = MONOTONIC.get()?;
+        Some(*START.get()? + Duration::from_millis(ms))
+    }
+
+    /// What a blocking wait calls, under the cfg, just before it would wait.
+    /// A simulation runs on one thread, so nothing could end the wait: the
+    /// scheduler's seams keep what it runs off every one, and reaching one
+    /// is a bug of a seam. The panic names the wait (`what`, as
+    /// `"Feed::wait_sent"`) and, by `track_caller`, where it is.
+    #[track_caller]
+    pub fn never_blocks(what: &str) -> ! {
+        panic!("a simulation reached a blocking wait, {what}: nothing on its one thread can end it")
+    }
 }
 
 #[cfg(test)]
@@ -272,5 +357,72 @@ mod tests {
         assert_eq!(parse("1969-12-31T23:59:59.999Z").unwrap(), -1);
         assert_eq!(format_iso(-1), "1969-12-31T23:59:59.999Z");
         assert_eq!(format_pg(0), "1970-01-01 00:00:00+00");
+    }
+
+    /// With no simulation's clock -- any build without the cfg, or a thread
+    /// handed none -- `instant` is the system's, and moves forward.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn instant_moves_forward() {
+        use std::time::{Duration, Instant};
+        let a = instant();
+        let bound = Instant::now() + Duration::from_secs(10);
+        loop {
+            let b = instant();
+            assert!(b >= a);
+            if b > a {
+                break;
+            }
+            assert!(Instant::now() < bound, "instant() stood still for 10 s");
+            std::hint::spin_loop();
+        }
+    }
+
+    /// `now_ms` and `instant` read the clocks the scheduler handed this
+    /// thread, node after node, each standing until it is set again; a
+    /// thread handed none, and this one once they are cleared, read the
+    /// system's.
+    #[cfg(fennec_sim)]
+    #[test]
+    fn a_simulation_reads_the_clocks_it_set() {
+        use std::time::Duration;
+        /// The clocks given back however the test ends: a thread may run
+        /// another test after this one.
+        struct Cleared;
+        impl Drop for Cleared {
+            fn drop(&mut self) {
+                sim::clear();
+            }
+        }
+        let _cleared = Cleared;
+        let system = |ms: i64| ms > parse("2026-01-01").unwrap();
+        let hour = 3_600_000;
+
+        sim::set(1_000_000_000_000, hour);
+        assert_eq!(now_ms().unwrap(), 1_000_000_000_000);
+        let a = instant();
+        assert_eq!(instant(), a);
+        // Another node, its clocks behind the first's.
+        sim::set(-86_400_000, hour - 3_750);
+        assert_eq!(now_ms().unwrap(), -86_400_000);
+        assert_eq!(a - instant(), Duration::from_millis(3_750));
+        sim::set(1_000_000_000_250, hour + 250);
+        assert_eq!(now_ms().unwrap(), 1_000_000_000_250);
+        assert_eq!(instant() - a, Duration::from_millis(250));
+
+        let elsewhere = std::thread::spawn(|| now_ms().unwrap()).join().unwrap();
+        assert!(system(elsewhere), "{elsewhere}");
+        sim::clear();
+        assert!(system(now_ms().unwrap()));
+        // The run's start plus an hour is no system's instant yet.
+        assert!(instant() < a);
+    }
+
+    /// A blocking wait a simulation reaches panics, naming the wait.
+    #[cfg(fennec_sim)]
+    #[test]
+    #[should_panic(expected = "Feed::wait_sent")]
+    fn a_blocking_wait_panics_in_a_simulation() {
+        sim::never_blocks("Feed::wait_sent");
     }
 }
