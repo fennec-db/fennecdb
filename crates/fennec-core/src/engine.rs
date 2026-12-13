@@ -2671,6 +2671,13 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
             let Some(&b) = bytes.get(q) else {
                 return Head::Past;
             };
+            // The tenth byte holds the 64th bit alone, as [`get_uvarint`]
+            // reads it: one above 1, one going on to an eleventh among them,
+            // is no head. Asked of the tenth alone, the loop laid out in
+            // turn by the test past 63 below, as there.
+            if shift == 63 && b > 1 {
+                return Head::No;
+            }
             // Past the byte just read.
             #[allow(clippy::arithmetic_side_effects)]
             {
@@ -2680,26 +2687,13 @@ fn head_at(bytes: &[u8], at: usize, any: bool) -> Head {
             if b & 0x80 == 0 {
                 break;
             }
-            // 56 at most before it: the tenth byte read below.
+            // 63 at most before it: past that the head reads as none.
             #[allow(clippy::arithmetic_side_effects)]
             {
                 shift += 7;
             }
-            // The tenth byte holds the 64th bit alone, as
-            // [`get_uvarint`] reads it: one above 1 is no head. Tested out
-            // of the loop, as there, the bytes before it cost nothing more.
-            if shift == 63 {
-                match bytes.get(q) {
-                    Some(&b) if b <= 1 => n |= u64::from(b) << 63,
-                    Some(_) => return Head::No,
-                    None => return Head::Past,
-                }
-                // Past the byte just read.
-                #[allow(clippy::arithmetic_side_effects)]
-                {
-                    q += 1;
-                }
-                break;
+            if shift > 63 {
+                return Head::No;
             }
         }
         *x = n;
