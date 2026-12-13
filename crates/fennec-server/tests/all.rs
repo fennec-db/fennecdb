@@ -6,6 +6,7 @@
 mod api_dump;
 mod api_golden;
 mod archive_self;
+mod bucket_home;
 mod calls;
 mod compat;
 mod crash;
