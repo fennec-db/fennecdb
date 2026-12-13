@@ -475,6 +475,12 @@ fn late_delete_finds_nothing_needed() {
     // lets go of its slots, its want, end and histories -- never a claim
     // nor a start, which bound what each generation's range holds.
     put_image(&mut w2, &src);
+    // The live generation renewed once: its slot is there to be kept.
+    let renewed = Instant::now();
+    while !m.keys().iter().any(|k| k.starts_with("lease/0000000002/")) {
+        assert!(renewed.elapsed() < BOUND, "no renewal of generation 2");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let before = m.keys();
     let pruned = prune::prune(&line2, 0, now_ms() + 1).unwrap();
     assert!(pruned.slots > 0 && pruned.records > 0, "{pruned:?}");
