@@ -98,6 +98,35 @@ impl Faults {
             clocks: r.per_mille(300),
         }
     }
+
+    /// The liveness phase's: no fault. A message's loss, duplicate, long
+    /// delay, cut and quota refusal are keyed draws made as it goes, so
+    /// dropping the plan's entries alone left them firing until the run
+    /// settled, and liveness was judged under them. A seed's parts and the
+    /// clocks' offsets and drift are the deployment's, not faults, and
+    /// stay. Every field is named, so a fault a change adds is decided
+    /// here.
+    pub fn calm(&self) -> Faults {
+        Faults {
+            request_lost: 0,
+            answer_lost: 0,
+            twice: 0,
+            cut: 0,
+            long_delay: 0,
+            partitions: false,
+            crashes: false,
+            power: false,
+            fsync_fails: 0,
+            drops: false,
+            parts: self.parts,
+            quota: 0,
+            flaps: false,
+            schema: false,
+            restarts: false,
+            swizzle: false,
+            clocks: self.clocks,
+        }
+    }
 }
 
 /// The plan a seed draws: its top-level events, up to `horizon`.
@@ -1514,6 +1543,10 @@ impl World {
                 (true, true) => {
                     e.present = !del;
                     e.title = title;
+                    // A delete acknowledged after a write in doubt is the
+                    // row's end whether or not that write landed; a set
+                    // after a doubtful put is not, the row's being in doubt.
+                    e.doubt &= !del;
                 }
                 (true, false) => e.doubt = true,
                 (false, _) => {}
@@ -1572,6 +1605,8 @@ impl World {
     /// stream caught up, nothing but pumps left to happen.
     pub fn quiesce(&mut self) {
         self.quiescing = true;
+        self.faults = self.faults.calm();
+        let fired = self.draws.fired.len();
         self.q.retain(|e| !matches!(e, Ev::Top(_) | Ev::Heal));
         self.net.heal();
         self.clocks[Node::App as usize].hand(self.q.now);
@@ -1601,6 +1636,18 @@ impl World {
             }
         }
         self.settled_at = self.q.now;
+        // Liveness is judged where no fault fires: one that did is the
+        // harness's bug, and fails the run before its end checks.
+        if let Some(k) = self.draws.fired.get(fired) {
+            let n = self.draws.fired.len() - fired;
+            self.violation(
+                "fault after the faults stopped",
+                format!(
+                    "{n} faults fired in the liveness phase, the first {}",
+                    k.text()
+                ),
+            );
+        }
     }
 
     pub(crate) fn settled(&self) -> bool {
@@ -1659,6 +1706,7 @@ pub fn run(ask: &Ask) -> Outcome {
     }
     plan.until = Some(until);
     plan.entries.retain(|e| e.at <= until);
+    let faults = format!("{:?}", w.faults);
     w.quiesce();
     let verdict = w.check_end().err();
     w.say(Node::App, &format!("verdict {verdict:?}"));
@@ -1680,7 +1728,7 @@ pub fn run(ask: &Ask) -> Outcome {
             "crashes={} writes={} doubts={} documented={} settled_at={}",
             w.crashes, w.app_writes, w.doubts, w.documented, w.settled_at
         ),
-        faults: format!("{:?}", w.faults),
+        faults,
         plan,
         fired: std::mem::take(&mut w.draws.fired),
         slowest: format!("{}:{:.1}ms", w.slowest.1, w.slowest.0),
