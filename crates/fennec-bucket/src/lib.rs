@@ -575,7 +575,7 @@ impl Bucket {
         if !end.tls && !end.loopback && source.tokened() {
             return Err(format!(
                 "{name}: {} is plain HTTP to another machine, and a session token travels in a header: \
-                 name an https:// endpoint, or unset AWS_SESSION_TOKEN",
+                 name an https:// endpoint, or a key pair without AWS_SESSION_TOKEN",
                 end.dial
             ));
         }

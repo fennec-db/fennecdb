@@ -404,7 +404,8 @@ impl Json<'_> {
 
     /// The value the cursor is on passed over: a string, a number, `true`,
     /// `false`, `null`, or an object or array of them nesting no deeper
-    /// than [`NESTED_MOST`], its brackets matched.
+    /// than [`NESTED_MOST`], its brackets matched: no more of JSON's
+    /// grammar is held of what is discarded.
     fn skip(&mut self) -> Result<(), &'static str> {
         let mut open = [0u8; NESTED_MOST];
         let mut depth = 0usize;
