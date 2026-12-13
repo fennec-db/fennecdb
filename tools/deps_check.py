@@ -14,7 +14,10 @@ without its default features takes nothing from outside the workspace. And
 the browser module and the crates beneath it -- fennec-core, fennec-ql,
 fennec-abi, fennec-wasm -- and the native library apps embed, fennec-ffi,
 reach nothing from outside the workspace, and not fennec-tls, with every
-feature of theirs on.
+feature of theirs on. And a crate held to the workspace's crates it names
+(WITHIN) names no other: fennec-bucket, the S3 client an archive writes a
+bucket with, takes fennec-http alone -- its crypto and its dial -- so that
+a binary linking it brings nothing more.
 
 CI's fmt job runs it. `cargo deny` would be a dependency of its own, and
 this is the one question asked."""
@@ -31,6 +34,9 @@ EXEMPT = {
 }
 # Never fennec-tls, nor anything from outside the workspace, by any path.
 CLOSED = ("fennec-core", "fennec-ql", "fennec-abi", "fennec-wasm", "fennec-ffi")
+# The workspace's crates a crate may name as a normal or build dependency,
+# and no others; a dev dependency on itself turns its tests' features on.
+WITHIN = {"fennec-bucket": {"fennec-http"}}
 
 # fennec-tls's whole tree, normal and build edges, as Cargo.lock resolves it
 # for the targets the binaries ship for (TLS_TARGETS), the union of what every
@@ -148,9 +154,20 @@ def check(meta):
     errors = []
     for p in sorted(members.values(), key=lambda p: p["name"]):
         allowed = EXEMPT.get(p["name"], set())
+        within = WITHIN.get(p["name"])
         for d in p["dependencies"]:
             kind = d["kind"] or "normal"
             inside = d["source"] is None and d["name"] in names
+            if within is not None and inside:
+                if kind != "dev" and d["name"] not in within:
+                    errors.append(
+                        f"{p['name']}: {kind} dependency `{d['name']}`: it takes "
+                        f"{', '.join(sorted(within))} alone"
+                    )
+                if kind == "dev" and d["name"] != p["name"]:
+                    errors.append(
+                        f"{p['name']}: dev dependency `{d['name']}`: only itself, for its tests' features"
+                    )
             if inside:
                 if d["name"] == "fennec-tls" and kind == "normal":
                     tls = p["features"].get("tls", [])
@@ -192,6 +209,9 @@ def check(meta):
     for name in EXEMPT:
         if name not in names:
             errors.append(f"{name}: exempt, and not in the workspace")
+    for name in WITHIN:
+        if name not in names:
+            errors.append(f"{name}: held to its dependencies, and not in the workspace")
     return errors
 
 
