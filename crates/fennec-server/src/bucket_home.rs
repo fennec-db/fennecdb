@@ -227,7 +227,7 @@ fn restore_as_reader(b: &BucketTo, url: &str, file: &Path) -> Result<(), Refused
     match restored
         .map_err(|e| Refused(format!("could not restore from {url}: {e}"), Code::Failed))?
     {
-        Some(seq) => say_restored(url, file, seq, began),
+        Some(seq) => say_restored(url, file, seq, began.elapsed()),
         None => fennec_http::log!(
             "{url}: the line holds no image yet; {} starts empty",
             file.display()
@@ -236,9 +236,11 @@ fn restore_as_reader(b: &BucketTo, url: &str, file: &Path) -> Result<(), Refused
     Ok(())
 }
 
-fn say_restored(url: &str, file: &Path, seq: u64, began: Instant) {
+/// The restore's own time, `took`: a wait for the holder between its
+/// halves is not in it.
+fn say_restored(url: &str, file: &Path, seq: u64, took: Duration) {
     let bytes = std::fs::metadata(file).map_or(0, |m| m.len());
-    let secs = began.elapsed().as_secs_f64();
+    let secs = took.as_secs_f64();
     fennec_http::log!(
         "restored {} from {url} at change {seq}: {:.1} MB in {secs:.1} s ({:.1} MB/s)",
         file.display(),
@@ -322,6 +324,7 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
             .map_err(|e| failed(format!("could not restore from {url}: {e}")))?,
         false => None,
     };
+    let mut took = began.elapsed();
     if let Status::Waiting { gen, .. } = fence.status() {
         fence.ask();
         fennec_http::log!("{url}: asked generation {gen}'s holder to hand the line over");
@@ -371,6 +374,7 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
     }
     // A line its holder was still giving its first image when the restore
     // looked holds one now: restored after the claim.
+    let after = Instant::now();
     let restoring = match restoring {
         None if restore_here && !first_image => restore_begun(&line, file, &scratch)
             .map_err(|e| refuse(failed(format!("could not restore from {url}: {e}"))))?,
@@ -380,7 +384,8 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
         Some((a, r)) => {
             let seq = catch_up(&line, &a, r, &scratch, end)
                 .map_err(|e| refuse(failed(format!("could not restore from {url}: {e}"))))?;
-            say_restored(&url, file, seq, began);
+            took += after.elapsed();
+            say_restored(&url, file, seq, took);
         }
         None if missing && !first_image => {
             return Err(refuse(Refused(
