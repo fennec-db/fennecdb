@@ -2,6 +2,9 @@
 //!
 //! A read leaves an expired row out at once (`Database::alive`), so the
 //! sweep is not what makes expiry exact; it is what gives the space back.
+//! Both judge a row's time by its database's clock (`Database::now_ms`:
+//! `set_clock`'s time, else the system's), so a pass never deletes a row a
+//! read still answers.
 //! Once a minute one thread looks at every database the process serves and
 //! deletes, a batch at a time, the rows of each collection whose rows
 //! expire: found under the read lock (`Database::expired`, a range of the
@@ -32,7 +35,7 @@
 use crate::tenants::Fence;
 use fennec_core::prelude::Database;
 use std::sync::{Arc, Mutex, Once, RwLock, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// How often the sweeper looks. A row past its time is out of every read
 /// already; this is how long its bytes stay before they are deleted.
@@ -124,12 +127,6 @@ fn due(watched: &[Watched], now: Instant) -> Vec<Watched> {
         .collect()
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
 /// One sweep of `db`, now: every collection whose rows expire, a batch at
 /// a time until none past its time is left. How many rows it deleted.
 pub fn pass(what: &str, db: &RwLock<Database>) -> usize {
@@ -169,8 +166,18 @@ pub(crate) fn pass_held(
             if fence.is_some_and(Fence::is_frozen) {
                 return total;
             }
-            let now = now_ms() - grace.as_millis() as i64;
-            let ids = match crate::held::read(db).expired(&c, now, BATCH) {
+            // Past its time by its database's clock (`Database::now_ms`),
+            // the one its reads leave the row out by. Read from the
+            // system's while a moved clock -- `test-clock`'s, a
+            // simulation's -- stood behind it, a pass deleted rows those
+            // reads still answered: an idempotency key among them, kept by
+            // that clock, so the resend it held ran again (#843's review).
+            let (now, found) = {
+                let g = crate::held::read(db);
+                let now = g.now_ms().unwrap_or(0) - grace.as_millis() as i64;
+                (now, g.expired(&c, now, BATCH))
+            };
+            let ids = match found {
                 Ok(ids) => ids,
                 Err(e) => {
                     crate::log!("{what}: could not find `{c}`'s expired rows: {e}");
@@ -246,5 +253,39 @@ mod tests {
         assert!(swept(at + SWEEP_EVERY - Duration::from_millis(1)).is_empty());
         assert_eq!(swept(at + SWEEP_EVERY), [at]);
         assert_eq!(swept(at + SWEEP_EVERY * 3 / 2), [at, at + SWEEP_EVERY / 2]);
+    }
+
+    /// A pass judges a row's time by its database's clock, the one a read
+    /// leaves the row out by: set two days behind the system's, a row
+    /// written at the database's time, which a read answers, stays; set two
+    /// days ahead, a row of the system's time, which a read leaves out,
+    /// goes. By the system's clock, the first went and the second stayed.
+    #[test]
+    fn a_pass_judges_a_row_by_its_databases_clock() {
+        use fennec_core::value::Value;
+        const DAY: i64 = 86_400_000;
+        let system = fennec_core::time::now_ms().unwrap();
+        for (shift, at, swept) in [(-2 * DAY, system - 2 * DAY, 0), (2 * DAY, system, 1)] {
+            let db = RwLock::new(Database::new());
+            let count = |db: &RwLock<Database>| {
+                let stmt = fennec_ql::parse_one("get s count").unwrap();
+                let r = db.read().unwrap().query(&stmt, &[]).unwrap();
+                r.rows().unwrap().rows[0].values[0].clone()
+            };
+            {
+                let mut g = db.write().unwrap();
+                g.set_clock(Some(system + shift));
+                for q in [
+                    "create collection s (at timestamp @ttl(1d))".to_string(),
+                    format!("put s {{at: {at}}}"),
+                ] {
+                    g.execute(&fennec_ql::parse_one(&q).unwrap()).unwrap();
+                }
+            }
+            let read = count(&db);
+            assert_eq!(read, Value::Int(1 - swept as i64), "shift {shift}");
+            assert_eq!(pass("test", &db), swept, "shift {shift}");
+            assert_eq!(count(&db), read, "shift {shift}: what a read answers");
+        }
     }
 }

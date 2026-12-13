@@ -223,9 +223,9 @@ so no plan is another; `tests/ttl.rs` and fennec-http's
 `Date.now()` (`db.now`) as `fennec_query`'s last argument, and refused
 without one rather than answered at a time it was not. A server's
 `fennec_http::sweep` looks at every database it serves once a minute and
-deletes what is past its time, a range of the index found under the
-read lock (`Database::expired`) and 1 000 rows deleted under the write
-lock as a block of ordinary deletes (`Database::sweep`, the filter
+deletes what is past its time at that `now`, a range of the index found
+under the read lock (`Database::expired`) and 1 000 rows deleted under the
+write lock as a block of ordinary deletes (`Database::sweep`, the filter
 written there, since a `del` leaves expired rows out): replicas,
 `/_changes`, archives and subscriptions see deletes. A replica, a
 following tenant and the browser never sweep. On a node each batch holds

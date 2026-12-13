@@ -163,6 +163,11 @@ await p;                                               // the server has it
     included.</li>
   <li><b>Writes go one at a time, in order,</b> each under an
     <code>Idempotency-Key</code> it keeps until it is answered.</li>
+  <li><b>The stream brings the server's rows as they are.</b> While a write
+    waits its turn in the queue, a row it changed that the stream brings from
+    the server meanwhile -- another client's change to it, say -- shows the
+    server's value until that write reaches the server and the stream brings
+    the row back changed.</li>
   <li><b>An increment lands from every replica.</b>
     <code>update({ n: inc(1) })</code> is worked out over the replica's row
     at once and sent as the statement, which the server works out again
@@ -216,7 +221,8 @@ the row is in the replica from the start, and nothing needs to await it.</p>
 its writes wait in the queue, and they go in order once the server can be
 reached again. Only a refusal puts a write back. Anything else that keeps the
 server from answering keeps the write, and it goes again until the server
-answers it -- once, whatever the network did meanwhile.</p>
+answers it -- once, whatever the network did meanwhile, for as long as the
+server keeps its key: a day by default (below).</p>
 
 <div class="tbl">
 <table>
@@ -335,7 +341,13 @@ reason for the refusal</a>).</p>
 reached the server, the response never came back -- is sent again under the
 <code>Idempotency-Key</code> it was first sent with, and the server answers it
 as it answered the first time (<a href="http.html#idempotency">Idempotency</a>)
-rather than make the row twice.</p>
+rather than make the row twice. That holds for as long as the server keeps
+the key, <code>--idempotency-ttl</code>: a day unless told otherwise. A
+replica offline longer than that with such a write in its queue sends a key
+the server has let go of, and the write runs again -- a second row, or a
+<code>409</code> on a <code>@unique</code> key, a refusal like any other:
+put back and <code>onRefused</code> told, though the server holds the row
+the first try made.</p>
 
 <p><b>Offline.</b> A write made while the server cannot be reached waits in
 the queue; the page's <code>online</code> event, or
@@ -449,7 +461,8 @@ await paid;                                        // the server ran the write a
     <code>403</code>.</li>
   <li><b>The binding runs once.</b> A write sent again under its
     <code>Idempotency-Key</code> after its answer was lost is answered from the
-    first try: one ledger line arrives, never two.</li>
+    first try, while the server keeps the key: one ledger line arrives, never
+    two.</li>
   <li><b>The server defines it.</b> <code>create statement ... after ...</code>
     on a synced database is refused like every named statement (<a
     href="#limits">Limits</a>).</li>
