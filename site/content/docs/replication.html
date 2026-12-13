@@ -301,11 +301,88 @@ fennec_replica_comparisons_mismatched_total 0</pre>
     copy is compared in turn, a line naming its tenant, its last comparison
     in <code>/t/&lt;tenant&gt;/_replication/status</code>, and the counts
     summed across them as <code>fennec_copies_comparisons_total</code>,
-    <code>_skipped_total</code> and <code>_mismatched_total</code>.</li>
+    <code>_skipped_total</code> and <code>_mismatched_total</code>. To
+    repair one, <a href="#reseed-tenant-copy">re-seed that tenant's copy</a>
+    while the node runs.</li>
   <li><b>A standby router.</b> <code>fennec-shard --replica-of</code>
     compares its directory with its primary router's the same way, with the
     same flag, counters and status
     (<a href="sharding-failover.html#standby-router">A standby router</a>).</li>
+</ul>
+
+<h3 id="reseed-tenant-copy">Re-seeding one tenant's copy on a running node</h3>
+
+<p>A <code>--dir</code> node that follows another
+(<code>--replica-of</code>) keeps one file per tenant, and a copy that
+differs is one tenant's file. Stopping the node and moving files aside, as
+above, would stop every other copy on it too. Drop the one copy through the
+node's admin routes and take it again; the others keep following. The
+<code>--admin-token</code> of the node holding the copy, never its
+primary's:</p>
+
+<pre data-lang="bash"># the line names the tenant
+# tenant `a`: error: this replica differs from its primary http://primary:8080/t/a at change 4: ...
+#   Nothing is repaired: re-seed this replica from its primary
+
+N=http://standby:8082   # the node holding the copy
+P=http://primary:8080   # its primary
+curl -X DELETE $N/_admin/tenants/a                          -H "Authorization: Bearer $ADMIN"  # 204
+curl -X PUT    $N/_admin/tenants/a                          -H "Authorization: Bearer $ADMIN"
+# {"created":"a","lineage":null,"instance":null}
+
+# what the DELETE took along: the copy's webhook secrets and its quota
+curl -s $P/_admin/tenants/a/hook-secrets -H "Authorization: Bearer $PRIMARY_ADMIN" \
+  | curl -X PUT $N/_admin/tenants/a/hook-secrets -H "Authorization: Bearer $ADMIN" -d @-
+curl -s $P/_admin/tenants/a/quota -H "Authorization: Bearer $PRIMARY_ADMIN"   # read "set"
+curl -X PUT $N/_admin/tenants/a/quota -H "Authorization: Bearer $ADMIN" -d '{"rows": 1000}'
+
+# the next comparison, within --replica-compare seconds
+curl -s $N/t/a/_replication/status -H "Authorization: Bearer $REPL"
+# {..., "seq": 5, "compared": {"seq": 5, "at_ms": ..., "result": "equal"}}</pre>
+
+<ul>
+  <li><b>What each call does.</b> The <code>DELETE</code> removes the
+    copy's file; its primary is not touched. The <code>PUT</code> makes an
+    empty tenant, and a <code>PUT</code> over a copy that still exists is
+    <code>409</code>, so the delete comes first. On a node started with
+    <code>--replica-of</code> the <code>PUT</code> is also what makes the
+    copy follow: the empty copy is sent its primary's writes from the first,
+    or an image (<a href="#positions-and-histories">above</a>), and no
+    <code>POST .../follow</code> is needed. The <code>follow</code> is for a
+    node without <code>--replica-of</code>, and it is refused
+    (<code>no tenant `a` on this node</code>) where no <code>PUT</code> made
+    the file first.</li>
+  <li><b>What the delete takes along.</b> A copy's hook secrets and quota
+    are kept beside its file, so the <code>DELETE</code> removes them and
+    the new copy lists none (<code>GET .../hooks</code> answers a
+    <code>null</code> version, <code>GET .../quota</code> an empty
+    <code>set</code>). Where a router places the pair, the call after the
+    <code>PUT</code> is <code>POST /_shard/replicas</code> on it, which
+    copies the hook secrets back from a node holding them; the quota is set
+    again as the primary's lists it. By hand, copy
+    <code>GET .../hook-secrets</code> of the primary's node into
+    <code>PUT .../hook-secrets</code> of this one, and set the quota. A copy
+    left without the secrets that is then promoted
+    answers its tenant's webhooks 401, and no other node holds the
+    secrets.</li>
+  <li><b>A read replica's copy.</b> One a router placed with a
+    <code>lineage</code> or <code>reader</code> guard loses it with its
+    <code>.follows</code> file. Do not re-seed it by hand with
+    <code>follow</code> and <code>{"from": ...}</code>, which records neither
+    and would make the copy promotable; have the router create it
+    again.</li>
+  <li><b>The other copies.</b> Nothing else on the node is closed or
+    paused. In a run with two tenants and a writer on the other's primary,
+    that tenant's copy kept applying through the calls and was compared equal
+    after them.</li>
+  <li><b>While it runs.</b> The tenant has no copy on this node between
+    the <code>DELETE</code> and the new copy's catching up, so a failover in
+    that time has no copy of it to promote. Do it where its primary is
+    healthy and no failover is under way.</li>
+  <li><b>It confirms itself.</b> <code>fennec_copies_comparisons_mismatched_total</code>
+    stops rising and the copy's <code>compared.result</code> reads
+    <code>equal</code> at a change at or past the one that differed. The
+    mismatch lines already logged stay in the log.</li>
 </ul>
 
 <h2 id="read-your-writes">Reading your own writes</h2>
