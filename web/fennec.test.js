@@ -530,6 +530,7 @@ test('the conditional filter pattern', () => {
 // Skipped when `web/fennec.wasm` is missing (`make wasm` produces it).
 
 import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 
 const wasm = await readFile(new URL('./fennec.wasm', import.meta.url)).catch(() => null);
 needs(['web/fennec.wasm', wasm, 'make wasm']);
@@ -1407,39 +1408,76 @@ test('a varint\'s tenth byte holds its 64th bit alone in the module, as natively
 });
 
 // A graph record the module cannot take room for is built again, not a
-// trap (`Arena::try_reserve`): a `bit` field's claiming 2^17 nodes of 2^17
-// dimensions, within the quarter of its bytes `restore_graph` holds a count
-// to, asks 2^17 times 2 049 words for their codes -- 2 GiB and more, past
-// the `isize::MAX` bytes a 32-bit allocator gives -- which `bit_words`
-// refuses before it asks. Reserved, that panicked, and the module trapped
-// with the page's database in it. The allocator's own refusal, a null
-// pointer under `isize::MAX`, is past a test: the module's memory grows to
-// 4 GiB, and a request it gives is kept.
-test('a bit graph no allocator gives room for is built again in the module', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
-  const { Fennec } = await import('./fennec.js');
-  const [dim, count] = [2 ** 17, 2 ** 17];
+// trap (`Arena::try_reserve`). `bit_words` refuses its codes' words twice:
+// past the `isize::MAX` bytes a 32-bit allocator gives, before it asks, and
+// where the allocator gives none, by its null pointer. Reserved, either
+// panicked, and the module trapped with the page's database in it.
+//
+// The image: a `vector<2^17> @hnsw(..., quant=bit)` field holding the
+// three documents `bitVector` gives, ending in a graph record of the field
+// claiming `count` nodes, as version 4 lays one out -- its name, the
+// version, the dimension, cosine (0), m, ef_construction, ef_search, f32s
+// (0), signs from a centre (3), one centre of zeros; the count, node 0 the
+// entry, level 0 the top; and each node its document, live (0), one level,
+// no links. Each node's codes are 2 049 words.
+const bitDim = 2 ** 17;
+const bitVector = (i) => Float32Array.from({ length: bitDim }, (_, j) => (j === i ? 1 : 0));
+const bitGraphImage = async (Fennec, count) => {
   const db = await Fennec.open(wasm);
-  db.run(`create collection c (n int, e vector<${dim}> @hnsw(cosine, m=4, ef_construction=16, ef_search=16, quant=bit))`);
-  const vs = [0, 1, 2].map((i) => Float32Array.from({ length: dim }, (_, j) => (j === i ? 1 : 0)));
-  await db.from('c').insert(vs.map((e, n) => ({ n, e })));
-  // The field's graph as version 4 writes one: its name, the version, the
-  // dimension, cosine (0), m, ef_construction, ef_search, f32s (0), signs
-  // from a centre (3), one centre of zeros; the count, node 0 the entry,
-  // level 0 the top; and each node its document, live (0), one level, no
-  // links.
+  db.run(`create collection c (n int, e vector<${bitDim}> @hnsw(cosine, m=4, ef_construction=16, ef_search=16, quant=bit))`);
+  await db.from('c').insert([0, 1, 2].map((n) => ({ n, e: bitVector(n) })));
   const nodes = [];
   for (let doc = 1; doc <= count; doc++) nodes.push(...varint(doc), 0, 1, 0);
   const graph = Buffer.concat([
-    Buffer.from([...varint(1), 0x65, 4, ...varint(dim), 0, 4, 16, 16, 0, 3, 1]),
-    Buffer.alloc(dim * 4),
+    Buffer.from([...varint(1), 0x65, 4, ...varint(bitDim), 0, 4, 16, 16, 0, 3, 1]),
+    Buffer.alloc(bitDim * 4),
     Buffer.from([...varint(count), 1, 0, ...nodes]),
   ]);
+  // Within the quarter of its bytes `restore_graph` holds a count to.
   assert.ok(count <= nodes.length / 4, 'the count within the bytes a node needs');
+  return Buffer.concat([Buffer.from(db.snapshot()), checkedRecord(4, 1, graph)]);
+};
+
+// 2^17 nodes ask 2^17 x 2 049 words, 2 148 532 224 bytes: past
+// `isize::MAX`, refused at `Layout::array`.
+test('a bit graph no allocator gives room for is built again in the module', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
   const back = await Fennec.open(wasm);
-  back.load(new Uint8Array(Buffer.concat([Buffer.from(db.snapshot()), checkedRecord(4, 1, graph)])));
-  for (const [i, v] of vs.entries()) {
-    assert.deepEqual(back.rows('get c select n near e $1 limit 1', [v]).map((r) => r.n), [i]);
+  back.load(new Uint8Array(await bitGraphImage(Fennec, 2 ** 17)));
+  for (const i of [0, 1, 2]) {
+    assert.deepEqual(back.rows('get c select n near e $1 limit 1', [bitVector(i)]).map((r) => r.n), [i]);
   }
+});
+
+// 2^16 nodes ask 1 074 266 112 bytes, under `isize::MAX`: `Layout::array`
+// takes them, and the allocator refuses them only where the memory cannot
+// grow so far. The module declares no maximum, so a page's memory is
+// capped by its browser alone; Node caps it for a whole process
+// (`--wasm-max-mem-pages`), so the load runs in a process of its own,
+// capped at 8 192 pages (512 MiB), the image over its stdin. The child
+// shows the cap taken -- a memory grown past it is refused -- or the test
+// would pass with the request given.
+test('a bit graph its memory cannot hold is built again in the module', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const image = await bitGraphImage(Fennec, 2 ** 16);
+  const child = `
+    import { readFileSync } from 'node:fs';
+    import { Fennec } from ${JSON.stringify(new URL('./fennec.js', import.meta.url).href)};
+    let capped = false;
+    try { new WebAssembly.Memory({ initial: 0 }).grow(8193); } catch { capped = true; }
+    const db = await Fennec.open(readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)})));
+    db.load(new Uint8Array(readFileSync(0)));
+    const v = (i) => Float32Array.from({ length: ${bitDim} }, (_, j) => (j === i ? 1 : 0));
+    const near = [0, 1, 2].map((i) => db.rows('get c select n near e $1 limit 1', [v(i)]).map((r) => r.n));
+    process.stdout.write(JSON.stringify({ capped, near }));
+  `;
+  const run = spawnSync(process.execPath, ['--wasm-max-mem-pages=8192', '--input-type=module', '-e', child], {
+    input: image,
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
+  assert.equal(run.status, 0, run.stderr || `the child ended by ${run.signal}`);
+  assert.deepEqual(JSON.parse(run.stdout), { capped: true, near: [[0], [1], [2]] });
 });
 
 test('end to end on wasm',{ skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
