@@ -34,8 +34,8 @@ beside it (`Asking::alone`), never on the writes' stream. Without the flag
 none of it runs: no feed is opened for it, no thread, no pair. A directory
 archive fences nothing; one that cannot go on stops the server through the
 one shutdown, which first flushes the database, waits for the archive to
-hold it, then cuts its streams, its session syncing however it ends. The
-file takes a history of its own (`settle_history`), or each stream after
+hold it, then cuts its streams, its session syncing however it ends and a
+failed sync ending it, never tried again (`Unsynced`). The file takes a history of its own (`settle_history`), or each stream after
 the first is an image the archive refuses.
 
 ### Integrations and deploy

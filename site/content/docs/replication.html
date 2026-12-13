@@ -799,11 +799,13 @@ fennec restore /backups/sealed before.fennec --to-change 41873 --key-file archiv
     <code>FENNEC_KEY_FILE</code> names; <code>fennec restore
     --key-file</code> opens it (<a href="#sealed">Sealed archives and
     backups</a>).</li>
-  <li><b>A write is answered whatever the archive does.</b> An archive disk
-    that is full or gone is said in the log and tried again; nothing is
-    refused for it. An archive the server cannot go on with — another
-    database's line in the directory, a key that opens none of it — stops
-    the server (exit 1) through its shutdown.</li>
+  <li><b>A write is answered whatever the archive does.</b> A write the
+    archive's disk refuses, full or gone, is said in the log and tried
+    again; nothing is refused for it. An archive the server cannot go on
+    with — another database's line in the directory, a key that opens none
+    of it, a sync of its segment the disk failed, which no sync after it
+    can be trusted over — stops the server (exit 1) through its
+    shutdown.</li>
   <li><b>At a shutdown</b> (<code>SIGTERM</code>, Ctrl+C, the end of stdin
     under <code>--exit-on-stdin-close</code>) the server puts its last
     writes on disk, waits up to four seconds for the archive to take them,

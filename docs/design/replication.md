@@ -2917,7 +2917,16 @@ caller with `Upstream::open`: `fennec archive` runs the same code, its
 files the same, read by the same `fennec restore`, `verify` and `prune`. A
 session syncs what it took however it ends -- a stop, a cut, a record
 refused -- where it synced only at a stop before; a stop's own cut is said
-as nothing (`follow_loop`).
+as nothing (`follow_loop`). A sync of its segment that fails is never tried
+again, at a stop or not (`Unsynced`), as the database's own is not
+(`Database::fail`): a failed fsync may let go of the pages it was to write
+-- Linux marks them clean -- and one after it succeed over their loss, so a
+session going on from the file would count as archived writes its disk does
+not hold. It is what the session says over whatever ended the stream
+(`ended`): `took.and(synced)` said the stream's end instead, and a stop's
+then logged `synced` and exited 0 over it
+(`a_failed_sync_ends_the_follow_at_a_stop_too`, its two mutations).
+`fennec archive` exits 1 on it, where it connected again.
 
 *Images.* `Own` takes images of the live database beside the writes'
 stream, each pinned as a replica's is (`Database::pin_image`) and sent on a
@@ -2956,7 +2965,9 @@ and started again stopped, exit 1
 the database flushed as the syncer flushes, the fsync after the lock, so the
 stream sends what it holds; the archive waited for until it holds that
 change, up to `CATCH_UP` (4 s) from the shutdown's start, as the mirror's
-wait counts; its stop flag set and every stream it reads cut, both its
+wait counts, and after the mirror's own, started first so that a batch it
+lands as its follower stops is in the change waited for; its stop flag set
+and every stream it reads cut, both its
 ends, the server's first (`Cuts`: a stream opened as they are cut sees the
 flag under the same lock and is cut as it opens). The server's end is what
 ends the read: on Windows a read waiting on a socket goes on waiting when
@@ -2964,7 +2975,7 @@ that socket is shut, so with the archive's end cut alone CI's `windows
 (server)` job saw the thread outlive the shutdown's wait and a cut stream
 read on; the server's end shut alone passes every test on macOS. Its thread waited for up to `STOP_WAIT` (1 s) as its session
 syncs the segment, which the log says (`archive <dir>: stopped at change N,
-synced`). Under `--sync 60000` nothing reaches the disk before the
+synced`) once the thread ended `Ok`, `Ending` saying its error otherwise. Under `--sync 60000` nothing reaches the disk before the
 shutdown, so nothing reaches the archive before it either:
 `the_last_writes_are_archived_in_the_one_shutdown` restores every row from
 an archive that took them all there, and restores none with the flush or
@@ -2976,7 +2987,7 @@ image.
 the archive does, and an error is said and the stream made again with the
 archiver's backoff. An archive the thread cannot go on with (`InvalidData`:
 another line in the directory, a sealed one opened plain or with another
-key) or a panic stops the server, exit 1, through the one shutdown
+key), a sync of its segment that failed, or a panic stops the server, exit 1, through the one shutdown
 (`Ending`, as the mirror's): a server answering with an archive that no
 longer moves would say so once, in its log.
 

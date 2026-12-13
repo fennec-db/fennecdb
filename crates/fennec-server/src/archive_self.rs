@@ -189,7 +189,7 @@ pub fn start(to: ArchiveTo, db: Arc<RwLock<Database>>, feed: Arc<Feed>) -> io::R
         open: Mutex::new(Vec::new()),
         stop: AtomicBool::new(false),
     });
-    let (done, stopped) = mpsc::channel::<()>();
+    let (done, stopped) = mpsc::channel::<bool>();
     {
         let (own, cuts, db, shown) = (
             Arc::clone(&own),
@@ -226,7 +226,7 @@ fn stop_archive(
     db: &RwLock<Database>,
     own: &Own,
     cuts: &Cuts,
-    stopped: &mpsc::Receiver<()>,
+    stopped: &mpsc::Receiver<bool>,
     dir: &str,
     began: Instant,
 ) {
@@ -273,7 +273,10 @@ fn stop_archive(
             "archive {dir}: still writing at change {} as the server exits",
             own.at()
         ),
-        _ => fennec_http::log!("archive {dir}: stopped at change {}, synced", own.at()),
+        Ok(true) => fennec_http::log!("archive {dir}: stopped at change {}, synced", own.at()),
+        // Its error -- a last sync that failed among them -- said by
+        // `Ending`, which exits 1.
+        Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
     }
 }
 
@@ -282,7 +285,8 @@ fn stop_archive(
 /// panic -- stops the server, exit code 1.
 struct Ending {
     dir: String,
-    done: Option<mpsc::Sender<()>>,
+    /// Told whether it ended `Ok`: only then did its last session sync.
+    done: Option<mpsc::Sender<bool>>,
     ended: Option<io::Result<()>>,
 }
 
@@ -300,7 +304,7 @@ impl Drop for Ending {
             None => fennec_http::log!("archive {}: stopped: its thread panicked", self.dir),
         }
         if let Some(done) = self.done.take() {
-            let _ = done.send(());
+            let _ = done.send(!failed);
         }
         if failed {
             crate::durability::request_shutdown();

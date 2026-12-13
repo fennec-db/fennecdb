@@ -312,6 +312,44 @@ fn corrupt(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
+/// A sync of the segment a stream's writes go into that failed. Never tried
+/// again, as the database's own is not (`Database::fail`): a failed fsync
+/// may have let go of the pages it was to write -- Linux marks them clean --
+/// and a sync after it succeed over their loss, so a session going on from
+/// the file would count as archived writes its disk does not hold. It ends
+/// the follow whatever else ended the stream, a stop's cut among them
+/// ([`Archive::follow_on`]).
+#[derive(Debug)]
+struct Unsynced(io::Error);
+
+impl std::fmt::Display for Unsynced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the archive's segment could not be synced: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unsynced {}
+
+/// `e`, a failed sync of a session's segment, marked [`Unsynced`].
+fn unsynced(e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), Unsynced(e))
+}
+
+fn is_unsynced(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<Unsynced>())
+}
+
+/// What a session says once it synced what it took: the sync's failure over
+/// whatever ended its stream. A stop's cut, a dropped connection or a record
+/// refused is mended by the next session; writes the disk may not hold are
+/// not, and said as the stream's end they were connected again from.
+fn ended(took: io::Result<()>, synced: io::Result<()>) -> io::Result<()> {
+    match synced {
+        Ok(()) => took,
+        Err(e) => Err(unsynced(e)),
+    }
+}
+
 /// A file of the other kind than the archive: a sealed one with no key, or
 /// a plain one where the archive is sealed.
 /// A restore's refusal of a write between its image and its stop that no
@@ -1727,25 +1765,29 @@ impl Archive {
             if let Some(own) = own {
                 s.spawn(|| self.images_beside(open, own, stop, &ended, report));
             }
-            let followed = self.follow_loop(open, own, stop, report);
+            let session = || self.session(open, own, stop, report);
+            let followed = Self::follow_loop(stop, report, session);
             ended.store(true, Ordering::SeqCst);
             followed
         })
     }
 
-    /// The writes' streams, one after another until `stop` is set.
+    /// The writes' streams, one `session` after another until `stop` is
+    /// set.
     fn follow_loop(
-        &self,
-        open: &(dyn Fn(Asking) -> io::Result<Receiver> + Sync),
-        own: Option<&Own>,
         stop: &AtomicBool,
         report: &(dyn Fn(&str) + Sync),
+        mut session: impl FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
         let mut pause = Duration::from_millis(100);
         while !stop.load(Ordering::SeqCst) {
-            match self.session(open, own, stop, report) {
+            match session() {
                 Ok(()) => pause = Duration::from_millis(100),
-                Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+                // Never tried again, at a stop or not: an archive it cannot
+                // go on with, and a sync that failed ([`Unsynced`]).
+                Err(e) if e.kind() == io::ErrorKind::InvalidData || is_unsynced(&e) => {
+                    return Err(e)
+                }
                 // The stop's own cut of the stream (a server's shutdown):
                 // nothing to say, and nothing to connect again to.
                 Err(_) if stop.load(Ordering::SeqCst) => break,
@@ -1830,8 +1872,7 @@ impl Archive {
         // server's shutdown cuts its own stream once the archive holds what
         // it synced last, and exits.
         let took = self.take_all(&mut w, &mut rx, own, stop, report);
-        let synced = w.sync();
-        took.and(synced)
+        ended(took, w.sync())
     }
 
     /// The stream's writes into the archive until `stop` is set or the
@@ -1867,7 +1908,7 @@ impl Archive {
                         own.took(w, records.len());
                     }
                 }
-                Message::Alive { .. } => w.sync()?,
+                Message::Alive { .. } => w.sync().map_err(unsynced)?,
                 Message::End(why) => return Err(io::Error::other(why)),
                 _ => return Err(io::Error::other("the primary sent a message it should not")),
             }
@@ -2110,7 +2151,7 @@ impl Archive {
                 let path = self.image_path(seq, time);
                 self.put_with(&path, Role::Image, seq, time, image)?;
                 if let Some(s) = &mut w.segment {
-                    s.sync()?;
+                    s.sync().map_err(unsynced)?;
                 }
                 w.segment = None;
                 w.at = seq;
@@ -2280,7 +2321,7 @@ impl Archive {
                 Some(s) if s.next == seq && s.len < SEGMENT && !rolled => s,
                 _ => {
                     if let Some(s) = &mut w.segment {
-                        s.park()?;
+                        s.park().map_err(unsynced)?;
                     }
                     // A line's first segment of this version follows an
                     // image of this version of the change before it.
@@ -2366,7 +2407,7 @@ impl Archive {
             // The batch's writes a frame, whole records in it.
             s.flush_by(frame)?;
             if s.synced.elapsed() >= SYNC_EVERY {
-                s.sync()?;
+                s.sync().map_err(unsynced)?;
             }
         }
         Ok(())
@@ -3522,6 +3563,59 @@ fn names_synced(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's failed sync is what it says, whatever ended its stream,
+    /// and it ends the follow, a stop's too, where a cut stream is said as
+    /// nothing. Mutations: `took.and(synced)` in `ended` says the cut, and
+    /// the follow, stopped, ends `Ok` (`--archive-to`'s log said `synced`);
+    /// `is_unsynced` out of `follow_loop` ends it `Ok` at a stop and opens a
+    /// second session over the file off one.
+    #[test]
+    fn a_failed_sync_ends_the_follow_at_a_stop_too() {
+        let failed = || io::Error::other("Input/output error");
+        let cut = || io::Error::from(io::ErrorKind::UnexpectedEof);
+        let e = ended(Err(cut()), Err(failed())).unwrap_err();
+        assert!(is_unsynced(&e), "{e}");
+        assert!(e.to_string().contains("could not be synced"), "{e}");
+        assert!(is_unsynced(&ended(Ok(()), Err(failed())).unwrap_err()));
+        assert!(!is_unsynced(&ended(Err(cut()), Ok(())).unwrap_err()));
+
+        let said = Mutex::new(Vec::<String>::new());
+        let report = |line: &str| said.lock().unwrap().push(line.to_string());
+        let stop = AtomicBool::new(false);
+        for stopping in [true, false] {
+            stop.store(false, Ordering::SeqCst);
+            let mut sessions = 0;
+            let followed = Archive::follow_loop(&stop, &report, || {
+                sessions += 1;
+                // The stop's cut, or a second session: the last there is.
+                if stopping || sessions > 1 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                ended(Err(cut()), Err(failed()))
+            });
+            assert!(followed.is_err_and(|e| is_unsynced(&e)), "{stopping}");
+            assert_eq!(sessions, 1, "{stopping}");
+        }
+        assert!(said.lock().unwrap().is_empty());
+
+        // A cut alone: said as nothing at a stop, connected again from off
+        // one.
+        for stopping in [true, false] {
+            stop.store(false, Ordering::SeqCst);
+            let mut sessions = 0;
+            let followed = Archive::follow_loop(&stop, &report, || {
+                sessions += 1;
+                if stopping || sessions > 1 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                ended(Err(cut()), Ok(()))
+            });
+            assert!(followed.is_ok(), "{stopping}");
+            assert_eq!(sessions, if stopping { 1 } else { 2 });
+        }
+        assert_eq!(said.lock().unwrap().len(), 1);
+    }
 
     /// A round's file is named by its end, never by a name a file left
     /// stays under; every round's, this one's and the one name before,
