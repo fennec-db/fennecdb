@@ -752,6 +752,66 @@ the archiver's machine leaves an archive a restore reads to its last
 synced write.</p>
 </details>
 
+<h3 id="archive-to">The server archives itself</h3>
+
+<p>A server given <code>--archive-to &lt;dir&gt;</code> archives its own
+file into that directory: the archive above, which <code>fennec
+restore</code>, <code>verify</code> and <code>prune</code> read as they read
+any. It needs no second process, no replication token and no connection of
+its own. A thread of the server follows the stream a replica gets, over a
+pair of loopback sockets the server makes and closes the listener of at
+once. Put the directory on another disk than the file.</p>
+
+<pre data-lang="bash"># every write of data.fennec archived into /backups/archive as it reaches the disk
+fennec-server --file data.fennec --archive-to /backups/archive
+
+# or: an image at least every 6 hours, what no restore to the last week needs
+# let go of, and every file sealed with a key `fennec key` made -- into a
+# directory of its own, since an archive is sealed or it is not
+fennec key archive.key
+fennec-server --file data.fennec --archive-to /backups/sealed \
+  --archive-image-every 6h --archive-keep 7d --archive-key-file archive.key
+
+# the database as it stood just before the mistake
+fennec restore /backups/sealed before.fennec --to-change 41873 --key-file archive.key
+</pre>
+
+<ul>
+  <li><b>What is archived</b> is what reaches the file's disk, as a replica
+    is sent it: under <code>--sync 250</code> a write is in the archive
+    within about 250 ms and a loopback copy; under <code>--sync
+    always</code> a write is answered once the archive's stream has sent it
+    too, a second at most, as for a replica. <code>--sync off</code> is
+    refused, and so is <code>--dir</code>: a node's tenants are archived by
+    <code>fennec archive --tenants</code> (<a href="#node-archive">below</a>).</li>
+  <li><b>Images</b> of the live database, each pinned as a replica's is and
+    taken on a stream of its own while the writes go on: the first as the
+    archive begins, then one once the writes since the last outweigh it (a
+    mebibyte at least), and one every <code>--archive-image-every</code>
+    (24 hours unless given) once a write came after the last. A restore
+    replays at most that much.</li>
+  <li><b><code>--archive-keep &lt;7d&gt;</code></b> lets go of what no
+    restore within it needs, after each image and every ten minutes, as
+    <code>fennec archive --keep</code> does. Without it everything is
+    kept.</li>
+  <li><b>Sealed</b> with <code>--archive-key-file</code>, or the file
+    <code>FENNEC_KEY_FILE</code> names; <code>fennec restore
+    --key-file</code> opens it (<a href="#sealed">Sealed archives and
+    backups</a>).</li>
+  <li><b>A write is answered whatever the archive does.</b> An archive disk
+    that is full or gone is said in the log and tried again; nothing is
+    refused for it. An archive the server cannot go on with — another
+    database's line in the directory, a key that opens none of it — stops
+    the server (exit 1) through its shutdown.</li>
+  <li><b>At a shutdown</b> (<code>SIGTERM</code>, Ctrl+C, the end of stdin
+    under <code>--exit-on-stdin-close</code>) the server puts its last
+    writes on disk, waits up to four seconds for the archive to take them,
+    and stops it with its last segment synced, which its log says:
+    <code>archive /backups/sealed: stopped at change 41890, synced</code>.
+    Killed instead, its next start sends the archive the writes it lacks,
+    read from the file.</li>
+</ul>
+
 <h2 id="node-archive">Archiving every tenant of a node</h2>
 
 <p>A node of tenants (<a href="/docs/sharding-reference#the-node-fennec-server-dir"><code>fennec-server --dir</code></a>)
@@ -1227,6 +1287,8 @@ lag as 2.8.</p>
 <tr><td><code>--promote</code></td><td>opens a replica's file to take writes, forking its history</td></tr>
 <tr><td><code>--replication-buffer &lt;MiB&gt;</code></td><td>writes kept for replicas that fall behind, and for <code>/_changes</code>; default 64</td></tr>
 <tr><td><code>--cdc</code></td><td>keeps the writes for <a href="/docs/http-reference#changes"><code>GET /_changes</code></a> with no replica fed; on already with <code>--replication-token</code></td></tr>
+<tr><td><code>--archive-to &lt;dir&gt;</code></td><td>archives the file's own writes into that directory, with no token (<a href="#archive-to">The server archives itself</a>); needs <code>--file</code>, refuses <code>--sync off</code></td></tr>
+<tr><td><code>--archive-image-every &lt;dur&gt;</code>, <code>--archive-keep &lt;dur&gt;</code>, <code>--archive-key-file &lt;path&gt;</code></td><td>its images' longest period (default <code>24h</code>), what it lets go of (default: nothing) and its key (also <code>FENNEC_KEY_FILE</code>)</td></tr>
 </tbody>
 </table>
 </div>
