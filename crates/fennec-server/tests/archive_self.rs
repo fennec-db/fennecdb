@@ -373,11 +373,14 @@ impl Streams {
 
     /// Cuts the writes' stream the archive reads now: both its ends, as
     /// the shutdown's `Cuts` does -- on Windows a read waiting on the
-    /// archive's end alone goes on waiting when that end is shut.
+    /// archive's end alone goes on waiting when that end is shut. Neither
+    /// shutdown's answer is read, as `Cuts` reads none: on macOS the
+    /// second can find the pair torn down by the first (`ENOTCONN`), which
+    /// failed CI's `test (macos-latest)` and 4 of 80 runs on a Mac.
     fn cut(&self) {
         if let Some((ours, theirs)) = self.writes.lock().unwrap().take() {
             let _ = theirs.shutdown(Shutdown::Both);
-            ours.shutdown(Shutdown::Both).unwrap();
+            let _ = ours.shutdown(Shutdown::Both);
         }
     }
 }
