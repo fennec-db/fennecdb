@@ -41,7 +41,8 @@ allow, never a loop's or a function's, or checked into the reader's
 refusal, never saturated or wrapped where a wrap is wrong data; a new
 parser takes the deny. A length or count it reads is read whole into a
 `usize` (`codec::len_at!`, `codec::saturated`), never `as usize`, which a
-32-bit build cuts, and a varint's tenth byte holds its 64th bit alone.
+32-bit build cuts (`web/fennec.test.js` runs that arm in the module), and
+a varint's tenth byte holds its 64th bit alone.
 
 **[Every `unsafe` block says why it is sound.](../docs/design/conventions.md#unsafe-code)**
 A `// SAFETY:` comment above each `unsafe` block and `unsafe impl`, or above

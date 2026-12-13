@@ -1756,25 +1756,42 @@ wasm32-wasip1 and run under node's WASI, the codec's readers read a text of
 half-precision one of 2^32 + 1 as one, a list and an object of 2^32 + 1
 items as one, a key past them as skipped and a sparse vector's entries as
 one -- values a 64-bit build refuses -- and refuse each now (a scratch
-program, not kept: no 32-bit test runs in CI, and fennec-core's tests do
-not build for wasm32). The browser module (`cargo build -p fennec-wasm
---target wasm32-unknown-unknown --profile wasm`, measured as `make
-size-report` measures it) is 878 301 bytes against the base's 878 223, +78,
-`gzip -9` +239 and `brotli -q 11` +347: the varints' tests 97 bytes
-(`get_uvarint` +47, `head_at` +29, the chunks' reader +21), where the
-module, its loops kept loops, asks the tenth's test of every byte; the casts
-21 fewer, each site's call of `get_usize` shorter than its call of
-`get_uvarint` and the cast after it (`decode_at` and `skip_at` -21,
-`Schema::decode` -20), but for a `Result<usize>`'s `ok`, the graph record's,
-+51; the writer's attributes and the lexer's bound none.
+program, not kept). fennec-core's tests do not build for wasm32, so the
+module's own test runs the macro's 32-bit arm (`web/fennec.test.js`, *a
+length past 2^32 read off the bytes is refused in the module*): a checked
+record appended to the module's image, its text claiming 2^32 + 3 bytes
+with three there, or its frame 2^32 + 9 with nine, is refused, where the
+arm turned back to `as usize` answered `"abc"` and the nine bytes. The
+`ok` arm, a graph record's, no test sees there: a record refused is a graph
+built again, which answers as the restored one did. A graph record's
+entry, a node's place plus one cut by `as u32` -- not a `usize`, so not
+in the survey -- read 2^32 + 1 as node 0 in every build, the graph restored
+around an entry its record never named; refused since
+(`a_graph_record_s_entry_past_a_u32_is_refused`), once an open. The
+browser module (`cargo build -p fennec-wasm --target wasm32-unknown-unknown
+--profile wasm`, measured as `site/build.py` measures it) is 878 315 bytes
+against the base's 878 223, +92, `gzip -9` +237 and `brotli -q 11` +122
+(+347 before the entry's refusal, 14 bytes: brotli moves a few hundred with
+the layout alone): the varints' tests 97 bytes (`get_uvarint` +47,
+`head_at` +29, the chunks' reader +21), where the module, its loops kept
+loops, asks the tenth's test of every byte; the casts 21 fewer, each site's
+call of `get_usize` shorter than its call of `get_uvarint` and the cast
+after it (`decode_at` and `skip_at` -21, `Schema::decode` -20), but for a
+`Result<usize>`'s `ok`, the graph record's, +51; the writer's attributes
+and the lexer's bound none. That passed the module's gzip budget, which had
+57 bytes of room, and its brotli's: `tools/size-budgets.json` took the
+figures measured before the entry's refusal (gzip 364 616, brotli 301 483),
+each budget 0.75% above.
 
 A list kept as written counted into its slot's halves is refused past
 8 GiB where the lexer reads a `put` or an `insert` with its lists kept
 (`lexer::KEPT_TEXT`, `tokenize_kept`), naming the bound, as a limit is: a
 number and what parts it from the next take a byte each at least and a
 list's brackets two, so neither 2^32 numbers in a list nor 2^32 + 1 lists
-fit in 8 GiB. No body a server takes comes near it unless `--max-body`
-raises it that far; the limits page names it, held to the constant and to
+fit in 8 GiB. A server alone keeps a text's lists (`parse_one_listing`,
+past 1 KiB); the native library, the module and the shell parse one with
+none kept, and no count to carry. No body a server takes comes near it
+unless `--max-body` raises it that far; the limits page names it, held to the constant and to
 `a_put_s_text_is_counted_to_8_gib_and_refused_past`, which drives it where
 it is decided, at 8 GiB and a byte past (no test makes a text of 8 GiB).
 It costs a `put`'s text a compare: fennec-ql's release assembly differs
