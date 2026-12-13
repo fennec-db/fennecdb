@@ -27,8 +27,8 @@ does.
 **[The server archives itself over a socket pair, the stream a replica gets.](../../docs/design/replication.md#the-server-archives-itself)**
 `--archive-to <dir>` (`archive_self`) runs `fennec archive`'s own loop and
 files (`Archive::follow_on`) on a thread, reading `replication::serve_self`
--- `stream`'s body, no token or listener, never listed nor ended by
-`conn::ending` -- over a loopback pair whose accepted end is held to the
+-- `stream`'s body, no token or listener, never listed, ended by
+`conn::ending` nor waited for by a durable write -- over a loopback pair whose accepted end is held to the
 connecting one's address (`pair`); an image is pinned on a pair of its own
 beside it (`Asking::alone`), never on the writes' stream. Without the flag
 none of it runs: no feed is opened for it, no thread, no pair. A directory
