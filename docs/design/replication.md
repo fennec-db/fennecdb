@@ -3229,7 +3229,8 @@ renews for ten leases and a prune runs beside: every take meets 412, no
 live slot deleted; a candidate taking at once, a live generation's slots
 let go), `holder_cut_off_stops_writing` (the lease's end not held),
 `late_put_of_an_ended_generation_is_passed_over` (a generation read past
-the next start; a rollup crossing it kept), `late_delete_finds_nothing_needed`
+the next start; a rollup crossing it kept; an earlier generation's uploads
+in progress kept), `late_delete_finds_nothing_needed`
 (a claim or a `.start` deleted by prune), `lag_closes_the_fence` (the lag
 bound ignored), `start_is_the_lines_end` (the line's end not the claim's
 reading; a write timed before the line's latest), `handed_over_takes_back`
@@ -3238,8 +3239,13 @@ ending nothing), `restore_reads_rollups` (a day of one-second segments
 restored from 143 rollups and the segments after them; rollups passed
 over), `hostile_bucket` (an object not held to its range or its size), and
 `an_image_sent_again_takes_a_key_of_its_own` (an image resent under its
-key; a large segment not judged by its bytes). The transitions are pure,
-tested inline with moments made from milliseconds (`fence::tests`).
+key; a large segment not judged by its bytes), and
+`a_restore_goes_on_with_the_segments_put_since` (a gap gone on past;
+objects kept once applied). The transitions are pure, tested inline with
+moments made from milliseconds (`fence::tests`). Under load -- `docker
+run --cpus=3` beside three busy loops -- the whole suite passed twenty runs
+of twenty, once `late_delete_finds_nothing_needed` waited for the live
+generation's first renewal before its prune rather than assuming it.
 
 ## Change data capture
 
