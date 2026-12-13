@@ -1,5 +1,5 @@
 //! A replica's half of comparing itself with its primary at one change
-//! (`fennec-server`'s `compare`, `docs/design/replication.md`, *A replica
+//! ([`super::compare`], `docs/design/replication.md`, *A replica
 //! compares itself*): its primary's digest asked at `/_replication/digest`
 //! with the replication token, the copy pinned at exactly the change that
 //! answer's head names before the primary walks -- by the follower, the
@@ -46,7 +46,7 @@ pub(crate) struct Standing {
     /// Set once the primary answered no digest: it is asked no more.
     unasked: AtomicBool,
     /// Whether the copy is compared at all: its counts shown only then, a
-    /// router's directory replica, which none compares, showing none.
+    /// replica told `--replica-compare 0` showing none.
     on: AtomicBool,
 }
 
