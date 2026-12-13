@@ -454,6 +454,12 @@ struct Table {
 /// number a shorter one writes. Tested in the loop, a compare a byte of a
 /// chunk, once a chunk: read after a loop of the nine bytes before it, the
 /// compiler laid the nine out in turn, 137 instructions more natively.
+///
+/// The chunks' reader -- this, [`Table::parse`] and the lookups that read
+/// places off a table -- reads bytes the page hands the browser module, so
+/// its arithmetic is held to clippy's `arithmetic_side_effects`
+/// (docs/design/conventions.md#arithmetic).
+#[deny(clippy::arithmetic_side_effects)]
 fn uvarint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     let mut n = 0u64;
     for shift in (0..64).step_by(7) {
@@ -461,7 +467,11 @@ fn uvarint(bytes: &[u8], at: &mut usize) -> Option<u64> {
         if shift == 63 && b > 1 {
             return None;
         }
-        *at += 1;
+        // Past the byte `get` found: at most the slice's length.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            *at += 1;
+        }
         n |= ((b & 0x7F) as u64) << shift;
         if b < 0x80 {
             return Some(n);
@@ -470,6 +480,7 @@ fn uvarint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     None
 }
 
+#[deny(clippy::arithmetic_side_effects)]
 impl Table {
     /// The table in `bytes`, and its number; `None` when they are not a
     /// table of `magic`'s kind and these tables' stamp, or its sections do
@@ -480,7 +491,10 @@ impl Table {
     /// A section's words are written as differences from the word a record
     /// back, zigzag-folded, in LEB128 (gen.py), and read back into the
     /// words they were: 324 KB of them for every script are 154 KB so, and
-    /// under gzip and brotli a third smaller than the words would be.
+    /// under gzip and brotli a third smaller than the words would be. A
+    /// difference that takes a word past an `i64` is refused as one that
+    /// takes it past a `u32` is: summed unchecked, it panicked in a test
+    /// build, and in a release build wrapped below 0, which the `u32` refused.
     fn parse(bytes: &[u8], magic: u32) -> Option<(u32, Table)> {
         let mut w: Vec<u32> = bytes
             .get(..12)?
@@ -493,10 +507,7 @@ impl Table {
             return None;
         }
         let mut at = 12;
-        let mut next = || {
-            let n = uvarint(bytes, &mut at)?;
-            Some(((n >> 1) as i64) ^ -((n & 1) as i64))
-        };
+        let mut next = || Some(crate::codec::unzigzag(uvarint(bytes, &mut at)?));
         let mut sections = [(0, 0); 4];
         for (section, stride) in sections.iter_mut().zip([3, 1, 1, 4]) {
             let n = u32::try_from(next()?).ok()? as usize;
@@ -510,12 +521,15 @@ impl Table {
             let start = w.len();
             *section = (start, n);
             for i in 0..words {
+                // The word `stride` back of the one pushed next: `i` is past
+                // `stride`, and `start + i` is `w`'s length.
+                #[allow(clippy::arithmetic_side_effects)]
                 let back = if i >= stride {
                     w[start + i - stride] as i64
                 } else {
                     0
                 };
-                w.push(u32::try_from(back + next()?).ok()?);
+                w.push(u32::try_from(back.checked_add(next()?)?).ok()?);
             }
         }
         if at != bytes.len() {
@@ -540,12 +554,22 @@ impl Table {
     }
 
     fn range(&self, i: usize) -> (u32, u32, u32) {
+        // `i` is under the ranges' count, every caller's test: its three
+        // words are in `w`, which `isize::MAX` bounds, and so is each place.
+        #[allow(clippy::arithmetic_side_effects)]
         let at = self.ranges + 3 * i;
-        (self.w[at], self.w[at + 1], self.w[at + 2])
+        // The range's second and third words, in `w` as above.
+        #[allow(clippy::arithmetic_side_effects)]
+        let range = (self.w[at], self.w[at + 1], self.w[at + 2]);
+        range
     }
 
     fn contraction_at(&self, i: usize) -> &[u32] {
-        &self.w[self.contractions + 4 * i..][..4]
+        // As a range's: `i` under the contractions' count, its four words in
+        // `w`.
+        #[allow(clippy::arithmetic_side_effects)]
+        let at = self.contractions + 4 * i;
+        &self.w[at..][..4]
     }
 
     /// `c`'s entry, if the table has one.
@@ -562,9 +586,15 @@ impl Table {
         // The first range past `c`'s lower end.
         let (mut i, mut j) = (0, self.n_ranges);
         while i < j {
+            // Both under the ranges' count, which `w`'s length bounds.
+            #[allow(clippy::arithmetic_side_effects)]
             let mid = (i + j) / 2;
             if self.range(mid).1 <= c {
-                i = mid + 1;
+                // `mid` is under `j`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i = mid + 1;
+                }
             } else {
                 j = mid;
             }
@@ -576,6 +606,10 @@ impl Table {
         if c < lo {
             return None;
         }
+        // `c` is past `lo`, a code point's distance from it under 2^21; `at`
+        // is under 2^31 without `UNIFORM`, and the entries' place under
+        // 2^30, a 32-bit target's `w` of 4-byte words: under 2^32 together.
+        #[allow(clippy::arithmetic_side_effects)]
         let e = if at & UNIFORM != 0 {
             at & !UNIFORM
         } else {
@@ -589,10 +623,16 @@ impl Table {
     fn contraction(&self, c: u32, m: u32, n: u32) -> Option<(u32, usize)> {
         let (mut i, mut j) = (0, self.n_contractions);
         while i < j {
+            // Both under the contractions' count, which `w`'s length bounds.
+            #[allow(clippy::arithmetic_side_effects)]
             let mid = (i + j) / 2;
             let k = self.contraction_at(mid);
             if (k[0], k[1]) < (c, m) {
-                i = mid + 1;
+                // `mid` is under `j`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    i = mid + 1;
+                }
             } else {
                 j = mid;
             }
@@ -608,18 +648,71 @@ impl Table {
             } else if k[2] == n {
                 return Some((k[3], 2));
             }
-            i += 1;
+            // Under the count, the loop's test.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                i += 1;
+            }
         }
         found
     }
 
     /// The elements an entry that expands names.
     fn more(&self, e: u32) -> &[u32] {
+        // Their place under 2^30, a 32-bit target's `w` of 4-byte words,
+        // and the entry's 24 bits.
+        #[allow(clippy::arithmetic_side_effects)]
         let from = self.more + (e & 0xff_ffff) as usize;
-        self.w
-            .get(from..from + (e >> 24 & 0x3f) as usize)
-            .unwrap_or_default()
+        // And 6 bits more.
+        #[allow(clippy::arithmetic_side_effects)]
+        let to = from + (e >> 24 & 0x3f) as usize;
+        self.w.get(from..to).unwrap_or_default()
     }
+}
+
+/// The fuzzer's way in (`fennec-fuzz`'s `collate` target): `chunk` read as
+/// [`add_chunk`] reads the bytes a page hands the browser module, and asked
+/// what a comparison asks of a chunk -- for each character of `text`, its
+/// entry, the elements of one that expands, and the entry of the
+/// characters after it that sort as one with it; and for each of the
+/// chunk's ranges, the entries of its first and last code points. `None`
+/// where the bytes are no chunk; the chunk's number and every answer, each
+/// element unpacked (`u64::MAX` for none), otherwise.
+///
+/// Built for the fuzzer alone (the `fuzz` feature), as `tz::asked` is: no
+/// build anyone ships asks a chunk anything but through a comparison.
+#[cfg(feature = "fuzz")]
+#[doc(hidden)]
+pub fn asked(chunk: &[u8], text: &str) -> Option<Vec<u64>> {
+    let (n, t) = Table::parse(chunk, CHUNK_MAGIC)?;
+    let mut out = vec![u64::from(n)];
+    let elements = |e: Option<u32>, c: u32, out: &mut Vec<u64>| match e {
+        Some(e) if e & EXPANDS != 0 => out.extend(t.more(e).iter().map(|&m| unpack(m, c))),
+        Some(e) => out.push(unpack(e, c)),
+        None => out.push(u64::MAX),
+    };
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        let c = c as u32;
+        elements(t.entry(c), c, &mut out);
+        let mut ahead = rest.clone();
+        let m = ahead.next().map_or(u32::MAX, |m| m as u32);
+        let n = ahead.next().map_or(u32::MAX, |n| n as u32);
+        if let Some((e, took)) = t.contraction(c, m, n) {
+            out.push(took as u64);
+            elements(Some(e), c, &mut out);
+        }
+    }
+    // A comparison asks for code points alone.
+    for i in 0..t.n_ranges {
+        let (lo, hi, _) = t.range(i);
+        for c in [lo, hi.saturating_sub(1)] {
+            if char::from_u32(c).is_some() {
+                elements(t.entry(c), c, &mut out);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The table in a slot, parsed out of the bytes the build carries the first
@@ -1091,5 +1184,26 @@ mod tests {
         assert!(Table::parse(TAILORED[0], CHUNK_MAGIC).is_none());
         let names: Vec<&str> = chunk_names(0b101).collect();
         assert_eq!(names, ["latin", "cyrillic"]);
+    }
+
+    /// A word is the one a record back plus the difference read, summed
+    /// checked: a difference taking it past an `i64` is refused as one
+    /// taking it past a `u32` or below 0 is, where the sum panicked in a test
+    /// build and wrapped below 0 in a release one. Two ranges, the second's
+    /// first word read from the first's 5.
+    #[test]
+    fn a_word_s_difference_past_an_i64_is_refused() {
+        let table = |d: i64| {
+            let mut b = EMBEDDED[1][..12].to_vec();
+            for v in [2, 5, 6, 0, d, 1, 0, 0, 0, 0] {
+                crate::codec::put_uvarint(&mut b, crate::codec::zigzag(v));
+            }
+            b
+        };
+        let (_, t) = Table::parse(&table(1), CHUNK_MAGIC).expect("a chunk");
+        assert_eq!((t.range(0), t.range(1)), ((5, 6, 0), (6, 7, 0)));
+        for d in [i64::MAX, i64::MAX - 5, i64::from(u32::MAX), -6, i64::MIN] {
+            assert!(Table::parse(&table(d), CHUNK_MAGIC).is_none(), "{d}");
+        }
     }
 }

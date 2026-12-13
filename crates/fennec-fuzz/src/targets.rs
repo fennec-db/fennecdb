@@ -120,6 +120,17 @@ pub static TARGETS: &[Target] = &[
         dictionary: TZ_TOKENS,
         run: tz,
     },
+    Target {
+        name: "collate",
+        about: "fennec_core::collate: a chunk of collate und's tables the browser module is handed by the page (add_chunk) read, and asked what a comparison asks of it: for each character of a text its entry, the elements of one that expands and the entry of the characters after it sorting as one with it, and the entries of each range's first and last code point",
+        max_len: 64 << 10,
+        // As `tz`'s: 200 000 took 16.7 s of CPU under ASan on a Mac, where
+        // `tz`'s took 16.0 in the same build (docs/design/conventions.md).
+        smoke: 200_000,
+        seeds: collate_seeds,
+        dictionary: COLLATE_TOKENS,
+        run: collate,
+    },
 ];
 
 /// The repository, where the fixtures the seeds are read from are.
@@ -2227,6 +2238,198 @@ fn tz(data: &[u8]) {
         .map(|t| i64::from_le_bytes(*t))
         .collect();
     let _ = std::hint::black_box(fennec_core::tz::asked(table, name, &times));
+}
+
+// -------------------------------------------------------------- collate
+
+const COLLATE_TOKENS: &[&[u8]] = &[
+    b"FNCL",
+    b"FNTL",
+    // The tables' stamp.
+    &[0x4d, 0x8c, 0x70, 0x59],
+    // Differences, zigzag-folded: `u32::MAX` up and down, past it, and
+    // `i64::MAX` and `i64::MIN`, the ends of a word's sum.
+    &[0xfe, 0xff, 0xff, 0xff, 0x1f],
+    &[0xfd, 0xff, 0xff, 0xff, 0x1f],
+    &[0x80, 0x80, 0x80, 0x80, 0x20],
+    &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01],
+    &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01],
+    // A tenth byte past the 64th bit.
+    &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02],
+    // An entry that expands, and one of a whole range (`UNIFORM`).
+    &[0xff, 0xff, 0xff, 0xff, 0x0b],
+    &[0x80, 0x80, 0x80, 0x80, 0x10],
+    // Characters a contraction goes on with: a breve, a cedilla, a middle
+    // dot, and a Thai vowel written before its consonant.
+    "\u{306}".as_bytes(),
+    "\u{327}".as_bytes(),
+    "\u{b7}".as_bytes(),
+    "\u{e40}".as_bytes(),
+];
+
+/// A text of each chunk's script, by the chunk's number in
+/// `collate::CHUNKS`: letters, marks a contraction takes, and what expands.
+const COLLATE_TEXTS: [&str; 12] = [
+    "Ça été Straße ǅ ﬁ Æsir l·l ŉ",
+    "Ἀθῆναι ΐ ϊ ϗ",
+    "йо́жик и\u{306} Ѷ ӂ",
+    "العربية آ ا\u{653} עברית",
+    "हिन्दी क\u{93c} ক\u{9c7}\u{9be} ଓ",
+    "เก ໄປ ไทย ក\u{17c1}\u{17b8}",
+    "각 かな カナ ㈠",
+    "漢字 中文 丨",
+    "𠀀𠀁𪜀",
+    "→∑★⌘ 𝄞 😀",
+    "ᎠᏍ ሀ ꓐ",
+    "𓀀𐌰𐐀",
+];
+
+/// A `collate` input: `[the text's length][the text][the chunk]`.
+fn collate_input(text: &str, chunk: &[u8]) -> Vec<u8> {
+    let mut s = vec![text.len() as u8];
+    s.extend_from_slice(text.as_bytes());
+    s.extend_from_slice(chunk);
+    s
+}
+
+/// Where a LEB128 number at `at` ends.
+fn collate_varint_end(b: &[u8], mut at: usize) -> usize {
+    while b[at] >= 0x80 {
+        at += 1;
+    }
+    at + 1
+}
+
+/// The places of a chunk's numbers, where `tools/collate/gen.py` lays them
+/// out after its 12 bytes of head: for each of its four sections -- the
+/// ranges, the entries, the elements of those that expand, the
+/// contractions -- its count's place, then its words'.
+fn collate_numbers(b: &[u8]) -> Vec<Vec<usize>> {
+    let mut at = 12;
+    let mut sections = Vec::new();
+    for stride in [3, 1, 1, 4] {
+        let mut places = vec![at];
+        let mut n = 0u64;
+        for (k, &x) in b[at..collate_varint_end(b, at)].iter().enumerate() {
+            n |= u64::from(x & 0x7f) << (7 * k);
+        }
+        at = collate_varint_end(b, at);
+        for _ in 0..(n >> 1) * stride {
+            places.push(at);
+            at = collate_varint_end(b, at);
+        }
+        sections.push(places);
+    }
+    sections
+}
+
+/// The chunks the build carries, each whole with a text of its script --
+/// and `tr`'s tailoring as a chunk, its contractions a cedilla's -- and
+/// Cyrillic's, which holds every section, cut inside each and altered
+/// where a count, a word or a number is read: past what is left, past a
+/// `u32` and below 0, a difference past an `i64` (a test build's panic
+/// until its sum was checked), a tenth byte past the 64th bit, an entry
+/// that expands past the table and a range of one entry.
+fn collate_seeds() -> Vec<Vec<u8>> {
+    let dir = repo().join("crates/fennec-core/src/collate");
+    let chunk = |name: &str| {
+        std::fs::read(dir.join(format!("{name}.bin")))
+            .unwrap_or_else(|e| panic!("the collation chunk {name}.bin: {e}"))
+    };
+    let mut seeds = Vec::new();
+    for (n, name) in fennec_core::collate::CHUNKS.iter().enumerate() {
+        seeds.push(collate_input(COLLATE_TEXTS[n], &chunk(name)));
+    }
+    let mut tr = chunk("tr");
+    tr[..4].copy_from_slice(b"FNCL");
+    seeds.push(collate_input("çÇğıİöşü c\u{327} Ğ", &tr));
+    let cyrillic = chunk("cyrillic");
+    let text = COLLATE_TEXTS[2];
+    let places = collate_numbers(&cyrillic);
+    // Cut inside the head, each section's count and words, and a byte
+    // short; and a byte past the end.
+    let cuts = [
+        7,
+        12,
+        places[0][4] + 1,
+        places[1][0] + 1,
+        places[1][9],
+        places[2][3],
+        places[3][2],
+        cyrillic.len() - 1,
+    ];
+    for at in cuts {
+        seeds.push(collate_input(text, &cyrillic[..at]));
+    }
+    seeds.push(collate_input(text, &[&cyrillic[..], &[0]].concat()));
+    // The number at `at` made `with`.
+    let altered = |at: usize, with: &[u8]| {
+        let end = collate_varint_end(&cyrillic, at);
+        [&cyrillic[..at], with, &cyrillic[end..]].concat()
+    };
+    let folded = |v: i64| {
+        let mut b = Vec::new();
+        fennec_core::codec::put_uvarint(&mut b, ((v << 1) ^ (v >> 63)) as u64);
+        b
+    };
+    let mut head = |at: usize, with: &[u8]| {
+        let mut b = cyrillic.clone();
+        b[at..at + with.len()].copy_from_slice(with);
+        seeds.push(collate_input(text, &b));
+    };
+    // A tailoring's magic, another version's stamp, a number past the
+    // chunks.
+    head(0, b"FNTL");
+    head(8, &[0x4e]);
+    head(4, &u32::MAX.to_le_bytes());
+    let (ranges, entries, more, contractions) = (&places[0], &places[1], &places[2], &places[3]);
+    for (at, with) in [
+        // Counts past what is left, past a `u32` and below 0, and the last
+        // section's past its words.
+        (ranges[0], folded(1_000_000)),
+        (ranges[0], folded(i64::from(u32::MAX) + 1)),
+        (ranges[0], folded(-1)),
+        (contractions[0], folded(3)),
+        // The second range's first word, a difference from the first's:
+        // past an `i64`, its other end, past a `u32` and below 0.
+        (ranges[4], folded(i64::MAX)),
+        (ranges[4], folded(i64::MIN)),
+        (ranges[4], folded(1 << 32)),
+        (ranges[4], folded(-(1 << 33))),
+        // A tenth byte past the 64th bit.
+        (ranges[4], [&[0x80; 9][..], &[0x02]].concat()),
+        // The first range's entries past the table's, and one entry for
+        // all of it (`UNIFORM`).
+        (ranges[3], folded(0x7fff_ffff)),
+        (ranges[3], folded(0x8000_0005)),
+        // An entry expanding to 63 elements past the table's, and to 63
+        // from the first.
+        (entries[1], folded(0xbfff_ffff)),
+        (entries[1], folded(0xbf00_0000)),
+        // An element that expands, and a contraction whose entry does.
+        (more[1], folded(0xbfff_ffff)),
+        (contractions[4], folded(0xbf00_0000)),
+    ] {
+        seeds.push(collate_input(text, &altered(at, &with)));
+    }
+    seeds.extend(kept_seeds("collate"));
+    seeds
+}
+
+/// A chunk read as the browser module reads one a page hands it, and asked
+/// what a comparison asks of it ([`fennec_core::collate::asked`]) for the
+/// input's text.
+fn collate(data: &[u8]) {
+    let Some((&len, rest)) = data.split_first() else {
+        return;
+    };
+    let Some((text, chunk)) = rest.split_at_checked(usize::from(len)) else {
+        return;
+    };
+    let Ok(text) = std::str::from_utf8(text) else {
+        return;
+    };
+    let _ = std::hint::black_box(fennec_core::collate::asked(chunk, text));
 }
 
 #[cfg(test)]
