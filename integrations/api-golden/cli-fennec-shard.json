@@ -25,6 +25,7 @@
    "--otlp-header": "value",
    "--promote": "switch",
    "--region": "value",
+   "--replica-compare": "value",
    "--replica-of": "value",
    "--replica-timeout": "value",
    "--replicas": "switch",
