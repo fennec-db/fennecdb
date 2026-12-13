@@ -2698,8 +2698,15 @@ fn send(
     }
 
     // A durable write waits for this stream from here on: what it held
-    // before, the image's, it already has.
-    feed.sending_standby(key, seq, standby);
+    // before, the image's, it already has. Never for the server's own
+    // archive's: both ends of its stream are this process's, so a write it
+    // was sent is held by nothing a crash of the server spares, and the
+    // wait bought no answer anything. Under `--sync always`, one client in
+    // Docker, it cost a durable write 44 us at the median (0.162 to 0.206
+    // ms) and 23% of a client's writes a second.
+    if !asked.own {
+        feed.sending_standby(key, seq, standby);
+    }
     let _stopped = Stopped(feed, key);
     let mut cursor = seq;
     // The one shutdown wakes the stream to end it, its end over TLS a

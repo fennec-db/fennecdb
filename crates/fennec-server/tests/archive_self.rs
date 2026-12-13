@@ -521,6 +521,31 @@ fn the_stream_is_opened_again_after_a_cut() {
     Archive::new(&archive).unwrap().verify().unwrap();
 }
 
+/// A durable write never waits for the server's own archive: both ends
+/// of its stream are the server's, so a write it was sent is kept by
+/// nothing a crash spares. Once the archive took the writes -- its stream
+/// sending them, past its hello -- a wait for a write no stream has sent
+/// returns with no stream waited out. Mutation: the own stream counted
+/// among the senders (`Feed::sending_standby` for it too) times that wait
+/// out.
+#[test]
+fn a_durable_write_waits_for_no_stream_of_its_own() {
+    let d = dir_of("unwaited");
+    let live = Arc::new(Live::open(&d.join("data.fennec")));
+    let streams = Arc::new(Streams::new(&live));
+    let f = follow(
+        &d.join("archive"),
+        &streams,
+        Own::new(Duration::from_secs(3600), None),
+    );
+    live.put(1, 20, 50);
+    wait_for(Duration::from_secs(20), || f.own.at() == live.seq());
+    let before = live.feed.waited_out();
+    live.feed.wait_sent(u64::MAX, Duration::from_millis(200));
+    assert_eq!(live.feed.waited_out(), before);
+    f.finish(&streams);
+}
+
 /// An image by bytes: once the writes since the last outweigh it (a
 /// mebibyte at least), one is taken on a stream of its own, and while it
 /// is held back the writes' segments go on -- the archive reaches every
