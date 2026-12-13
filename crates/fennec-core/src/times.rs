@@ -361,7 +361,14 @@ fn is(db: &File, id: &Identity) -> bool {
     let Ok(m) = db.metadata() else {
         return false;
     };
-    if device(&m) != id.dev || m.ino() != id.ino || m.len() < id.print_len {
+    // A print is 4 KiB at most ([`identity_of`]): a longer one is no head's,
+    // where it was as long as the file, a buffer of its bytes, and on a
+    // 32-bit build `as usize` kept its low bits.
+    if device(&m) != id.dev
+        || m.ino() != id.ino
+        || m.len() < id.print_len
+        || id.print_len > PRINT as u64
+    {
         return false;
     }
     let mut buf = vec![0u8; id.print_len as usize];
@@ -3111,6 +3118,30 @@ mod tests {
         drop(w);
         let t = times(&p, 0).unwrap();
         assert_eq!((t.of(5), t.of(6)), (Some(100), Some(300)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A head's print of its database is 4 KiB at most, as
+    /// [`identity_of`] takes it: one naming more of the file's bytes is no
+    /// head's, however they sum -- read, it was a buffer as long as the
+    /// file it named, and on a 32-bit build `as usize` kept its length's
+    /// low bits.
+    #[test]
+    fn a_print_past_4_kib_names_no_file() {
+        let d = dir("print-past");
+        let p = d.join("db.fennec");
+        let bytes: Vec<u8> = (0..PRINT + 904).map(|i| i as u8).collect();
+        std::fs::write(&p, &bytes).unwrap();
+        let f = File::open(&p).unwrap();
+        let id = identity_of(&f).unwrap();
+        assert_eq!(id.print_len, PRINT as u64);
+        assert!(is(&f, &id));
+        let past = Identity {
+            print_len: bytes.len() as u64,
+            print: crate::crc::crc32c(0, &bytes),
+            ..id
+        };
+        assert!(!is(&f, &past));
         let _ = std::fs::remove_dir_all(&d);
     }
 

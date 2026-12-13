@@ -2833,7 +2833,7 @@ impl Store {
         {
             pos += 1;
         }
-        let n = crate::codec::get_uvarint(buf, &mut pos)? as usize;
+        let n = crate::codec::len_at!(buf, &mut pos);
         // Its bytes counted without overflowing, as the codec counts them
         // (`codec::decode_value`): `n * 4` of a count near 2^62 overflowed
         // -- in a release build it wrapped to a few bytes, and the reserve
@@ -2899,7 +2899,7 @@ impl Store {
                 pos += 1;
             }
             let id = get_uvarint(bytes, &mut pos)?;
-            let len = get_uvarint(bytes, &mut pos)? as usize;
+            let len = len_at!(bytes, &mut pos);
             // Held to what is left rather than added: a length near 2^64
             // wrapped `pos + len` past the test, and the frame was sliced
             // backwards (the fuzzer's `image` target found it). `pos` is at
@@ -3045,7 +3045,7 @@ impl Store {
                 pos += 1;
             }
             let id = get_uvarint(bytes, &mut pos)?;
-            let plen = get_uvarint(bytes, &mut pos)? as usize;
+            let plen = len_at!(bytes, &mut pos);
             // Held to what is left, as in `replay_noting`.
             #[allow(clippy::arithmetic_side_effects)]
             if plen > bytes.len() - pos {
@@ -4568,6 +4568,22 @@ mod tests {
             }
         }
         assert_eq!(varint_len(u64::MAX), 10);
+    }
+
+    /// An image index's varint, its first byte read in line and a longer
+    /// one by `get_uvarint`, holds its 64th bit in a tenth byte alone:
+    /// `u64::MAX` reads, and a tenth byte of 2, whose bits past the 64th
+    /// were dropped, is no index's, refused as one running off the end is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_index_varint_s_tenth_byte_holds_its_64th_bit_alone() {
+        let tenth = |last: u8| [&[0xff; 9][..], &[last]].concat();
+        let mut p = 0;
+        assert_eq!(uvarint(&tenth(1), &mut p), Some(u64::MAX));
+        assert_eq!(p, 10);
+        assert_eq!(uvarint(&tenth(2), &mut 0), None);
+        assert_eq!(uvarint(&[0xff; 9], &mut 0), None);
+        assert_eq!(uvarint(&[0x7f], &mut 0), Some(0x7f));
     }
 
     /// A version written over or deleted leaves its whole frame dead, head

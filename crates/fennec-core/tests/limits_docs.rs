@@ -273,6 +273,19 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             Held::Driven(&[("crates/fennec-core/tests/subquery.rs", "nesting_is_bounded")]),
         ),
         row(
+            "the text of a put or an insert",
+            vec![fennec_ql::lexer::KEPT_TEXT as f64],
+            "fennec_ql::lexer::KEPT_TEXT",
+            Held::Driven(&[(
+                "crates/fennec-ql/src/lexer.rs",
+                "a_put_s_text_is_counted_to_8_gib_and_refused_past",
+            )]),
+        )
+        .note(format!(
+            "a put or an insert is at most {} bytes (8 GiB)",
+            fennec_ql::lexer::KEPT_TEXT
+        )),
+        row(
             "a require's reason (else '…')",
             vec![n(query::MAX_REASON)],
             "query::MAX_REASON",

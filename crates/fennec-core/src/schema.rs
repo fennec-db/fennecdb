@@ -1526,7 +1526,7 @@ impl Schema {
 
     pub fn decode(buf: &[u8], pos: &mut usize) -> Result<Schema> {
         let name = decode_str(buf, pos)?;
-        let n = get_uvarint(buf, pos)? as usize;
+        let n = len_at!(buf, pos);
         let mut fields = Vec::with_capacity(n.min(buf.len()));
         let mut paths = Vec::new();
         let mut dropped = Vec::new();
@@ -1557,7 +1557,7 @@ impl Schema {
                     {
                         *pos += 1;
                     }
-                    let parts = get_uvarint(buf, pos)? as usize;
+                    let parts = len_at!(buf, pos);
                     // As many as `check_composite` lets a `create` make: one
                     // of none was taken, and the plan of the first `get`
                     // over its collection read its first part (the fuzzer's
@@ -1638,7 +1638,7 @@ impl Schema {
                 return Err(Error::Corrupt(why));
             }
             if ty == DataType::Json {
-                let n = get_uvarint(buf, pos)? as usize;
+                let n = len_at!(buf, pos);
                 for _ in 0..n {
                     let keys = decode_str(buf, pos)?;
                     let index = decode_index(buf, pos)?;
