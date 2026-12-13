@@ -2878,7 +2878,11 @@ pub(crate) enum Wait {
 
 impl Wait {
     /// The wait, on `feed`: a thread's, which a simulation's scheduler
-    /// stands in for.
+    /// stands in for. Inlined into the stream's loop, as the waits were
+    /// before the split: called, it cost the stream 54 instructions a turn
+    /// more (`examples/repl_turns.rs` `send` under callgrind, aarch64 musl:
+    /// 3 496 a message where the loop before the split took 3 410).
+    #[inline(always)]
     pub(crate) fn on(self, feed: &Feed, ending: fn() -> bool) {
         match self {
             Wait::Write { after, epoch } => feed.wait_unless(after, epoch, ALIVE, ending),
