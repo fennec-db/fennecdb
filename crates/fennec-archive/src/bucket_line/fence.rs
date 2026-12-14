@@ -48,13 +48,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A moment as an atomic holds it: nanoseconds on the boot clock.
+/// A moment as an atomic holds it: nanoseconds on the boot clock, its
+/// field read. A request reads one ([`Fence::writes_open`]); built for size,
+/// `Moment::from_ms(0).until(m).as_nanos()` kept a `Duration`'s division by
+/// 10^9 and its multiplication back, 13 instructions a check.
 fn raw(m: Moment) -> u64 {
-    u64::try_from(Moment::from_ms(0).until(m).as_nanos()).unwrap_or(u64::MAX)
+    m.nanos()
 }
 
 fn moment(raw: u64) -> Moment {
-    Moment::from_ms(0).after(Duration::from_nanos(raw))
+    Moment::from_nanos(raw)
 }
 
 /// A holder's lease on its generation: the newest slot it took and that

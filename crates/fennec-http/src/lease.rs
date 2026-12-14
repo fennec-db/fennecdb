@@ -170,6 +170,21 @@ impl Moment {
     pub fn until(self, later: Moment) -> Duration {
         Duration::from_nanos(later.0.saturating_sub(self.0))
     }
+
+    /// The moment as nanoseconds into the boot clock, as an atomic holds
+    /// it, and back ([`Self::from_nanos`]): a field read. The archive's
+    /// fence (fennec-archive, built for size) reads one at every request of
+    /// a server whose home is a bucket, and there `until(m).as_nanos()`
+    /// kept a `Duration`'s division by 10^9 and its multiplication back:
+    /// 13 instructions a check (docs/design/crates.md#the-archive-crate).
+    pub fn nanos(self) -> u64 {
+        self.0
+    }
+
+    /// The moment `nanos` nanoseconds into the boot clock.
+    pub fn from_nanos(nanos: u64) -> Moment {
+        Moment(nanos)
+    }
 }
 
 /// The boot clock, declared by hand as the crate declares its other system
