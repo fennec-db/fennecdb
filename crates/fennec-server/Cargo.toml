@@ -24,6 +24,9 @@ fennec-import.workspace = true
 fennec-tls = { workspace = true, optional = true }
 # `--archive-to s3://…` and `--restore-from`: the server's home in a bucket.
 fennec-bucket.workspace = true
+# `--archive-to` and `--restore-from`: the archive, into a directory or a
+# bucket's line, and the restore from it (built at `opt-level = "z"`).
+fennec-archive.workspace = true
 
 [dev-dependencies]
 fennec-ql.workspace = true

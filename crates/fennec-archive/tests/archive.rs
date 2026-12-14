@@ -2,8 +2,8 @@
 //! process: what a restore to a time, a change or the end holds, next to
 //! what the primary held then.
 
+use fennec_archive::archive::{self, Archive, Target};
 use fennec_core::prelude::*;
-use fennec_http::archive::{self, Archive, Target};
 use fennec_http::replication::{self, fresh_id, Replication, Upstream};
 use fennec_http::{Config, Server};
 use std::path::{Path, PathBuf};
@@ -1077,7 +1077,7 @@ fn reached(a: &Archive, probe: &Path, seq: u64) {
 /// one as "not an archive segment".
 #[test]
 fn a_segment_cut_as_it_was_made_holds_no_write() {
-    use fennec_http::seal::{self, Key};
+    use fennec_archive::seal::{self, Key};
     let d = dir("made");
     // A buffer this small keeps only the last few writes: an archiver
     // stopped through many is sent an image.
@@ -1238,7 +1238,7 @@ fn a_segment_cut_as_it_was_made_holds_no_write() {
 /// mid-frame goes on from the last whole one.
 #[test]
 fn a_sealed_archive_restores_with_its_key_and_nothing_else() {
-    use fennec_http::seal::{self, Key};
+    use fennec_archive::seal::{self, Key};
     let d = dir("sealed");
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let wrong = Key::from_hex(&"cd".repeat(32)).unwrap();
@@ -1356,7 +1356,7 @@ fn a_sealed_archive_restores_with_its_key_and_nothing_else() {
 /// an image of version 3 of the line's end.
 #[test]
 fn older_sealed_archives_still_open() {
-    use fennec_http::seal::{self, Frames, Key};
+    use fennec_archive::seal::{self, Frames, Key};
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let wrong = Key::from_hex(&"cd".repeat(32)).unwrap();
     let want: Vec<Vec<Value>> = (0..6)
@@ -1499,7 +1499,7 @@ fn older_sealed_archives_still_open() {
 /// the name to it.
 #[test]
 fn a_segment_renamed_into_anothers_place_is_refused() {
-    use fennec_http::seal::Key;
+    use fennec_archive::seal::Key;
     let d = dir("renamed");
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
@@ -1551,7 +1551,7 @@ fn a_segment_renamed_into_anothers_place_is_refused() {
 /// refused by every read of the archive. Both opened before.
 #[test]
 fn an_image_and_a_backup_do_not_stand_in_for_each_other() {
-    use fennec_http::seal::Key;
+    use fennec_archive::seal::Key;
     let d = dir("roles");
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
@@ -1589,7 +1589,7 @@ fn an_image_and_a_backup_do_not_stand_in_for_each_other() {
 fn sealed_follow(
     arch: &Path,
     url: &str,
-    key: &fennec_http::seal::Key,
+    key: &fennec_archive::seal::Key,
 ) -> (
     Arc<Archive>,
     Arc<AtomicBool>,

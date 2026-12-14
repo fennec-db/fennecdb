@@ -12,8 +12,8 @@
 //!   * an archive of the bulk load, and a restore from it: to the end, and
 //!     to the middle
 
+use fennec_archive::archive::{Archive, Target};
 use fennec_core::prelude::*;
-use fennec_http::archive::{Archive, Target};
 use fennec_http::replication::{self, fresh_id, Follower, Replication, Upstream};
 use fennec_http::{Config, Server};
 use std::io::{BufRead, BufReader, Read, Write};

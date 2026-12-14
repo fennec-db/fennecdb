@@ -842,12 +842,12 @@ replica-bench:
 ## archiver's memory, threads, descriptors and CPU, the writes' round trips
 ## as the first images are taken and after, and a node restarted
 ## (ARGS="tenants active seconds sync way big_mb";
-## crates/fennec-http/examples/node_archive.rs); then the syncer's passes and
+## crates/fennec-archive/examples/node_archive.rs); then the syncer's passes and
 ## a tenant's close under --sync 250 beside each way of archiving
-## (PASSES="way seconds big_mb"; examples/node_archive_passes.rs)
+## (PASSES="way seconds big_mb"; crates/fennec-http/examples/node_archive_passes.rs)
 node-archive-bench:
 	$(CARGO) build --release -p fennec-server -p fennec-cli
-	$(CARGO) run --release -p fennec-http --example node_archive -- $(or $(ARGS),1000 10 20 always)
+	$(CARGO) run --release -p fennec-archive --example node_archive -- $(or $(ARGS),1000 10 20 always)
 	$(CARGO) run --release -p fennec-http --example node_archive_passes -- $(or $(PASSES),node 20 32)
 
 ## A --dir node's window under --sync 250, as the power-cut rig reads it: a

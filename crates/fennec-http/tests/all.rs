@@ -6,15 +6,12 @@
 
 mod access;
 mod api;
-mod archive;
 mod bound;
-mod bucket_line;
 mod cdc;
 mod changes;
 mod chunked;
 mod claim_values;
 mod claims;
-mod compat;
 mod conditional;
 mod dials;
 mod digests;
@@ -29,7 +26,6 @@ mod mcp;
 // Opens the audit log in a child process of its own alone.
 mod modes;
 mod named;
-mod node_archive;
 mod node_scheduled;
 mod open_servers;
 mod ordered_claims;

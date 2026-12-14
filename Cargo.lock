@@ -416,6 +416,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fennec-archive"
+version = "0.2.0"
+dependencies = [
+ "fennec-abi",
+ "fennec-core",
+ "fennec-http",
+ "fennec-ql",
+]
+
+[[package]]
 name = "fennec-bench"
 version = "0.2.0"
 dependencies = [
@@ -443,6 +453,7 @@ name = "fennec-cli"
 version = "0.2.0"
 dependencies = [
  "fennec-abi",
+ "fennec-archive",
  "fennec-bucket",
  "fennec-core",
  "fennec-http",
@@ -471,6 +482,7 @@ dependencies = [
 name = "fennec-fuzz"
 version = "0.2.0"
 dependencies = [
+ "fennec-archive",
  "fennec-bucket",
  "fennec-core",
  "fennec-http",
@@ -483,6 +495,7 @@ name = "fennec-http"
 version = "0.2.0"
 dependencies = [
  "fennec-abi",
+ "fennec-archive",
  "fennec-core",
  "fennec-ql",
  "fennec-tls",
@@ -510,6 +523,7 @@ name = "fennec-server"
 version = "0.2.0"
 dependencies = [
  "fennec-abi",
+ "fennec-archive",
  "fennec-bucket",
  "fennec-core",
  "fennec-http",

@@ -5,7 +5,7 @@
 //! database -- read by `fennec restore`, `fennec verify` and `fennec prune` as
 //! it is, sealed with `--key-file` and given images and let go of with
 //! `--image-every` and `--keep` each on its own. It speaks the node's stream
-//! of every tenant ([`crate::node_stream`]): one connection and one thread
+//! of every tenant ([`fennec_http::node_stream`]): one connection and one thread
 //! on the node however many tenants it holds, where a tenant's own stream
 //! each was a connection and a thread on both sides and held every tenant
 //! open. A tenant made on the node is archived from its first image on, and
@@ -41,10 +41,10 @@
 //! make.
 
 use crate::archive::{Archive, Incoming, Parent, Took, Writer};
-use crate::replication::{self, kind_head, read_head, read_kind, u64_at, Upstream, MESSAGE};
 use crate::seal::Key;
-use crate::tenants::{a_device, shaped};
 use fennec_core::history::History;
+use fennec_http::replication::{self, kind_head, read_head, read_kind, u64_at, Upstream, MESSAGE};
+use fennec_http::tenants::{a_device, shaped};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, BufRead, BufReader};
@@ -88,7 +88,7 @@ pub fn lines(root: &Path) -> io::Result<Vec<Line>> {
             Some((t, rest)) if !rest.is_empty() => (t.to_string(), false),
             Some(_) => continue,
         };
-        if crate::tenants::listed(&tenant, root, &label) {
+        if fennec_http::tenants::listed(&tenant, root, &label) {
             out.push(Line {
                 tenant,
                 dir: e.path(),
@@ -728,12 +728,12 @@ fn open(upstream: &Upstream, places: &str) -> io::Result<Receiver> {
     let request = format!(
         "POST /_replication/tenants?sums=1 HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n\
          Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
-        crate::dial::authority(&upstream.addr),
+        fennec_http::dial::authority(&upstream.addr),
         upstream.token.as_str(),
         places.len()
     );
     // Head and body in one write: over TLS, one plaintext.
-    crate::http::write_parts(&mut s, request.as_bytes(), places.as_bytes())?;
+    fennec_http::http::write_parts(&mut s, request.as_bytes(), places.as_bytes())?;
     let mut r = BufReader::with_capacity(MESSAGE + 64, s);
     let (status, length) = read_head(&mut r)?;
     replication::answered(&mut r, status, length, "node")?;
@@ -753,7 +753,7 @@ fn node_sends(tag: u8) -> Option<u64> {
     }
 }
 
-struct Receiver<R = BufReader<crate::dial::Stream>> {
+struct Receiver<R = BufReader<fennec_http::dial::Stream>> {
     r: R,
     /// The bytes of an image a hello announced that are still on the
     /// stream: passed over before the next message, where nothing took them
@@ -1153,7 +1153,7 @@ mod tests {
     /// again on the next, and no tenant of the node was archived.
     #[test]
     fn a_record_that_fails_its_checksum_passes_over_its_tenant_alone() {
-        use crate::tenants::{Replicated, Tenant, Tenants};
+        use fennec_http::tenants::{Replicated, Tenant, Tenants};
         let d = std::env::temp_dir().join(format!(
             "fennec-node-archive-sum-{}-{}",
             std::process::id(),
@@ -1167,12 +1167,12 @@ mod tests {
                 sync_on_write: true,
             },
         ));
-        let cfg = crate::Config {
+        let cfg = fennec_http::Config {
             addr: "127.0.0.1:0".into(),
             sync_on_write: true,
-            ..crate::Config::default()
+            ..fennec_http::Config::default()
         };
-        let server = crate::Server::with_tenants(Arc::clone(&tenants), cfg);
+        let server = fennec_http::Server::with_tenants(Arc::clone(&tenants), cfg);
         let listener = server.bind().unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {

@@ -143,31 +143,31 @@ struct State {
 /// it was, and a node woken past its lease holds none. The router counts
 /// on `Instant` still: a router suspended counts less, and fails over
 /// later, never sooner. The archive in a bucket's fence measures its
-/// generation's lease on it too (`bucket_line::fence`), and its inline
-/// tests make moments from milliseconds ([`Self::from_ms`]).
+/// generation's lease on it too (fennec-archive's `bucket_line::fence`),
+/// and its inline tests make moments from milliseconds ([`Self::from_ms`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Moment(u64);
+pub struct Moment(u64);
 
 impl Moment {
     /// Now, on the boot clock.
-    pub(crate) fn now() -> Moment {
+    pub fn now() -> Moment {
         Moment(boot::now())
     }
 
     /// The moment `ms` milliseconds into the boot clock: a test's, which
     /// drives a transition at the moments it names.
-    pub(crate) fn from_ms(ms: u64) -> Moment {
+    pub fn from_ms(ms: u64) -> Moment {
         Moment(ms.saturating_mul(1_000_000))
     }
 
     /// `d` after this moment; the clock's end where that is past it.
-    pub(crate) fn after(self, d: Duration) -> Moment {
+    pub fn after(self, d: Duration) -> Moment {
         let nanos = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         Moment(self.0.saturating_add(nanos))
     }
 
     /// From this moment to `later`, nothing where `later` is not later.
-    pub(crate) fn until(self, later: Moment) -> Duration {
+    pub fn until(self, later: Moment) -> Duration {
         Duration::from_nanos(later.0.saturating_sub(self.0))
     }
 }

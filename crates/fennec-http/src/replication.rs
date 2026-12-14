@@ -49,7 +49,7 @@
 //! ```
 //!
 //! A write's time is when the primary appended it, which is what a restore
-//! to a moment goes by (see [`crate::archive`]).
+//! to a moment goes by (see fennec-archive's `archive`).
 //!
 //! `&image=1` asks for an image whatever the positions say: a replica sends
 //! it after a record it could not apply.
@@ -82,20 +82,20 @@ const CHUNK: usize = 1 << 20;
 
 /// The records one `W` message carries, at most; a larger record goes alone.
 /// It is also what a replica applies under one hold of its write lock.
-pub(crate) const MESSAGE: usize = 1 << 20;
+pub const MESSAGE: usize = 1 << 20;
 
 /// The longest message a stream carries, an image or writes: an image is
 /// the whole database, and a block's record goes alone however long it is
 /// -- a block past 16 MB spills into its primary's file, and the feed
 /// sends it whole ([`fennec_core::engine::landed_block`]). Past it is a
 /// stream that lost its place, or no primary.
-pub(crate) const LONGEST: u64 = 1 << 40;
+pub const LONGEST: u64 = 1 << 40;
 
 /// The longest of the other messages -- a hello, a keep-alive, an end, a
 /// node's word of a tenant's lineage or its leaving: a keep-alive is 24
 /// bytes, and a hello's lineage an entry of 18 bytes at the most for each
 /// promotion its database had, some 58 000 of them in this.
-pub(crate) const SHORT: u64 = MESSAGE as u64;
+pub const SHORT: u64 = MESSAGE as u64;
 
 /// What a message's body is given of memory before its bytes come: a
 /// stream's writes in one message where no record goes alone --
@@ -112,7 +112,7 @@ pub const ALIVE: Duration = Duration::from_secs(2);
 
 /// A replica that hears nothing for this long takes the primary for gone and
 /// connects again.
-pub(crate) const SILENCE: Duration = Duration::from_secs(10);
+pub const SILENCE: Duration = Duration::from_secs(10);
 
 /// How long a connection to the primary may take: its name's lookup, then
 /// the connect to each address it stands for ([`crate::dial::connect`]).
@@ -122,7 +122,7 @@ pub(crate) const CONNECT: Duration = Duration::from_secs(5);
 /// does not get there in this long is not sending it.
 pub(crate) const DURABLE_WAIT: Duration = Duration::from_secs(30);
 
-pub(crate) const VERSION: u8 = 1;
+pub const VERSION: u8 = 1;
 
 /// How long a durable write waits for the streams to send it. A stream
 /// sends within microseconds of the fsync; one that has not in this long is
@@ -1231,8 +1231,8 @@ impl Feed {
     }
 
     /// A record appended and synced, as a [`Tee`] makes one: for tests.
-    #[cfg(test)]
-    pub(crate) fn push_durable(&self, seq: u64, bytes: &[u8]) {
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn push_durable(&self, seq: u64, bytes: &[u8]) {
         self.push(seq, bytes);
         self.mark_durable(seq);
     }
@@ -3135,13 +3135,13 @@ impl Drop for Unlist<'_> {
 #[derive(Clone)]
 pub struct Upstream {
     url: String,
-    pub(crate) addr: String,
+    pub addr: String,
     /// What the stream hangs off: nothing for a file, `/t/<tenant>` for one
     /// tenant of a node that replicates its tenants.
     pub(crate) base: String,
     /// Wiped as it is dropped: a tenant's follower is let go as the tenant
     /// moves, and its clones with it.
-    pub(crate) token: crate::crypto::Secret,
+    pub token: crate::crypto::Secret,
     /// The stream is an archiver's or a backup's (`archive=1`): no
     /// promotion takes a write from it, so the primary's hooks do not wait
     /// for it ([`Feed::standby_sent`]).
@@ -3272,7 +3272,7 @@ impl Upstream {
 /// refusal in its own words otherwise -- `who`'s, 64 KiB of them read at
 /// most, shown as a peer's words are ([`peer_words`]).
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn answered(
+pub fn answered(
     r: &mut impl Read,
     status: u16,
     length: Option<usize>,
@@ -3501,7 +3501,7 @@ pub(crate) fn take_image(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> io:
 /// Read` for the check, each type copying from was a reader's every
 /// method made again, some 2.5 KB of fennec-server's code a type.
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::Result<()>, u64) {
+pub fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::Result<()>, u64) {
     /// The stream, the image's `left` bytes of it alone, copied into
     /// `out` as they are read; `ended` where it ran out before them.
     struct Copied<'a> {
@@ -3567,7 +3567,7 @@ pub(crate) fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::
 /// An image's `len` bytes off `r`, read and let go of: a stream read for
 /// its messages alone ([`read_answer`] with no copy).
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn passed_over(r: &mut impl Read, len: u64) -> io::Result<()> {
+pub fn passed_over(r: &mut impl Read, len: u64) -> io::Result<()> {
     if io::copy(&mut r.take(len), &mut io::sink())? < len {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -4968,7 +4968,7 @@ impl Drop for Changing<'_> {
 
 /// A connection to a primary's address, `https://` dialed over TLS, its
 /// handshake within [`CONNECT`] too.
-pub(crate) fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
+pub fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
     crate::dial::connect(addr, CONNECT)
 }
 
@@ -4983,7 +4983,7 @@ pub(crate) fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
 /// its newline came: a stand-in sending a line with no end grew a
 /// replica's memory with every byte, for as long as it sent one in each
 /// `SILENCE`.
-pub(crate) fn read_head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>)> {
+pub fn read_head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>)> {
     read_head_seq(r, &mut None)
 }
 
@@ -5082,10 +5082,7 @@ pub(crate) fn read_message(r: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
 /// abort on a panic too -- and a stand-in sends what it likes, the length
 /// its kind allows.
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn read_kind(
-    r: &mut impl Read,
-    longest: fn(u8) -> Option<u64>,
-) -> io::Result<(u8, Vec<u8>)> {
+pub fn read_kind(r: &mut impl Read, longest: fn(u8) -> Option<u64>) -> io::Result<(u8, Vec<u8>)> {
     let (tag, len) = kind_head(r, longest)?;
     Ok((tag, kind_body(r, tag, len)?))
 }
@@ -5094,10 +5091,7 @@ pub(crate) fn read_kind(
 /// the bound `longest` gives its kind, its body not read -- an image's,
 /// which is taken as it comes ([`take_image`]).
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn kind_head(
-    r: &mut impl Read,
-    longest: fn(u8) -> Option<u64>,
-) -> io::Result<(u8, u64)> {
+pub fn kind_head(r: &mut impl Read, longest: fn(u8) -> Option<u64>) -> io::Result<(u8, u64)> {
     let mut head = [0u8; 9];
     r.read_exact(&mut head)?;
     let (tag, len) = (head[0], u64::from_le_bytes(head[1..].try_into().unwrap()));
@@ -5170,7 +5164,7 @@ fn grown(body: &mut Vec<u8>, to: usize, kind: char, len: usize) -> io::Result<()
 // `b[at..].first_chunk()`, the sum's way out, it was two instructions more
 // a call on x86_64, and `decode` two more a message.
 #[allow(clippy::arithmetic_side_effects)]
-pub(crate) fn u64_at(b: &[u8], at: usize) -> u64 {
+pub fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 

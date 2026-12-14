@@ -67,10 +67,11 @@ pub enum Created {
 /// (0x39) and `:` (0x3A), measured with probe objects on 14 December 2026:
 /// `a!`, `a.`, `a/x`, `a0` and `a9` came before `a`, and `a:`, `aA` and
 /// `aa` after it. The two differ only where one key is a proper prefix of
-/// another, and a line writes no such pair (`bucket_line::names`), so its
-/// listings are in byte order on either, which the client holds them to
-/// (`fennec-bucket`'s `xml::list_page`). The stores of the tests list in
-/// R2's unless a test asks for bytes (`bucket_line::mem::MemObjects`,
+/// another, and a line writes no such pair (fennec-archive's
+/// `bucket_line::names`), so its listings are in byte order on either,
+/// which the client holds them to (`fennec-bucket`'s `xml::list_page`).
+/// The stores of the tests list in R2's unless a test asks for bytes
+/// (fennec-archive's `bucket_line::mem::MemObjects`,
 /// `fennec-bucket`'s stand-in): a key form a line gains that begins
 /// another fails every test that lists it, not one that asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

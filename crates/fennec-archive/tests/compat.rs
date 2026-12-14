@@ -28,10 +28,10 @@ mod answers;
 mod walk;
 
 use answers::{set_name, sets, written_and_compacted, Scratch};
+use fennec_archive::archive::{self, Archive, Target};
+use fennec_archive::node_archive::{self, Restoring};
+use fennec_archive::seal::{self, Key};
 use fennec_core::prelude::Value;
-use fennec_http::archive::{self, Archive, Target};
-use fennec_http::node_archive::{self, Restoring};
-use fennec_http::seal::{self, Key};
 use std::collections::BTreeSet;
 use std::path::Path;
 use walk::{sealed_only, writes_of, Seen};

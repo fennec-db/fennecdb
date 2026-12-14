@@ -7,10 +7,10 @@ mod bucket;
 
 use crate::exit::{self, Code};
 use crate::stop::{on_signals, STOP};
-use fennec_http::archive::{self, Archive, Target};
-use fennec_http::node_archive::{self, NodeArchive};
+use fennec_archive::archive::{self, Archive, Target};
+use fennec_archive::node_archive::{self, NodeArchive};
+use fennec_archive::seal::Key;
 use fennec_http::replication::Upstream;
-use fennec_http::seal::Key;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -485,7 +485,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
                  sealed backup or an archive's directory"
             ));
         }
-        if !fennec_http::seal::is_sealed(first) {
+        if !fennec_archive::seal::is_sealed(first) {
             fail(&format!(
                 "{path} is neither a sealed backup nor a database file: `fennec restore` takes \
                  a sealed backup or an archive's directory"
@@ -791,8 +791,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 }
                 Source::Bucket(bucket::From::Line(line)) => {
                     let scratch = bucket::scratch_beside(Path::new(b));
-                    fennec_http::bucket_line::read::restore(&line, Path::new(b), target, &scratch)
-                        .map(|r| restored(b, &r))
+                    fennec_archive::bucket_line::read::restore(
+                        &line,
+                        Path::new(b),
+                        target,
+                        &scratch,
+                    )
+                    .map(|r| restored(b, &r))
                 }
                 Source::Planned(plan, arch) => arch
                     .restore_planned(Path::new(b), plan)

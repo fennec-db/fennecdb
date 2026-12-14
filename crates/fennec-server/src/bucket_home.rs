@@ -4,7 +4,7 @@
 //!
 //! On a platform whose disk resets the file is gone at every start, and two
 //! containers started from one bucket share no `<file>.lock`. So the line
-//! in the bucket (`fennec_http::bucket_line`) is the database's home: the
+//! in the bucket (`fennec_archive::bucket_line`) is the database's home: the
 //! server claims a generation of it before it opens its file -- restoring
 //! the line as it stands first, as a reader, while a live holder goes on
 //! writing, then asking that holder to hand over and applying only what was
@@ -23,18 +23,18 @@
 
 use crate::archive_self::{own_stream, Cuts};
 use crate::exit::Code;
+use fennec_archive::archive::{Archive, Restoring, Target};
+use fennec_archive::bucket_line::fence::{Fence, How, Options, Status};
+use fennec_archive::bucket_line::names::{self, Name};
+use fennec_archive::bucket_line::read::{self, Selected, View};
+use fennec_archive::bucket_line::records::{End, Kind, Start};
+use fennec_archive::bucket_line::writer::LineWriter;
+use fennec_archive::bucket_line::{Line, Timings, PLAIN_MOST};
+use fennec_archive::seal::Key;
 use fennec_core::engine::Database;
 use fennec_core::history::History;
-use fennec_http::archive::{Archive, Restoring, Target};
-use fennec_http::bucket_line::fence::{Fence, How, Options, Status};
-use fennec_http::bucket_line::names::{self, Name};
-use fennec_http::bucket_line::read::{self, Selected, View};
-use fennec_http::bucket_line::records::{End, Kind, Start};
-use fennec_http::bucket_line::writer::LineWriter;
-use fennec_http::bucket_line::{Line, Timings, PLAIN_MOST};
 use fennec_http::objects::Objects;
 use fennec_http::replication::{Asking, Feed, Message};
-use fennec_http::seal::Key;
 use fennec_http::{Home, HomeFigures};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1117,7 +1117,7 @@ fn images_beside(th: &Threads) {
         };
         pruned = Instant::now();
         let keep_ms = u64::try_from(keep.as_millis()).unwrap_or(u64::MAX);
-        match fennec_http::bucket_line::prune::prune(&th.line, keep_ms, now_ms()) {
+        match fennec_archive::bucket_line::prune::prune(&th.line, keep_ms, now_ms()) {
             Ok(p) if p.images + p.writes > 0 => fennec_http::log!(
                 "{url}: let go of {} images and {} segments",
                 p.images,

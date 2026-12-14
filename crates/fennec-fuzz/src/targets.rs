@@ -155,7 +155,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "bucket_records",
-        about: "fennec_http::bucket_line: a line's records as a reader of a bucket takes them -- fennec-line, a generation's claim, a slot, a want, a start and an end (records::*::parse), a kilobyte, each key known and said once, each number in its range, each written back and read as itself -- and a segment or a rollup fetched from a bucket, held to its range as a restore holds it before placing it (read::checked: its seal opened and bound to the line and its first change, every record whole and summed, its last change the one its key says), and the head of one past a PUT's size held to one write accounting for it before the rest is read (read::one_write), plain and sealed",
+        about: "fennec_archive::bucket_line: a line's records as a reader of a bucket takes them -- fennec-line, a generation's claim, a slot, a want, a start and an end (records::*::parse), a kilobyte, each key known and said once, each number in its range, each written back and read as itself -- and a segment or a rollup fetched from a bucket, held to its range as a restore holds it before placing it (read::checked: its seal opened and bound to the line and its first change, every record whole and summed, its last change the one its key says), and the head of one past a PUT's size held to one write accounting for it before the rest is read (read::one_write), plain and sealed",
         max_len: 16 << 10,
         smoke: BUCKET_RECORDS_SMOKE,
         seeds: bucket_records_seeds,
@@ -164,7 +164,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "bucket_names",
-        about: "fennec_http::bucket_line::names: a key a bucket lists, read as a line's (Name::parse: each number all digits, as wide as written and in its range, checked; the generation's suffix exact; a rollup's first at or before its last; a slot's count-down number under 10^10), written back to the same key, and the name it takes in a scratch directory made from its numbers, no path out of it",
+        about: "fennec_archive::bucket_line::names: a key a bucket lists, read as a line's (Name::parse: each number all digits, as wide as written and in its range, checked; the generation's suffix exact; a rollup's first at or before its last; a slot's count-down number under 10^10), written back to the same key, and the name it takes in a scratch directory made from its numbers, no path out of it",
         max_len: 256,
         smoke: BUCKET_NAMES_SMOKE,
         seeds: bucket_names_seeds,
@@ -1775,7 +1775,7 @@ fn stream(data: &[u8]) {
 
 fn answer<R: BufRead>(r: &mut R, node: bool) {
     if node {
-        let _ = fennec_http::node_archive::read_answer(r);
+        let _ = fennec_archive::node_archive::read_answer(r);
         return;
     }
     // A copy as a server's is: mapped, its file a sink's that hands the
@@ -2782,33 +2782,34 @@ const BUCKET_NAMES_TOKENS: &[&[u8]] = &[
 /// The id of the line the seeds' objects are of: their seals bind it.
 const BUCKET_LINE_ID: [u8; 16] = [0x5a; 16];
 
-fn bucket_key() -> fennec_http::seal::Key {
-    fennec_http::seal::Key::from_hex(&"5a".repeat(32)).unwrap()
+fn bucket_key() -> fennec_archive::seal::Key {
+    fennec_archive::seal::Key::from_hex(&"5a".repeat(32)).unwrap()
 }
 
 /// The line of id [`BUCKET_LINE_ID`] in `store`, plain or sealed.
 fn bucket_line_in(
-    store: &fennec_http::bucket_line::mem::MemObjects,
+    store: &fennec_archive::bucket_line::mem::MemObjects,
     sealed: bool,
-) -> fennec_http::bucket_line::Line {
-    use fennec_http::bucket_line::records::LineRecord;
+) -> fennec_archive::bucket_line::Line {
+    use fennec_archive::bucket_line::records::LineRecord;
     let record = LineRecord {
         archive: BUCKET_LINE_ID,
         created: 0,
         sealed,
     };
-    store.put_raw(fennec_http::bucket_line::names::LINE, &record.encode());
-    fennec_http::bucket_line::Line::open(store.client(), sealed.then(bucket_key))
+    store.put_raw(fennec_archive::bucket_line::names::LINE, &record.encode());
+    fennec_archive::bucket_line::Line::open(store.client(), sealed.then(bucket_key))
         .unwrap()
         .unwrap()
 }
 
 /// The line an object's check is held to, plain or sealed.
-fn bucket_line(sealed: bool) -> &'static fennec_http::bucket_line::Line {
-    static LINES: [OnceLock<fennec_http::bucket_line::Line>; 2] =
+fn bucket_line(sealed: bool) -> &'static fennec_archive::bucket_line::Line {
+    static LINES: [OnceLock<fennec_archive::bucket_line::Line>; 2] =
         [OnceLock::new(), OnceLock::new()];
-    LINES[usize::from(sealed)]
-        .get_or_init(|| bucket_line_in(&fennec_http::bucket_line::mem::MemObjects::new(), sealed))
+    LINES[usize::from(sealed)].get_or_init(|| {
+        bucket_line_in(&fennec_archive::bucket_line::mem::MemObjects::new(), sealed)
+    })
 }
 
 /// The records a database appends, each write's.
@@ -2835,10 +2836,10 @@ impl fennec_core::engine::Sink for Taken {
 /// (`crates/fennec-fuzz/seeds/bucket_records/`, made by
 /// `tests::bucket_records_kept`).
 fn bucket_objects(sealed: bool) -> Vec<(u64, u64, Vec<u8>)> {
-    use fennec_http::bucket_line::names::Name;
-    use fennec_http::bucket_line::records::Start;
-    use fennec_http::bucket_line::writer::LineWriter;
-    let store = fennec_http::bucket_line::mem::MemObjects::new();
+    use fennec_archive::bucket_line::names::Name;
+    use fennec_archive::bucket_line::records::Start;
+    use fennec_archive::bucket_line::writer::LineWriter;
+    let store = fennec_archive::bucket_line::mem::MemObjects::new();
     let line = std::sync::Arc::new(bucket_line_in(&store, sealed));
     let taken = Taken::default();
     let mut db = fennec_core::engine::Database::new();
@@ -2898,7 +2899,7 @@ fn bucket_object_seed(sealed: bool, first: u64, last: Option<u64>, bytes: &[u8])
 /// Each record well formed, and out of its shape; segments of each kind
 /// plain and sealed, under their own first change and another's.
 fn bucket_records_seeds() -> Vec<Vec<u8>> {
-    use fennec_http::bucket_line::records::*;
+    use fennec_archive::bucket_line::records::*;
     let id = [0xab; 16];
     let records: [(u8, Vec<u8>); 9] = [
         (
@@ -2977,7 +2978,7 @@ fn bucket_records_seeds() -> Vec<Vec<u8>> {
 /// key or the next object says and whether one does, then its bytes --
 /// what its check takes holds the range it was held to.
 fn bucket_records(data: &[u8]) {
-    use fennec_http::bucket_line::records::*;
+    use fennec_archive::bucket_line::records::*;
     let Some((&how, bytes)) = data.split_first() else {
         return;
     };
@@ -3004,8 +3005,8 @@ fn bucket_records(data: &[u8]) {
 }
 
 fn bucket_object(sealed: bool, bytes: &[u8]) {
-    use fennec_http::bucket_line::names::Name;
-    use fennec_http::bucket_line::read::{checked, one_write, Pick};
+    use fennec_archive::bucket_line::names::Name;
+    use fennec_archive::bucket_line::read::{checked, one_write, Pick};
     if bytes.len() < 17 {
         return;
     }
@@ -3041,7 +3042,7 @@ fn bucket_object(sealed: bool, bytes: &[u8]) {
 
 /// A key of each kind a line lists, and keys just out of their shape.
 fn bucket_names_seeds() -> Vec<Vec<u8>> {
-    use fennec_http::bucket_line::names::Name;
+    use fennec_archive::bucket_line::names::Name;
     let names = [
         Name::Line,
         Name::Began,
@@ -3088,7 +3089,7 @@ fn bucket_names_seeds() -> Vec<Vec<u8>> {
 /// itself, its numbers in their ranges, and its name in a directory made
 /// of digits, letters, `-` and `.` alone.
 fn bucket_names(data: &[u8]) {
-    use fennec_http::bucket_line::names::{Name, NUMBER_MOST};
+    use fennec_archive::bucket_line::names::{Name, NUMBER_MOST};
     let Ok(key) = std::str::from_utf8(data) else {
         return;
     };
@@ -3207,8 +3208,8 @@ mod tests {
     /// the fuzzer starting from them reaches no record.
     #[test]
     fn the_kept_sealed_objects_open_as_the_lines() {
-        use fennec_http::bucket_line::names::Name;
-        use fennec_http::bucket_line::read::{checked, Pick};
+        use fennec_archive::bucket_line::names::Name;
+        use fennec_archive::bucket_line::read::{checked, Pick};
         let kept = kept_seeds("bucket_records");
         assert!(kept.len() >= 12);
         for seed in kept.iter().filter(|s| s[0] == 7 && s[17] == 1) {

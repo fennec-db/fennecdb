@@ -25,8 +25,8 @@
 //! node's stream, how long its first pass over the closed tenants took (its
 //! log line).
 
-use fennec_http::archive::Archive;
-use fennec_http::node_archive::{self, NodeArchive};
+use fennec_archive::archive::Archive;
+use fennec_archive::node_archive::{self, NodeArchive};
 use fennec_http::replication::Upstream;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
