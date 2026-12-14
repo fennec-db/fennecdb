@@ -4857,10 +4857,30 @@ mod tests {
         let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         f.set_len(imaged).unwrap();
         drop(f);
-        let db = open(&path).unwrap();
+        let mut db = open(&path).unwrap();
         assert!(
             !db.stopped_clean(),
             "a run's checkpoint left an image alone, read as stopped clean"
+        );
+        // And so does a compact beside the writes, a server's lone one.
+        db.note_run().unwrap();
+        let db = std::sync::RwLock::new(db);
+        let compact = Statement::Compact(None);
+        crate::engine::Database::maintain(&db, &compact)
+            .expect("a compact runs beside the database")
+            .unwrap();
+        let mut db = db.into_inner().unwrap();
+        let compacted = len();
+        db.execute(&put("four")).unwrap();
+        db.write_out().unwrap();
+        std::mem::forget(db);
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(compacted).unwrap();
+        drop(f);
+        let db = open(&path).unwrap();
+        assert!(
+            !db.stopped_clean(),
+            "a run's compact beside left an image alone, read as stopped clean"
         );
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

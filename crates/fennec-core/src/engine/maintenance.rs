@@ -1834,6 +1834,13 @@ impl Database {
         // definitions the image holds: one landed meanwhile, or pending.
         let side = &mut b.side;
         self.last_marks(&mut |body| put_record(side, super::REC_STATEMENT, 0, body))?;
+        let imaged = b.side.at();
+        // A server's run noted after the image, as a rewrite under the
+        // lock notes it (`Database::note_run`): before the patches, which
+        // flush what is buffered, so its bytes go with the image's last
+        // and the compact makes no write more (the I/O gate's `io-compact`
+        // counted one).
+        self.note_after_image(&mut b.side)?;
         let len = b.side.at();
         // In place, in bytes a mapping covers (`Beside::write`'s), which a
         // `&[u8]` must never see change: its stores are this compact's
@@ -1842,11 +1849,7 @@ impl Database {
         b.side
             .patch(b.head_at + 1, &self.changes.seq().to_le_bytes())?;
         b.side
-            .patch(b.head_at + 9, &(len - b.body_at).to_le_bytes())?;
-        // A server's run noted after the image, as a rewrite under the
-        // lock notes it (`Database::note_run`).
-        self.note_after_image(&mut b.side)?;
-        let len = b.side.at();
+            .patch(b.head_at + 9, &(imaged - b.body_at).to_le_bytes())?;
         b.side.sync()?;
         let r = self.sink_mut().adopt(b.side.path(), b.side.file());
         self.storage(r)?;

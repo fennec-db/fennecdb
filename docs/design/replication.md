@@ -4213,8 +4213,13 @@ log's first sync would have made a read-only tenant's 260 KB sync log at
 each of its opens on Linux. A rewrite of a running server's file -- a
 checkpoint, a compact under the lock or beside it -- writes the note again
 after its image, in the side file it renames into place, so with no fsync
-of its own (`Database::note_after_image`); a promotion notes its run as it
-forks. The file then ends neither with a mark nor at an image while the
+of its own (`Database::note_after_image`), and beside the writes before the
+head's patches, which flush it with the image's last bytes: no write call
+of its own either (the I/O gate's `io-compact` counted one when it came
+after them). The note's cost is its bytes, 10 at the root's history: once
+a run, in the file after the gate's setup (`file_before`, 32 -> 42 in each
+workload), and once a compact (`io-compact`'s side file). A promotion notes
+its run as it forks. The file then ends neither with a mark nor at an image while the
 run writes it, whatever a power loss takes. A clean stop and start keeps the
 history; every `--sync` forks at an unclean open, `always` too, since its
 stream also sends before the fsync. A close's mark a power cut tore is
