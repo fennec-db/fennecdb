@@ -1,6 +1,6 @@
 # Deterministic simulation
 
-The long form of the invariants [crates/fennec-sim/CLAUDE.md](../../crates/fennec-sim/CLAUDE.md) lists under *Simulation*, and of [crates/fennec-abi/CLAUDE.md](../../crates/fennec-abi/CLAUDE.md)'s *A sync's event or action kind is drawn in the simulator*. Its design was written on 13 December 2026 as the brief of four waves; wave 1 landed the seams (#847), the idempotency key's clock (#843) and replication's steps (#849), and wave 2's first track built the crate, its runner and oracle and the sync subject, which this file describes as built, and its second fennec-http's hooks for the simulator (wave 2B, [the seams](#the-seams)).
+The long form of the invariants [crates/fennec-sim/CLAUDE.md](../../crates/fennec-sim/CLAUDE.md) lists under *Simulation*, and of [crates/fennec-abi/CLAUDE.md](../../crates/fennec-abi/CLAUDE.md)'s *A sync's event or action kind is drawn in the simulator*. Its design was written on 13 December 2026 as the brief of four waves; wave 1 landed the seams (#847), the idempotency key's clock (#843) and replication's steps (#849), and wave 2's first track built the crate, its runner and oracle and the sync subject, which this file describes as built, and its second fennec-http's hooks for the simulator (wave 2B, [the seams](#the-seams)); wave 2C made `sse.rs`'s stream a step (#860), and wave 3's track 3B put the sync subject on it, with a server that asks for tokens, holds its tenant to its rates and loses what no fsync covered ([the sync subject](#the-sync-subject)), which found F3.
 
 ## Why a simulator
 
@@ -90,6 +90,35 @@ callgrind, five runs a side): `repl-land`, a copy landing a write through
 its own feed, went from 251 476 to 251 481 instructions an op, those 5 and
 no allocation more (804 calls, 15 020 bytes); `repl-send`, the stream's
 turn, stayed at 3 489, and every other workload within its runs' spread.
+
+**Wave 3B's seams** move the reads that judge by a clock on the sync
+subject's path. A token's `exp` is judged by `access::unix_now`, which
+reads `fennec_core::time::now_ms` under the cfg: `authenticate` read the
+system's clock itself -- the design had taken it for `unix_now`'s -- and
+calls `unix_now` now, which `Access::mint` reads too. The tenant's rates in
+`quota.rs` (`write`, `write_wait`, `charge_rows`, `charge`) read
+`fennec_core::time::instant()` (`quota::moment`), and so does a caller's
+`--request-rate` (`rate::Table::lock`, the table `--call-rate` counts in
+too), which the design did not name and seed 245 found: read from the
+system's clock, a scoped token's bucket refilled by the microseconds a
+run's seconds took. `time::instant()` is `Instant::now()` in every other
+build, inlined. Under the cfg alone, `sse::SEED_PART` is 1 KiB, short of a
+page of 64 of the run's rows, and `fennec_http::caller` hands a stream's
+opening its caller, as the connection's loop does before `sse::serve`;
+fennec-abi's `TOKEN_BACKOFF_MAX_MS` is public for the simulator's bound on
+a wait, as `BACKOFF_MAX_MS` is. Measured on the release `fennec-server`
+(aarch64-apple-darwin, rustc 1.100.0), each side built in one tree, this
+change's files and then main's in their place: every section the size it
+was, the file 7 672 800 bytes either way; 282 bytes differ -- 16 of the
+UUID, 192 of the signature, 69 of panic locations' line numbers in
+`__DATA_CONST,__const`, and 5 of `__text`, where one function keeps the
+`Instant` it read in another stack slot (`sp+0x168` for `sp+0x20`, three
+instructions' operands, no instruction more). The perf gate (aarch64 musl
+in Docker, callgrind, five runs a side) counted every `http-*` workload and
+`sync-apply` as it was -- `http-scoped-get`, which `--request-rate`
+charges, 21 857 instructions an op either way, `sync-apply` 1 947 602 --
+and `http-put-keyed` 50 760 against 50 761, within its runs' spread of
+0.01%; no heap byte more anywhere.
 
 ## A seed is one run
 
@@ -200,6 +229,13 @@ widened to pass a seed.
   30 days, as `chaos.py`'s clock fault does). The rows of a write so resent
   are left out of the end's checks and its refusal is counted. This is F2
   of the design: the sync page does not state the window, an owner question.
+- *`--sync <ms>`'s and `off`'s window*
+  ([server.html](../../site/content/docs/server.html), `--sync`): a power
+  loss takes the writes answered since the last fsync. A keyed write the
+  server answered at a change past the one it came back at is gone; once
+  its answer has reached the app, then or later, it is counted and its
+  rows are left out of the end's checks (`World::lost_tail`). Drawn where
+  F3 cannot reach ([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)).
 - *A stream that missed `SENT_WAIT`* under `--sync always`: matters once
   failover is in scope (wave 5).
 
@@ -218,7 +254,15 @@ more: the liveness phase dropped the plan's entries but drew each
 message's faults on, so liveness was judged under them (now
 `Faults::calm`, and a fault fired there fails the run); and S-step-3's
 failure, made in a seed's first run alone, read as two runs parting, so it
-went unshrunk and without its tail (now `run::judge`).
+went unshrunk and without its tail (now `run::judge`). Track 3B's first
+runs found two in one seed, 245: a caller's `--request-rate` bucket read
+the system's clock (`rate::Table::lock`), which the run never handed, so a
+scoped token's thousand requests of the run's time were refused 429 for
+good and its tokens expired between the sync's waits -- a seam now
+([above](#the-seams)); and under `--sync off` the setup was never synced,
+so a power loss took the collection with every row and the run went on
+against a server answering 404 for `tasks` -- the setup is synced now, as
+the file a server starts on holds its collection. Seed 245 is pinned.
 
 **F1 found again.** With the fix of #843 reverted in a scratch copy
 (`idempotent::now_ms` reading `SystemTime` while the key's `@ttl` read cuts
@@ -229,6 +273,20 @@ spike had counted 185 of 200. Rerun once the liveness phase's faults
 stopped: 500 of 500 caught, 442 refused, 10 a delete undone, and 48 not
 deterministic, their traces agreeing and the server's disk differing, the
 key's time read off the real clock.
+
+**Track 3B's runs**, 14 December, this Mac under other sessions' load of 17
+to 69, the subject on the real stream with tokens, quotas and the server's
+power loss, 3 000 events a seed, each mutation in a scratch copy restored
+after and checked with `cmp`:
+
+| Run | Result |
+|---|---|
+| Seeds 1-500 and the pinned 245, each run twice, 3 jobs | 0 failed, 0 not deterministic; 6 049 368 events in 254.0 s |
+| What they met, seeds 1-500 run once | tokens handed over in 225 seeds (863), 401s in 136 (746), the tenant's 429s in 232 (33 279), power losses of the server in 57 (157), changes lost in 38 (1 502), a documented window in 56 (447) |
+| F1 reverted (`idempotent::now_ms` reading `SystemTime`), seeds 1-100 | 99 of 100 caught: 87 refused 409 for a key the server held, 2 an acknowledged write lost, 1 a stale write, 9 not deterministic |
+| A quota refilling by the system's clock (`quota::moment` as `Instant::now()`) | 65 of 100: 58 writes pending ten minutes without progress, refused for their quota, 6 blocked, 1 not deterministic -- every seed that met the tenant's 429 in the true run (49) among them |
+| A token judged by the system's clock (`unix_now`'s seam taken out) | 29 of 100, all by the token's check (`a request carrying a token whose exp is 1800000030, at 1800000030 by the server's clock: answered 200`) -- the 29 seeds whose true run met a 401 |
+| `--request-rate` by the system's clock (`rate::Table::lock` as `Instant::now()`) | 35 of 100: 29 writes pending ten minutes without progress, refused 429 by the caller's rate (`this server takes 20 a second from one caller`), 6 blocked. Before the rate was drawn, with the default 1 000 a second alone, it caught none of 100: the run's requests of a real second stayed under it |
 
 ## The cfg never reaches a release
 
@@ -295,15 +353,55 @@ faults the rule says have stopped.
 
 The first subject: an app's replica syncing. The simulated server is a real
 `Database` on a simulated disk reached through `fennec_http::handle` for
-`/collections` and `/query`, with the host a server asking for no token
-answers under, so the real idempotency table (`idempotent::answered`,
+`/collections`, `/query` and `/batch`, with the host a server asking for no
+token answers under, so the real idempotency table (`idempotent::answered`,
 `keep`), the real block per request and the real error-to-status mapping
-are in the loop. Its collection and rows are the scenario file's
-(`tasks (key, title, status, priority)`, rows a, b and c), so a failure's
-skeleton is a scenario's. The change stream is the one part that is a
-model: the engine's own change computation (`Database::changes_since`),
-framed as `sse.rs` frames it, seeds in up to four parts, until wave 3 runs
-`sse.rs`'s own event step.
+are in the loop. Its change stream is `sse.rs`'s own step (wave 2C, #860;
+wave 3's track 3B put the subject on it): a stream's request is taken from
+its token as the connection's loop takes it (`fennec_http::caller`), read
+off by `sse::Opened::open`, refused there with the refusal as its head, or
+begun by `Opened::start`, its seed written into the network; then each
+pump -- a request's, the liveness phase's -- and each wake of its wait (a
+keep-alive's, a token's `exp`) takes its `Stream::turn` on the server's
+clocks, whose `Turn::Wait` says where it stands, and `Turn::End` closes it
+after its last bytes. The model it replaced -- `Database::changes_since`
+framed by hand, seeds cut into parts by the harness -- is gone, and with it
+what the model did not do: a scoped stream seeded again at every resume,
+the deletions it tells only of rows it was sent, a stream ended at its
+token's `exp`. A seed comes in parts as `sse.rs` cuts them: past
+`SEED_PART`, 1 KiB under the cfg, a part a page of 64 rows. Its collection
+and rows are the scenario file's (`tasks (key, title, status, priority)`,
+rows a, b and c), so a failure's skeleton is a scenario's.
+
+**The server's deployment** is drawn with the seed's faults and kept in
+the liveness phase, as a deployment's choices are, not faults:
+
+- *A token.* Two seeds in five run a server that asks for none. The others
+  run `--http-token`, which the harness's own requests carry, and an
+  issuer's HS256 tokens (`--jwt-secret`, the policy `tasks read,write`, the
+  subject `app`), each living 30 s, 5 minutes or an hour of the server's
+  clock: the issuer mints by it, as `--mint-token` does. Half the time the
+  sync starts with a token, else its first request is refused 401 for
+  having none. Each `token` action asks the issuer, one ask out at a time,
+  answered 1 to 300 ms later with a token; with `token_failed` (0, 5% or
+  20% of asks, and every ask while the app is partitioned); or with a
+  token the server refuses (0, 5% or 20%): signed with another key, or
+  minted expired. A token expires in use, a stream ends at its `exp` with
+  `token_expired`, and a step of the server's clock ahead expires at once
+  the tokens it passes.
+- *The tenant's rates*, held by the real `quota.rs` as a tenant node holds
+  each of its requests (`quota::within`, `Database::set_limit` with
+  `quota::limit`): none, 2 or 10 rows a second, and none or 2 KiB a
+  second. A write past a bucket is 429 naming its wait, which refills by
+  the run's time. A rows or bytes quota is not drawn: its 507 is a
+  refusal, which the app's writes, valid by construction, may not meet
+  (S-end-4). And a scoped caller's `--request-rate`, the default 1 000 a
+  second or 20, which a sync's burst meets as `rate::admitted`'s 429.
+- *`--sync`*: `always` (`Config::sync_on_write`), 250 or 1 000 ms (the
+  syncer's tick, at the interval where a request may have dirtied the
+  file), or `off`, flushed as `fennec-server` flushes; a clean stop syncs.
+  The setup is synced before the run: the file a server starts on holds
+  its collection.
 
 The app writes its own rows, numbered by `priority` from 100: puts, sets and
 deletes of one row, and a fifth of the time a set or a delete over a range
@@ -322,22 +420,27 @@ and unclogged in another order (FoundationDB's swizzle-clogging), what a
 clogged link carries held, a binding's 10 s timeout meeting what is held
 longer; process crashes and power losses past the last fsync (a cut, a torn
 record, zeros after it or in its place); failed fsyncs (3%); the server's
-streams dropped; 503 and 429 with a `retry_after_ms` (2% or 10%); `online`
-flaps; index creates and drops; compacts; clean server restarts, which
-empty the change ring; each node's clock offset by up to 10 minutes,
-drifting by up to 200 parts a million, and stepped an hour to 30 days ahead
-or back.
+streams dropped; `online` flaps; index creates and drops; compacts;
+server restarts, which empty the change ring and the buckets, half of them
+a power loss where the seed's server may lose its power, which cuts what
+no fsync covered -- `--sync <ms>`'s last interval, `off`'s every write
+since the file was written whole -- drawn only where F3 cannot reach
+([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor));
+the issuer's failures and bad tokens above; each node's clock offset by up
+to 10 minutes, drifting by up to 200 parts a million, and stepped an hour
+to 30 days ahead or back. The injected 503s and 429s of the first harness
+are gone: the tenant's 429s are its buckets'.
 
 **The rule.** The subject feeds `Sync` its events -- an answer, a stream's
-opening, its bytes and its end, a timer, the network's `online` signal, the
-app's writes -- and performs every action it hands back. An action it does
-not know fails its run (S-step-5). A token's events wait for the
-simulator's tokens (wave 3, track 3B): its server asks for none, and a
-`token` action fails a run. Two kinds the scenario file meets are not drawn
-yet: the `stop` signal (a scenario's one step), and a stream's opening
-refused (`stream_status` other than 200, twenty steps), every opening
-being answered 200. A new event or action kind changes the scenario file first,
-where both runners meet it, then the simulator.
+opening as the server answers it (200, or its refusal: a 401 for a token,
+the scenario file's `stream_status`), its bytes and its end, a timer, the
+network's `online` signal, the issuer's token or `token_failed`, the app's
+writes -- and performs every action it hands back, a `token` ask among
+them. An action it does not know fails its run (S-step-5), as does a
+`token` action where the server asks for none. One kind the scenario file
+meets is not drawn yet: the `stop` signal (a scenario's one step). A new
+event or action kind changes the scenario file first, where both runners
+meet it, then the simulator.
 
 ### The oracle
 
@@ -359,9 +462,20 @@ After each event:
   before them; after an open, no `_sync_seed` row is left.
 - **S-step-5, actions are well formed.** Each is a known `do`; a write is
   sent under an idempotency key, one at a time, the first of the queue's
-  (where the replica is not failed); a wait is at most the backoff's ceiling
-  (`BACKOFF_MAX_MS`) or the longest the server named, with its 30% jitter;
-  no action names an id the core cancelled; no token is asked for.
+  (where the replica is not failed); a wait is at most the network's
+  backoff's ceiling (`BACKOFF_MAX_MS`), the token's (`TOKEN_BACKOFF_MAX_MS`)
+  or the longest the server named (`retry_after_ms`), with its 30% jitter;
+  no action names an id the core cancelled; one token ask is out at a time,
+  and none where the server asks for no token.
+- **A token's `exp`**, the rule of
+  [access's CLAUDE.md](../../crates/fennec-http/src/access/CLAUDE.md) (*A
+  token past its `exp` is told so by a code, and no other refusal is*):
+  every answer to a request or a stream's opening that carried a token the
+  issuer signed with the server's key is 401 `token_expired` exactly where
+  the server's clock, as the scheduler handed it, has passed the token's
+  `exp`; a stream's turn ends with `token_expired` exactly at or past it
+  (`World::judged`, `World::turn`). A server judging by another clock --
+  the system's -- takes a token the run's time has passed.
 
 At the end, settled:
 
@@ -374,8 +488,9 @@ At the end, settled:
   server once, and each row the app alone writes ends as its last
   acknowledged write left it, a delete included; a write in doubt may have
   landed or not, never twice, until a delete acknowledged after it, which
-  is the row's end either way; a write resent past its key's lifetime is
-  the documented window above.
+  is the row's end either way; a write resent past its key's lifetime, and
+  one acknowledged and lost to the server's power loss, are the documented
+  windows above.
 - **S-end-4, no refusal.** The app's writes are valid by construction, so a
   `refused` action fails the run, but inside a documented window.
 - **Determinism**, the two runs' hashes, made by the runner.
@@ -394,6 +509,45 @@ queued write -- two come ascending half the time without the sort -- and
 fails with the sort taken out. The scenario file and both runners pass
 unchanged: the browser's runner keeps a JS `Set`'s insertion order, and the
 change moves no outcome.
+
+### F3: a server's lost changes numbered again under a stream's cursor
+
+Found by seed 317 (an open server, `--sync off`, five power losses of the
+server), on 14 December, among the first 500 seeds the subject ran with a
+server's power loss drawn under every `--sync`. A power loss takes what no
+fsync covered, and the server comes back at an older change: 694 to 690.
+Its next writes take the numbers it lost, for other writes. A stream's
+cursor is a change number and nothing else: the app's stream had been sent
+the lost changes and stood at 693. It resumed with `since=693` once the
+server had written up to 696, and `sse.rs` answered from the ring past
+693, which held the new 694 to 696 and none of the new 691 to 693 -- among
+them the app's own delete of a row, sent again after the loss. The replica
+kept the row for good, and S-end-2 failed. Had the server stood below the
+cursor at the resume, the stream would have been seeded again (`since >
+seq`); it did not, as a server busy with other writes will not.
+
+It is the code's, not the harness's: `fennec-server` under `--sync <ms>`
+(250 by default) or `off` answers a write and sends it down its streams
+before the fsync, and a stream's position names no run of the server. A
+scoped token's stream is immune, seeded again at every resume
+(`sse::Opened::start`), and so is replication, which ships only what is on
+disk. Every unscoped stream is not: an app or a page on the server's token,
+a server asking for none, a live query. Under `--sync always` the window is
+a write's time between its append and its fsync, which the simulator, on
+one thread, cannot reach.
+
+The fix is the owner's to choose: a stream sending only what is on disk, as
+replication ships, which delays it by `--sync`'s interval at most under
+`<ms>` and by nothing a write's answer does not wait for under `always`; or
+a stream's cursor naming the server's run, as `Fennec-History` names a
+history across a failover, so that a server opened again seeds again a
+stream resumed from before -- which a restart's empty ring does already for
+every stream but one caught up to the change the server came back at.
+Until then the subject draws a server's power loss only where F3 cannot
+reach: where the app's stream is seeded again at every resume (a scoped
+token's), or under `--sync always` (`World::restart`). That condition taken
+out, seed 317 fails as above; the fix's pull request takes it out and pins
+the seed.
 
 ## Where it lives and how it is run
 
@@ -442,11 +596,16 @@ first runs.
 
 ## What is left
 
-- **Wave 2C**: `sse.rs`'s event production as a step.
-- **Wave 3**: the follower subject and the comparison subject over #849's
-  steps, the real stream in place of the model, tokens and quotas through
-  `access` (a token's `exp`, `token_expired`, the ask's backoff), a server
-  that loses its unsynced tail, and `tests/model.rs` split so its draw is
-  shared.
+- **Wave 3**'s other tracks: the follower subject and the comparison
+  subject over #849's steps (3A), and `tests/model.rs` split so its draw is
+  shared (3C).
+- **F3's fix**, the owner's choice
+  ([above](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)):
+  then a server's power loss is drawn under every `--sync` for every seed,
+  and seed 317 pinned.
+- **Not drawn yet**: the `stop` signal; a rows or bytes quota, whose 507
+  the app's writes, valid by construction, may not meet; a streams quota's
+  429 at an opening, which wants a stream the server holds after its
+  client went.
 - **Wave 4**: the model's draw of every write form in the simulator.
 - **Wave 5**: tenant moves, router failover and leases, on the owner's word.
