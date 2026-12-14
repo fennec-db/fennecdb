@@ -174,6 +174,7 @@ impl History {
 #[cfg(feature = "std-fs")]
 pub fn fresh_id() -> u64 {
     use std::hash::{BuildHasher, Hasher};
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     // The browser's target has neither a clock nor a process to read.
     #[cfg(not(target_arch = "wasm32"))]
