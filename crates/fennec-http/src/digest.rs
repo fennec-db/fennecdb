@@ -56,8 +56,10 @@ pub(crate) fn served(
 
 /// The digest of `db` as JSON: pinned under the read lock, walked with no
 /// lock held. A document that does not read is the error's status and
-/// words (`api::status_of`).
-pub(crate) fn json(db: &RwLock<Database>) -> Result<String, (u16, String)> {
+/// words (`api::status_of`). Public, hidden, for a simulation, which
+/// answers its copy's comparison (`compare::once`) with it.
+#[doc(hidden)]
+pub fn json(db: &RwLock<Database>) -> Result<String, (u16, String)> {
     let (pin, lineage) = {
         let db = db.read().unwrap_or_else(|e| e.into_inner());
         (

@@ -198,6 +198,10 @@ impl Follower {
                 st.at.store(0, Ordering::SeqCst);
                 return Stood::Unreached;
             }
+            // A simulation asks with `within` zero, once the copy it steps
+            // stands at `seq` or its own time has passed.
+            #[cfg(fennec_sim)]
+            super::sim::never_blocks("Follower::stand_at");
             slot = st
                 .told
                 .wait_timeout(slot, left)
@@ -207,8 +211,11 @@ impl Follower {
     }
 
     /// A comparison waiting for the copy to stand at `seq`, settled at
-    /// once where it stands there or past it.
-    fn wait_for(&self, seq: u64) {
+    /// once where it stands there or past it. Public, hidden, for a
+    /// simulation, which calls it as its primary's answer's head arrives,
+    /// as [`Self::ask_digest`] does.
+    #[doc(hidden)]
+    pub fn wait_for(&self, seq: u64) {
         let st = &self.standing;
         *lock(&st.slot) = Slot::Waiting(seq);
         st.at.store(seq, Ordering::SeqCst);
@@ -583,5 +590,54 @@ mod tests {
             Stood::Unreached
         ));
         assert_eq!(f.standing.at.load(Ordering::SeqCst), 0);
+    }
+
+    /// A comparison as a simulation drives it (`--cfg fennec_sim`, CI's
+    /// `sim` job): the copy waited for as the answer's head arrives
+    /// (`wait_for`), its records landed by its follower's step, then
+    /// pinned with no time to wait; one asked with time to wait while
+    /// behind reaches the condvar, which panics, as nothing on a
+    /// simulation's one thread could land the record it waits for.
+    #[cfg(fennec_sim)]
+    mod simulation {
+        use super::*;
+
+        #[test]
+        fn a_copy_is_pinned_with_no_time_to_wait() {
+            let tap = Tap::default();
+            let mut p = Database::with_sink(Box::new(tap.clone()));
+            run(&mut p, "create collection c (x int)");
+            let held = tap.0.lock().unwrap().0.clone();
+            let (db, f) = copy(&p, &held);
+            let first = p.change_seq() + 1;
+            run(&mut p, "put c {x: 1}");
+            let at = p.change_seq();
+            let theirs = p.pin_digest().digest().unwrap();
+            run(&mut p, "put c {x: 2}");
+            let tail = tap.0.lock().unwrap().0[held.len()..].to_vec();
+            f.wait_for(at);
+            assert_eq!(f.land(&mut db.write().unwrap(), first, &tail).unwrap(), 2);
+            match f.stand_at(at, Duration::ZERO) {
+                Stood::At(pin, _) => {
+                    assert_eq!(pin.change_seq(), at);
+                    assert_eq!(pin.digest().unwrap(), theirs);
+                }
+                Stood::Past(here) => panic!("passed over at {here}"),
+                Stood::Unreached => panic!("never pinned at {at}"),
+            }
+        }
+
+        #[test]
+        #[should_panic(expected = "blocking wait, Follower::stand_at:")]
+        fn a_copy_behind_is_never_waited_for() {
+            let tap = Tap::default();
+            let mut p = Database::with_sink(Box::new(tap.clone()));
+            run(&mut p, "create collection c (x int)");
+            let (_db, f) = copy(&p, &tap.0.lock().unwrap().0.clone());
+            run(&mut p, "put c {x: 1}");
+            let at = p.change_seq();
+            assert!(matches!(f.stand_at(at, Duration::ZERO), Stood::Unreached));
+            f.stand_at(at, Duration::from_millis(50));
+        }
     }
 }
