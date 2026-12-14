@@ -1605,8 +1605,8 @@ runs them on every pull request).
 **Real stores** (14 December 2026). The workflow's steps ran in
 `rust:1.100.0-alpine` against SeaweedFS 4.57 in Docker, the store started by
 the workflow's own step and checking signatures (an anonymous PUT 403, a signed
-one 200): 9 of 9 passed, before the race test was added; natively on macOS
-against the same store, 10 of 10 with it. MinIO by hand, Bitnami's legacy build
+one 200): 10 of 10 passed, the race's 25 rounds 133 s of the tests' 185; natively on macOS against the same store, 9 of 9 before
+the race was added, and the race alone at 100 rounds. MinIO by hand, Bitnami's legacy build
 (`bitnamilegacy/minio:2025.7.23-debian-12-r5`, MinIO
 `DEVELOPMENT.2025-07-23T15-54-02Z`, by digest): 10 of 10. The two answer alike
 in every test; they differ in two places none reaches:
