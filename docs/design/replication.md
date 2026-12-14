@@ -737,6 +737,167 @@ it has 2 176 bytes more `.text` (fennec-http's code +2 688: `took_image`
 `arrived` and `loaded` are 3 568 smaller) and 468 fewer of unwind tables;
 the stripped file is 4 096 bytes smaller, a page of its layout.
 
+### The simulator
+
+*A replication message is met in the simulator.* The steps above exist
+so that `crates/fennec-sim` can drive the real code one event at a time
+on a network, disks and clocks it owns ([simulation.md](simulation.md)).
+Two of its subjects do (the simulation design's wave 3, track 3A):
+
+- **follow** (`crates/fennec-sim/src/follow.rs`): a primary writing
+  through `Tee::new` into its `Feed` over a simulated disk whose flush
+  hands back the fsync, as a file's does; its stream, opened by `send`'s
+  own judgement of where the copy stands and its hello's body (`judged!`,
+  `hello_body!`, reached through `replication::sim::open` and `hello`),
+  then `Turns::turn`; and a copy, a `Follower` over a disk of its own,
+  taking each message through `took_hello`, `took_image`, `took_writes`
+  and `took_alive`. Each message is framed as the stream frames it
+  (`message`) and read back as the follower reads it (`decode`). Each
+  node's step runs on its own clocks (`Clocks`, the ones the scheduler
+  handed the thread).
+- **compare** (`crates/fennec-sim/src/compare.rs`): the same three, the
+  copy comparing itself as `--replica-compare` does: the primary's answer
+  made by `digest::json` at its change S, `Follower::wait_for(S)` as its
+  head arrives, and `compare::once` with no time to wait once the copy
+  stands at or past S, or its wait of 30 s is over.
+
+A durable write's answer is the scheduler's: under the cfg `Tee`'s
+durability hands it over (`replication::sim::take`), and the run holds
+it until `Feed::sent_by(upto, false)` says the streams keeping up sent
+it, or asks it `late` once `SENT_WAIT` of virtual time has passed, which
+lets them lag.
+
+**What each draws.** A seed draws `--sync always` or `--sync 250` for
+the primary and for the copy; a feed of 1 MiB, or of 8 KiB, too small
+for a copy, so the ring lets a chunk go and the copy is sent an image or
+told it fell behind; primary crashes and copy crashes, each a process's
+or a power loss past the last fsync (a cut, a torn record, zeros); the
+streams dropped; partitions and clogs of the link, some past `SILENCE`,
+which the copy meets as a primary gone; a message cut part way, an
+image's too; a `W` that comes twice, which the copy refuses as out of
+turn and asks `image=1` after; delays of 1 to 200 ms, or 1 to 6 s; and
+each node's clock offset by up to ten minutes, drifting by up to 200
+parts a million and stepped by a second to two hours either way. The
+connection's buffers hold 32 KiB, both ends: a stream its link holds up
+waits for room, and a durable write waits out `SENT_WAIT`. Writes are
+puts of one row, of several in one record, and of 1 to 7 KB, sets and
+deletes, with a composite index made and dropped and a compact now and
+then.
+
+**The oracle**, after each event and at the end of a run healed and
+settled:
+
+- *R-step-1, a copy never holds a change its primary does not.* Each
+  change is known by the primary's incarnation that wrote it. Wherever
+  the copy lands writes or an image, and after every primary crash, each
+  change the copy holds is one the primary holds, written by the same
+  incarnation, and the copy is never past the primary's change: only
+  what is on disk went out.
+- *R-step-2, positions move only by applying.* A hello promising no
+  image leaves the copy where it asked from; an image leaves it at the
+  hello's change; writes `first` to `last`, landed, leave it at `last`,
+  and refused, where it was; following, its lineage is its primary's.
+- *R-step-3, the lag reads within its windows.* As the copy lands
+  writes, `lag_ms` is no more than the longest delay a message took,
+  and 100 ms of the clocks' drift, short of how long the first write
+  the copy lacks has been on the primary's disk (0 where it lacks
+  none). Its reading is now less the latest stamp it took -- a write it
+  holds, appended before that write reached the disk, or a keep-alive
+  that found it holding the disk's last write, said before -- less the
+  quickest delay its floor sampled. Within 40 s of a step of either
+  clock, two spans of `SKEW_SPAN_MS` and the samples after them, a
+  reading short of that is counted as documented, not failed.
+- *R-end-1, durable writes.* A durable write is answered only once
+  every stream keeping up sent it, or late; every write answered so is
+  in the primary after any crash, and in the copy once it has caught up.
+- *R-end-2, the same state.* Settled, the copy stands at the primary's
+  change, its `Database::digest()` and a full scan the primary's.
+- *R-end-3, the comparison is exact* (compare). `compare::once` says
+  `Differs` exactly where a full scan of the primary at S and of the
+  copy at S differ, `Equal` exactly where they agree, and `Skipped`
+  where the copy never stood at S: past it at the head, or taken from
+  below S to past it by a record of several writes or an image, which
+  the follower pins only as a record ends there. The copy's scan at S
+  is its own where it stands there at the head, else the engine's --
+  the copy's image with the records through S applied
+  (`records_through`, `apply`) -- never the pin `once` walks. Two
+  injections make the two differ. The twin: the copy follows a primary
+  that runs the statements of the one the comparison asks, with another
+  value now and then (the spike's `replica.rs`). The lost row: at a
+  copy's crash, the bytes of a record it landed alone are taken from
+  its file before it opens again, as a compact that dropped a row would
+  leave it, so that it stands one change short and takes the next
+  record again over what it holds. So the comparison subject holds
+  R-step-2 and R-end-3, never R-step-1 or R-end-2, which its injections
+  break by design.
+
+**Where the code and the design differed.** The design had the stream
+"through its turn step"; the judgement of where a reader stands and the
+hello, before the first turn, were `send`'s own body, socket and all, so
+a simulation would have judged with a copy of them and tested its copy.
+They are macros now (`judged!`, `hello_body!`), which `send` and the
+cfg's `sim::open` and `sim::hello` both expand, with
+`sim::image_waits`, `sim::decode` and `sim::stopped`, a stream's end
+off the senders a durable write waits for. `Follower::lag_ms` read its
+contact's `elapsed()`, the system's monotonic clock against a moment of
+the run's: under the cfg it reads the run's (`time::instant()`), and
+`a_copys_lag_reads_the_runs_clock` holds it. The design's R-step-3 named
+"the true age of the last write the copy holds"; the code's lag is how
+far the copy trails its primary's disk -- 0 holding its last write,
+however old that write is -- so the check is held to that. And the
+spike's lost row took a record's bytes anywhere: a copy standing one
+change short inside a record of several writes is no place a copy
+stands, and the primary's feed takes the place (`serves`) where its
+turn refuses it (`next`, "connect again for an image"), so the copy,
+which asks for an image only after a refused write, asks again without
+one for good. A copy lands records whole and a power loss cuts a torn
+record whole, so nothing but the injection stands it there; the
+injection takes a record only where the copy's last landed alone, so
+that one short is where a record of the primary's ends.
+
+**Measured** (this Mac, macOS arm64, `make sim`'s build, a release with debug
+assertions and overflow checks, two jobs, the machine under other
+agents' builds at a load of 50 to 75): `make sim`'s 500 seeds of 3 000
+events, each run twice, passed every subject and every seed's two runs
+hashed the same -- follow in 17.0 s (177 859 events a second), compare
+in 25.9 s (116 578), beside the sync subject's 269 s. Over seeds 1 to 100: follow made 80 521 writes, answered
+42 760 durable (68 late, in 27 seeds), crashed the primary 577 times and
+the copy 469, opened 2 099 sessions and sent 627 images, and the copy
+refused 209 writes out of turn; compare made 561 comparisons `Equal`,
+724 `Differs` and 202 `Skipped`, 2 093 twin writes and 90 lost rows.
+
+*Each row catches its mutation* (a copy of the file, built, 100 seeds,
+put back and held to it with `cmp`): `Feed::sent_by` answering every
+write not late (`!late || ...`) fails 112 of 200 follow seeds by
+R-end-1 ("answered before streams keeping up sent it"); `took_writes`
+without its refusal of a write out of turn fails 42 of 100 by R-step-2
+(writes 38 to 39 "left the copy at 41"); `compare::once` comparing only
+across histories (`lineage == theirs.lineage`) fails all 100 compare
+seeds by R-end-3 (`Skipped` where `Equal` or `Differs` was owed).
+
+*What it costs.* Nothing a release runs. Every hook is under the cfg,
+and `send` expands the macros into the tokens it was. As functions of
+their own, `#[inline(always)]` into `send`, they moved the release
+`fennec-server`'s `__text` by 320 bytes (5 600 084 to 5 600 404) and
+`__gcc_except_tab` by 16, the file the same 7 672 800 bytes: the
+5-tuple handed back, a pinned image's drop among it, is code of its own
+however it is inlined. As macros, `size -m` of the release
+`fennec-server` (`cargo build --release -p fennec-server`, macOS arm64,
+rustc 1.100.0, base and head in one target directory, the base being
+`origin/main`'s `replication.rs`, the one file of this change a release
+builds) is the same in every section, and of the file's 7 672 800 bytes
+250 differ: 208 in the load commands and `__LINKEDIT` (the UUID and the
+signature) and 42 in `__DATA_CONST,__const`, panic locations' line
+numbers the added lines moved -- no byte of `__TEXT`.
+
+**Rejected.** A copy of `send`'s judgement in the simulator, which would
+have tested itself; a test of libtest's per seed, whose threads share a
+process's statics; and new words for the plan and the keyed draws: the
+subjects read the sync's -- `other` a client's write to the primary,
+`restart` the primary's crash, `crash` the copy's, `clock server|app` a
+step of the primary's clock or the copy's -- so that `plan.rs` and the
+draws stay one list.
+
 ### A copy's lag
 
 `behind` -- a copy's status, `fennec_replica_behind`, a node's
@@ -1838,7 +1999,11 @@ function but the new one (`fennec-server` built with `-C strip=none`,
 inlines `writes_in` into `push`, so a change near it -- another caller of
 `writes_in` above all -- owes the same look: `objdump -d --demangle` of
 `fennec-server` built `--release` with `RUSTFLAGS="-C strip=none"`, no
-call to `writes_in` inside `Feed::push`.
+call to `writes_in` inside `Feed::push`. The look holds on aarch64 musl,
+in the perf gate's release-profile program, where `writes_in` is inlined
+into `Feed::push`; the macOS arm64 release `fennec-server` calls it out
+of line (`bl ...writes_in`) at `main` already, as #858's review read it,
+so the look is made on the gate's target.
 
 *An archive's times run in order.* With a copy's writes carrying its
 primary's times, an archive that follows a copy through its promotion is

@@ -119,7 +119,7 @@ copy is held to the pin first.
 **[A replication message is met in the simulator.](../../../../docs/design/replication.md#the-simulator)**
 The follower's handling of a message is its steps (`took_hello`,
 `took_image`, `took_writes`, `took_alive`), and the stream's its opening
-(`judged`, `hello_body`) and its turn (`Turns::turn`), which the threads
+(`judged!`, `hello_body!`) and its turn (`Turns::turn`), which the threads
 and `crates/fennec-sim`'s follow and compare subjects both run, each given
 its time (`Clocks`). A durable write's wait for its streams is
 `Feed::sent_by`'s decision, the scheduler's under the cfg
