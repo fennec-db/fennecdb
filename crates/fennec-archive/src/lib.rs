@@ -12,7 +12,10 @@
 //! (`--archive-to`, `--restore-from`) and the shell (`fennec archive`,
 //! `backup`, `restore`, `verify`) link it; the release and `cli` profiles
 //! build it at `opt-level = "z"` (the root Cargo.toml): an archive waits on
-//! a disk or a bucket, and a request or a write runs none of it
+//! a disk or a bucket, and a request or a write runs none of it but the
+//! fence of a server whose home is a bucket (`bucket_line::fence`'s
+//! `writes_open`, `reads_open`, `answers_open`): loads of atomics against
+//! the boot clock, the instructions they were at 3
 //! (docs/design/crates.md#the-archive-crate).
 
 // No unsafe code but where a module or an item allows it, saying what for.
