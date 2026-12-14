@@ -1027,10 +1027,12 @@ lacked refused, unseen. There its `Known` is `Seen`, the model's
 collections as the primary holds them at the draw, read rather than
 predicted, since the oracle compares two real databases: the schema an
 `alter` left them, their rows -- those past their time read apart -- and
-the node's clock. Its `land` counts from the rows as they stand and moves
-nothing on, so a block's later statements are drawn against the rows
-before it, and a `require` counted wrong is a refusal, which the primary
-meets as any other. The move draws nothing new in the model's runs: its
+the node's clock. Its `land` counts from the rows as they stand, and a
+write moves no row on, so a block's later statements are drawn against
+the rows before it, and a `require` counted wrong is a refusal, which the
+primary meets as any other; a change of a collection moves its schema
+on, and a drop or a rename its rows' fields, so the statements after it
+name the fields it left. The move draws nothing new in the model's runs: its
 collections are the same values, and `make test`'s 200 seeds pass as
 before.
 
