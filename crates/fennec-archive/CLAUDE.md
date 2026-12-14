@@ -71,7 +71,8 @@ file together.
 **[A node's tenants in a bucket are fenced by the root's one generation, each tenant's line a line alone.](../../docs/design/replication.md#a-nodes-tenants-in-a-bucket)**
 A node's archiver into a bucket (`node_archive::bucket`) holds the fence
 of `.node/` (`fence::Fence`, unchanged) and puts nothing in any line but
-while it sees that lease held; a tenant's line takes the root's
+while it sees that lease held, asked before every put (`Gated`); a
+tenant's line takes the root's
 generation numbers, its `.start` put before the generation's first
 object in it, at the end the generation read for it after its claim and
 asked the node from, `after` the head that read found; its `.end` at a
@@ -79,8 +80,8 @@ clean stop before the root's manifest and `.end`, which go only once
 every put returned. At `SETTLED` after its claim (`root::SETTLED`), when
 no earlier generation's record can land, the holder lists every line
 again and answers a late `.start` in a line it has not begun with its
-own, and a late note that disagrees with the stream with a note. A
-tenant's current line is the highest-numbered that began. A line's
+own, and a late note that disagrees with the stream with a note once the
+stream has said anything of the tenant. A tenant's current line is the highest-numbered that began. A line's
 `fennec-line` says its kind, created before any other key of it once no
 record of the other kind is found, and a writer refuses a line of another
 kind (`Line::open_or_make`). No key under a root is a proper prefix of

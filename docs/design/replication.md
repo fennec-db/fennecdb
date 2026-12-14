@@ -3652,8 +3652,17 @@ requests a minute: at the 1 001 tenants a node archive is measured with,
 node's archive is one connection however many tenants. So one fence holds
 the node's root, `P/.node/` -- a line with no data, run by `fence.rs` as
 it stands through an `Objects` under that prefix (`root::Under`) -- and
-the archiver puts nothing in any line but while it sees that lease held
-(a load of an atomic a put, `Fence::reads_open`).
+the archiver puts nothing in any line but while it sees that lease held.
+Every create and delete in a line, and each part of an upload in parts,
+asks first (`node_archive::bucket`'s `Gated`: the fence's status and
+`Fence::reads_open`, waited for a lease and a tenth while a renewal is
+late), not each op once: one op puts a tenant's `.start`, its history and
+a segment, and the gate asked before the first alone would send the
+others past the lease where the `.start` came back slowly
+(`a_lost_lease_puts_nothing_more`: the `.start` held across the next
+claim, nothing of its generation after it). A put the gate refuses shuts
+it for good, and so does the fence seeing the root lost: the stream is
+let go at the node's next message.
 
 *The layout.* Under the root's prefix: `.node/fennec-line` (`kind node`),
 the root's fence keys under `.node/`, `.node/lines/<t>.<n:06>` (tenant
@@ -3713,7 +3722,11 @@ a line it has not begun, by beginning it (its `.start` after the head it
 read takes the late one off the chain:
 `a_late_start_in_an_idle_line_is_settled`); a last note standing that
 disagrees with what the stream said of the tenant since its hello, by a
-note saying it (`a_late_gone_is_answered`, `a_late_back_is_answered`). A
+note saying it (`a_late_gone_is_answered`, `a_late_back_is_answered`) --
+once the stream has said anything of the tenant: one not yet made by
+`SETTLED`, the node unreachable, or one that has not come to the tenant,
+owes the tenant its notes until it does
+(`a_late_gone_is_answered_once_the_stream_comes`). A
 reader takes the notes in number order, passing over a note of generation
 `g` placed after a later generation's (`root::standing`). A line record
 landing late names a line that never began -- no `began` -- which every
@@ -3735,13 +3748,25 @@ writes there; after a crash it reads each line, 32 at a time: **measured**
 12 requests a line at 1, 100 and 1 001 tenants (its `began`,
 `fennec-line`, `gen/`, the head's `.start`, the head's images, rollups and
 segments and the last segment, its history, its notes, whether it holds an
-image). It aborts the root's earlier uploads in one listing, puts the
+image), 13 where the line holds a note (the last standing read). It aborts the root's earlier uploads in one listing, puts the
 root's `.start`, and asks the node from every place in one body, as the
 directory's session does. `H` is judged by `Took::judge`, the judgement
 `hello_with` and the bucket share; an image on the stream waits in a
 scratch file for its put, the files held to 4 GiB (`SCRATCH_MOST`) --
 an image larger taken alone -- and the session reads nothing more while
-they are past it (`the_image_scratch_is_held_to_its_budget`). Each
+they are past it (`the_image_scratch_is_held_to_its_budget`). The files
+are in a directory the generation makes new in `$TMPDIR`, named for the
+root and locked while it lives; a generation's start removes the root's
+others there whose lock no archiver holds, so what one killed with images
+waiting left goes at the next start, and a live one's stays
+(`a_killed_archivers_scratch_goes_at_the_next_start`) -- a name made new
+rather than one fixed, which another user could make first in a
+temporary directory every user writes. A tenant whose record does not
+take or whose prefix holds another root's or kind's line is passed over,
+the others going on, until the stream is made again; then it is taken
+again, the node asked from what its line holds, as the directory's
+session reads every archive at each stream
+(`a_tenant_passed_over_is_taken_again_with_the_next_stream`). Each
 tenant's writes go out as a segment every `put_every` through 32 workers,
 a tenant at most one put out at a time (`one_tenants_slow_put_holds_up_no_other`);
 the writes received and not put are held to 256 MiB, and the writers'
@@ -3750,13 +3775,28 @@ spills to 64 MiB across tenants, the largest rolled up early
 put, every put returns, each begun line's `.end` goes, then the manifest,
 then the root's `.end` (`the_roots_end_follows_every_put`). The threads
 are the fence's two, the stream, the images beside, a ticker and the 32
-workers at any count (`threads_do_not_grow_with_tenants`).
+workers at any count (`threads_do_not_grow_with_tenants`). The node's
+writes have no fence -- it answers them whatever the archiver does -- so
+every 10 s the log says the writes taken and the lag, the age by the
+node's clock of the oldest write taken and not yet in the bucket, put out
+or waiting (`the_lag_is_said`): an operator's measure of the archive's
+recovery point.
+
+*The node it follows.* The root binds no node: a standby started with
+another node's address follows that one, and a tenant of the other node's
+name diverges into a new line where its copy is behind the line's end --
+ahead of it, its image continues the line, as a directory's would. So each
+claim's host label is the archiver's host, `+` and the node's host and
+port (`host_with_node`, no field more), and a holder whose predecessor's
+claim names another node says so as it takes the root, one GET of that
+claim (`a_holder_says_when_its_node_differs`).
 
 *Costs, measured* (`MemObjects` counting each call, 14 December 2026): an
 idle root renews at 5.55 to 5.65 requests a renewal -- 33 to 34 a minute at
 the server's timings, a lone fence's -- at 1, 100 and 1 001 tenants alike,
 and no tenant's line is read; a takeover after a crash reads 12 requests a
-line, after a clean stop none; the settle pass is 2 LISTs a line. A busy
+line, 13 with a note, after a clean stop none, and the predecessor's claim
+once; the settle pass is 2 LISTs a line. A busy
 tenant costs what any archive's segments cost, **estimated** at $13.01 a
 month on S3 at one segment a second, the server's own line's figure.
 
