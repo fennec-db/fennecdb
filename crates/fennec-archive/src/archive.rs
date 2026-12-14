@@ -904,7 +904,7 @@ pub(crate) fn written_into(
 }
 
 /// What a stream's hello did to an archive.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Took {
     /// It goes on from where the hello says, from an image or not.
     Went,
@@ -914,6 +914,37 @@ pub(crate) enum Took {
     /// land among changes of the same numbers the archive holds -- a
     /// segment of the same name written over -- so it is not taken.
     Diverged,
+}
+
+impl Took {
+    /// A stream's hello judged against an archive's place, wherever the
+    /// archive is: at `at` on `history` (its id), holding an image or not;
+    /// the hello at `seq` of `theirs`, bringing an image or not. An image
+    /// on a history that does not lead from the place, at or before it, is
+    /// [`Took::Diverged`] -- unless the archive ends on an image whose own
+    /// history `theirs` goes on from, which `ends_on_image` answers from
+    /// the archive's own store, asked last and only then. Without an
+    /// image, a hello somewhere else than the place is refused. A
+    /// directory's archive ([`Archive::hello_with`]) and a node's root in a
+    /// bucket (`node_archive::bucket`) both call it.
+    pub(crate) fn judge(
+        (at, history, holds_image): (u64, u64, bool),
+        theirs: &History,
+        seq: u64,
+        brings_image: bool,
+        ends_on_image: &mut dyn FnMut() -> io::Result<bool>,
+    ) -> io::Result<Took> {
+        if !brings_image {
+            return match seq == at {
+                true => Ok(Took::Went),
+                false => Err(io::Error::other("the primary started somewhere else")),
+            };
+        }
+        if holds_image && seq <= at && !theirs.continues(history, at, seq) && !ends_on_image()? {
+            return Ok(Took::Diverged);
+        }
+        Ok(Took::Went)
+    }
 }
 
 impl Writer {
@@ -2280,12 +2311,10 @@ impl Archive {
             lineage,
             following: true,
         };
-        if image.is_some()
-            && w.images
-            && seq <= w.at
-            && !theirs.continues(w.history.current(), w.at, seq)
-            && !self.ends_on_image_of(w, &theirs, seq)?
-        {
+        let place = (w.at, w.history.current(), w.images);
+        let mut ends_on_image = || self.ends_on_image_of(w, &theirs, seq);
+        let took = Took::judge(place, &theirs, seq, image.is_some(), &mut ends_on_image)?;
+        if took == Took::Diverged {
             return Ok(Took::Diverged);
         }
         let had = w.images;
@@ -2308,9 +2337,7 @@ impl Archive {
                 w.at = seq;
                 w.images = true;
             }
-            None if seq != w.at => {
-                return Err(io::Error::other("the primary started somewhere else"))
-            }
+            // Judged above: a hello with no image is at the place.
             None => {}
         }
         // Written, and fsynced, only when it moved: an archiver of a node
@@ -3905,6 +3932,35 @@ fn names_synced(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every case of a hello against a place, wherever the place is kept:
+    /// a directory's and a bucket's archives both judge by it.
+    #[test]
+    fn a_hello_is_judged_against_a_place() {
+        let h = |lineage: Vec<(u64, u64)>| History {
+            lineage,
+            following: true,
+        };
+        let ours = h(vec![(7, 0)]);
+        let forked = h(vec![(7, 0), (9, 10)]);
+        let other = h(vec![(8, 0)]);
+        let mut never = || -> io::Result<bool> { panic!("asked where it need not be") };
+        let mut yes = || -> io::Result<bool> { Ok(true) };
+        let mut no = || -> io::Result<bool> { Ok(false) };
+        // No image: at the place, or refused.
+        assert_eq!(Took::judge((20, 7, true), &ours, 20, false, &mut never).unwrap(), Took::Went);
+        assert!(Took::judge((20, 7, true), &ours, 21, false, &mut never).is_err());
+        // An image past the place, or at it on a history leading from it.
+        assert_eq!(Took::judge((20, 7, true), &other, 21, true, &mut never).unwrap(), Took::Went);
+        assert_eq!(Took::judge((20, 7, true), &ours, 20, true, &mut never).unwrap(), Took::Went);
+        // No image held: any image goes.
+        assert_eq!(Took::judge((20, 7, false), &other, 5, true, &mut never).unwrap(), Took::Went);
+        // At or before the place on another history: diverged, unless the
+        // archive ends on an image of a history it goes on from.
+        assert_eq!(Took::judge((20, 7, true), &other, 20, true, &mut no).unwrap(), Took::Diverged);
+        assert_eq!(Took::judge((20, 7, true), &forked, 5, true, &mut no).unwrap(), Took::Diverged);
+        assert_eq!(Took::judge((20, 7, true), &other, 20, true, &mut yes).unwrap(), Took::Went);
+    }
 
     /// A session's failed sync is what it says, whatever ended its stream,
     /// and it ends the follow, a stop's too, where a cut stream is said as

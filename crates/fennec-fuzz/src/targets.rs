@@ -2791,11 +2791,12 @@ fn bucket_line_in(
     store: &fennec_archive::bucket_line::mem::MemObjects,
     sealed: bool,
 ) -> fennec_archive::bucket_line::Line {
-    use fennec_archive::bucket_line::records::LineRecord;
+    use fennec_archive::bucket_line::records::{LineKind, LineRecord};
     let record = LineRecord {
         archive: BUCKET_LINE_ID,
         created: 0,
         sealed,
+        kind: LineKind::Database,
     };
     store.put_raw(fennec_archive::bucket_line::names::LINE, &record.encode());
     fennec_archive::bucket_line::Line::open(store.client(), sealed.then(bucket_key))
@@ -2852,6 +2853,7 @@ fn bucket_objects(sealed: bool) -> Vec<(u64, u64, Vec<u8>)> {
         change: 0,
         time: 0,
         history: 0,
+        after: 0,
     };
     let mut w = LineWriter::begin(line, 1, start, &Default::default()).unwrap();
     let mut out = Vec::new();
@@ -2908,6 +2910,7 @@ fn bucket_records_seeds() -> Vec<Vec<u8>> {
                 archive: id,
                 created: 1_765_000_000_000,
                 sealed: true,
+                kind: LineKind::Database,
             }
             .encode(),
         ),
@@ -2945,6 +2948,7 @@ fn bucket_records_seeds() -> Vec<Vec<u8>> {
                 change: 48_211,
                 time: 1_765_000_000_000,
                 history: 0x3f2a,
+                after: 7,
             }
             .encode(),
         ),
@@ -2956,7 +2960,7 @@ fn bucket_records_seeds() -> Vec<Vec<u8>> {
             }
             .encode(),
         ),
-        (4, b"change 01\ntime 2\nhistory 0000000000000001\n".to_vec()),
+        (4, b"change 01\ntime 2\nhistory 0000000000000001\nafter 0\n".to_vec()),
         (5, b"change 1\nchange 1\n".to_vec()),
     ];
     let mut s: Vec<Vec<u8>> = records

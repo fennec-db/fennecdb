@@ -83,15 +83,11 @@ enum Held {
 /// generation that began, the history a restore takes; none on a line
 /// that took no write.
 pub fn line_history(line: &Line, view: &View) -> io::Result<History> {
-    let mut newest: Option<(Name, String)> = None;
+    let mut all: Vec<(Name, String)> = Vec::new();
     let mut bad = None;
     line.objects.list(names::HISTORIES, "", &mut |k, _| {
         match Name::parse(k) {
-            Some(n @ Name::History { gen, .. }) => {
-                if view.range(gen).is_some() && newest.as_ref().is_none_or(|(m, _)| n > *m) {
-                    newest = Some((n, k.to_string()));
-                }
-            }
+            Some(n @ Name::History { .. }) => all.push((n, k.to_string())),
             _ => bad = Some(k.to_string()),
         }
         bad.is_none()
@@ -99,7 +95,17 @@ pub fn line_history(line: &Line, view: &View) -> io::Result<History> {
     if let Some(k) = bad {
         return Err(damaged(&k, "names nothing of a line"));
     }
-    let Some((_, key)) = newest else {
+    // Newest first, the first of a generation on the chain taken: the
+    // chain is fetched only as far down as that generation.
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut newest = None;
+    for (n, key) in all {
+        if view.range(n.gen().unwrap_or(0))?.is_some() {
+            newest = Some(key);
+            break;
+        }
+    }
+    let Some(key) = newest else {
         return Ok(History::default());
     };
     let bytes = fetch_small(&*line.objects, &key, HISTORY_MOST)?
@@ -146,9 +152,16 @@ pub fn follow(
         match fence.wait(a.timings.poll(), |s| {
             matches!(s, Status::Holding { .. } | Status::Lost { .. })
         }) {
-            Status::Holding { gen, end, time, .. } => {
+            Status::Holding {
+                gen,
+                end,
+                time,
+                after,
+                ..
+            } => {
                 said = None;
-                match hold(&line, &fence, (gen, end, time), &upstream, a, stop, report)? {
+                let at = (gen, end, time, after);
+                match hold(&line, &fence, at, &upstream, a, stop, report)? {
                     Held::Stopped => return Ok(()),
                     // The same fence watches the next claim, and takes the
                     // line back where none comes.
@@ -292,12 +305,13 @@ fn put(
     Ok(())
 }
 
-/// Generation `gen` held from the line's end `end` at `time`: the
-/// primary followed into it until stopped, handed over or lost.
+/// Generation `gen` held from the line's end `end` at `time`, its `.start`
+/// after the head `after` the same read found: the primary followed into
+/// it until stopped, handed over or lost.
 fn hold(
     line: &Arc<Line>,
     fence: &Fence,
-    (gen, end, time): (u64, u64, u64),
+    (gen, end, time, after): (u64, u64, u64, u64),
     upstream: &Upstream,
     a: &Archiving,
     stop: &AtomicBool,
@@ -309,6 +323,7 @@ fn hold(
         change: end,
         time,
         history: history.current(),
+        after,
     };
     let mut w = LineWriter::begin(Arc::clone(line), gen, start, &history)?;
     w.on_put(fence.putting());
@@ -680,8 +695,8 @@ pub fn backup_image(
         following: false,
     };
     let view = View::read(&line)?;
-    if let Some((&gen, _)) = view.gens.iter().rev().find(|(_, g)| g.start.is_some()) {
-        let (from, _) = view.range(gen).unwrap_or((0, None));
+    if let Some(gen) = view.head() {
+        let (from, _) = view.range(gen)?.unwrap_or((0, None));
         let history = line_history(&line, &view)?;
         let (end, latest) = line_end(&line, &view)?;
         if seq < from {
@@ -714,7 +729,14 @@ pub fn backup_image(
             Status::Holding { .. } | Status::Waiting { .. } | Status::Lost { .. }
         )
     });
-    let Status::Holding { gen, end, time, .. } = status else {
+    let Status::Holding {
+        gen,
+        end,
+        time,
+        after,
+        ..
+    } = status
+    else {
         let failed = fence.failing(t.wait());
         fence.stop();
         return Err(match (&status, failed) {
@@ -732,6 +754,7 @@ pub fn backup_image(
         change: end,
         time,
         history: theirs.current(),
+        after,
     };
     let done = (|| -> io::Result<Backed> {
         let mut w = LineWriter::begin(Arc::clone(&line), gen, start, &theirs)?;

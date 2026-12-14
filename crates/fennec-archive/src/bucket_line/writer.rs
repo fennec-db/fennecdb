@@ -148,15 +148,40 @@ impl LineWriter {
         start: Start,
         history: &History,
     ) -> io::Result<LineWriter> {
+        LineWriter::begin_as(line, gen, start, history, true)
+    }
+
+    /// [`Self::begin`] of a tenant's line under a root, whose holder
+    /// aborted every earlier generation's uploads under the root once, in
+    /// one listing, rather than one a line: its `.start` and first history,
+    /// two PUTs.
+    pub fn begin_in_root(
+        line: Arc<Line>,
+        gen: u64,
+        start: Start,
+        history: &History,
+    ) -> io::Result<LineWriter> {
+        LineWriter::begin_as(line, gen, start, history, false)
+    }
+
+    fn begin_as(
+        line: Arc<Line>,
+        gen: u64,
+        start: Start,
+        history: &History,
+        abort: bool,
+    ) -> io::Result<LineWriter> {
         put_record(&line, Name::Start(gen), gen, &start.encode())?;
         // Uploads in parts an earlier generation left in progress, a crash
         // mid-image: aborted, where R2 would keep them seven days and AWS
         // until a lifecycle rule. One that fails is left to those.
-        let _ = line.objects.abort_uploads("", &|k| {
-            Name::parse(k)
-                .and_then(|n| n.gen())
-                .is_some_and(|g| g < gen)
-        });
+        if abort {
+            let _ = line.objects.abort_uploads("", &|k| {
+                Name::parse(k)
+                    .and_then(|n| n.gen())
+                    .is_some_and(|g| g < gen)
+            });
+        }
         let mut w = LineWriter {
             line,
             gen,
@@ -389,6 +414,27 @@ impl LineWriter {
         self.spill.times.extend_from_slice(&p.times);
         self.spill.records.extend_from_slice(&p.records);
         Ok(())
+    }
+
+    /// The plain bytes of the segments put since the last rollup, which
+    /// the writer keeps in memory until it rolls them up: a node's
+    /// archiver holds their sum across tenants to a budget, rolling the
+    /// largest up early.
+    pub fn spilled(&self) -> usize {
+        self.spill
+            .records
+            .len()
+            .saturating_add(self.spill.times.len().saturating_mul(16))
+    }
+
+    /// The generation it writes.
+    pub fn gen(&self) -> u64 {
+        self.gen
+    }
+
+    /// The line it writes.
+    pub fn line(&self) -> &Arc<Line> {
+        &self.line
     }
 
     /// Whether a rollup is due: segments put since the last, and `every`

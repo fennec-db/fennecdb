@@ -20,7 +20,7 @@ use std::fs::{self, File};
 use std::io::{self, Read as _, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// How many objects a restore fetches at once.
 pub const FETCHING: usize = 32;
@@ -43,24 +43,48 @@ const HEAD_READ: u64 = sealed_most(2 * seal::FRAME as u64);
 /// The most `began` may be: a time's digits.
 const BEGAN_MOST: u64 = 32;
 
-/// What a generation's keys under `gen/` say.
+/// What a generation's keys under `gen/` say, by the listing alone: its
+/// records are fetched only when a reader asks for them ([`View::start`],
+/// [`View::end`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Gen {
     pub claimed: bool,
     pub wanted: bool,
-    pub start: Option<Start>,
-    pub end: Option<End>,
+    pub started: bool,
+    pub ended: bool,
 }
 
-/// The line's generations, as `gen/` lists them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The `.start`s and `.end`s a view fetched, kept for every view of the
+/// same listing ([`View::below`]): a record never changes once created.
+#[derive(Default)]
+struct Kept {
+    starts: BTreeMap<u64, Start>,
+    ends: BTreeMap<u64, End>,
+}
+
+/// The line's generations, as `gen/` lists them, and the chain their
+/// `.start`s make: the newest `.start` heads it, each names the generation
+/// whose range it ends (`after`), and a reader takes a generation's writes
+/// after its own `.start` up to the `.start` of the generation above it on
+/// the chain ([`Self::range`]). A `.start` off the chain -- an ended
+/// generation's, landed after a later one read past it -- is passed over
+/// with every object of its generation.
+#[derive(Clone)]
 pub struct View {
     pub gens: BTreeMap<u64, Gen>,
+    line: Option<Line>,
+    kept: Arc<Mutex<Kept>>,
+}
+
+impl std::fmt::Debug for View {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("View").field("gens", &self.gens).finish()
+    }
 }
 
 impl View {
-    /// `gen/` listed, each `.start` and `.end` read. A key there that names
-    /// nothing of a line is refused by name: no writer puts one.
+    /// `gen/` listed: one request, no record fetched. A key there that
+    /// names nothing of a line is refused by name: no writer puts one.
     pub fn read(line: &Line) -> io::Result<View> {
         let mut keys = Vec::new();
         let mut bad = None;
@@ -85,12 +109,20 @@ impl View {
             match n {
                 Name::Claim(_) => e.claimed = true,
                 Name::Want(_) => e.wanted = true,
-                Name::Start(_) => e.start = Some(record(line, n, g, Start::parse)?),
-                Name::End(_) => e.end = Some(record(line, n, g, End::parse)?),
+                Name::Start(_) => e.started = true,
+                Name::End(_) => e.ended = true,
                 _ => return Err(damaged(&n.key(), "is no record of a generation")),
             }
         }
-        Ok(View { gens })
+        Ok(View {
+            gens,
+            line: Some(line.clone()),
+            kept: Arc::default(),
+        })
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The newest generation listed.
@@ -98,7 +130,18 @@ impl View {
         self.gens.keys().next_back().copied()
     }
 
-    /// The view as it was before generation `g`: its generations below it.
+    /// The head of the chain: the newest generation whose `.start` is
+    /// listed, by the listing alone.
+    pub fn head(&self) -> Option<u64> {
+        self.gens
+            .iter()
+            .rev()
+            .find(|(_, n)| n.started)
+            .map(|(g, _)| *g)
+    }
+
+    /// The view as it was before generation `g`: its generations below it,
+    /// the records fetched shared.
     pub fn below(&self, g: u64) -> View {
         // Inserted one at a time: a collect sorts first, a copy of the
         // sort of its own in a server that links the line.
@@ -106,45 +149,166 @@ impl View {
         for (k, v) in self.gens.range(..g) {
             gens.insert(*k, v.clone());
         }
-        View { gens }
+        View {
+            gens,
+            line: self.line.clone(),
+            kept: Arc::clone(&self.kept),
+        }
+    }
+
+    /// Generation `g`'s `.start`, fetched once: `None` where none is listed.
+    pub fn start(&self, g: u64) -> io::Result<Option<Start>> {
+        if !self.gens.get(&g).is_some_and(|n| n.started) {
+            return Ok(None);
+        }
+        if let Some(s) = self.kept().starts.get(&g) {
+            return Ok(Some(s.clone()));
+        }
+        let s = self.record(Name::Start(g), g, Start::parse)?;
+        self.kept().starts.insert(g, s.clone());
+        Ok(Some(s))
+    }
+
+    /// Generation `g`'s `.end`, fetched once: `None` where none is listed.
+    pub fn end(&self, g: u64) -> io::Result<Option<End>> {
+        if !self.ended(g) {
+            return Ok(None);
+        }
+        if let Some(e) = self.kept().ends.get(&g) {
+            return Ok(Some(e.clone()));
+        }
+        let e = self.record(Name::End(g), g, End::parse)?;
+        self.kept().ends.insert(g, e.clone());
+        Ok(Some(e))
+    }
+
+    fn record<T>(&self, n: Name, g: u64, parse: fn(&[u8]) -> Result<T, String>) -> io::Result<T> {
+        let key = n.key();
+        let line = self
+            .line
+            .as_ref()
+            .ok_or_else(|| damaged(&key, "a view of no line"))?;
+        let bytes = line
+            .read_record(n, g)?
+            .ok_or_else(|| damaged(&key, "was listed, then was not there"))?;
+        parse(&bytes).map_err(|e| damaged(&key, e))
+    }
+
+    /// The head's `.start`, where one is listed.
+    pub fn newest_start(&self) -> io::Result<Option<Start>> {
+        match self.head() {
+            Some(h) => self.start(h),
+            None => Ok(None),
+        }
+    }
+
+    /// The generations on the chain from the head down to `to` -- or to
+    /// its foot where `to` is 0 -- each with its `.start`, the head first.
+    /// An `after` naming a generation that holds no `.start`, or none below
+    /// its own, is refused by name.
+    fn walk(&self, to: u64) -> io::Result<Vec<(u64, Start)>> {
+        let mut out = Vec::new();
+        let Some(mut at) = self.head() else {
+            return Ok(out);
+        };
+        loop {
+            let s = self
+                .start(at)?
+                .ok_or_else(|| damaged(&Name::Start(at).key(), "was listed, then was not"))?;
+            let next = s.after;
+            out.push((at, s));
+            if next == 0 || at <= to {
+                return Ok(out);
+            }
+            let key = Name::Start(at).key();
+            if next >= at {
+                return Err(damaged(
+                    &key,
+                    format!("names generation {next} after it, not one below its own"),
+                ));
+            }
+            if !self.gens.get(&next).is_some_and(|n| n.started) {
+                return Err(damaged(
+                    &key,
+                    format!("names generation {next} after it, which holds no .start"),
+                ));
+            }
+            at = next;
+        }
+    }
+
+    /// The chain from the head to its foot, the head first.
+    pub fn chain(&self) -> io::Result<Vec<u64>> {
+        Ok(self.walk(0)?.into_iter().map(|(g, _)| g).collect())
     }
 
     /// Where generation `g`'s writes are read: after its start up to the
-    /// start of the next generation that began, unbounded where none did;
-    /// `None` where `g` never began -- it took no write.
-    pub fn range(&self, g: u64) -> Option<(u64, Option<u64>)> {
-        let from = self.gens.get(&g)?.start.as_ref()?.change;
-        let until = self
-            .gens
-            .range(g.saturating_add(1)..)
-            .find_map(|(_, n)| n.start.as_ref().map(|s| s.change));
-        Some((from, until))
+    /// start of the generation above it on the chain, unbounded at the
+    /// head; `None` where `g` never began -- it took no write -- or its
+    /// `.start` is off the chain. The records from the head down to `g`
+    /// are fetched, once.
+    pub fn range(&self, g: u64) -> io::Result<Option<(u64, Option<u64>)>> {
+        if !self.gens.get(&g).is_some_and(|n| n.started) {
+            return Ok(None);
+        }
+        let walked = self.walk(g)?;
+        let Some(k) = walked.iter().position(|(at, _)| *at == g) else {
+            return Ok(None);
+        };
+        let from = walked[k].1.change;
+        let until = k
+            .checked_sub(1)
+            .and_then(|above| walked.get(above))
+            .map(|(_, s)| s.change);
+        Ok(Some((from, until)))
     }
 
     /// Whether `g`'s range holds the write `change`.
-    fn holds(&self, g: u64, change: u64) -> bool {
-        self.range(g)
-            .is_some_and(|(from, until)| change > from && until.is_none_or(|u| change <= u))
+    pub fn holds(&self, g: u64, change: u64) -> io::Result<bool> {
+        Ok(self
+            .range(g)?
+            .is_some_and(|(from, until)| change > from && until.is_none_or(|u| change <= u)))
     }
 
     /// Whether `g`'s range holds the database at `seq`: an image of it.
-    fn holds_image(&self, g: u64, seq: u64) -> bool {
-        self.range(g)
-            .is_some_and(|(from, until)| seq >= from && until.is_none_or(|u| seq <= u))
+    pub fn holds_image(&self, g: u64, seq: u64) -> io::Result<bool> {
+        Ok(self
+            .range(g)?
+            .is_some_and(|(from, until)| seq >= from && until.is_none_or(|u| seq <= u)))
     }
 
-    /// Whether generation `g` is over by its own records: its `.end`.
+    /// Whether generation `g` is over by its own records: its `.end`,
+    /// listed.
     pub fn ended(&self, g: u64) -> bool {
-        self.gens.get(&g).is_some_and(|n| n.end.is_some())
+        self.gens.get(&g).is_some_and(|n| n.ended)
     }
 }
 
-fn record<T>(line: &Line, n: Name, g: u64, parse: fn(&[u8]) -> Result<T, String>) -> io::Result<T> {
-    let key = n.key();
-    let bytes = line
-        .read_record(n, g)?
-        .ok_or_else(|| damaged(&key, "was listed, then was not there"))?;
-    parse(&bytes).map_err(|e| damaged(&key, e))
+/// Which objects a selection reads: a restore's, along the whole chain, or
+/// a holder's read of the line's end, the head's own range alone -- every
+/// write of an earlier generation is at or before the head's start, which
+/// its claim read -- so a takeover's requests do not grow with the line's
+/// generations.
+#[derive(Clone, Copy)]
+enum Scope {
+    Chain,
+    Head { gen: u64, from: u64 },
+}
+
+impl Scope {
+    fn holds(self, view: &View, g: u64, change: u64) -> io::Result<bool> {
+        match self {
+            Scope::Chain => view.holds(g, change),
+            Scope::Head { gen, from } => Ok(g == gen && change > from),
+        }
+    }
+
+    fn holds_image(self, view: &View, g: u64, seq: u64) -> io::Result<bool> {
+        match self {
+            Scope::Chain => view.holds_image(g, seq),
+            Scope::Head { gen, from } => Ok(g == gen && seq >= from),
+        }
+    }
 }
 
 /// An object a restore fetches: what it names, its key and the size its
@@ -201,9 +365,15 @@ fn listed(line: &Line, prefix: &str, after: &str) -> io::Result<Vec<(Name, Strin
 /// kept after it is a gap, refused by the change; past `to`'s change, the
 /// line's end is said.
 pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
-    let mut image: Option<Pick> = None;
+    select_in(line, view, to, Scope::Chain)
+}
+
+fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<Selected> {
+    // Newest first, the first held taken: a generation's range is fetched
+    // down the chain only as far as the image chosen.
+    let mut images: Vec<(Name, String, u64)> = Vec::new();
     for (n, key, size) in listed(line, names::IMAGES, "")? {
-        let Name::Image { seq, time, gen } = n else {
+        let Name::Image { seq, time, .. } = n else {
             return Err(damaged(&key, "is no image"));
         };
         let fits = match to {
@@ -211,10 +381,20 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
             Target::Change(c) => seq <= c,
             Target::Time(t) => time <= t,
         };
-        let newer = image.as_ref().is_none_or(
-            |i| matches!(i.name, Name::Image { seq: s, time: t, .. } if (seq, time) > (s, t)),
-        );
-        if fits && newer && view.holds_image(gen, seq) {
+        if fits {
+            images.push((n, key, size));
+        }
+    }
+    images.sort_by_key(|(n, _, _)| match *n {
+        Name::Image { seq, time, .. } => std::cmp::Reverse((seq, time)),
+        _ => std::cmp::Reverse((0, 0)),
+    });
+    let mut image: Option<Pick> = None;
+    for (n, key, size) in images {
+        let Name::Image { seq, gen, .. } = n else {
+            continue;
+        };
+        if scope.holds_image(view, gen, seq)? {
             image = Some(Pick {
                 name: n,
                 key,
@@ -222,14 +402,16 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
                 first: seq,
                 last: Some(seq),
             });
+            break;
         }
     }
-    // Where the chain starts: after the image, or where the oldest
-    // generation that began did on a line with no image yet.
-    let base = match &image {
-        Some(i) => i.first,
-        None => match view.gens.iter().find_map(|(_, g)| g.start.as_ref()) {
-            Some(s) => s.change,
+    // Where the chain starts: after the image, or where the chain's foot
+    // began on a line with no image yet -- the head's start, for a holder.
+    let base = match (&image, scope) {
+        (Some(i), _) => i.first,
+        (None, Scope::Head { from, .. }) => from,
+        (None, Scope::Chain) => match view.chain()?.last() {
+            Some(&foot) => view.start(foot)?.map_or(0, |s| s.change),
             None => {
                 return Ok(Selected {
                     image: None,
@@ -251,7 +433,7 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
         };
         // Wholly in its generation's range: one crossing the next start
         // was put by a holder passed over, its segments serving instead.
-        if view.holds(gen, first) && view.holds(gen, last) {
+        if scope.holds(view, gen, first)? && scope.holds(view, gen, last)? {
             let p = Pick {
                 name: n,
                 key,
@@ -283,6 +465,11 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
             .unwrap_or(0),
         w => w.map_or(u64::MAX, |w| w.saturating_sub(1)),
     };
+    // A holder reads the head's segments alone, each after its start.
+    let after = match scope {
+        Scope::Head { from, .. } => after.max(from),
+        Scope::Chain => after,
+    };
     let after = match after {
         0 => String::new(),
         a => format!("{}{a:020}~", names::SEGMENTS),
@@ -292,7 +479,7 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
         let Name::Segment { first, gen } = n else {
             return Err(damaged(&key, "is no segment"));
         };
-        if view.holds(gen, first) {
+        if scope.holds(view, gen, first)? {
             if segments.last().is_some_and(|s| s.first >= first) {
                 return Err(damaged(
                     &key,
@@ -349,18 +536,31 @@ pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
             ));
         }
     }
-    // The newest history of a generation that began, and `began`.
-    let history = listed(line, names::HISTORIES, "")?
-        .into_iter()
-        .filter(|(n, _, _)| n.gen().is_some_and(|g| view.range(g).is_some()))
-        .max_by_key(|(n, _, _)| *n)
-        .map(|(name, key, size)| Pick {
-            name,
-            key,
-            size,
-            first: 0,
-            last: None,
+    if let Scope::Head { .. } = scope {
+        // A holder's read of the end takes the writes alone.
+        return Ok(Selected {
+            image,
+            writes,
+            history: None,
+            began: None,
         });
+    }
+    // The newest history of a generation on the chain, and `began`.
+    let mut histories = listed(line, names::HISTORIES, "")?;
+    histories.sort_by_key(|(n, _, _)| std::cmp::Reverse(*n));
+    let mut history = None;
+    for (name, key, size) in histories {
+        if view.range(name.gen().unwrap_or(0))?.is_some() {
+            history = Some(Pick {
+                name,
+                key,
+                size,
+                first: 0,
+                last: None,
+            });
+            break;
+        }
+    }
     let began = listed(line, names::BEGAN, "")?
         .into_iter()
         .find(|(n, _, _)| *n == Name::Began)
@@ -747,21 +947,31 @@ pub fn fetch(line: &Line, sel: &Selected, dir: &Path) -> io::Result<Fetched> {
     })
 }
 
-/// The line's end as a restore reads it, of the generations `view` holds:
-/// the newest that began's `.end` where it has one, else the last change
-/// its objects hold unbroken from the newest image, and the time of it --
-/// the change a new generation starts at and the time no write of it is
-/// archived before. Read after the claim, so a holder passed over puts
-/// nothing before it.
+/// The line's end, of the generations `view` holds: the head's `.end`
+/// where it has one, else the last change its own objects hold unbroken
+/// from its start -- an image of it past the start where one is -- and the
+/// time of it: the change a new generation starts at and the time no write
+/// of it is archived before. Read after the claim, so a holder passed over
+/// puts nothing before it. Only the head's range is read: every write of
+/// an earlier generation is at or before the head's start, which its own
+/// claim read, so the requests are the same at one generation or a
+/// thousand.
 pub fn line_end(line: &Line, view: &View) -> io::Result<(u64, u64)> {
-    let Some((_, newest)) = view.gens.iter().rev().find(|(_, g)| g.start.is_some()) else {
+    let Some(head) = view.head() else {
         return Ok((0, 0));
     };
-    if let Some(e) = &newest.end {
+    if let Some(e) = view.end(head)? {
         return Ok((e.change, e.time));
     }
-    let floor = newest.start.as_ref().map_or((0, 0), |s| (s.change, s.time));
-    let sel = select(line, view, Target::End)?;
+    let start = view
+        .start(head)?
+        .ok_or_else(|| damaged(&Name::Start(head).key(), "was listed, then was not"))?;
+    let floor = (start.change, start.time);
+    let scope = Scope::Head {
+        gen: head,
+        from: start.change,
+    };
+    let sel = select_in(line, view, Target::End, scope)?;
     let Some(last) = sel.writes.last() else {
         let at = match &sel.image {
             Some(Pick {
@@ -793,6 +1003,15 @@ pub fn line_end(line: &Line, view: &View) -> io::Result<(u64, u64)> {
     Ok((end, time.max(floor.1)))
 }
 
+/// The directory archive the objects of `line` fetched into `dir` are: a
+/// tenant's line's sealed objects name their tenant, and are held to it.
+pub fn scratch_archive(line: &Line, dir: &Path) -> io::Result<Archive> {
+    match line.tenant() {
+        Some(t) => Archive::of_tenant(dir, line.key().cloned(), t),
+        None => Archive::with_key(dir, line.key().cloned()),
+    }
+}
+
 /// The line restored into `out` as it stood at `to`: the objects it needs
 /// fetched into `scratch` -- made, and removed after -- and the directory
 /// code run there, each object let go of once applied. A file at `out` is
@@ -806,7 +1025,7 @@ pub fn restore(line: &Line, out: &Path, to: Target, scratch: &Path) -> io::Resul
     let _ = fs::remove_dir_all(scratch);
     let done = (|| {
         fetch(line, &sel, scratch)?;
-        let a = Archive::with_key(scratch, line.key().cloned())?;
+        let a = scratch_archive(line, scratch)?;
         let plan = a.plan(to)?;
         a.restore_begun(out, plan, true)?.finish()
     })();

@@ -245,11 +245,14 @@ pub enum Status {
         gen: u64,
     },
     /// `gen` held: its writes begin after `end`, none archived before
-    /// `time` -- the line's end as the claim read it.
+    /// `time` -- the line's end as the claim read it -- and its `.start`
+    /// names `after`, the head of the chain that same read found (0 on a
+    /// line none began).
     Holding {
         gen: u64,
         end: u64,
         time: u64,
+        after: u64,
         how: How,
     },
     /// Asked to hand over: writes and reads closed until the server puts
@@ -836,12 +839,14 @@ fn hold(
     // nothing before it that a reader takes.
     if !end {
         if let Some(view) = sh.kept(View::read(line)) {
-            if let Some((change, time)) = sh.kept(line_end(line, &view.below(g))) {
+            let below = view.below(g);
+            if let Some((change, time)) = sh.kept(line_end(line, &below)) {
                 end = true;
                 sh.set(Status::Holding {
                     gen: g,
                     end: change,
                     time,
+                    after: below.head().unwrap_or(0),
                     how,
                 });
             }

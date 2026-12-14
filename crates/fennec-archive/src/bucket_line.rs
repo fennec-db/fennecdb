@@ -20,15 +20,18 @@
 //! archive's lag behind the writes it answered, close the fence the server
 //! holds its writes and reads to.
 //!
-//! **A reader takes each generation's writes only up to where the next
-//! began** (`gen/<g+1>.start`), so a passed-over holder's late puts are
-//! never read; a restore fetches what it needs into a scratch directory,
-//! each object held to its range, and the directory code reads it
-//! ([`read`]).
+//! **A reader takes each generation's writes only up to where the
+//! generation above it on the line's chain began** -- the `.start` naming
+//! it `after` -- so a passed-over holder's late puts are never read, and a
+//! `.start` that lands late is off the chain; a restore fetches what it
+//! needs into a scratch directory, each object held to its range, and the
+//! directory code reads it ([`read`]).
 //!
 //! `fennec archive` follows a primary into a line as a standby generation
 //! that never asks a holder to hand over, and `fennec backup` puts a base
-//! image into one ([`follow`]).
+//! image into one ([`follow`]). A node's tenants go into lines under one
+//! root, fenced by the root's generations ([`root`],
+//! `crate::node_archive::bucket`).
 //!
 //! Every reader of a bucket's bytes here is a parser of untrusted bytes:
 //! the keys ([`names`]) and the records ([`records`]) are fuzzed, as the
@@ -41,12 +44,13 @@ pub mod names;
 pub mod prune;
 pub mod read;
 pub mod records;
+pub mod root;
 pub mod writer;
 
 use crate::seal::{self, Binding, Key, Role};
 use fennec_http::objects::{Created, Objects};
 use names::Name;
-use records::{Id, LineRecord};
+use records::{Id, LineKind, LineRecord};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,6 +108,7 @@ impl Timings {
 
 /// A line in a bucket: where it is, its key where it is sealed, and what
 /// its `fennec-line` says it is.
+#[derive(Clone)]
 pub struct Line {
     pub objects: Arc<dyn Objects>,
     key: Option<Key>,
@@ -145,16 +150,44 @@ impl Line {
         Line::held(objects, key, record).map(Some)
     }
 
-    /// The line in `objects`, made where there is none: `fennec-line`
-    /// created once by the line's first writer, a fresh id in it; one made
-    /// meanwhile by another is read and taken.
+    /// One database's line in `objects`, made where there is none:
+    /// `fennec-line` created once by the line's first writer, a fresh id in
+    /// it; one made meanwhile by another is read and taken. Refused before
+    /// anything is created where the prefix holds a node's root, and where
+    /// its line is of another kind -- a tenant's line of a root is no
+    /// server's home ([`Self::open_or_make_as`]).
     pub fn open_or_make(
         objects: Arc<dyn Objects>,
         key: Option<Key>,
         now_ms: u64,
     ) -> io::Result<Line> {
+        let other = Arc::clone(&objects);
+        Line::open_or_make_as(objects, key, now_ms, LineKind::Database, &move || {
+            other.exists(root::ROOT_LINE)
+        })
+    }
+
+    /// The line of `kind` in `objects`, made where there is none, held to
+    /// one kind of writer a line: `other` -- whether the other kind's
+    /// record is at this prefix (a node's root beside a database's line,
+    /// or the other way round) -- is asked first, and where it is there
+    /// nothing is created; a line there of another kind is refused; and a
+    /// record made just now looks again, since two writers that truly race
+    /// each pass their first look. Both records then stay -- fennec deletes
+    /// no `fennec-line` -- and both kinds refuse the prefix at every start,
+    /// saying how to clear it. Every refusal is `AlreadyExists`.
+    pub fn open_or_make_as(
+        objects: Arc<dyn Objects>,
+        key: Option<Key>,
+        now_ms: u64,
+        kind: LineKind,
+        other: &dyn Fn() -> io::Result<bool>,
+    ) -> io::Result<Line> {
+        if other()? {
+            return Err(both_or_other(&kind, false));
+        }
         if let Some(line) = Line::open(Arc::clone(&objects), key.clone())? {
-            return Ok(line);
+            return line.of_kind(&kind);
         }
         let archive: Id = fennec_http::crypto::system_random(16)
             .and_then(|b| b.try_into().ok())
@@ -163,12 +196,48 @@ impl Line {
             archive,
             created: now_ms,
             sealed: key.is_some(),
+            kind: kind.clone(),
         };
         match objects.create(names::LINE, &record.encode())? {
-            Created::Created | Created::Ours => Line::held(objects, key, record),
+            Created::Created | Created::Ours => {
+                if other()? {
+                    return Err(both_or_other(&kind, true));
+                }
+                Line::held(objects, key, record)
+            }
             Created::Theirs => Line::open(objects, key)?
-                .ok_or_else(|| io::Error::other("fennec-line was there, then was not")),
+                .ok_or_else(|| io::Error::other("fennec-line was there, then was not"))?
+                .of_kind(&kind),
         }
+    }
+
+    /// The line, where its record says `kind`; refused, `AlreadyExists`,
+    /// naming what it is otherwise.
+    fn of_kind(self, kind: &LineKind) -> io::Result<Line> {
+        if &self.record.kind == kind {
+            return Ok(self);
+        }
+        let is = match &self.record.kind {
+            LineKind::Database => "one database's line".to_string(),
+            LineKind::Node => "a node's root".to_string(),
+            LineKind::Tenant { tenant, .. } => format!(
+                "tenant `{tenant}`'s line of a node's archive, written under its root's \
+                 generations"
+            ),
+        };
+        let wants = match kind {
+            LineKind::Database => {
+                "a server's home, or one database's archive, is a line of its own; restore \
+                 from it with `fennec restore`, or `--restore-from` it, and `--archive-to` \
+                 another prefix"
+            }
+            LineKind::Node => "a node's root is a prefix of its own",
+            LineKind::Tenant { .. } => "not this root's tenant's line: not archived",
+        };
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("the prefix holds {is}: {wants}"),
+        ))
     }
 
     fn held(objects: Arc<dyn Objects>, key: Option<Key>, record: LineRecord) -> io::Result<Line> {
@@ -191,7 +260,18 @@ impl Line {
         self.key.as_ref()
     }
 
-    /// What an object of `role` is sealed as, the numbers its name says.
+    /// The tenant whose line it is, where it is a tenant's.
+    pub fn tenant(&self) -> Option<&str> {
+        match &self.record.kind {
+            LineKind::Tenant { tenant, .. } => Some(tenant),
+            _ => None,
+        }
+    }
+
+    /// What an object of `role` is sealed as, the numbers its name says: a
+    /// tenant's line binds its tenant, as a directory's node archive binds
+    /// each file (`Archive::of_tenant`), so a line copied under another
+    /// tenant's prefix opens as the tenant it is.
     pub(crate) fn binding(&self, role: Role, change: u64, time: u64, began: u64) -> Binding {
         Binding {
             role,
@@ -199,7 +279,7 @@ impl Line {
             change,
             time,
             began,
-            tenant: String::new(),
+            tenant: self.tenant().unwrap_or_default().to_string(),
         }
     }
 
@@ -217,8 +297,19 @@ impl Line {
     /// it is not there; a record that does not open, or is another
     /// generation's or line's, refused by its key.
     pub fn read_record(&self, name: Name, gen: u64) -> io::Result<Option<Vec<u8>>> {
-        let key = name.key();
-        let Some(bytes) = fetch_small(&*self.objects, &key, SEALED_RECORD_MOST)? else {
+        self.read_record_at(&name.key(), gen, SEALED_RECORD_MOST)
+    }
+
+    /// [`Self::read_record`] of a record under `key`, `most` bytes at the
+    /// most: the root's manifest is sealed as its generation's record is.
+    pub(crate) fn read_record_at(
+        &self,
+        key: &str,
+        gen: u64,
+        most: u64,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let key = key.to_string();
+        let Some(bytes) = fetch_small(&*self.objects, &key, most)? else {
             return Ok(None);
         };
         let Some(k) = &self.key else {
@@ -233,6 +324,32 @@ impl Line {
         }
         Ok(Some(plain))
     }
+}
+
+/// The refusal of a writer whose prefix holds the other kind's record:
+/// found at its first look, or -- `both` -- at its second, after it made
+/// its own, the two then left for an operator.
+fn both_or_other(kind: &LineKind, both: bool) -> io::Error {
+    let msg = match (both, kind) {
+        (true, _) => format!(
+            "the prefix holds both a database's line and a node's root, created within moments \
+             of each other, and neither wrote anything more; remove by hand the record of the \
+             writer not meant for this prefix (`{}` for the node's root, `{}` for a database's \
+             line), then start the one writer",
+            root::ROOT_LINE,
+            names::LINE
+        ),
+        (false, LineKind::Node) => format!(
+            "the prefix holds one database's line (`{}`): a node's root is a prefix of its own",
+            names::LINE
+        ),
+        (false, _) => format!(
+            "the prefix holds a node's root (`{}`): its tenants' lines are written under that \
+             root's generations, and no line of another writer goes among them",
+            root::ROOT_LINE
+        ),
+    };
+    io::Error::new(io::ErrorKind::AlreadyExists, msg)
 }
 
 /// How a create of a fence's key ended: won (created, or a resend of ours

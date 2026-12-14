@@ -286,18 +286,20 @@ pub fn scratch_beside(out: &Path) -> PathBuf {
 
 /// The oldest image a restore may start from: its time.
 fn oldest_image(line: &Line, view: &View) -> io::Result<Option<u64>> {
-    let mut oldest: Option<(u64, u64)> = None;
+    let mut images = Vec::new();
     line.objects.list(names::IMAGES, "", &mut |k, _| {
         if let Some(Name::Image { seq, time, gen }) = Name::parse(k) {
-            let held = view
-                .range(gen)
-                .is_some_and(|(from, until)| seq >= from && until.is_none_or(|u| seq <= u));
-            if held && oldest.is_none_or(|o| (seq, time) < o) {
-                oldest = Some((seq, time));
-            }
+            images.push((seq, time, gen));
         }
         true
     })?;
+    // Each image's generation's range read down the line's chain.
+    let mut oldest: Option<(u64, u64)> = None;
+    for (seq, time, gen) in images {
+        if view.holds_image(gen, seq)? && oldest.is_none_or(|o| (seq, time) < o) {
+            oldest = Some((seq, time));
+        }
+    }
     Ok(oldest.map(|o| o.1))
 }
 
@@ -336,7 +338,7 @@ pub fn verify(p: &Place, key: Option<Key>) -> Code {
             }
             std::fs::remove_dir(&beside)?;
         }
-        let v = fennec_archive::archive::Archive::with_key(&tmp, line.key().cloned())?.verify()?;
+        let v = read::scratch_archive(&line, &tmp)?.verify()?;
         Ok((v, objects))
     })();
     let _ = std::fs::remove_dir_all(&tmp);

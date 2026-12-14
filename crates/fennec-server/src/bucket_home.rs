@@ -161,7 +161,7 @@ fn restore_begun(
     }
     let _ = std::fs::remove_dir_all(scratch);
     read::fetch(line, &sel, scratch)?;
-    let a = Archive::with_key(scratch, line.key().cloned())?;
+    let a = read::scratch_archive(line, scratch)?;
     let plan = a.plan(Target::End)?;
     let r = a.restore_begun(file, plan, true)?;
     Ok(Some((a, r)))
@@ -256,6 +256,9 @@ pub struct Held {
     pub gate: Arc<Gate>,
     end: u64,
     time: u64,
+    /// The head of the line's chain the claim's read found: the `.start`
+    /// names it, so one that lands late cuts no range.
+    after: u64,
     /// The newest started generation's history: a file there before the
     /// start is checked against it ([`Held::check`]). None for a file the
     /// start restored: it is the line's, on the lineage of the image it
@@ -343,14 +346,15 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
         fennec_http::log!("{url}: asked generation {gen}'s holder to hand the line over");
     }
     let asked = Instant::now();
-    let (gen, end, time, how) = loop {
+    let (gen, end, time, head, how) = loop {
         match fence.wait(SAY_EVERY, |s| matches!(s, Status::Holding { .. })) {
             Status::Holding {
                 gen,
                 end,
                 time,
+                after,
                 how,
-            } => break (gen, end, time, how),
+            } => break (gen, end, time, after, how),
             Status::Waiting { gen, .. } => fennec_http::log!(
                 "{url}: waiting for generation {gen}'s holder to hand over; asked {} s ago{}",
                 asked.elapsed().as_secs(),
@@ -379,10 +383,9 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
     };
     let view = View::read(&line).map_err(|e| refuse(failed(e)))?;
     let history = view
-        .gens
-        .values()
-        .rev()
-        .find_map(|g| g.start.as_ref().map(|s| s.history));
+        .newest_start()
+        .map_err(|e| refuse(failed(e)))?
+        .map(|s| s.history);
     let last_image = newest_image(&*line.objects).map_err(|e| refuse(failed(e)))?;
     let first_image = last_image.is_none();
     if first_image && end > 0 {
@@ -430,6 +433,7 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
         gate,
         end,
         time,
+        after: head,
         history: history.filter(|_| end > 0 && !missing),
         first_image,
         last_image,
@@ -515,6 +519,7 @@ impl Held {
             change: self.end,
             time: self.time,
             history: history.current(),
+            after: self.after,
         };
         let gen = gate.gen.load(Ordering::SeqCst);
         let mut w = LineWriter::begin(Arc::clone(&self.line), gen, start, &history)?;
@@ -1193,6 +1198,7 @@ fn watch(th: &Threads) {
                 gen,
                 end,
                 time,
+                after,
                 how: How::TookBack,
             } if gen != gate.gen.load(Ordering::SeqCst) => {
                 let at = sh.at.load(Ordering::SeqCst);
@@ -1208,6 +1214,7 @@ fn watch(th: &Threads) {
                     change: end,
                     time,
                     history: history.current(),
+                    after,
                 };
                 match LineWriter::begin(Arc::clone(&th.line), gen, start, &history) {
                     Ok(mut w) => {
