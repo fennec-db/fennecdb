@@ -74,65 +74,8 @@ pub(crate) struct Model {
 
 impl Model {
     pub(crate) fn new() -> Model {
-        let mut a = Coll::new(
-            "a",
-            vec![
-                field("n", Ty::Int, Ix::None),
-                field("nh", Ty::Int, Ix::Hash),
-                field("ns", Ty::Int, Ix::Sorted),
-                field("u", Ty::Int, Ix::Unique),
-                field("uu", Ty::Int, Ix::None),
-                field("p", Ty::Int, Ix::None),
-                field("q", Ty::Text, Ix::None),
-                field("p2", Ty::Int, Ix::None),
-                field("q2", Ty::Text, Ix::None),
-            ],
-        );
-        a.composites.push(Composite {
-            keys: vec!["p".into(), "q".into()],
-            unique: false,
-        });
-        let mut b = Coll::new(
-            "b",
-            vec![
-                field("g", Ty::Int, Ix::None),
-                field("body", Ty::Text, Ix::Text),
-                field("v", Ty::Vector, Ix::Graph),
-                field("v8", Ty::Vector, Ix::Int8),
-                field("vb", Ty::Vector, Ix::Bit),
-                field("vh", Ty::Half, Ix::Graph),
-                field("sp", Ty::Sparse, Ix::Inverted),
-            ],
-        );
-        if cfg!(feature = "geo") {
-            b.fields.push(field("loc", Ty::Point, Ix::Geo));
-            b.fields.push(field("loc2", Ty::Point, Ix::None));
-        }
-        let mut t = Coll::new(
-            "t",
-            vec![
-                field("at", Ty::Time, Ix::Ttl),
-                field("at2", Ty::Time, Ix::None),
-                field("k", Ty::Int, Ix::Unique),
-                field("m", Ty::Int, Ix::None),
-                // Beside `@ttl` and `@unique`: a `put` letting go of a row
-                // past its time that it wrote itself, its vector waiting
-                // for the batch, left the vector in the graph.
-                field("w", Ty::Vector, Ix::Graph),
-            ],
-        );
-        t.ttl = Some(TTL);
-        let z = Coll::new(
-            "z",
-            vec![
-                field("n", Ty::Int, Ix::None),
-                field("e", Ty::Wide, Ix::Run),
-                field("eb", Ty::Wide, Ix::RunBit),
-                field("eh", Ty::WideHalf, Ix::RunInt8),
-            ],
-        );
         Model {
-            cs: [a, b, t, z],
+            cs: collections(cfg!(feature = "geo")),
             clock: START,
             writes: 0,
         }

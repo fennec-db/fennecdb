@@ -9,9 +9,10 @@
 //! the run's time; and it flushes as `fennec-server` does under each
 //! `--sync` mode, so a power loss takes what no fsync covered.
 //!
-//! The app writes its rows -- one at a time, and over ranges, so a queued
-//! write holds several rows a reseed reaches -- while another client writes
-//! its own; the plan crashes the app, loses its power, partitions and clogs
+//! The app writes its rows by the model's draw (`model.rs`) -- one to three
+//! documents a put, sets and deletes over the rows a filter of the model's
+//! shapes reaches, so a queued write holds several rows a reseed reaches --
+//! while another client writes its own; the plan crashes the app, loses its power, partitions and clogs
 //! the network, steps the clocks, drops the streams, and compacts, alters
 //! and restarts the server, now and then by a power loss. The oracle's
 //! checks are in `oracle.rs`, and the token's here (`World::judged`).
@@ -721,8 +722,11 @@ pub struct World {
     next_n: i64,
     next_other: i64,
     pub(crate) expect: BTreeMap<i64, Expect>,
-    /// The rows each app write touched, by its text: a resend past its
-    /// key's lifetime marks them.
+    /// The rows each app write touched, by the key the sync queued it
+    /// under: a resend past the key's lifetime, or a power loss taking it
+    /// acknowledged, marks them. Never by its text, which the model's
+    /// filters draw again over other rows (`is not null`): a window would
+    /// fall on the rows of the text's latest write.
     pub(crate) wrote: BTreeMap<String, Vec<i64>>,
     pub(crate) refused: Vec<String>,
     pub(crate) violations: Vec<Failure>,
@@ -1426,14 +1430,10 @@ impl World {
                 "{key} resent {} ms after its first run",
                 now - first
             ));
+            self.in_window(key);
             // The body holds the write's text with its values apart; the
             // app wrote it under its key, as its label.
             if let Some(label) = self.labels.get(key).cloned() {
-                for n in self.wrote.get(&label).cloned().unwrap_or_default() {
-                    if let Some(e) = self.expect.get_mut(&n) {
-                        e.window = true;
-                    }
-                }
                 self.windowed.push(label);
             }
         }
@@ -1921,11 +1921,22 @@ impl World {
             "{key}, acknowledged, lost to the server's power loss under --sync {:?}",
             self.faults.durable
         ));
-        if let Some(label) = self.labels.get(key).cloned() {
-            for n in self.wrote.get(&label).cloned().unwrap_or_default() {
-                if let Some(e) = self.expect.get_mut(&n) {
-                    e.window = true;
-                }
+        self.in_window(key);
+    }
+
+    /// An app write the sync queued under `key`: its text, and the rows it
+    /// reaches, by the key.
+    fn queued(&mut self, key: String, label: String, rows: Vec<i64>) {
+        self.wrote.insert(key.clone(), rows);
+        self.labels.insert(key, label);
+    }
+
+    /// The rows the write queued under `key` reached, each now inside a
+    /// documented window: its own write's, whatever else wrote its text.
+    fn in_window(&mut self, key: &str) {
+        for n in self.wrote.get(key).into_iter().flatten() {
+            if let Some(e) = self.expect.get_mut(n) {
+                e.window = true;
             }
         }
     }
@@ -2053,6 +2064,7 @@ impl World {
     }
 
     fn app_write(&mut self, entry: u64, d: [u64; 3]) {
+        use crate::model::{self, draw};
         if self.client.failure().is_some() {
             return;
         }
@@ -2062,61 +2074,81 @@ impl World {
             .filter(|(_, e)| e.present || e.doubt)
             .map(|(n, _)| *n)
             .collect();
-        let roll = d[0] % 100;
-        let pick = |k: u64| live[(k % live.len().max(1) as u64) as usize];
-        let title = format!("u{}", d[2] % 1_000_000);
+        // The model's draw (`model.rs`): its generator, seeded by the
+        // entry's draws, its documents' text, and its filters' shapes over
+        // the rows the app holds, read as the model reads a filter -- what
+        // the rows a write reaches are expected from.
+        let r = &mut draw::Rng::seeded(d[0] ^ d[1].rotate_left(21) ^ d[2].rotate_left(42));
+        let roll = r.below(100);
+        let title = format!("u{}", r.below(1_000_000));
         // (text, the rows it may touch, the title it leaves, a delete, its
         // builder's form)
         let (sql, ns, del, form) = if live.is_empty() || roll < 50 {
-            let n = self.next_n;
-            self.next_n += 1;
-            let t = format!("w{n}");
+            // One document, or two or three a quarter of the time, as the
+            // model's `put` draws them: `insert` a fifth of the time.
+            let docs = if r.one_in(4) { 2 + r.upto(2) } else { 1 };
+            let insert = r.one_in(5);
+            let mut ns = Vec::new();
+            let (mut texts, mut forms) = (Vec::new(), Vec::new());
+            for _ in 0..docs {
+                let n = self.next_n;
+                self.next_n += 1;
+                let t = format!("w{n}");
+                texts.push(model::doc(vec![
+                    ("title", Value::Text(t.clone())),
+                    ("status", Value::Text("open".into())),
+                    ("priority", Value::Int(n)),
+                ]));
+                forms.push(format!(
+                    r#"{{"priority": {n}, "status": "open", "title": "{t}"}}"#
+                ));
+                ns.push((n, t));
+            }
+            let body = match texts.as_slice() {
+                [one] => one.clone(),
+                many => format!("[{}]", many.join(", ")),
+            };
+            let (verb, form) = match insert {
+                true => ("insert", "insert_new"),
+                false => ("put", "insert"),
+            };
             (
-                format!(r#"put tasks {{title: "{t}", status: "open", priority: {n}}}"#),
-                vec![(n, t.clone())],
+                format!("{verb} tasks {body}"),
+                ns,
                 false,
-                format!(
-                    r#"{{"insert": "tasks", "docs": [{{"priority": {n}, "status": "open", "title": "{t}"}}]}}"#
-                ),
+                format!(r#"{{"{form}": "tasks", "docs": [{}]}}"#, forms.join(", ")),
             )
         } else if roll < 95 {
-            let lo = pick(d[1]);
-            // A range of rows a fifth of the time: a queued write holding
-            // several, which a reseed reaches together (H1).
-            let hi = if roll.is_multiple_of(5) {
-                lo + 1 + (d[1] >> 32) as i64 % 4
-            } else {
-                lo
-            };
+            // Over the app's own rows: a filter of the model's shapes --
+            // `!=`, `not`, `or`, `is not null` reaching many at once, so a
+            // queued write holds several rows a reseed reaches together
+            // (H1) -- behind `priority >= FIRST_N`, which the rows of the
+            // fixtures and of the other client are not.
+            let f = draw::F::And(
+                Box::new(draw::F::Cmp(
+                    "priority".into(),
+                    draw::Op::Ge,
+                    Value::Int(FIRST_N),
+                )),
+                Box::new(model::filter_over(r, "priority", &live, 0)),
+            );
             let del = roll >= 85;
             let ns: Vec<(i64, String)> = live
                 .iter()
-                .filter(|n| (lo..=hi).contains(*n))
+                .filter(|n| model::reaches(&f, "priority", **n))
                 .map(|n| (*n, title.clone()))
                 .collect();
-            let filter = if hi == lo {
-                format!("priority = {lo}")
-            } else {
-                format!("priority >= {lo} and priority <= {hi}")
+            let sql = match del {
+                true => format!("del tasks where {}", f.text()),
+                false => format!(r#"set tasks {{title: "{title}"}} where {}"#, f.text()),
             };
-            let form = match (del, hi == lo) {
-                (true, true) => format!(r#"{{"delete": "tasks", "where": {{"priority": {lo}}}}}"#),
-                (false, true) => format!(
-                    r#"{{"update": "tasks", "set": {{"title": "{title}"}}, "where": {{"priority": {lo}}}}}"#
-                ),
-                _ => format!(r#"{{"fennecql": "{filter}"}}"#),
-            };
-            match del {
-                true => (format!("del tasks where {filter}"), ns, true, form),
-                false => (
-                    format!(r#"set tasks {{title: "{title}"}} where {filter}"#),
-                    ns,
-                    false,
-                    form,
-                ),
-            }
+            let form = format!(
+                r#"{{"text": {}}}"#,
+                json::to_string(&Value::Text(sql.clone()))
+            );
+            (sql, ns, del, form)
         } else {
-            let n = pick(d[1]);
+            let n = live[r.upto(live.len())];
             (
                 format!("del tasks where priority = {n}"),
                 vec![(n, String::new())],
@@ -2154,11 +2186,10 @@ impl World {
                 "get _sync_queue order id desc limit 1 select key, label",
             );
             if let Some(r) = queued.first() {
-                self.labels
-                    .insert(text(r.values.first()), text(r.values.get(1)));
+                let rows = ns.iter().map(|(n, _)| *n).collect();
+                self.queued(text(r.values.first()), text(r.values.get(1)), rows);
             }
         }
-        self.wrote.insert(sql, ns.iter().map(|(n, _)| *n).collect());
         for (n, title) in ns {
             let e = self.expect.entry(n).or_insert(Expect {
                 present: false,
@@ -2377,5 +2408,53 @@ pub fn run(ask: &Ask) -> Outcome {
                 steps.join(",\n  ")
             )
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write resent past its key's lifetime, or acknowledged and lost to
+    /// the server's power loss, puts the rows its own write reached in the
+    /// window: not those of a later write of the same text, which the
+    /// model's filters draw again over other rows.
+    #[test]
+    fn a_window_falls_on_the_rows_of_its_own_write() {
+        let del = "del tasks where (priority >= 100 and priority is not null)";
+        for resend in [false, true] {
+            oracle::start(false);
+            let mut w = World::new(&Ask::default(), &Plan::default());
+            for n in [100, 101, 102] {
+                w.expect.insert(
+                    n,
+                    Expect {
+                        present: false,
+                        title: String::new(),
+                        doubt: false,
+                        window: false,
+                    },
+                );
+            }
+            w.queued("k1".into(), del.into(), vec![100, 101]);
+            w.queued("k2".into(), del.into(), vec![102]);
+            match resend {
+                true => {
+                    // Its first run long before the server's clock.
+                    w.keys.insert("k1".into(), i64::MIN / 2);
+                    w.resent("k1");
+                    assert_eq!(w.windowed, [del]);
+                }
+                false => w.lost_write("k1"),
+            }
+            let marked: Vec<i64> = w
+                .expect
+                .iter()
+                .filter(|(_, e)| e.window)
+                .map(|(n, _)| *n)
+                .collect();
+            assert_eq!(marked, [100, 101], "resent: {resend}");
+            assert_eq!(w.documented, 1);
+        }
     }
 }

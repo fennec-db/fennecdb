@@ -781,10 +781,17 @@ turn and asks `image=1` after; delays of 1 to 200 ms, or 1 to 6 s; and
 each node's clock offset by up to ten minutes, drifting by up to 200
 parts a million and stepped by a second to two hours either way. The
 connection's buffers hold 32 KiB, both ends: a stream its link holds up
-waits for room, and a durable write waits out `SENT_WAIT`. Writes are
-puts of one row, of several in one record, and of 1 to 7 KB, sets and
-deletes, with a composite index made and dropped and a compact now and
-then.
+waits for room, and a durable write waits out `SENT_WAIT`. Half the
+writes are over `c`: puts of one row, of several in one record, and of 1
+to 7 KB, sets and deletes, with a composite index made and dropped and a
+compact now and then. The other half are the model's
+([engine.md](engine.md#the-model), wave 4 of the simulation design):
+`crates/fennec-sim/src/model.rs` takes `tests/model/draw.rs` by `#[path]`
+and draws its steps over its collections `a`, `b` and `t` as the primary
+holds them -- every write form, vectors in every kind of graph, `@text`,
+`@inverted`, `@geo`, `@ttl` beside `@unique`, blocks, `begin` with
+`commit` or `rollback`, alters and index changes, and the sweeper's
+deletions -- each run alike by the comparison's primary.
 
 **The oracle**, after each event and at the end of a run healed and
 settled:
@@ -824,7 +831,10 @@ settled:
   every stream keeping up sent it, or late; every write answered so is
   in the primary after any crash, and in the copy once it has caught up.
 - *R-end-2, the same state.* Settled, the copy stands at the primary's
-  change, its `Database::digest()` and a full scan the primary's.
+  change, its `Database::digest()` and a full scan the primary's. A full
+  scan reads every collection the primary writes, the rows a read leaves
+  out past their time read apart (`expired()`): each node leaves them
+  out by its own clock, and the digest sums every row the store holds.
 - *R-end-3, the comparison is exact* (compare). `compare::once` says
   `Differs` exactly where a full scan of the primary at S and of the
   copy at S differ, `Equal` exactly where they agree, and `Skipped`
@@ -840,7 +850,10 @@ settled:
   copy's crash, the bytes of a record it landed alone are taken from
   its file before it opens again, as a compact that dropped a row would
   leave it, so that it stands one change short and takes the next
-  record again over what it holds. So the comparison subject holds
+  record again over what it holds -- a row's record, never an `alter`'s
+  or an index's, whose loss would leave the copy another schema than
+  its primary's, which no compact does (seed 364, once the model's
+  writes were drawn). So the comparison subject holds
   R-step-2 and R-end-3, never R-step-1 or R-end-2, which its injections
   break by design.
 

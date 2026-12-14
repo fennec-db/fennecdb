@@ -255,6 +255,90 @@ pub(crate) fn field(name: &str, ty: Ty, ix: Ix) -> Field {
     }
 }
 
+/// The collections a run makes, empty, in [`C`]'s order: here rather than
+/// in the model, so that a crate taking this file makes the ones its
+/// statements are drawn over. `geo` is whether the build reads points.
+pub(crate) fn collections(geo: bool) -> [Coll; 4] {
+    let mut a = Coll::new(
+        "a",
+        vec![
+            field("n", Ty::Int, Ix::None),
+            field("nh", Ty::Int, Ix::Hash),
+            field("ns", Ty::Int, Ix::Sorted),
+            field("u", Ty::Int, Ix::Unique),
+            field("uu", Ty::Int, Ix::None),
+            field("p", Ty::Int, Ix::None),
+            field("q", Ty::Text, Ix::None),
+            field("p2", Ty::Int, Ix::None),
+            field("q2", Ty::Text, Ix::None),
+        ],
+    );
+    a.composites.push(Composite {
+        keys: vec!["p".into(), "q".into()],
+        unique: false,
+    });
+    let mut b = Coll::new(
+        "b",
+        vec![
+            field("g", Ty::Int, Ix::None),
+            field("body", Ty::Text, Ix::Text),
+            field("v", Ty::Vector, Ix::Graph),
+            field("v8", Ty::Vector, Ix::Int8),
+            field("vb", Ty::Vector, Ix::Bit),
+            field("vh", Ty::Half, Ix::Graph),
+            field("sp", Ty::Sparse, Ix::Inverted),
+        ],
+    );
+    if geo {
+        b.fields.push(field("loc", Ty::Point, Ix::Geo));
+        b.fields.push(field("loc2", Ty::Point, Ix::None));
+    }
+    let mut t = Coll::new(
+        "t",
+        vec![
+            field("at", Ty::Time, Ix::Ttl),
+            field("at2", Ty::Time, Ix::None),
+            field("k", Ty::Int, Ix::Unique),
+            field("m", Ty::Int, Ix::None),
+            // Beside `@ttl` and `@unique`: a `put` letting go of a row
+            // past its time that it wrote itself, its vector waiting
+            // for the batch, left the vector in the graph.
+            field("w", Ty::Vector, Ix::Graph),
+        ],
+    );
+    t.ttl = Some(TTL);
+    let z = Coll::new(
+        "z",
+        vec![
+            field("n", Ty::Int, Ix::None),
+            field("e", Ty::Wide, Ix::Run),
+            field("eb", Ty::Wide, Ix::RunBit),
+            field("eh", Ty::WideHalf, Ix::RunInt8),
+        ],
+    );
+    [a, b, t, z]
+}
+
+/// The statement that makes `coll`.
+pub(crate) fn create(coll: &Coll) -> String {
+    let mut s = format!("create collection {} (", coll.name);
+    for (i, f) in coll.fields.iter().enumerate() {
+        if i > 0 {
+            s.push_str(", ");
+        }
+        let _ = write!(s, "{} {}{}", f.name, f.ty.word(), f.ix.word());
+        if f.ix == Ix::Ttl {
+            let _ = write!(s, " @ttl({}s)", coll.ttl.expect("a ttl") / 1000);
+        }
+    }
+    for k in &coll.composites {
+        let kind = if k.unique { "unique" } else { "sorted" };
+        let _ = write!(s, ", @{kind}({})", k.keys.join(", "));
+    }
+    s.push(')');
+    s
+}
+
 impl Coll {
     pub(crate) fn new(name: &'static str, fields: Vec<Field>) -> Coll {
         Coll {
