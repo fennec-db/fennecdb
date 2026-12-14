@@ -51,9 +51,10 @@ it, its `/_changes` nor an archive cut from it -- but the landed prefix of
 an apply refused part way under `--replication-buffer 0` or `1`, until the
 next image; a promoted copy times its own writes. Never in `Feed::push`: a
 primary's write path stays the code it was, and a change near it owes a
-look that the release `fennec-server` still inlines `writes_in` there
-(`objdump` of `Feed::push`, built `-C strip=none`), which a third caller
-stopped. `Archive::take` archives no write before the latest it holds
+look that `writes_in` is still inlined there on aarch64 musl, in the perf
+gate's release-profile program (`objdump -d` of `Feed::push`, built `-C
+strip=none`), which a third caller stopped; macOS arm64's release
+`fennec-server` calls it out of line already. `Archive::take` archives no write before the latest it holds
 (`Writer::latest`), nor `hello` an image before it: `prune` reads image
 times as in order.
 
@@ -114,3 +115,14 @@ its body, is said once and not asked again, any other asked again. The
 primary walks one at a time, keeping its last digest by history, change
 and compacts (`digest::Kept`). Whatever else comes to write a replica's
 copy is held to the pin first.
+
+**[A replication message is met in the simulator.](../../../../docs/design/replication.md#the-simulator)**
+The follower's handling of a message is its steps (`took_hello`,
+`took_image`, `took_writes`, `took_alive`), and the stream's its opening
+(`judged!`, `hello_body!`) and its turn (`Turns::turn`), which the threads
+and `crates/fennec-sim`'s follow and compare subjects both run, each given
+its time (`Clocks`). A durable write's wait for its streams is
+`Feed::sent_by`'s decision, the scheduler's under the cfg
+(`replication::sim::take`). A new message kind or step is sent by the
+simulated primary and met under its faults, and no step reads a clock or
+waits itself.

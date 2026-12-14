@@ -249,6 +249,81 @@ pub fn fresh_id() -> u64 {
     h.finish().max(1)
 }
 
+/// Where a stream's reader stands, judged against the database and the
+/// feed at one moment: the change its stream starts at (`$seq`), the
+/// history (`$lineage`) and the feed's start (`$epoch`) it is on, the
+/// image it is sent, pinned (`$image`), and the records of the file it
+/// reads first (`$tail`), each bound in the caller's scope. [`send`]'s
+/// first step, and a simulation's (`sim::open`). A macro, not a function:
+/// as a function inlined into `send` it moved the release `fennec-server`'s
+/// `__text` by 320 bytes (macOS arm64); expanded, `send` is the tokens it
+/// was.
+macro_rules! judged {
+    ($db:ident, $feed:ident, $since:ident, $history:ident, $force:ident, $sums:ident
+        => $seq:ident, $lineage:ident, $epoch:ident, $image:ident, $tail:ident) => {
+        // Where the replica stands is judged against the database and the feed
+        // at one moment, under the read lock: a write in between would leave
+        // the image or the cursor one record off.
+        //
+        // A place the ring no longer holds -- a primary opened again after a
+        // crash, a replica that fell behind it -- may be in the file, after its
+        // image, with a time for each record beside it ([`FileTail`]): looked
+        // for once the lock is let go, the walk being the file's, and an image
+        // pinned under it again only where the file has no such place.
+        // An image of what has landed: a block's writes reach the replica as
+        // the record it lands as, or never. Pinned, and written out once the
+        // lock is let go ([`image_message`]); plain where the follower reads no
+        // sums.
+        let image_now = || {
+            let g = $crate::held::read($db);
+            (
+                g.change_seq(),
+                g.history().clone(),
+                $feed.epoch(),
+                Some(g.pin_image(!$sums)),
+            )
+        };
+        let mut $tail = None;
+        let judged = {
+            let g = $crate::held::read($db);
+            let now = g.change_seq();
+            let epoch = $feed.epoch();
+            let continues = !$force && g.history().continues($history, $since, now);
+            if continues && $feed.serves($since) {
+                Ok(($since, g.history().clone(), epoch, None))
+            } else if continues && $since < now {
+                Err((g.history().clone(), epoch))
+            } else {
+                Ok((now, g.history().clone(), epoch, Some(g.pin_image(!$sums))))
+            }
+        };
+        let ($seq, $lineage, $epoch, $image) = match judged {
+            Ok(judged) => judged,
+            Err((lineage, epoch)) => match $feed.file_tail($since, true) {
+                Some(t) if t.epoch == epoch => {
+                    $tail = Some(t);
+                    ($since, lineage, epoch, None)
+                }
+                _ => image_now(),
+            },
+        };
+    };
+}
+
+/// A hello's body, bound to `$hello` in the caller's scope: the protocol's
+/// version, whether an image follows, the change the stream starts at, the
+/// disk's last write and the clock, and the history. [`send`]'s, and a
+/// simulation's (`sim::hello`); a macro for the reason `judged!` is.
+macro_rules! hello_body {
+    ($hello:ident, $image:expr, $seq:expr, $feed:ident, $lineage:expr) => {
+        let mut $hello = vec![$crate::replication::VERSION, $image as u8];
+        // The clock before the disk, as a keep-alive reads them ([`alive`]).
+        let said = $crate::replication::now_ms();
+        $hello.extend_from_slice(&$crate::replication::u64s(&[$seq, $feed.durable(), said]));
+        $hello.extend_from_slice(&$lineage.encode());
+    };
+}
+
 /// What a deterministic simulation (`--cfg fennec_sim`, which no release
 /// is built with: every crate that ships refuses it) takes from
 /// replication in place of a thread's waits and the system's randomness
@@ -262,8 +337,9 @@ pub fn fresh_id() -> u64 {
 #[doc(hidden)]
 pub mod sim {
     use super::Feed;
+    use fennec_core::prelude::Database;
     use std::cell::{Cell, RefCell};
-    use std::sync::Arc;
+    use std::sync::{Arc, RwLock};
 
     /// A durable write whose answer waits for its streams to send it: the
     /// feed it was appended to and its last write, handed over by `Tee`'s
@@ -334,6 +410,86 @@ pub mod sim {
     pub(crate) fn never_blocks(what: &str) {
         fennec_core::time::sim::never_blocks(what)
     }
+
+    /// A stream's opening as `send` judges it (`judged!`): the change it
+    /// starts at, the history and the feed's start it is on, the image's
+    /// bytes where one is sent, and the records of the file it reads first.
+    /// A simulation's stream: the head and the hello are its to send, then
+    /// the turns (`Turns::new` on `tail`), the image waiting for the disk
+    /// first ([`image_waits`]).
+    pub struct Opened {
+        pub seq: u64,
+        pub lineage: fennec_core::history::History,
+        pub epoch: u64,
+        pub image: Option<Vec<u8>>,
+        pub tail: Option<super::FileTail>,
+    }
+
+    /// The opening of a stream that `asking` asked of `db` and `feed`,
+    /// read with sums where `sums` -- `send`'s own judgement -- or the
+    /// error its pin met, which `send` answers 500.
+    pub fn open(
+        db: &Arc<RwLock<Database>>,
+        feed: &Feed,
+        asking: super::Asking,
+        sums: bool,
+    ) -> Result<Opened, String> {
+        let force = asking.image || asking.alone;
+        let (since, history) = (asking.since, asking.history);
+        judged!(db, feed, since, history, force, sums => seq, lineage, epoch, image, tail);
+        let image = image.transpose().map_err(|e| e.to_string())?;
+        Ok(Opened {
+            seq,
+            lineage,
+            epoch,
+            image: image.map(|i| i.to_vec()),
+            tail,
+        })
+    }
+
+    /// Whether an opening's image waits for the disk (`image_waits`):
+    /// `None` once the disk holds it, a wait until then, an end past
+    /// `deadline`.
+    pub fn image_waits(
+        feed: &Feed,
+        opened: &Opened,
+        deadline: std::time::Instant,
+        clocks: &impl super::Clocks,
+    ) -> Option<super::Turn> {
+        super::image_waits(feed, opened.seq, opened.epoch, deadline, clocks)
+    }
+
+    /// The body of the hello an opening sends, as `send` writes it: the
+    /// disk and the clock read now.
+    pub fn hello(feed: &Feed, opened: &Opened) -> Vec<u8> {
+        hello_body!(
+            hello,
+            opened.image.is_some(),
+            opened.seq,
+            feed,
+            opened.lineage
+        );
+        hello
+    }
+
+    /// A message's body read as a follower reads it ([`super::Receiver`]):
+    /// a simulation frames each message as the stream does
+    /// (`replication::message`) and hands the follower what this reads.
+    pub fn decode(tag: u8, body: Vec<u8>) -> std::io::Result<super::Message> {
+        super::decode(tag, body)
+    }
+
+    /// The stream `key` has ended: no durable write waits for it from here
+    /// on, as a stream's `Stopped` says as it returns.
+    pub fn stopped(feed: &Feed, key: u64) {
+        feed.stopped(key);
+    }
+
+    /// How long a copy waits on its stream, every message before read, for
+    /// a keep-alive to set its clocks side by side ([`super::UNQUEUED`]):
+    /// a simulation holds a copy's lag to the delay of the latest message
+    /// its floor sampled, a hello or a keep-alive waited this long for.
+    pub const UNQUEUED: std::time::Duration = super::UNQUEUED;
 }
 
 // --------------------------------------------------------------------- feed
@@ -2796,52 +2952,7 @@ fn send(
         false => crate::conn::ending,
     };
 
-    // Where the replica stands is judged against the database and the feed
-    // at one moment, under the read lock: a write in between would leave
-    // the image or the cursor one record off.
-    //
-    // A place the ring no longer holds -- a primary opened again after a
-    // crash, a replica that fell behind it -- may be in the file, after its
-    // image, with a time for each record beside it ([`FileTail`]): looked
-    // for once the lock is let go, the walk being the file's, and an image
-    // pinned under it again only where the file has no such place.
-    // An image of what has landed: a block's writes reach the replica as
-    // the record it lands as, or never. Pinned, and written out once the
-    // lock is let go ([`image_message`]); plain where the follower reads no
-    // sums.
-    let image_now = || {
-        let g = crate::held::read(db);
-        (
-            g.change_seq(),
-            g.history().clone(),
-            feed.epoch(),
-            Some(g.pin_image(!sums)),
-        )
-    };
-    let mut tail = None;
-    let judged = {
-        let g = crate::held::read(db);
-        let now = g.change_seq();
-        let epoch = feed.epoch();
-        let continues = !force && g.history().continues(history, since, now);
-        if continues && feed.serves(since) {
-            Ok((since, g.history().clone(), epoch, None))
-        } else if continues && since < now {
-            Err((g.history().clone(), epoch))
-        } else {
-            Ok((now, g.history().clone(), epoch, Some(g.pin_image(!sums))))
-        }
-    };
-    let (seq, lineage, epoch, image) = match judged {
-        Ok(judged) => judged,
-        Err((lineage, epoch)) => match feed.file_tail(since, true) {
-            Some(t) if t.epoch == epoch => {
-                tail = Some(t);
-                (since, lineage, epoch, None)
-            }
-            _ => image_now(),
-        },
-    };
+    judged!(db, feed, since, history, force, sums => seq, lineage, epoch, image, tail);
     let image = match image.transpose() {
         Ok(i) => i,
         Err(e) => {
@@ -2891,11 +3002,7 @@ fn send(
     }
     let _gone = listed.map(|repl| Unlist(repl, key));
 
-    let mut hello = vec![VERSION, image.is_some() as u8];
-    // The clock before the disk, as a keep-alive reads them ([`alive`]).
-    let said = now_ms();
-    hello.extend_from_slice(&u64s(&[seq, feed.durable(), said]));
-    hello.extend_from_slice(&lineage.encode());
+    hello_body!(hello, image.is_some(), seq, feed, lineage);
     let sending = Sending {
         conn: out,
         image: None,
@@ -4114,7 +4221,12 @@ impl Lag {
         if durable <= held {
             (self.current, self.guessed) = (stamp, false);
         } else {
-            if image || self.current == 0 {
+            // A hello before the latest stamp taken: the primary's clock
+            // went back since. Kept, that stamp was the copy's `current`
+            // through the `max`es after it until the clock passed it again
+            // -- a step back of 88 minutes read a copy 9 s behind as 0, at
+            // every reconnect behind, for as long (fennec-sim's R-step-3).
+            if image || self.current == 0 || stamp < self.current {
                 (self.current, self.guessed) = (stamp, true);
             }
             self.owed = Some((durable, stamp));
@@ -4151,13 +4263,19 @@ impl Lag {
             if waited >= UNQUEUED {
                 self.side_by_side(at, stamp);
             }
-            self.current = match self.guessed {
-                true => stamp,
-                false => self.current.max(stamp),
-            };
+            // Every stamp taken before it is at or before it -- a write's
+            // read as it was appended, before the keep-alive read its clock
+            // and then its disk -- but where the primary's clock went back:
+            // then a `max` held the stamp before the step as `current` for
+            // as long as the step, and the step is followed here.
+            self.current = stamp;
             self.guessed = false;
             self.owed = None;
         } else {
+            // Short of the disk after the clock went back, as a hello is.
+            if stamp < self.current {
+                (self.current, self.guessed) = (stamp, true);
+            }
             self.owed = Some((durable, stamp));
         }
         self.read = self.age(at);
@@ -4926,6 +5044,16 @@ impl Follower {
     /// ([`Lag`]): `lag_ms` in `/_replication/status`.
     pub fn lag_ms(&self) -> u64 {
         let st = lock(&self.state);
+        // A simulation's contact is a moment of the clocks its scheduler
+        // handed the thread, which `elapsed` would read against the
+        // system's.
+        #[cfg(fennec_sim)]
+        return st.lag.at(
+            now_ms(),
+            st.contact
+                .map(|t| fennec_core::time::instant().saturating_duration_since(t)),
+        );
+        #[cfg(not(fennec_sim))]
         st.lag.at(now_ms(), st.contact.map(|t| t.elapsed()))
     }
 }
@@ -7206,6 +7334,42 @@ mod tests {
         near(&lag, c(t + ACROSS), 0, "a write after the last reconnect");
     }
 
+    /// A step back is followed at the second reconnect where the copy is
+    /// behind at each, as where it is current: written every 500 ms, each
+    /// write read 3 s late, the primary's clock stepped back ten minutes,
+    /// the copy reads 3 s from the first write after its second reconnect.
+    /// The stamp from before the step, kept as `current` by the `max`es
+    /// after it, had the copy read 0 until the clock passed it again, ten
+    /// minutes on -- 88 in fennec-sim's follow seed 165, a copy 1.6 s behind
+    /// -- however often it connected; a hello or keep-alive stamped before
+    /// it now says the clock went back.
+    #[test]
+    fn a_clock_step_back_is_followed_at_reconnects_that_find_the_copy_behind() {
+        const LATE: u64 = 3_000;
+        let c = |t| c_clock(t, -7_000);
+        let back = |t: u64| match t >= 60_000 {
+            true => p_clock(t) - 600_000,
+            false => p_clock(t),
+        };
+        let mut lag = Lag::default();
+        lag.connected(c(ACROSS), back(0), c(ACROSS), 0, 0, false);
+        let (mut hellos, mut held) = ([120_000, 180_000, 240_000].iter().peekable(), 0);
+        for appended in (500..=300_000).step_by(500) {
+            let read = appended + LATE;
+            while let Some(&h) = hellos.next_if(|&&h| h + ACROSS < read) {
+                // The disk holds every write appended by the hello, the
+                // copy those it read before it.
+                let at = c(h + ACROSS);
+                lag.connected(at, back(h), at, h / 500, held, false);
+            }
+            held += 1;
+            lag.wrote(c(read), back(appended), held);
+            if appended > 180_000 {
+                near(&lag, c(read), LATE, "past the second reconnect behind");
+            }
+        }
+    }
+
     /// An image's hello is read as it comes, so the copy reads the image's
     /// load as lag, and the writes made meanwhile as old as they are: read
     /// once the image was loaded, the hello took its 30 s for the clocks'
@@ -8004,6 +8168,82 @@ mod tests {
             assert!(times.iter().all(|&t| t == 1_700_000_000_123), "{times:?}");
             fennec_core::time::sim::set(-1, 0);
             assert_eq!(now_ms(), 0, "before the epoch");
+            fennec_core::time::sim::clear();
+        }
+
+        /// A simulation's stream opens as `send` judges it -- from the
+        /// copy's place where the feed holds what follows it, an image
+        /// where one is asked for -- its hello reads back as a follower
+        /// reads it, and a stream stopped holds no durable write.
+        #[test]
+        fn a_streams_opening_is_sends_own() {
+            let (mut p, feed) = teed();
+            durably(&mut p, "create collection c (x int)");
+            durably(&mut p, "put c {x: 1}");
+            let (seq, history) = (p.change_seq(), p.history().current());
+            let lineage = p.history().lineage.clone();
+            let db = Arc::new(RwLock::new(p));
+            let ask = |image| Asking {
+                since: seq,
+                history,
+                image,
+                alone: false,
+            };
+            let o = sim::open(&db, &feed, ask(false), true).unwrap();
+            assert!(o.image.is_none() && o.seq == seq && o.tail.is_none());
+            let o = sim::open(&db, &feed, ask(true), true).unwrap();
+            let mut copy = Database::new();
+            copy.load(o.image.as_ref().expect("an image asked for"))
+                .unwrap();
+            assert_eq!(copy.change_seq(), seq);
+            assert!(sim::image_waits(&feed, &o, Instant::now(), &SystemClocks).is_none());
+            let Message::Hello {
+                image,
+                seq: at,
+                durable,
+                lineage: theirs,
+                ..
+            } = sim::decode(b'H', sim::hello(&feed, &o)).unwrap()
+            else {
+                panic!("a hello");
+            };
+            assert!(image && at == seq && durable == seq && theirs == lineage);
+
+            feed.sending_standby(9, 0, true);
+            assert!(!feed.sent_by(seq, false));
+            sim::stopped(&feed, 9);
+            assert!(feed.sent_by(seq, false), "a stopped stream holds none");
+        }
+
+        /// The clocks a simulation hands the thread, as a server's steps
+        /// read the system's.
+        struct Handed;
+
+        impl Clocks for Handed {
+            fn at_ms(&self) -> u64 {
+                now_ms()
+            }
+            fn moment(&self) -> Instant {
+                fennec_core::time::instant()
+            }
+        }
+
+        /// A copy's lag, once nothing has come past `OVERDUE`, is read by
+        /// the run's monotonic clock: its contact a moment of it, which
+        /// the system's would read as a time of its own.
+        #[test]
+        fn a_copys_lag_reads_the_runs_clock() {
+            let (p, feed) = teed();
+            fennec_core::time::sim::set(1_700_000_000_000, 1_000);
+            let (_copy, f) = copy_of("http://127.0.0.1:9");
+            let mut hello = hello_of(&p, &feed, 0);
+            if let Message::Hello { time_ms, .. } = &mut hello {
+                *time_ms = 1_700_000_000_000;
+            }
+            f.took_hello(hello, 0, &Handed).unwrap();
+            assert!(f.lag_ms() < 1_000, "{}", f.lag_ms());
+            fennec_core::time::sim::set(1_700_000_060_000, 61_000);
+            assert!(f.lag_ms() >= 59_000, "{}", f.lag_ms());
             fennec_core::time::sim::clear();
         }
 

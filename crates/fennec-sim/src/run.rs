@@ -29,11 +29,11 @@ const RATE: u64 = 20_000;
 pub const PROGRESS: u64 = 1024;
 
 const USAGE: &str = "fennec-sim: a deterministic simulation (docs/design/simulation.md)
-  run [--subject sync] [--first F] [--seeds N] [--steps S] [--jobs J] [--pinned FILE] [--plan FILE] [--progress]
+  run [--subject sync|follow|compare] [--first F] [--seeds N] [--steps S] [--jobs J] [--pinned FILE] [--plan FILE] [--progress]
       seeds F to F+N-1 and each pinned one, each run twice, a process a run
-  one [--subject sync] --seed K [--steps S] [--check] [--trace] [--skeleton] [--plan FILE|-]
+  one [--subject sync|follow|compare] --seed K [--steps S] [--check] [--trace] [--skeleton] [--plan FILE|-]
       one run, its trace with --trace; what `run` starts
-  shrink [--subject sync] --seed K [--steps S]
+  shrink [--subject sync|follow|compare] --seed K [--steps S]
       a failing seed's plan shrunk, within SIM_SHRINK_SECS (120)";
 
 pub(crate) fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -395,10 +395,26 @@ impl Seed {
             budget: budget(self.steps),
         }
     }
-    fn replay(&self) -> String {
+    /// The command that runs it again, with every line kept: of its
+    /// subject, which `make sim` takes as sync where none is named -- a
+    /// plan names its own.
+    fn replay(&self, subject: &str) -> String {
         match &self.plan {
             Some(_) => "make sim PLAN=<the plan> TRACE=1".into(),
-            None => format!("make sim SEED={} STEPS={} TRACE=1", self.seed, self.steps),
+            None => format!(
+                "make sim SEED={} STEPS={} SUBJECT={subject} TRACE=1",
+                self.seed, self.steps
+            ),
+        }
+    }
+
+    /// How its verdict names it: its subject first, as `make sim` runs
+    /// every subject's seeds one after another, and the weekly run reruns
+    /// a failing one's of its own subject (`sim.yml`).
+    fn named(&self, subject: &str) -> String {
+        match &self.pinned {
+            Some(why) => format!("{subject} seed {} (pinned: {why})", self.seed),
+            None => format!("{subject} seed {}", self.seed),
         }
     }
 }
@@ -483,7 +499,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         halves[at] = Some(ran);
         let pair = at - at % 2;
         if progress && at % 2 == 0 {
-            println!("seed {} ran once", seeds[pair / 2].seed);
+            println!("{subject} seed {} ran once", seeds[pair / 2].seed);
         }
         if let (Some(a), Some(b)) = (&halves[pair], &halves[pair + 1]) {
             verdicts.push((pair / 2, a.clone(), b.clone()));
@@ -494,10 +510,7 @@ fn run(args: &[String]) -> Result<i32, String> {
     verdicts.sort_by_key(|v| v.0);
     for (i, a, b) in verdicts {
         let s = &seeds[i];
-        let name = match &s.pinned {
-            Some(why) => format!("seed {} (pinned: {why})", s.seed),
-            None => format!("seed {}", s.seed),
-        };
+        let name = s.named(&subject);
         if progress {
             println!("{name}: {} / {}", a.what, b.what);
         }
@@ -577,7 +590,7 @@ pub(crate) fn judge(a: &Ran, b: &Ran) -> Judged {
 /// A failing seed as section 3 has it: the replay command, the commit and
 /// platform, its fault set, the last events, and its plan shrunk.
 fn report(subject: &str, s: &Seed, bad: &Ran) {
-    println!("  replay: {}", s.replay());
+    println!("  replay: {}", s.replay(subject));
     println!(
         "  at {} on {}-{}",
         std::env::var("SIM_COMMIT").unwrap_or_else(|_| "an unnamed commit".into()),
@@ -633,7 +646,7 @@ fn where_they_part(subject: &str, s: &Seed) {
             }
         }
     }
-    println!("  replay: {}", s.replay());
+    println!("  replay: {}", s.replay(subject));
 }
 
 #[cfg(test)]
@@ -686,5 +699,28 @@ mod tests {
                 how: "in one run"
             }
         );
+    }
+
+    /// A failing seed names its subject, and its replay runs that subject:
+    /// `make sim SEED=k` alone runs sync's, so a follow seed's printed
+    /// replay traced a sync run that passed, and the weekly run's trace
+    /// of a follow or compare failure was sync's.
+    #[test]
+    fn a_failing_seed_names_its_subject_and_its_replay_runs_it() {
+        let mut s = Seed {
+            seed: 7,
+            steps: 3000,
+            plan: None,
+            pinned: None,
+        };
+        assert_eq!(s.named("follow"), "follow seed 7");
+        assert_eq!(
+            s.replay("follow"),
+            "make sim SEED=7 STEPS=3000 SUBJECT=follow TRACE=1"
+        );
+        s.pinned = Some("#864: why".into());
+        assert_eq!(s.named("compare"), "compare seed 7 (pinned: #864: why)");
+        s.plan = Some(Plan::default());
+        assert_eq!(s.replay("compare"), "make sim PLAN=<the plan> TRACE=1");
     }
 }
