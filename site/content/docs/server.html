@@ -731,10 +731,16 @@ moved past would lose the client's own write without an error.</p>
 </table>
 </div>
 
-<p>A write that landed under the lease and is answered past it -- the
-process starved between the two -- says neither: its answer is 500 with
-<code>"outcome": "unknown"</code>, the change it landed at beside it, as a
-tenant node's is under its router's lease. Every path a write or an unmarked
+<p>A write in flight as the lease ends -- landed under it and answered past
+it, the process starved between the two -- says neither: its answer is 500
+with <code>"outcome": "unknown"</code>, the change it landed at beside it,
+as a tenant node's is under its router's lease. It is no storage error: the
+server fails nothing, and the writes after it are 503. The write reaches the
+line only if the server's next renewal lands before another server takes
+the line, so its body says what to do: sent with an
+<code>Idempotency-Key</code>, send it again with the same key once a server
+of the line answers <code>/_ready</code> 200, which makes it once either
+way; sent without one, read it back then. Every path a write or an unmarked
 read takes meets the fence: the REST routes, <code>/query</code>,
 <code>/batch</code>, <code>/_call</code>, the MCP endpoint and
 <code>/_changes</code>, each answer asked again as it goes out -- a write

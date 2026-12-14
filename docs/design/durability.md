@@ -1403,6 +1403,33 @@ nothing without a bucket: `held_answered` is cold and asks an `Option`;
 `/_changes` asks `refused_at_home` once more, an `Option`'s look; a
 stream's turn the same look.
 
+*The write in flight at the lease's end.* The engine's fence is asked as
+the block lands and `answers` as the answer goes out, so a write whose
+request is descheduled between the two, the lease ending meanwhile, lands
+and is answered 500 with `"outcome": "unknown"` -- only a write in flight
+as the lease ends. It is the answer by design, not a storage error:
+nothing calls `Database::fail`, a fence's refusal as a block lands puts the
+block back before the sink sees it (`Database::land`), and the writes after
+are the gate's 503. Neither 200 nor 503 is true of it: the write is in the
+file, and in the line only if the holder's next renewal lands before a
+candidate takes the line -- a late one that lands opens the fence again,
+and the segment put holds the write. Its body says what a client does: send
+it again under the same `Idempotency-Key` once a server of the line is
+ready, which makes it once on either server, or read it back then. CI's
+`test (ubuntu-24.04-arm)` met it on 14 December 2026 (#868's train) in
+`holder_cut_off_stops_writing`, whose first version held every answer after
+the first refusal to 503 and read the 500 as a failure; the test now lets
+the first refusal be that 500, its body checked, and still holds every
+answer after it to 503. In `docker run --cpus=3` beside three busy loops
+(arm64 Linux on an 8 GiB M1, three runs at a time) the first version passed
+90 runs of 90 and this one 45 of 45, neither meeting the race; with the
+window widened by a 20 ms sleep before `answers` (a local change, never
+committed) the first version failed 10 of 15, each with CI's answers -- one
+500, then 503 alone -- and this one passed 30 of 30, 22 of them meeting the
+500. A margin closing writes before `answers` closes was weighed and left:
+it would shorten every lease, and a request starved for longer than the
+margin meets the same 500.
+
 **The handover** -- on a want, and in the one shutdown -- closes the gate,
 flushes the database so its stream sends its last writes, waits for the
 bucket to hold them (the shutdown at most 4 s from its start, within Cloud
