@@ -964,7 +964,11 @@ fn a_nodes_tenants_lines_read_alone_with_the_shell() {
         bucket::follow(objects, None, &upstream, &na, &flag, &|_| {})
     });
     for (t, name) in made.iter().zip(["acme", "beta"]) {
-        line_reaches(&s, &format!("root/{name}"), t.db.read().unwrap().change_seq());
+        line_reaches(
+            &s,
+            &format!("root/{name}"),
+            t.db.read().unwrap().change_seq(),
+        );
     }
     for n in 6..=8 {
         tenant_exec(&made[0], &format!("put notes {{n: {n}}}"));
@@ -989,7 +993,10 @@ fn a_nodes_tenants_lines_read_alone_with_the_shell() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&again), (1..=8).collect::<Vec<_>>());
     let beta = d.join("beta.fennec");
-    let (code, text) = run(&s, &["restore", &s.url("root/beta"), beta.to_str().unwrap()]);
+    let (code, text) = run(
+        &s,
+        &["restore", &s.url("root/beta"), beta.to_str().unwrap()],
+    );
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&beta), (1..=5).collect::<Vec<_>>());
     drop(made);
