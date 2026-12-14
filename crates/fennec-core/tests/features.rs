@@ -25,7 +25,7 @@
 
 use fennec_core::prelude::*;
 
-/// The engine held to its model (`tests/model.rs`) in this build too: the
+/// The engine held to its model (`tests/model/`) in this build too: the
 /// scan answering what the indexes would, and `create index` of one the
 /// build lacks refused. In the build with the rest of the language, the
 /// one `make test` runs the model in.
