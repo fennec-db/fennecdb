@@ -33,7 +33,7 @@ use fennec_core::value::Value;
 use std::fmt::Write as _;
 use std::io;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// `--replica-compare`'s default: an hour.
 pub const DEFAULT_EVERY: Duration = Duration::from_secs(3600);
@@ -222,9 +222,7 @@ impl Drop for Down<'_> {
 /// `outcome` at change `seq`, told to `f`'s status and counts.
 #[inline(never)]
 fn told(f: &Follower, seq: u64, outcome: Outcome) -> Outcome {
-    let at_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let at_ms = super::now_ms();
     f.compared(Compared {
         seq,
         at_ms,
@@ -478,5 +476,23 @@ mod tests {
         assert!(f.asks_digest());
         assert!(f.last_compared().is_none(), "{:?}", f.last_compared());
         f.halt();
+    }
+
+    /// A comparison's end is stamped by the engine's clock, which a
+    /// simulation hands the thread (`--cfg fennec_sim`, CI's `sim` job).
+    #[cfg(fennec_sim)]
+    mod simulation {
+        use super::*;
+
+        #[test]
+        fn a_comparisons_end_is_the_runs_clock() {
+            let (_db, f) = copy();
+            fennec_core::time::sim::set(1_700_000_000_123, 0);
+            // Unanswered, which nothing counts: the other tests count.
+            assert_eq!(told(&f, 3, Outcome::Unanswered), Outcome::Unanswered);
+            fennec_core::time::sim::clear();
+            let last = f.last_compared().unwrap();
+            assert_eq!((last.seq, last.at_ms), (3, 1_700_000_000_123));
+        }
     }
 }
