@@ -285,12 +285,15 @@ after and checked with `cmp`:
 
 | Run | Result |
 |---|---|
-| Seeds 1-500 and the pinned 245, each run twice, 3 jobs | 0 failed, 0 not deterministic; 6 049 368 events in 254.0 s |
+| Seeds 1-500 and the pinned 245, each run twice, 3 jobs | 0 failed, 0 not deterministic; 6 049 368 events in 254.0 s, and the same events after review's fixes below (145.6 s, load 4 to 10) |
 | What they met, seeds 1-500 run once | tokens handed over in 225 seeds (863), 401s in 136 (746), the tenant's 429s in 232 (33 279), power losses of the server in 57 (157), changes lost in 38 (1 502), a documented window in 56 (447) |
 | F1 reverted (`idempotent::now_ms` reading `SystemTime`), seeds 1-100 | 99 of 100 caught: 87 refused 409 for a key the server held, 2 an acknowledged write lost, 1 a stale write, 9 not deterministic |
 | A quota refilling by the system's clock (`quota::moment` as `Instant::now()`) | 65 of 100: 58 writes pending ten minutes without progress, refused for their quota, 6 blocked, 1 not deterministic -- every seed that met the tenant's 429 in the true run (49) among them |
 | A token judged by the system's clock (`unix_now`'s seam taken out) | 29 of 100, all by the token's check (`a request carrying a token whose exp is 1800000030, at 1800000030 by the server's clock: answered 200`) -- the 29 seeds whose true run met a 401 |
 | `--request-rate` by the system's clock (`rate::Table::lock` as `Instant::now()`) | 35 of 100: 29 writes pending ten minutes without progress, refused 429 by the caller's rate (`this server takes 20 a second from one caller`), 6 blocked. Before the rate was drawn, with the default 1 000 a second alone, it caught none of 100: the run's requests of a real second stayed under it |
+| `--sync always` answering before its fsync (`flush_for`'s `sync_on_write` branch as `write_behind`), seeds 1-100 | 5 of 100, each `lost write` at the restart: every seed whose server lost its power under `always` (3, 24, 31, 57, 84). With the oracle reading such a write as `--sync`'s window, as review found it, 0 |
+| A network wait of 20 s at least (`Sync::wait`'s base `.max(20_000)`), seeds 1-100 | 39 of 100: the 38 seeds whose server asks for no token by S-step-5 (`a wait of 25 791 ms, past 19501`), and seed 99 blocked. With the token's backoff ceiling in every seed's bound, as review found it, 1 (99, blocked) |
+| The network backoff's ceiling raised fourfold, seeds 1-500; growing 16 times as fast to 60 s, seeds 1-100 | none caught, under either bound: a seed's 3 000 events seldom fail a request more than twice running, and the true runs' longest wait over seeds 1-500 is 6 156 ms without a token, 6 200 ms with one |
 
 ## The cfg never reaches a release
 
@@ -427,9 +430,9 @@ record, zeros after it or in its place); failed fsyncs (3%); the server's
 streams dropped; `online` flaps; index creates and drops; compacts;
 server restarts, which empty the change ring and the tenant's buckets (a
 scoped caller's `--request-rate` bucket outlives one: `rate.rs`'s table is
-the process's, keyed by the database's address, which the run keeps), half
-of them a power loss where the seed's server may lose its power, which cuts what
-no fsync covered -- `--sync <ms>`'s last interval, `off`'s every write
+the process's, keyed by the database's address, which the run keeps),
+half of them a power loss where the seed's server may lose its power,
+which cuts what no fsync covered -- `--sync <ms>`'s last interval, `off`'s every write
 since the file was written whole -- drawn only where F3 cannot reach
 ([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor));
 the issuer's failures and bad tokens above; each node's clock offset by up
@@ -612,12 +615,14 @@ first runs.
   ([above](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)):
   then a server's power loss is drawn under every `--sync` for every seed,
   and seed 317 pinned.
+- **A backoff's growth**: S-step-5's bound holds a wait long at once, never
+  a backoff grown past its ceiling, which no seed reaches (the table
+  above); a seed failing a request many times running would.
 - **Not drawn yet**: a 503 naming its wait -- a move's, a failover's, the
   connection ceiling's -- since the first harness's injected ones went:
   the sync's branch is the 429's, which the tenant's buckets reach; the
   `stop` signal; a rows or bytes quota, whose 507 the app's writes, valid
-  by construction, may not meet; a streams quota's
-  429 at an opening, which wants a stream the server holds after its
-  client went.
+  by construction, may not meet; a streams quota's 429 at an opening,
+  which wants a stream the server holds after its client went.
 - **Wave 4**: the model's draw of every write form in the simulator.
 - **Wave 5**: tenant moves, router failover and leases, on the owner's word.
