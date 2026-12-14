@@ -29,11 +29,11 @@ const RATE: u64 = 20_000;
 pub const PROGRESS: u64 = 1024;
 
 const USAGE: &str = "fennec-sim: a deterministic simulation (docs/design/simulation.md)
-  run [--subject sync] [--first F] [--seeds N] [--steps S] [--jobs J] [--pinned FILE] [--plan FILE] [--progress]
+  run [--subject sync|follow|compare] [--first F] [--seeds N] [--steps S] [--jobs J] [--pinned FILE] [--plan FILE] [--progress]
       seeds F to F+N-1 and each pinned one, each run twice, a process a run
-  one [--subject sync] --seed K [--steps S] [--check] [--trace] [--skeleton] [--plan FILE|-]
+  one [--subject sync|follow|compare] --seed K [--steps S] [--check] [--trace] [--skeleton] [--plan FILE|-]
       one run, its trace with --trace; what `run` starts
-  shrink [--subject sync] --seed K [--steps S]
+  shrink [--subject sync|follow|compare] --seed K [--steps S]
       a failing seed's plan shrunk, within SIM_SHRINK_SECS (120)";
 
 pub(crate) fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {

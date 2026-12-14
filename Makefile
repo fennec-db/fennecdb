@@ -612,9 +612,11 @@ fuzz-seeds:
 ## the real sync, request path and engine on one thread, under a scheduler
 ## that owns the network, the clocks and the disks. Seeds FIRST (1) to
 ## FIRST+SEEDS-1 (500), what a pull request's `sim` job runs, and each of
-## crates/fennec-sim/seeds/SUBJECT.txt (sync), every seed run twice, a
-## process a run, JOBS (2) at a time, the two hashes held equal; STEPS (3000)
-## events each. SEED=k runs one, TRACE=1 with every event and action,
+## crates/fennec-sim/seeds/SUBJECT.txt, of each subject -- sync, follow
+## (a primary, its stream and a copy) and compare -- or SUBJECT's alone,
+## every seed run twice, a process a run, JOBS (2) at a time, the two hashes
+## held equal; STEPS (3000) events each. SEED=k runs one of SUBJECT (sync),
+## TRACE=1 with every event and action,
 ## SHRINK=1 shrinks a failing one within SIM_SHRINK_SECS (120); PLAN=<file>
 ## replays the plan a failure printed. Under --cfg fennec_sim, which every
 ## crate that ships refuses, in target/sim since a RUSTFLAGS change rebuilds
@@ -627,6 +629,7 @@ SIM_ENV = RUSTFLAGS="--cfg fennec_sim" CARGO_TARGET_DIR=target/sim \
 SIM_BIN = target/sim/release/fennec-sim
 # SEEDS has chaos's default below: only one given here counts.
 SIM_SEEDS = $(if $(filter command line environment,$(origin SEEDS)),$(SEEDS),500)
+SIM_SUBJECTS = sync follow compare
 SIM_ARGS = --subject $(or $(SUBJECT),sync) --steps $(or $(STEPS),3000)
 sim:
 	$(SIM_ENV) $(CARGO) build --release -p fennec-sim
@@ -636,8 +639,10 @@ sim:
 	elif [ -n "$(SEED)" ] && [ -n "$(SHRINK)" ]; then $(SIM_BIN) shrink $(SIM_ARGS) --seed $(SEED); \
 	elif [ -n "$(SEED)" ] && [ -n "$(TRACE)" ]; then $(SIM_BIN) one $(SIM_ARGS) --seed $(SEED) --check --trace; \
 	elif [ -n "$(SEED)" ]; then $(SIM_BIN) run $(SIM_ARGS) --first $(SEED) --seeds 1 --jobs 2; \
-	else $(SIM_BIN) run $(SIM_ARGS) --first $(or $(FIRST),1) --seeds $(SIM_SEEDS) --jobs $(or $(JOBS),2) \
-	  --pinned crates/fennec-sim/seeds/$(or $(SUBJECT),sync).txt $(if $(PROGRESS),--progress); fi
+	else failed=0; for s in $(or $(SUBJECT),$(SIM_SUBJECTS)); do \
+	  $(SIM_BIN) run --subject $$s --steps $(or $(STEPS),3000) --first $(or $(FIRST),1) --seeds $(SIM_SEEDS) \
+	    --jobs $(or $(JOBS),2) --pinned crates/fennec-sim/seeds/$$s.txt $(if $(PROGRESS),--progress) || failed=1; \
+	done; exit $$failed; fi
 
 ## fennec-sim's unit tests under --cfg fennec_sim (its draws, queue, disk,
 ## clocks, network and plans), in the build `make sim` makes: CI's `sim`

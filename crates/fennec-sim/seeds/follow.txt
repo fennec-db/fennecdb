@@ -1,0 +1,5 @@
+# The follow subject's pinned seeds (a primary, its stream and a copy):
+# `<seed> <steps> <the issue or pull request that pinned it>`, a line
+# each. A seed that failed is pinned by the pull request that fixed it,
+# and runs in every `make sim` and every pull request's `sim` job from
+# then on (crates/fennec-sim/CLAUDE.md).
