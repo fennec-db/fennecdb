@@ -763,6 +763,14 @@ impl Stream {
     /// whether the shutdown (`ending()`), the token's `exp`, a bucket
     /// home's lease or the tenant's close ends it. The time is read through
     /// `clocks` where the thread read the system's.
+    ///
+    /// Inlined into its caller's loop, as the turn was before the split:
+    /// called, its stream's state read and written through `self` rather
+    /// than kept in the loop's frame, it cost the stream's thread 57
+    /// instructions a write more than the loop before the split
+    /// (`callgrind --separate-threads=yes`, aarch64 musl: 5 116 a write of
+    /// the program's own code against 5 059), and 15 fewer inlined (5 044).
+    #[inline(always)]
     pub fn turn(
         &mut self,
         db: &Arc<RwLock<Database>>,
@@ -810,24 +818,26 @@ impl Stream {
                 ),
                 clocks,
             );
-            // Looked past the seed's change: the ring goes back to its
-            // capacity, or to a pinned look's change, held till the next.
-            drop(self.held.take());
-            let (step, members) = match looked {
-                Ok(l) => {
-                    self.held = l.hold;
-                    (Ok(l.step), l.members)
-                }
-                Err(e) => (Err(e), None),
-            };
-            match step {
+            let l = match looked {
+                Ok(l) => l,
                 Err(e) => {
+                    drop(self.held.take());
                     // The collection may have been dropped: write the reason
                     // and close rather than cutting off silently.
                     let _ = event(out, "error", &error_json(&e));
                     return Turn::End;
                 }
-                Ok(Changes::Reseed) => {
+            };
+            // Looked past the seed's change: the ring goes back to its
+            // capacity, or to a pinned look's change, held till the next.
+            // The hold let go as the look's replaces it, once the answer is
+            // matched: let go between the look and the match, a call between
+            // the two, the answer (376 bytes) was copied out of its place
+            // every turn, which the thread's loop before the split had
+            // matched where it lay.
+            self.held = l.hold;
+            match l.step {
+                Changes::Reseed => {
                     let began = clocks.at_ms() as i64;
                     match seed(
                         out,
@@ -853,7 +863,7 @@ impl Stream {
                         x.stale = true;
                     }
                 }
-                Ok(Changes::Batch(mut b)) => {
+                Changes::Batch(mut b) => {
                     // A write to the collection may have moved its next
                     // moment.
                     if !(b.puts.rows.is_empty() && b.dels.is_empty()) {
@@ -861,7 +871,7 @@ impl Stream {
                             x.stale = true;
                         }
                     }
-                    if let (Some(now), Some(seen)) = (members, &self.seen) {
+                    if let (Some(now), Some(seen)) = (l.members, &self.seen) {
                         enter_and_leave(&mut b, now, seen);
                     }
                     if let Some(seen) = &mut self.seen {
