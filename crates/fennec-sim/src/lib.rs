@@ -84,8 +84,9 @@ pub enum Choice {
     Delay,
     /// A delay of seconds in place of milliseconds.
     LongDelay,
-    /// A write refused for a tenant's quota, with a wait.
-    Quota,
+    /// The token issuer's answer: its latency, a failure
+    /// (`token_failed`), a token the server refuses.
+    Token,
     /// A stream cut part way through what it was sending.
     StreamCut,
     /// An fsync of the app's write that fails.
@@ -100,7 +101,7 @@ const CHOICES: &[(Choice, &str)] = &[
     (Choice::Twice, "twice"),
     (Choice::Delay, "delay"),
     (Choice::LongDelay, "long-delay"),
-    (Choice::Quota, "quota"),
+    (Choice::Token, "token"),
     (Choice::StreamCut, "stream-cut"),
     (Choice::FsyncFails, "fsync-fails"),
     (Choice::PowerCut, "power-cut"),

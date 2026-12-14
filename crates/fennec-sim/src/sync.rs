@@ -1,15 +1,20 @@
 //! The sync subject: an app's replica syncing (`fennec_abi::sync::Sync`,
 //! unchanged) with a server that is the real request path
-//! (`fennec_http::handle`) over a real `Database` on a simulated disk. The
-//! change stream is the one part that is a model: the engine's own change
-//! computation (`Database::changes_since`), framed as `sse.rs` frames it,
-//! seeds in parts included, until wave 3 runs `sse.rs`'s own step.
+//! (`fennec_http::handle`) and the real change stream -- `sse.rs`'s step,
+//! `Opened` and `Stream::turn`, writing into the network and reading the
+//! server's clocks -- over a real `Database` on a simulated disk. The
+//! server may ask for a token, `--http-token` and an issuer's JSON Web
+//! Tokens, whose `exp` it judges by its own clock; it holds the tenant to
+//! rates of rows and bytes written a second (`quota.rs`), which refill by
+//! the run's time; and it flushes as `fennec-server` does under each
+//! `--sync` mode, so a power loss takes what no fsync covered.
 //!
 //! The app writes its rows -- one at a time, and over ranges, so a queued
 //! write holds several rows a reseed reaches -- while another client writes
 //! its own; the plan crashes the app, loses its power, partitions and clogs
 //! the network, steps the clocks, drops the streams, and compacts, alters
-//! and restarts the server. The oracle's checks are in `oracle.rs`.
+//! and restarts the server, now and then by a power loss. The oracle's
+//! checks are in `oracle.rs`, and the token's here (`World::judged`).
 
 use crate::clock::Clock;
 use crate::disk::{Cut, Disk};
@@ -20,9 +25,12 @@ use crate::{Ask, Choice, Draws, Key, Queue, Rng};
 use fennec_abi::sync::{shape::member, Sync};
 use fennec_core::json;
 use fennec_core::prelude::*;
-use fennec_http::http::{Method, Request};
+use fennec_http::access::Access;
+use fennec_http::http::{Method, Request, Response as Answer};
+use fennec_http::{quota, sse};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
 pub(crate) const URL: &str = "http://server";
 const SHAPES: &str = r#"[{"collection":"tasks","where":{"status":"open"},"key":"key"}]"#;
@@ -49,6 +57,35 @@ const FILE_CHECK: u64 = 25;
 /// A plan is drawn this far ahead of each event its fault phase runs: past
 /// what any seed reaches, so the count of events ends the phase.
 const PLAN_MS_AN_EVENT: u64 = 200;
+/// `--http-token`, where the server asks for one: what the harness's own
+/// requests -- the setup, the other client, an index, a compact -- carry.
+const SERVER_TOKEN: &str = "fennec-sim's server token, 32 bytes or more";
+/// The key the issuer signs with, the server's `--jwt-secret`; a token
+/// signed with the other is refused, as a key the server never took is.
+const ISSUER_KEY: &[u8] = b"fennec-sim's issuer key, 32 bytes at least";
+const FORGER_KEY: &[u8] = b"fennec-sim's key no server takes, 32 bytes";
+/// The app's token reads and writes the shape's collection: a scoped
+/// token, whose stream is seeded again at every resume and tells only the
+/// deletions of rows it was sent (`sse::Seen`).
+const POLICY: &str = "tasks read,write";
+/// The token's subject, every token the same: its Idempotency-Keys are its
+/// own, the same across tokens (`idempotent::key`).
+const SUB: &str = "app";
+/// What tells a token past its `exp` (`access::EXPIRED_CODE`).
+const EXPIRED_CODE: &str = r#""code":"token_expired""#;
+
+/// When the server's writes reach its disk: `fennec-server --sync`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Durable {
+    /// `always`: a write is answered once it is on disk
+    /// (`Config::sync_on_write`).
+    Always,
+    /// `<ms>`: the syncer's tick (`durability::run_syncer`), 250 by
+    /// default: a power loss takes what was answered since the last one.
+    Every(u64),
+    /// `off`: only as the server stops cleanly.
+    Off,
+}
 
 /// The faults a seed runs with, drawn once (swarm testing: each seed
 /// leaves some kinds out, so the others meet more often).
@@ -64,15 +101,28 @@ pub struct Faults {
     pub power: bool,
     pub fsync_fails: u64,
     pub drops: bool,
-    /// A seed is sent in this many parts at most (1: whole).
-    pub parts: u64,
-    /// A write refused 503 or 429 with a wait, in 1 000.
-    pub quota: u64,
     pub flaps: bool,
     pub schema: bool,
     pub restarts: bool,
     pub swizzle: bool,
     pub clocks: bool,
+    /// Where the server asks for a token -- `--http-token`, and the
+    /// issuer's, signed with `--jwt-secret` -- the seconds a token lives;
+    /// 0 for a server that asks for none.
+    pub token_life: u64,
+    /// The issuer's answer fails (`token_failed`), and is a token the
+    /// server refuses -- another key's, or one minted expired -- in 1 000.
+    pub issuer_fails: u64,
+    pub bad_tokens: u64,
+    /// The tenant's rates (`quota.rs`): rows written a second (`writes`)
+    /// and bytes written a second (`write_bytes`), 0 for none.
+    pub writes_rate: u64,
+    pub bytes_rate: u64,
+    /// `--sync`.
+    pub durable: Durable,
+    /// A server's restart may be a power loss, which cuts what no fsync
+    /// covered.
+    pub server_power: bool,
 }
 
 impl Faults {
@@ -89,23 +139,33 @@ impl Faults {
             power: r.per_mille(500),
             fsync_fails: r.pick(&[0, 0, 0, 30]),
             drops: r.per_mille(500),
-            parts: r.pick(&[1, 1, 2, 4]),
-            quota: r.pick(&[0, 0, 20, 100]),
             flaps: r.per_mille(300),
             schema: r.per_mille(300),
             restarts: r.per_mille(300),
             swizzle: r.per_mille(300),
             clocks: r.per_mille(300),
+            token_life: r.pick(&[0, 0, 30, 300, 3600]),
+            issuer_fails: r.pick(&[0, 0, 50, 200]),
+            bad_tokens: r.pick(&[0, 0, 50, 200]),
+            writes_rate: r.pick(&[0, 0, 2, 10]),
+            bytes_rate: r.pick(&[0, 0, 0, 2048]),
+            durable: r.pick(&[
+                Durable::Always,
+                Durable::Every(250),
+                Durable::Every(1000),
+                Durable::Off,
+            ]),
+            server_power: r.per_mille(500),
         }
     }
 
     /// The liveness phase's: no fault. A message's loss, duplicate, long
-    /// delay, cut and quota refusal are keyed draws made as it goes, so
-    /// dropping the plan's entries alone left them firing until the run
-    /// settled, and liveness was judged under them. A seed's parts and the
-    /// clocks' offsets and drift are the deployment's, not faults, and
-    /// stay. Every field is named, so a fault a change adds is decided
-    /// here.
+    /// delay and cut, and the issuer's failures, are keyed draws made as it
+    /// goes, so dropping the plan's entries alone left them firing until
+    /// the run settled, and liveness was judged under them. The clocks'
+    /// offsets and drift, the token's life, the quota's rates and `--sync`
+    /// are the deployment's, not faults, and stay. Every field is named, so
+    /// a fault a change adds is decided here.
     pub fn calm(&self) -> Faults {
         Faults {
             request_lost: 0,
@@ -118,13 +178,18 @@ impl Faults {
             power: false,
             fsync_fails: 0,
             drops: false,
-            parts: self.parts,
-            quota: 0,
             flaps: false,
             schema: false,
             restarts: false,
             swizzle: false,
             clocks: self.clocks,
+            token_life: self.token_life,
+            issuer_fails: 0,
+            bad_tokens: 0,
+            writes_rate: self.writes_rate,
+            bytes_rate: self.bytes_rate,
+            durable: self.durable,
+            server_power: false,
         }
     }
 }
@@ -269,14 +334,19 @@ pub(crate) enum Ev {
         seq: u64,
         body: String,
     },
+    /// A stream's request reaches the server.
     Open {
         inc: u64,
         id: u64,
         url: String,
+        headers: Vec<(String, String)>,
     },
+    /// A stream's head reaches the app: 200, or the refusal and its body.
     Opened {
         inc: u64,
         id: u64,
+        status: u16,
+        body: String,
     },
     /// A stream's bytes; `seeding` where they are a seed sent in parts.
     Bytes {
@@ -294,8 +364,22 @@ pub(crate) enum Ev {
         inc: u64,
         id: u64,
     },
-    /// The server sends each open stream what changed.
+    /// The server's stream threads look at what changed: each open
+    /// stream's turn, as a write wakes them.
     Pump,
+    /// Stream `i`'s wait ran out at `at` -- its keep-alive's, its token's
+    /// `exp` -- with no write to wake it.
+    Wake {
+        i: usize,
+        at: u64,
+    },
+    /// The server's syncer's tick (`--sync <ms>`).
+    Flush,
+    /// The token issuer answers the app's ask.
+    Issued {
+        inc: u64,
+        ask: u64,
+    },
     /// The plan's entry, by its place.
     Top(usize),
     /// The partition ends.
@@ -312,7 +396,16 @@ pub(crate) enum Ev {
 impl Ev {
     fn node(&self, plan: &[Entry]) -> Node {
         match self {
-            Ev::Arrive { .. } | Ev::Open { .. } | Ev::Pump | Ev::Live => Node::Server,
+            // The issuer mints by the server's clock, as a server's own
+            // `--mint-token` does: a token is judged by the clock it was
+            // minted by, whatever the app's says.
+            Ev::Arrive { .. }
+            | Ev::Open { .. }
+            | Ev::Pump
+            | Ev::Live
+            | Ev::Wake { .. }
+            | Ev::Flush
+            | Ev::Issued { .. } => Node::Server,
             Ev::Top(i) => match plan[*i].top {
                 Top::Other(_) | Top::Drop | Top::Schema(_) | Top::Compact | Top::Restart => {
                     Node::Server
@@ -340,44 +433,85 @@ impl Ev {
                 ..
             } => format!("answer {id} {status} {seq} {body}"),
             Ev::Open { id, url, .. } => format!("open {id} {url}"),
-            Ev::Opened { id, .. } => format!("opened {id}"),
+            Ev::Opened {
+                id, status, body, ..
+            } => format!("opened {id} {status} {body}"),
             Ev::Bytes { id, bytes, .. } => format!("bytes {id} {}", String::from_utf8_lossy(bytes)),
             Ev::Closed { id, why, .. } => format!("closed {id} {why}"),
             Ev::Timer { id, .. } => format!("timer {id}"),
             Ev::Pump => "pump".into(),
+            Ev::Wake { i, .. } => format!("wake {i}"),
+            Ev::Flush => "flush".into(),
+            Ev::Issued { ask, .. } => format!("issued {ask}"),
             Ev::Top(i) => format!("entry {} {}", plan[*i].id, plan[*i].top.text()),
             Ev::Heal => "heal".into(),
             Ev::Crash { entry } => format!("crash after entry {entry}'s failed fsync"),
             Ev::Live => "live".into(),
         }
     }
+
+    /// What the run waits on to settle: none of the server's own clocks --
+    /// a pump, a stream's wake, the syncer's tick -- which come for as
+    /// long as it runs.
+    fn awaited(&self) -> bool {
+        !matches!(self, Ev::Pump | Ev::Live | Ev::Wake { .. } | Ev::Flush)
+    }
 }
 
+/// A stream as the server holds it: the connection it is, and its step
+/// between two turns.
 pub(crate) struct Stream {
     pub inc: u64,
     pub id: u64,
+    /// Where its last turn left it (`Turn::Wait`'s `after`).
     pub cursor: u64,
     pub open: bool,
     /// When its last byte was scheduled: a stream's bytes keep their order.
     last_at: u64,
     /// Its sends so far: what a send's keyed draws are numbered by.
     sends: u64,
+    /// `sse.rs`'s step, `None` once the stream ended: let go of then, with
+    /// the change ring it holds back to its seed's change.
+    step: Option<sse::Stream>,
+    /// Where its token is one the issuer minted with its key, when that
+    /// token's `exp` passes, ms by the server's clock.
+    exp_ms: Option<i64>,
+    /// When its last turn's wait runs out, and the wake scheduled for it.
+    due: u64,
+    wake: Option<u64>,
 }
 
+impl Stream {
+    fn close(&mut self) {
+        self.open = false;
+        self.step = None;
+        self.wake = None;
+    }
+}
+
+/// The server's clocks as its streams read them: the ones the scheduler
+/// handed the thread (`fennec_core::time`), never the system's.
+struct SimClocks;
+
+impl fennec_http::replication::Clocks for SimClocks {
+    fn at_ms(&self) -> u64 {
+        fennec_core::time::now_ms().map_or(0, |ms| ms.max(0) as u64)
+    }
+    fn moment(&self) -> Instant {
+        fennec_core::time::instant()
+    }
+}
+
+/// The server: its database on its disk, and what its process holds --
+/// its configuration, the hub its streams wait on, its tenant's quota as
+/// it is held to it, its streams -- which a restart makes again.
 pub(crate) struct Server {
     pub db: Arc<RwLock<Database>>,
     pub disk: Disk,
     cfg: fennec_http::Config,
-    filter: Expr,
+    hub: Arc<sse::Hub>,
+    quota: Arc<quota::Held>,
     pub streams: Vec<Stream>,
-    parts: u64,
-}
-
-fn filter(text: &str) -> Expr {
-    match fennec_ql::parse_one(&format!("get t where {text}")) {
-        Ok(Statement::Select(s)) => s.filter.expect("a filter"),
-        _ => unreachable!("`{text}` is a filter"),
-    }
 }
 
 pub(crate) fn rows_of(db: &Database, q: &str) -> Vec<Row> {
@@ -390,22 +524,59 @@ pub(crate) fn rows_of(db: &Database, q: &str) -> Vec<Row> {
     }
 }
 
+/// The bearer token `headers` carry.
+fn bearer(headers: &[(String, String)]) -> Option<&str> {
+    headers
+        .iter()
+        .find(|(k, _)| k == "authorization")
+        .and_then(|(_, v)| v.strip_prefix("Bearer "))
+}
+
+/// A token for the app, its `exp` at `exp` seconds, signed by `by`.
+fn mint(by: &Access, exp: i64) -> String {
+    by.mint(&format!(r#"{{"sub":"{SUB}","exp":{exp}}}"#))
+        .expect("a token mints")
+}
+
 impl Server {
-    fn new(parts: u64) -> Server {
+    fn new(f: &Faults) -> Server {
         let disk = Disk::new();
-        let s = Server {
-            db: Arc::new(RwLock::new(Database::with_sink(Box::new(disk.clone())))),
+        let db = Database::with_sink(Box::new(disk.clone()));
+        let mut s = Server {
+            db: Arc::new(RwLock::new(Database::new())),
             disk,
             cfg: fennec_http::Config::default(),
-            filter: filter(r#"status = "open""#),
+            hub: sse::Hub::new(),
+            quota: quota::Held::new(quota::Quota::default()),
             streams: Vec::new(),
-            parts,
         };
+        s.started(f, db);
         for q in SETUP {
             let (st, _, body) = s.query(q);
             assert_eq!(st, 200, "{q}: {body}");
         }
         s
+    }
+
+    /// A process started over `db`: its configuration as `fennec-server`'s
+    /// flags make it, a hub of its own, and the tenant's quota with full
+    /// buckets, held to as each block lands (`quota::limit`).
+    fn started(&mut self, f: &Faults, mut db: Database) {
+        let tokens = f.token_life > 0;
+        self.cfg = fennec_http::Config {
+            sync_on_write: f.durable == Durable::Always,
+            token: tokens.then(|| SERVER_TOKEN.to_string()),
+            access: tokens.then(|| Arc::new(Access::new(ISSUER_KEY, POLICY).expect("a policy"))),
+            ..fennec_http::Config::default()
+        };
+        self.hub = sse::Hub::new();
+        self.quota = quota::Held::new(
+            quota::Quota::default()
+                .with(quota::Kind::Writes, f.writes_rate)
+                .with(quota::Kind::WriteBytes, f.bytes_rate),
+        );
+        db.set_limit(quota::limit(&self.quota));
+        *self.db.write().unwrap_or_else(|e| e.into_inner()) = db;
     }
 
     pub fn ttl_ms(&self) -> i64 {
@@ -416,13 +587,7 @@ impl Server {
         self.db.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn request(
-        &self,
-        method: &str,
-        path_q: &str,
-        headers: &[(String, String)],
-        body: &str,
-    ) -> (u16, u64, String) {
+    fn req(method: &str, path_q: &str, headers: &[(String, String)], body: &str) -> Request {
         let (path, q) = path_q.split_once('?').unwrap_or((path_q, ""));
         // A server that asks for no token answers only under its machine's
         // name (crates/fennec-http/CLAUDE.md).
@@ -432,7 +597,7 @@ impl Server {
                 .iter()
                 .map(|(k, v)| (k.to_ascii_lowercase(), v.clone())),
         );
-        let req = Request {
+        Request {
             method: if method == "GET" {
                 Method::Get
             } else {
@@ -444,8 +609,27 @@ impl Server {
             headers: hs,
             body: body.as_bytes().to_vec(),
             keep_alive: true,
+        }
+    }
+
+    /// A request answered; `rated` where it is the tenant's client's, held
+    /// to its rates as a tenant node holds each of its requests
+    /// (`quota::within`).
+    fn request(
+        &self,
+        method: &str,
+        path_q: &str,
+        headers: &[(String, String)],
+        body: &str,
+        rated: bool,
+    ) -> (u16, u64, String) {
+        let req = Server::req(method, path_q, headers, body);
+        let resp = match rated {
+            true => quota::within(&self.quota, || {
+                fennec_http::handle(&self.db, &self.cfg, &req)
+            }),
+            false => fennec_http::handle(&self.db, &self.cfg, &req),
         };
-        let resp = fennec_http::handle(&self.db, &self.cfg, &req);
         (
             resp.status,
             resp.seq.unwrap_or(0),
@@ -453,92 +637,36 @@ impl Server {
         )
     }
 
+    /// The harness's own statement -- the setup's, the other client's, an
+    /// index's, a compact -- under the server's token where it asks for
+    /// one.
     fn query(&self, q: &str) -> (u16, u64, String) {
         let mut body = String::from("{\"query\":");
         json::escape_into(&mut body, q);
         body.push('}');
-        self.request(
-            "POST",
-            "/query",
-            &[("content-type".into(), "application/json".into())],
-            &body,
-        )
+        let mut hs = vec![("content-type".to_string(), "application/json".to_string())];
+        if let Some(t) = &self.cfg.token {
+            hs.push(("authorization".into(), format!("Bearer {t}")));
+        }
+        self.request("POST", "/query", &hs, &body, false)
     }
 
-    /// The shape's seed, in parts as sse.rs sends one past `SEED_PART`:
-    /// the first with no `part`, each but the last saying `more`.
-    fn seed(&self) -> (u64, Vec<u8>, bool) {
-        let g = self.read();
-        let stmt = Statement::Select(Select {
-            collection: "tasks".into(),
-            filter: Some(self.filter.clone()),
-            ..Default::default()
-        });
-        let Ok(Response::Rows(rs)) = g.query(&stmt, &[]) else {
-            unreachable!("the shape reads")
-        };
-        let seq = g.change_seq();
-        let n = (self.parts as usize).min(rs.rows.len()).max(1);
-        let per = rs.rows.len().div_ceil(n).max(1);
-        let chunks: Vec<Vec<Row>> = match rs.rows.is_empty() {
-            true => vec![vec![]],
-            false => rs.rows.chunks(per).map(|c| c.to_vec()).collect(),
-        };
+    /// A subscription opened as the connection's loop opens one: its caller
+    /// taken from its token (`fennec_http::caller`), then `sse.rs`'s step --
+    /// read off the request, then begun, its seed written into the bytes
+    /// handed back. The refusal, whole, where it is refused; no step where
+    /// the stream ended as it began.
+    fn subscribe(
+        &self,
+        path_q: &str,
+        headers: &[(String, String)],
+    ) -> std::result::Result<(Option<sse::Stream>, Vec<u8>), Answer> {
+        let req = Server::req("GET", path_q, headers, "");
+        let who = fennec_http::caller(&self.cfg, &req, &self.db)?;
+        let opened = sse::Opened::open(&self.db, &req, &who)?;
         let mut out = Vec::new();
-        for (k, c) in chunks.iter().enumerate() {
-            let mut part = rs.clone();
-            part.rows = c.clone();
-            let mut rows = String::new();
-            json::rows_array_into(&mut rows, &part);
-            let num = if k == 0 {
-                String::new()
-            } else {
-                format!(",\"part\":{k}")
-            };
-            let more = if k + 1 < chunks.len() {
-                ",\"more\":true"
-            } else {
-                ""
-            };
-            out.extend_from_slice(
-                format!("event: seed\ndata: {{\"seq\":{seq}{num},\"rows\":{rows}{more}}}\n\n")
-                    .as_bytes(),
-            );
-        }
-        (seq, out, chunks.len() > 1)
-    }
-
-    /// What stream `i` is sent now, its cursor moved past it; whether it
-    /// is a seed in parts.
-    fn changes(&mut self, i: usize) -> (Vec<u8>, bool) {
-        let cursor = self.streams[i].cursor;
-        let got = self
-            .read()
-            .changes_since("tasks", cursor, Some(&self.filter), None, &[])
-            .expect("the shape's changes read");
-        match got {
-            Changes::Reseed => {
-                let (seq, bytes, parts) = self.seed();
-                self.streams[i].cursor = seq;
-                (bytes, parts)
-            }
-            Changes::Batch(b) => {
-                self.streams[i].cursor = b.seq;
-                if b.puts.rows.is_empty() && b.dels.is_empty() && !b.schema_changed {
-                    return (Vec::new(), false);
-                }
-                let mut puts = String::new();
-                json::rows_array_into(&mut puts, &b.puts);
-                let dels: Vec<String> = b.dels.iter().map(|d| d.to_string()).collect();
-                let event = format!(
-                    "event: change\ndata: {{\"seq\":{},\"puts\":{puts},\"dels\":[{}],\"schema\":{}}}\n\n",
-                    b.seq,
-                    dels.join(","),
-                    b.schema_changed
-                );
-                (event.into_bytes(), false)
-            }
-        }
+        let step = opened.start(&self.db, &mut out, &SimClocks);
+        Ok((step, out))
     }
 }
 
@@ -601,6 +729,40 @@ pub struct World {
     /// What the core met, as a scenario's steps, where asked.
     pub(crate) skeleton: Option<Vec<String>>,
     frames: BTreeMap<(u64, u64), Vec<u8>>,
+    /// The issuer, which signs with the server's key, and one signing with
+    /// a key no server takes.
+    issuer: Access,
+    forger: Access,
+    /// The last token the issuer handed over: what the app's provider
+    /// hands a sync opened again.
+    token: Option<String>,
+    /// Each token the issuer signed with the server's key, and its `exp`,
+    /// seconds: what `judged` holds the server's answers to.
+    minted: BTreeMap<String, i64>,
+    /// The issuer's ask out, and the asks of this incarnation (S-step-5: at
+    /// most one is out).
+    asking: Option<u64>,
+    asks: u64,
+    /// The longest wait the server named (`retry_after_ms`): a wait the
+    /// sync asks for is bounded by it, or by its backoffs' ceilings.
+    named_wait: u64,
+    /// `--sync <ms>`'s and `off`'s window: each keyed write the server
+    /// answered 200, by the change it landed at, and the requests whose
+    /// answer reached the app. A power loss that took the change takes the
+    /// write; one answered before it is a documented window once its
+    /// answer reaches the app (`lost`).
+    served: Vec<(u64, u64, u64, String)>,
+    acked: BTreeSet<(u64, u64)>,
+    lost: BTreeMap<(u64, u64), String>,
+    /// The syncer's next tick, where one is due.
+    flush_at: Option<u64>,
+    /// Counts for the run's line: tokens handed over, 401s, 429s, power
+    /// losses of the server and the changes they took.
+    tokens: u64,
+    refused_tokens: u64,
+    rated: u64,
+    server_cuts: u64,
+    lost_changes: u64,
 }
 
 fn text(v: Option<&Value>) -> String {
@@ -629,11 +791,24 @@ impl World {
             }
         }
         clocks[1].hand(0);
-        let server = Server::new(faults.parts);
+        let server = Server::new(&faults);
+        let issuer = Access::new(ISSUER_KEY, "").expect("an issuer");
+        let forger = Access::new(FORGER_KEY, "").expect("an issuer");
+        let mut minted = BTreeMap::new();
+        // An app signed in starts with a token, half the time; the other
+        // half its first request is refused for having none.
+        let token =
+            (faults.token_life > 0 && Rng::seeded(plan.seed, 4).per_mille(500)).then(|| {
+                let exp = clocks[1].wall(0).div_euclid(1000) + faults.token_life as i64;
+                let t = mint(&issuer, exp);
+                minted.insert(t.clone(), exp);
+                t
+            });
         clocks[0].hand(0);
         let disk = Disk::new();
         let mut client = Database::with_sink(Box::new(disk.clone()));
-        let sync = Sync::start(&mut client, &config(plan.seed, 0)).expect("the sync starts");
+        let sync = Sync::start(&mut client, &config(plan.seed, 0, token.as_deref()))
+            .expect("the sync starts");
         let mut w = World {
             q: Queue::default(),
             draws: Draws::new(plan.seed, &plan.off),
@@ -668,8 +843,29 @@ impl World {
             settled_at: 0,
             stuck: false,
             slowest: (0.0, String::new()),
-            skeleton: ask.skeleton.then(|| vec![r#"{"do": "start"}"#.to_string()]),
+            skeleton: ask.skeleton.then(|| {
+                vec![match &token {
+                    Some(t) => format!(r#"{{"do": "start", "token": "{t}"}}"#),
+                    None => r#"{"do": "start"}"#.to_string(),
+                }]
+            }),
             frames: BTreeMap::new(),
+            issuer,
+            forger,
+            token,
+            minted,
+            asking: None,
+            asks: 0,
+            named_wait: 0,
+            served: Vec::new(),
+            acked: BTreeSet::new(),
+            lost: BTreeMap::new(),
+            flush_at: None,
+            tokens: 0,
+            refused_tokens: 0,
+            rated: 0,
+            server_cuts: 0,
+            lost_changes: 0,
         };
         w.say(Node::App, &format!("faults {:?}", w.faults));
         for i in 0..w.plan.len() {
@@ -731,18 +927,18 @@ impl World {
                 format!("`{what}` names {id}, which the core cancelled"),
             );
         }
+        let headers: Vec<(String, String)> = match member(a, "headers") {
+            Some(Value::Object(m)) => m
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), text(Some(v))))
+                .collect(),
+            _ => vec![],
+        };
         match what.as_str() {
             "request" => {
                 let url = text(member(a, "url"));
                 let method = text(member(a, "method"));
                 let body = text(member(a, "body"));
-                let headers: Vec<(String, String)> = match member(a, "headers") {
-                    Some(Value::Object(m)) => m
-                        .iter()
-                        .map(|(k, v)| (k.to_ascii_lowercase(), text(Some(v))))
-                        .collect(),
-                    _ => vec![],
-                };
                 if method == "POST" {
                     self.sent_write(id, &headers);
                 }
@@ -843,21 +1039,35 @@ impl World {
                 }
                 let d = self.delay(STREAM | inc, id, 0);
                 let at = self.net.deliver(Link::Up, self.q.now + d);
-                self.q.at(at, Ev::Open { inc, id, url });
+                self.q.at(
+                    at,
+                    Ev::Open {
+                        inc,
+                        id,
+                        url,
+                        headers,
+                    },
+                );
             }
             "cancel" => {
                 self.cancelled.insert(id);
                 for s in &mut self.server.streams {
                     if s.inc == inc && s.id == id {
-                        s.open = false;
+                        s.close();
                     }
                 }
             }
             "wait" => {
                 let ms = int(member(a, "ms"));
-                // The backoff's ceiling, or the longest wait the server
-                // named (5 s here), 30% jitter on top (`Sync::wait`).
-                let most = fennec_abi::sync::BACKOFF_MAX_MS.max(5000) * 13 / 10 + 1;
+                // The network's backoff's ceiling, the token's, or the
+                // longest wait the server named, 30% jitter on top
+                // (`Sync::wait`).
+                let most = fennec_abi::sync::BACKOFF_MAX_MS
+                    .max(fennec_abi::sync::TOKEN_BACKOFF_MAX_MS)
+                    .max(self.named_wait)
+                    * 13
+                    / 10
+                    + 1;
                 if ms > most {
                     self.violation("action", format!("a wait of {ms} ms, past {most}"));
                 }
@@ -872,10 +1082,27 @@ impl World {
                     false => self.refused.push(json::to_string(a)),
                 }
             }
-            "token" => self.violation(
-                "action",
-                "asked for a token: no server here asks for one".into(),
-            ),
+            "token" => {
+                if self.faults.token_life == 0 {
+                    return self.violation(
+                        "action",
+                        "asked for a token: this server asks for none".into(),
+                    );
+                }
+                // S-step-5: one ask out at a time.
+                if let Some(out) = self.asking {
+                    self.violation(
+                        "action",
+                        format!("a token asked for while ask {out} is out"),
+                    );
+                }
+                self.asks += 1;
+                let ask = self.asks;
+                self.asking = Some(ask);
+                // The issuer's latency: a round trip of its own.
+                let d = 1 + self.draws.below(Key::new(Choice::Token, inc, ask, 0), 300);
+                self.q.after(d, Ev::Issued { inc, ask });
+            }
             "changed" | "status" => {}
             other => self.violation("action", format!("an action of no kind: `{other}`")),
         }
@@ -942,13 +1169,13 @@ impl World {
                 inc,
                 id,
                 sent,
-                copy,
                 method,
                 url,
                 headers,
                 body,
                 answer,
-            } => self.arrive(inc, id, sent, copy, &method, &url, &headers, &body, answer),
+                ..
+            } => self.arrive(inc, id, sent, &method, &url, &headers, &body, answer),
             Ev::Answer {
                 inc,
                 id,
@@ -958,6 +1185,12 @@ impl World {
             } if inc == cur => {
                 if self.out_post == Some(id) {
                     self.out_post = None;
+                }
+                if status == 200 {
+                    self.acked.insert((inc, id));
+                    if let Some(key) = self.lost.remove(&(inc, id)) {
+                        self.lost_write(&key);
+                    }
                 }
                 if let Some(s) = &mut self.skeleton {
                     if status != 0 || self.out_post.is_none() {
@@ -969,8 +1202,28 @@ impl World {
                 }
                 self.sync.response(&mut self.client, id, status, seq, &body)
             }
-            Ev::Open { inc, id, url } => self.open(inc, id, &url),
-            Ev::Opened { inc, id } if inc == cur => self.sync.opened(&mut self.client, id, 200, ""),
+            Ev::Open {
+                inc,
+                id,
+                url,
+                headers,
+            } => self.open(inc, id, &url, &headers),
+            Ev::Opened {
+                inc,
+                id,
+                status,
+                body,
+            } if inc == cur => {
+                if let Some(s) = &mut self.skeleton {
+                    if status != 200 {
+                        s.push(format!(
+                            r#"{{"do": "stream_status", "status": {status}, "body": {}}}"#,
+                            json_or_text(&body)
+                        ));
+                    }
+                }
+                self.sync.opened(&mut self.client, id, status, &body)
+            }
             Ev::Bytes {
                 inc,
                 id,
@@ -999,13 +1252,34 @@ impl World {
             Ev::Pump | Ev::Live => {
                 for i in 0..self.server.streams.len() {
                     if self.server.streams[i].open {
-                        let (b, parts) = self.server.changes(i);
-                        self.send(i, b, parts);
+                        self.turn(i);
                     }
                 }
                 if matches!(ev, Ev::Live) && self.quiescing {
                     self.q.after(LIVE_PUMP, Ev::Live);
                 }
+            }
+            Ev::Wake { i, at } => {
+                let s = &mut self.server.streams[i];
+                if s.wake == Some(at) {
+                    s.wake = None;
+                    match (s.open, s.due <= at) {
+                        (true, true) => self.turn(i),
+                        (true, false) => {
+                            let due = s.due;
+                            s.wake = Some(due);
+                            self.q.at(due, Ev::Wake { i, at: due });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ev::Flush => self.flush(),
+            Ev::Issued { inc, ask } if inc == cur && self.asking == Some(ask) => {
+                self.issued(inc, ask)
+            }
+            Ev::Issued { .. } => {
+                // An ask of a process that has gone.
             }
             Ev::Top(i) => self.top(i),
             Ev::Heal => {
@@ -1053,7 +1327,6 @@ impl World {
         inc: u64,
         id: u64,
         sent: u64,
-        copy: u64,
         method: &str,
         url: &str,
         headers: &[(String, String)],
@@ -1061,33 +1334,30 @@ impl World {
         answer: bool,
     ) {
         let path = url.strip_prefix(URL).unwrap_or(url).to_string();
-        let refuse = method == "POST"
-            && self
-                .draws
-                .fault(Key::new(Choice::Quota, inc, id, copy), self.faults.quota);
-        let (status, seq, out) = match refuse {
-            true => {
-                // A tenant's quota: 503 where waiting makes room, 429 for a
-                // rate, each with its wait.
-                let v = self
-                    .draws
-                    .value(Key::new(Choice::Quota, inc, id, copy + 100));
-                let (status, quota) = if v.is_multiple_of(2) {
-                    (503, "rows")
-                } else {
-                    (429, "writes")
-                };
-                let ms = 1 + (v >> 8) % 5000;
-                (status, 0, format!("{{\"error\":\"injected: the tenant's quota\",\"quota\":\"{quota}\",\"retry_after_ms\":{ms}}}"))
-            }
-            false => {
-                if method == "POST" {
-                    self.keyed(headers);
-                }
-                self.server.request(method, &path, headers, body)
-            }
-        };
+        let key = headers
+            .iter()
+            .find(|(k, _)| k == "idempotency-key")
+            .map(|(_, v)| v.clone())
+            .filter(|_| method == "POST");
+        if let Some(key) = &key {
+            self.resent(key);
+        }
+        // The tenant's rates are the real `quota.rs`'s, refilling by the
+        // server's clock: a 429 is the bucket's, its wait the bucket's.
+        let (status, seq, out) = self.server.request(method, &path, headers, body, true);
         self.say(Node::Server, &format!("served {status} {seq} {out}"));
+        self.judged(headers, status, &out, "a request");
+        if matches!(status, 429 | 503) {
+            self.rated += 1;
+            if let Ok(v) = json::parse_json(&out) {
+                self.named_wait = self.named_wait.max(int(member(&v, "retry_after_ms")));
+            }
+        }
+        if let (Some(key), 200) = (key, status) {
+            let now = self.clocks[Node::Server as usize].wall(self.q.now);
+            self.keys.entry(key.clone()).or_insert(now);
+            self.served.push((seq, inc, id, key));
+        }
         if answer {
             let d = self.delay(inc, id, 1);
             let at = self.net.deliver(Link::Down, self.q.now + d);
@@ -1120,15 +1390,15 @@ impl World {
         self.pump_soon();
     }
 
-    /// The documented window of a key's lifetime: a write run by the
-    /// server once, whose key it is resent under past
-    /// `--idempotency-ttl` by the server's clock, may run again.
-    fn keyed(&mut self, headers: &[(String, String)]) {
-        let Some((_, key)) = headers.iter().find(|(k, _)| k == "idempotency-key") else {
+    /// The documented window of a key's lifetime (F2): a write the server
+    /// ran once, whose key it is resent under past `--idempotency-ttl` by
+    /// the server's clock, may run again. A key's time is its first run's,
+    /// never a refusal's -- a 429 of the tenant's rate ran nothing.
+    fn resent(&mut self, key: &str) {
+        let now = self.clocks[Node::Server as usize].wall(self.q.now);
+        let Some(&first) = self.keys.get(key) else {
             return;
         };
-        let now = self.clocks[Node::Server as usize].wall(self.q.now);
-        let first = *self.keys.entry(key.clone()).or_insert(now);
         if now - first >= self.server.ttl_ms() {
             self.window(&format!(
                 "{key} resent {} ms after its first run",
@@ -1153,45 +1423,183 @@ impl World {
             .draws
             .below(Key::new(Choice::Delay, u64::MAX, seq, 0), 20);
         self.q.after(t, Ev::Pump);
+        self.flush_soon();
     }
 
-    fn open(&mut self, inc: u64, id: u64, url: &str) {
-        let since = url
-            .split_once('?')
-            .map(|(_, q)| q)
-            .unwrap_or("")
-            .split('&')
-            .find_map(|kv| kv.strip_prefix("since="))
-            .and_then(|v| v.parse::<u64>().ok());
+    /// `--sync <ms>`: the syncer's next tick, where none is due. It passes
+    /// every interval, flushing where the database is dirty; a tick is
+    /// scheduled only where a request may have dirtied it, which flushes
+    /// at the ticks a syncer passing every interval would.
+    fn flush_soon(&mut self) {
+        if let (Durable::Every(ms), None) = (self.faults.durable, self.flush_at) {
+            let at = (self.q.now / ms + 1) * ms;
+            self.flush_at = Some(at);
+            self.q.at(at, Ev::Flush);
+        }
+    }
+
+    /// The syncer's pass (`durability::run_syncer`): the flush under the
+    /// write lock, its durability after it, a failure the database's.
+    fn flush(&mut self) {
+        self.flush_at = None;
+        let flushed = {
+            let mut g = self.server.db.write().unwrap_or_else(|e| e.into_inner());
+            if !g.is_dirty() || g.failure().is_some() {
+                return;
+            }
+            g.flush()
+        };
+        match flushed {
+            Ok(Some(durability)) => {
+                if let Err(e) = durability() {
+                    self.say(Node::Server, &format!("sync error: {e}"));
+                    self.server
+                        .db
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .fail(&e);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => self.say(Node::Server, &format!("sync error: {e}")),
+        }
+    }
+
+    /// A stream's request at the server: refused -- its token, its shape
+    /// -- with the refusal as its head, or opened, its seed written and its
+    /// first turn taken, as `sse::serve` takes it after the seed.
+    fn open(&mut self, inc: u64, id: u64, url: &str, headers: &[(String, String)]) {
+        let path = url.strip_prefix(URL).unwrap_or(url).to_string();
         let d = self.delay(STREAM | inc, id, 1);
         let at = self.net.deliver(Link::Stream, self.q.now + d);
+        let (step, bytes) = match self.server.subscribe(&path, headers) {
+            Ok(o) => o,
+            Err(refused) => {
+                let body = String::from_utf8_lossy(&refused.body).into_owned();
+                self.say(Node::Server, &format!("refused {} {body}", refused.status));
+                self.judged(headers, refused.status, &body, "a stream's opening");
+                return self.q.at(
+                    at,
+                    Ev::Opened {
+                        inc,
+                        id,
+                        status: refused.status,
+                        body,
+                    },
+                );
+            }
+        };
+        self.judged(headers, 200, "", "a stream's opening");
+        let exp_ms = bearer(headers)
+            .and_then(|t| self.minted.get(t))
+            .map(|exp| exp * 1000);
+        let open = step.is_some();
         self.server.streams.push(Stream {
             inc,
             id,
-            cursor: since.unwrap_or(0),
+            cursor: 0,
             open: true,
             last_at: at,
             sends: 0,
+            step,
+            exp_ms,
+            due: 0,
+            wake: None,
         });
-        self.q.at(at, Ev::Opened { inc, id });
+        self.q.at(
+            at,
+            Ev::Opened {
+                inc,
+                id,
+                status: 200,
+                body: String::new(),
+            },
+        );
         let i = self.server.streams.len() - 1;
-        let (bytes, parts) = match since {
-            Some(_) => self.server.changes(i),
-            None => {
-                let (seq, b, parts) = self.server.seed();
-                self.server.streams[i].cursor = seq;
-                (b, parts)
-            }
+        self.send(i, bytes);
+        match open {
+            true => self.turn(i),
+            false => self.end(i),
+        }
+    }
+
+    /// Stream `i`'s turn (`sse::Stream::turn`): what changed since the last
+    /// sent down it, then its wait -- till a write pumps it, or its wake --
+    /// or its end, its last bytes sent and the connection closed. A token's
+    /// `exp` is held here as a request's is: the turn at or past it ends
+    /// the stream with `token_expired`, and none before it does.
+    fn turn(&mut self, i: usize) {
+        let wall = self.clocks[Node::Server as usize].wall(self.q.now);
+        let (turned, out) = {
+            let Server {
+                db,
+                cfg,
+                hub,
+                streams,
+                ..
+            } = &mut self.server;
+            let Some(step) = streams[i].step.as_mut() else {
+                return;
+            };
+            let mut out = Vec::new();
+            let turned = step.turn(db, cfg, hub, &mut out, &SimClocks, || false);
+            (turned, out)
         };
-        self.send(i, bytes, parts);
+        if let Some(exp) = self.server.streams[i].exp_ms {
+            let told = matches!(turned, sse::Turn::End)
+                && String::from_utf8_lossy(&out).contains(EXPIRED_CODE);
+            if (wall >= exp) != told {
+                self.violation(
+                    "token",
+                    format!(
+                        "a stream whose token's exp is {exp} ms, at {wall} by the server's clock: \
+                         ended for its expiry {told}"
+                    ),
+                );
+            }
+        }
+        self.send(i, out);
+        match turned {
+            sse::Turn::Wait { after, timeout } => {
+                let now = self.q.now;
+                let s = &mut self.server.streams[i];
+                s.cursor = after;
+                if s.open {
+                    let due = now + (timeout.as_millis() as u64).max(1);
+                    s.due = due;
+                    if s.wake.is_none_or(|w| due < w) {
+                        s.wake = Some(due);
+                        self.q.at(due, Ev::Wake { i, at: due });
+                    }
+                }
+            }
+            sse::Turn::End => self.end(i),
+        }
+    }
+
+    /// The server ends stream `i`: the connection closes after its last
+    /// byte.
+    fn end(&mut self, i: usize) {
+        let now = self.q.now;
+        let s = &mut self.server.streams[i];
+        if s.open {
+            s.close();
+            let (inc, id, at) = (s.inc, s.id, s.last_at);
+            self.q.at(at.max(now) + 1, Ev::Closed { inc, id, why: "" });
+        }
     }
 
     /// `bytes` down stream `i`, in pieces as a network cuts them, after
-    /// whatever it was sent before; now and then cut off part way.
-    fn send(&mut self, i: usize, bytes: Vec<u8>, seeding: bool) {
-        if bytes.is_empty() {
+    /// whatever it was sent before; now and then cut off part way. Bytes of
+    /// a seed in parts are marked, for S-step-4.
+    fn send(&mut self, i: usize, bytes: Vec<u8>) {
+        if bytes.is_empty() || !self.server.streams[i].open {
             return;
         }
+        let seeding = {
+            let text = String::from_utf8_lossy(&bytes);
+            text.contains(r#""more":true"#) || text.contains(r#""part":"#)
+        };
         let (inc, id, n) = {
             let s = &mut self.server.streams[i];
             s.sends += 1;
@@ -1234,7 +1642,7 @@ impl World {
         }
         self.server.streams[i].last_at = at;
         if cut.is_some() {
-            self.server.streams[i].open = false;
+            self.server.streams[i].close();
             self.q.at(
                 at + 1,
                 Ev::Closed {
@@ -1308,7 +1716,7 @@ impl World {
         for i in 0..self.server.streams.len() {
             let s = &mut self.server.streams[i];
             if s.open {
-                s.open = false;
+                s.close();
                 let (inc, id, at) = (s.inc, s.id, s.last_at);
                 self.q.at(
                     at.max(self.q.now) + 1,
@@ -1367,28 +1775,179 @@ impl World {
                 let (st, _, body) = self.server.query("compact");
                 self.say(Node::Server, &format!("compact: {st} {body}"));
             }
-            Top::Restart => self.restart(),
+            Top::Restart => self.restart(id),
             Top::Clog { link, ms } => self.net.clog(link, self.q.now + ms),
         }
     }
 
-    /// The server stopped cleanly and started again from its file: what it
-    /// held whole, its memory -- the change ring the streams resume from --
-    /// gone.
-    fn restart(&mut self) {
+    /// The server started again from its file, its memory -- the change
+    /// ring the streams resume from, its buckets, its tokens kept -- gone:
+    /// after it stopped cleanly, `fennec-server`'s shutdown syncing what
+    /// `--sync` had not; or, where the seed's server may lose its power,
+    /// half the time after a power loss, which cuts what no fsync covered
+    /// (`--sync <ms>`'s last interval, `off`'s every write since the file
+    /// was last written whole), the writes answered in it a documented
+    /// window.
+    fn restart(&mut self, entry: u64) {
         let before = self.server.read().change_seq();
-        let (db, said) = self.server.disk.reopen(None);
+        let power = self.draws.fault(
+            Key::new(Choice::PowerCut, entry, 4, 0),
+            if self.faults.server_power { 500 } else { 0 },
+        );
+        // Every stream goes with the process, and its hold on the change
+        // ring with it; then the process itself.
+        self.drop_streams();
+        let mut old = std::mem::replace(
+            &mut *self.server.db.write().unwrap_or_else(|e| e.into_inner()),
+            Database::new(),
+        );
+        let cut = match power {
+            false => {
+                let _ = old.sync();
+                None
+            }
+            true => Some(self.server.disk.power_cut(self.draws.value(Key::new(
+                Choice::PowerCut,
+                entry,
+                5,
+                0,
+            )))),
+        };
+        drop(old);
+        let (db, said) = self.server.disk.reopen(cut);
+        let kept = db.change_seq();
         self.say(
             Node::Server,
-            &format!("restarted at {before}: {said}, now {}", db.change_seq()),
+            &format!(
+                "restarted at {before}, power={:?}: {said}, now {kept}",
+                cut.map(|c| c.1)
+            ),
         );
-        assert_eq!(
-            before,
-            db.change_seq(),
-            "a restart keeps the change counter"
-        );
-        *self.server.db.write().unwrap_or_else(|e| e.into_inner()) = db;
-        self.drop_streams();
+        if cut.is_none() {
+            assert_eq!(before, kept, "a clean restart keeps the change counter");
+        }
+        self.server.started(&self.faults, db);
+        if cut.is_some() {
+            self.server_cuts += 1;
+        }
+        if kept < before {
+            self.lost_tail(kept, before);
+        }
+    }
+
+    /// The server came back at change `kept` from `before`: each keyed
+    /// write it answered past `kept` is gone, a documented window --
+    /// `--sync <ms>` and `off` answer before the fsync -- once its answer
+    /// reached the app, now or later.
+    fn lost_tail(&mut self, kept: u64, before: u64) {
+        self.lost_changes += before - kept;
+        let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.served)
+            .into_iter()
+            .partition(|w| w.0 > kept);
+        self.served = stay;
+        for (_, inc, id, key) in gone {
+            match self.acked.contains(&(inc, id)) {
+                true => self.lost_write(&key),
+                false => {
+                    self.lost.insert((inc, id), key);
+                }
+            }
+        }
+    }
+
+    /// A write acknowledged that the server's power loss took: its rows
+    /// may end either way, counted and named.
+    fn lost_write(&mut self, key: &str) {
+        self.window(&format!(
+            "{key}, acknowledged, lost to the server's power loss under --sync {:?}",
+            self.faults.durable
+        ));
+        if let Some(label) = self.labels.get(key).cloned() {
+            for n in self.wrote.get(&label).cloned().unwrap_or_default() {
+                if let Some(e) = self.expect.get_mut(&n) {
+                    e.window = true;
+                }
+            }
+        }
+    }
+
+    /// A token past its `exp` is told so by a code, and no other refusal
+    /// is (crates/fennec-http/src/access/CLAUDE.md): each answer to what
+    /// carried a token the issuer signed with the server's key is 401
+    /// `token_expired` exactly where the server's clock, as the scheduler
+    /// handed it, has passed the token's `exp`. A server judging by
+    /// another clock -- the system's -- takes a token the run's time has
+    /// passed, or refuses one it has not.
+    fn judged(&mut self, headers: &[(String, String)], status: u16, body: &str, what: &str) {
+        let Some(&exp) = bearer(headers).and_then(|t| self.minted.get(t)) else {
+            return;
+        };
+        let now = self.clocks[Node::Server as usize]
+            .wall(self.q.now)
+            .div_euclid(1000);
+        let told = status == 401 && body.contains(EXPIRED_CODE);
+        if status == 401 {
+            self.refused_tokens += 1;
+        }
+        if (now >= exp) != told {
+            self.violation(
+                "token",
+                format!(
+                    "{what} carrying a token whose exp is {exp}, at {now} by the server's clock: \
+                     answered {status} {body}"
+                ),
+            );
+        }
+    }
+
+    /// The issuer's answer to ask `ask`: none where it fails or is out of
+    /// the app's reach (`token_failed`), else a token minted by the
+    /// server's clock for the seed's life -- now and then one the server
+    /// refuses, signed with another key, or minted expired.
+    fn issued(&mut self, inc: u64, ask: u64) {
+        self.asking = None;
+        let k = |c: u64| Key::new(Choice::Token, inc, ask, c);
+        let failed = self.net.partitioned || self.draws.fault(k(1), self.faults.issuer_fails);
+        let signal = match failed {
+            true => {
+                if let Some(s) = &mut self.skeleton {
+                    s.push(
+                        r#"{"do": "token_failed", "error": "the issuer is out of reach"}"#.into(),
+                    );
+                }
+                r#"{"token_failed":"the issuer is out of reach"}"#.to_string()
+            }
+            false => {
+                let now = self.clocks[Node::Server as usize]
+                    .wall(self.q.now)
+                    .div_euclid(1000);
+                let life = self.faults.token_life as i64;
+                let bad = self.draws.fault(k(2), self.faults.bad_tokens);
+                let t = match (bad, self.draws.value(k(3)) % 2) {
+                    (false, _) => {
+                        let t = mint(&self.issuer, now + life);
+                        self.minted.insert(t.clone(), now + life);
+                        t
+                    }
+                    (true, 0) => mint(&self.forger, now + life),
+                    (true, _) => {
+                        let t = mint(&self.issuer, now - 1);
+                        self.minted.insert(t.clone(), now - 1);
+                        t
+                    }
+                };
+                self.tokens += 1;
+                if let Some(s) = &mut self.skeleton {
+                    s.push(format!(r#"{{"do": "token", "token": "{t}"}}"#));
+                }
+                self.token = Some(t.clone());
+                format!(r#"{{"token":"{t}"}}"#)
+            }
+        };
+        self.clocks[Node::App as usize].hand(self.q.now);
+        if let Err(e) = self.sync.signal(&mut self.client, &signal) {
+            self.violation("action", format!("the sync took no token: {e}"));
+        }
     }
 
     pub(crate) fn crash(&mut self, power: Option<(usize, Cut)>) {
@@ -1397,12 +1956,14 @@ impl World {
         // its way still.
         for s in &mut self.server.streams {
             if s.inc == self.inc {
-                s.open = false;
+                s.close();
             }
         }
         self.inc += 1;
         self.out_post = None;
         self.cancelled.clear();
+        self.asking = None;
+        self.asks = 0;
         // The old process goes first.
         self.client = Database::new();
         let (db, said) = self.disk.reopen(power);
@@ -1411,14 +1972,21 @@ impl World {
             &format!("reopened, power={:?}: {said}", power.map(|p| p.1)),
         );
         self.client = db;
-        self.sync = Sync::start(&mut self.client, &config(self.seed, self.inc))
-            .expect("the sync starts on the file a crash left");
+        // The app's provider hands the sync the token it was handed last.
+        self.sync = Sync::start(
+            &mut self.client,
+            &config(self.seed, self.inc, self.token.as_deref()),
+        )
+        .expect("the sync starts on the file a crash left");
         // S-step-4: an open deletes a seed's parts.
         if !rows_of(&self.client, "get _sync_seed").is_empty() {
             self.violation("half seeded", "a seed's parts survive an open".into());
         }
         if let Some(s) = &mut self.skeleton {
-            s.push(r#"{"do": "restart"}"#.into());
+            s.push(match &self.token {
+                Some(t) => format!(r#"{{"do": "restart", "token": "{t}"}}"#),
+                None => r#"{"do": "restart"}"#.into(),
+            });
         }
         if self.net.partitioned {
             self.signal(false);
@@ -1660,17 +2228,18 @@ impl World {
             .collect();
         !open.is_empty()
             && open.iter().all(|s| s.cursor == head)
-            && !self.q.any(|e| !matches!(e, Ev::Pump | Ev::Live))
+            && !self.q.any(Ev::awaited)
             && self.pending() == 0
     }
 }
 
 /// The sync's configuration: its seed drawn for the incarnation, as a
-/// binding draws one from its secure source.
-fn config(seed: u64, inc: u64) -> String {
+/// binding draws one from its secure source, and the token it starts with.
+fn config(seed: u64, inc: u64, token: Option<&str>) -> String {
     let r = &mut Rng::seeded(seed, 1000 + inc);
+    let token = token.map_or(String::new(), |t| format!(r#""token":"{t}","#));
     format!(
-        r#"{{"url":"{URL}","seed":"{:016x}{:016x}","shapes":{SHAPES}}}"#,
+        r#"{{"url":"{URL}",{token}"seed":"{:016x}{:016x}","shapes":{SHAPES}}}"#,
         r.draw(),
         r.draw()
     )
@@ -1725,8 +2294,17 @@ pub fn run(ask: &Ask) -> Outcome {
         verdict,
         events: w.events,
         stats: format!(
-            "crashes={} writes={} doubts={} documented={} settled_at={}",
-            w.crashes, w.app_writes, w.doubts, w.documented, w.settled_at
+            "crashes={} writes={} doubts={} documented={} tokens={} 401={} rated={} cuts={} lost={} settled_at={}",
+            w.crashes,
+            w.app_writes,
+            w.doubts,
+            w.documented,
+            w.tokens,
+            w.refused_tokens,
+            w.rated,
+            w.server_cuts,
+            w.lost_changes,
+            w.settled_at
         ),
         faults,
         plan,
