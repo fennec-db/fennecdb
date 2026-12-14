@@ -381,7 +381,19 @@ impl Demands {
     }
 }
 
-fn unix_now() -> u64 {
+/// The seconds since the epoch a token's `exp` and `nbf` are judged at, as
+/// a request's token is verified ([`Access::scope`], `authenticate`), and
+/// a token is minted from ([`Access::mint`]). A simulation's build (`--cfg
+/// fennec_sim`, which no release is built with) reads the wall clock its
+/// scheduler handed the thread (`fennec_core::time::now_ms`), so a token
+/// minted for an hour of the run's time expires within it; read from the
+/// system's, every token of a run starting in 2027 was judged by today's
+/// clock and none expired (`crates/fennec-sim`'s sync subject).
+pub(crate) fn unix_now() -> u64 {
+    #[cfg(fennec_sim)]
+    if let Ok(ms) = fennec_core::time::now_ms() {
+        return ms.max(0) as u64 / 1000;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())

@@ -1772,7 +1772,15 @@ fn expired_json(seq: u64, dels: &[DocId]) -> String {
 /// 155-byte rows (46.7 MB) sent as one event held the rows decoded, their
 /// JSON, the event's text and its gzip at once; in parts a stream holds a
 /// page of rows and a part (docs/design/http.md#seeds-in-parts).
+#[cfg(not(fennec_sim))]
 pub const SEED_PART: usize = 1 << 20;
+
+/// A simulation's (`--cfg fennec_sim`, which no release is built with):
+/// short of a page of [`PAGE_FEWEST`] of its rows, so a shape past that
+/// page is seeded a part a page, as a mebibyte's rows are, without a
+/// mebibyte of rows in a run (`crates/fennec-sim`'s sync subject).
+#[cfg(fennec_sim)]
+pub const SEED_PART: usize = 1 << 10;
 
 /// The rows a seed reads first. A shape holding no more is read and sent
 /// as one event, as a seed always was; a longer one is read a page at a

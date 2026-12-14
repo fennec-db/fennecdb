@@ -301,6 +301,19 @@ pub fn size(text: &str) -> Option<u64> {
     digits.trim().parse::<u64>().ok()?.checked_mul(1 << shift)
 }
 
+/// The moment a rate's bucket is refilled to: `Instant::now()`, which
+/// `fennec_core::time::instant` is in every build but a simulation's
+/// (`--cfg fennec_sim`, which no release is built with), where it reads the
+/// monotonic clock the scheduler handed the thread, so a quota refills by
+/// the run's time. Read from the system's, a bucket emptied by a burst
+/// stayed empty while the run's seconds passed in microseconds, and every
+/// write after it was refused for good (`crates/fennec-sim`'s sync
+/// subject).
+#[inline(always)]
+fn moment() -> Instant {
+    fennec_core::time::instant()
+}
+
 /// A token bucket: `rate` a second, one second's worth at most.
 #[derive(Default)]
 struct Bucket {
@@ -424,7 +437,7 @@ impl Held {
     /// costs nothing -- so one larger than a second's worth goes through
     /// and the next waits out its debt.
     pub fn write(&self) -> Result<(), Response> {
-        self.write_at(Instant::now())
+        self.write_at(moment())
     }
 
     /// [`Self::write`] at `now`: a test's own clock.
@@ -462,7 +475,7 @@ impl Held {
 
     /// How long until a write may start, by the rates: `None` now.
     pub fn write_wait(&self) -> Option<Duration> {
-        let now = Instant::now();
+        let now = moment();
         let mut wait = None;
         let rate = self.get(Kind::Writes);
         if rate > 0 {
@@ -486,7 +499,7 @@ impl Held {
 
     /// The rows a write landed, against the rows a second.
     pub fn charge_rows(&self, rows: u64) {
-        self.charge_rows_at(rows, Instant::now());
+        self.charge_rows_at(rows, moment());
     }
 
     /// [`Self::charge_rows`] at `now`.
@@ -502,7 +515,7 @@ impl Held {
 
     /// The bytes a write landed, against the bytes a second.
     pub fn charge(&self, bytes: u64) {
-        self.charge_at(bytes, Instant::now());
+        self.charge_at(bytes, moment());
     }
 
     /// [`Self::charge`] at `now`.
