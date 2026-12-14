@@ -32,6 +32,7 @@
 
 use crate::clock::Clock;
 use crate::disk::Disk;
+use crate::model::{self, Drawn, Seen};
 use crate::net::Link;
 use crate::oracle::{self, Failure, Outcome};
 use crate::plan::{Entry, Node, Plan, Top};
@@ -513,22 +514,28 @@ pub struct World {
     pub(crate) comparing: crate::compare::Comparing,
 }
 
-/// The rows of `db`'s collection `c`, each its id and values, in id order:
-/// a full scan, which a digest is held to.
+/// The rows of every collection the primary writes -- `c` and the model's
+/// -- each its collection, id and values, sorted: a full scan, which a
+/// digest is held to.
 pub(crate) fn scan(db: &Database) -> Vec<String> {
-    let q = fennec_ql::parse_one("get c").expect("a scan parses");
-    match db.query(&q, &[]) {
-        Ok(Response::Rows(rs)) => {
-            let mut v: Vec<String> = rs
-                .rows
-                .iter()
-                .map(|r| format!("{} {:?}", r.id, r.values))
-                .collect();
-            v.sort();
-            v
+    let mut v = Vec::new();
+    for c in ["c", "a", "b", "t"] {
+        // A read leaves out the rows past their time on its node's clock,
+        // which a copy's is not: those it leaves out are read apart, as
+        // the digest reads every row the store holds.
+        for q in [format!("get {c}"), format!("get {c} where expired()")] {
+            let q = fennec_ql::parse_one(&q).expect("a scan parses");
+            if let Ok(Response::Rows(rs)) = db.query(&q, &[]) {
+                v.extend(
+                    rs.rows
+                        .iter()
+                        .map(|r| format!("{c} {} {:?}", r.id, r.values)),
+                );
+            }
         }
-        _ => Vec::new(),
     }
+    v.sort();
+    v
 }
 
 pub(crate) fn read(db: &RwLock<Database>) -> std::sync::RwLockReadGuard<'_, Database> {
@@ -634,6 +641,11 @@ impl World {
             g.sync().expect("its history on disk");
             g.execute(&fennec_ql::parse_one(SETUP).unwrap())
                 .expect("the collection is made");
+            // And the model's, which half the writes are drawn over.
+            for q in model::setup() {
+                g.execute(&fennec_ql::parse_one(&q).expect("the model's parses"))
+                    .expect("the model's collection is made");
+            }
             g.sync().expect("on disk");
         }
         // Its fork and its collection on disk: the feed holds them durable.
@@ -871,9 +883,18 @@ impl World {
     }
 
     /// A client's write to the primary, the three draws deciding which and
-    /// how; in the comparison subject the twin may write another value.
+    /// how: half of them the model's (`model::primary`), over its
+    /// collections as the primary holds them, run alike by the comparison's
+    /// primary; the rest over `c`, where the twin may write another value
+    /// and a row may be kilobytes, which a small feed lets go of.
     fn primary_write(&mut self, d: [u64; 3]) {
         self.writes += 1;
+        if d[0].is_multiple_of(2) {
+            let seen = Seen::of(&read(&self.pdb));
+            let w = model::primary(d[1] ^ d[2].rotate_left(29), &seen);
+            self.say(Node::Server, &format!("model {}", w.text()));
+            return self.drawn(&w, &w);
+        }
         let n = self.writes;
         let k = d[1] % 48;
         let twin = self.compare && d[2] % 1000 < self.faults.twin;
@@ -881,7 +902,7 @@ impl World {
             true => format!("x{n}"),
             false => format!("w{n}"),
         };
-        let q = |v: &str| match d[0] % 10 {
+        let q = |v: &str| match (d[0] / 2) % 10 {
             0..=4 => format!(r#"put c {{k: {k}, v: "{v}", n: {n}}}"#),
             5 | 6 => format!(r#"set c {{v: "{v}", n: {n}}} where k = {k}"#),
             7 => format!("del c where k = {k}"),
@@ -910,13 +931,19 @@ impl World {
     /// where there is one; made durable now under `--sync always`, its
     /// answer then held for the streams.
     fn statement(&mut self, primary: &str, asked: &str) {
-        let Ok(stmt) = fennec_ql::parse_one(primary) else {
-            return self.violation("harness", format!("`{primary}` does not parse"));
-        };
+        self.drawn(
+            &Drawn::One(primary.to_string()),
+            &Drawn::One(asked.to_string()),
+        );
+    }
+
+    /// [`Self::statement`]'s, for a write of the model's draw: a statement,
+    /// a block, `begin` and `commit` or `rollback`, or a sweep.
+    fn drawn(&mut self, primary: &Drawn, asked: &Drawn) {
         let before = read(&self.pdb).change_seq();
         let (r, durable) = {
             let mut g = write(&self.pdb);
-            let r = g.execute(&stmt).map(|_| ());
+            let r = primary.run(&mut g);
             let durable = match self.faults.always && g.failure().is_none() {
                 true => g.flush(),
                 false => Ok(None),
@@ -930,7 +957,7 @@ impl World {
         }
         if let Some(a) = &self.asked {
             let mut g = write(a);
-            let _ = g.execute(&fennec_ql::parse_one(asked).expect("the twin's parses"));
+            let _ = asked.run(&mut g);
             if g.change_seq() != after {
                 drop(g);
                 self.violation(
@@ -940,8 +967,9 @@ impl World {
             }
         }
         let said = match &r {
-            Ok(()) => format!("{before}..{after}"),
-            Err(e) => format!("refused: {e}"),
+            Ok(None) => format!("{before}..{after}"),
+            Ok(Some(e)) => format!("refused: {e}"),
+            Err(e) => return self.violation("harness", format!("{e} does not parse")),
         };
         self.say(Node::Server, &format!("wrote {said}"));
         match durable {

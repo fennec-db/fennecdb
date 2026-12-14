@@ -17,6 +17,7 @@ pub mod clock;
 pub mod compare;
 pub mod disk;
 pub mod follow;
+pub mod model;
 pub mod net;
 pub mod oracle;
 pub mod plan;
