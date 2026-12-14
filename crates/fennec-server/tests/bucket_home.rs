@@ -1,0 +1,899 @@
+//! `fennec-server --archive-to s3://…` and `--restore-from`: a server
+//! whose home is a bucket, against the stand-in S3 server
+//! (`fennec_server::bucket_home`; docs/design/durability.md#a-server-whose-home-is-a-bucket).
+//!
+//! Each test runs the binary at the server's own timings -- a 10 s
+//! renewal, a 30 s lease, a candidate's 33 s wait, a 30 s lag bound -- so a
+//! test that waits out a lease takes that long; each waits for an event,
+//! bounded, and reads the clock from below where the time is the property.
+//! Two servers of one line take the stand-in's two key pairs, so a fault
+//! falls on one server's requests alone.
+
+use crate::support::{column, command_env, ended, start_env, tmp, Http, Server, SIGKILL};
+use fennec_bucket::stand_in::{Act, Fault, Gate, Key, StandIn, When};
+use fennec_http::crypto::Secret;
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const BUCKET: &str = "fennec";
+const LINE: &str = "s3://fennec/app";
+
+/// The lease a holder's writes end with, and the wait a candidate takes
+/// past its holder's last renewal: the server's own.
+const LEASE: Duration = Duration::from_secs(30);
+const TAKE: Duration = Duration::from_secs(33);
+
+/// A bound on what must happen past a wait of the protocol's, with seconds
+/// to spare under a loaded runner.
+const SPARE: Duration = Duration::from_secs(30);
+
+fn key(access: &str) -> Key {
+    Key {
+        access: access.into(),
+        secret: Secret::from(format!("{access}-secret-key")),
+        token: None,
+    }
+}
+
+/// The stand-in, taking the two servers' key pairs.
+fn store() -> StandIn {
+    StandIn::start(&[BUCKET], vec![key("AKIDA"), key("AKIDB")]).unwrap()
+}
+
+/// A server's file in a directory of its own, missing.
+fn file(tag: &str, name: &str) -> String {
+    let dir = tmp(tag, name);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("data.fennec").display().to_string()
+}
+
+fn env_of(access: &str) -> [(String, String); 2] {
+    [
+        ("AWS_ACCESS_KEY_ID".into(), access.into()),
+        (
+            "AWS_SECRET_ACCESS_KEY".into(),
+            format!("{access}-secret-key"),
+        ),
+    ]
+}
+
+fn args_of(s: &StandIn, file: &str) -> Vec<String> {
+    [
+        "--file",
+        file,
+        "--s3-endpoint",
+        &s.url(),
+        "--restore-from",
+        LINE,
+        "--archive-to",
+        LINE,
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect()
+}
+
+/// A server whose home is the stand-in's line, as `access`, once it
+/// listens.
+fn home(s: &StandIn, file: &str, access: &str) -> Server {
+    home_with(s, file, access, &[])
+}
+
+/// The same, with flags of its own.
+fn home_with(s: &StandIn, file: &str, access: &str, more: &[&str]) -> Server {
+    let mut args = args_of(s, file);
+    args.extend(more.iter().map(|a| a.to_string()));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let env = env_of(access);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    start_env(&args, &env)
+}
+
+/// The same, as a process whose start may never listen.
+fn home_child(s: &StandIn, file: &str, access: &str, more: &[&str]) -> Child {
+    let mut args = args_of(s, file);
+    args.extend(more.iter().map(|a| a.to_string()));
+    args.extend(["--http".to_string(), "127.0.0.1:0".to_string()]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let env = env_of(access);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    command_env(&args, &env)
+}
+
+/// A client of a server that opens its connection again where one was
+/// closed.
+struct Client(u16, Option<Http>);
+
+impl Client {
+    fn of(s: &Server) -> Client {
+        Client(s.port, None)
+    }
+
+    fn ask(
+        &mut self,
+        method: &str,
+        target: &str,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> (u16, String) {
+        for _ in 0..3 {
+            let h = self.1.get_or_insert_with(|| Http::open(self.0));
+            match h.try_ask(method, target, body, headers) {
+                Some(a) => return (a.status, a.body),
+                None => self.1 = None,
+            }
+        }
+        (0, String::new())
+    }
+
+    fn query(&mut self, q: &str, headers: &[(&str, &str)]) -> (u16, String) {
+        let body = format!("{{\"query\": {}}}", crate::support::json_string(q));
+        self.ask("POST", "/query", &body, headers)
+    }
+
+    fn insert(&mut self, id: u64) -> u16 {
+        self.query(&format!("insert t {{id: {id}, n: {id}}}"), &[])
+            .0
+    }
+
+    /// An insert answered, and the change it landed at.
+    fn insert_seq(&mut self, id: u64) -> u64 {
+        let body = format!("{{\"query\": \"insert t {{id: {id}, n: {id}}}\"}}");
+        let h = self.1.get_or_insert_with(|| Http::open(self.0));
+        let a = h.ask("POST", "/query", &body);
+        assert_eq!(a.status, 200, "{}", a.body);
+        a.header("fennec-seq")
+            .and_then(|s| s.parse().ok())
+            .expect("a write's Fennec-Seq")
+    }
+
+    /// The ids of `t` an unmarked read answers, or its refusal.
+    fn ids(&mut self, headers: &[(&str, &str)]) -> Result<Vec<u64>, (u16, String)> {
+        match self.query("get t order by id", headers) {
+            (200, body) => Ok(column(&body, "id")
+                .iter()
+                .filter_map(|i| i.parse().ok())
+                .collect()),
+            refused => Err(refused),
+        }
+    }
+
+    fn ready(&mut self) -> (u16, String) {
+        self.ask("GET", "/_ready", "", &[])
+    }
+
+    /// A gauge or counter of `/_metrics`.
+    fn metric(&mut self, name: &str) -> Option<u64> {
+        let (_, body) = self.ask("GET", "/_metrics", "", &[]);
+        body.lines()
+            .find(|l| l.starts_with(name) && l[name.len()..].starts_with([' ', '{']))
+            .and_then(|l| l.rsplit(' ').next())
+            .and_then(|v| v.parse().ok())
+    }
+}
+
+/// A subscription read on a thread of its own: what came of it, and
+/// whether the server ended it.
+struct Stream {
+    text: Arc<Mutex<String>>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Stream {
+    fn open(port: u16, target: &str) -> Stream {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(SPARE * 4)).unwrap();
+        write!(s, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let text = Arc::new(Mutex::new(String::new()));
+        let ended = Arc::new(AtomicBool::new(false));
+        let (t, e) = (Arc::clone(&text), Arc::clone(&ended));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = s.read(&mut buf) {
+                t.lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            e.store(true, Ordering::SeqCst);
+        });
+        Stream { text, ended }
+    }
+
+    fn text(&self) -> String {
+        self.text.lock().unwrap().clone()
+    }
+
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+}
+
+/// Waits until `done` says yes, `within` at most: how long it took.
+fn until(within: Duration, what: &str, mut done: impl FnMut() -> bool) -> Duration {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < within, "{what}: not within {within:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    start.elapsed()
+}
+
+/// The collection the tests write.
+fn made(c: &mut Client) {
+    let (status, body) = c.query("create collection t (n int, s text)", &[]);
+    assert_eq!(status, 200, "{body}");
+}
+
+/// Writes one at a time on a thread of their own, each id with its answer
+/// and when it came, until stopped.
+struct Writer {
+    stop: Arc<AtomicBool>,
+    seen: Arc<Mutex<Vec<(u64, u16, Instant)>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(s: &Server, from: u64) -> Writer {
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut c = Client::of(s);
+        let (st, sn) = (Arc::clone(&stop), Arc::clone(&seen));
+        let thread = std::thread::spawn(move || {
+            let mut id = from;
+            while !st.load(Ordering::SeqCst) {
+                let status = c.insert(id);
+                sn.lock().unwrap().push((id, status, Instant::now()));
+                id += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        Writer {
+            stop,
+            seen,
+            thread: Some(thread),
+        }
+    }
+
+    fn seen(&self) -> Vec<(u64, u16, Instant)> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    fn stop(mut self) -> Vec<(u64, u16, Instant)> {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+        self.seen()
+    }
+}
+
+/// A server killed with no word: its lease lapses, and the next server --
+/// in a directory of its own, the file missing -- waits it out, restores
+/// the line and holds every write the first answered more than
+/// `--archive-every` and a put before the kill. Mutations: the restore
+/// left out at start (the file opens empty), the segments never put.
+#[test]
+fn restore_after_kill() {
+    let s = store();
+    let a = home(&s, &file("bh-kill", "a"), "AKIDA");
+    made(&mut Client::of(&a));
+    let w = Writer::start(&a, 1);
+    until(SPARE, "writes answered", || {
+        w.seen().iter().filter(|x| x.1 == 200).count() >= 200
+    });
+    let seen = w.stop();
+    let killed = Instant::now();
+    let _ = a.signal(SIGKILL);
+    let b = home(&s, &file("bh-kill", "b"), "AKIDB");
+    let took = killed.elapsed();
+    assert!(
+        took >= TAKE,
+        "the next server took the line {took:?} after the kill"
+    );
+    let held = Client::of(&b).ids(&[]).expect("the restored rows");
+    // A second and a put's time to spare.
+    let bound = Duration::from_secs(1) + Duration::from_secs(5);
+    let answered: Vec<u64> = seen.iter().filter(|x| x.1 == 200).map(|x| x.0).collect();
+    for (id, status, at) in &seen {
+        if *status == 200 && killed.duration_since(*at) > bound {
+            assert!(
+                held.contains(id),
+                "write {id}, answered {:?} before the kill, is not there",
+                killed.duration_since(*at)
+            );
+        }
+    }
+    for id in &held {
+        assert!(
+            answered.contains(id) || seen.iter().any(|x| x.0 == *id),
+            "{id} was never written"
+        );
+    }
+    assert!(b.logged("its holder silent 1.1 leases", Duration::from_secs(5)));
+}
+
+/// A second server asks the holder to hand over; the holder closes its
+/// fence, puts its last segment and ends its generation; every write it
+/// answered is in the second server, and it answers writes 503 after. A
+/// third, on a missing file too, restores what the second -- itself a
+/// restored file's fork -- wrote. Mutations: the end record put before the
+/// last segment (no wait for the bucket to hold the writes) loses the
+/// writes answered last; a restored file held to the newest generation's
+/// history refuses the third (the recipe's third start, run against
+/// SeaweedFS).
+#[test]
+fn handover_loses_nothing() {
+    let s = store();
+    let a = home(&s, &file("bh-handover", "a"), "AKIDA");
+    made(&mut Client::of(&a));
+    let w = Writer::start(&a, 1);
+    until(SPARE, "writes answered", || w.seen().len() >= 50);
+    let b = home(&s, &file("bh-handover", "b"), "AKIDB");
+    until(SPARE, "the holder refusing writes", || {
+        w.seen().last().is_some_and(|x| x.1 == 503)
+    });
+    let seen = w.stop();
+    let held = Client::of(&b).ids(&[]).expect("the second server's rows");
+    let answered: Vec<u64> = seen.iter().filter(|x| x.1 == 200).map(|x| x.0).collect();
+    assert!(answered.len() >= 50);
+    for id in &answered {
+        assert!(
+            held.contains(id),
+            "write {id}, answered by the holder, is not in the next"
+        );
+    }
+    // Every write after the first refusal refused.
+    let first = seen.iter().position(|x| x.1 != 200).unwrap();
+    assert!(
+        seen[first..].iter().all(|x| x.1 == 503),
+        "{:?}",
+        &seen[first..]
+    );
+    assert_eq!(Client::of(&a).insert(1_000_000), 503);
+    assert!(b.logged("(handed over)", Duration::from_secs(5)));
+    assert!(a.logged("handed generation 1 over", Duration::from_secs(5)));
+    assert_eq!(Client::of(&b).insert(2_000_000), 200);
+    let c = home(&s, &file("bh-handover", "c"), "AKIDA");
+    let third = Client::of(&c).ids(&[]).expect("the third server's rows");
+    for id in held.iter().chain([&2_000_000]) {
+        assert!(third.contains(id), "write {id} is not in the third server");
+    }
+}
+
+/// Two servers behind one address: the line handed over, a write through
+/// the new holder, a read through the old one is 503 -- never the row
+/// missing -- while a read marked `Fennec-Read: replica` is answered from
+/// its file, and its `/_ready` is 503. Mutation: unmarked reads answered
+/// whatever the lease.
+#[test]
+fn lost_line_refuses_reads() {
+    let s = store();
+    let a = home(&s, &file("bh-lost", "a"), "AKIDA");
+    let mut ca = Client::of(&a);
+    made(&mut ca);
+    assert_eq!(ca.insert(1), 200);
+    assert_eq!(ca.ready().0, 200);
+    let b = home(&s, &file("bh-lost", "b"), "AKIDB");
+    let mut cb = Client::of(&b);
+    assert_eq!(cb.insert(2), 200);
+    assert_eq!(cb.ids(&[]).unwrap(), vec![1, 2]);
+    let (status, body) = ca.ids(&[]).unwrap_err();
+    assert_eq!(status, 503, "{body}");
+    let marked = ca
+        .ids(&[("Fennec-Read", "replica")])
+        .expect("a marked read");
+    assert_eq!(marked, vec![1]);
+    let (status, body) = ca.ready();
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("\"generation\":1"), "{body}");
+    let (status, body) = cb.ready();
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"state\":\"holding\""), "{body}");
+}
+
+/// Past a handover, what was let in under the lease is asked again as it
+/// goes out: a write held by `Fennec-Wait` before it, whose run wrote
+/// nothing, is answered 503 as its wait ends -- never `affected 0` while
+/// the new holder holds the row it waits for -- so is a `/_changes` page
+/// that waited for writes, and a live query opened under the lease ends
+/// with an `error` event at its next turn. Mutations: the held answer sent
+/// as its run left it (`held_answered` not asking the home); the page
+/// asked only as it was let in; the stream asking the home only as it is
+/// seeded again.
+#[test]
+fn past_a_handover_held_writes_and_streams_are_refused() {
+    let s = store();
+    let a = home_with(
+        &s,
+        &file("bh-held", "a"),
+        "AKIDA",
+        &["--http-keepalive", "1", "--cdc"],
+    );
+    let mut ca = Client::of(&a);
+    made(&mut ca);
+    assert_eq!(ca.insert(1), 200);
+    let stream = Stream::open(a.port, "/t/changes");
+    until(SPARE, "the stream seeded", || {
+        stream.text().contains("event: seed")
+    });
+    // Each answered at its wait's end, 20 s on -- no write reaches the old
+    // holder -- within the test client's 30 s, and asked once: sent again,
+    // a request let in past the handover is refused as it comes in.
+    let port = a.port;
+    type Headers = &'static [(&'static str, &'static str)];
+    let once = move |method: &'static str, target: String, body: String, headers: Headers| {
+        std::thread::spawn(move || {
+            let a = Http::open(port).try_ask(method, &target, &body, headers);
+            a.map(|a| (a.status, a.body))
+        })
+    };
+    let held = once(
+        "POST",
+        "/query".into(),
+        r#"{"query": "del t where n = 100"}"#.into(),
+        &[("Fennec-Wait", "20000")],
+    );
+    let seq = ca.metric("fennec_change_sequence").unwrap();
+    let page = once(
+        "GET",
+        format!("/_changes?since={seq}&wait=20000"),
+        String::new(),
+        &[],
+    );
+    until(SPARE, "the del held", || {
+        ca.metric("fennec_held_requests") == Some(1)
+    });
+    let b = home(&s, &file("bh-held", "b"), "AKIDB");
+    assert_eq!(Client::of(&b).insert(100), 200);
+    let (status, body) = ca.ready();
+    assert_eq!(status, 503, "{body}");
+    for (what, t) in [("held write", &held), ("page", &page)] {
+        assert!(!t.is_finished(), "the {what} came back before the handover");
+    }
+    until(SPARE, "the old holder's stream ended", || stream.ended());
+    let text = stream.text();
+    assert!(text.contains("event: error"), "{text}");
+    let (status, body) = page.join().unwrap().expect("the page's answer");
+    assert_eq!(status, 503, "{body}");
+    let (status, body) = held.join().unwrap().expect("the held answer");
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("generation 2"), "{body}");
+}
+
+/// The holder cut off from the bucket: its writes are refused once its
+/// lease runs out, before a candidate may take the line -- 30 s after its
+/// last renewal against the candidate's 33 s after it first saw it -- and
+/// it answers no write after. Mutation: the fence's end not held (writes
+/// answered past the lease).
+#[test]
+fn holder_cut_off_stops_writing() {
+    let s = store();
+    let a = home(&s, &file("bh-cut", "a"), "AKIDA");
+    made(&mut Client::of(&a));
+    let w = Writer::start(&a, 1);
+    until(SPARE, "writes answered", || w.seen().len() >= 20);
+    let cut = Gate::new();
+    s.fault(Fault {
+        when: When::any().access("AKIDA"),
+        act: Act::Hang(cut.clone()),
+        times: None,
+    });
+    let b = std::thread::spawn({
+        let (url, f) = (s.url(), file("bh-cut", "b"));
+        move || {
+            let args = [
+                "--file",
+                &f,
+                "--s3-endpoint",
+                &url,
+                "--restore-from",
+                LINE,
+                "--archive-to",
+                LINE,
+            ];
+            let env = env_of("AKIDB");
+            let env: Vec<(&str, &str)> =
+                env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let b = start_env(&args, &env);
+            (b, Instant::now())
+        }
+    });
+    let refused = until(LEASE + SPARE, "the holder refusing writes", || {
+        w.seen().last().is_some_and(|x| x.1 == 503)
+    });
+    let refused_at = Instant::now();
+    let (b, listened_at) = b.join().unwrap();
+    let seen = w.stop();
+    assert!(
+        refused <= LEASE + Duration::from_secs(15),
+        "refused {refused:?} after the cut"
+    );
+    assert!(
+        refused_at < listened_at,
+        "the candidate listened before the holder stopped writing"
+    );
+    assert!(b.logged("its holder silent 1.1 leases", Duration::from_secs(5)));
+    let first = seen.iter().position(|x| x.1 != 200).unwrap();
+    assert!(
+        seen[first..].iter().all(|x| x.1 == 503),
+        "{:?}",
+        &seen[first..]
+    );
+    assert_eq!(Client::of(&a).insert(1_000_000), 503);
+    cut.open();
+}
+
+/// The archive falls behind: segment puts hang while the lease's slots
+/// land; writes are refused once the oldest the bucket does not hold is
+/// 30 s old, reads answered under the lease; answered again as the puts
+/// catch up. Mutation: the lag bound ignored.
+#[test]
+fn lag_closes_the_fence() {
+    let s = store();
+    let a = home(&s, &file("bh-lag", "a"), "AKIDA");
+    let mut c = Client::of(&a);
+    made(&mut c);
+    let first = c.insert_seq(1);
+    until(SPARE, "the first write in the bucket", || {
+        c.metric("fennec_archive_change")
+            .is_some_and(|at| at >= first)
+    });
+    let held = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/writes-"),
+        act: Act::Hang(held.clone()),
+        times: None,
+    });
+    let wrote = Instant::now();
+    assert_eq!(c.insert(2), 200);
+    let mut id = 3;
+    let took = until(LEASE + SPARE, "writes refused", || {
+        id += 1;
+        std::thread::sleep(Duration::from_millis(100));
+        c.insert(id) == 503
+    });
+    assert!(wrote.elapsed() >= LEASE, "refused {took:?} after the write");
+    assert!(c.ids(&[]).is_ok(), "a read under the lease");
+    assert_eq!(c.ready().0, 200);
+    assert!(c.metric("fennec_archive_behind_seconds").unwrap() >= 29);
+    s.clear();
+    held.open();
+    until(SPARE, "writes answered again", || {
+        id += 1;
+        std::thread::sleep(Duration::from_millis(100));
+        c.insert(id) == 200
+    });
+}
+
+/// An image of the live database uploading -- its put held -- holds no
+/// segment up: writes after it reach the bucket. Mutation: the image
+/// taken on the segments' thread.
+#[test]
+fn an_image_uploading_holds_no_segment() {
+    let s = store();
+    let a = home(&s, &file("bh-image", "a"), "AKIDA");
+    let mut c = Client::of(&a);
+    made(&mut c);
+    let image = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/image-"),
+        act: Act::Hold(image.clone()),
+        times: None,
+    });
+    // Past an image's floor of writes: one is due.
+    let text = "x".repeat(64 << 10);
+    for id in 1..25 {
+        let (status, body) = c.query(&format!("insert t {{id: {id}, n: {id}, s: '{text}'}}"), &[]);
+        assert_eq!(status, 200, "{body}");
+    }
+    assert!(image.reached(1, SPARE), "no image was begun");
+    let before = c.metric("fennec_archive_change").unwrap();
+    for id in 100..110 {
+        assert_eq!(c.insert(id), 200);
+    }
+    until(SPARE, "segments put while the image uploads", || {
+        c.metric("fennec_archive_change").unwrap() >= before + 10
+    });
+    s.clear();
+    image.open();
+}
+
+/// Writes faster than the bucket takes them, past the file's ring: the
+/// archive's stream falls behind it and is sent the database whole, put as
+/// an image past the bucket's end; the server goes on answering, the bucket
+/// reaches every write, and the next server holds them all. Mutation: the
+/// stream's image refused as a stream starting past the bucket's end (the
+/// server stopped, exit 1).
+#[test]
+fn writes_outrunning_the_bucket_go_as_an_image() {
+    let s = store();
+    let path = file("bh-outrun", "a");
+    let mut args = args_of(&s, &path);
+    // Each write on disk as it is answered, so the ring holds only what the
+    // stream has not sent: a stream that keeps up never falls behind it.
+    args.extend(["--replication-buffer", "1", "--sync", "always"].map(String::from));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let env = env_of("AKIDA");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let a = start_env(&args, &env);
+    let mut c = Client::of(&a);
+    made(&mut c);
+    let held = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/writes-"),
+        act: Act::Hold(held.clone()),
+        times: Some(1),
+    });
+    // A segment's put held while a put's worth (16 MiB) waits behind it
+    // and 24 MiB more pass the ring's one: the stream backs up past what
+    // the ring keeps. Four rows written over and over, so the image sent
+    // in their place is of four rows, not of the 40 MiB: put in a debug
+    // build's time, under load.
+    let text = "x".repeat(64 << 10);
+    let last = 640;
+    for n in 1..=last {
+        let id = n % 4 + 1;
+        let (status, body) = c.query(&format!("put t {{id: {id}, n: {n}, s: '{text}'}}"), &[]);
+        assert_eq!(status, 200, "{body}");
+    }
+    assert!(held.reached(1, SPARE), "no segment's put was begun");
+    s.clear();
+    held.open();
+    assert!(
+        a.logged("the writes outran the bucket", SPARE),
+        "the stream behind the ring was not put as an image: {}",
+        a.log.lock().unwrap()
+    );
+    assert_eq!(c.insert(10), 200);
+    let want = c.metric("fennec_change_sequence").unwrap();
+    until(SPARE, "the bucket at the database's change", || {
+        c.metric("fennec_archive_change").unwrap() >= want
+    });
+    let b = home(&s, &file("bh-outrun", "b"), "AKIDB");
+    let mut b = Client::of(&b);
+    assert_eq!(
+        b.ids(&[]).expect("the next server's rows"),
+        [1, 2, 3, 4, 10]
+    );
+    let (status, body) = b.query("get t where id = 1", &[]);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(column(&body, "n"), vec![last.to_string()]);
+}
+
+/// A stop with the bucket more than its four seconds behind -- an image of
+/// writes that outran it still uploading, the segments' thread idle --
+/// ends the generation at the change the bucket holds: the next start
+/// claims at once, the writes past that change lost to its new disk, and
+/// the stop says both changes. Mutation: no end put where the bucket is
+/// behind (the next start waits out the lease).
+#[test]
+fn a_stop_with_the_bucket_behind_ends_at_what_it_holds() {
+    let s = store();
+    let more = ["--replication-buffer", "1", "--sync", "always"];
+    let a = home_with(&s, &file("bh-behind", "a"), "AKIDA", &more);
+    let mut c = Client::of(&a);
+    made(&mut c);
+    let held = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/writes-"),
+        act: Act::Hold(held.clone()),
+        times: Some(1),
+    });
+    let image = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/image-"),
+        act: Act::Hang(image.clone()),
+        times: None,
+    });
+    // As `writes_outrunning_the_bucket_go_as_an_image` does: the stream
+    // backs up past the ring, and is sent an image in its place.
+    let text = "x".repeat(64 << 10);
+    for n in 1..=640 {
+        let id = n % 4 + 1;
+        let (status, body) = c.query(&format!("put t {{id: {id}, n: {n}, s: '{text}'}}"), &[]);
+        assert_eq!(status, 200, "{body}");
+    }
+    assert!(held.reached(1, SPARE), "no segment's put was begun");
+    held.open();
+    assert!(image.reached(1, SPARE), "no image was begun");
+    let target = c.metric("fennec_change_sequence").unwrap();
+    let (code, log) = a.terminate();
+    assert_eq!(code, 0, "{log}");
+    let behind = log
+        .lines()
+        .find_map(|l| {
+            let rest = l.split("the bucket holds change ").nth(1)?;
+            let (at, rest) = rest.split_once(" of the database's ")?;
+            let (of, _) = rest.split_once(' ')?;
+            Some((at.parse::<u64>().ok()?, of.parse::<u64>().ok()?))
+        })
+        .unwrap_or_else(|| panic!("the stop said nothing of the bucket behind:\n{log}"));
+    assert_eq!(behind.1, target, "{log}");
+    assert!(behind.0 < target, "{log}");
+    assert!(
+        log.contains(&format!("generation 1 ended at change {}", behind.0)),
+        "{log}"
+    );
+    let b = home(&s, &file("bh-behind", "b"), "AKIDB");
+    assert!(b.logged("(the one before was over)", Duration::from_secs(5)));
+    let mut cb = Client::of(&b);
+    assert_eq!(cb.metric("fennec_change_sequence"), Some(behind.0));
+    image.open();
+}
+
+/// The candidate dies after the holder handed over -- its claim never
+/// lands -- and the old holder, its file at the line's end, takes the line
+/// back as the next generation within 1.1 leases, and answers again.
+/// Mutation: the line never taken back.
+#[test]
+fn handed_over_takes_back() {
+    let s = store();
+    let a = home(&s, &file("bh-back", "a"), "AKIDA");
+    let mut c = Client::of(&a);
+    made(&mut c);
+    assert_eq!(c.insert(1), 200);
+    let claim = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT")
+            .key("app/gen/0000000002")
+            .access("AKIDB"),
+        act: Act::Hang(claim.clone()),
+        times: None,
+    });
+    let asked = Instant::now();
+    let mut b = home_child(&s, &file("bh-back", "b"), "AKIDB", &[]);
+    assert!(a.logged("handed generation 1 over", SPARE));
+    assert!(claim.reached(1, SPARE), "the candidate never claimed");
+    let _ = b.kill();
+    let _ = b.wait();
+    assert_eq!(c.insert(2), 503);
+    until(TAKE + SPARE, "the line taken back", || {
+        std::thread::sleep(Duration::from_millis(100));
+        c.insert(2) == 200
+    });
+    assert!(
+        asked.elapsed() >= TAKE,
+        "taken back {:?} after the ask",
+        asked.elapsed()
+    );
+    assert!(a.logged("took the line back as generation 2", Duration::from_secs(5)));
+    assert_eq!(c.ids(&[]).unwrap(), vec![1, 2]);
+    claim.open();
+}
+
+/// A store that writes over a key whatever `If-None-Match` says keeps no
+/// two writers apart: the start is refused (2) in the store's words before
+/// anything of the line is made. Mutation: the probe left out.
+#[test]
+fn store_ignoring_if_none_match_is_refused() {
+    let s = store();
+    s.ignore_if_none_match(true);
+    let child = home_child(&s, &file("bh-probe", "a"), "AKIDA", &[]);
+    let (code, log) = ended(child, SPARE);
+    assert_eq!(code, 2, "{log}");
+    assert!(log.contains("does not honour If-None-Match"), "{log}");
+    assert!(
+        !s.keys(BUCKET).iter().any(|k| k.contains("fennec-line")),
+        "{:?}",
+        s.keys(BUCKET)
+    );
+}
+
+/// The bucket's flags refused where they cannot hold, before anything is
+/// opened (2).
+#[test]
+fn bucket_flags_are_refused_where_they_cannot_hold() {
+    let f = file("bh-flags", "a");
+    let d = tmp("bh-flags", "dir");
+    let d = d.display().to_string();
+    for (args, said) in [
+        (
+            vec!["--file", &f, "--archive-every", "1s"],
+            "--archive-every belongs to --archive-to",
+        ),
+        (
+            vec!["--file", &f, "--s3-endpoint", "http://127.0.0.1:1"],
+            "--s3-endpoint names the store",
+        ),
+        (
+            vec!["--restore-from", LINE],
+            "--restore-from restores a file",
+        ),
+        (
+            vec!["--file", &f, "--restore-from", "/some/dir"],
+            "--restore-from takes a bucket's line",
+        ),
+        (
+            vec!["--dir", &d, "--archive-to", LINE],
+            "--archive-to archives one file's stream",
+        ),
+        (
+            vec!["--file", &f, "--archive-to", "s3://Bad_Bucket"],
+            "a bucket is named by",
+        ),
+        (
+            vec![
+                "--file",
+                &f,
+                "--archive-to",
+                "/tmp/x",
+                "--archive-every",
+                "1s",
+            ],
+            "--archive-every is a bucket's",
+        ),
+    ] {
+        let (code, log) = ended(command_env(&args, &[]), SPARE);
+        assert_eq!(code, 2, "{args:?}: {log}");
+        assert!(log.contains(said), "{args:?}: {log}");
+    }
+}
+
+/// The secret key and the session token are never in a log line, `/_ready`
+/// or `/_metrics`, on any error path of the start, the archive or the
+/// handover: a start whose signature the store refuses (and whose answer
+/// echoes what was signed, as AWS's does), puts refused, an end record's
+/// put refused. Mutation: the store's error body logged whole.
+#[test]
+fn secrets_stay_out_of_logs() {
+    const SECRET: &str = "MARKERSECRETxyzzy0123456789";
+    const TOKEN: &str = "MARKERTOKENplugh9876543210";
+    let s = StandIn::start(
+        &[BUCKET],
+        vec![Key {
+            access: "AKIDMARK".into(),
+            secret: Secret::from(SECRET),
+            token: Some(Secret::from(TOKEN)),
+        }],
+    )
+    .unwrap();
+    let env_with = |secret: &str| {
+        [
+            ("AWS_ACCESS_KEY_ID", "AKIDMARK".to_string()),
+            ("AWS_SECRET_ACCESS_KEY", secret.to_string()),
+            ("AWS_SESSION_TOKEN", TOKEN.to_string()),
+        ]
+    };
+    let clean = |what: &str, text: &str| {
+        for marker in [SECRET, TOKEN, &SECRET[..12], &TOKEN[..11]] {
+            assert!(!text.contains(marker), "{what} holds a secret:\n{text}");
+        }
+    };
+    // A signature the store refuses, its answer echoing the request.
+    let f = file("bh-secret", "a");
+    let args = args_of(&s, &f);
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    args.extend(["--http", "127.0.0.1:0"]);
+    let wrong = env_with("MARKERSECRETwrongwrongwrong");
+    let wrong: Vec<(&str, &str)> = wrong.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (code, log) = ended(command_env(&args, &wrong), SPARE);
+    assert_ne!(code, 0, "{log}");
+    clean("the refused start's log", &log);
+    // Puts refused, then an end record's put refused at the stop.
+    let right = env_with(SECRET);
+    let right: Vec<(&str, &str)> = right.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let a = start_env(&args[..args.len() - 2], &right);
+    let mut c = Client::of(&a);
+    made(&mut c);
+    s.next(
+        When::method("PUT").key("app/writes-"),
+        Act::Status(403, "AccessDenied"),
+        3,
+    );
+    for id in 1..6 {
+        assert_eq!(c.insert(id), 200);
+    }
+    assert!(a.logged("a segment's put failed", SPARE));
+    clean("/_ready", &c.ready().1);
+    clean("/_metrics", &c.ask("GET", "/_metrics", "", &[]).1);
+    s.next(
+        When::method("PUT").key("app/gen/"),
+        Act::Status(403, "AccessDenied"),
+        50,
+    );
+    let (_, log) = a.terminate();
+    clean("the server's log", &log);
+}

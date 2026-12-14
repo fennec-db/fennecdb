@@ -86,6 +86,7 @@ href="/docs/sharding">Tenants and sharding</a>.</p>
 <tr><td><code>--http-cors</code>, <code>--http-read-only</code>, <code>--http-max-streams</code>, <code>--http-keepalive</code>, <code>--http-gzip</code>, <code>--http-gzip-local</code>, <code>--changes</code>, <code>--idempotency-ttl</code></td><td>The HTTP endpoint's options, each where it is described: <code>--http-cors</code> and <code>--http-read-only</code> under <a href="/docs/http-access#security">Security</a>, <code>--http-max-streams</code> under <a href="/docs/http-reference#subscriptions">Subscriptions</a>, <code>--http-gzip</code> and <code>--http-gzip-local</code> under <a href="/docs/http-reference#gzip">Compressed answers</a>, <code>--changes</code> under <a href="/docs/sync#dropped-connections-and-the-horizon">Dropped connections and the horizon</a>, <code>--idempotency-ttl</code> under <a href="/docs/http#idempotency">Retrying a write</a>; <code>--http-keepalive</code> is in <code>fennec-server --help</code>.</td></tr>
 <tr><td><code>--replication-token</code>, <code>--replica-of</code>, <code>--replica-compare</code>, <code>--promote</code>, <code>--replication-buffer</code>, <code>--cdc</code></td><td><a href="/docs/replication">Replication</a> and <a href="/docs/microservices">change data capture</a>. <code>--replica-compare &lt;secs&gt;</code>: how often a replica compares its digest with its primary's at one change, default 3600, <code>0</code> off (<a href="/docs/replication#replica-compares">A replica compares itself</a>).</td></tr>
 <tr><td><code>--archive-to &lt;dir&gt;</code>, <code>--archive-image-every &lt;dur&gt;</code>, <code>--archive-keep &lt;dur&gt;</code>, <code>--archive-key-file &lt;path&gt;</code></td><td>Archives the file's own writes into a directory as <code>fennec archive</code> does, for <code>fennec restore</code> to any moment, with no token or second process: an image of the live database at least every <code>--archive-image-every</code> (default <code>24h</code>), what no restore within <code>--archive-keep</code> needs let go of (default: nothing), sealed with <code>--archive-key-file</code> or <code>FENNEC_KEY_FILE</code>. Needs <code>--file</code>; refuses <code>--sync off</code> (<a href="/docs/replication#archive-to">The server archives itself</a>).</td></tr>
+<tr><td><code>--archive-to s3://&lt;bucket&gt;[/&lt;prefix&gt;]</code>, <code>--restore-from s3://…</code>, <code>--s3-endpoint &lt;url&gt;</code>, <code>--archive-every &lt;dur&gt;</code></td><td>Makes a bucket the file's home: its writes put there every <code>--archive-every</code> (default <code>1s</code>), one server at a time holding the line by a lease, the file restored from the line where it is missing. For a container whose disk resets (<a href="#bucket">A home in a bucket</a>).</td></tr>
 <tr><td><code>--admin-token</code>, <code>--idle-close</code>, <code>--lease</code></td><td>A tenant node's (<a href="/docs/sharding-reference#the-node-fennec-server-dir">Sharding: reference</a>). The admin token is also read from <code>FENNEC_ADMIN_TOKEN</code>.</td></tr>
 <tr><td><code>--follow &lt;postgres://...&gt;</code>, <code>--follow-*</code></td><td>Mirrors a PostgreSQL table into the file and serves it (<a href="import.html#serving">Import</a>).</td></tr>
 <tr><td><code>--metrics</code>, <code>--slow-ms</code>, <code>--audit</code>, <code>--auth-delay</code></td><td><a href="/docs/monitoring">Monitoring</a> and the audit log.</td></tr>
@@ -615,6 +616,172 @@ only the graph is lost. The rewrite goes to a side file and is renamed, so a
 half-written checkpoint cannot corrupt anything.</p>
 </details>
 
+<h2 id="bucket">A home in a bucket</h2>
+
+<p>On a platform whose disk is gone at every start -- a container with no
+volume, an instance replaced at each deploy -- the file cannot be the
+database's home. <code>--archive-to s3://&lt;bucket&gt;/&lt;prefix&gt;</code>
+makes a line in an S3-compatible bucket its home, and
+<code>--restore-from</code> the same line brings the file back at the next
+start:</p>
+
+<pre data-lang="bash">AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+fennec-server --file /tmp/data.fennec --http 0.0.0.0:8080 \
+  --restore-from s3://fennec/app --archive-to s3://fennec/app</pre>
+
+<p>AWS S3 is addressed by the bucket's name in <code>AWS_REGION</code>'s
+region, over HTTPS; any other store -- Cloudflare R2, MinIO, SeaweedFS -- by
+<code>--s3-endpoint</code> (or <code>AWS_ENDPOINT_URL_S3</code>, then
+<code>AWS_ENDPOINT_URL</code>), path-style, dialed as written: plain
+<code>http://</code> only where the endpoint says so, said once in the log
+when the host is not this machine, and never with a session token. The
+writes go there as segments, each put whole, never appended, at most one PUT
+every <code>--archive-every</code> while writes come (default <code>1s</code>);
+every ten minutes the segments put are put again as one rollup, so a restore
+fetches a few hundred objects for a day of writes; an image of the live
+database is taken beside them once the writes since the last outweigh it, and
+at least every <code>--archive-image-every</code> (default <code>24h</code>).
+The bucket holds what <a href="/docs/replication#archive">a directory
+archive</a> holds, each object sealed where <code>--archive-key-file</code>
+names a key.</p>
+
+<p id="bucket-credentials">The key pair is read from
+<code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code> and
+<code>AWS_SESSION_TOKEN</code> alone (no flag: <code>ps</code> shows a flag),
+set and empty taken as unset. The secret and the token never reach a log
+line, <code>/_ready</code> or <code>/_metrics</code>; a store's error is
+said by its code and message alone.</p>
+
+<p><b>One server at a time.</b> Two containers started from one bucket
+share no file, so <code>&lt;file&gt;.lock</code> keeps nothing apart. The
+server holds a numbered generation of the line instead, claimed with a
+create-only PUT (<code>If-None-Match: *</code>) and kept by a lease it
+renews every 10 s by creating the next slot; the lease runs 30 s from the
+renewal's first send, on the boot clock. At every start the store is probed:
+one that does not honour <code>If-None-Match</code> is refused (exit 2). The
+fence rests on the store's check and write being one step: AWS S3, R2 and
+SeaweedFS document it. A starting server</p>
+<ol>
+<li>restores the line as it stands into the missing file, as a reader, while
+a live holder goes on taking writes;</li>
+<li>asks that holder to hand over: within 2 s it closes its writes, puts its
+last segment and ends its generation, and the new server applies only what
+was put since its restore -- writes stop for seconds, not for the restore. A
+holder that does not answer is passed over 33 s after its last renewal (a
+lease and a tenth, the clocks' margin);</li>
+<li>claims the next generation, writes its start at the line's end, and only
+then listens. While it waits it does not listen: a platform routes to an
+instance once its port answers.</li>
+</ol>
+<p>A file there at the start is held to the line: at its end or past it on
+its history it goes on, its writes past the end shipped first; behind it, or
+on another history, the start is refused (2): move the file aside to restore
+it from the bucket. A missing file with <code>--archive-to</code> alone and a
+line holding writes is refused too, naming <code>--restore-from</code>.
+<code>--restore-from</code> without <code>--archive-to</code>, or naming
+another line, restores a snapshot of the line where the file is missing and
+claims nothing: a staging copy, whose history forks.</p>
+
+<p><b>The lease and the lag bound.</b> Writes close at the earlier of the
+lease's end and the lag bound: 30 s after the oldest write the server
+answered that the bucket does not hold yet. While the archive keeps up, an
+answered write is in the bucket within <code>--sync</code>,
+<code>--archive-every</code> and one PUT; whatever happens -- the bucket
+unreachable, PUTs throttled, writes faster than the uplink -- never more than
+about 31 s of answered writes are only on the local disk. A write past the
+bound is 503 with <code>Retry-After</code>, so a bulk import is slowed to the
+uplink; writes that outrun it by more than the replication ring
+(<code>--replication-buffer</code>, 64 MiB) go to the bucket as an image of
+the database in their place. A handover a new server asks for loses no
+write. Past its lease a server answers no
+unmarked read either: behind a load balancer a client writes through one
+instance and reads through another, and a read from a file the line has
+moved past would lose the client's own write without an error.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>The server</th><th>Writes</th><th>Unmarked reads</th><th>Reads sent with <code>Fennec-Read: replica</code></th><th><code>/_ready</code></th></tr></thead>
+<tbody>
+<tr><td>holds the line</td><td>answered</td><td>answered</td><td>answered</td><td>200</td></tr>
+<tr><td>its lease holds, the bucket 30 s behind its writes</td><td>503, <code>Retry-After</code></td><td>answered</td><td>answered</td><td>200</td></tr>
+<tr><td>its lease lapsed (the bucket unreachable, no CPU to renew)</td><td>503</td><td>503</td><td>answered from its file</td><td>503</td></tr>
+<tr><td>handed over, the next claim not seen yet</td><td>503</td><td>503</td><td>answered</td><td>503</td></tr>
+<tr><td>lost the line, or the next generation started</td><td>503 naming the generation that holds it</td><td>503</td><td>answered</td><td>503, for good</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>A write that landed under the lease and is answered past it -- the
+process starved between the two -- says neither: its answer is 500 with
+<code>"outcome": "unknown"</code>, the change it landed at beside it, as a
+tenant node's is under its router's lease. Every path a write or an unmarked
+read takes meets the fence: the REST routes, <code>/query</code>,
+<code>/batch</code>, <code>/_call</code>, the MCP endpoint and
+<code>/_changes</code>, each answer asked again as it goes out -- a write
+held by <code>Fennec-Wait</code> and a <code>/_changes</code> page that
+waited too, at the end of their wait -- and a subscription, which ends with
+an <code>error</code> event at its next turn past the lease (a write, or
+<code>--http-keepalive</code>'s 20 s); the engine refuses a write past it as
+its block lands, a scheduled statement's or a hook's too.</p>
+
+<p><b>The one shutdown hands over.</b> <code>SIGTERM</code> closes the
+writes, waits up to four seconds for the bucket to hold every write the
+server answered, and ends the generation at the change the bucket holds
+before the last sync: the next start claims at once. Where the bucket was
+further behind -- an image of writes that outran it still uploading -- the
+server logs the change it ends at and the database's: on a disk that keeps
+its file the next start puts the writes past it, and on one that resets they
+are lost. One whose last segment is still on its way two seconds later puts
+no end, so its lease lapses and the next start waits 33 s. A server that handed over watches for the next claim: where none comes
+within 33 s -- the new server died in its restore -- it takes the line back,
+its file at the line's end, and answers again. A server that lost the line
+says how many of its writes were not archived and does not exit: under a
+platform that restarts what exits, a restart would ask for the line back.</p>
+
+<p><b><code>/_ready</code></b> answers like <code>/_health</code>, with no
+token and no lock: 200 while the server answers requests -- always without a
+bucket, under its generation's lease with one -- and 503 naming why not, with
+<code>Retry-After</code>. Its body names where the server stands:
+<code>{"ok":true,"state":"holding","generation":3}</code>, the
+<code>state</code> one of <code>holding</code>, <code>waiting</code>,
+<code>wanted</code>, <code>handed-over</code>, <code>lost</code> and
+<code>ended</code>. Give a platform's readiness probe <code>/_ready</code> and
+its liveness probe <code>/_health</code>: a readiness probe failing takes an
+instance out of the routing without a restart, and a liveness probe on
+<code>/_ready</code> would restart a server that lost the line. Give its
+startup probe a deadline above the restore's time for the database's size,
+and run one instance. A restore is the newest image and the writes after it
+fetched at the link's rate, then the writes replayed: measured on three
+cores, 236-265 MB/s for writes of 500 rows each and 500 000 one-row writes a
+second, so the fetch, not the replay, is what a deadline has to cover.</p>
+
+<p>What <code>/_metrics</code> shows of it:
+<code>fennec_archive_up</code> (1 while it holds the line, its
+<code>state</code> labelled), <code>fennec_archive_generation</code>,
+<code>fennec_archive_lease_seconds</code> (what is left of the lease),
+<code>fennec_archive_behind_seconds</code> (how long the oldest answered write
+the bucket does not hold has waited: writes are refused at 30),
+<code>fennec_archive_change</code> (the last change the bucket holds), and
+the counters <code>fennec_archive_puts_total</code>,
+<code>fennec_archive_put_bytes_total</code>,
+<code>fennec_archive_put_errors_total</code> and
+<code>fennec_archive_images_total</code>. The timings -- 10 s renewal, 30 s
+lease, 33 s wait, 30 s lag bound, the rollup every ten minutes -- are in
+<a href="/docs/limits#fennec-server">Limits</a>.</p>
+
+<details class="deep"><summary>What it does not cover</summary>
+<p>A virtual machine paused by its host (not a suspend its kernel sees) wakes
+with its boot clock where it stopped and may land a write that passed the
+fence before the pause: its archive's puts are then of a generation that
+ended and are never read, but the write's answer can reach a client. A store
+that is not strongly consistent, or whose conditional write is not one step,
+cannot keep two writers apart. A platform that gives a container no CPU
+between requests leaves the lease unrenewed while idle: the first request
+after an idle spell meets a closed fence until a renewal lands. A write's
+time in the line is the server's wall clock: a clock that is wrong makes a
+restore to a moment as wrong as it was; a restore to a change is exact.</p>
+</details>
+
 <h2 id="warm">Warm-up</h2>
 
 <p>An open builds no hash, text, ordered or sparse index: the first query
@@ -970,6 +1137,11 @@ and both the last sync and the checkpoint are lost with it. The measurement
 happens <i>before</i> the statement, so the overshoot is at most one
 statement.</p>
 
+<p><code>GET /_ready</code> says whether the server answers requests,
+which a server whose home is a bucket does only under its generation's lease
+(<a href="#bucket">A home in a bucket</a>); without a bucket it is always
+200.</p>
+
 <p><code>--ping</code> asks <code>GET /_health</code> on the
 <code>--http</code> address and exits 0 when it answers. The route needs no
 token and takes no lock: every query takes the database lock first, so during
@@ -1071,7 +1243,7 @@ must not change under you.</p>
 <p>The <code>Dockerfile</code> is two-stage: a static musl build copied into
 <code>scratch</code>. TLS's crates and roots are compiled in, and the binary runs its own
 health check (<code>--ping</code>), so the runtime image holds nothing but the
-binary — no shell, no package manager, no libc. The image is <b>8.75 MB</b> on
+binary — no shell, no package manager, no libc. The image is <b>9.13 MB</b> on
 amd64, that binary's bytes as CI measures them on every change, and smaller on
 arm64 — since no target is written in, both come out of the same file.
 <code>make docker</code> builds it, and

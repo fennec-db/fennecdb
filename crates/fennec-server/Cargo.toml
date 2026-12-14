@@ -22,6 +22,8 @@ fennec-http = { workspace = true, features = ["studio"] }
 fennec-import.workspace = true
 # `--ping` asking a server that serves HTTPS (`--tls-cert`) over TLS.
 fennec-tls = { workspace = true, optional = true }
+# `--archive-to s3://…` and `--restore-from`: the server's home in a bucket.
+fennec-bucket.workspace = true
 
 [dev-dependencies]
 fennec-ql.workspace = true
@@ -29,6 +31,8 @@ fennec-ql.workspace = true
 fennec-wire.workspace = true
 # `tests/https.rs` dials the server's HTTPS.
 fennec-tls.workspace = true
+# `tests/bucket_home.rs` serves its bucket from the stand-in S3 server.
+fennec-bucket = { workspace = true, features = ["stand-in"] }
 
 [[bin]]
 name = "fennec-server"
@@ -42,7 +46,7 @@ timing = ["fennec-http/timing"]
 # the only dependencies from outside the workspace a shipped binary takes
 # (docs/design/crates.md#zero-dependencies). Without it, `--no-default-features`,
 # the server takes none.
-tls = ["fennec-import/tls", "fennec-http/tls", "dep:fennec-tls"]
+tls = ["fennec-import/tls", "fennec-http/tls", "fennec-bucket/tls", "dep:fennec-tls"]
 # A tenant node's clock moved by a file, for `make chaos`, and the
 # scheduler's fault the `scheduled` test stops a server with (`fennec-http`'s
 # `test-clock`): never a release's, and `--version` says `+test-clock`, which

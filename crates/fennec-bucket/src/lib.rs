@@ -19,7 +19,8 @@
 //!   and the token in `crypto::Secret`, which prints `Secret(..)` and wipes
 //!   itself; the head a token is written into is wiped once sent. An error
 //!   is the store's `<Code>` and `<Message>`, cut and quoted, nothing else
-//!   of its body.
+//!   of its body, the secret and the token taken out of it first
+//!   ([`scrubbed`]).
 //! - **Every request bounded in time** ([`wire`]), over connections kept
 //!   alive, and **sent again only where it cannot have run or may run
 //!   twice** -- which every call here can: a read, a delete, a part, a
@@ -538,7 +539,10 @@ impl Bucket {
     /// body.
     fn refused(&self, c: &Call<'_>, a: &Answer) -> io::Error {
         let s = a.head.status;
-        let words = match xml::error(&a.body) {
+        let token = self.creds.token.as_ref().map(|t| t.as_bytes());
+        let secrets = [Some(self.creds.secret.as_bytes()), token];
+        let body = scrubbed(&a.body, secrets.iter().flatten().copied());
+        let words = match xml::error(&body) {
             Some((code, message)) => format!(
                 " {code}: {}",
                 fennec_http::replication::peer_words_within(message.as_bytes(), 200)
@@ -1054,6 +1058,42 @@ impl Bucket {
     }
 }
 
+/// What a secret's echo in a store's answer is written as ([`scrubbed`]).
+const SCRUBBED: &[u8] = b"(a secret)";
+
+/// How much of a secret's start an echo of it begins with ([`scrubbed`]).
+const ECHOED: usize = 12;
+
+/// `body` with every echo of each of `secrets` taken out before a word of
+/// it is cut or quoted: a run that begins with a secret's first [`ECHOED`]
+/// bytes (all of a shorter one) and goes on as the secret does, whole or
+/// cut short. A store answering `400 InvalidRequest` with the request's
+/// headers in its `<Message>` put the session token into the server's
+/// log; cut at 200 characters, a long token's start went all the same.
+/// Copied only where a secret is in it: an error's path, never a write's.
+fn scrubbed<'b, 's>(
+    body: &'b [u8],
+    secrets: impl Iterator<Item = &'s [u8]>,
+) -> std::borrow::Cow<'b, [u8]> {
+    let mut out = std::borrow::Cow::Borrowed(body);
+    for secret in secrets.filter(|s| !s.is_empty()) {
+        let start = &secret[..secret.len().min(ECHOED)];
+        let mut at = 0;
+        while let Some(i) = out[at..].windows(start.len()).position(|w| w == start) {
+            let from = at + i;
+            let run = out[from..]
+                .iter()
+                .zip(secret)
+                .take_while(|(a, b)| a == b)
+                .count();
+            out.to_mut()
+                .splice(from..from + run, SCRUBBED.iter().copied());
+            at = from + SCRUBBED.len();
+        }
+    }
+    out
+}
+
 /// The tries of one call: how many were made, since when, and whether
 /// the one try sent again at once is spent.
 struct Tries<'b> {
@@ -1500,6 +1540,45 @@ mod tests {
             token.map(Secret::from),
         )
         .unwrap()
+    }
+
+    /// A store's error words with the secret and the token taken out
+    /// before they are cut: a token echoed whole, one past the message's
+    /// 200 characters, one cut short by the store, and the secret.
+    /// Mutation: `refused` reading the body as it came.
+    #[test]
+    fn a_stores_echo_of_a_secret_is_taken_out() {
+        let a = Address::parse("s3://bucket/p").unwrap();
+        let token = format!("TOKEN-MARKER{}", "t".repeat(600));
+        let local = Some("http://127.0.0.1:9000");
+        let b = Bucket::with(&a, local, None, creds(Some(&token))).unwrap();
+        let c = Call::new(Kind::Put, "PUT", Some("p/k"));
+        for message in [
+            format!("refused: x-amz-security-token: {token} | host: 127.0.0.1"),
+            format!("{} x-amz-security-token: {token}", "w".repeat(180)),
+            format!("signed with SECRET-MARKER, {}...", &token[..40]),
+        ] {
+            let body =
+                format!("<Error><Code>InvalidRequest</Code><Message>{message}</Message></Error>");
+            let answer = Answer {
+                head: answer::Head {
+                    status: 400,
+                    ..answer::Head::default()
+                },
+                body: body.into_bytes(),
+            };
+            let e = b.refused(&c, &answer).to_string();
+            assert!(e.contains("400 InvalidRequest"), "{e}");
+            for marker in ["TOKEN-MARK", "SECRET-MARK", "tttt"] {
+                assert!(!e.contains(marker), "{e}");
+            }
+        }
+        // Nothing of a secret, nothing copied.
+        let plain = b"<Error><Code>SlowDown</Code></Error>";
+        assert!(matches!(
+            scrubbed(plain, [&b"TOKEN-MARKER"[..]].into_iter()),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     #[test]

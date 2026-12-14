@@ -9,7 +9,7 @@ The invariants were written as one sequence, and "above" and "below" in them ref
 - [crates.md](crates.md) -- zero dependencies, limits that error rather than truncate -- how deep a value read off the bytes nests, a SQLite file's lengths -- the build profiles, where the binaries' bytes went since v0.1.12, what each shipped artifact is stripped by and its symbols, the release's Linux and Mac binaries and archives and its Windows zips rebuilt as the same bytes, on two runners at every release, and the pinned toolchain
 - [storage.md](storage.md) -- the mapped file, the handover of writes to it, a block's spills, compaction, the file format and the bytes a row a fixed corpus is pinned to
 - [engine.md](engine.md) -- the single writer, a block's documents built beside the readers, long reads pinned, a block as one record, and the model every write and index is held to
-- [durability.md](durability.md) -- a storage error stopping writes, buffered writes written behind the lock, the sync log, a node's tenants each synced on a thread of its own, the power cuts that hold it on Linux -- `--sync always`, `--sync 250`'s window and a node with its standby -- and the one shutdown
+- [durability.md](durability.md) -- a storage error stopping writes, buffered writes written behind the lock, the sync log, a node's tenants each synced on a thread of its own, the power cuts that hold it on Linux -- `--sync always`, `--sync 250`'s window and a node with its standby -- and the one shutdown, and a server whose home is a bucket answering only under its generation's lease
 - [replication.md](replication.md) -- replication, a node's tenants archived over one stream, the server's own archive, `/_changes`, `Fennec-After`, sealed archives and `--follow`
 - [tenants.md](tenants.md) -- scaling out by tenant, the router's directory, moves, failovers and leases, and replicas tried again
 - [regions.md](regions.md) -- regions and zones, a region's own directory, and the global entry
@@ -230,3 +230,4 @@ A proposal holds no invariant until it is built, and is listed apart:
 180. [`--cfg fennec_sim` never reaches a release](simulation.md#the-cfg-never-reaches-a-release) (added after the move, under *Simulation*)
 181. [Every run ends healed and settled](simulation.md#every-run-ends-healed-and-settled) (added after the move, under *Simulation*)
 182. [A sync's event or action kind is drawn in the simulator](simulation.md#the-sync-subject) (added after the move, under *The native library and sync*)
+183. [A server whose home is a bucket answers only under its generation's lease, and past it only a marked read](durability.md#a-server-whose-home-is-a-bucket) (added after the move, under *Replication and archives*)

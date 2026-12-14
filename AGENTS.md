@@ -160,8 +160,9 @@ renames one into its place, holds `<file>.lock` (`fennec_abi::lock`; a
 database), refused while another does, a symbolic link resolved to its
 file for the lock and every rename (`fs::resolved`); `--read-only` and
 `fennec types` take none, and `backup` or `restore` replaces a file only
-with `--force`. The design file names every holder and what escapes the
-lock.
+with `--force`. Across machines a file whose home is a bucket is held by
+its line's generation lease beside it (`bucket_home`). The design file
+names every holder and what escapes the lock.
 
 **[Every write is a block, and a block is one record.](docs/design/engine.md#blocks)**
 `commit` appends it whole and only then notes it, so a crash, a replica
@@ -468,6 +469,7 @@ Covers `crates/fennec-server/`; its archive's rule binds fennec-http's `serve_se
 
 *Replication and archives*
 - The server archives itself over a socket pair, the stream a replica gets.
+- A server whose home is a bucket answers only under its generation's lease, and past it only a marked read.
 
 *Integrations and deploy*
 - Started as root, a server becomes its user before it touches a file.

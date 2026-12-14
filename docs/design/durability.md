@@ -1297,3 +1297,243 @@ token to an exit 2 before the file is made; and
 `tests/follow.rs` (against PostgreSQL) a held port to no slot or
 publication made, and a mirror that cannot go on to an exit 1 through the
 shutdown.
+
+## A server whose home is a bucket
+
+**What must hold.** A server started with `--archive-to s3://<bucket>/<prefix>`
+answers a write, or a read not marked `Fennec-Read: replica`, only while it
+holds its generation of the line in the bucket under a lease, and only while
+the bucket is within the lag bound of the writes it answered; past the
+lease it answers only a marked read, from its file. Two containers started
+from one bucket share no `<file>.lock`, so the lease is the single-writer
+rule across machines: [replication.md](replication.md#an-archive-in-a-bucket)
+holds the line's own protocol (generations claimed with create-only keys, a
+lease renewed by numbered slots, a candidate waiting 1.1 leases), this
+section what the server does with it (`crates/fennec-server/src/bucket_home.rs`).
+
+**The start** runs under `<file>.lock` and before the file opens, in the
+order of the S3 archive design's section 4.4:
+
+1. the store probed (`Bucket::probe`: a second create-only PUT of one key
+   answered 412), a store that writes over a key whatever `If-None-Match`
+   says refused (2) before anything of the line is read or made;
+2. `fennec-line` read or made, and the fence started (`Fence::start`), with
+   a client of its own whose patience is one renewal: a slot that cannot be
+   had is tried at the next, and the fence's thread never waits out the two
+   minutes a data object's put may take;
+3. where the file is missing and `--restore-from` names the same line, the
+   line restored as it stands, **as a reader, before any want**
+   (`Archive::restore_begun`): a live holder goes on taking writes
+   meanwhile;
+4. the holder asked (`Fence::ask`, `gen/<g>.want`), and waited for -- a
+   line every 10 s -- until the fence holds the next generation, handed
+   over or its holder silent 1.1 leases;
+5. the restore caught up to the line's end as the claim read it: the
+   segments put since fetched and applied (`Archive::restore_on`), the file
+   put in its place (`Restoring::finish`, which forks its history). A file
+   that was there is held to that end after the open, which reads it anyway
+   (`Held::check`): at it or past it on the line's history goes on, behind
+   it or on another history is refused (2). A refusal after the claim ends
+   the generation at the line's end, so the next start claims at once;
+6. after the open, the engine's fence installed before anything can write
+   (`Database::set_fence` with `Gate::writes`), refusing every write until
+   the generation's `.start` is put -- the fence opens at the claim, before
+   `.start` (B's nit 6), so the gate's own `begun` holds writes until then;
+7. once the database is shared and before the sweeper or the scheduler
+   runs, `.start` put at the line's end with its latest time and the file's
+   history (`LineWriter::begin`), the file put as the line's first image
+   where the line holds none (`LineWriter::imaged`), and the threads begun:
+   `fennec-archive` reads the server's own stream (`replication::serve_self`
+   over C's loopback pair) into batches, `fennec-archive-put` puts them as
+   segments every `--archive-every` and rolls them up every ten minutes,
+   `fennec-archive-image` takes an image on a pair of its own once the
+   writes since the last outweigh it or `--archive-image-every` passed, and
+   `fennec-home` notes the lag, answers a want and takes the line back.
+
+While it waits, a candidate does not listen: both listeners bind after the
+open, which comes after the claim. A port that cannot be had after the claim
+ends the generation (`Held::give_up`).
+
+**The gate** (`Gate`, `fennec_http::Home`) reads three answers off the
+fence: `writes` (the lease and the lag bound hold, no want closed it, and
+`.start` is put), `reads` (the lease holds and no want closed it) and
+`answers` (the lease and the lag bound hold: a want's closing is no reason
+to refuse the answer of a write that landed before it, since the handover
+puts every such write). The engine asks `writes` as a block lands, so a
+write by any path -- a statement, a scheduled one, a hook, the mirror -- is
+refused past the fence's end with `Error::ReadOnly`. `handle_home`, beside
+`answered_under_lease` in `fennec-http/src/lib.rs`, asks `reads` as an
+unmarked request is let in (503 with `Retry-After` past the lease), runs a
+request read-only and to come back while `writes` refuses (a write's 403
+turned into 503, the reads beside it answered), and asks again as the answer
+goes out (`answered_at_home`): a write that landed and is answered past
+`answers` is 500 with `"outcome": "unknown"` and the change it landed at,
+as a tenant's is under a router's lease (`unknown_outcome` is
+`outcome_unknown`'s body, its words given); an unmarked read answered past
+`reads` is 503. A marked request runs as it is, its answer asked only where
+it replays a kept write. An answer that goes out after a wait is asked
+again then: a write held by `Fennec-Wait` (`held_answered`, at its wait's
+end and at a shutdown's -- its run wrote nothing, so its answer is a read,
+asked of `reads`), and a `/_changes` page that waited for writes. The paths
+that do not go through `handle` ask `refused_at_home`: a subscription as it
+opens and at the top of each turn after (`sse::serve`), ending with an
+`error` event, and `/_changes` past its token and again as its page goes
+out (a consumer's commit aside: a write, which the engine's fence holds).
+`/_ready` answers `reads`, with the state and the generation.
+
+*Found in review:* the first version asked a held write only as each run
+was let in and answered, and a stream only as it was seeded again. A held
+claim let in before a handover was answered `200 {"affected":0}` 20 s on,
+while the new holder held a row it matched, and a stream opened under the
+lease stayed open past a handover with keep-alives alone, the old instance
+staying up in the lost state. A stream turns at a write, a row's time or a
+keep-alive's wait (`--http-keepalive`, 20 s), so it ends within one of
+those past the lease: no write of another generation ever reaches it, so
+nothing is sent meanwhile but keep-alives. Waking it at the lease's end
+was weighed and left: a lapse is a known time, but a handover's close is
+not, and a wake would need the home to reach every stream's hub. *Costs*
+nothing without a bucket: `held_answered` is cold and asks an `Option`;
+`/_changes` asks `refused_at_home` once more, an `Option`'s look; a
+stream's turn the same look.
+
+**The handover** -- on a want, and in the one shutdown -- closes the gate,
+flushes the database so its stream sends its last writes, waits for the
+bucket to hold them (the shutdown at most 4 s from its start, within Cloud
+Run's 10 s between `SIGTERM` and `SIGKILL`), stops the segments' thread
+(the shutdown alone), and only then puts the generation's `.end` at the
+change the bucket holds. An `.end` put while a segment's put is still on its
+way would end the generation before a segment of it, which a reader of a
+generation no later one bounded would then take past its end: so a
+shutdown whose segments' thread is still putting puts no `.end` and leaves
+the lease to lapse (33 s for the next start), as the design's section 4.4
+has it. The segments' thread is idle while the bucket is behind where an
+image of writes that outran it is uploading on the receiving thread: the
+stop then ends the generation at the change the bucket holds and logs it
+with the database's (`a_stop_with_the_bucket_behind_ends_at_what_it_holds`;
+the first version of the user's page said such a stop left its lease to
+lapse). After a handover the fence watches for the next claim; where none
+comes within 1.1 leases it claims the next generation itself (`How::TookBack`),
+and `fennec-home` puts its `.start` at the line's end -- refused unless the
+bucket holds this server's writes exactly through it -- and opens the gate.
+A server that lost the line says how many of its writes the bucket does
+not hold and stays closed: it does not exit, since under a platform that
+restarts what exits a restart would ask for the line back.
+
+**Where the code departs from the design.** The design is the brief; the
+code wins where they differ, and says so here:
+
+- *An end at what the bucket holds.* A shutdown whose bucket caught up to
+  less than the database's change puts its `.end` at what the bucket holds
+  (once the segments' thread has stopped), not nothing: the writes past it
+  are lost to a new container either way, and the same disk's next start
+  ships them under the next generation either way, but the next start does
+  not wait out a lease.
+- *`--restore-from` alone opens a file that is there.* The design's table
+  of 2.4 is the start that claims; without `--archive-to`, or naming another
+  line, `--restore-from` restores only where the file is missing, and
+  claims nothing (a staging copy, whose history forks).
+- *A missing file with `--archive-to s3://` alone* and a line holding writes
+  is refused (2), naming `--restore-from`: downloading a database is the
+  user's word, and an empty file would be refused as behind the line.
+- *The check of a file that was there* is read from the opened database,
+  after the open, not before it: the open reads the file anyway, and a
+  second open of a large file doubled the start.
+- *The status* is `/_ready`'s body (`state`, `generation`) and the
+  `fennec_archive_*` families of `/_metrics`; `/_replication/status` exists
+  only with a replication token, which a home in a bucket does not need.
+- *A put that failed* keeps its segment's bytes in the writer
+  (`LineWriter::flush`); the stream is cut and asked again from what the
+  bucket holds once it is put, rather than a batch cut at a record, which
+  would take a reader of records' lengths the server does not link.
+- *Writes faster than the bucket takes them.* The stream backs up behind
+  one put's worth waiting (16 MiB), and past the file's ring
+  (`--replication-buffer`, 64 MiB) it is sent the database whole: put as an
+  image past the bucket's end and the writer moved to it
+  (`LineWriter::imaged`), the writes between left to the image, as a
+  directory archive leaves a gap. The first version took that image for a
+  stream starting in the wrong place and stopped the server: a bulk load of
+  180 MB into the stand-in at 17 MB/s did it in three seconds. Each stream
+  is asked from the writer's place with what waited dropped, under the
+  writer's lock, so a stream sent again never lands a write twice.
+- *A file the start restored* is not held to the newest generation's
+  history: a restore takes the image's lineage (a directory archive's
+  restore takes no `history` file either), and a generation begun on a
+  restored file's fork is not on it. The check is for a file that was
+  there; the recipe's third start against SeaweedFS was refused before.
+
+**Rejected.**
+
+- *A hidden variable for shorter timings in tests.* The lease's timings are
+  constants, a frozen surface the day they ship (the design's 1.2); a
+  variable a test sets is one a user finds. `tests/bucket_home.rs` runs the
+  server's own timings, each test waiting for an event, the slowest
+  (a lease waited out) about 40 s, in parallel.
+- *The data and the fence on one client.* A renewal behind a data object's
+  two minutes of retries left the want unanswered and a shutdown's `.end`
+  waiting past its deadline.
+- *The answer's re-check by `writes`.* A want closes `writes`, and a write
+  that landed before the want was answered 500 though the handover puts it.
+
+**Nothing on the write path without a bucket** (the design's 7.3): no fence
+is installed, so `Database::fenced` returns at its first `if let`; no thread,
+pair or feed is made; `Config::home` is `None`, so a request pays one look
+at an `Option` in the dispatch (`(None, None)` of `(tenant, home)`), and the
+health check's path is split once for both `/_health` and `/_ready`.
+
+**Tests**, each failing under the mutation named: `tests/bucket_home.rs`
+(`restore_after_kill`: segments never put; `handover_loses_nothing`: the end
+put before the last segment, and a restored file held to the newest
+generation's history (its third server, restored from the second);
+`writes_outrunning_the_bucket_go_as_an_image`: the stream's image refused; `lost_line_refuses_reads`: unmarked reads
+answered whatever the lease; `holder_cut_off_stops_writing`: the lease's end
+held by neither writes nor reads; `lag_closes_the_fence`: the lag bound
+ignored; `an_image_uploading_holds_no_segment`: the image taken under the
+segments' writer; `handed_over_takes_back`: the line never taken back;
+`store_ignoring_if_none_match_is_refused`: the probe left out;
+`secrets_stay_out_of_logs`: a store's error body logged whole;
+`past_a_handover_held_writes_and_streams_are_refused`: a held answer sent
+as its run left it, a `/_changes` page asked only as it was let in, and a
+stream asking the home only as it is seeded again; `a_stop_with_the_bucket_behind_ends_at_what_it_holds`: no end put
+where the bucket is behind;
+`bucket_flags_are_refused_where_they_cannot_hold`: `--s3-endpoint` taken
+alone), and `fennec-http`'s `a_bucket_homes_answers_are_asked_again` (the
+answer's re-check left out).
+
+**Measured.** The perf gate (`tools/perf_gate.py run --base origin/main
+--runs 5` in `rust:1.100.0-alpine` under callgrind, 13 December 2026):
+every workload within ±0.02% of instructions an op (`core-group` +0.02%,
+`core-near` -0.02%, the HTTP writes `http-put`, `http-patch`,
+`http-put-keyed` +0.00%), heap bytes an op +0.00% throughout, every index's
+memory +0.00%. The bytes (aarch64-apple-darwin, the release profile, a
+symbol diff of unstripped builds, origin/main at 87770a14 against this
+change): the stripped server grows by 281 920 bytes, 7 406 128 to
+7 688 048; of `__text`'s +225 600, this module 49 KB, `main`'s flags and
+start 9 KB, the S3 client (`fennec-bucket`) 32 KB, the line (`bucket_line`:
+its reader 23.5 KB, writer 9.5, fence 8.5, keys 6, records 4.5) 52 KB, the
+restore's split 7 KB, the HTTP layer's gate, `/_ready` and metrics 9 KB,
+and the generic code of `std`, `core` and `alloc` they instantiate 48 KB;
+unwind tables, constants and strings the rest. CI's build job measures the
+x86_64 musl release server at 9 132 880 bytes against main's 8 751 952.
+
+A durable write's answer (`rust:1.100.0-alpine`, `--cpus=3`, release,
+`--sync always`, one client over keep-alive, 5 000 inserts after 500, five
+rounds with the sides alternated, the container's load 2.8-3.1): plain p50
+155.5-158.2 µs and p99 199.6-215.0; archived into a directory
+(`--archive-to <dir>`) p50 175.0-177.0 and p99 213.0-234.2; homed in the
+stand-in bucket p50 174.0-181.2 and p99 212.9-309.2. A home in a bucket
+costs what the server's own archive costs -- its stream woken by each write
+-- and the fence nothing that shows beside it; an earlier run on the commit
+before the receive's fix read the same (plain 144-161, directory 171-172,
+bucket 170-172 µs at p50).
+
+The restore's replay, the part the design's 5.1 left unmeasured: `fennec
+restore` of a directory archive whose image is the empty database, every
+write in its segments, three runs each in the same container: 200 000 rows
+in 400 blocks of 500 (182.4 MB of segments) in 0.687-0.773 s, 236-265 MB/s;
+30 000 one-row inserts (1.67 MB) in 0.059-0.060 s, 500 000 records a second,
+28 MB/s. A restore from the stand-in bucket of the bulk database, whose
+writes outran the bucket and went as one image, took 183.2 MB in 1.1 s; of
+the one-row database (an image at change 25 503 and the 4 498 writes after
+it), 1.3 MB in 0.1 s. Replay is then not the part that bounds a start: at
+these rates a gigabyte of writes after the image replays in 4-36 s, below
+the link's time to fetch it.
