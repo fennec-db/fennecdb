@@ -1,5 +1,5 @@
 # The engine held to its model far longer than a pull request holds it
-# (crates/fennec-core/tests/model.rs; docs/design/engine.md, "The model"):
+# (crates/fennec-core/tests/model/; docs/design/engine.md, "The model"):
 # `make test` runs 200 seeds of 1 000 steps in each build; this runs 1 000
 # seeds of 100 000 steps, in the build with every index and in the one
 # without them, 125 seeds a job. Each run takes seeds no run took before --
