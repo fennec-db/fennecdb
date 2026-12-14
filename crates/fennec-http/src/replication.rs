@@ -484,6 +484,12 @@ pub mod sim {
     pub fn stopped(feed: &Feed, key: u64) {
         feed.stopped(key);
     }
+
+    /// How long a copy waits on its stream, every message before read, for
+    /// a keep-alive to set its clocks side by side ([`super::UNQUEUED`]):
+    /// a simulation holds a copy's lag to the delay of the latest message
+    /// its floor sampled, a hello or a keep-alive waited this long for.
+    pub const UNQUEUED: std::time::Duration = super::UNQUEUED;
 }
 
 // --------------------------------------------------------------------- feed
@@ -4215,7 +4221,12 @@ impl Lag {
         if durable <= held {
             (self.current, self.guessed) = (stamp, false);
         } else {
-            if image || self.current == 0 {
+            // A hello before the latest stamp taken: the primary's clock
+            // went back since. Kept, that stamp was the copy's `current`
+            // through the `max`es after it until the clock passed it again
+            // -- a step back of 88 minutes read a copy 9 s behind as 0, at
+            // every reconnect behind, for as long (fennec-sim's R-step-3).
+            if image || self.current == 0 || stamp < self.current {
                 (self.current, self.guessed) = (stamp, true);
             }
             self.owed = Some((durable, stamp));
@@ -4252,13 +4263,19 @@ impl Lag {
             if waited >= UNQUEUED {
                 self.side_by_side(at, stamp);
             }
-            self.current = match self.guessed {
-                true => stamp,
-                false => self.current.max(stamp),
-            };
+            // Every stamp taken before it is at or before it -- a write's
+            // read as it was appended, before the keep-alive read its clock
+            // and then its disk -- but where the primary's clock went back:
+            // then a `max` held the stamp before the step as `current` for
+            // as long as the step, and the step is followed here.
+            self.current = stamp;
             self.guessed = false;
             self.owed = None;
         } else {
+            // Short of the disk after the clock went back, as a hello is.
+            if stamp < self.current {
+                (self.current, self.guessed) = (stamp, true);
+            }
             self.owed = Some((durable, stamp));
         }
         self.read = self.age(at);
@@ -7315,6 +7332,42 @@ mod tests {
         (t, seq) = (t + 500, seq + 1);
         lag.wrote(c(t + ACROSS), back(t), seq);
         near(&lag, c(t + ACROSS), 0, "a write after the last reconnect");
+    }
+
+    /// A step back is followed at the second reconnect where the copy is
+    /// behind at each, as where it is current: written every 500 ms, each
+    /// write read 3 s late, the primary's clock stepped back ten minutes,
+    /// the copy reads 3 s from the first write after its second reconnect.
+    /// The stamp from before the step, kept as `current` by the `max`es
+    /// after it, had the copy read 0 until the clock passed it again, ten
+    /// minutes on -- 88 in fennec-sim's follow seed 165, a copy 1.6 s behind
+    /// -- however often it connected; a hello or keep-alive stamped before
+    /// it now says the clock went back.
+    #[test]
+    fn a_clock_step_back_is_followed_at_reconnects_that_find_the_copy_behind() {
+        const LATE: u64 = 3_000;
+        let c = |t| c_clock(t, -7_000);
+        let back = |t: u64| match t >= 60_000 {
+            true => p_clock(t) - 600_000,
+            false => p_clock(t),
+        };
+        let mut lag = Lag::default();
+        lag.connected(c(ACROSS), back(0), c(ACROSS), 0, 0, false);
+        let (mut hellos, mut held) = ([120_000, 180_000, 240_000].iter().peekable(), 0);
+        for appended in (500..=300_000).step_by(500) {
+            let read = appended + LATE;
+            while let Some(&h) = hellos.next_if(|&&h| h + ACROSS < read) {
+                // The disk holds every write appended by the hello, the
+                // copy those it read before it.
+                let at = c(h + ACROSS);
+                lag.connected(at, back(h), at, h / 500, held, false);
+            }
+            held += 1;
+            lag.wrote(c(read), back(appended), held);
+            if appended > 180_000 {
+                near(&lag, c(read), LATE, "past the second reconnect behind");
+            }
+        }
     }
 
     /// An image's hello is read as it comes, so the copy reads the image's
