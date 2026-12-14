@@ -573,7 +573,18 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # The Mac entry in a merge group keeps its check's name, which the queue
+    # requires, on a Linux runner with every step skipped (MQ_SKIP): a job-level
+    # `if` cannot read the matrix, and a matrix entry left out would leave the
+    # required check unreported.
+    # A merge group runs no Mac: the account gets five macOS runners at once and
+    # a group asked for six, so on 14 December #871 left the queue five times,
+    # its Mac jobs never given a runner. A pull request runs them, and main's
+    # scheduled run twice a day; what two pull requests break together on a
+    # Mac alone is found there (the owner's choice, 14 December).
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'macos-latest' && 'ubuntu-latest' || matrix.os }}
+    env:
+      MQ_SKIP: ${{ github.event_name == 'merge_group' && matrix.os == 'macos-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -583,26 +594,30 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.MQ_SKIP != 'true'
 
       # The installer's --app path, which only a Mac runs: a stand-in DMG
       # served from localhost as a release's, installed into the Applications
       # folder of a home of its own and refused where it must be (the
       # packaging job runs the rest on Linux, desktop.yml the real DMG).
       - name: The installer's Mac app path
-        if: matrix.os == 'macos-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'macos-latest')
         run: sh site/test_install.sh
 
       # rust-toolchain.toml pins an exact release and asks for
       # wasm32-unknown-unknown; `rustup show` is what installs both before
       # the first cargo call.
       - name: Install the pinned toolchain
+        if: env.MQ_SKIP != 'true'
         run: rustup show
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.MQ_SKIP != 'true'
         with:
           node-version: '22'
 
       - id: cargo-cache
+        if: env.MQ_SKIP != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -621,6 +636,7 @@ jobs:
       # full one's files to, and back, and holds its `near` to the full
       # one's `near ... exact`.
       - name: Build WASM
+        if: env.MQ_SKIP != 'true'
         run: make wasm wasm-lite wasm-min
 
       # crates/fennec-core/CLAUDE.md, *The browser module*: the modules hold
@@ -632,6 +648,7 @@ jobs:
       # or moves one fails here), its test over small fixtures first
       # (docs/design/browser-module.md#the-modules-bytes-held).
       - name: The modules carry no str slice panic and no float formatting of the standard library
+        if: env.MQ_SKIP != 'true'
         run: |
           python3 tools/test_module_bytes.py
           python3 tools/module_bytes.py web/fennec.wasm web/fennec-lite.wasm web/fennec-min.wasm
@@ -640,6 +657,7 @@ jobs:
       # downloads holds no custom section -- no `name`, no `producers`, no
       # debug information -- as the profile's strip leaves it.
       - name: The shipped module holds no custom section
+        if: env.MQ_SKIP != 'true'
         run: python3 tools/strip_check.py web/fennec.wasm
 
       # site/build.py holds every size the docs quote against the module just
@@ -657,7 +675,7 @@ jobs:
       # index through the module and fails when a known query does not find
       # its page first (site/search.test.mjs).
       - name: Check the sizes the docs quote, and the site's search
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: |
           sudo apt-get install -y --no-install-recommends brotli
           npm install -g esbuild@0.28.2
@@ -676,12 +694,13 @@ jobs:
       # About a minute and a half, which is why it is here and not beside
       # the other long runs' self-tests in the clippy job's ten minutes.
       - name: A release's night on toys, and its plan
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: python3 tools/test_night_ab.py
 
       # Rust first, then the JS tests -- `cargo test` is also what builds the
       # fennec-server binary that the sync tests run against.
       - name: Test
+        if: env.MQ_SKIP != 'true'
         run: make test
 
       # fennec-server's OpenAPI document (`GET /_openapi.json`), as a file's
@@ -690,7 +709,7 @@ jobs:
       # and to its own `$ref`s, this to OpenAPI 3.1's schema. The test it
       # runs first is make test's, already built.
       - name: The OpenAPI document lints
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: make openapi-lint
 
       # docs/design/http.md#compatibility: the REST API only grows. The
@@ -702,7 +721,7 @@ jobs:
       # data (`--breaks-from`, a literal, never run): a break on purpose is
       # named there. Until main has a checker, its pass holds nothing.
       - name: The REST API only grows
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: |
           git fetch --no-tags --depth=1 origin main
           python3 tools/openapi_compat.py
@@ -724,7 +743,7 @@ jobs:
       # metrics' dumps are held to the binaries by `make test` above (each
       # binary's crate's tests/api_golden.rs, on Linux and macOS).
       - name: The C header, the JS types, the CLI and the metrics only grow
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: |
           git fetch --no-tags --depth=1 origin main
           make api-check BASE=FETCH_HEAD
@@ -737,13 +756,13 @@ jobs:
       # every required job on the merged result, fmt among them now
       # (docs/design/conventions.md: every job but two).
       - name: Each AGENTS.md is its CLAUDE.md, and no file is past its size
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: python3 tools/agents_md.py --check
 
       # The corpus tool's own tests (the fmt job's step), in a required
       # check beside the two steps whose reading and judging they hold.
       - name: tools/fennecql_corpus.py harvests, judges and lets through only what it must
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: python3 tools/test_fennecql_corpus.py
 
       # docs/design/fennecql.md#the-corpus: no text that parsed reads as
@@ -757,7 +776,7 @@ jobs:
       # 306 MB of it. A frozen corpus main holds, changed or removed, fails
       # it too. Not on a push: main against itself.
       - name: FennecQL reads every text as main reads it
-        if: matrix.os == 'ubuntu-latest' && github.event_name != 'push'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest' && github.event_name != 'push')
         env:
           FENNECQL_CORPUS_TARGET: ${{ runner.temp }}/fennecql-corpus
         run: |
@@ -769,7 +788,7 @@ jobs:
       # them: a named statement stored as its text under any release since
       # keeps its meaning. This tree's build is the step before's.
       - name: FennecQL reads every text a frozen corpus holds as its tag read it
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         env:
           FENNECQL_CORPUS_TARGET: ${{ runner.temp }}/fennecql-corpus
         run: make fennecql-corpus BASE=frozen
@@ -783,7 +802,7 @@ jobs:
       # test is named whole and its one pass asked for: renamed, a filter
       # matching nothing runs nothing and passes.
       - name: The lease is measured on the boot clock
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: |
           bin=$(cargo test --workspace --exclude fennec-bench --lib --bins --tests --no-run \
             --message-format=json \
@@ -799,7 +818,7 @@ jobs:
       # built again with it, the test named whole and its one pass asked
       # for: renamed, a filter matching nothing runs nothing and passes.
       - name: A test build's clock reaches every open tenant
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: |
           cargo test -p fennec-http --features test-clock --lib -- --exact \
             tenants::tests::a_tenant_busy_as_its_clock_shift_ends_takes_the_systems_clock_back \
@@ -811,7 +830,7 @@ jobs:
       # without it -- `cargo run`'s, the web tests' -- reads no such
       # variable. Built with the feature here, the test named whole.
       - name: A scheduler's failure ends the server with 1
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: |
           cargo test -p fennec-server --features test-clock --test all -- --exact \
             scheduled::a_scheduler_s_failure_ends_the_server_with_1 \
@@ -824,12 +843,13 @@ jobs:
       # database in the page, from the site it builds. About 50 s,
       # puppeteer-core and no browser download.
       - name: fennec studio end to end
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: CHROME_PATH="$(command -v google-chrome)" make studio-test
 
       # make test checks it too, but only where the module was built; here
       # it was, and a runner that skipped a scenario fails the job.
       - name: Both sync runners ran every scenario
+        if: env.MQ_SKIP != 'true'
         run: node integrations/sync-scenarios-check.mjs
 
       # docs/design/conventions.md#skips: under CI a suite that finds no
@@ -846,7 +866,7 @@ jobs:
       # one finds; the log left in target/skips/ is this run's, and nothing
       # reads it after.
       - name: With web/fennec.wasm gone the JS suites fail, and none skips
-        if: matrix.os == 'ubuntu-latest'
+        if: env.MQ_SKIP != 'true' && (matrix.os == 'ubuntu-latest')
         run: |
           log="$RUNNER_TEMP/js-without-the-module.log"
           mv web/fennec.wasm "$RUNNER_TEMP/fennec.wasm"
@@ -866,12 +886,12 @@ jobs:
           echo "without web/fennec.wasm: make test-js failed (exit $status), a suite naming the module, skipped 0"
 
       - name: Prune target/ to the crates from outside the workspace (main only)
-        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: env.MQ_SKIP != 'true' && (github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true')
         shell: bash
         run: sh tools/ci_prune_target.sh
 
       - name: Save the cache (main only)
-        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: env.MQ_SKIP != 'true' && (github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1028,7 +1048,12 @@ jobs:
   # skipped by `if:` reports success, so it can still be a required check.
   macos-x86_64:
     name: test (macos x86_64, Rosetta)
-    if: github.event_name != 'pull_request'
+    # A merge group runs no Mac: the account gets five macOS runners at once and
+    # a group asked for six, so on 14 December #871 left the queue five times,
+    # its Mac jobs never given a runner. A pull request runs them, and main's
+    # scheduled run twice a day; what two pull requests break together on a
+    # Mac alone is found there (the owner's choice, 14 December).
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -2245,6 +2270,12 @@ jobs:
   browsers-safari:
     name: browsers (safari)
     needs: browsers-module
+    # A merge group runs no Mac: the account gets five macOS runners at once and
+    # a group asked for six, so on 14 December #871 left the queue five times,
+    # its Mac jobs never given a runner. A pull request runs them, and main's
+    # scheduled run twice a day; what two pull requests break together on a
+    # Mac alone is found there (the owner's choice, 14 December).
+    if: github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 5
     permissions:
@@ -3160,6 +3191,12 @@ jobs:
   # the same calls before anything is published.
   symbols-macos:
     name: symbols (macOS)
+    # A merge group runs no Mac: the account gets five macOS runners at once and
+    # a group asked for six, so on 14 December #871 left the queue five times,
+    # its Mac jobs never given a runner. A pull request runs them, and main's
+    # scheduled run twice a day; what two pull requests break together on a
+    # Mac alone is found there (the owner's choice, 14 December).
+    if: github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -3730,6 +3767,12 @@ jobs:
   # in the job after both (flutter-plugin).
   mobile-apple:
     name: mobile (Swift, iOS, XCFramework)
+    # A merge group runs no Mac: the account gets five macOS runners at once and
+    # a group asked for six, so on 14 December #871 left the queue five times,
+    # its Mac jobs never given a runner. A pull request runs them, and main's
+    # scheduled run twice a day; what two pull requests break together on a
+    # Mac alone is found there (the owner's choice, 14 December).
+    if: github.event_name != 'merge_group'
     runs-on: macos-latest
     # About 13 minutes warm. A hung `swift test` held this runner for six
     # hours; the steps that run tests are bounded on their own as well.
@@ -3869,6 +3912,12 @@ jobs:
   flutter-plugin:
     name: mobile (the Flutter plugin as pub.dev gets it)
     needs: [mobile-android, mobile-apple]
+    # A merge group runs no Mac: the account gets five macOS runners at once and
+    # a group asked for six, so on 14 December #871 left the queue five times,
+    # its Mac jobs never given a runner. A pull request runs them, and main's
+    # scheduled run twice a day; what two pull requests break together on a
+    # Mac alone is found there (the owner's choice, 14 December).
+    if: github.event_name != 'merge_group'
     runs-on: macos-latest
     permissions:
       contents: read
