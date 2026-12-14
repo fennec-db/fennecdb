@@ -566,19 +566,6 @@ fn jobs(expr: &str) -> Vec<String> {
     out
 }
 
-/// Metrics a rule reads that no fennecdb process exports, and where each
-/// comes from instead.
-const FROM_ELSEWHERE: [(&str, &str); 1] = [(
-    // A run of the bucket sync that succeeded, into node_exporter's
-    // textfile collector.
-    "fennec_archive_sync_last_success_timestamp_seconds",
-    "../../deploy/bin/fennec-archive-sync",
-)];
-
-/// node_exporter's own metrics a rule reads, beside Prometheus's `up`:
-/// deploy/test/units.py scrapes a real node_exporter for them.
-const NODE_EXPORTER: [&str; 1] = ["node_textfile_scrape_error"];
-
 #[test]
 fn the_alert_rules_read_only_what_the_servers_expose() {
     let (exposed, text) = scrape();
@@ -608,12 +595,11 @@ fn the_alert_rules_read_only_what_the_servers_expose() {
     for (alert, expr) in &prometheus {
         let found = selectors(expr);
         // Prometheus's own `up` is what a process that answers nothing
-        // leaves to read.
+        // leaves to read; every other metric a rule reads is a fennecdb
+        // process's.
         assert!(
-            !found.is_empty()
-                || expr.contains("up{")
-                || NODE_EXPORTER.iter().any(|m| expr.contains(m)),
-            "{alert} reads neither a fennec_ metric, `up` nor node_exporter's: `{expr}`"
+            !found.is_empty() || expr.contains("up{"),
+            "{alert} reads neither a fennec_ metric nor `up`: `{expr}`"
         );
         for job in jobs(expr) {
             assert!(
@@ -622,15 +608,6 @@ fn the_alert_rules_read_only_what_the_servers_expose() {
             );
         }
         for (name, matchers) in found {
-            if let Some((_, source)) = FROM_ELSEWHERE.iter().find(|(m, _)| *m == name) {
-                let unit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(source);
-                assert!(
-                    std::fs::read_to_string(&unit).unwrap().contains(&name),
-                    "{alert} reads {name}, which {source} no longer writes"
-                );
-                read.insert(name);
-                continue;
-            }
             assert!(
                 exposed.contains_key(&name),
                 "{alert} reads {name}, which no server exposes: {:?}",
@@ -671,7 +648,6 @@ fn the_alert_rules_read_only_what_the_servers_expose() {
         "fennec_connections",
         "fennec_connections_refused_total",
         "fennec_router_connections_refused_total",
-        "fennec_archive_sync_last_success_timestamp_seconds",
     ] {
         assert!(read.contains(want), "no alert reads {want}");
     }

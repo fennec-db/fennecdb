@@ -79,9 +79,11 @@ fn the_flags_and_exit_codes_are_the_dump() {
     assert_eq!(
         flags("fennec archive"),
         [
+            "--archive-every",
             "--image-every",
             "--keep",
             "--key-file",
+            "--node-moved",
             "--s3-endpoint",
             "--tenants",
             "--tls-ca",

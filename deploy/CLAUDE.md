@@ -10,8 +10,12 @@ The regions' deploy kit's invariants -- the kit and its chaos drill -- for code 
 checks.](../docs/design/integrations.md#deploy)** Tokens go in env files or
 `LoadCredential=`, never on a command line, a role a user each; no
 `ProcSubset=pid`. The tunnel passes only tenant paths, never
-`_replication` (`deploy/test/ingress.py`); the bucket copy is `rclone
-copy`, never `sync`; a standby router's unit conflicts with its primary's,
+`_replication` (`deploy/test/ingress.py`); a node's archive is written
+into its bucket by `fennec archive --tenants` itself, the bucket's keys in
+an environment file, its images' scratch on the state directory's disk
+(`TMPDIR`), a refusal (exit 2) stopping the unit; a sync tool, where a
+store has no S3 API, is `rclone copy`, never `sync`; a standby router's
+unit conflicts with its primary's,
 promoted by `POST /_replication/promote` and the units switched at once;
 `tests/datadog.rs` holds the alerts to scrapes.
 

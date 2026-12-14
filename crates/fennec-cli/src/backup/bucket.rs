@@ -4,6 +4,13 @@
 //! `s3://<bucket>[/<prefix>]/<name>.fennec` wherever a backup's file is --
 //! one object, created once (docs/design/replication.md#an-archive-in-a-bucket).
 //!
+//! With `--tenants`, the prefix is a node's root
+//! (`fennec_archive::bucket_line::root`): `archive` follows every tenant of
+//! the node into it under one fence for the node
+//! (`fennec_archive::node_archive::bucket`), and `restore`, `verify` and
+//! `prune` take every tenant's line in it
+//! (docs/design/replication.md#a-nodes-tenants-in-a-bucket).
+//!
 //! The address, the endpoint, the region and the credentials are read with
 //! the line, before anything is fetched, made or locked ([`place`]); a
 //! store is asked whether it honours `If-None-Match: *` before anything is
@@ -14,8 +21,11 @@ use fennec_archive::archive::{Target, Verified};
 use fennec_archive::bucket_line::follow::{self, Archiving};
 use fennec_archive::bucket_line::names::{self, Name};
 use fennec_archive::bucket_line::read::{self, Selected, View};
-use fennec_archive::bucket_line::records::Kind;
+use fennec_archive::bucket_line::records::{Kind, LineKind};
+use fennec_archive::bucket_line::root::{self, Root, RootKey};
 use fennec_archive::bucket_line::{fence::Options, prune, Line, Timings};
+use fennec_archive::node_archive::bucket::{self as node_bucket, NodeArchiving};
+use fennec_archive::node_archive::Restoring;
 use fennec_archive::seal::Key;
 use fennec_bucket::Bucket;
 use fennec_http::objects::Objects;
@@ -111,13 +121,28 @@ fn options() -> Options {
     }
 }
 
+/// How an archiver of the shell's runs: `--image-every`, `--keep` and
+/// `--archive-every` (1 s unless given, as a server's), at a server's
+/// timings.
+fn archiving(every: Duration, keep: Option<Duration>, put_every: Duration) -> Archiving {
+    let o = options();
+    Archiving {
+        timings: Timings::SERVER,
+        put_every,
+        image_every: every,
+        keep,
+        host: o.host,
+        version: o.version,
+    }
+}
+
 /// `fennec archive <primary> s3://…`: the primary's stream into the line,
 /// as a standby generation, until interrupted.
 pub fn archive(
     p: &Place,
     key: Option<Key>,
     upstream: &Upstream,
-    (every, keep): (Duration, Option<Duration>),
+    (every, keep, put_every): (Duration, Option<Duration>, Duration),
     stop: &std::sync::atomic::AtomicBool,
 ) -> io::Result<()> {
     probed(p)?;
@@ -127,16 +152,220 @@ pub fn archive(
         upstream.url(),
         p.url
     );
-    let o = options();
-    let a = Archiving {
-        timings: Timings::SERVER,
-        put_every: Duration::from_secs(1),
-        image_every: every,
-        keep,
-        host: o.host,
-        version: o.version,
-    };
+    let a = archiving(every, keep, put_every);
     follow::follow(line, upstream, &a, stop, &|l| eprintln!("{l}"))
+}
+
+/// `fennec archive --tenants <node> s3://…`: every tenant of the node into
+/// the root at the prefix, a line each, as a standby generation of the
+/// root, until interrupted. Images that come on the stream wait in the
+/// system's temporary directory (`$TMPDIR`) for their puts. A root that
+/// followed another node is refused ([`node_bucket::NodeMoved`]) unless
+/// `moved` says the node now answers at this address.
+pub fn archive_tenants(
+    p: &Place,
+    key: Option<Key>,
+    upstream: &Upstream,
+    (every, keep, put_every, moved): (Duration, Option<Duration>, Duration, bool),
+    stop: &std::sync::atomic::AtomicBool,
+) -> io::Result<()> {
+    probed(p)?;
+    eprintln!(
+        "archiving every tenant of {} into the root {}; interrupt to stop",
+        upstream.url(),
+        p.url
+    );
+    let mut a = NodeArchiving::new(archiving(every, keep, put_every));
+    a.node_moved = moved;
+    node_bucket::follow(p.objects(), key, upstream, &a, stop, &|l| eprintln!("{l}"))
+}
+
+/// The node's root at `p`, refused where there is none.
+fn root_at(p: &Place, key: Option<Key>) -> io::Result<Root> {
+    Root::open(p.objects(), key)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "{}: no node's root there (no {}): `fennec archive --tenants` makes one",
+                p.url,
+                root::ROOT_LINE
+            ),
+        )
+    })
+}
+
+/// A directory of this run's own in the system's temporary one.
+fn temp_scratch(what: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "fennec-{what}-{}-{:016x}",
+        std::process::id(),
+        fennec_http::crypto::id_u64()
+    ))
+}
+
+/// `fennec verify --tenants s3://…`: every line of the root that began,
+/// each verified as one line is ([`root::verify_line`]), its objects
+/// fetched into the system's temporary directory.
+pub fn verify_tenants(p: &Place, key: Option<Key>) -> Code {
+    let tmp = temp_scratch("verify");
+    let checked = root_at(p, key).and_then(|r| root::verify_all(&r, &tmp));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let all = match checked {
+        Ok(all) => all,
+        Err(e) => {
+            eprintln!("fennec verify --tenants: {}: {e}", p.url);
+            return Code::Failed;
+        }
+    };
+    let iso = |t: u64| fennec_core::time::format_iso(t as i64);
+    let mut failed = 0;
+    for (label, v) in &all {
+        match v {
+            Ok(v) => println!(
+                "{label}: changes {} to {}, from {} to {}{}",
+                v.first,
+                v.last,
+                iso(v.from),
+                v.to.map_or("its last image".into(), iso),
+                match v.gaps.len() {
+                    0 => String::new(),
+                    n => format!(", {n} gaps"),
+                }
+            ),
+            Err(e) => {
+                eprintln!("{label}: {e}");
+                failed += 1;
+            }
+        }
+    }
+    let tenants: std::collections::BTreeSet<String> = all
+        .iter()
+        .map(|(l, _)| root::parse_label(l).map_or_else(|| l.clone(), |(t, _)| t))
+        .collect();
+    println!(
+        "{}: {} tenants in {} lines, {failed} failed",
+        p.url,
+        tenants.len(),
+        all.len()
+    );
+    match failed {
+        0 => Code::Ok,
+        _ => Code::Failed,
+    }
+}
+
+/// `fennec prune --tenants s3://… --keep`: every line of the root let go
+/// of as one line is, and the root's own slots of ended generations and
+/// its older manifests. Never a line's record, `fennec-line`, `.start`,
+/// claim or `began`.
+pub fn prune_tenants(p: &Place, key: Option<Key>, keep: Duration) -> Code {
+    let keep = u64::try_from(keep.as_millis()).unwrap_or(u64::MAX);
+    let pruned = match root_at(p, key).and_then(|r| root::prune_all(&r, keep, now_ms())) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("fennec prune --tenants: {}: {e}", p.url);
+            return Code::Failed;
+        }
+    };
+    let mut failed = 0;
+    for (label, n) in &pruned.lines {
+        match n {
+            Ok(n) => println!(
+                "{label}: let go of {} images, {} segments and rollups, {} slots and {} records",
+                n.images, n.writes, n.slots, n.records
+            ),
+            Err(e) => {
+                eprintln!("{label}: {e}");
+                failed += 1;
+            }
+        }
+    }
+    println!(
+        "{}: the root's {} slots and {} manifests let go of; {} lines, {failed} failed",
+        p.url,
+        pruned.root.slots,
+        pruned.manifests,
+        pruned.lines.len()
+    );
+    match failed {
+        0 => Code::Ok,
+        _ => Code::Failed,
+    }
+}
+
+/// `fennec restore --tenants s3://… <out-dir>`: every tenant the node held
+/// at `to` into `<out-dir>/<tenant>.fennec`, each from its line that began
+/// last by then, fetched into a directory beside `out` and removed after.
+pub fn restore_tenants(
+    p: &Place,
+    key: Option<Key>,
+    to: Target,
+    out: &Path,
+) -> io::Result<Vec<(String, Restoring)>> {
+    let root = root_at(p, key)?;
+    let scratch = scratch_beside(out);
+    let done = root::restore_all(&root, out, to, &scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    done
+}
+
+/// Where `line`, a tenant's line of a node's root, is not its tenant's
+/// newest: what a restore of it should know before it goes on -- a later
+/// line of the tenant began, so its end is the tenant as it stood before
+/// that. Read from the root at the line's parent prefix (`root_url`), the
+/// one listing of the tenant's records and a `began` a later line each;
+/// `None` where the line is no tenant's, its root is not there, or the
+/// root cannot be read: a courtesy, never a refusal.
+pub fn newer_line(
+    p: &Place,
+    root_url: &str,
+    endpoint: Option<&str>,
+    line: &Line,
+) -> Option<String> {
+    let LineKind::Tenant { tenant, node } = &line.record.kind else {
+        return None;
+    };
+    let label = p.url.trim_end_matches('/').rsplit('/').next()?;
+    let (named, n) = root::parse_label(label)?;
+    if &named != tenant {
+        return None;
+    }
+    let parent = place("verify", root_url, endpoint, true).ok()?;
+    let r = Root::open(parent.objects(), line.key().cloned()).ok()??;
+    if &r.id() != node {
+        return None;
+    }
+    let mut later = Vec::new();
+    r.objects
+        .list(&format!("{}{tenant}.", root::LINES), "", &mut |k, _| {
+            if let Some(RootKey::Record { tenant: t, n: m }) = RootKey::parse(k) {
+                if &t == tenant && m > n {
+                    later.push(m);
+                }
+            }
+            true
+        })
+        .ok()?;
+    let iso = |t: u64| fennec_core::time::format_iso(t as i64);
+    for m in later.into_iter().rev() {
+        let at = root::LineAt {
+            tenant: tenant.clone(),
+            n: m,
+            label: root::label(tenant, m),
+        };
+        if let Ok(Some(began)) = r.began(&at) {
+            return Some(format!(
+                "{}: tenant `{tenant}`'s line {n}; its line {m} ({}) began at {}, so this line's \
+                 end is the tenant as it stood before then -- `fennec verify --tenants {root_url}` \
+                 lists every line, and `fennec restore --tenants {root_url} <dir>` takes each \
+                 tenant's newest",
+                p.url,
+                at.label,
+                iso(began)
+            ));
+        }
+    }
+    None
 }
 
 /// `fennec backup <primary> s3://…`: one object where the address names
@@ -209,9 +438,26 @@ fn fetch_object(p: &Place, name: &str, out: &Path) -> io::Result<Fetched> {
     Ok(fetched)
 }
 
-pub fn restore_from(p: &Place, key: Option<&Key>, to: Target, out: &Path) -> io::Result<From> {
+pub fn restore_from(
+    p: &Place,
+    key: Option<&Key>,
+    to: Target,
+    out: &Path,
+    endpoint: Option<&str>,
+) -> io::Result<From> {
     let Some(name) = &p.object else {
         let line = line(p, key.cloned())?;
+        // A tenant's line that is not its newest is restored as asked,
+        // said first: a restore to a moment before the later line began
+        // wants this one.
+        if let LineKind::Tenant { .. } = line.record.kind {
+            let url = p.url.trim_end_matches('/');
+            if let Some((root_url, _)) = url.rsplit_once('/').filter(|(r, _)| *r != "s3:/") {
+                if let Some(note) = newer_line(p, root_url, endpoint, &line) {
+                    eprintln!("{note}");
+                }
+            }
+        }
         let sel = read::select(&line, &View::read(&line)?, to)?;
         if sel.image.is_none() {
             return Err(io::Error::other(format!(

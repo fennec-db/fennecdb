@@ -10,10 +10,9 @@ this page is the procedures, and the files beside it are the kit:
 | `systemd/fennec-node.service` | a tenant node, `fennec-server --dir --lease --sync always` |
 | `systemd/fennec-router.service`, `fennec-router-standby.service` | a region's router (`fennec-shard --region`) and its standby |
 | `systemd/fennec-global.service`, `fennec-global-standby.service` | the global router and its standby |
-| `systemd/fennec-archive@.service` | a node's archive, `fennec archive --tenants`, one instance a node |
-| `systemd/fennec-archive-sync@.service`, `.timer`, `bin/fennec-archive-sync` | that archive copied to a bucket by rclone, every five minutes |
+| `systemd/fennec-archive@.service` | a node's archive, `fennec archive --tenants` straight into a bucket, one instance a node, a standby beside it on another machine |
 | `systemd/cloudflared.service`, `cloudflared/config.yml` | the tunnel the global entry Worker reaches a router through |
-| `systemd/fennecdb.sysusers` | a user for each role: `fennec-node`, `fennec-router`, `fennec-archive`, `fennec-sync` |
+| `systemd/fennecdb.sysusers` | a user for each role: `fennec-node`, `fennec-router`, `fennec-archive` |
 | `env/*.env` | the environment files the units read: addresses, flags and tokens |
 | `alerts/fennecdb.rules.yml`, `alerts/grafana.yml` | alert rules, for Prometheus and for Grafana |
 | `drill/drill.py` | `make drill`: the failovers below, in Docker, timed |
@@ -38,7 +37,7 @@ to follow, held to the binaries by `make deploy-check` and `make drill`.
    fennec-router        -standby        fennec-router   -standby
         |  leases, places, fails over        |
    node eu-a (fra)   node eu-b (ams)     node us-a (iad)  node us-b (pdx)
-   archiver of each node, on another machine; its archive -> bucket
+   archiver of each node, on another machine, writing the bucket
 
    global router (one region) and its standby (another): every tenant's
    name and home region; each region's routers
@@ -58,8 +57,8 @@ to follow, held to the binaries by `make deploy-check` and `make drill`.
   home from the routers' answers and sends its requests there, and names
   the client to the routers (`Fennec-Client`, under the entry token).
 - **Archivers** keep every write of every tenant of a node, with the time it
-  was made, on a machine apart from the node's; rclone copies the archive to
-  a bucket.
+  was made, in a bucket, from a machine apart from the node's; a second
+  archiver of the node on another machine waits as a standby.
 
 ### The network
 
@@ -127,13 +126,13 @@ reads it as root before the process starts, so no service's user can read
 the file, and no token is on a command line (`ps` shows every process's
 arguments to every user). A process's environment, `/proc/<pid>/environ`,
 is readable by its own user's processes: each role is a user of its own
-(`fennec-node`, `fennec-router`, `fennec-archive`, `fennec-sync`), so a node
-cannot read a router's tokens, nor rclone the archiver's, where two roles
-share a machine. `make deploy-check` holds all of it, each user against
-every other role's processes. The archive's key and the tunnel's and
-rclone's credentials are files handed to their service alone with
-`LoadCredential=`; `env/archive-sync.env` holds no secret (the bucket's
-name) and is 0644.
+(`fennec-node`, `fennec-router`, `fennec-archive`), so a node cannot read a
+router's tokens, nor the archiver's bucket keys, where two roles share a
+machine. `make deploy-check` holds all of it, each user against every other
+role's processes. The archive's key and the tunnel's credentials are files
+handed to their service alone with `LoadCredential=`; the bucket's key pair
+is `env/archive-s3.env`'s, 0600 as every token's file (fennec reads
+`AWS_*` from the environment alone, never a flag).
 
 | Token | Variable | Held by | Reaches |
 | --- | --- | --- | --- |
@@ -163,8 +162,7 @@ or later for `LoadCredential=`'s `%d`):
 ```sh
 install -m 0755 fennec-server fennec-shard fennec /usr/local/bin/   # fennec-server and fennec from a release; fennec-shard built from its tag (no release publishes it yet)
 install -m 0644 systemd/fennecdb.sysusers /etc/sysusers.d/fennecdb.conf && systemd-sysusers
-install -m 0644 systemd/*.service systemd/*.timer /etc/systemd/system/
-install -D -m 0755 bin/fennec-archive-sync /usr/local/libexec/fennecdb/fennec-archive-sync   # an archiver's machine
+install -m 0644 systemd/*.service /etc/systemd/system/
 install -d -m 0755 /etc/fennecdb
 install -D -m 0644 RUNBOOK.md /usr/local/share/doc/fennecdb/RUNBOOK.md
 systemctl daemon-reload
@@ -348,12 +346,11 @@ token; `g1` the global router's private address.
    npx wrangler deploy --config entry/wrangler.jsonc
    ```
 7. **The archivers**, `fennec-archive@<node>` for each node on a machine
-   apart from it, and `fennec-archive-sync@<node>.timer` (Archives and
-   restores, below).
+   apart from it, and its standby on a second (Archives and restores,
+   below).
 8. **Monitoring**: Prometheus or Grafana with `alerts/`, scraping every
-   node and router, and node_exporter on each archiver's machine with its
-   textfile collector (`alerts/fennecdb.rules.yml` has the scrape config;
-   its job names are the rules').
+   node and router (`alerts/fennecdb.rules.yml` has the scrape config; its
+   job names are the rules').
 
 A first tenant, made through the global router and written through the
 entry:
@@ -1138,119 +1135,114 @@ notes before each upgrade.
 
 ## Archives and restores
 
-Each node is archived by `fennec-archive@<node>` on another machine: one
-connection for all its tenants, an hourly image of each, a week kept
-(`--image-every 1h --keep 7d`), sealed with the key in
+Each node is archived by `fennec-archive@<node>` on another machine, straight
+into a bucket: the node's root at `s3://$FENNEC_ARCHIVE_BUCKET/<node>`, a line
+a tenant, one connection to the node for all its tenants, an hourly image of
+each, a week kept (`--image-every 1h --keep 7d`), sealed with the key in
 `/etc/fennecdb/archive.key` (`fennec key` writes one; keep a copy apart from
-the archive -- without it nothing restores). A replica's copy is archived
-as a primary is, its writes the primary's and numbered alike, so every
-tenant is in two archives: its primary's node's and its replica's. A write
-is in the archive once its node's stream has sent it -- under load the
-stream may be behind its node (Known gaps) -- and in the bucket after the
-next `fennec-archive-sync` run that succeeds: the timer starts one every
-five minutes, so a write is there five minutes and a run's length after
-the archive took it, while runs succeed. The archiver makes each file 0600
-whatever its `UMask`, as fennecdb makes every file, so each run first gives
-the archiver's group read of the archive, as root (the unit's
-`ExecStartPre=`), and copies what that group may then read: a segment or
-image made after that step waits for the next run, five minutes on. A
-directory there before the run that the group still cannot read fails the
-run ("... older than this run are not readable ...: did the unit's
-ExecStartPre= chmod run?"): the step never reached it, and a copy around
-it would leave that tenant out of the bucket while every run succeeded.
-One that fails is retried at the
-next tick, and `FennecArchiveSyncStale` fires once no run has succeeded for
-half an hour. Each success is written into node_exporter's textfile
-collector, `/var/lib/prometheus/node-exporter`, which the `fennec-sync` user
-must be able to write (`setfacl -m u:fennec-sync:rwx` on it), as a file
-node_exporter's own user reads (0644): written 0600 it read nothing, and an
-absent series fires no alert, so `FennecTextfileUnread` says when
-node_exporter cannot read a file there and `FennecArchiveSyncUnreported`
-when no success has been read anywhere for an hour; `make deploy-check`
-scrapes a real node_exporter for it. A node taken out of service leaves
-its file, and `FennecArchiveSyncStale` would fire for it for good: remove
-`fennec-archive-sync-<node>.prom` with its timer.
+the bucket -- without it nothing restores). A replica's copy is archived as a
+primary is, its writes the primary's and numbered alike, so every tenant is
+in two roots: its primary's node's and its replica's. A write is in the
+bucket about a second after its node's stream sent it (`--archive-every
+1s`, the default; under load the stream may be behind its node, Known gaps),
+and the archiver's journal says every 10 s the writes it took and the age of
+the oldest not yet in the bucket.
 
-**The bucket keeps what the archive lets go of.** The sync is `rclone
-copy`, never `sync`: it adds and replaces files and deletes none. An
-archive lost with its disk, or `--keep` pruning a week back, cannot take
-the bucket's copy with it. So the bucket needs a lifecycle rule of its own
-(S3 and R2 both have them) expiring objects a day past the archive's
-`--keep`: eight days for `--keep 7d`. A restore from the bucket to a
-moment older than the archive's own oldest image needs the files `--keep`
-let go of, which the bucket still holds until that rule expires them.
+The bucket, its store and its key pair are `/etc/fennecdb/archive-s3.env`,
+0600 and root's (`env/archive-s3.env`): `FENNEC_ARCHIVE_BUCKET` the bucket
+and the region's prefix, `AWS_ENDPOINT_URL_S3` the store (R2's account
+endpoint; left out for AWS, with `AWS_REGION`), `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` a key that may put, get, list and delete in that
+bucket alone. The store must honour `If-None-Match: *`: the archiver probes
+it at its start and refuses one that does not. Every write is a new object,
+never one written over, and `--keep` deletes what no restore within the week
+needs: the bucket needs no lifecycle rule of its own.
 
-But a copy replaces files, and an archive's `history`, `began` and
-`presence` are rewritten in place, so a copy from the wrong archive writes
-over the bucket's. Three things keep it:
-
-- **A first copy from a new disk is refused** where the bucket holds a file
-  of the node's archive the disk does not (`bin/fennec-archive-sync`: it
-  knows the archive it last copied from by its directory's filesystem and
-  inode). A machine rebuilt or a disk replaced starts a new archive at
-  once, and the timer's first run, five minutes on, would have written over
-  the bucket before anyone looked; refused, `FennecArchiveSyncStale` fires
-  and the bucket is as it was (`make deploy-check` holds both, and the way
-  back below).
-- **A bucket that keeps what is written over**: versioning, with a rule
-  expiring versions no longer current after a week, or Object Lock in
-  governance mode for the same week. Every version of an open segment is
-  kept with it -- the cost below, again, for that week.
-- **A key that may write and not delete** (S3's `s3:PutObject`,
-  `s3:GetObject`, `s3:ListBucket` without `s3:DeleteObject*`; an R2 token
-  scoped to the bucket, with versioning doing the rest), so a mistake on
-  the machine, or someone holding its key, cannot empty the bucket.
-
-**What the copy costs.** Each run lists the node's archive in the bucket
-(`--fast-list`: a request a thousand names) and uploads, whole, every file
-whose size or time changed: each tenant written since the last run uploads
-its open segment again -- an hour of its writes at most, since each hourly
-image starts a new one -- and an image an hour while it writes. A tenant
-writing W an hour so uploads about 6.5 W an hour (twelve uploads of a
-segment growing through the hour), in thirteen PUTs. A thousand tenants
-all writing, the bucket keeping eight days of their hourly images and
-segments: about 13 000 PUTs and 5 000 list requests an hour, some 13
-million a month, which S3 and R2 bill per million (about $5 and $4.50 at
-the time of writing, R2 counting the lists among them); uploads cost no
-bandwidth on either, and R2 no egress for a restore. With versioning,
-every upload of an open segment is also a version kept for the week:
-about 6.5 W of storage an hour for each tenant writing W.
-
-rclone refuses by default a file that grows while it reads it, and a
-segment is appended to for as long as its tenant writes: the sync passes
-`--local-no-check-updated`, so a busy tenant's newest segment is copied as
-it stood, a cut-short segment a restore reads to its last whole record, and
-copied again whole at the next run. `make deploy-check` runs real rclone
-against a tenant written as fast as it takes rows, three runs, and verifies
-the bucket's copy as an archive; without the flag every run failed.
-
-**The archiver's disk replaced**, or its machine rebuilt: the archiver
-has begun a new archive and the sync refuses to copy it. Put the bucket's
-back in its place, and the archiver goes on in the same archive, which the
-next copy takes (`make deploy-check` runs these lines):
+**One archiver holds a node's root at a time.** Install the same unit and
+files on a second machine and enable it: it waits as a standby, asking
+nothing and not connecting to the node, and takes the root 33 s after the
+holder went silent, or at once after the holder stopped. Both name the node
+by the same address (`FENNEC_NODE_URL`, the same host and port): **a root
+follows one node**, and an archiver given another address than the one the
+root's last holder followed archives nothing, says both addresses in its
+journal and exits 2, which stops the unit rather than restarting it
+(`RestartPreventExitStatus=2`): another node's tenant of a name the root
+holds would be taken as that tenant's line going on. When the node itself
+answers at a new address -- a new machine given its disk, a new name or IP
+-- stop the node's archiver on every machine first, the one holding the
+root last: one left running follows the old address, and a standby takes
+the root the moment its holder stops, not refused, since its address is
+the root's. Then give each machine the new address, start one of them with
+`FENNEC_ARCHIVE_FLAGS=--node-moved` and keep the flag until that start's
+journal says `holding generation`: only then is the root the new
+address's. `told it moved` is said before it takes the root: a takeover
+failing after it, the flag cleared, restarts into the refusal. Then clear
+the flag and start the others, each its standby (`make deploy-check` runs
+these lines):
 
 ```sh
-systemctl stop fennec-archive@eu-a fennec-archive-sync@eu-a.timer
-rm -rf /var/lib/fennecdb/archive/eu-a      # the new archive: its writes come again from the node
-rclone copy r2:fennecdb-archive/eu/eu-a /var/lib/fennecdb/archive/eu-a --config /etc/fennecdb/rclone.conf
-chown -R fennec-archive:fennec-archive /var/lib/fennecdb/archive/eu-a
-chmod -R u=rwX,g=rX,o= /var/lib/fennecdb/archive/eu-a
-FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec verify --tenants /var/lib/fennecdb/archive/eu-a
-systemctl start fennec-archive@eu-a fennec-archive-sync@eu-a.timer
+# 1. On every machine archiving eu-a, last the one where this prints
+#    `holding generation` (the others print `waiting as a standby`):
+journalctl -u fennec-archive@eu-a -o cat | grep -E 'holding generation|waiting as a standby' | tail -1
+systemctl stop fennec-archive@eu-a
+sed -i 's|^FENNEC_NODE_URL=.*|FENNEC_NODE_URL=http://10.1.0.12:8081|' /etc/fennecdb/archive-eu-a.env
+# 2. On one of them, the flag until this start holds the root (should the
+#    unit stop instead, its journal says why):
+sed -i 's|^FENNEC_ARCHIVE_FLAGS=.*|FENNEC_ARCHIVE_FLAGS=--node-moved|' /etc/fennecdb/archive-eu-a.env
+systemctl reset-failed fennec-archive@eu-a; systemctl start fennec-archive@eu-a
+until journalctl -o cat _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value fennec-archive@eu-a) | grep 'holding generation'; do sleep 5; done
+sed -i 's|^FENNEC_ARCHIVE_FLAGS=.*|FENNEC_ARCHIVE_FLAGS=|' /etc/fennecdb/archive-eu-a.env
+# 3. On the others:
+systemctl reset-failed fennec-archive@eu-a; systemctl start fennec-archive@eu-a
 ```
 
-To keep the new archive and copy it over the bucket's after all -- the
-bucket versioned, or its old archive not wanted -- write what the refusal
-names into `/var/lib/fennecdb/sync/eu-a/copied-from`.
+Never give it because a unit refused: a refusal with no move behind it is
+an archiver pointed at the wrong node, or the same node by another name --
+give it the address the others use.
+
+**Disk and memory.** Images the node sends on the stream (a tenant's first,
+or one whose copy no longer leads from its line) wait for their puts in the
+unit's state directory, `/var/lib/fennecdb/archive/<node>` (`TMPDIR`): those
+waiting are held to 4 GiB, so give that disk 4 GiB and the largest tenant's
+image. Nothing else is kept on the machine; the writes waiting for a put
+are held to 256 MiB of memory.
+
+**A stop** puts every write taken, then ends each tenant's line, then the
+root, so the next holder reads one manifest and takes it at once. The unit
+gives it `TimeoutStopSec=30s`; a node with many busy tenants on a store far
+away may need longer -- each put is a round trip, 32 at a time -- so raise it
+where a stop's journal ends without `generation <g> of the root ended`: a
+stop cut short leaves the next holder to wait 33 s and read each line's end
+(12 requests a tenant).
+
+**What it costs.** The root's lease is about 34 requests a minute whatever
+the tenant count: an idle tenant costs nothing. A tenant written every
+second costs what one database's archive does, a PUT a second: about $13 a
+month on S3 at `--archive-every 1s`, $1.34 at `10s` (set it in the unit's
+`ExecStart=` by a drop-in); 1 001 tenants written all month cost about
+$2 100–4 200 on S3 and $1 260 on R2, the 32 puts out at once setting the
+rate. https://fennecdb.com/docs/replication#node-archive-bucket has the
+table and the lag it buys.
+
+**A store with no S3 API** (Azure Blob, Google Cloud Storage's own API)
+takes a directory archive and a sync tool instead: a drop-in giving
+`ExecStart=` a directory (`fennec archive --tenants ${FENNEC_NODE_URL}
+/var/lib/fennecdb/archive/%i ...`), and `rclone copy
+--local-no-check-updated` of that directory, never `sync`, every few
+minutes, as root or a user in the archiver's group given read of it.
+`--local-no-check-updated`, since a segment grows while its tenant writes
+and rclone otherwise refuses it; `copy`, so a lost directory takes nothing
+from the bucket. The kit no longer ships that timer.
 
 ```sh
-# what an archive can restore
-FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec verify --tenants /var/lib/fennecdb/archive/eu-a
-# from the bucket, on any machine
-rclone copy r2:fennecdb-archive/eu/eu-a /restore/eu-a --config rclone.conf
+# what a node's root can restore, from any machine with the key and the bucket's env
+set -a; . /etc/fennecdb/archive-s3.env; set +a
+FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec verify --tenants "s3://$FENNEC_ARCHIVE_BUCKET/eu-a"
 # every tenant as it stood at a moment, a file each
-FENNEC_KEY_FILE=archive.key fennec restore --tenants /restore/eu-a /restore/out --to 2026-10-18T09:14:59Z
-fennec /restore/out/acme.fennec -c 'get notes count'
+FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec restore --tenants "s3://$FENNEC_ARCHIVE_BUCKET/eu-a" /restore/out --to 2026-10-18T09:14:59Z
+fennec /restore/out/acme.fennec -c 'get notes select count() as c'
+# one tenant alone: its line is a line
+FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec restore "s3://$FENNEC_ARCHIVE_BUCKET/eu-a/acme" /restore/acme.fennec
 ```
 
 **A tenant's data back from before a bad write**: restore its node's
@@ -1296,27 +1288,24 @@ aside; then remove it by hand, unused otherwise. `ls
 "$FENNEC_DIR"/*.hooks.unread*` finds every one.
 
 **The weekly restore**, from the bucket and on a machine of no role, as a
-disaster would have it -- the archiver's own disk proves nothing about the
-bucket:
+disaster would have it:
 
-1. Copy one node's archive out of the bucket (`rclone copy
-   r2:fennecdb-archive/eu/eu-a /restore/eu-a`) and `fennec verify --tenants`
-   it with the key kept apart from the archive -- which proves that copy
-   of the key too.
+1. `fennec verify --tenants s3://$FENNEC_ARCHIVE_BUCKET/eu-a` with the key
+   kept apart from the bucket -- which proves that copy of the key too.
 2. Pick a tenant and a moment an hour back; ask the live tenant, through
    the router, for something written before it and nothing after -- the
    rows of a collection whose `created` field is older, a count by
    `bucket(created, 1h)` -- and note it.
-3. `fennec restore --tenants /restore/eu-a /restore/out --to <moment>` and
-   ask the restored file the same (`fennec /restore/out/<t>.fennec -c '...'`):
-   the same answer, and the restore took as long as a real one would.
+3. `fennec restore --tenants s3://$FENNEC_ARCHIVE_BUCKET/eu-a /restore/out
+   --to <moment>` and ask the restored file the same (`fennec
+   /restore/out/<t>.fennec -c '...'`): the same answer, and the restore
+   took as long as a real one would.
 4. Remove `/restore`: it holds a tenant's rows.
 
 `make drill` runs the same restore against writes it recorded, in Docker.
-`FennecArchiverDisconnected` fires when no archiver follows a node and
-`FennecArchiveSyncStale` when the bucket stopped moving; nothing exports how
-far an archive is behind its node (Known gaps), so verify the restore, not
-the process.
+`FennecArchiverDisconnected` fires when no archiver follows a node; nothing
+exports how far an archive is behind its node (Known gaps) but its journal,
+so verify the restore, not the process.
 
 ## Read replicas
 
@@ -1366,8 +1355,8 @@ it short and says what it costs.
 - **Archive key**: a new key is a new archive (`fennec key` refuses to
   write over one). Point the archiver at a new directory with the new key,
   and keep the old key as long as the old archive is kept.
-- **Tunnel credentials, rclone keys**: replace the file and restart the
-  unit; both are read at the start.
+- **Tunnel credentials, the bucket's keys** (`archive-s3.env`): replace the
+  file and restart the unit; both are read at the start.
 - **The Access service token** expires -- a year from its making, by
   default -- and an expired one is a total outage that no router metric
   shows: Access answers the entry itself, an answer with no router's mark,
@@ -1435,8 +1424,7 @@ they read to a real scrape, the jobs they name to the scrape config, and
 the two files to each other. A process that is down exports nothing, so
 the target-down rules read Prometheus's own `up` by job: keep the job
 names of the rules' scrape config (`fennecdb-node`, `fennecdb-router`,
-`fennecdb-global`, `node-exporter` on each archiver's machine with its
-textfile collector).
+`fennecdb-global`).
 
 | Alert | Severity | Means | Do |
 | --- | --- | --- | --- |
@@ -1444,7 +1432,7 @@ textfile collector).
 | `FennecPrimaryRouterDown` | critical | a router that kept its directory does not answer: its region's writes stop as their leases lapse | A router lost |
 | `FennecStandbyRouterDown` | warning | a standby router, a region's or the global one's, does not answer: nothing to promote | A router lost, step 4 |
 | `FennecRouterDown` | critical | a router never seen up in the hour does not answer | A router lost |
-| `FennecScrapeMissing` | warning | a job has no target at all, node_exporter's among them: every rule over it is blind | Alerts |
+| `FennecScrapeMissing` | warning | a job has no target at all: every rule over it is blind | Alerts |
 | `FennecConnectionsNearCeiling` | warning | a process at four fifths of its `--max-connections` | Installing a machine |
 | `FennecNoThreadForConnection` | critical | a process at its thread limit refused a connection 503 | Installing a machine |
 | `FennecNodeFailedOver` | critical | a node was failed over and has not answered since | A node lost |
@@ -1468,9 +1456,6 @@ textfile collector).
 | `FennecStatementErrors` | warning | statements failing | Errors and refusals |
 | `FennecStorageFailed` | critical | a single-file server's disk refused a write | Errors and refusals |
 | `FennecArchiverDisconnected` | warning | no archiver follows a node | Archives and restores |
-| `FennecArchiveSyncStale` | warning | no bucket sync of a node's archive succeeded in half an hour | Archives and restores |
-| `FennecTextfileUnread` | warning | node_exporter cannot read a file of its textfile collector | Archives and restores |
-| `FennecArchiveSyncUnreported` | warning | no sync's success read anywhere for an hour | Archives and restores |
 | `FennecCopiesRefused` | info | a copy of a tenant made again deleted itself | Read replicas |
 | `FennecTenantCopiesDisconnected`, `FennecTenantCopiesBehind`, `FennecTenantCopiesLagging` | warning | a copy a failover may promote not connected to its primary, or behind it in writes or in time: promoted now, it loses what it was not sent or has not read | A copy not following |
 

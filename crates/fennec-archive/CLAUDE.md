@@ -86,7 +86,12 @@ stream has said anything of the tenant. A tenant's current line is the highest-n
 record of the other kind is found, and a writer refuses a line of another
 kind (`Line::open_or_make`). No key under a root is a proper prefix of
 another (`root::tests`), and fennec deletes no line record, `.start`,
-claim or `fennec-line`. An idle tenant costs no request. The guarantees
+claim or `fennec-line`. An idle tenant costs no request. A root follows
+one node: a holder whose predecessor on the chain of starts named another
+node in its claim (`host_with_node`) puts nothing, ends its generation and
+refuses naming both (`NodeMoved`, the shell's exit 2), unless told the
+node moved (`--node-moved`); a directory's root keeps its node in
+`archiving.node`, held so (`NodeArchive::bind_node`). The guarantees
 are held in `tests/node_bucket.rs` against `mem::MemObjects`; a change
 to the root's keys, records or session changes them and the design file
 together.

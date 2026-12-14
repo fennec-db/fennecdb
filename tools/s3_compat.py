@@ -24,6 +24,13 @@ is 1. Each test takes a prefix of its own under FENNEC_BUCKET_URL's and
 deletes nothing of a line: name a bucket of the run's own (the weekly job's
 store goes with its runner).
 
+Every suite is built and run with TLS, as a release is, so an https://
+store -- AWS's own, R2's -- is reached at all: fennec-bucket's tests with
+its `tls` feature, which none of its defaults turns on (built without it,
+an https:// endpoint is refused by name and every test fails without
+asking the store), fennec-server's and fennec-cli's with their defaults,
+which hold it.
+
 Without FENNEC_BUCKET_URL it refuses (2) -- the tests would pass against the
 stand-in and say nothing of a store -- unless `--stand-in` asks for exactly
 that, which checks the script. `--list` prints what it would run, `--build`
@@ -43,11 +50,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # (package, test binary, the file its tests are read from, the module a test
 # is named under in the binary, whether every test of the file is a real
-# store's -- or only those taking `store()`).
+# store's -- or only those taking `store()` -- and the features it is built
+# with beyond its defaults).
 SUITES = [
-    ("fennec-bucket", "all", "crates/fennec-bucket/tests/store.rs", "store::", True),
-    ("fennec-server", "all", "crates/fennec-server/tests/bucket_home.rs", "bucket_home::", False),
-    ("fennec-cli", "bucket", "crates/fennec-cli/tests/bucket.rs", "", False),
+    ("fennec-bucket", "all", "crates/fennec-bucket/tests/store.rs", "store::", True, ["tls"]),
+    ("fennec-server", "all", "crates/fennec-server/tests/bucket_home.rs", "bucket_home::", False, []),
+    ("fennec-cli", "bucket", "crates/fennec-cli/tests/bucket.rs", "", False, []),
 ]
 
 # A test may return a `Result`; a `//` after a `:` is a URL's (`"s3://..."`),
@@ -87,13 +95,30 @@ def verdict(expected, seen):
 
 def plan():
     out = []
-    for package, binary, path, module, every in SUITES:
+    for package, binary, path, module, every, features in SUITES:
         with open(os.path.join(ROOT, path), encoding="utf-8") as f:
             names = [module + n for n in real_store_tests(f.read(), every)]
         if not names:
             sys.exit(f"s3_compat: {path} has no test that runs against a real store")
-        out.append((package, binary, names))
+        out.append((package, binary, names, features))
     return out
+
+
+def command(cargo, package, binary, features, tail):
+    """The cargo command that builds or runs a suite: the build and the run
+    name the same features, so the run rebuilds nothing."""
+    cmd = [cargo, "test", "-p", package, "--test", binary]
+    if features:
+        cmd += ["--features", ",".join(features)]
+    return cmd + tail
+
+
+def defaults(package):
+    """The default features `package`'s Cargo.toml names."""
+    with open(os.path.join(ROOT, "crates", package, "Cargo.toml"), encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"^default\s*=\s*\[([^\]]*)\]", text, re.M)
+    return re.findall(r'"([^"]+)"', m.group(1)) if m else []
 
 
 def escaped(text, property=False):
@@ -127,15 +152,16 @@ def main(argv):
     stand_in = "--stand-in" in argv
     suites = plan()
     if "--list" in argv:
-        for package, binary, names in suites:
+        for package, binary, names, features in suites:
+            with_ = f" --features {','.join(features)}" if features else ""
             for n in names:
-                print(f"{package} --test {binary} {n}")
+                print(f"{package} --test {binary}{with_} {n}")
         return 0
     cargo = os.environ.get("CARGO", "cargo")
     if "--build" in argv:
         # Built as the run builds them, so the run rebuilds nothing.
-        for package, binary, names in suites:
-            cmd = [cargo, "test", "-p", package, "--test", binary, "--no-run"]
+        for package, binary, names, features in suites:
+            cmd = command(cargo, package, binary, features, ["--no-run"])
             print(f"== {' '.join(cmd)}", flush=True)
             if subprocess.run(cmd, cwd=ROOT).returncode != 0:
                 # The job builds in a step of its own: its tests are named
@@ -157,9 +183,8 @@ def main(argv):
     if url and os.environ.get("FENNEC_BUCKET_ENDPOINT"):
         where = f"{url} at {os.environ['FENNEC_BUCKET_ENDPOINT']}"
     rows, bad = [], []
-    for package, binary, names in suites:
-        cmd = [cargo, "test", "-p", package, "--test", binary, "--"]
-        cmd += ["--exact", "--include-ignored", *names]
+    for package, binary, names, features in suites:
+        cmd = command(cargo, package, binary, features, ["--", "--exact", "--include-ignored", *names])
         print(f"== {' '.join(cmd)}", flush=True)
         if stand_in and not url:
             # fennec-bucket's store test reads FENNEC_BUCKET_URL alone.

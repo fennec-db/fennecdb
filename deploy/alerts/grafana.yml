@@ -140,7 +140,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: absent(up{job="fennecdb-node"}) or absent(up{job="fennecdb-router"}) or absent(up{job="fennecdb-global"}) or absent(up{job="node-exporter"})
+              expr: absent(up{job="fennecdb-node"}) or absent(up{job="fennecdb-router"}) or absent(up{job="fennecdb-global"})
           - refId: B
             datasourceUid: __expr__
             model:
@@ -830,87 +830,6 @@ groups:
         annotations:
           summary: "{{ $labels.instance }}'s disk refused a write: it takes none until restarted"
           runbook: deploy/RUNBOOK.md#errors-and-refusals
-      - uid: fennec-archive-sync-stale
-        title: FennecArchiveSyncStale
-        condition: B
-        data:
-          - refId: A
-            relativeTimeRange:
-              from: 3600
-              to: 0
-            datasourceUid: prometheus
-            model:
-              refId: A
-              instant: true
-              expr: time() - fennec_archive_sync_last_success_timestamp_seconds > 1800
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: is_number($A)
-        noDataState: OK
-        execErrState: Error
-        for: 0s
-        labels:
-          severity: warning
-        annotations:
-          summary: "Node {{ $labels.node }}'s archive has not reached the bucket in {{ $values.A.Value }} s"
-          runbook: deploy/RUNBOOK.md#archives-and-restores
-      - uid: fennec-textfile-unread
-        title: FennecTextfileUnread
-        condition: B
-        data:
-          - refId: A
-            relativeTimeRange:
-              from: 3600
-              to: 0
-            datasourceUid: prometheus
-            model:
-              refId: A
-              instant: true
-              expr: node_textfile_scrape_error{job="node-exporter"} == 1
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: is_number($A)
-        noDataState: OK
-        execErrState: Error
-        for: 15m
-        labels:
-          severity: warning
-        annotations:
-          summary: "node_exporter on {{ $labels.instance }} cannot read a file of its textfile collector, the archive sync's success perhaps"
-          runbook: deploy/RUNBOOK.md#archives-and-restores
-      - uid: fennec-archive-sync-unreported
-        title: FennecArchiveSyncUnreported
-        condition: B
-        data:
-          - refId: A
-            relativeTimeRange:
-              from: 3600
-              to: 0
-            datasourceUid: prometheus
-            model:
-              refId: A
-              instant: true
-              expr: absent(fennec_archive_sync_last_success_timestamp_seconds)
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: is_number($A)
-        noDataState: OK
-        execErrState: Error
-        for: 1h
-        labels:
-          severity: warning
-        annotations:
-          summary: "No archive sync has reported a success to node_exporter in an hour"
-          runbook: deploy/RUNBOOK.md#archives-and-restores
       - uid: fennec-archiver-disconnected
         title: FennecArchiverDisconnected
         condition: B
