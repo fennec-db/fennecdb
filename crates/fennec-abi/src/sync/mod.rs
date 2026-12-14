@@ -115,7 +115,9 @@ pub const BACKOFF_MAX_MS: u64 = 15_000;
 /// at the network's speed. The jitter is the network's: a rotation refuses
 /// every device at once.
 const TOKEN_BACKOFF_MS: u64 = 1_000;
-const TOKEN_BACKOFF_MAX_MS: u64 = 60_000;
+/// Public for `crates/fennec-sim`, as [`BACKOFF_MAX_MS`] is.
+#[doc(hidden)]
+pub const TOKEN_BACKOFF_MAX_MS: u64 = 60_000;
 
 /// The longest a server's `retry_after` is waited: past it the sync comes
 /// back and is told again. A bound, since the browser's `setTimeout` fires

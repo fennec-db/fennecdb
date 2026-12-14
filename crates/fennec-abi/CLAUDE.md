@@ -38,12 +38,12 @@ either changes in `integrations/sync-scenarios.json` first;
 **[A sync's event or action kind is drawn in the
 simulator.](../../docs/design/simulation.md#the-sync-subject)**
 `crates/fennec-sim`'s sync subject feeds `Sync` its events -- answers, a
-stream's opening (200 alone), bytes and end, timers, `online` signals, the
-app's writes; `stop`, an opening refused and a token's are not drawn yet,
-the scenario file alone meeting them -- and performs every action it hands
-back, under faults: one it does not know fails its run. A
-new kind changes `integrations/sync-scenarios.json` first, then the
-simulator.
+stream's opening, refused or not, bytes and end, timers, `online` signals,
+a token or `token_failed`, the app's writes; `stop` is not drawn yet, the
+scenario file alone meeting it -- and performs every action it hands
+back, a token's ask among them, under faults: one it does not know fails
+its run. A new kind changes `integrations/sync-scenarios.json` first, then
+the simulator.
 
 **[A seed's parts wait in the replica's file and land in one
 block.](../../docs/design/native-and-sync.md#seeds-in-parts)** Each part

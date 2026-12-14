@@ -652,10 +652,9 @@ fn authenticate(
     }
     if let (Some(access), Some(given)) = (&cfg.access, given) {
         if given.matches('.').count() == 2 {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            return match access.scope(given, now) {
+            // The clock a token is minted by too, which a simulation hands
+            // the thread ([`access::unix_now`]).
+            return match access.scope(given, access::unix_now()) {
                 Ok(mut scope) => {
                     audit::verified_jwt();
                     if let Some(db) = db {
@@ -677,6 +676,20 @@ fn authenticate(
         return Ok(Who::Full);
     }
     Err(refuse("invalid or missing token"))
+}
+
+/// [`authenticate`] for a subscription a simulation opens (`--cfg
+/// fennec_sim`, which no release is built with): its stream has no
+/// connection's loop to ask it before the stream's step, as the loop asks
+/// it before [`sse::serve`], and [`sse::Opened::open`] takes the caller.
+#[cfg(fennec_sim)]
+#[doc(hidden)]
+pub fn caller(
+    cfg: &Config,
+    req: &Request,
+    db: &Arc<RwLock<Database>>,
+) -> std::result::Result<Who, Response> {
+    authenticate(cfg, req, Some(db))
 }
 
 /// `GET /_whoami`: who the server takes the request's token for -- `open`
