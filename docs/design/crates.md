@@ -231,7 +231,15 @@ never its `<StringToSign>` or `<CanonicalRequest>`, which AWS echoes on a
 `SignatureDoesNotMatch` and which carry the token's header -- the stand-in
 echoes them as AWS does, and `tests/secrets.rs` runs every error path
 with a secret and a token of marker bytes, neither found in any error,
-log line or `Debug`.
+log line or `Debug`. The body is scrubbed of both before any of it is cut
+(`scrubbed`): a run beginning with a secret's first 12 bytes and going on
+as the secret does, whole or cut short by the store, is written
+`(a secret)`. A store answering `400 InvalidRequest` with the request's
+headers in its `<Message>` put the token into `fennec-server`'s log as its
+start was refused (found in review of the server's home in a bucket); cut
+at 200 characters first, a long token's start would have gone all the
+same (`a_stores_echo_of_a_secret_is_taken_out`). It copies the body only
+where a secret is in it, on an error's path alone.
 
 **Every request bounded in time.** A connection within 5 s, its lookup and
 handshake included (`dial::connect`); a request within 10 s and a second
