@@ -30,7 +30,7 @@ use fennec_core::prelude::*;
 /// build lacks refused. In the build with the rest of the language, the
 /// one `make test` runs the model in.
 #[cfg(feature = "language")]
-#[path = "model.rs"]
+#[path = "model/mod.rs"]
 mod model;
 
 /// limits.html's table held to the code in this build too: every row
