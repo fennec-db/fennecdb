@@ -241,6 +241,9 @@ struct Keys {
 
 struct Held {
     now: Option<Arc<Credentials>>,
+    /// The pair a refresh replaced: a call signed with it may still be
+    /// answered after the refresh, and its error is scrubbed of both.
+    before: Option<Arc<Credentials>>,
     epoch: u64,
     expires: i64,
     /// No fetch before this, after one failed.
@@ -265,12 +268,20 @@ impl Keys {
             from,
             held: Mutex::new(Held {
                 now,
+                before: None,
                 epoch: 0,
                 expires: i64::MAX,
                 next: 0,
                 failed: None,
             }),
         }
+    }
+
+    /// The pairs held now, fetching none: the one calls sign with and the
+    /// one a refresh replaced, what an error's body is scrubbed of.
+    fn held(&self) -> [Option<Arc<Credentials>>; 2] {
+        let h = lock(&self.held);
+        [h.now.clone(), h.before.clone()]
     }
 
     /// The credentials to sign with now: a fetch's, made again once due,
@@ -293,7 +304,7 @@ impl Keys {
                 });
                 match fetched {
                     Ok(f) => {
-                        h.now = Some(Arc::new(f.creds));
+                        h.before = h.now.replace(Arc::new(f.creds));
                         h.expires = f.expires;
                         h.epoch = h.epoch.wrapping_add(1);
                         h.failed = None;
@@ -679,9 +690,14 @@ impl Bucket {
     /// body.
     fn refused(&self, c: &Call<'_>, a: &Answer) -> io::Error {
         let s = a.head.status;
-        let token = self.creds.token.as_ref().map(|t| t.as_bytes());
-        let secrets = [Some(self.creds.secret.as_bytes()), token];
-        let body = scrubbed(&a.body, secrets.iter().flatten().copied());
+        let held = self.keys.held();
+        let secrets = held.iter().flatten().flat_map(|k| {
+            [
+                Some(k.secret.as_bytes()),
+                k.token.as_ref().map(|t| t.as_bytes()),
+            ]
+        });
+        let body = scrubbed(&a.body, secrets.flatten());
         let words = match xml::error(&body) {
             Some((code, message)) => format!(
                 " {code}: {}",
@@ -1729,6 +1745,24 @@ mod tests {
                 assert!(!e.contains(marker), "{e}");
             }
         }
+        // A container's pair refreshed between a call's signing and its
+        // answer: the pair it replaced is taken out too.
+        {
+            let mut h = lock(&b.keys.held);
+            h.before = h.now.replace(Arc::new(creds(Some("FRESH-TOKEN"))));
+        }
+        let body = format!(
+            "<Error><Code>InvalidRequest</Code><Message>x-amz-security-token: {token}</Message></Error>"
+        );
+        let answer = Answer {
+            head: answer::Head {
+                status: 400,
+                ..answer::Head::default()
+            },
+            body: body.into_bytes(),
+        };
+        let e = b.refused(&c, &answer).to_string();
+        assert!(!e.contains("TOKEN-MARK") && !e.contains("tttt"), "{e}");
         // Nothing of a secret, nothing copied.
         let plain = b"<Error><Code>SlowDown</Code></Error>";
         assert!(matches!(
