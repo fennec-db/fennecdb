@@ -155,7 +155,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "bucket_records",
-        about: "fennec_archive::bucket_line: a line's records as a reader of a bucket takes them -- fennec-line, a generation's claim, a slot, a want, a start and an end (records::*::parse), a kilobyte, each key known and said once, each number in its range, each written back and read as itself -- and a segment or a rollup fetched from a bucket, held to its range as a restore holds it before placing it (read::checked: its seal opened and bound to the line and its first change, every record whole and summed, its last change the one its key says), and the head of one past a PUT's size held to one write accounting for it before the rest is read (read::one_write), plain and sealed",
+        about: "fennec_archive::bucket_line: a line's records as a reader of a bucket takes them -- fennec-line and its kind, a generation's claim, a slot, a want, a start (its after) and an end, a node's root's line record, presence note and manifest (records::*::parse), a kilobyte, each key known and said once, each number in its range, each written back and read as itself -- and a segment or a rollup fetched from a bucket, held to its range as a restore holds it before placing it (read::checked: its seal opened and bound to the line and its first change, every record whole and summed, its last change the one its key says), and the head of one past a PUT's size held to one write accounting for it before the rest is read (read::one_write), plain and sealed",
         max_len: 16 << 10,
         smoke: BUCKET_RECORDS_SMOKE,
         seeds: bucket_records_seeds,
@@ -164,7 +164,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "bucket_names",
-        about: "fennec_archive::bucket_line::names: a key a bucket lists, read as a line's (Name::parse: each number all digits, as wide as written and in its range, checked; the generation's suffix exact; a rollup's first at or before its last; a slot's count-down number under 10^10), written back to the same key, and the name it takes in a scratch directory made from its numbers, no path out of it",
+        about: "fennec_archive::bucket_line::names and root: a key a bucket lists, read as a line's or a node's root's (Name::parse, RootKey::parse: a label's tenant shaped, a later line's number six digits; each number all digits, as wide as written and in its range, checked; the generation's suffix exact; a rollup's first at or before its last; a slot's count-down number under 10^10), written back to the same key, and the name it takes in a scratch directory made from its numbers, no path out of it",
         max_len: 256,
         smoke: BUCKET_NAMES_SMOKE,
         seeds: bucket_names_seeds,
@@ -2751,6 +2751,18 @@ const BUCKET_RECORDS_TOKENS: &[&[u8]] = &[
     b"9999999999999",
     b"FENECLG\x01",
     b"FENECSL\x03",
+    b"kind node\n",
+    b"kind tenant\n",
+    b"tenant ",
+    b"node ",
+    b"after ",
+    b"made ",
+    b"gen ",
+    b"gone ",
+    b"back ",
+    b"fennec ends 1\n",
+    b" none ",
+    b" gone ",
     b"\n",
 ];
 
@@ -2777,6 +2789,13 @@ const BUCKET_NAMES_TOKENS: &[&[u8]] = &[
     b"0000000000001",
     b"000001",
     b"/../",
+    b"presence-",
+    b".node/",
+    b"lines/",
+    b"ends/",
+    b".000002",
+    b"acme",
+    b"acme/",
 ];
 
 /// The id of the line the seeds' objects are of: their seals bind it.
@@ -2903,7 +2922,7 @@ fn bucket_object_seed(sealed: bool, first: u64, last: Option<u64>, bytes: &[u8])
 fn bucket_records_seeds() -> Vec<Vec<u8>> {
     use fennec_archive::bucket_line::records::*;
     let id = [0xab; 16];
-    let records: [(u8, Vec<u8>); 9] = [
+    let records: [(u8, Vec<u8>); 15] = [
         (
             0,
             LineRecord {
@@ -2965,6 +2984,63 @@ fn bucket_records_seeds() -> Vec<Vec<u8>> {
             b"change 01\ntime 2\nhistory 0000000000000001\nafter 0\n".to_vec(),
         ),
         (5, b"change 1\nchange 1\n".to_vec()),
+        (
+            0,
+            LineRecord {
+                archive: id,
+                created: 1,
+                sealed: false,
+                kind: LineKind::Tenant {
+                    tenant: "acme".into(),
+                    node: [0xcd; 16],
+                },
+            }
+            .encode(),
+        ),
+        (
+            8,
+            TenantLine {
+                tenant: "acme".into(),
+                made: 1_765_000_000_000,
+                gen: 3,
+                history: 0x3f2a,
+            }
+            .encode(),
+        ),
+        (
+            9,
+            Note {
+                gone: true,
+                at: 1_765_000_000_000,
+            }
+            .encode(),
+        ),
+        (9, b"gone 1\nback 2\n".to_vec()),
+        (
+            10,
+            Ends {
+                lines: vec![Ended {
+                    tenant: "acme".into(),
+                    n: 2,
+                    end: 48_211,
+                    time: 1_765_000_000_000,
+                    image: true,
+                    head: 3,
+                    note: 1,
+                    word: Word::Gone,
+                    history: fennec_core::history::History {
+                        lineage: vec![(7, 0)],
+                        following: false,
+                    }
+                    .encode(),
+                }],
+            }
+            .encode(),
+        ),
+        (
+            10,
+            b"fennec ends 1\nb 1 0 0 0 0 0 none 0000\na 1 0 0 0 0 0 none 0000\n".to_vec(),
+        ),
     ];
     let mut s: Vec<Vec<u8>> = records
         .iter()
@@ -3000,13 +3076,23 @@ fn bucket_records(data: &[u8]) {
             assert_eq!(parse(&back), Ok(r));
         }
     }
-    match how % 8 {
+    match how % 11 {
         0 => again(LineRecord::parse, LineRecord::encode, bytes),
         1 => again(Claim::parse, Claim::encode, bytes),
         2 => again(Slot::parse, Slot::encode, bytes),
         3 => again(Want::parse, Want::encode, bytes),
         4 => again(Start::parse, Start::encode, bytes),
         5 => again(End::parse, End::encode, bytes),
+        8 => again(TenantLine::parse, TenantLine::encode, bytes),
+        9 => again(Note::parse, Note::encode, bytes),
+        // A root's manifest: a line a tenant, its own bound.
+        10 => {
+            if let Ok(e) = Ends::parse(bytes) {
+                assert!(bytes.len() <= ENDS_MOST);
+                assert!(e.lines.windows(2).all(|w| w[0].tenant < w[1].tenant));
+                assert_eq!(Ends::parse(&e.encode()), Ok(e));
+            }
+        }
         k => bucket_object(k == 7, bytes),
     }
 }
@@ -3085,6 +3171,18 @@ fn bucket_names_seeds() -> Vec<Vec<u8>> {
         "roll-00000000000000000009-00000000000000000008.g0000000001.log",
         "writes-00000000000000000001.g0000000001.log/../x",
         ".probe-0123456789abcdef",
+        "presence-0000000001.g0000000001",
+        ".node/fennec-line",
+        ".node/gen/0000000003.start",
+        ".node/lease/0000000003/9999999998",
+        ".node/lines/acme.000001",
+        ".node/lines/acme",
+        ".node/ends/0000000002",
+        "acme/fennec-line",
+        "acme.000002/writes-00000000000000000001.g0000000001.log",
+        "acme-eu/presence-0000000007.g0000000002",
+        "acme/gen/0000000001.claim",
+        "con/fennec-line",
     ] {
         s.push(k.as_bytes().to_vec());
     }
@@ -3097,9 +3195,28 @@ fn bucket_names_seeds() -> Vec<Vec<u8>> {
 /// of digits, letters, `-` and `.` alone.
 fn bucket_names(data: &[u8]) {
     use fennec_archive::bucket_line::names::{Name, NUMBER_MOST};
+    use fennec_archive::bucket_line::root::{self, RootKey};
     let Ok(key) = std::str::from_utf8(data) else {
         return;
     };
+    // Read as a key under a node's root: written back as itself, a label's
+    // tenant shaped and its line's number in range.
+    if let Some(k) = RootKey::parse(key) {
+        assert_eq!(k.key(), key);
+        if let RootKey::Tenant { tenant, n, .. } | RootKey::Record { tenant, n } = &k {
+            assert!(
+                fennec_http::tenants::shaped(tenant) && !fennec_http::tenants::a_device(tenant)
+            );
+            assert!((1..=999_999).contains(n));
+            assert_eq!(
+                root::parse_label(&root::label(tenant, *n)),
+                Some((tenant.clone(), *n))
+            );
+        }
+        if let RootKey::Ends(g) = k {
+            assert!((1..=NUMBER_MOST).contains(&g));
+        }
+    }
     let Some(n) = Name::parse(key) else {
         return;
     };
@@ -3111,6 +3228,7 @@ fn bucket_names(data: &[u8]) {
         Name::Rollup { first, last, .. } => assert!(1 <= first && first <= last),
         Name::Slot { n, .. } => assert!((1..=NUMBER_MOST).contains(&n)),
         Name::Segment { first, .. } => assert!(first >= 1),
+        Name::Presence { n, .. } => assert!((1..=NUMBER_MOST).contains(&n)),
         _ => {}
     }
     if let Some(local) = n.local() {
