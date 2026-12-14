@@ -49,13 +49,14 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 COUNTS = {
     # crate: (blocks, fns, impls, exports, allows)
     "fennec-abi": (8, 0, 0, 0, 2),
+    "fennec-archive": (2, 0, 0, 0, 1),
     "fennec-bench": (3, 0, 0, 0, 3),
     "fennec-bucket": (0, 0, 0, 0, 0),
     "fennec-cli": (14, 0, 0, 0, 2),
     "fennec-core": (122, 18, 12, 0, 36),
     "fennec-ffi": (139, 33, 0, 25, 1),
     "fennec-fuzz": (19, 8, 1, 4, 5),
-    "fennec-http": (82, 23, 4, 0, 17),
+    "fennec-http": (80, 23, 4, 0, 16),
     "fennec-import": (6, 4, 1, 0, 2),
     "fennec-ql": (0, 0, 0, 0, 0),
     "fennec-server": (23, 0, 0, 0, 3),

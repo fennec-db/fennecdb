@@ -44,7 +44,7 @@ BOUNDARIES = [
      "reads": "signatures, keys, MACs and tokens presented by a caller or an issuer"},
     {"path": "crates/fennec-http/src/crypto/p256.rs",
      "reads": "P-256 points and signatures inside a token or a webhook's proof"},
-    {"path": "crates/fennec-http/src/seal.rs",
+    {"path": "crates/fennec-archive/src/seal.rs",
      "reads": "a sealed archive or backup's bytes, authenticated before they are read"},
     {"path": "crates/fennec-bucket/src/answer.rs",
      "reads": "an S3-compatible store's HTTP answers, head and body, as the bucket client reads them"},
