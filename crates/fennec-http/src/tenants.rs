@@ -5364,45 +5364,52 @@ mod tests {
     /// (`Tenants::held_at_the_end`), its syncs ended. Waited for in turn, a
     /// delete waiting out a request under one slot held every tenant after
     /// it for the release's five seconds, their acknowledged writes off the
-    /// disk, and the held tenant's too. Tenants made until one comes after
-    /// the held one in the shutdown's order, a write to each, the test's
-    /// hold on the held tenant the request running and a delete waiting
-    /// behind it, the shutdown's sync of the tenant lent held: every other
-    /// tenant is on disk then, and the held one once that sync is let go,
-    /// the delete waiting still.
+    /// disk, and the held tenant's too. Three tenants, the held one the
+    /// first in the shutdown's order -- the registry's, a hash map's, which
+    /// nothing changes from the pick to the shutdown's look -- a write to
+    /// each, the test's hold on the held tenant the request running and a
+    /// delete waiting behind it, the shutdown's sync of the tenant lent
+    /// held: every other tenant is on disk then, and the held one once that
+    /// sync is let go, the delete waiting still. A held one named before
+    /// the map had an order, tenants made until one came after it, was
+    /// left last through all 64 about one run in 620 (run 49192244300).
     #[test]
     fn a_shutdown_keeps_the_free_slots_first_and_syncs_a_tenant_a_delete_waits_under() {
         let dir = scratch("shutdown-delete-waits");
         let reg = Arc::new(synced_later(&dir));
-        let name = "shutdown-delete-waits";
-        let t = reg.create(name).unwrap();
-        run(&t, "create collection n (i int)");
-        let mut others = Vec::new();
-        loop {
-            let o = reg.create(&format!("other-{}", others.len())).unwrap();
-            run(&o, "create collection n (i int)");
-            others.push(o);
-            let held = reg.registry().get(name).cloned().unwrap();
-            let slots = reg.all_slots();
-            let at = slots.iter().position(|s| Arc::ptr_eq(s, &held)).unwrap();
-            if at + 1 < slots.len() {
-                break;
-            }
-            assert!(others.len() < 64, "never a tenant after the held one");
-        }
+        let mut others: Vec<_> = (0..3)
+            .map(|i| {
+                let o = reg.create(&format!("shutdown-delete-waits-{i}")).unwrap();
+                run(&o, "create collection n (i int)");
+                o
+            })
+            .collect();
+        // Every other tenant after the held one, where a shutdown waiting
+        // for each slot in turn leaves them unsynced.
+        let first = Arc::clone(&reg.all_slots()[0]);
+        let at = others
+            .iter()
+            .position(|o| Arc::ptr_eq(&reg.registry()[&o.name], &first))
+            .unwrap();
+        let t = others.remove(at);
+        let name = t.name.clone();
         for o in &others {
             run(o, "put n {i: 1}");
         }
         run(&t, "put n {i: 1}");
-        let r = Arc::clone(&reg);
-        let deleting = std::thread::spawn(move || r.delete(name));
+        let (r, n) = (Arc::clone(&reg), name.clone());
+        let deleting = std::thread::spawn(move || r.delete(&n));
         until("the delete lending its tenant", &|| lent(&reg));
-        syncs::held::hold(name);
+        assert!(
+            Arc::ptr_eq(&reg.all_slots()[0], &first),
+            "the held tenant no longer first in the shutdown's order"
+        );
+        syncs::held::hold(&name);
         let r = Arc::clone(&reg);
         let shutting = std::thread::spawn(move || r.shutdown());
         until(
             "the shutdown syncing the tenant lent, or the delete done",
-            &|| syncs::held::waiting(name, Duration::ZERO) || deleting.is_finished(),
+            &|| syncs::held::waiting(&name, Duration::ZERO) || deleting.is_finished(),
         );
         assert!(
             !deleting.is_finished(),
@@ -5411,7 +5418,7 @@ mod tests {
         for o in &others {
             assert!(on_disk(o), "`{}` waited for the slot a delete held", o.name);
         }
-        syncs::held::release(name);
+        syncs::held::release(&name);
         until("the held tenant's write on disk", &|| {
             let down = on_disk(&t);
             assert!(!deleting.is_finished(), "the delete ended first");
