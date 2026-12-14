@@ -3,8 +3,9 @@ name: s3-compat
 # The bucket tests that need no stand-in, against a real S3-compatible
 # store once a week (docs/design/durability.md#where-each-guarantee-is-held):
 # a server whose home is a bucket (crates/fennec-server/tests/bucket_home.rs),
-# the shell over buckets (crates/fennec-cli/tests/bucket.rs) and every call
-# of the client (crates/fennec-bucket/tests/store.rs), each pointed at the
+# the shell over buckets (crates/fennec-cli/tests/bucket.rs), every call of
+# the client and a create-only race of eight onto one key
+# (crates/fennec-bucket/tests/store.rs), each pointed at the
 # store by FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* pair.
 # tools/s3_compat.py reads which tests those are from the files -- each
 # taking `store()` -- runs them, and names every one that failed or never

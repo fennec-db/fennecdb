@@ -13,7 +13,8 @@ runs, against the store those variables name:
   one of its faults -- a request hung, `If-None-Match` ignored, a listing in
   R2's order -- which no real store can be told to make, and is left to CI;
 - fennec-bucket's crates/fennec-bucket/tests/store.rs, every call of the
-  client, ignored unless asked for.
+  client and a create-only race of eight onto one key, ignored unless asked
+  for.
 
 The tests are read from the files, not listed here, so a test that takes
 `store()` is run against the store from the day it lands. Each must run and

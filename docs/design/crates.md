@@ -424,9 +424,12 @@ the secrets; `tests/store.rs` runs every call against a real store named by
 `FENNEC_BUCKET_URL` and `FENNEC_BUCKET_ENDPOINT`, ignored unless asked for
 -- run on 13 December 2026 against SeaweedFS (`chrislusf/seaweedfs`) in
 Docker, its own local key pair, on a port Docker picked: the probe, every
-call and a three-part object passed. It is the one ignored test
-`tools/skips-allowlist.json` counts for the crate, on Linux and macOS
-alike.
+call and a three-part object passed -- and `a_create_only_race_has_one_winner`
+holds a store's conditional create to one winner among eight racers, 25
+rounds. They are the two ignored tests `tools/skips-allowlist.json` counts
+for the crate, on Linux and macOS alike, run weekly against SeaweedFS by
+`s3-compat.yml` with the bucket tests of the server and the shell
+([durability.md](durability.md#where-each-guarantee-is-held)).
 
 ## Limits
 
