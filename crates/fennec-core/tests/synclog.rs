@@ -97,7 +97,10 @@ fn the_sync_log_gives_back_what_the_machine_lost() {
         assert!((whole.len() as u64) > at);
         let mut db = fs::open_with(&path, mapped, Box::new(Ok)).unwrap();
         assert_eq!(count(&mut db), 50, "mapped {mapped}, cut {cut_into}");
-        assert_eq!(std::fs::read(&path).unwrap(), whole);
+        assert_eq!(
+            crate::unforked(std::fs::read(&path).unwrap(), &whole),
+            whole
+        );
         // Written on, the log begins again where the file stands.
         run(&mut db, "put t {n: 100}");
         durable(&mut db);
@@ -192,7 +195,10 @@ fn a_full_log_begins_again_from_the_file() {
     power_loss(db, &path, 100);
     let mut db = fs::open(&path).unwrap();
     assert_eq!(count(&mut db), 401);
-    assert_eq!(std::fs::read(&path).unwrap(), whole);
+    assert_eq!(
+        crate::unforked(std::fs::read(&path).unwrap(), &whole),
+        whole
+    );
 }
 
 /// A sync holding more than an entry takes fsyncs the file itself, and the
@@ -253,7 +259,7 @@ fn a_torn_or_lost_header_applies_nothing() {
         f.set_len(at).unwrap();
         let mut db = fs::open(&path).unwrap();
         assert_eq!(count(&mut db), 1, "lost {lost}");
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), at);
+        assert_eq!(crate::unforked_len(&path, at), at);
     }
 }
 
@@ -277,7 +283,7 @@ fn a_log_is_not_applied_to_a_file_renamed_in() {
     std::fs::rename(&copy, &path).unwrap();
     let mut db = fs::open(&path).unwrap();
     assert_eq!(count(&mut db), 0);
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), at);
+    assert_eq!(crate::unforked_len(&path, at), at);
     drop(db);
     // What a restore or an import does before its rename removes it.
     std::fs::write(log_of(&path), b"a stale log").unwrap();
@@ -336,7 +342,7 @@ fn a_log_is_applied_after_the_device_was_renumbered() {
         let mut db = fs::open_with(&path, mapped, Box::new(Ok)).unwrap();
         assert_eq!(count(&mut db), 20, "mapped {mapped}");
         assert!(
-            std::fs::read(&path).unwrap() == whole,
+            crate::unforked(std::fs::read(&path).unwrap(), &whole) == whole,
             "the file, mapped {mapped}"
         );
         drop(db);
@@ -551,7 +557,7 @@ fn a_log_is_applied_once() {
     f.set_len(at).unwrap();
     let mut db = fs::open(&path).unwrap();
     assert_eq!(count(&mut db), 0);
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), at);
+    assert_eq!(crate::unforked_len(&path, at), at);
 }
 
 /// A database held to its process's exit, never dropped -- a server's,

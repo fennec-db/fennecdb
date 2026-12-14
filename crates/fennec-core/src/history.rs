@@ -14,9 +14,15 @@
 //! only from a position the primary's own history passed through
 //! ([`History::continues`]). Anything else gets a whole image instead.
 //!
-//! Crashes need none of this: a primary sends only writes that are on its
-//! disk, so a primary that comes back from one holds everything any replica
-//! was sent, and continues the history it was on.
+//! A replica needs none of this across a crash: a primary sends it only
+//! writes that are on its disk, so a primary that comes back from one holds
+//! everything any replica was sent. A change stream (`GET /<c>/changes`)
+//! is sent a write before its fsync, though, and a power loss can take
+//! changes a stream already had, the server numbering its next writes with
+//! them. So an open that writes a file whose last writer did not stop
+//! clean forks here too, before anything it writes -- whoever opens it, a
+//! tool before the server -- and a stream is resumed only on a history that
+//! still holds its cursor ([`History::holds`]).
 
 use crate::codec::{get_uvarint, put_uvarint};
 use crate::error::{Error, Result};
@@ -65,6 +71,23 @@ impl History {
         }
     }
 
+    /// Whether change `seq` of history `id` is a change this database
+    /// holds as it was -- `now` changes in --: what a stream resumed at
+    /// `seq` asks of the server that named it the history, through the
+    /// stream's seed. Unlike [`Self::continues`], the root here is this
+    /// database's own, up to the change its first history forked at: the
+    /// stream was the server's, which proves what the root's id cannot
+    /// across databases. A server opened again after a power loss that may
+    /// have taken what its streams were sent forks there, so a cursor past
+    /// the change it came back at is on no history it holds.
+    #[deny(clippy::arithmetic_side_effects)]
+    pub fn holds(&self, id: u64, seq: u64, now: u64) -> bool {
+        match id {
+            0 => seq <= self.lineage.first().map_or(now, |e| e.1.min(now)),
+            _ => self.continues(id, seq, now),
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![self.following as u8];
         put_uvarint(&mut out, self.lineage.len() as u64);
@@ -79,6 +102,30 @@ impl History {
     /// replaces the image's history without moving its change counter.
     pub fn record(&self) -> Vec<u8> {
         crate::engine::record(RECORD, 0, &self.encode())
+    }
+
+    /// The id of a history forked from this one -- a promotion, a restore,
+    /// an open of a file that did not stop clean: `fresh`'s bottom half
+    /// under the top half of the first history it took, which names its
+    /// lineage, the database it was made as; a history begun from the root
+    /// takes `fresh` whole, a lineage of its own. A client orders positions
+    /// by their term within a lineage alone: a tenant deleted and made
+    /// again under its name starts again at term 1, below the old one's,
+    /// and a client that held the old position refused home's new one as a
+    /// fenced primary's word on another branch, every read near waiting its
+    /// whole wait for good. Never an id the lineage holds.
+    pub fn fork_id(&self, fresh: u64) -> u64 {
+        let Some(&(first, _)) = self.lineage.first() else {
+            return fresh;
+        };
+        let mut low = (fresh & 0xffff_ffff).max(1);
+        loop {
+            let id = (first & !0xffff_ffff) | low;
+            if self.lineage.iter().all(|&(held, _)| held != id) {
+                return id;
+            }
+            low = (low % 0xffff_ffff) + 1;
+        }
     }
 
     /// This history with a fork at change `at` under `id`, taking writes.
@@ -120,6 +167,28 @@ impl History {
     }
 }
 
+/// A history id drawn at random, never 0 (the root's): the process's
+/// hash keys, the time and the process id. A file's open forks with it
+/// where the file did not stop clean (`Database::stopped_clean`), and
+/// fennec-http's `fresh_id` draws every other fork's with it.
+#[cfg(feature = "std-fs")]
+pub fn fresh_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    // The browser's target has neither a clock nor a process to read.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.write_u32(std::process::id());
+    }
+    h.finish().max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +213,31 @@ mod tests {
         assert!(!h.continues(9, 31, 30));
         // A history this one never had.
         assert!(!h.continues(8, 1, 30));
+    }
+
+    /// A stream's resume: the root is the server's own up to its first
+    /// fork, every history up to where it was left, and nothing past the
+    /// change the database stands at.
+    #[test]
+    fn a_stream_resumes_on_what_the_history_still_holds() {
+        let never = History::default();
+        assert!(never.holds(0, 30, 30));
+        assert!(!never.holds(0, 31, 30));
+        // The root until 10, then 7 -- an open after a power loss -- until
+        // 20, then 9.
+        let h = History {
+            lineage: vec![(7, 10), (9, 20)],
+            following: false,
+        };
+        assert!(h.holds(0, 10, 30));
+        assert!(!h.holds(0, 11, 30), "a root cursor past the first fork");
+        assert!(h.holds(7, 20, 30));
+        assert!(!h.holds(7, 21, 30), "past where 9 forked off 7");
+        assert!(h.holds(9, 30, 30));
+        assert!(!h.holds(9, 31, 30));
+        assert!(!h.holds(8, 1, 30), "a history this one never had");
+        // Come back below the root's fork, the root holds no more than now.
+        assert!(!h.holds(0, 6, 5));
     }
 
     #[test]

@@ -591,6 +591,9 @@ fn main() {
         replicating,
         replica_of.is_some(),
         promote,
+        // No run: only routers follow the directory, by replication, which
+        // ships what is on disk alone.
+        false,
     ) {
         fail(&e);
     }
@@ -627,7 +630,9 @@ fn main() {
         for s in gdb.swept_on_open() {
             fennec_http::log!("{}", s.said(&gpath));
         }
-        let lineage = gdb.history().lineage.clone();
+        // As the file had it, before a fork its open made where it did not
+        // stop clean (`Database::history_found`).
+        let lineage = gdb.history_found().lineage;
         if let Err(e) = gdb.follow(lineage) {
             fail(&format!("could not settle {gpath}'s history: {e}"));
         }

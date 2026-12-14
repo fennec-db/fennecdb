@@ -234,8 +234,8 @@ widened to pass a seed.
   loss takes the writes answered since the last fsync. A keyed write the
   server answered at a change past the one it came back at is gone; once
   its answer has reached the app, then or later, it is counted and its
-  rows are left out of the end's checks (`World::lost_tail`). Drawn where
-  F3 cannot reach ([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)).
+  rows are left out of the end's checks (`World::lost_tail`). Drawn for
+  every seed since F3's fix ([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)).
   Under `always` there is no window: a write is answered once it is on
   disk and a replay once all the database holds is, so a 200 the cut took
   fails the run, its answer delivered or not. Read as a window there, a
@@ -433,8 +433,10 @@ scoped caller's `--request-rate` bucket outlives one: `rate.rs`'s table is
 the process's, keyed by the database's address, which the run keeps),
 half of them a power loss where the seed's server may lose its power,
 which cuts what no fsync covered -- `--sync <ms>`'s last interval, `off`'s every write
-since the file was written whole -- drawn only where F3 cannot reach
-([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor));
+since the file was written whole -- drawn for every seed since F3's fix
+([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)),
+a clean restart ending the file with its close's mark and each restart
+settling the server's run as `fennec-server` does (`replication::settle_run`);
 the issuer's failures and bad tokens above; each node's clock offset by up
 to 10 minutes, drifting by up to 200 parts a million, and stepped an hour
 to 30 days ahead or back. The injected 503s and 429s of the first harness
@@ -548,18 +550,21 @@ a server asking for none, a live query. Under `--sync always` the window is
 a write's time between its append and its fsync, which the simulator, on
 one thread, cannot reach.
 
-The fix is the owner's to choose: a stream sending only what is on disk, as
-replication ships, which delays it by `--sync`'s interval at most under
-`<ms>` and by nothing a write's answer does not wait for under `always`; or
-a stream's cursor naming the server's run, as `Fennec-History` names a
-history across a failover, so that a server opened again seeds again a
-stream resumed from before -- which a restart's empty ring does already for
-every stream but one caught up to the change the server came back at.
-Until then the subject draws a server's power loss only where F3 cannot
-reach: where the app's stream is seeded again at every resume (a scoped
-token's), or under `--sync always` (`World::restart`). That condition taken
-out, seed 317 fails as above; the fix's pull request takes it out and pins
-the seed.
+The owner chose a stream's cursor naming the server's run, as
+`Fennec-History` names a history across a failover, over a stream sending
+only what is on disk, which would have delayed every live stream by up to
+`--sync`'s interval. Fixed so ([replication.md](replication.md#a-streams-history)):
+a server opening a file that did not stop clean forks its history where it
+came back, a seed names its history, and a stream resumed past the fork is
+seeded again. Under `--sync always` the stream also sends before the fsync,
+so every `--sync` forks at an unclean open. `World::restart` now draws a
+server's power loss for every seed, ends a clean restart's file with its
+close's mark (`Database::close_log`) and settles each run as the server
+does (`replication::settle_run`, the fork's id drawn from the run); seed
+317 is pinned. In its trace the server forks at each of its five power
+losses -- `restarted at 694, power=Some(At): ... now 690, history
+21830c844381863c` -- and the app's stream, resumed with `since=693` naming
+the history before that fork, is seeded again at 701.
 
 ## Where it lives and how it is run
 
@@ -611,10 +616,6 @@ first runs.
 - **Wave 3**'s other tracks: the follower subject and the comparison
   subject over #849's steps (3A), and `tests/model.rs` split so its draw is
   shared (3C).
-- **F3's fix**, the owner's choice
-  ([above](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)):
-  then a server's power loss is drawn under every `--sync` for every seed,
-  and seed 317 pinned.
 - **A backoff's growth**: S-step-5's bound holds a wait long at once, never
   a backoff grown past its ceiling, which no seed reaches (the table
   above); a seed failing a request many times running would.

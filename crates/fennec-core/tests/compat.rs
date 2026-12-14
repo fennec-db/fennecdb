@@ -625,6 +625,11 @@ fn torn_wide_cut_by_an_open_opens_again_as_that_open_read_it() {
             let torn = std::fs::metadata(&path).unwrap().len();
             let db = at_clock(opened(&path, way), &set);
             let cut = db.cut_on_open().cloned().expect("the open cut nothing");
+            // The history the open forked, the file not stopped clean, kept
+            // after the cut's mark, and the close's mark after it.
+            let forked = db
+                .forked_on_open()
+                .map_or(0, |_| db.history().record().len() as u64 + 8);
             found.extend(differences(&db, &set, name, way));
             drop(db);
             let len = std::fs::metadata(&path).unwrap().len();
@@ -655,7 +660,7 @@ fn torn_wide_cut_by_an_open_opens_again_as_that_open_read_it() {
                 held += 1;
             }
             // The close's mark after the cut, which claims it.
-            assert_eq!(len, cut.at + 8, "{way}: the cut unmarked");
+            assert_eq!(len, cut.at + 8 + forked, "{way}: the cut unmarked");
         }
     }
     assert!(held > 0, "no set holds {name}");

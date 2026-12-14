@@ -394,10 +394,13 @@ impl Run {
             "stream" => {
                 let url = text(member(a, "url"));
                 let path = url.strip_prefix(URL).unwrap().to_string();
-                let auth = member(member(a, "headers").unwrap(), "authorization").cloned();
+                let headers = member(a, "headers").unwrap();
+                let auth = member(headers, "authorization").cloned();
+                let history = member(headers, "fennec-history").cloned();
                 self.opened.push(obj(vec![
                     ("path", Value::Text(path.clone())),
                     ("auth", auth.unwrap_or(Value::Null)),
+                    ("history", history.unwrap_or(Value::Null)),
                 ]));
                 let sync = self.sync.as_mut().unwrap();
                 if !self.up {
@@ -537,7 +540,7 @@ impl Run {
             "seed" | "change" => {
                 let c = shape_collection(self);
                 let mut data = vec![("seq", member(step, "seq").cloned().unwrap_or(Value::Int(0)))];
-                for k in ["part", "rows", "puts", "dels", "schema", "more"] {
+                for k in ["part", "rows", "puts", "dels", "schema", "more", "history"] {
                     if let Some(v) = member(step, k) {
                         data.push((k, v.clone()));
                     }

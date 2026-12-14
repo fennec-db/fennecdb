@@ -1554,6 +1554,7 @@ impl Tenants {
         let id = crate::replication::fork_id(g.history(), fresh_id());
         g.fork(id)
             .and_then(|_| g.sync())
+            .and_then(|_| g.note_run())
             .map_err(|e| Refused(500, e.to_string()))?;
         forget((g.change_seq(), id, Default::default()))
     }
@@ -1897,6 +1898,26 @@ impl Tenants {
         half_swapped_held(name, path, by)
     }
 
+    /// Tenant `name`'s run as it opens to take writes
+    /// ([`crate::replication::settle_run`]), the fork of a file that did
+    /// not stop clean said.
+    fn settle_run(
+        &self,
+        name: &str,
+        db: &mut Database,
+        replicating: bool,
+    ) -> fennec_core::error::Result<()> {
+        let forked = crate::replication::settle_run(db, replicating)?;
+        if let Some(id) = forked.filter(|_| !db.stopped_clean()) {
+            let what = format!("tenant {name}");
+            crate::log!(
+                "{}",
+                crate::replication::unclean_fork(&what, db.change_seq(), id)
+            );
+        }
+        Ok(())
+    }
+
     /// Removes `file`, the one an open of tenant `name` at `path` made and
     /// could not make durable, once its database was let go: under
     /// `<file>.lock` taken again, as a delete removes a file
@@ -2003,7 +2024,9 @@ impl Tenants {
         // the next open -- an idle close, a restart with the same flags --
         // and the old primary's image then wiped the writes taken since. A
         // rejoining node's tenants follow when told to (`follow`).
-        let history = db.history().clone();
+        // As the file had it: a fork the open made where it did not stop
+        // clean is no primary's (`Database::history_found`).
+        let history = db.history_found();
         let upstream = self.upstream_of(name);
         let following = match (&upstream, history.following) {
             (Some(_), true) => true,
@@ -2020,10 +2043,17 @@ impl Tenants {
                     .map_err(failed)?;
                 true
             }
-            (Some(_), false) => false,
-            (None, false) if self.repl.is_some() && history.lineage.is_empty() => {
-                db.fork(fresh_id())
-                    .and_then(|_| db.sync())
+            // A primary's run: a history of its own where the file did
+            // not stop clean, so no change stream resumes past changes a
+            // power loss took, or where a node with replicas is to ship it
+            // and it is on the root's (`replication::settle_run`).
+            (Some(_), false) => {
+                self.settle_run(name, &mut db, false).map_err(failed)?;
+                false
+            }
+            (None, false) => {
+                let replicating = self.repl.is_some();
+                self.settle_run(name, &mut db, replicating)
                     .map_err(failed)?;
                 false
             }
@@ -2034,7 +2064,6 @@ impl Tenants {
                 );
                 false
             }
-            (None, false) => false,
         };
         if let Some(setup) = &self.setup {
             setup(&mut db).map_err(|e| Refused(500, e.to_string()))?;
@@ -4424,6 +4453,82 @@ mod tests {
             panic!("count")
         };
         assert_eq!(rs.rows[0].values[0], Value::Int(800));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A tenant's run as its node settles it at each open
+    /// (`Tenants::settle_run`): an idle close's drop ends its file with a
+    /// close's mark, so the reopen keeps its history; a file a crash left,
+    /// a write past its last mark, forks it where it came back, so a
+    /// change stream resumed past that change is seeded again.
+    #[test]
+    fn a_tenant_forks_its_history_only_where_its_file_did_not_stop_clean() {
+        let dir = scratch("run");
+        let reg = Arc::new(Tenants::new(&dir).unwrap());
+        run(&reg.create("t").unwrap(), "create collection n (i int)");
+        run(&reg.get("t").unwrap(), "put n {i: 1}");
+        reg.close_idle(Duration::ZERO);
+        let t = reg.get("t").unwrap();
+        assert!(
+            t.db.read().unwrap().history().lineage.is_empty(),
+            "an idle close and a reopen forked"
+        );
+        drop(t);
+        reg.close_idle(Duration::ZERO);
+        // Killed after a write: no close's mark after it.
+        {
+            let mut db = fennec_core::fs::open(dir.join("t.fennec")).unwrap();
+            db.execute(&fennec_ql::parse_one("put n {i: 2}").unwrap())
+                .unwrap();
+            db.write_out().unwrap();
+            std::mem::forget(db);
+        }
+        let t = reg.get("t").unwrap();
+        let g = t.db.read().unwrap();
+        assert_eq!(
+            g.history().lineage,
+            vec![(g.history().current(), g.change_seq())],
+            "a file a crash left kept its history"
+        );
+        drop(g);
+        drop(t);
+        reg.close_idle(Duration::ZERO);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A tenant's file a crash left, made to follow -- a rejoining node's,
+    /// a standby copy -- follows the lineage as its file held it, not the
+    /// history its open forked where the file did not stop clean
+    /// (`Database::history_found`): a fork no primary holds, which would
+    /// have cost the copy a whole image.
+    #[test]
+    fn a_file_a_crash_left_follows_the_lineage_it_held() {
+        let dir = scratch("follow-unclean");
+        let reg = replicating(&dir);
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection n (i int)");
+        run(&t, "put n {i: 1}");
+        let held = t.db.read().unwrap().history().lineage.clone();
+        drop(t);
+        reg.close_idle(Duration::ZERO);
+        // Killed after a write: no close's mark after it.
+        {
+            let mut db = fennec_core::fs::open(dir.join("t.fennec")).unwrap();
+            db.execute(&fennec_ql::parse_one("put n {i: 2}").unwrap())
+                .unwrap();
+            db.write_out().unwrap();
+            std::mem::forget(db);
+        }
+        reg.follow("t", Some("http://127.0.0.1:9")).unwrap();
+        let t = reg.get("t").unwrap();
+        if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+            f.halt();
+        }
+        let h = t.db.read().unwrap().history().clone();
+        assert!(h.following, "{h:?}");
+        assert_eq!(h.lineage, held, "the copy follows a fork its open made");
+        drop(t);
+        reg.close_idle(Duration::ZERO);
         let _ = std::fs::remove_dir_all(dir);
     }
 

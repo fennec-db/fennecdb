@@ -540,6 +540,7 @@ pub(super) fn cut_and_open(
     deferred: bool,
     mut sink: super::FileSink,
     whole: usize,
+    forked: Option<Vec<u8>>,
     wrap: Box<super::Wrap<'_>>,
 ) -> crate::error::Result<crate::engine::Database> {
     // What the load cut, said by the open that cut it: the open after the
@@ -549,6 +550,10 @@ pub(super) fn cut_and_open(
     // And what it removed beside the file, which the open after finds gone.
     let swept = db.swept_on_open().to_vec();
     let marked = db.marks_cut();
+    // And the fork it made where the file did not stop clean, which the
+    // cut keeps after its mark: the open after reads it there and forks
+    // no second time (`cutting`).
+    let fork = db.forked_on_open();
     drop(db);
     sink.mapping = None;
     if CUTTING.with(|c| c.get()) {
@@ -568,7 +573,7 @@ pub(super) fn cut_and_open(
     // the torn record's first bytes, and the open once the views go reads
     // the file as this one did, cutting right after the mark, which it does
     // not mark again.
-    sink.cut(whole, marked)?;
+    sink.cut(whole, marked, forked.as_deref().unwrap_or_default())?;
     let path = sink.path().to_path_buf();
     drop(sink);
     let mut db = crate::engine::Database::new();
@@ -587,7 +592,14 @@ pub(super) fn cut_and_open(
     let mut db = super::open_mapped_into(db, path, wrap)?;
     db.said_cut(said);
     db.said_swept(swept);
+    db.said_forked(fork);
     Ok(db)
+}
+
+/// Whether this thread is in the open after [`cut_and_open`]'s cut.
+#[cfg(target_pointer_width = "64")]
+pub(super) fn cutting() -> bool {
+    CUTTING.with(|c| c.get())
 }
 
 /// `SetEndOfFile`'s refusal of a file a view maps.
@@ -1405,14 +1417,20 @@ pub(super) mod tests {
         drop(f);
         let db = super::super::open_serving(&path, true, Box::new(Ok)).unwrap();
         // Cut, and a close's mark after the cut unless one ends what it
-        // keeps (`FileSink::cut`).
+        // keeps (`FileSink::cut`), the history the first open forked after
+        // the mark -- the file not stopped clean -- and the close's mark the
+        // cutting sink writes as it is let go, an fsync having covered the
+        // fork (`MARK_AT_CLOSE`): the open after the cut reads the fork and
+        // says it, forking no second time.
         let mark = crate::engine::synced_mark();
         let want = match kept.ends_with(&mark) {
             true => kept,
-            false => [&kept[..], &mark[..]].concat(),
+            false => [&kept[..], &mark[..], &db.history().record()[..], &mark[..]].concat(),
         };
         assert!(std::fs::read(&path).unwrap() == want, "not cut, marked");
         assert!(db.history().lineage.iter().any(|&(id, _)| id == 7));
+        assert_eq!(db.forked_on_open(), Some(db.history().current()));
+        assert_eq!(db.history().lineage.len(), 2, "forked twice");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

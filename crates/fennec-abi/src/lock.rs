@@ -138,6 +138,9 @@ impl Sink for Holding {
     fn sync(&mut self) -> CoreResult<()> {
         self.sink.sync()
     }
+    fn sync_direct(&mut self) -> CoreResult<()> {
+        self.sink.sync_direct()
+    }
     fn flush(&mut self) -> CoreResult<Option<Durability>> {
         self.sink.flush()
     }
@@ -1381,6 +1384,9 @@ mod tests {
             fn sync(&mut self) -> CoreResult<()> {
                 self.ok("sync")
             }
+            fn sync_direct(&mut self) -> CoreResult<()> {
+                self.ok("sync_direct")
+            }
             fn flush(&mut self) -> CoreResult<Option<Durability>> {
                 self.note("flush");
                 Ok(None)
@@ -1410,6 +1416,7 @@ mod tests {
         s.write_behind(true);
         assert!(!s.written_all());
         s.sync().unwrap();
+        s.sync_direct().unwrap();
         s.flush().unwrap();
         let every = [
             "append",
@@ -1429,6 +1436,7 @@ mod tests {
             "write_behind",
             "written_all",
             "sync",
+            "sync_direct",
             "flush",
         ];
         assert_eq!(*seen.lock().unwrap(), every);

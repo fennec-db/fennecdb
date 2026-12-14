@@ -15,7 +15,8 @@ holding until the exit --, `--exit-on-stdin-close`'s end of stdin
 (`stop_with`, its exit code) set one flag, `SHUTDOWN`; the syncer, a file's
 or a node's, looks every `LOOK` whatever `--sync` is, syncs, checkpoints
 (only once `serving`, and exiting 0, `checkpoints`), lets the sync log go
-(`Database::close_log`: held, the database is never dropped) and exits
+and ends the file with its close's mark, for its next open to keep its
+history (`Database::close_log`: held, the database is never dropped) and exits
 holding the write lock. A new way down sets that flag and never exits on
 its own. What fails before anything writes the file or runs beside it -- a
 flag, the open, a port, both listeners bound straight after the open --

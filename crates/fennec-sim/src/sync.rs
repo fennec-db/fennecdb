@@ -546,7 +546,11 @@ fn mint(by: &Access, exp: i64) -> String {
 impl Server {
     fn new(f: &Faults) -> Server {
         let disk = Disk::new();
-        let db = Database::with_sink(Box::new(disk.clone()));
+        let mut db = Database::with_sink(Box::new(disk.clone()));
+        // Its run noted, as `fennec-server` settles a new file's before it
+        // serves (`replication::settle_run`): a compact's image then carries
+        // the note after it, as every restart's does (`World::restart`).
+        fennec_http::replication::settle_run(&mut db, false).expect("the run is settled");
         let mut s = Server {
             db: Arc::new(RwLock::new(Database::new())),
             disk,
@@ -1808,19 +1812,15 @@ impl World {
     /// window.
     fn restart(&mut self, entry: u64) {
         let before = self.server.read().change_seq();
-        // F3 (docs/design/simulation.md): a server that lost changes a
-        // stream was sent numbers its next writes with them, and a stream
-        // resuming past them -- an open server's, or the server token's --
-        // is never told of the writes made under them. Until the owner
-        // decides its fix, a power loss is drawn where the app's stream is
-        // seeded again at every resume, a scoped token's, or where
-        // `--sync always` leaves no tail to lose; taken out, seed 317
-        // fails convergence.
+        // Drawn for every seed where the server may lose its power: a
+        // server that lost changes a stream was sent numbers its next
+        // writes with them, and forks its history where it came back
+        // (F3, docs/design/simulation.md), so a stream resumed past them
+        // is seeded again rather than never told of the writes made under
+        // them (seed 317, pinned).
         let power = self.draws.fault(
             Key::new(Choice::PowerCut, entry, 4, 0),
-            match self.faults.server_power
-                && (self.faults.token_life > 0 || self.faults.durable == Durable::Always)
-            {
+            match self.faults.server_power {
                 true => 500,
                 false => 0,
             },
@@ -1833,8 +1833,11 @@ impl World {
             Database::new(),
         );
         let cut = match power {
+            // The one shutdown's end: synced, and the file ended with its
+            // close's mark (`Database::close_log`), so the next open keeps
+            // the run.
             false => {
-                let _ = old.sync();
+                old.close_log();
                 None
             }
             true => Some(self.server.disk.power_cut(self.draws.value(Key::new(
@@ -1845,13 +1848,23 @@ impl World {
             )))),
         };
         drop(old);
-        let (db, said) = self.server.disk.reopen(cut);
+        let (mut db, said) = self.server.disk.reopen(cut);
         let kept = db.change_seq();
+        // Its run, as `fennec-server` settles it before it serves: a
+        // history of its own where the file did not stop clean, its id
+        // drawn from the run (`replication::sim::ids`).
+        fennec_http::replication::sim::ids(Some(self.seed.rotate_left(29) ^ entry));
+        let forked =
+            fennec_http::replication::settle_run(&mut db, false).expect("the run is settled");
         self.say(
             Node::Server,
             &format!(
-                "restarted at {before}, power={:?}: {said}, now {kept}",
-                cut.map(|c| c.1)
+                "restarted at {before}, power={:?}: {said}, now {kept}{}",
+                cut.map(|c| c.1),
+                match forked {
+                    Some(id) => format!(", history {id:016x}"),
+                    None => String::new(),
+                }
             ),
         );
         if cut.is_none() {

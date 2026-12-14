@@ -315,6 +315,34 @@ PERF_ACCEPTED = [
                "name) once a leftover is unlinked, where an O_TRUNC open of the old name stood: one truncate "
                "a compact fewer, its fsyncs, renames, writes and bytes unchanged (CI's perf (instructions) on "
                "pull request #678, io-compact truncated 1 -> 0)"},
+    {"workload": "io-put", "metric": "file_before", "most": "+10",
+     "reason": "a server notes its run as it opens, its history record again (10 bytes on the root's history), so a "
+               "power loss taking every write of the run leaves a file that did not stop clean and the server forks its "
+               "history: a change stream resumed past the lost changes is seeded again (F3, pull request #873; the "
+               "owner's yes, 14 December)"},
+    {"workload": "io-batch", "metric": "file_before", "most": "+10",
+     "reason": "a server notes its run as it opens, its history record again (10 bytes on the root's history), so a "
+               "power loss taking every write of the run leaves a file that did not stop clean and the server forks its "
+               "history: a change stream resumed past the lost changes is seeded again (F3, pull request #873; the "
+               "owner's yes, 14 December)"},
+    {"workload": "io-spill", "metric": "file_before", "most": "+10",
+     "reason": "a server notes its run as it opens, its history record again (10 bytes on the root's history), so a "
+               "power loss taking every write of the run leaves a file that did not stop clean and the server forks its "
+               "history: a change stream resumed past the lost changes is seeded again (F3, pull request #873; the "
+               "owner's yes, 14 December)"},
+    {"workload": "io-compact", "metric": "file_before", "most": "+10",
+     "reason": "a server notes its run as it opens, its history record again (10 bytes on the root's history), so a "
+               "power loss taking every write of the run leaves a file that did not stop clean and the server forks its "
+               "history: a change stream resumed past the lost changes is seeded again (F3, pull request #873; the "
+               "owner's yes, 14 December)"},
+    {"workload": "io-compact", "metric": "written", "file": "io.fennec.beside", "most": "+10",
+     "reason": "a running server's compact writes its run's note after the image, so a power loss after the "
+               "compact does not leave an image alone, which reads as stopped clean (F3, pull request #873; the "
+               "owner's yes, 14 December)"},
+    {"workload": "io-compact", "metric": "writes", "most": "+1",
+     "reason": "the run's note after a compact's image is a write call of its own: the side file of a compact "
+               "beside an idle database was flushed by the rounds before (F3, pull request #873; the owner's yes, "
+               "14 December)"},
 ]
 
 # What an entry must say, what it may, and how long its reason is at the

@@ -456,6 +456,7 @@ Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules
 - A node's tenants are archived over one stream
 - `/_changes` reads the writes on disk, documents and all
 - A read can wait for a write on a replica
+- A stream resumes on its history, which an unclean open forks.
 - A replica compares its digest with its primary's at one change.
 - A replication message is met in the simulator.
 
