@@ -1492,8 +1492,8 @@ segments' writer; `handed_over_takes_back`: the line never taken back;
 `store_ignoring_if_none_match_is_refused`: the probe left out;
 `secrets_stay_out_of_logs`: a store's error body logged whole;
 `past_a_handover_held_writes_and_streams_are_refused`: a held answer sent
-as its run left it, and a stream asking the home only as it is seeded
-again; `a_stop_with_the_bucket_behind_ends_at_what_it_holds`: no end put
+as its run left it, a `/_changes` page asked only as it was let in, and a
+stream asking the home only as it is seeded again; `a_stop_with_the_bucket_behind_ends_at_what_it_holds`: no end put
 where the bucket is behind;
 `bucket_flags_are_refused_where_they_cannot_hold`: `--s3-endpoint` taken
 alone), and `fennec-http`'s `a_bucket_homes_answers_are_asked_again` (the
