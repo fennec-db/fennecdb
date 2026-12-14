@@ -270,7 +270,11 @@ export const logName = (name) => void (current = name);
  * What a failure prints: the tail of the app's own log and of what it reported,
  * and whether the app still runs. An app LaunchServices started (`open -a`,
  * checks/finder.mjs) writes no log here, so a crash showed as a timeout and
- * nothing else; run.mjs keeps the crash report beside the logs.
+ * nothing else; run.mjs keeps the crash report beside the logs. The app's log
+ * is not the record of its last seconds: Electrobun's native layer writes its
+ * lines with printf, which a file takes a block at a time (on Windows the log
+ * of a failed `newdb` ended about 30 s before its failure, its last lines
+ * another window's); the reports are.
  */
 function context() {
   const tail = (file, n) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').slice(-n).join('\n') : '(none)');
@@ -280,7 +284,7 @@ function context() {
   } catch (e) {
     running = `(not listed: ${e.message})`;
   }
-  return `\n--- app log (${current}) ---\n${tail(`${D}/logs/${current}.app.log`, 25)}\n--- last reports ---\n${lines().slice(-12).map((l) => JSON.stringify(l).slice(0, 220)).join('\n')}\n--- the app's processes ---\n${running}`;
+  return `\n--- app log (${current}; buffered: its last seconds may be missing) ---\n${tail(`${D}/logs/${current}.app.log`, 25)}\n--- last reports ---\n${lines().slice(-12).map((l) => JSON.stringify(l).slice(0, 220)).join('\n')}\n--- the app's processes ---\n${running}`;
 }
 
 /**
@@ -290,6 +294,8 @@ function context() {
  * failed before is an earlier step's, which that step answered for.
  */
 export async function waitFor(pred, ms = 30000, label = 'a report') {
+  // A label may be a function, called at a failure: what it says is read then (`waitStudio`).
+  const said = () => (typeof label === 'function' ? label() : label);
   const t0 = now();
   const from = lines().length;
   for (;;) {
@@ -297,8 +303,8 @@ export async function waitFor(pred, ms = 30000, label = 'a report') {
     const hit = all.find(pred);
     if (hit) return hit;
     const refused = all.slice(from).find((l) => l.what === 'cmd-failed');
-    if (refused) throw new Error(`waiting for ${label}: the app could not carry out ${refused.cmd}: ${refused.message}${context()}`);
-    if (now() - t0 > ms) throw new Error(`timeout waiting for ${label}${context()}`);
+    if (refused) throw new Error(`waiting for ${said()}: the app could not carry out ${refused.cmd}: ${refused.message}${context()}`);
+    if (now() - t0 > ms) throw new Error(`timeout waiting for ${said()}${context()}`);
     await sleep(40);
   }
 }
@@ -344,12 +350,37 @@ export async function evalIn(key, js, ms = 15000) {
 export const textOf = async (key) => (await evalIn(key, `return document.body.innerText.replace(/\\s+/g,' ')`)).value;
 
 /**
+ * Where the load of studio window `key` stood, from its reports after the
+ * `after`th: each step and when, in seconds after the app started, and where
+ * the first state says its request's time went. What a wait for its studio
+ * that failed says first: the last reports it prints may all be another
+ * window's (in a `serve` that failed, the launcher's page text, every few
+ * seconds while its servers ran).
+ */
+export function loadSteps(key, after = 0) {
+  const its = lines().slice(after).filter((l) => l.key === key);
+  const at = (pred) => {
+    const l = its.find(pred);
+    return l ? `${(l.since / 1000).toFixed(1)} s` : 'not yet';
+  };
+  const nav = its.find((l) => l.detail?.type === 'state' && l.detail.nav)?.detail.nav;
+  const steps = [
+    `opened ${at((l) => l.what === 'window-opened' || l.what === 'store-window-opened')}`,
+    `asked for ${at((l) => l.what === 'will-navigate')}`,
+    `committed ${at((l) => l.what === 'did-commit-navigation')}`,
+    `first state ${at((l) => l.detail?.type === 'state')}`,
+    `loaded ${at((l) => l.detail?.type === 'state' && l.detail.loaded)}`,
+  ];
+  return `${steps.join(', ')}${nav ? `; its request left ${nav.request} ms after its navigation began` : ''}`;
+}
+
+/**
  * The studio in window `key` showing a database, signed in, in a report after
  * the `after`th; and that window's own view where the app leaves it (`ownViewHeld`).
  */
 export async function waitStudio(key, after = 0, ms = 30000) {
   const loaded = (l, i) => i >= after && l.detail?.type === 'state' && l.detail.loaded && l.key === key;
-  const hit = await waitFor(loaded, ms, `the studio loaded in ${key}`);
+  const hit = await waitFor(loaded, ms, () => `the studio loaded in ${key} (${loadSteps(key, after)})`);
   ownViewHeld(key, lines().findIndex(loaded));
   return hit;
 }
@@ -369,7 +400,7 @@ export async function waitStudio(key, after = 0, ms = 30000) {
  * committed (docs/design/integrations.md#studio-desktop).
  */
 export async function waitWindow(key, after = 0, ms = 30000) {
-  return waitFor((l, i) => i >= after && l.what === 'will-navigate' && l.key === key && /allowed[^,}]*true/.test(l.data ?? ''), ms, `the studio asked for in ${key}`);
+  return waitFor((l, i) => i >= after && l.what === 'will-navigate' && l.key === key && /allowed[^,}]*true/.test(l.data ?? ''), ms, () => `the studio asked for in ${key} (${loadSteps(key, after)})`);
 }
 
 /**
