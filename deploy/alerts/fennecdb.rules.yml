@@ -17,8 +17,6 @@
 #       metrics_path: /_metrics
 #       authorization: {credentials_file: /etc/prometheus/fennec-router.token}
 #       static_configs: [{targets: ["10.1.0.31:8090", "10.2.0.31:8090"]}]
-#     - job_name: node-exporter       # each archiver's machine, for the sync
-#       static_configs: [{targets: ["10.1.0.41:9100"]}]
 #
 # The job names are the rules' too: a router down is told primary from
 # standby by the role its last scrape gave (fennec_router_following). A
@@ -26,19 +24,17 @@
 # --token: no token reads metrics alone (RUNBOOK, "Alerts").
 #
 # crates/fennec-shard/tests/datadog.rs holds every metric and label value
-# here to a scrape of every kind of process -- but Prometheus's own `up`,
-# fennec_archive_sync_last_success_timestamp_seconds, which the bucket sync
-# writes into node_exporter's textfile collector, and node_exporter's own
-# node_textfile_scrape_error, both of which make deploy-check reads off a
-# real node_exporter -- and grafana.yml's rules to these, expression for
-# expression; fennecdb.rules.test.yml is promtool's tests of them.
+# here to a scrape of every kind of process -- but Prometheus's own `up` --
+# and grafana.yml's rules to these, expression for expression;
+# fennecdb.rules.test.yml is promtool's tests of them.
 #
 # Not here, for want of a metric: which tenant's copy on a node is behind
 # (a --dir node exports none by tenant -- its fennec_copies_* count them --
 # and /t/<t>/_replication/status has it), how far a node's archive is
-# behind its node (`fennec archive` serves no metrics;
-# the node's fennec_node_streams says only whether an archiver is
-# connected), and a region router's copy of the global directory (its
+# behind its node (`fennec archive` serves no metrics, and says the age of
+# the oldest write not yet in its bucket in its journal every 10 s; the
+# node's fennec_node_streams says only whether an archiver is connected),
+# and a region router's copy of the global directory (its
 # follower exports nothing).
 
 groups:
@@ -83,7 +79,7 @@ groups:
           summary: "Router {{ $labels.instance }} does not answer, and has not in the hour"
           runbook: deploy/RUNBOOK.md#a-router-lost
       - alert: FennecScrapeMissing
-        expr: absent(up{job="fennecdb-node"}) or absent(up{job="fennecdb-router"}) or absent(up{job="fennecdb-global"}) or absent(up{job="node-exporter"})
+        expr: absent(up{job="fennecdb-node"}) or absent(up{job="fennecdb-router"}) or absent(up{job="fennecdb-global"})
         for: 10m
         labels:
           severity: warning
@@ -352,36 +348,6 @@ groups:
         annotations:
           summary: "{{ $labels.instance }}'s disk refused a write: it takes none until restarted"
           runbook: deploy/RUNBOOK.md#errors-and-refusals
-      # Written by each run of fennec-archive-sync@<node> that succeeds, into
-      # node_exporter's textfile collector: a bucket half an hour behind is
-      # six runs failed (or the collector's directory not writable).
-      - alert: FennecArchiveSyncStale
-        expr: time() - fennec_archive_sync_last_success_timestamp_seconds > 1800
-        labels:
-          severity: warning
-        annotations:
-          summary: "Node {{ $labels.node }}'s archive has not reached the bucket in {{ $value }} s"
-          runbook: deploy/RUNBOOK.md#archives-and-restores
-      # A series node_exporter cannot read is absent, and an absent series
-      # fires nothing above: a file of its collector it could not open --
-      # the sync's success written 0600 did exactly that -- is said here,
-      # and no success read anywhere for an hour below.
-      - alert: FennecTextfileUnread
-        expr: node_textfile_scrape_error{job="node-exporter"} == 1
-        for: 15m
-        labels:
-          severity: warning
-        annotations:
-          summary: "node_exporter on {{ $labels.instance }} cannot read a file of its textfile collector, the archive sync's success perhaps"
-          runbook: deploy/RUNBOOK.md#archives-and-restores
-      - alert: FennecArchiveSyncUnreported
-        expr: absent(fennec_archive_sync_last_success_timestamp_seconds)
-        for: 1h
-        labels:
-          severity: warning
-        annotations:
-          summary: "No archive sync has reported a success to node_exporter in an hour"
-          runbook: deploy/RUNBOOK.md#archives-and-restores
       - alert: FennecArchiverDisconnected
         expr: fennec_node_streams < 1
         for: 10m

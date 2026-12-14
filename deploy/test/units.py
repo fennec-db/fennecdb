@@ -7,9 +7,10 @@ deploy/RUNBOOK.md installs them, and every one started.
     python3 deploy/test/units.py      # the image built already (UNITS_IMAGE)
 
     m1: fennec-global, fennec-router (eu), fennec-node (eu-a, zone eu-1),
-        fennec-archive@eu-b, cloudflared
+        fennec-archive@eu-b, cloudflared, and fennec-archive@eu-a's standby
     m2: fennec-global-standby, fennec-router-standby, fennec-node (eu-b, zone
-        eu-2), fennec-archive@eu-a, fennec-archive-sync@eu-a (.timer)
+        eu-2), fennec-archive@eu-a
+    bucket: SeaweedFS, the S3-compatible store the archivers write
 
 What it holds:
   - `systemd-analyze verify` passes every unit, quietly;
@@ -24,13 +25,15 @@ What it holds:
     before a file outgrows the page cache asks it); `systemd-analyze
     security` puts each fennecdb unit at 2.0 or below;
   - a stop syncs the node within its timeout and exits clean, and the data
-    are there after the start; the archiver stops clean, its sealed archive
-    verifies with the key the unit hands it; the bucket sync, with real
-    rclone, copies the archive while rows are written to its tenant -- the
-    copy verifying as an archive -- and node_exporter, scraped, reads when
-    it last succeeded; a new disk's archive is refused over the bucket's,
-    and copied once the bucket is copied back as the runbook does it; the
-    tunnel finds its credentials (cloudflared is a stand-in:
+    are there after the start; the archiver writes the node's root into the
+    bucket itself, its images' scratch in its state directory, while rows
+    are written to its tenant as fast as it takes them -- the root sealed,
+    verified and restored with the key the unit hands it, refused without
+    it -- and stops clean; the same unit on the other machine waits as a
+    standby and takes the root once the first stops; given another address
+    of the node it refuses and stays stopped (exit 2), and goes on once
+    told the node moved, as the runbook does it; the tunnel finds its
+    credentials (cloudflared is a stand-in:
     deploy/test/stub.py; its rules are deploy/test/ingress.py's);
   - the runbook's router promotion, by the units: the standby promoted, its
     unit switched, the old router back as its standby.
@@ -156,23 +159,13 @@ def install(m, files):
     stand-ins, as the runbook installs them."""
     sh(m, "mkdir -p /etc/sysusers.d /etc/fennecdb /etc/cloudflared /usr/local/share/doc/fennecdb && "
           "cp /kit/systemd/fennecdb.sysusers /etc/sysusers.d/fennecdb.conf && systemd-sysusers && "
-          "cp /kit/systemd/*.service /kit/systemd/*.timer /etc/systemd/system/ && "
+          "cp /kit/systemd/*.service /etc/systemd/system/ && "
           "cp /kit/RUNBOOK.md /usr/local/share/doc/fennecdb/ 2>/dev/null; "
-          "install -m 0755 /kit/test/stub.py /usr/bin/cloudflared && "
-          "install -D -m 0755 /kit/bin/fennec-archive-sync /usr/local/libexec/fennecdb/fennec-archive-sync && "
-          # The bucket: a directory, rclone's `local` remote standing for S3,
-          # writable by the sync alone, through a drop-in of the test's.
-          "install -d -o fennec-sync -g fennec-sync -m 0700 /srv/bucket && "
-          "mkdir -p '/etc/systemd/system/fennec-archive-sync@.service.d' && "
-          "printf '[Service]\\nReadWritePaths=/srv/bucket\\n' "
-          "> '/etc/systemd/system/fennec-archive-sync@.service.d/test-bucket.conf' && "
-          # node_exporter's textfile collector (Debian's, read by its
-          # prometheus user), writable by the sync as the runbook makes it.
-          "setfacl -m u:fennec-sync:rwx /var/lib/prometheus/node-exporter")
+          "install -m 0755 /kit/test/stub.py /usr/bin/cloudflared")
     for path, text in files.items():
         # Secrets 0600 root's; cloudflared's config, which names none, is
         # read by its DynamicUser and so 0644, as the unit says.
-        mode = "0644" if path.endswith(("config.yml", "archive-sync.env")) else "0600"
+        mode = "0644" if path.endswith("config.yml") else "0600"
         docker("exec", "-i", f"{RUN}-{m}", "sh", "-c", f"cat > {path} && chmod {mode} {path}", input=text)
     sh(m, "systemctl daemon-reload")
 
@@ -217,8 +210,39 @@ def archive_env():
     return envfile("archive.env", {"FENNEC_REPLICATION_TOKEN": TOKENS["repl"]})
 
 
-def archive_sync_env():
-    return envfile("archive-sync.env", {"FENNEC_ARCHIVE_REMOTE": "test-remote:/srv/bucket/eu"})
+# SeaweedFS, as .github/workflows/s3-compat.yml pins it: the bucket the
+# archivers write, on the run's network as `bucket`, its S3 API checking
+# signatures with a key pair of the run's.
+SEAWEEDFS = ("chrislusf/seaweedfs:4.57@sha256:"
+             "ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f")
+S3_KEY = ("fennec" + secrets.token_hex(8), secrets.token_hex(20))
+BUCKET = "fennecdb-archive"
+
+
+def store():
+    """SeaweedFS started, and the bucket made in it by its own shell."""
+    identities = json.dumps({"identities": [{"name": "fennec", "credentials": [
+        {"accessKey": S3_KEY[0], "secretKey": S3_KEY[1]}], "actions": ["Admin", "Read", "List", "Write"]}]})
+    docker("run", "-d", "--name", f"{RUN}-bucket", "--label", LABEL, "--network", NET,
+           "--network-alias", "bucket", "--entrypoint", "sh", SEAWEEDFS, "-c",
+           f"printf '%s' '{identities}' > /tmp/s3.json && "
+           "exec weed server -s3 -s3.config=/tmp/s3.json -dir=/data", timeout=600)
+
+    def made():
+        docker("exec", f"{RUN}-bucket", "sh", "-c", f"echo 's3.bucket.create -name {BUCKET}' | weed shell",
+               check_=False)
+        listed = docker("exec", f"{RUN}-bucket", "sh", "-c", "echo 's3.bucket.list' | weed shell", check_=False)
+        return BUCKET in listed.stdout
+    until(made, "SeaweedFS to make the bucket", within=120)
+
+
+def archive_s3_env():
+    return envfile("archive-s3.env", {
+        "FENNEC_ARCHIVE_BUCKET": f"{BUCKET}/eu",
+        "AWS_ENDPOINT_URL_S3": "http://bucket:8333",
+        "AWS_ACCESS_KEY_ID": S3_KEY[0],
+        "AWS_SECRET_ACCESS_KEY": S3_KEY[1],
+    })
 
 
 def archive_node_env(machine):
@@ -243,8 +267,7 @@ def start(m, unit):
 def verify_units():
     """`systemd-analyze verify` over every unit, templates by an instance:
     exit 0 and nothing said about any of ours."""
-    units = FENNEC_UNITS + ["fennec-archive@eu-a.service", "fennec-archive-sync@eu-a.service",
-                           "fennec-archive-sync@eu-a.timer", "cloudflared.service"]
+    units = FENNEC_UNITS + ["fennec-archive@eu-a.service", "cloudflared.service"]
     p = docker("exec", f"{RUN}-m2", "systemd-analyze", "verify", *units, check_=False)
     said = [l for l in (p.stdout + p.stderr).splitlines()
             if any(u.split("@")[0].split(".")[0] in l for u in units)]
@@ -293,7 +316,7 @@ def count(m, port=8090):
 ROLES = {"fennec-node": "fennec-node", "fennec-router": "fennec-router", "fennec-router-standby": "fennec-router",
          "fennec-global": "fennec-router", "fennec-global-standby": "fennec-router",
          "fennec-archive@eu-a": "fennec-archive", "fennec-archive@eu-b": "fennec-archive"}
-USERS = ["nobody", "fennec-node", "fennec-router", "fennec-archive", "fennec-sync"]
+USERS = ["nobody", "fennec-node", "fennec-router", "fennec-archive"]
 
 
 def secrets_kept():
@@ -316,9 +339,8 @@ def secrets_kept():
                 out = sh(m, f"setpriv --reuid={user} --regid={'nogroup' if user == 'nobody' else user} "
                             f"--init-groups cat /proc/{pid}/environ >/dev/null 2>&1 && echo READ || echo REFUSED")
                 check(out.strip() == "REFUSED", f"{user} read {unit}'s environment on {m}")
-        # The secrets' files; archive-sync.env holds none and is 0644.
-        modes = sh(m, "stat -c '%a %U %n' $(ls /etc/fennecdb/*.env /etc/fennecdb/*.key "
-                      "/etc/fennecdb/rclone.conf 2>/dev/null | grep -v archive-sync.env)")
+        # The secrets' files, the bucket's keys among them.
+        modes = sh(m, "stat -c '%a %U %n' /etc/fennecdb/*.env /etc/fennecdb/*.key")
         check(all(l.startswith("600 root") for l in modes.splitlines()), f"env files on {m}:\n{modes}")
     say("no token on a command line, each unit its role's user, no environment readable by another user "
         "or role, env files and archive key 0600 root's")
@@ -358,112 +380,97 @@ def node_stop_and_start():
     say(f"the node stopped in {took:.2f} s (timeout 120), synced, exit {status}, and started again")
 
 
+# A shell on an archiver's machine that reaches the bucket as the unit does:
+# its environment from the unit's files, the key the unit is handed.
+S3_ENV = "set -a && . /etc/fennecdb/archive-s3.env && set +a && "
+S3 = S3_ENV + "FENNEC_KEY_FILE=/etc/fennecdb/archive.key "
+ROOT = f"s3://{BUCKET}/eu/eu-a"
+
+
+def restored_rows():
+    """acme's rows as `fennec restore --tenants` brings them back from the
+    bucket, -1 where it brought none."""
+    sh("m2", "rm -rf /tmp/restored")
+    sh("m2", S3 + f"fennec restore --tenants {ROOT} /tmp/restored >/dev/null 2>&1 || true")
+    n = sh("m2", "fennec /tmp/restored/acme.fennec -c 'get notes select count() as c' 2>&1 || true")
+    m_ = re.search(r"\d+", n)
+    return int(m_.group(0)) if m_ else -1
+
+
+def every_row(m):
+    """acme's rows through `m`'s router, the writes beside the archiver's
+    among them."""
+    s, b = ask(m, "POST", f"http://{m}:8090/t/acme/query", "/etc/fennecdb/node.env:FENNEC_HTTP_TOKEN",
+               {"query": "get notes select count() as c"})
+    check(s == 200, f"acme's rows: {s} {b}")
+    return json.loads(b)[0]["c"]
+
+
 def archive_checks():
-    until(lambda: "acme" in sh("m2", "ls /var/lib/fennecdb/archive/eu-a 2>/dev/null || true"),
-          "the archive of eu-a to hold acme")
-    # The archive is sealed: verified with the key, refused without it.
-    with_key = sh("m2", "FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec verify --tenants /var/lib/fennecdb/archive/eu-a")
-    check("acme" in with_key, f"fennec verify with the key: {with_key}")
-    without = docker("exec", f"{RUN}-m2", "fennec", "verify", "--tenants", "/var/lib/fennecdb/archive/eu-a", check_=False)
-    check(without.returncode != 0, "a sealed archive verified without its key")
-    began = time.monotonic()
-    sh("m2", "systemctl stop fennec-archive@eu-a")
-    took = time.monotonic() - began
-    check(show("m2", "fennec-archive@eu-a", "Result") == "success", "the archiver's stop")
-    sh("m2", "systemctl start fennec-archive@eu-a")
-    # The bucket sync with real rclone, while the tenant is written as fast
-    # as it takes rows of 64 KB: its newest segment grows as rclone reads
-    # it, which without --local-no-check-updated failed every run ("source
-    # file is being updated").
+    unit = "fennec-archive@eu-a"
+    until(lambda: "holding generation" in journal("m2", unit), "the archiver of eu-a to hold its root")
+    until(lambda: "acme:" in sh("m2", S3 + f"fennec verify --tenants {ROOT} 2>&1 || true"),
+          "the root of eu-a to hold acme's line")
+    # The images' scratch is the state directory's, not PrivateTmp's.
+    pid = sh("m2", f"systemctl show -p MainPID --value {unit}").strip()
+    env = sh("m2", f"tr '\\0' '\\n' < /proc/{pid}/environ")
+    check("TMPDIR=/var/lib/fennecdb/archive/eu-a" in env.splitlines(), "the archiver's TMPDIR is not its state directory")
+    # The root is sealed: verified with the key, refused without it.
+    without = docker("exec", f"{RUN}-m2", "sh", "-c", S3_ENV + f"fennec verify --tenants {ROOT}", check_=False)
+    check(without.returncode != 0, "a sealed root verified without its key")
+    # Rows of 64 KB written as fast as the tenant takes them, the archiver
+    # putting them meanwhile; then every one of them restored from the
+    # bucket.
     writer = subprocess.Popen(
         ["docker", "exec", f"{RUN}-m1", "python3", "/kit/test/writes.py", "http://m1:8090/t/acme/query",
          "/etc/fennecdb/node.env:FENNEC_HTTP_TOKEN", "/tmp/stop-writes", "120", "1000"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        time.sleep(1)
-        for _ in range(3):
-            sh("m2", "systemctl start fennec-archive-sync@eu-a.service", check_=False)
-            result = show("m2", "fennec-archive-sync@eu-a.service", "Result")
-            j = journal("m2", "fennec-archive-sync@eu-a.service")
-            check(result == "success", f"the bucket sync: {result}\n{j[-3000:]}")
+        time.sleep(5)
     finally:
         sh("m1", "touch /tmp/stop-writes", check_=False)
         out, err = writer.communicate(timeout=60)
-    check(writer.returncode == 0 and int(out.strip() or 0) > 10, f"the writes beside the sync: {out} {err}")
-    copied = sh("m2", "FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec verify --tenants /srv/bucket/eu/eu-a")
-    check("acme" in copied, f"the bucket's copy does not verify as an archive: {copied}")
-    # The success as node_exporter scrapes it, as its own user: written
-    # 0600 under the unit's UMask, it was absent here though root read it.
-    metrics = node_metrics("m2")
-    m_ = re.search(r'^fennec_archive_sync_last_success_timestamp_seconds\{node="eu-a"\} (\S+)$', metrics, re.M)
-    check(m_ and abs(float(m_.group(1)) - int(sh("m2", "date +%s"))) < 120,
-          "the sync's success is not among node_exporter's metrics: "
-          + "\n".join(l for l in metrics.splitlines() if "textfile" in l or "fennec_" in l))
-    check(re.search(r"^node_textfile_scrape_error 0$", metrics, re.M), "node_exporter could not read a textfile")
-
-    # The group's read never given -- the unit's chmod skipped, which its
-    # "-" lets pass -- to a directory there before the run: the run fails,
-    # where copying around it wrote a success for a copy that left a tenant
-    # out, and FennecArchiveSyncStale never fired.
-    # The instance's own drop-in directory, which nothing else makes (the
-    # kit's is the template's, fennec-archive-sync@.service.d): made here
-    # and removed with the drop-in.
-    dropins = "/etc/systemd/system/fennec-archive-sync@eu-a.service.d"
-    dropin = f"{dropins}/no-chmod.conf"
-    unread = "/var/lib/fennecdb/archive/eu-a/unread"
-    sh("m2", f"install -d -o fennec-archive -g fennec-archive -m 0700 {unread} && "
-             f"mkdir -p {dropins} && "
-             f"printf '[Service]\\nExecStartPre=\\nExecStartPre=/usr/bin/touch %%S/fennecdb/sync/%%i/began\\n' > {dropin} && "
-             "systemctl daemon-reload")
-    sh("m2", "systemctl start fennec-archive-sync@eu-a.service", check_=False)
-    skipped = show("m2", "fennec-archive-sync@eu-a.service", "Result")
-    j = journal("m2", "fennec-archive-sync@eu-a.service")
-    check(skipped != "success" and "older than this run" in j and "unread" in j,
-          f"a run whose chmod never ran: {skipped}\n{j[-2000:]}")
-    sh("m2", f"rm {dropin} && rmdir {dropins} {unread} && systemctl daemon-reload")
-
-    # A disk replaced: the archiver begins a new archive at once, the
-    # bucket holding the old one. The first copy is refused, and the bucket
-    # is as it was.
-    sh("m2", "systemctl stop fennec-archive@eu-a && mv /var/lib/fennecdb/archive/eu-a /var/lib/fennecdb/eu-a.lost "
-             "&& systemctl start fennec-archive@eu-a")
-    until(lambda: "acme" in sh("m2", "ls /var/lib/fennecdb/archive/eu-a 2>/dev/null || true"), "a new archive of eu-a")
-    sums = "cd /srv/bucket/eu/eu-a && find . -type f -exec sha256sum {} + | sort"
-    before = sh("m2", sums)
-    sh("m2", "systemctl start fennec-archive-sync@eu-a.service", check_=False)
-    refused = show("m2", "fennec-archive-sync@eu-a.service", "Result")
-    j = journal("m2", "fennec-archive-sync@eu-a.service")
-    check(refused != "success" and "refusing to copy" in j, f"a new archive copied over the bucket's: {refused}\n{j[-2000:]}")
-    check(sh("m2", sums) == before, "the bucket changed under a refused copy")
-    # The runbook's way back: the bucket copied back, and the archiver goes
-    # on in the same archive, which the next copy takes.
-    sh("m2", "systemctl stop fennec-archive@eu-a && rm -rf /var/lib/fennecdb/archive/eu-a && "
-             "rclone copy test-remote:/srv/bucket/eu/eu-a /var/lib/fennecdb/archive/eu-a --config /etc/fennecdb/rclone.conf && "
-             "chown -R fennec-archive:fennec-archive /var/lib/fennecdb/archive/eu-a && "
-             "chmod -R u=rwX,g=rX,o= /var/lib/fennecdb/archive/eu-a && "
-             "FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec verify --tenants /var/lib/fennecdb/archive/eu-a && "
-             "systemctl start fennec-archive@eu-a")
+    check(writer.returncode == 0 and int(out.strip() or 0) > 10, f"the writes beside the archiver: {out} {err}")
+    live = every_row("m1")
+    until(lambda: restored_rows() == live, f"the bucket's root to restore acme's {live} rows")
+    verified = sh("m2", S3 + f"fennec verify --tenants {ROOT}")
+    check("acme:" in verified and ", 0 failed" in verified, f"fennec verify --tenants: {verified}")
+    # The same unit on the other machine, the same key and node: a standby,
+    # asking nothing, which takes the root once the first stops.
+    install("m1", {"/etc/fennecdb/archive-eu-a.env": archive_node_env("m1")})
+    start("m1", unit)
+    until(lambda: "waiting as a standby" in journal("m1", unit), "m1's archiver of eu-a to wait as a standby")
+    began = time.monotonic()
+    sh("m2", f"systemctl stop {unit}")
+    took = time.monotonic() - began
+    check(show("m2", unit, "Result") == "success", "the archiver's stop")
+    until(lambda: "holding generation" in journal("m1", unit), "m1's standby to take the root")
+    sh("m1", f"systemctl stop {unit} && systemctl disable {unit}")
+    # Another address of the same node: refused, exit 2, the unit stopped
+    # rather than restarted into the refusal.
+    ip = sh("m2", "getent hosts m1").split()[0]
+    sh("m2", f"sed -i 's|^FENNEC_NODE_URL=.*|FENNEC_NODE_URL=http://{ip}:8081|' /etc/fennecdb/archive-eu-a.env")
+    sh("m2", f"systemctl start {unit}", check_=False)
+    until(lambda: show("m2", unit, "ExecMainStatus") == "2" and active("m2", unit) != "active",
+          "the archiver given another address of its node to refuse", within=90)
+    time.sleep(7)
+    check(active("m2", unit) != "active" and show("m2", unit, "NRestarts") == "0",
+          f"the refusing archiver restarted: NRestarts={show('m2', unit, 'NRestarts')}")
+    j = journal("m2", unit)
+    check("--node-moved" in j and f"{ip}:8081" in j and "m1:8081" in j, f"the refusal's words:\n{j[-2000:]}")
+    # The runbook's way on: the flag for one start, then empty again.
+    sh("m2", "sed -i 's|^FENNEC_ARCHIVE_FLAGS=.*|FENNEC_ARCHIVE_FLAGS=--node-moved|' /etc/fennecdb/archive-eu-a.env")
+    sh("m2", f"systemctl reset-failed {unit}; systemctl start {unit}")
+    until(lambda: "told it moved" in journal("m2", unit), "the archiver told the node moved")
+    sh("m2", "sed -i 's|^FENNEC_ARCHIVE_FLAGS=.*|FENNEC_ARCHIVE_FLAGS=|' /etc/fennecdb/archive-eu-a.env && "
+             f"systemctl restart {unit}")
     write("m1", 2000, 5)
-    sh("m2", "systemctl start fennec-archive-sync@eu-a.service", check_=False)
-    result = show("m2", "fennec-archive-sync@eu-a.service", "Result")
-    check(result == "success", f"the copy after the bucket came back: {result}\n"
-                               f"{journal('m2', 'fennec-archive-sync@eu-a.service')[-2000:]}")
-    copied = sh("m2", "FENNEC_KEY_FILE=/etc/fennecdb/archive.key fennec verify --tenants /srv/bucket/eu/eu-a")
-    check("acme" in copied, f"the bucket's copy after the way back: {copied}")
-    sh("m2", "systemctl enable --now fennec-archive-sync@eu-a.timer")
-    check(active("m2", "fennec-archive-sync@eu-a.timer") == "active", "the sync's timer")
-    say(f"archive: sealed, verified with the key and refused without it; the archiver stopped clean in "
-        f"{took:.2f} s; rclone copied it to the bucket three times while it was written, the copy "
-        f"verifying, and node_exporter read the sync's success; a run whose chmod never ran failed; a new disk's archive refused over the "
-        f"bucket's, the bucket unchanged, and copied once the bucket was copied back")
-
-
-def node_metrics(m):
-    """node_exporter's metrics on `m`, scraped as Prometheus would."""
-    if active(m, "prometheus-node-exporter") != "active":
-        sh(m, "systemctl start prometheus-node-exporter")
-    return sh(m, "python3 -c 'import urllib.request as u; "
-                 "print(u.urlopen(\"http://127.0.0.1:9100/metrics\", timeout=10).read().decode())'")
+    until(lambda: restored_rows() == every_row("m1"), "the root after the move to restore every row")
+    check(active("m2", unit) == "active", "the archiver after the move")
+    say(f"archive: the node's root written into SeaweedFS by the archiver, sealed -- verified and restored row "
+        f"for row with the key, refused without it -- TMPDIR its state directory; stopped clean in {took:.2f} s, "
+        f"the standby on m1 taking the root; another address of the node refused (exit 2, not restarted), and "
+        f"taken once with --node-moved")
 
 
 def tunnel():
@@ -508,6 +515,7 @@ def main():
                        "/etc/fennecdb/router.env": router_env("m1"),
                        "/etc/fennecdb/global.env": global_env(),
                        "/etc/fennecdb/archive.env": archive_env(),
+                       "/etc/fennecdb/archive-s3.env": archive_s3_env(),
                        "/etc/fennecdb/archive-eu-b.env": archive_node_env("m2"),
                        "/etc/cloudflared/config.yml": open(os.path.join(DEPLOY, "cloudflared", "config.yml")).read(),
                        "/etc/cloudflared/tunnel.json": '{"AccountTag":"test","TunnelID":"test","TunnelSecret":"test"}'})
@@ -515,11 +523,16 @@ def main():
                        "/etc/fennecdb/router.env": router_env("m1"),
                        "/etc/fennecdb/global.env": global_env(),
                        "/etc/fennecdb/archive.env": archive_env(),
-                       "/etc/fennecdb/archive-eu-a.env": archive_node_env("m1"),
-                       "/etc/fennecdb/archive-sync.env": archive_sync_env(),
-                       "/etc/fennecdb/rclone.conf": "[test-remote]\ntype = local\n"})
-        for m in ["m1", "m2"]:
-            sh(m, "fennec key /etc/fennecdb/archive.key >/dev/null")
+                       "/etc/fennecdb/archive-s3.env": archive_s3_env(),
+                       "/etc/fennecdb/archive-eu-a.env": archive_node_env("m1")})
+        # One key for the region's archives, so a standby on either machine
+        # opens the root its peer sealed.
+        sh("m2", "fennec key /etc/fennecdb/archive.key >/dev/null")
+        key = docker("exec", f"{RUN}-m2", "cat", "/etc/fennecdb/archive.key").stdout
+        docker("exec", "-i", f"{RUN}-m1", "sh", "-c",
+               "cat > /etc/fennecdb/archive.key && chmod 0600 /etc/fennecdb/archive.key", input=key)
+        store()
+        say("SeaweedFS up, the bucket made")
         verify_units()
 
         start("m1", "fennec-global")
