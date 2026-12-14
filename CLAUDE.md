@@ -75,10 +75,10 @@ fennec-ql   (lexer + parser)          fennec-abi  (both C ABIs' answers, a repli
      |                                fennec-wasm (browser C ABI)   fennec-ffi (native C ABI, apps)
      |
 fennec-http (REST/JSON + SSE, tenant registry, replication, /_metrics)
-     |                     \
-fennec-wire (a PostgreSQL     fennec-shard (tenant router: directory,
-     |      client: framing,             placement, move)
-     |      SCRAM, TLS, COPY, pgoutput)
+     |                     \                                            \
+fennec-wire (a PostgreSQL     fennec-shard (tenant router: directory,  fennec-archive (a directory's,
+     |      client: framing,             placement, move)                a node's and a bucket's
+     |      SCRAM, TLS, COPY, pgoutput)                                  archives, the seal)
 fennec-import (SQLite file reader + PG COPY source + --follow)
      |                                  \
 fennec-server (HTTP, the syncer and       fennec-cli (`fennec` shell,
@@ -230,7 +230,7 @@ Covers `crates/`.
 
 ### `crates/fennec-core/CLAUDE.md`
 
-Covers `crates/fennec-core/`; the browser module's rules bind `crates/fennec-wasm/` and `web/` too, the file format's fennec-http's archive segments (`archive.rs`).
+Covers `crates/fennec-core/`; the browser module's rules bind `crates/fennec-wasm/` and `web/` too, the file format's fennec-archive's segments (`archive.rs`).
 
 *Storage*
 - No buffer pool of its own, and the file is mapped.
@@ -447,7 +447,7 @@ Covers `crates/fennec-http/src/tenants/`; its rule binds `tenants.rs`'s syncs (`
 
 ### `crates/fennec-http/src/replication/CLAUDE.md`
 
-Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules bind the archives (`archive.rs`, `node_archive.rs`, `node_stream.rs`, `seal.rs`, `bucket_line.rs`), `digest.rs`, `cdc.rs`, fennec-core's `wal` and `changes_in`, and fennec-server's and the standby router's `--replica-compare` too.
+Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules bind `node_stream.rs`, fennec-archive's `archive.rs` and `node_archive.rs`, `digest.rs`, `cdc.rs`, fennec-core's `wal` and `changes_in`, and fennec-server's and the standby router's `--replica-compare` too.
 
 *Replication and archives*
 - Replication ships only what is on disk, by the change counter.
@@ -456,13 +456,19 @@ Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules
 - A node's tenants are archived over one stream
 - `/_changes` reads the writes on disk, documents and all
 - A read can wait for a write on a replica
-- An archive and a backup can be sealed
 - A replica compares its digest with its primary's at one change.
+
+### `crates/fennec-archive/CLAUDE.md`
+
+Covers `crates/fennec-archive/`; its rules bind fennec-http's `crypto`, `objects` and `lease` too.
+
+*Replication and archives*
+- An archive and a backup can be sealed
 - An archive in a bucket is one writer's, by generations claimed with create-only keys no one deletes while they fence.
 
 ### `crates/fennec-server/CLAUDE.md`
 
-Covers `crates/fennec-server/`; its archive's rule binds fennec-http's `serve_self` and `Archive::follow_on` too.
+Covers `crates/fennec-server/`; its archive's rule binds fennec-http's `serve_self` and fennec-archive's `Archive::follow_on` too.
 
 *Durability*
 - Every way a server stops is the one shutdown.
