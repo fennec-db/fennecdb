@@ -960,7 +960,7 @@ test of its own beside the code's others -- or is the model's, fixed there
 -- never by drawing less. Its first runs found two bugs and its first
 vector beside `@ttl` and `@unique` a third.
 
-`tests/model.rs` holds blocks, and every other write, to a model of the
+`tests/model/` holds blocks, and every other write, to a model of the
 rows, a `BTreeMap` a collection: seeded runs of `put`, `insert`, upserts,
 `set` and `del` picking rows with `order` and `limit`, `require` and
 `returning`; blocks that land, blocks refused part way and blocks rolled
@@ -980,6 +980,38 @@ a statement of a block at a time). `make test` runs 200 seeds of 1 000
 steps in each build; `.github/workflows/model.yml` 1 000 seeds of 100 000
 in each, a week, seeds no run took before, each named as it starts and as
 it ends (`FENNEC_MODEL_PROGRESS=1`), so a job that hangs names its seed.
+
+It is five files, one of 3 796 lines until the simulator
+([simulation.md](simulation.md)) needed its draw: `mod.rs` the test, at
+`model::the_engine_answers_as_its_model`, the name model.yml runs it by;
+`draw.rs` the collections, the statements and their FennecQL, and the
+generator; `model.rs` the model; `world.rs` the database over a file in
+memory, each step held to the model; `run.rs` a seed's run, its shrink and
+its report. `draw.rs` reads fennec-core's public API alone, so that a crate
+outside takes it by `#[path]` and draws the same statements. What it draws
+against is a `Known`, which the model is: a collection's fields and rows,
+the clock, the rows a read sees, how many a filter reaches (a guard's
+`require`), and a statement run on a clone (the count a `require` meets,
+and a block's next statement drawn against the ones before it). Whether the
+build answers `match` or points is asked of the `Known` too, since a `cfg!`
+in the file reads the features of the crate compiling it: in the simulator
+none of fennec-core's, and rustc's `unexpected_cfgs` besides.
+`stands_alone` holds the file to that as the module compiles, a constant
+that fails the build where `draw.rs` names `super::`, `crate::`,
+`fennec_ql`, `cfg!` or `#[cfg` outside a comment, so no run changes; a
+test would have joined the runs `model::` filters. Scanning the 59 KB
+costs some 0.37 s of rustc a build of the module (`rustc --emit
+metadata` of the check alone: 0.40 s, 0.03 s without it; 470 KB still
+under rustc's bound on a constant's evaluation), where comparing each word
+at each byte passed that bound. Each file was moved whole from `model.rs`
+on a line of its own and the five lines joined before the split cut each
+down, so `git log --follow` and `git blame` reach `model.rs`'s history
+from any of them. The split changed no run: a digest of each seed's steps
+as FennecQL and of every answer the engine was held to was the same before
+and after for `make test`'s 200 seeds in each build and for model.yml's
+shard 0 of its fifth run (seeds 5 000 to 5 124, 100 000 steps each), and
+the 200 with every index, the digest's patch in both, retired 548.5 G and
+549.1 G instructions before, 549.7 G and 549.4 G after.
 
 Vectors are drawn in every kind of graph: `b`'s four twins, over `f32`s,
 int8 codes, bit codes and halves (`vector<3, f16>`), and `t`'s, beside its
