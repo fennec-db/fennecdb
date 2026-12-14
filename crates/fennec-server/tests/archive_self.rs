@@ -11,10 +11,10 @@
 //! an image back while the writes go on.
 
 use crate::support::{start, start_env, tmp, Server, SIGKILL};
+use fennec_archive::archive::{Archive, Own, Target};
+use fennec_archive::seal::Key;
 use fennec_core::prelude::*;
-use fennec_http::archive::{Archive, Own, Target};
 use fennec_http::replication::{self, fresh_id, Asking, Feed, Receiver};
-use fennec_http::seal::Key;
 use fennec_server::archive_self::pair;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};

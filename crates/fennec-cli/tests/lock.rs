@@ -704,7 +704,7 @@ fn a_restore_or_a_backup_never_writes_over_a_database_unasked() {
     ] {
         db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
     }
-    fennec_http::archive::Archive::with_key(&archive, None)
+    fennec_archive::archive::Archive::with_key(&archive, None)
         .unwrap()
         .add_image(db.change_seq(), &db.snapshot())
         .unwrap();
@@ -800,13 +800,13 @@ fn a_write_its_source_refuses_leaves_no_lock_file() {
         ] {
             db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
         }
-        fennec_http::archive::Archive::with_key(&archive, None)
+        fennec_archive::archive::Archive::with_key(&archive, None)
             .unwrap()
             .add_image(db.change_seq(), &db.snapshot())
             .unwrap();
         // A sealed file's head and nothing a key opens.
         let sealed = d.file("sealed.backup");
-        let mut bytes = fennec_http::seal::MAGIC.to_vec();
+        let mut bytes = fennec_archive::seal::MAGIC.to_vec();
         bytes.extend([0u8; 56]);
         std::fs::write(&sealed, bytes).unwrap();
         let key = d.file("backup.key");
@@ -814,8 +814,8 @@ fn a_write_its_source_refuses_leaves_no_lock_file() {
         // An archive sealed with another key, its one image and no segment:
         // no segment is read with the key before the image is.
         let locked = d.file("sealed-archive");
-        let other = fennec_http::seal::Key::from_hex(&"cd".repeat(32)).unwrap();
-        fennec_http::archive::Archive::with_key(&locked, Some(other))
+        let other = fennec_archive::seal::Key::from_hex(&"cd".repeat(32)).unwrap();
+        fennec_archive::archive::Archive::with_key(&locked, Some(other))
             .unwrap()
             .add_image(db.change_seq(), &db.snapshot())
             .unwrap();
@@ -951,7 +951,7 @@ fn a_name_held_with_nothing_at_it_is_refused_once_its_source_is_asked() {
             db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
         }
         let archive = d.file("archive");
-        fennec_http::archive::Archive::with_key(&archive, None)
+        fennec_archive::archive::Archive::with_key(&archive, None)
             .unwrap()
             .add_image(db.change_seq(), &db.snapshot())
             .unwrap();
@@ -962,7 +962,7 @@ fn a_name_held_with_nothing_at_it_is_refused_once_its_source_is_asked() {
         drop(held);
 
         let root = d.file("root");
-        fennec_http::archive::Archive::of_tenant(Path::new(&root).join("acme"), None, "acme")
+        fennec_archive::archive::Archive::of_tenant(Path::new(&root).join("acme"), None, "acme")
             .unwrap()
             .add_image(db.change_seq(), &db.snapshot())
             .unwrap();
@@ -1107,7 +1107,7 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
     ] {
         db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
     }
-    fennec_http::archive::Archive::with_key(&archive, None)
+    fennec_archive::archive::Archive::with_key(&archive, None)
         .unwrap()
         .add_image(db.change_seq(), &db.snapshot())
         .unwrap();
@@ -1432,7 +1432,7 @@ fn what_the_program_makes_is_its_owners_alone_and_keeps_its_mode() {
         let mut db = fennec_core::prelude::Database::new();
         db.execute(&fennec_ql::parse_one("create collection notes (body text)").unwrap())
             .unwrap();
-        fennec_http::archive::Archive::with_key(&archive, None)
+        fennec_archive::archive::Archive::with_key(&archive, None)
             .unwrap()
             .add_image(db.change_seq(), &db.snapshot())
             .unwrap();

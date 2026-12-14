@@ -41,11 +41,11 @@
 //! in an earlier version goes on from an image of its end sealed in this
 //! one, and an older file is read only before it (`Archive::older`).
 
-use crate::replication::{fresh_id, Asking, Message, Receiver, Upstream};
 use crate::seal::{self, Binding, Frames, Key, Role};
 use fennec_core::codec::get_uvarint;
 use fennec_core::engine::PinnedImage;
 use fennec_core::history::History;
+use fennec_http::replication::{fresh_id, Asking, Message, Receiver, Upstream};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -895,7 +895,7 @@ pub(crate) fn written_into(
             sealing.finish()?;
         }
         None => {
-            let mut out = io::BufWriter::with_capacity(crate::replication::MESSAGE, out);
+            let mut out = io::BufWriter::with_capacity(fennec_http::replication::MESSAGE, out);
             write(&mut out)?;
             out.flush()?;
         }
@@ -1210,7 +1210,7 @@ impl Archive {
             None => {
                 let mut held = self.identity.lock().unwrap_or_else(|e| e.into_inner());
                 if held.is_none() {
-                    let archive = crate::crypto::system_random(16)
+                    let archive = fennec_http::crypto::system_random(16)
                         .and_then(|b| b.try_into().ok())
                         .ok_or_else(|| {
                             io::Error::other("no randomness from the system for an archive's id")
@@ -1820,7 +1820,7 @@ impl Archive {
                     None => (end, None),
                 };
                 if !sealed && cut < read.plain.len() {
-                    crate::log!(
+                    fennec_http::log!(
                         "{}: cut {} bytes at {cut}, a torn tail; the writes after it are taken \
                          again from the primary",
                         path.display(),
@@ -1899,7 +1899,7 @@ impl Archive {
 
     /// [`Self::follow`] of the streams `open` opens: a primary's, or a
     /// server's own over a loopback pair (`fennec-server --archive-to`,
-    /// [`crate::replication::serve_self`]), whose images `own` takes beside
+    /// [`fennec_http::replication::serve_self`]), whose images `own` takes beside
     /// the stream, each on a stream of its own that brings the image alone
     /// ([`Asking::alone`]): an image of the database's size never holds the
     /// writes up, and the writes' stream is never made again for one.
@@ -1989,7 +1989,7 @@ impl Archive {
             false => None,
         };
         // Taken as it comes, into the archive's file, checked as it streams
-        // ([`crate::replication::take_image`]): read whole, it was the
+        // ([`fennec_http::replication::take_image`]): read whole, it was the
         // database in the archiver's memory.
         let mut take = |out: &mut dyn Write| rx.take_image(len.unwrap_or(0), out);
         let incoming = len.map(|_| &mut take as Incoming<'_>);
@@ -2713,16 +2713,16 @@ impl Restoring {
                 r.seq
             )));
         }
-        db.fork(crate::replication::fork_id(db.history(), fresh_id()))
+        db.fork(fennec_http::replication::fork_id(db.history(), fresh_id()))
             .and_then(|_| db.checkpoint())
             .map_err(|e| io::Error::other(e.to_string()))?;
         drop(db);
         // A log left beside `out` by a database there before would be
         // another file's (`fennec_core::fs`): gone before the rename. So is
-        // a node's identity of a tenant file there (`crate::instance`).
+        // a node's identity of a tenant file there (`fennec_http::instance`).
         fennec_core::fs::forget_sync_log(out)?;
-        crate::instance::put_away_beside(given)?;
-        crate::tenant_hooks::put_away_beside(given)?;
+        fennec_http::instance::put_away_beside(given)?;
+        fennec_http::tenant_hooks::put_away_beside(given)?;
         // Done -- written, forked, checkpointed, synced -- and only now at
         // `<file>.saving`, the name the open of a name gone takes an image in
         // from: a cut in the rename over `out` that leaves the name gone
@@ -3514,7 +3514,7 @@ impl Archive {
 
     fn unremoved(&self, said: &[String], name: &str, e: &io::Error) {
         if !said.iter().any(|s| s == name) {
-            crate::log!(
+            fennec_http::log!(
                 "archive {}: {name}, a consolidating round's scratch file, could not be \
                  removed: {e}; a copy of the archive may hold it (on Windows, 32). The next \
                  round takes another name, and removes it once it can",
@@ -3600,7 +3600,7 @@ pub fn backup(upstream: &Upstream, out: &Path, key: Option<&Key>) -> io::Result<
 /// A backup's image as its primary began to send it: nothing of it read
 /// yet, nothing written ([`backup_from`]).
 pub struct Taking {
-    pub(crate) rx: crate::replication::Receiver,
+    pub(crate) rx: fennec_http::replication::Receiver,
     pub(crate) seq: u64,
     pub(crate) lineage: Vec<(u64, u64)>,
     pub(crate) len: u64,
@@ -3650,7 +3650,7 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
         false => &resolved,
     };
     // Taken as it comes, into its file, every record held to its sum as it
-    // streams ([`crate::replication::take_image`]): read whole, the backup
+    // streams ([`fennec_http::replication::take_image`]): read whole, the backup
     // was the database in the memory of the machine taking it, and one
     // larger than that memory was never backed up.
     if out.is_dir() {
@@ -3663,7 +3663,7 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
             lineage,
             following: false,
         };
-        let id = crate::replication::fork_id(&history, fresh_id());
+        let id = fennec_http::replication::fork_id(&history, fresh_id());
         let forked = history.forked(id, seq).record();
         // Sealed, its head before the side file is made: a seal the
         // system's randomness refused left an empty `.tmp` a try.
@@ -3685,7 +3685,7 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
                     sealing.finish()?;
                 }
                 None => {
-                    let mut w = io::BufWriter::with_capacity(crate::replication::MESSAGE, &f);
+                    let mut w = io::BufWriter::with_capacity(fennec_http::replication::MESSAGE, &f);
                     rx.take_image(len, &mut w)?;
                     w.write_all(&forked)?;
                     w.flush()?;
@@ -3699,8 +3699,8 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
             return Err(e);
         }
         fennec_core::fs::forget_sync_log(out)?;
-        crate::instance::put_away_beside(given)?;
-        crate::tenant_hooks::put_away_beside(given)?;
+        fennec_http::instance::put_away_beside(given)?;
+        fennec_http::tenant_hooks::put_away_beside(given)?;
         // The rename goes by the name: held to the file written first, as
         // a record's (`renamed`).
         #[cfg(unix)]
@@ -3718,7 +3718,7 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
 /// The change it holds.
 pub fn backup_into_object(
     taking: Taking,
-    objects: &dyn crate::objects::Objects,
+    objects: &dyn fennec_http::objects::Objects,
     name: &str,
     key: Option<&Key>,
 ) -> io::Result<u64> {
@@ -3732,7 +3732,7 @@ pub fn backup_into_object(
         lineage,
         following: false,
     };
-    let id = crate::replication::fork_id(&history, fresh_id());
+    let id = fennec_http::replication::fork_id(&history, fresh_id());
     let forked = history.forked(id, seq).record();
     let mut head = Vec::new();
     let mut frames = match key {
@@ -3752,7 +3752,7 @@ pub fn backup_into_object(
         written_into(&head, frames.take(), &mut write, out)
     })?;
     match created {
-        crate::objects::Created::Theirs => Err(io::Error::new(
+        fennec_http::objects::Created::Theirs => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("{name} is there already: a backup never writes over one"),
         )),
@@ -3829,8 +3829,8 @@ pub fn unseal_into_by(
     // which failed every `fennec unseal` there until it opened one to write.
     f.sync_all()?;
     fennec_core::fs::forget_sync_log(out)?;
-    crate::instance::put_away_beside(given)?;
-    crate::tenant_hooks::put_away_beside(given)?;
+    fennec_http::instance::put_away_beside(given)?;
+    fennec_http::tenant_hooks::put_away_beside(given)?;
     #[cfg(unix)]
     fennec_core::fs::still_named(&f, &tmp)?;
     // Done, and only now at `.saving`, as a restore from an archive.
@@ -4092,7 +4092,7 @@ mod tests {
                 .map(|e| e.unwrap().file_name())
                 .collect()
         };
-        crate::crypto::without_randomness(|| {
+        fennec_http::crypto::without_randomness(|| {
             for seq in 1..=3 {
                 assert!(archive.add_image(seq, b"an image").is_err());
             }

@@ -807,16 +807,17 @@ fn a_file_put_in_place_under_a_running_node_is_armed_by_no_secret_before_it() {
 
     // Unsealed over it: the tool puts the sidecar away, the memory holds
     // the set still.
-    let key_hex = fennec_http::seal::Key::generate().unwrap();
-    let key = fennec_http::seal::Key::from_hex(&key_hex).unwrap();
+    let key_hex = fennec_archive::seal::Key::generate().unwrap();
+    let key = fennec_archive::seal::Key::from_hex(&key_hex).unwrap();
     let sealed = n.dir.join("acme.sealed");
     let plain = std::fs::read(&file).unwrap();
     std::fs::write(
         &sealed,
-        fennec_http::seal::seal_whole(&key, &fennec_http::seal::Binding::backup(), &plain).unwrap(),
+        fennec_archive::seal::seal_whole(&key, &fennec_archive::seal::Binding::backup(), &plain)
+            .unwrap(),
     )
     .unwrap();
-    fennec_http::archive::unseal(&sealed, &key, &file).unwrap();
+    fennec_archive::archive::unseal(&sealed, &key, &file).unwrap();
     assert!(!sidecar.exists(), "put away beside the file it replaced");
     assert!(
         n.tenants.hooks().version("acme").is_some(),

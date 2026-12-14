@@ -28,6 +28,15 @@ fennec-tls.workspace = true
 # only the native library builds otherwise. tools/perf_gate.py asks for it
 # on the command line too, for a base whose manifest predates this line.
 fennec-abi = { workspace = true, features = ["sync"] }
+# The archive, above this crate (crates/fennec-archive): tests and examples
+# that archive, back up or seal what this crate serves -- the modes of the
+# files a server makes, a primary's bad bytes refused by an archiver, the
+# heap an archive's image takes, a sealing key's wipe, the replica
+# benchmark's archive and restore -- as fennec-core's tests take fennec-ql.
+# Never a normal dependency: tools/deps_check.py refuses one.
+fennec-archive.workspace = true
+# This crate itself with `archive-crate`, for its examples and tests.
+fennec-http = { workspace = true, features = ["archive-crate"] }
 
 [features]
 # `timing`: where a request's time goes, phase by phase, at `GET /_timing`
@@ -47,6 +56,22 @@ tls = ["dep:fennec-tls"]
 # deploy/Dockerfile's `chaos` stage builds a binary with it, and fennec-server
 # built with it says so in its version. Off, none of it is compiled.
 test-clock = []
+# `archive-crate`: compiles nothing. It tells a program built both here and
+# over a release's tree -- examples/replica.rs, which the night lays over its
+# base (crates/fennec-bench/ycsb/run-ab.sh, HARNESS_BASE) -- that the archive
+# is fennec-archive's, where up to 0.2.0 it was this crate's. Turned on by
+# this crate's dev dependency on itself, for its examples and tests alone.
+archive-crate = []
+# `test-seams`: the seams fennec-http's lib tests use -- the system's
+# randomness given or refused on a test's thread (`crypto::given_randomness`,
+# `without_randomness`), the notes of a wipe's runs on the stack
+# (`crypto::left`), the allocator that reads each block let go
+# (`crypto::freed`) and a record pushed to a feed as durable
+# (`Feed::push_durable`) -- opened to fennec-archive's tests, which moved out
+# of this crate with the seal and the archive (its dev dependency names it).
+# Never a release's: no build of a binary turns it on
+# (tools/release_features_check.py). Off, none of it is compiled.
+test-seams = []
 
 [[test]]
 name = "all"

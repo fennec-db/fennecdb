@@ -200,7 +200,7 @@ archiver syncs its segment on one, as it does every
 primary's process killed ends the stream at once, its machine lost or cut
 off only after `SILENCE` (10 s) -- past a 5 s lease's lapse -- so a
 router reads `last_contact_ms` beside it ([tenants.md](tenants.md)). An archive (`fennec archive`,
-`fennec-http/src/archive.rs`) is the same stream written to files, each write
+`fennec-archive/src/archive.rs`) is the same stream written to files, each write
 with the time the primary appended it -- an archive of a copy too, [below](#a-writes-time); `fennec restore` is an image plus the
 archived writes up to a time or a change, forked -- a fennecdb file is exactly
 that, so a restore is a concatenation checked by opening it. An archive
@@ -3265,7 +3265,7 @@ taken out, `archive_self::tests`).
 
 **An archive in a bucket is one writer's, by generations claimed with
 create-only keys no one deletes while they fence**
-(`fennec_http::bucket_line`). A server on a platform whose disk resets --
+(`fennec_archive::bucket_line`). A server on a platform whose disk resets --
 Cloud Run, App Runner, a container rescheduled -- has its archive as its
 home, and two containers started from one bucket share no file: the
 `<file>.lock` that keeps a second process off a file on one machine keeps

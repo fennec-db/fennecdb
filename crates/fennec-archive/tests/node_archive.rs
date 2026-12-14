@@ -4,9 +4,9 @@
 //! closed, deleted, moved between nodes, made again under a name, and
 //! promoted on a standby.
 
+use fennec_archive::archive::{Archive, Target};
+use fennec_archive::node_archive::{self, NodeArchive, Restoring};
 use fennec_core::prelude::*;
-use fennec_http::archive::{Archive, Target};
-use fennec_http::node_archive::{self, NodeArchive, Restoring};
 use fennec_http::replication::Feed;
 use fennec_http::tenants::{Replicated, Tenant, Tenants};
 use fennec_http::{Config, Server};
@@ -1447,7 +1447,7 @@ fn a_moment_let_go_of_is_refused() {
 }
 
 /// An archiver of every tenant, sealing with `key`.
-fn sealed_archiver(root: &Path, url: &str, key: &fennec_http::seal::Key) -> Archiver {
+fn sealed_archiver(root: &Path, url: &str, key: &fennec_archive::seal::Key) -> Archiver {
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, root, url, key) = (
         Arc::clone(&stop),
@@ -1463,7 +1463,7 @@ fn sealed_archiver(root: &Path, url: &str, key: &fennec_http::seal::Key) -> Arch
 }
 
 /// Waits until a restore of the sealed `arch` to the end reaches `seq`.
-fn sealed_reached(arch: &Path, key: &fennec_http::seal::Key, seq: u64) {
+fn sealed_reached(arch: &Path, key: &fennec_archive::seal::Key, seq: u64) {
     let probe = arch.with_extension("probe");
     until(&format!("{} did not reach {seq}", arch.display()), || {
         arch.is_dir()
@@ -1492,7 +1492,7 @@ fn copied_over(from: &Path, to: &Path) {
 /// put back restore.
 #[test]
 fn a_tenants_archive_copied_over_anothers_is_refused() {
-    use fennec_http::seal::Key;
+    use fennec_archive::seal::Key;
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let d = scratch("copied-over");
     let n = node(&d.join("node"), None);
@@ -1562,7 +1562,7 @@ fn a_tenants_archive_copied_over_anothers_is_refused() {
 /// refused too.
 #[test]
 fn presence_and_began_edited_are_refused() {
-    use fennec_http::seal::Key;
+    use fennec_archive::seal::Key;
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let d = scratch("plain-files");
     let n = node(&d.join("node"), None);
@@ -1653,7 +1653,7 @@ fn presence_and_began_edited_are_refused() {
     assert!(matches!(of_olden("olden-plain"), Restoring::Gone(5)));
     drop(NodeArchive::new(&root, Some(key.clone())).unwrap());
     let stored = std::fs::read(olden.join("presence")).unwrap();
-    assert!(fennec_http::seal::is_sealed(&stored));
+    assert!(fennec_archive::seal::is_sealed(&stored));
     assert_eq!(verified().unwrap(), 7, "its presence sealed");
     assert!(matches!(of_olden("olden-sealed"), Restoring::Gone(5)));
 }
@@ -1661,8 +1661,8 @@ fn presence_and_began_edited_are_refused() {
 /// `plain` as an archiver before version 3 sealed it: version 2, under the
 /// key itself, its frames bound to the file's id and their places alone --
 /// whole, its last frame flagged as the last, or appended.
-fn sealed_v2(key: &fennec_http::seal::Key, plain: &[u8], whole: bool) -> Vec<u8> {
-    use fennec_http::seal::{self, Frames};
+fn sealed_v2(key: &fennec_archive::seal::Key, plain: &[u8], whole: bool) -> Vec<u8> {
+    use fennec_archive::seal::{self, Frames};
     let id = [0x5a; 16];
     let mut out = [&seal::MAGIC_V2[..], &id].concat();
     let mut frames = Frames::v2(key, id);
@@ -1700,7 +1700,7 @@ fn listed(dir: &Path, prefix: &str) -> Vec<PathBuf> {
 /// reads (SECURITY.md).
 #[test]
 fn older_files_put_past_a_lines_newer_ones_are_refused() {
-    use fennec_http::seal::{self, Key};
+    use fennec_archive::seal::{self, Key};
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let d = scratch("older-past");
     let n = node(&d.join("node"), None);
@@ -1780,8 +1780,8 @@ fn older_files_put_past_a_lines_newer_ones_are_refused() {
 
 /// A line's files, sealed again as an archiver before version 3 left them:
 /// version 2, an image and the history whole, a segment's frames appended.
-fn made_older(key: &fennec_http::seal::Key, line: &Path) {
-    use fennec_http::seal;
+fn made_older(key: &fennec_archive::seal::Key, line: &Path) {
+    use fennec_archive::seal;
     for path in listed(line, "") {
         let bytes = std::fs::read(&path).unwrap();
         if !seal::is_sealed(&bytes) {
@@ -1800,7 +1800,7 @@ fn made_older(key: &fennec_http::seal::Key, line: &Path) {
 /// An image of a database at change `at` whose notes are all `forged`,
 /// sealed as an archiver before version 3 sealed one: any image or backup
 /// of that change under the key, another tenant's or database's.
-fn forged_at(key: &fennec_http::seal::Key, at: u64) -> Vec<u8> {
+fn forged_at(key: &fennec_archive::seal::Key, at: u64) -> Vec<u8> {
     let mut db = Database::new();
     let run = |db: &mut Database, sql: &str| {
         db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
@@ -1832,7 +1832,7 @@ struct Upgraded {
     upgraded: u64,
 }
 
-fn upgraded_line(tag: &str, key: &fennec_http::seal::Key) -> Upgraded {
+fn upgraded_line(tag: &str, key: &fennec_archive::seal::Key) -> Upgraded {
     let d = scratch(tag);
     let n = node(&d.join("node"), None);
     let acme = made(&n, "acme", 3);
@@ -1897,7 +1897,7 @@ fn said(r: &Outcome) -> String {
 /// base past it.
 #[test]
 fn an_older_image_put_in_after_an_upgrade_is_no_restores_base() {
-    use fennec_http::seal::{self, Key};
+    use fennec_archive::seal::{self, Key};
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let u = upgraded_line("upgrade-image", &key);
     let (end, upgraded) = (seq(&u.acme), u.upgraded);
@@ -1968,7 +1968,7 @@ fn an_older_image_put_in_after_an_upgrade_is_no_restores_base() {
 /// writes read on top of it.
 #[test]
 fn an_older_image_is_read_only_before_an_image_of_version_3() {
-    use fennec_http::seal::Key;
+    use fennec_archive::seal::Key;
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let u = upgraded_line("pruned-upgrade", &key);
     let (end, upgraded) = (seq(&u.acme), u.upgraded);
@@ -2006,7 +2006,7 @@ fn an_older_image_is_read_only_before_an_image_of_version_3() {
 /// no test read them.
 #[test]
 fn a_presence_sealed_before_version_3_is_refused_in_its_words() {
-    use fennec_http::seal::Key;
+    use fennec_archive::seal::Key;
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let d = scratch("older-presence");
     let line = d.join("acme");
@@ -2030,7 +2030,7 @@ fn a_presence_sealed_before_version_3_is_refused_in_its_words() {
 /// An archiver of every tenant sealing with `key`, its images and pruning
 /// beside the stream as `fennec archive --tenants` runs them
 /// (`NodeArchive::keep_up`), its first round an hour on.
-fn sealed_archiver_beside(root: &Path, url: &str, key: &fennec_http::seal::Key) -> Archiver {
+fn sealed_archiver_beside(root: &Path, url: &str, key: &fennec_archive::seal::Key) -> Archiver {
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, root, url, key) = (
         Arc::clone(&stop),
@@ -2065,7 +2065,7 @@ fn sealed_archiver_beside(root: &Path, url: &str, key: &fennec_http::seal::Key) 
 /// own rows.
 #[test]
 fn an_idle_lines_upgrade_image_is_sealed_as_the_archiver_starts() {
-    use fennec_http::seal::{self, Key, Role};
+    use fennec_archive::seal::{self, Key, Role};
     let key = Key::from_hex(&"ab".repeat(32)).unwrap();
     let d = scratch("idle-upgrade");
     let n = node(&d.join("node"), None);

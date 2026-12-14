@@ -21,10 +21,10 @@
 //! one shutdown, after the database's last writes reached its disk and the
 //! archive took them, its last segment synced ([`start`]).
 
+use fennec_archive::archive::{Archive, Own};
+use fennec_archive::seal::Key;
 use fennec_core::prelude::*;
-use fennec_http::archive::{Archive, Own};
 use fennec_http::replication::{self, Asking, Feed, Receiver};
-use fennec_http::seal::Key;
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;

@@ -5,16 +5,16 @@
 //! test waiting on events, bounded, never on a sleep
 //! (docs/design/replication.md#an-archive-in-a-bucket).
 
-use fennec_http::archive::Target;
-use fennec_http::bucket_line::fence::{self, Fence, How, Options, Status};
-use fennec_http::bucket_line::mem::{Client, MemObjects};
-use fennec_http::bucket_line::names::Name;
-use fennec_http::bucket_line::read;
-use fennec_http::bucket_line::records::{End, Kind, Slot, Start};
-use fennec_http::bucket_line::writer::LineWriter;
-use fennec_http::bucket_line::{prune, Judged, Line, Timings};
+use fennec_archive::archive::Target;
+use fennec_archive::bucket_line::fence::{self, Fence, How, Options, Status};
+use fennec_archive::bucket_line::mem::{Client, MemObjects};
+use fennec_archive::bucket_line::names::Name;
+use fennec_archive::bucket_line::read;
+use fennec_archive::bucket_line::records::{End, Kind, Slot, Start};
+use fennec_archive::bucket_line::writer::LineWriter;
+use fennec_archive::bucket_line::{prune, Judged, Line, Timings};
+use fennec_archive::seal::Key;
 use fennec_http::objects::Objects;
-use fennec_http::seal::Key;
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1147,7 +1147,7 @@ fn an_image_sent_again_takes_a_key_of_its_own() {
 /// writes in the file past the change it said).
 #[test]
 fn a_restore_goes_on_with_the_segments_put_since() {
-    use fennec_http::archive::Archive;
+    use fennec_archive::archive::Archive;
     for sealed in [false, true] {
         let m = MemObjects::new();
         let k = sealed.then(key);

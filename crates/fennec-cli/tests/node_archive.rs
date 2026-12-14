@@ -4,8 +4,8 @@
 //! checked by `fennec verify --tenants` and by its rows, each whole up to its
 //! last archived write.
 
+use fennec_archive::archive::{Archive, Target};
 use fennec_core::prelude::*;
-use fennec_http::archive::{Archive, Target};
 use fennec_http::tenants::{Replicated, Tenant, Tenants};
 use fennec_http::{Config, Server};
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ fn gone(dir: &std::path::Path) -> Option<u64> {
     if !dir.is_dir() {
         return None;
     }
-    fennec_http::node_archive::gone_at(&Archive::new(dir).unwrap()).unwrap()
+    fennec_archive::node_archive::gone_at(&Archive::new(dir).unwrap()).unwrap()
 }
 
 /// `fennec`, on Windows in a process group of its own: Ctrl+Break, its
@@ -465,7 +465,7 @@ fn a_tenants_line_restored_alone_says_whose_it_is() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let key = fennec_http::seal::Key::from_hex(&"ab".repeat(32)).unwrap();
+    let key = fennec_archive::seal::Key::from_hex(&"ab".repeat(32)).unwrap();
     let line = d.join("root").join("acme");
     let mut db = Database::new();
     for sql in [

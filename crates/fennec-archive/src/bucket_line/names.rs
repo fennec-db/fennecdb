@@ -25,7 +25,7 @@
 //!
 //! **No key is a proper prefix of another.** R2 lists a key as if it ended
 //! with a byte between `9` and `:` (measured 14 December 2026,
-//! [`crate::objects::Order`]): a key that another begins with comes after
+//! [`fennec_http::objects::Order`]): a key that another begins with comes after
 //! it where the longer one's next byte is at or below `9` -- `.`, `/`, a
 //! digit. A line whose claim was `gen/<g>` beside `gen/<g>.start` and
 //! `gen/<g>.end` was listed by R2 as `.end`, `.start`, then the claim, out
@@ -316,7 +316,7 @@ mod tests {
     /// the claim at `gen/<g>`, a prefix of `.want`, `.start` and `.end`.
     #[test]
     fn no_key_is_a_proper_prefix_of_another() {
-        use crate::objects::Order;
+        use fennec_http::objects::Order;
         let gens = [1, NUMBER_MOST];
         let changes = [1, u64::MAX];
         let mut keys = vec![

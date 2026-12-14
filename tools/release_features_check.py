@@ -25,6 +25,17 @@ tarball's `fennec-server --version` say the version alone, never
 - in deploy/Dockerfile only the `chaos` stage copies from `chaos-build`,
   and no stage is built on either.
 
+`test-seams` (crates/fennec-http/Cargo.toml) opens fennec-http's lib-test
+seams -- the system's randomness given or refused on a thread, a wipe's
+notes, the allocator that reads each block let go, a record pushed to a
+feed as durable -- to fennec-archive's tests, which moved out of the crate
+with the seal. A release carrying it would read a thread's given bytes as
+the system's randomness wherever a caller set them. Only fennec-http
+defines it (`test-seams = []`), no feature lists it, only a
+`[dev-dependencies]` table declares a dependency with it (fennec-archive's:
+no binary that ships builds a crate's tests), and nothing builds with it
+but a `cargo clippy`, `test`, `check`, `doc` or `metadata`.
+
     python3 tools/release_features_check.py   # exit 1, naming each problem
 """
 
@@ -43,6 +54,11 @@ DEFINED = {
     "crates/fennec-server/Cargo.toml": ["fennec-http/test-clock"],
 }
 
+# The test seams' feature, where it is defined, and the tables that may
+# declare a dependency with it.
+SEAMS = "test-seams"
+SEAMS_DEFINED = {"crates/fennec-http/Cargo.toml": []}
+
 # The one stage that builds with it, and the one that takes what it built.
 CHAOS_FILE = "deploy/Dockerfile"
 CHAOS_BUILD = "chaos-build"
@@ -53,6 +69,9 @@ ENABLES = re.compile(
     r"--all-features\b"
     r"|--features(?:=|\s+)[\"']?[^\s\"']*\b" + re.escape(TEST) + r"\b"
     r"|\bFEATURES=[\"']?[^\s\"']*\b" + re.escape(TEST) + r"\b")
+ENABLES_SEAMS = re.compile(
+    r"--features(?:=|\s+)[\"']?[^\s\"']*\b" + re.escape(SEAMS) + r"\b"
+    r"|\bFEATURES=[\"']?[^\s\"']*\b" + re.escape(SEAMS) + r"\b")
 # Cargo commands that make nothing a release ships: in a shell's words or
 # a program's list of them (`["cargo", "metadata", ...]`).
 NOTHING_SHIPPED = re.compile(r"\bcargo[\"',\s]+(?:\+[^\"',\s]+[\"',\s]+)?"
@@ -64,10 +83,10 @@ COPY_FROM = re.compile(r"^\s*COPY\s+.*--from=(\S+)", re.I)
 SELF = {"tools/release_features_check.py", "tools/test_release_features_check.py"}
 
 
-def names_test(item):
+def names_test(item, test=TEST):
     """Whether a feature list's item turns the test feature on: its own, or
     a dependency's (`dep/test-clock`, `dep?/test-clock`)."""
-    return item == TEST or item.rsplit("/", 1)[-1] == TEST
+    return item == test or item.rsplit("/", 1)[-1] == test
 
 
 def dependency_tables(manifest):
@@ -110,6 +129,34 @@ def manifest_problems(path, text):
             if isinstance(spec, dict) and any(names_test(f) for f in spec.get("features", [])):
                 out.append(f"{path}: [{where}] {dep} is declared with `{TEST}`: every build "
                            "of the crate would carry it")
+    return out + seams_problems(path, manifest)
+
+
+def seams_problems(path, manifest):
+    """What a manifest does to let the test seams into a build that is not
+    a crate's tests."""
+    out = []
+    for name, items in manifest.get("features", {}).items():
+        if name == SEAMS:
+            want = SEAMS_DEFINED.get(path)
+            if want is None:
+                out.append(f"{path}: defines `{SEAMS}`, which only "
+                           f"{' and '.join(sorted(SEAMS_DEFINED))} may")
+            elif items != want:
+                out.append(f"{path}: `{SEAMS} = {items}`, where it is `{want}`")
+            continue
+        for item in items:
+            if names_test(item, SEAMS):
+                what = "the default features" if name == "default" else f"feature `{name}`"
+                out.append(f"{path}: {what} turn on `{item}`: a build would carry the "
+                           "test seams without naming them")
+    for where, deps in dependency_tables(manifest):
+        if where.endswith("dev-dependencies"):
+            continue
+        for dep, spec in deps.items():
+            if isinstance(spec, dict) and any(names_test(f, SEAMS) for f in spec.get("features", [])):
+                out.append(f"{path}: [{where}] {dep} is declared with `{SEAMS}`: only a "
+                           "crate's tests may take it, as a dev dependency")
     return out
 
 
@@ -139,6 +186,9 @@ def build_problems(path, text):
     out = []
     of = stages(text)[0] if path == CHAOS_FILE else {}
     for n, line in code_lines(path, text):
+        if ENABLES_SEAMS.search(line) and not NOTHING_SHIPPED.search(line):
+            out.append(f"{path}:{n}: builds with `{SEAMS}`, which only a crate's tests, "
+                       f"lints and docs may: {line.strip()}")
         if not ENABLES.search(line):
             continue
         if NOTHING_SHIPPED.search(line):
@@ -191,10 +241,16 @@ def main(argv):
         manifest = tomllib.loads((ROOT / path).read_text())
         if TEST not in manifest.get("features", {}):
             found.append(f"{path}: no `{TEST}` feature, which this check holds: update DEFINED")
+    for path in SEAMS_DEFINED:
+        manifest = tomllib.loads((ROOT / path).read_text())
+        if SEAMS not in manifest.get("features", {}):
+            found.append(f"{path}: no `{SEAMS}` feature, which this check holds: update SEAMS_DEFINED")
     if found:
         sys.exit("\n".join(found))
     print(f"ok  `{TEST}` is defined by {', '.join(sorted(DEFINED))} alone, turned on by no other "
-          f"feature or dependency, and built only by {CHAOS_FILE}'s `{CHAOS_BUILD}`")
+          f"feature or dependency, and built only by {CHAOS_FILE}'s `{CHAOS_BUILD}`; "
+          f"`{SEAMS}` is defined by {', '.join(sorted(SEAMS_DEFINED))} alone, declared by "
+          "dev dependencies alone, and built by no command that makes a binary")
 
 
 if __name__ == "__main__":

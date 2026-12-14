@@ -62,7 +62,7 @@ impl Default for Sha256 {
 /// stores of eight bytes beside a block's 64 rounds, made in one function
 /// every drop calls: inlined, the wipes of the states a value holds grew
 /// each place it is dropped, the server by kilobytes (`Drop` of `Secret`,
-/// `seal::Key` and `seal::Frames` the same).
+/// fennec-archive's `seal::Key` and `seal::Frames` the same).
 impl Drop for Sha256 {
     #[inline(never)]
     fn drop(&mut self) {
@@ -211,7 +211,7 @@ impl HmacKey {
             let mut digest = sha256(key);
             k[..SHA256_LEN].copy_from_slice(&digest);
             wipe(&mut digest);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-seams"))]
             left::note(&[&digest]);
         } else {
             k[..key.len()].copy_from_slice(key);
@@ -231,7 +231,7 @@ impl HmacKey {
         wipe(&mut k);
         wipe(&mut ipad);
         wipe(&mut opad);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-seams"))]
         left::note(&[&k, &ipad, &opad]);
         HmacKey { inner, outer }
     }
@@ -265,7 +265,7 @@ pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iters: u32) -> [u8; SHA256_LE
     // The last round's MAC, from which every later one follows: wiped, as
     // the password's key is as it drops. `out` is the caller's to wipe.
     wipe(&mut u);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-seams"))]
     left::note(&[&u]);
     out
 }
@@ -591,7 +591,7 @@ fn rounds(s: &mut [u32; 16]) {
 /// can then repeat only among one file's frames, never across every file
 /// a key seals. Never of a key ChaCha20 also runs under: a block's
 /// keystream, 32 of its bytes known, is HChaCha20 of that key and the
-/// block's counter and nonce (`seal::FILE_KEYS`).
+/// block's counter and nonce (fennec-archive's `seal::FILE_KEYS`).
 pub fn hchacha20(key: &[u8; 32], input: &[u8; 16]) -> [u8; 32] {
     let mut s = [0u32; 16];
     s[..4].copy_from_slice(&[0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
@@ -781,12 +781,12 @@ mod os {
 /// key used twice under one archive key. Ids, which are no secret, are
 /// [`id_u64`]'s.
 pub fn system_random(n: usize) -> Option<Vec<u8>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-seams"))]
     if REFUSED.with(|r| r.get()) {
         return None;
     }
     let mut buf = vec![0u8; n];
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-seams"))]
     if let Some(given) = GIVEN.with(|g| g.get()) {
         for (b, g) in buf.iter_mut().zip(given.iter().cycle()) {
             *b = *g;
@@ -796,7 +796,7 @@ pub fn system_random(n: usize) -> Option<Vec<u8>> {
     os::fill(&mut buf).then_some(buf)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-seams"))]
 thread_local! {
     /// Whether the system refuses its randomness, on a test's thread.
     static REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -808,8 +808,8 @@ thread_local! {
 /// `f` run with the system's randomness `bytes`, over and over, on this
 /// thread: what a stand-in's seed or `fennec key`'s key is made of, known
 /// to the test that looks for it in the blocks let go ([`freed::holding`]).
-#[cfg(test)]
-pub(crate) fn given_randomness<T>(bytes: [u8; 32], f: impl FnOnce() -> T) -> T {
+#[cfg(any(test, feature = "test-seams"))]
+pub fn given_randomness<T>(bytes: [u8; 32], f: impl FnOnce() -> T) -> T {
     struct Back;
     impl Drop for Back {
         fn drop(&mut self) {
@@ -822,8 +822,8 @@ pub(crate) fn given_randomness<T>(bytes: [u8; 32], f: impl FnOnce() -> T) -> T {
 }
 
 /// `f` run with the system refusing its randomness on this thread.
-#[cfg(test)]
-pub(crate) fn without_randomness<T>(f: impl FnOnce() -> T) -> T {
+#[cfg(any(test, feature = "test-seams"))]
+pub fn without_randomness<T>(f: impl FnOnce() -> T) -> T {
     struct Back;
     impl Drop for Back {
         fn drop(&mut self) {
@@ -1063,8 +1063,8 @@ mod os;
 // The lib tests' allocator: a `GlobalAlloc` over `System`'s that reads
 // each block of bytes handed back.
 #[allow(unsafe_code)]
-#[cfg(test)]
-pub(crate) mod freed {
+#[cfg(any(test, feature = "test-seams"))]
+pub mod freed {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
     use std::sync::Mutex;
@@ -1079,7 +1079,10 @@ pub(crate) mod freed {
     /// One look at a time: the allocator is the process's.
     static ONE: Mutex<()> = Mutex::new(());
 
-    struct Looking;
+    /// The allocator itself: installed by fennec-http's lib tests below,
+    /// and at the root of fennec-archive's (`test-seams`), whose seal
+    /// tests look for a key's bytes in the blocks let go.
+    pub struct Looking;
 
     /// Counts the block at `p` of `l` if it is one of bytes holding the
     /// secret looked for.
@@ -1164,12 +1167,14 @@ pub(crate) mod freed {
         }
     }
 
+    // A binary's: fennec-archive's lib tests install their own.
+    #[cfg(test)]
     #[global_allocator]
     static LOOKING: Looking = Looking;
 
     /// How many blocks of bytes handed back while `f` ran, on any thread,
     /// held `secret`: 0 where every holder wiped it as it let it go.
-    pub(crate) fn holding(secret: &[u8], f: impl FnOnce()) -> usize {
+    pub fn holding(secret: &[u8], f: impl FnOnce()) -> usize {
         assert!(
             (1..=MOST).contains(&secret.len()),
             "a secret of 1 to 64 bytes"
@@ -1200,8 +1205,8 @@ pub(crate) mod freed {
 /// it names -- a wipe taken out leaves the key in its note -- not that no
 /// other copy is left on the stack, which nothing holds
 /// (docs/design/security.md#secrets-wiped-from-memory, *Not defended*).
-#[cfg(test)]
-pub(crate) mod left {
+#[cfg(any(test, feature = "test-seams"))]
+pub mod left {
     use std::cell::RefCell;
 
     thread_local! {
@@ -1210,7 +1215,7 @@ pub(crate) mod left {
     }
 
     /// Notes what each of `runs` holds, where a test looks on this thread.
-    pub(crate) fn note<const N: usize>(runs: &[&[u8; N]]) {
+    pub fn note<const N: usize>(runs: &[&[u8; N]]) {
         // `try_with`: a key made as the thread's locals are let go notes
         // nothing.
         let _ = NOTED.try_with(|n| {
@@ -1222,7 +1227,7 @@ pub(crate) mod left {
 
     /// What the runs `f`'s wipes named held as each wipe was done, in the
     /// order they were.
-    pub(crate) fn noted(f: impl FnOnce()) -> Vec<Vec<u8>> {
+    pub fn noted(f: impl FnOnce()) -> Vec<Vec<u8>> {
         struct Off;
         impl Drop for Off {
             fn drop(&mut self) {

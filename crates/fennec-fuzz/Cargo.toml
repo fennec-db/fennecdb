@@ -22,6 +22,7 @@ fennec-ql = { workspace = true, features = ["statements"] }
 fennec-http.workspace = true
 fennec-import.workspace = true
 fennec-bucket.workspace = true
+fennec-archive.workspace = true
 
 [[test]]
 name = "all"

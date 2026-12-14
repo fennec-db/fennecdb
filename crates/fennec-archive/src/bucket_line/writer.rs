@@ -17,9 +17,9 @@ use super::names::{self, Name};
 use super::records::{Id, Start};
 use super::{damaged, fetch_small, Line, PLAIN_MOST, SINGLE_MOST};
 use crate::archive::{self, Writes};
-use crate::objects::Created;
 use crate::seal::{self, Role};
 use fennec_core::history::History;
+use fennec_http::objects::Created;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -575,7 +575,7 @@ impl Images {
 
 /// A holder's id, made once a start: the system's randomness.
 pub fn holder_id() -> io::Result<Id> {
-    crate::crypto::system_random(16)
+    fennec_http::crypto::system_random(16)
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| io::Error::other("no randomness from the system for a holder's id"))
 }

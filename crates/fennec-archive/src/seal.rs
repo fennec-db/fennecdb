@@ -43,7 +43,7 @@
 //! and nothing new is sealed in either; a later version is refused by its
 //! number, never read as a plain file.
 
-use crate::crypto;
+use fennec_http::crypto;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -149,7 +149,7 @@ impl Key {
             ))
         })?;
         if let Some(warning) = open_key(path) {
-            crate::log!("{warning}");
+            fennec_http::log!("{warning}");
         }
         Ok(key)
     }
@@ -197,7 +197,7 @@ pub fn open_key(path: &Path) -> Option<String> {
     {
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::metadata(path).ok()?;
-        let who = crate::conn::open_to(m.mode(), m.uid())?;
+        let who = fennec_http::conn::open_to(m.mode(), m.uid())?;
         Some(format!(
             "warning: --key-file {} is open to {who} (mode {:04o}): whoever reads it opens \
              every archive and backup sealed with it, and seals files that open as theirs. \

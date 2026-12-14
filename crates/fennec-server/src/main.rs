@@ -1386,7 +1386,7 @@ fn main() {
             );
         }
         not_stdin("--archive-key-file", &path);
-        let key = fennec_http::seal::Key::from_file(std::path::Path::new(&path));
+        let key = fennec_archive::seal::Key::from_file(std::path::Path::new(&path));
         Some(key.unwrap_or_else(|e| fail(&format!("--archive-key-file {path}: {e}"))))
     });
     let image_every = archive_image_every.unwrap_or(fennec_server::archive_self::IMAGE_EVERY);
@@ -1646,7 +1646,7 @@ fn main() {
     // listen meanwhile (docs/design/durability.md#a-server-whose-home-is-a-bucket).
     let mut home = match (&bucket, &file) {
         (Some(b), Some(path)) => {
-            let t = fennec_http::bucket_line::Timings::SERVER;
+            let t = fennec_archive::bucket_line::Timings::SERVER;
             match fennec_server::bucket_home::start(b, std::path::Path::new(path), t) {
                 Ok(h) => h,
                 Err(fennec_server::bucket_home::Refused(why, code)) => {

@@ -111,14 +111,14 @@ ALLOWED = {
     "crates/fennec-cli/src/types.rs": {
         "fs::write(": (1, "`fennec types`' TypeScript: source code, no data, written as source files are"),
     },
-    "crates/fennec-http/src/archive.rs": {
+    "crates/fennec-archive/src/archive.rs": {
         "fs::rename(": (
             2,
             "`renamed`, a Unix's and Windows': a record its callers made, by create_like where one is replaced "
             "(`put`), by create_private where none is (`keep_began`, only where `began` is not)",
         ),
     },
-    "crates/fennec-http/src/bucket_line/read.rs": {
+    "crates/fennec-archive/src/bucket_line/read.rs": {
         "fs::rename(": (
             1,
             "a fetched object, made by create_private at `<name>.part` in a restore's scratch directory and "
@@ -132,7 +132,7 @@ ALLOWED = {
             "directory beside the others and moved in with them: it replaces nothing, so no mode is kept",
         ),
     },
-    "crates/fennec-http/src/node_archive.rs": {
+    "crates/fennec-archive/src/node_archive.rs": {
         "fs::rename(": (1, "a tenant's archive directory moved aside, its inode and its mode with it"),
     },
     "crates/fennec-http/src/tenant_hooks.rs": {

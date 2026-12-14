@@ -519,7 +519,7 @@ fn a_sealed_backup_without_its_key_is_refused_before_the_lock() {
         std::env::temp_dir().join(format!("fennec-cli-sealed-{}", std::process::id())),
     );
     let cwd = scratch.0.as_path();
-    let mut sealed = fennec_http::seal::MAGIC.to_vec();
+    let mut sealed = fennec_archive::seal::MAGIC.to_vec();
     sealed.extend_from_slice(&[0; 64]);
     std::fs::write(cwd.join("today.sealed"), &sealed).unwrap();
     let (code, said) = fennec_clean(&["restore", "today.sealed", "today.fennec"], cwd);

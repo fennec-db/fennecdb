@@ -8,11 +8,11 @@
 //! line made before a lock is taken
 //! (docs/design/replication.md#an-archive-in-a-bucket).
 
+use fennec_archive::bucket_line::read::{line_end, View};
+use fennec_archive::bucket_line::Line;
 use fennec_bucket::stand_in::{test_key, StandIn};
 use fennec_bucket::{Address, Bucket, Credentials};
 use fennec_core::prelude::*;
-use fennec_http::bucket_line::read::{line_end, View};
-use fennec_http::bucket_line::Line;
 use fennec_http::crypto::Secret;
 use fennec_http::objects::Objects;
 use fennec_http::replication::{self, fresh_id, Replication};

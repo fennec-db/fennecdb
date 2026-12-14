@@ -1,0 +1,37 @@
+[package]
+name = "fennec-archive"
+description = "fennecdb's archives: a server's stream kept as images and segments in a directory or a bucket's line, sealed or plain, and restored to any moment"
+version.workspace = true
+edition.workspace = true
+autotests = false
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+# Above fennec-http, which nothing of it reaches: it follows a primary's
+# stream (`replication`), seals with its `crypto`, writes a bucket through
+# its `objects::Objects` and dials by its `dial`. Built at `opt-level = "z"`
+# in the release and `cli` profiles (the root Cargo.toml), as fennec-bucket
+# is: an archive waits on a disk or a bucket, never on a request.
+[dependencies]
+fennec-core = { workspace = true, features = ["std-fs"] }
+fennec-abi.workspace = true
+fennec-http.workspace = true
+
+[dev-dependencies]
+fennec-ql.workspace = true
+# fennec-http's seams for the seal's and the archive's own tests: the
+# system's randomness given or refused on a test's thread, a wipe's notes,
+# the allocator that reads each block let go and a record pushed to a feed
+# as durable (`test-seams`). A dev dependency's feature, so no binary that
+# ships carries it (tools/release_features_check.py).
+fennec-http = { workspace = true, features = ["test-seams"] }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

@@ -6,10 +6,10 @@
 
 #![cfg(unix)]
 
+use fennec_archive::archive::{self, Archive, Target};
+use fennec_archive::seal::Key;
 use fennec_core::prelude::*;
-use fennec_http::archive::{self, Archive, Target};
 use fennec_http::replication::{self, fresh_id, Replication, Upstream};
-use fennec_http::seal::Key;
 use fennec_http::{Config, Server};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -198,7 +198,7 @@ fn files_are_made_their_owners_alone_and_keep_their_mode() {
     // process's exit, so a drop after it waits on that lock for ever.
     drop(tenants);
     let root = d.join("node-archive");
-    fennec_http::node_archive::NodeArchive::new(&root, None).unwrap();
+    fennec_archive::node_archive::NodeArchive::new(&root, None).unwrap();
     assert_eq!(mode(&root), 0o700, "a node's archive");
 
     // An archive's directory, images and segments.

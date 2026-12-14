@@ -1050,7 +1050,7 @@ jobs:
           FENNEC_EXPECT_SSE42: '1'
         run: |
           cargo test --target x86_64-apple-darwin \
-            -p fennec-core -p fennec-ql -p fennec-abi -p fennec-http \
+            -p fennec-core -p fennec-ql -p fennec-abi -p fennec-http -p fennec-archive \
             -p fennec-cli -p fennec-server
 
       - name: Prune target/ to the crates from outside the workspace (main only)
@@ -1274,7 +1274,7 @@ jobs:
           restore-keys: v2-windows-latest-http-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Build the suites
-        run: cargo test -p fennec-http -p fennec-ql -p fennec-import --features fennec-http/tls --lib --tests --no-run
+        run: cargo test -p fennec-http -p fennec-archive -p fennec-ql -p fennec-import --features fennec-http/tls --lib --tests --no-run
 
       # What the design left to Windows itself, printed: the module the
       # lease's clock is found in, what a device's name opens in a node's
@@ -1325,9 +1325,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p fennec-ql -p fennec-import --lib --tests --no-fail-fast
 
-      - name: fennec-http's suite
+      - name: fennec-http's and the archive's suites
         if: ${{ !cancelled() }}
-        run: cargo test -p fennec-http --features tls --lib --tests --no-fail-fast
+        run: cargo test -p fennec-http -p fennec-archive --features fennec-http/tls --lib --tests --no-fail-fast
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'

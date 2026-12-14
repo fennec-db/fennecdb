@@ -18,7 +18,9 @@ feature of theirs on. And a crate held to the workspace's crates it names
 (WITHIN) names no other: fennec-bucket, the S3 client an archive writes a
 bucket with, takes fennec-http alone -- its crypto and its dial -- so that
 a binary linking it brings nothing more; fennec-sim, the deterministic
-simulator, the four crates it runs. And no crate names fennec-sim (UNNAMED),
+simulator, the four crates it runs. And a crate beneath another (ABOVE)
+names it as a dev dependency at most: fennec-archive is above fennec-http,
+which only its tests and examples reach. And no crate names fennec-sim (UNNAMED),
 by any kind of dependency: built under `--cfg fennec_sim` alone, which every
 crate that ships refuses, nothing that ships may reach it
 (crates/fennec-sim/CLAUDE.md).
@@ -43,6 +45,15 @@ CLOSED = ("fennec-core", "fennec-ql", "fennec-abi", "fennec-wasm", "fennec-ffi")
 WITHIN = {
     "fennec-bucket": {"fennec-http"},
     "fennec-sim": {"fennec-core", "fennec-ql", "fennec-abi", "fennec-http"},
+}
+# A crate above others, which they name as a dev dependency at most (their
+# tests' and examples'): fennec-archive follows fennec-http's stream, seals
+# with its crypto and writes through its `Objects`, so nothing fennec-http
+# or a crate beneath it links reaches the archive (the root CLAUDE.md's
+# Architecture: nothing points back up).
+ABOVE = {
+    "fennec-archive": ("fennec-core", "fennec-ql", "fennec-abi", "fennec-wasm", "fennec-ffi",
+                       "fennec-http", "fennec-tls", "fennec-bucket", "fennec-wire"),
 }
 # The crates no crate may name, by any kind of dependency.
 UNNAMED = ("fennec-sim",)
@@ -177,6 +188,11 @@ def check(meta):
                     errors.append(
                         f"{p['name']}: dev dependency `{d['name']}`: only itself, for its tests' features"
                     )
+            if inside and kind != "dev" and p["name"] in ABOVE.get(d["name"], ()):
+                errors.append(
+                    f"{p['name']}: {kind} dependency `{d['name']}`: it is above "
+                    f"{p['name']}, which names it as a dev dependency at most"
+                )
             if inside and d["name"] in UNNAMED and d["name"] != p["name"]:
                 errors.append(f"{p['name']}: {kind} dependency `{d['name']}`: no crate names it")
             if inside:
@@ -223,6 +239,10 @@ def check(meta):
     for name in WITHIN:
         if name not in names:
             errors.append(f"{name}: held to its dependencies, and not in the workspace")
+    for name, beneath in ABOVE.items():
+        for n in (name, *beneath):
+            if n not in names:
+                errors.append(f"{n}: in ABOVE, and not in the workspace")
     for name in UNNAMED:
         if name not in names:
             errors.append(f"{name}: named by no crate, and not in the workspace")

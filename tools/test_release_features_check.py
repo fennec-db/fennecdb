@@ -59,6 +59,36 @@ class Manifests(unittest.TestCase):
         self.assertEqual(len(check.manifest_problems(SERVER, dev)), 1)
 
 
+class Seams(unittest.TestCase):
+    """`test-seams`: fennec-http's alone, taken by a crate's tests alone."""
+
+    def test_its_definition_and_a_dev_dependency_pass(self):
+        self.assertEqual(check.manifest_problems(HTTP, manifest('test-clock = []\ntest-seams = []')), [])
+        dev = ('[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\nfennec-http = { path = "x" }\n'
+               '[dev-dependencies]\nfennec-http = { path = "x", features = ["test-seams"] }\n')
+        self.assertEqual(check.manifest_problems("crates/fennec-archive/Cargo.toml", dev), [])
+
+    def test_a_definition_elsewhere_a_feature_or_a_dependency_naming_it_is_refused(self):
+        for text in [manifest("test-seams = []"),
+                     manifest('default = ["fennec-http/test-seams"]'),
+                     manifest('tls = ["dep:fennec-tls", "fennec-http?/test-seams"]'),
+                     manifest("", 'fennec-http = { path = "x", features = ["test-seams"] }'),
+                     '[package]\nname = "x"\nversion = "0.1.0"\n[build-dependencies]\n'
+                     'fennec-http = { path = "x", features = ["test-seams"] }\n']:
+            got = check.manifest_problems(SERVER, text)
+            self.assertEqual(len(got), 1, text)
+            self.assertIn("test-seams", got[0])
+
+    def test_a_build_naming_it_is_refused_a_test_is_not(self):
+        for line in ["cargo build --release -p fennec-server --features fennec-http/test-seams",
+                     "cargo run -p fennec-http --features=tls,test-seams --example gate",
+                     "make perf-gate FEATURES=test-seams"]:
+            got = check.build_problems(".github/workflows/ci.yml", f"        run: {line}\n")
+            self.assertEqual(len(got), 1, line)
+        ok = "        run: cargo test -p fennec-archive --features fennec-http/test-seams\n"
+        self.assertEqual(check.build_problems(".github/workflows/ci.yml", ok), [])
+
+
 # deploy/Dockerfile's stages as the check reads them, by name. The build
 # stage's base is no part of that, and a rust image named here would be one
 # more script for tools/toolchain_check.py to hold to the pinned release.
