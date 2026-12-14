@@ -368,6 +368,7 @@ impl Reach for Store {
                     "AWS_SECRET_ACCESS_KEY",
                     "AWS_SESSION_TOKEN",
                     "AWS_REGION",
+                    "AWS_DEFAULT_REGION",
                 ] {
                     if let Ok(value) = std::env::var(v) {
                         cmd.env(v, value);
