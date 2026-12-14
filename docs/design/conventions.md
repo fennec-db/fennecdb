@@ -356,18 +356,18 @@ it, a flaky one's too, so the queue builds two groups at a time and waits
 is about 35, and a group timed out at 60 behind other pull requests' runs
 (#605 and #645 on 2026-11-14).
 
-A merge group runs no Mac, since 14 December: the account gets five macOS
-runners at once and a group asked for six (`test (macos-latest)`, the
-Rosetta job, `symbols (macOS)`, iOS, Flutter and Safari), and #871 left the
-queue five times in six hours, its Mac jobs never given a runner though no
-other run of the account held one. Each takes `if: github.event_name !=
-'merge_group'` and reports success there, as a required check may; the test
-matrix's Mac entry, whose `if` could not read the matrix, keeps its name on
-a Linux runner with every step skipped (`MQ_SKIP`), since an entry left out
-would leave a required check unreported. A pull request still runs every
-Mac job and main's scheduled run twice a day does too, so what two pull
-requests break together on a Mac alone is found within twelve hours of
-landing rather than before it (the owner's choice).
+A merge group runs three Mac jobs of six, since 14 December: the account
+gets five macOS runners at once and a group asked for six, and #871 left
+the queue six times in eight hours, its Mac jobs never given a runner though
+no other run of the account held one. The Rosetta job, Flutter's and
+Safari's take `if: github.event_name != 'merge_group'` and report success
+there, as a required check may. `test (macos-latest)` stays, and so do
+`symbols (macOS)` and iOS's job, which hold a release's archives to their
+ceilings (`tools/test_size_check.py` refuses an `if` on a packing job, a
+skipped one holding nothing). A pull request still runs every Mac job, and
+main's scheduled run twice a day does too, so what two pull requests break
+together in the three left out is found within twelve hours of landing
+rather than before it (the owner's choice).
 
 The mobile jobs upload build products nothing downloads
 (`fennecdb-android`, `fennecdb-xcframework`) with `continue-on-error`: an
