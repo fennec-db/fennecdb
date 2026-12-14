@@ -286,6 +286,8 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
             restore_as_reader(b, from, file)?;
         }
     }
+    // A reader's restore of another line made a file that is there.
+    let missing = !file.exists();
     let Some(url) = b.to.clone() else {
         return Ok(None);
     };
