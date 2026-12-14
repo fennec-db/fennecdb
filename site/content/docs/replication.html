@@ -863,9 +863,10 @@ fennec-server --dir /data/n1 --replication-token "$REPL" ...
     than its archive, would be taken as that archive going on, two
     databases in one line. Where the node itself now answers at another
     address — moved to another machine, a new name or IP, a load balancer
-    in front — start the first archiver after the change once with
-    <code>--node-moved</code>, and leave it out after; never where the
-    address is simply wrong. Every archiver of a root, its standbys too,
+    in front — stop every archiver of the node, give each the new address,
+    and start one of them with <code>--node-moved</code> until it says
+    <code>holding generation</code>; then start the others without it.
+    Never where the address is simply wrong. Every archiver of a root, its standbys too,
     names the node by the same host and port:
     <code>http://10.1.0.11:8081</code> and <code>http://n1:8081</code> are
     two addresses. A directory's root keeps its node in

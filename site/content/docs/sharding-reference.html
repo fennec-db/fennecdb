@@ -734,8 +734,10 @@ unit at 1.2), a node's stop syncing within its timeout, a node's sealed
 root written into SeaweedFS by its archiver while its tenant is written
 and restored row for row with the key the unit hands it, a standby
 archiver on the other machine taking the root, another address of the
-node refused and the unit left stopped, then taken with
-<code>--node-moved</code>, and a standby router promoted and
+node refused and the unit left stopped, the node moved by the runbook's
+lines -- both archivers stopped, one started with
+<code>--node-moved</code> until it holds the root, the other its standby,
+taking the root after it without the flag -- and a standby router promoted and
 its unit switched as the runbook does it. cloudflared's own matcher is
 asked where the tunnel sends 28 paths, every spelling of a tenant's
 replication stream among them. promtool checks the alert rules and runs

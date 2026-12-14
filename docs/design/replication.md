@@ -4045,7 +4045,15 @@ the second try through (`a_holder_refuses_another_node_unless_told_it_moved`,
 whose third generation fails under that mutation). A claim that cannot be
 read fails the hold rather than passing the check. `--node-moved`
 (`NodeArchiving::node_moved`) lets the holder go on, said in its log; its
-`.start` makes it the next holder's predecessor, so the flag is given once.
+`.start` makes it the next holder's predecessor, so the flag is given once
+-- kept until the holder says `holding generation`, written after that
+`.start`, not `told it moved`, said before its takeover: a takeover failing
+between the two leaves the old predecessor, and a restart without the flag
+is refused again. Every other archiver of the node is stopped before it
+starts, the holder last: a standby left on the old address would take the
+root the moment its holder stopped, matching the old predecessor, and
+follow an address the node no longer answers at (the runbook's lines, run
+by `make deploy-check`).
 The shell exits 2 on the refusal -- a refused address, which a restart
 meets again -- and the kit's unit stops on it (`RestartPreventExitStatus=2`)
 rather than claiming a generation every five seconds. Addresses compare as

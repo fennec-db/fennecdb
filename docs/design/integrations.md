@@ -2272,10 +2272,13 @@ installs, verifies, starts and uses every unit (`deploy/test/units.py`:
 the archiver writing its node's sealed root into SeaweedFS, a container
 on the run's network, while a tenant takes 64 KB rows as fast as it can,
 the root restored row for row, a standby on the other machine taking it,
-another address of the node refused and the unit left stopped, then taken
-with `--node-moved`; every role's user refused every other role's
-environment; `/proc/meminfo` read in the node's mount
-namespace);
+another address of the node refused and the unit left stopped, then both
+machines' archivers on the root's address and the node moved by the
+runbook's lines -- both stopped, the holder last, one started with
+`--node-moved` until its start says `holding generation`, the other its
+standby, which takes the moved root without the flag; every role's user
+refused every other role's environment; `/proc/meminfo` read in the node's
+mount namespace);
 fennec-shard's `tests/datadog.rs` holds every metric and label value the
 rules read to a scrape of every kind of process, a leasing router and a
 replicated node among them, and Grafana's rules to Prometheus's. `make

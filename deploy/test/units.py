@@ -46,6 +46,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -445,11 +446,12 @@ def archive_checks():
     took = time.monotonic() - began
     check(show("m2", unit, "Result") == "success", "the archiver's stop")
     until(lambda: "holding generation" in journal("m1", unit), "m1's standby to take the root")
-    sh("m1", f"systemctl stop {unit} && systemctl disable {unit}")
+    sh("m1", f"systemctl stop {unit}")
     # Another address of the same node: refused, exit 2, the unit stopped
     # rather than restarted into the refusal.
     ip = sh("m2", "getent hosts m1").split()[0]
-    sh("m2", f"sed -i 's|^FENNEC_NODE_URL=.*|FENNEC_NODE_URL=http://{ip}:8081|' /etc/fennecdb/archive-eu-a.env")
+    moved = f"http://{ip}:8081"
+    sh("m2", f"sed -i 's|^FENNEC_NODE_URL=.*|FENNEC_NODE_URL={moved}|' /etc/fennecdb/archive-eu-a.env")
     sh("m2", f"systemctl start {unit}", check_=False)
     until(lambda: show("m2", unit, "ExecMainStatus") == "2" and active("m2", unit) != "active",
           "the archiver given another address of its node to refuse", within=90)
@@ -458,19 +460,76 @@ def archive_checks():
           f"the refusing archiver restarted: NRestarts={show('m2', unit, 'NRestarts')}")
     j = journal("m2", unit)
     check("--node-moved" in j and f"{ip}:8081" in j and "m1:8081" in j, f"the refusal's words:\n{j[-2000:]}")
-    # The runbook's way on: the flag for one start, then empty again.
-    sh("m2", "sed -i 's|^FENNEC_ARCHIVE_FLAGS=.*|FENNEC_ARCHIVE_FLAGS=--node-moved|' /etc/fennecdb/archive-eu-a.env")
-    sh("m2", f"systemctl reset-failed {unit}; systemctl start {unit}")
-    until(lambda: "told it moved" in journal("m2", unit), "the archiver told the node moved")
-    sh("m2", "sed -i 's|^FENNEC_ARCHIVE_FLAGS=.*|FENNEC_ARCHIVE_FLAGS=|' /etc/fennecdb/archive-eu-a.env && "
-             f"systemctl restart {unit}")
+    # Both machines' archivers on the root's address again, m2 holding the
+    # root and m1 its standby: what a move finds.
+    sh("m2", "sed -i 's|^FENNEC_NODE_URL=.*|FENNEC_NODE_URL=http://m1:8081|' /etc/fennecdb/archive-eu-a.env && "
+             f"systemctl reset-failed {unit} && systemctl start {unit}")
+    until(lambda: "holding generation" in this_start("m2", unit), "m2's archiver back on the root's address to hold it")
+    sh("m1", f"systemctl start {unit}")
+    until(lambda: "waiting as a standby" in this_start("m1", unit), "m1's archiver to wait as m2's standby")
+    # The node moves to `moved`, by the runbook's own lines: every machine's
+    # archiver stopped, the holder last, so no standby on the old address
+    # takes the root; the flag on one start until it holds the root; the
+    # other started after, its standby.
+    steps = runbook_moved_node(moved)
+    for m in ("m1", "m2"):
+        held = steps[1][0]
+        check(("holding generation" in sh(m, held)) == (m == "m2"), f"the runbook's look on {m} at who holds the root")
+        sh(m, " && ".join(steps[1][1:]))
+    for line in steps[2]:
+        # Its `until` waits as long as it takes; here 120 s at most.
+        sh("m2", f"timeout 120 sh -c {shlex.quote(line)}" if line.startswith("until ") else line)
+    for line in steps[3]:
+        sh("m1", line)
+    until(lambda: "waiting as a standby" in this_start("m1", unit), "m1's archiver to wait as the moved root's standby")
+    j = this_start("m2", unit)
+    check("told it moved" in j and f"node at {moved} " in j, f"the moved root's holder:\n{j[-2000:]}")
+    check("FENNEC_ARCHIVE_FLAGS=\n" in sh("m2", "cat /etc/fennecdb/archive-eu-a.env") + "\n",
+          "the runbook's lines left the flag set")
+    # The flag was for that start: m2's stop hands the root to m1, given
+    # none, at the node's new address -- not refused.
+    sh("m2", f"systemctl stop {unit}")
+    until(lambda: "holding generation" in this_start("m1", unit), "m1's standby to take the moved root without the flag")
+    j = this_start("m1", unit)
+    check(f"node at {moved} " in j and "told it moved" not in j and active("m1", unit) == "active",
+          f"the moved root's next holder:\n{j[-2000:]}")
+    sh("m2", f"systemctl start {unit}")
+    until(lambda: "waiting as a standby" in this_start("m2", unit), "m2's archiver to wait as m1's standby")
     write("m1", 2000, 5)
     until(lambda: restored_rows() == every_row("m1"), "the root after the move to restore every row")
-    check(active("m2", unit) == "active", "the archiver after the move")
     say(f"archive: the node's root written into SeaweedFS by the archiver, sealed -- verified and restored row "
         f"for row with the key, refused without it -- TMPDIR its state directory; stopped clean in {took:.2f} s, "
-        f"the standby on m1 taking the root; another address of the node refused (exit 2, not restarted), and "
-        f"taken once with --node-moved")
+        f"the standby on m1 taking the root; another address of the node refused (exit 2, not restarted); the "
+        f"node moved by the runbook's lines, both archivers running, the standby taking the moved root after "
+        f"without --node-moved")
+
+
+def this_start(m, unit):
+    """What `unit` on `m` said since it last started."""
+    return sh(m, f"journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "
+                 f"{unit}) || true")
+
+
+def runbook_moved_node(moved):
+    """The runbook's lines that move eu-a's archivers to `moved`, by step
+    (`# 1.`, `# 2.`, ...), its comments left out: what deploy-check runs is
+    what the runbook gives."""
+    with open(os.path.join(DEPLOY, "RUNBOOK.md")) as f:
+        blocks = re.findall(r"```sh\n(.*?)```", f.read(), re.S)
+    block = [b for b in blocks if "FENNEC_ARCHIVE_FLAGS=--node-moved" in b]
+    check(len(block) == 1, f"the runbook's lines for a node that moved: {len(block)} blocks")
+    steps, step = {}, None
+    for line in block[0].splitlines():
+        m = re.match(r"# (\d)\. ", line)
+        if m:
+            step = int(m.group(1))
+            steps[step] = []
+        elif line and not line.startswith("#"):
+            check(step is not None, f"a runbook line before its step: {line}")
+            steps[step].append(line.replace("http://10.1.0.12:8081", moved))
+    check(sorted(steps) == [1, 2, 3] and all(steps.values()) and moved in "".join(steps[1]),
+          f"the runbook's steps for a node that moved: {steps}")
+    return steps
 
 
 def tunnel():

@@ -314,7 +314,8 @@ fennec restore --tenants s3://backups/n1 /data/n1 --to 2026-09-22T10:14:59Z</pre
     on in the same archive.</li>
   <li><b>One root, one node:</b> an archiver given another node's address
     than the root's archives nothing and exits 2; where the node moved,
-    start the first archiver after once with <code>--node-moved</code>.</li>
+    stop its archivers and start one with <code>--node-moved</code> until
+    it holds the root, the others after it without.</li>
   <li><b>In a bucket</b> an idle tenant costs no request, and a tenant
     written every second about $13 a month on S3 at
     <code>--archive-every 1s</code>, $1.34 at <code>10s</code>.</li>

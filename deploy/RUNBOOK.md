@@ -1169,16 +1169,31 @@ journal and exits 2, which stops the unit rather than restarting it
 (`RestartPreventExitStatus=2`): another node's tenant of a name the root
 holds would be taken as that tenant's line going on. When the node itself
 answers at a new address -- a new machine given its disk, a new name or IP
--- set the new address in `archive-<node>.env` on every archiver's machine,
-and on the first one started after it set `FENNEC_ARCHIVE_FLAGS=--node-moved`
-for that one start (`make deploy-check` runs these lines):
+-- stop the node's archiver on every machine first, the one holding the
+root last: one left running follows the old address, and a standby takes
+the root the moment its holder stops, not refused, since its address is
+the root's. Then give each machine the new address, start one of them with
+`FENNEC_ARCHIVE_FLAGS=--node-moved` and keep the flag until that start's
+journal says `holding generation`: only then is the root the new
+address's. `told it moved` is said before it takes the root: a takeover
+failing after it, the flag cleared, restarts into the refusal. Then clear
+the flag and start the others, each its standby (`make deploy-check` runs
+these lines):
 
 ```sh
+# 1. On every machine archiving eu-a, last the one where this prints
+#    `holding generation` (the others print `waiting as a standby`):
+journalctl -u fennec-archive@eu-a -o cat | grep -E 'holding generation|waiting as a standby' | tail -1
+systemctl stop fennec-archive@eu-a
 sed -i 's|^FENNEC_NODE_URL=.*|FENNEC_NODE_URL=http://10.1.0.12:8081|' /etc/fennecdb/archive-eu-a.env
+# 2. On one of them, the flag until this start holds the root (should the
+#    unit stop instead, its journal says why):
 sed -i 's|^FENNEC_ARCHIVE_FLAGS=.*|FENNEC_ARCHIVE_FLAGS=--node-moved|' /etc/fennecdb/archive-eu-a.env
 systemctl reset-failed fennec-archive@eu-a; systemctl start fennec-archive@eu-a
-journalctl -u fennec-archive@eu-a | grep 'told it moved'
+until journalctl -o cat _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value fennec-archive@eu-a) | grep 'holding generation'; do sleep 5; done
 sed -i 's|^FENNEC_ARCHIVE_FLAGS=.*|FENNEC_ARCHIVE_FLAGS=|' /etc/fennecdb/archive-eu-a.env
+# 3. On the others:
+systemctl reset-failed fennec-archive@eu-a; systemctl start fennec-archive@eu-a
 ```
 
 Never give it because a unit refused: a refusal with no move behind it is
