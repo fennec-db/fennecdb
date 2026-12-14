@@ -109,8 +109,8 @@ fn pair_on(listener: TcpListener) -> io::Result<(TcpStream, TcpStream)> {
 
 /// The streams the archive reads now, each cut at the shutdown; the stop
 /// flag beside them, so a stream opened as the shutdown cuts the others
-/// is cut as it is opened.
-struct Cuts {
+/// is cut as it is opened. A bucket's archive's too (`bucket_home`).
+pub(crate) struct Cuts {
     /// Each stream's two ends: the archive's, which its `Receiver` holds,
     /// and a handle on the server's, which `serve_self` writes to.
     open: Mutex<Vec<(Arc<TcpStream>, TcpStream)>>,
@@ -118,6 +118,22 @@ struct Cuts {
 }
 
 impl Cuts {
+    pub(crate) fn new() -> Cuts {
+        Cuts {
+            open: Mutex::new(Vec::new()),
+            stop: AtomicBool::new(false),
+        }
+    }
+
+    /// Every stream open now cut, the archive going on: a bucket's archive
+    /// asks its stream again from what the bucket holds once a put failed.
+    pub(crate) fn cut_open(&self) {
+        let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        for ends in open.iter() {
+            cut(ends);
+        }
+    }
+
     /// `rx`'s socket and `theirs`, the server's end of it, kept to be cut;
     /// those the archive let go of forgotten.
     fn hold(&self, rx: &Receiver, theirs: TcpStream) {
@@ -134,7 +150,7 @@ impl Cuts {
 
     /// Stops the archive: its flag, then every stream it reads cut, so a
     /// read waiting on one returns at once.
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         self.stop.store(true, Ordering::SeqCst);
         for ends in open.iter() {
@@ -157,7 +173,7 @@ fn cut((ours, theirs): &(Arc<TcpStream>, TcpStream)) {
 /// A stream of the server's own, as `asking` asks it: a pair, its server's
 /// end fed by `serve_self` on a thread of its own, which ends as the
 /// archive's end goes away.
-fn own_stream(
+pub(crate) fn own_stream(
     db: &Arc<RwLock<Database>>,
     feed: &Arc<Feed>,
     cuts: &Cuts,
@@ -185,10 +201,7 @@ pub fn start(to: ArchiveTo, db: Arc<RwLock<Database>>, feed: Arc<Feed>) -> io::R
     let shown = to.dir.display().to_string();
     let archive = Archive::with_key(&to.dir, to.key)?;
     let own = Arc::new(Own::new(to.image_every, to.keep));
-    let cuts = Arc::new(Cuts {
-        open: Mutex::new(Vec::new()),
-        stop: AtomicBool::new(false),
-    });
+    let cuts = Arc::new(Cuts::new());
     let (done, stopped) = mpsc::channel::<bool>();
     {
         let (own, cuts, db, shown) = (

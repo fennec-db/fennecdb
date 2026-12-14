@@ -171,6 +171,15 @@ pub static TARGETS: &[Target] = &[
         dictionary: BUCKET_NAMES_TOKENS,
         run: bucket_names,
     },
+    Target {
+        name: "bucket_credentials",
+        about: "fennec_bucket::container: the container's credentials endpoint's answer (ECS, Fargate) as the S3 client reads it -- a JSON object of 16 KiB at most, its AccessKeyId, SecretAccessKey, Token and Expiration each a string said once, escapes and surrogate pairs undone, every other member's value passed over within 32 levels of nesting, nothing after the object (parse) -- and an Expiration read as a time (expiration), each day held to its month",
+        max_len: 20 << 10,
+        smoke: BUCKET_CREDENTIALS_SMOKE,
+        seeds: bucket_credentials_seeds,
+        dictionary: BUCKET_CREDENTIALS_TOKENS,
+        run: bucket_credentials,
+    },
 ];
 
 /// The repository, where the fixtures the seeds are read from are.
@@ -2629,7 +2638,9 @@ fn bucket_xml_seeds() -> Vec<Vec<u8>> {
     };
     let docs = [
         list(&format!("{}{}", c("p/a", "1"), c("p/b&amp;c", "18446744073709551615")), "<IsTruncated>false</IsTruncated>"),
-        list(&c("p/gen/0000000001", "64"), "<IsTruncated>true</IsTruncated><NextContinuationToken>t&lt;1</NextContinuationToken>"),
+        list(&c("p/gen/0000000001.claim", "64"), "<IsTruncated>true</IsTruncated><NextContinuationToken>t&lt;1</NextContinuationToken>"),
+        // R2's listing of a key before a shorter one it begins with.
+        list(&format!("{}{}{}", c("p/gen/0000000001.end", "1"), c("p/gen/0000000001.start", "1"), c("p/gen/0000000001", "1")), "<IsTruncated>false</IsTruncated>"),
         list(&format!("{}{}", c("p/b", "1"), c("p/a", "1")), "<IsTruncated>false</IsTruncated>"),
         list(&c("q/a", "1"), ""),
         list(&c("p/&#x41;&#66;", "1"), "<IsTruncated>true</IsTruncated>"),
@@ -2747,6 +2758,7 @@ const BUCKET_NAMES_TOKENS: &[&[u8]] = &[
     b"fennec-line",
     b"began",
     b"gen/",
+    b".claim",
     b".want",
     b".start",
     b".end",
@@ -3057,7 +3069,8 @@ fn bucket_names_seeds() -> Vec<Vec<u8>> {
     ];
     let mut s: Vec<Vec<u8>> = names.iter().map(|n| n.key().into_bytes()).collect();
     for k in [
-        "gen/0000000000",
+        "gen/0000000000.claim",
+        "gen/0000000001",
         "gen/0000000001.wants",
         "lease/0000000001/9999999999",
         "image-18446744073709551616-0000000000001.g0000000001.fennec",
@@ -3097,6 +3110,85 @@ fn bucket_names(data: &[u8]) {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'));
         assert!(!local.starts_with('.') && !local.contains(".."));
+    }
+}
+
+// ------------------------------------------------- container credentials
+
+/// `bucket_credentials`'s runs (`--smoke`): 200 000 took 15.5 and 15.1 s
+/// of CPU under ASan on a Mac, where `tz`'s 200 000 took 18.3 and 17.2 in
+/// the same build (docs/design/conventions.md).
+const BUCKET_CREDENTIALS_SMOKE: u64 = 200_000;
+
+const BUCKET_CREDENTIALS_TOKENS: &[&[u8]] = &[
+    b"{",
+    b"}",
+    b"[",
+    b"]",
+    b"\"",
+    b"\":\"",
+    b"\",\"",
+    b"\"AccessKeyId\"",
+    b"\"SecretAccessKey\"",
+    b"\"Token\"",
+    b"\"Expiration\"",
+    b"\"RoleArn\"",
+    b"\\u",
+    b"\\ud83e\\udd8a",
+    b"\\/",
+    b"true",
+    b"false",
+    b"null",
+    b"-1.5e+3",
+    b"2026-12-13T21:05:31Z",
+    b".123+00:00",
+];
+
+/// An answer of each shape ECS and EKS give, and answers just out of
+/// their shape.
+fn bucket_credentials_seeds() -> Vec<Vec<u8>> {
+    let mut s: Vec<Vec<u8>> = [
+        r#"{"RoleArn":"arn:aws:iam::123456789012:role/task","AccessKeyId":"ASIAEXAMPLE","SecretAccessKey":"wJalrXUtnFEMI\/K7MDENG","Token":"IQoJb3JpZ2luX2VjEJr\u002B==","Expiration":"2026-12-13T21:05:31Z"}"#,
+        r#"{"AccessKeyId":"ASIA","SecretAccessKey":"s","Token":"t","AccountId":"123456789012","Expiration":"2026-12-13T21:05:31.123+00:00"}"#,
+        r#" { "AccessKeyId" : "A" , "SecretAccessKey" : "\ud83e\udd8a" , "Expiration" : "2028-02-29T00:00:00Z" , "x" : { "y" : [ 1 , -2.5e3 , true , null , "}" ] } } "#,
+        r#"{"AccessKeyId":"A","SecretAccessKey":"s","SecretAccessKey":"t","Expiration":"2026-12-13T21:05:31Z"}"#,
+        r#"{"AccessKeyId":"A","SecretAccessKey":"s","Expiration":"2026-02-29T21:05:31Z"}"#,
+        r#"{"AccessKeyId":"A","SecretAccessKey":"\ud800","Expiration":"2026-12-13T21:05:31Z"}"#,
+        r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
+        r#"{"AccessKeyId":"A","Token":5}"#,
+        r#"{"AccessKeyId":"A","SecretAccessKey":"s","Expiration":"9999-12-31T23:59:60Z"}"#,
+        "{}",
+        "[]",
+    ]
+    .iter()
+    .map(|t| t.as_bytes().to_vec())
+    .collect();
+    s.extend(kept_seeds("bucket_credentials"));
+    s
+}
+
+/// An answer read as the client reads it: what it takes expires at a time
+/// in range, read the same again; and an `Expiration` read alone written
+/// back as itself where its second is no leap second's.
+fn bucket_credentials(data: &[u8]) {
+    use fennec_bucket::container::{expiration, parse, ANSWER_MOST};
+    if let Ok(f) = parse(data) {
+        assert!(data.len() <= ANSWER_MOST);
+        // 9999's last second, or the leap second after it (10000's first).
+        assert!((0..=253_402_300_800).contains(&f.expires));
+        assert_eq!(parse(data).map(|g| g.expires), Ok(f.expires));
+    }
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    if let Some(t) = expiration(text) {
+        let stamp = fennec_bucket::sign::stamp(t);
+        let digits: Vec<u8> = text.bytes().take(19).filter(u8::is_ascii_digit).collect();
+        if digits.get(12..14) != Some(b"60") {
+            let mut back = stamp[..8].to_vec();
+            back.extend_from_slice(&stamp[9..15]);
+            assert_eq!(back, digits, "{text}");
+        }
     }
 }
 

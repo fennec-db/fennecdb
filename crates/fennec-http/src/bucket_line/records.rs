@@ -39,7 +39,7 @@ pub enum Kind {
     Archiver,
 }
 
-/// `gen/<g>`: a generation's claim, slot 0 of its lease.
+/// `gen/<g>.claim`: a generation's claim, slot 0 of its lease.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
     pub holder: Id,

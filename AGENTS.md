@@ -11,7 +11,7 @@ the working summary and the rules a change anywhere can break, each area's
 invariants in a CLAUDE.md beside its code ([indexed](#area-invariants)),
 each invariant's and convention's long form in `docs/design/` (ordered by
 its `README.md`); `tools/agents_md.py --check` fails once this file passes
-34 000 bytes or an area's 24 000. Each `AGENTS.md` is written from the
+35 000 bytes or an area's 24 000. Each `AGENTS.md` is written from the
 CLAUDE.md beside it (`make agents-md`), CI failing when the two differ:
 edit `CLAUDE.md`.
 
@@ -160,8 +160,9 @@ renames one into its place, holds `<file>.lock` (`fennec_abi::lock`; a
 database), refused while another does, a symbolic link resolved to its
 file for the lock and every rename (`fs::resolved`); `--read-only` and
 `fennec types` take none, and `backup` or `restore` replaces a file only
-with `--force`. The design file names every holder and what escapes the
-lock.
+with `--force`. Across machines a file whose home is a bucket is held by
+its line's generation lease beside it (`bucket_home`). The design file
+names every holder and what escapes the lock.
 
 **[Every write is a block, and a block is one record.](docs/design/engine.md#blocks)**
 `commit` appends it whole and only then notes it, so a crash, a replica
@@ -468,6 +469,7 @@ Covers `crates/fennec-server/`; its archive's rule binds fennec-http's `serve_se
 
 *Replication and archives*
 - The server archives itself over a socket pair, the stream a replica gets.
+- A server whose home is a bucket answers only under its generation's lease, and past it only a marked read.
 
 *Integrations and deploy*
 - Started as root, a server becomes its user before it touches a file.
@@ -516,6 +518,7 @@ Covers `crates/fennec-abi/`; the scenario file is `integrations/sync-scenarios.j
 *The native library and sync*
 - A replica's sync is a state machine; the network is the binding's.
 - Both sync runners are held to one scenario file.
+- A sync's event or action kind is drawn in the simulator.
 - A seed's parts wait in the replica's file and land in one block.
 
 ### `crates/fennec-ffi/CLAUDE.md`
@@ -588,6 +591,16 @@ Covers `crates/fennec-bench/`; its rules bind `tools/perf_gate.py`, `crates/fenn
 - A pull request is held to its base in instructions and heap bytes an op, and in I/O to the call.
 - Two builds' instruction counts
 - A binary a release ships is held to its budget
+
+### `crates/fennec-sim/CLAUDE.md`
+
+Covers `crates/fennec-sim/`; its cfg rule binds every `cfg(fennec_sim)` seam and each shipped crate's root too.
+
+*Simulation*
+- A seed is one run.
+- A failing seed is a bug, the code's or the oracle's, never a seed skipped.
+- `--cfg fennec_sim` never reaches a release.
+- Every run ends healed and settled.
 
 ## Conventions
 

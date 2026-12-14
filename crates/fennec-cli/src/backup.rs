@@ -3,6 +3,8 @@
 //! stood at a moment. They speak the replication stream, so the server needs
 //! `--replication-token`.
 
+mod bucket;
+
 use crate::exit::{self, Code};
 use crate::stop::{on_signals, STOP};
 use fennec_http::archive::{self, Archive, Target};
@@ -34,15 +36,20 @@ fn duration(v: &str) -> Option<Duration> {
 const BACKUP: &str = r#"
 usage: fennec backup <primary> <file.fennec | archive-dir> [--token <t>] [--force]
                      [--key-file <path>] [--tls-ca <pem>]
+       fennec backup <primary> <s3://bucket/prefix/name.fennec | s3://bucket/prefix>
+                     [--s3-endpoint <url>]  [the same]
 
   The database as it stands, taken while the server runs: into a file that
   opens as a database of its own, or into an archive as a base image a
-  restore can start from.
+  restore can start from. In a bucket, a name ending in .fennec is one
+  object, created once and never written over; a prefix is a line, which
+  the image goes into.
 "#;
 
 const ARCHIVE: &str = r#"
-usage: fennec archive <primary> <archive-dir> [--token <t>] [--image-every <1h>]
-                      [--keep <7d>] [--key-file <path>] [--tls-ca <pem>]
+usage: fennec archive <primary> <archive-dir | s3://bucket/prefix> [--token <t>]
+                      [--image-every <1h>] [--keep <7d>] [--key-file <path>]
+                      [--tls-ca <pem>] [--s3-endpoint <url>]
        fennec archive --tenants <node> <root-dir>  [the same]
 
   Keeps every write that reaches the primary's disk, with when it was made,
@@ -53,11 +60,19 @@ usage: fennec archive <primary> <archive-dir> [--token <t>] [--image-every <1h>]
   the archive's end, at or before it -- restored to an earlier moment, or
   another database -- is refused: its writes would land among the
   archive's; archive it into a directory of its own.
+
+  Into a bucket, the archive is a line of objects under the prefix, never
+  overwritten, written by one writer at a time: this archiver holds the
+  line once its last writer ended or went silent (33 s), and waits as a
+  standby while another holds it, asking it nothing. Its writes are put
+  every second, rolled up every ten minutes; interrupted, it ends its
+  hold so the next writer takes the line at once.
 "#;
 
 const RESTORE: &str = r#"
-usage: fennec restore <archive-dir | sealed-file> <out.fennec>
-                      [--to <time> | --to-change <n>] [--force] [--key-file <path>]
+usage: fennec restore <archive-dir | sealed-file | s3://bucket/prefix[/name.fennec]>
+                      <out.fennec> [--to <time> | --to-change <n>] [--force]
+                      [--key-file <path>] [--s3-endpoint <url>]
        fennec restore --tenants <root-dir> <out-dir> [--to <time>] [--key-file <path>]
 
   The database as it stood at <time> (2026-09-22T10:15:00Z) or after change
@@ -67,15 +82,18 @@ usage: fennec restore <archive-dir | sealed-file> <out.fennec>
 "#;
 
 const PRUNE: &str = r#"
-usage: fennec prune [--tenants] <archive-dir | root-dir> --keep <7d> [--key-file <path>]
+usage: fennec prune [--tenants] <archive-dir | root-dir | s3://bucket/prefix> --keep <7d>
+                    [--key-file <path>] [--s3-endpoint <url>]
 
   What `archive --keep` lets go of, done once: the images before the
   newest one taken by the start of the window and the segments before the
-  oldest image kept -- as on a copy synced elsewhere.
+  oldest image kept -- as on a copy synced elsewhere. In a bucket, also
+  the lease's records of writers that are over.
 "#;
 
 const VERIFY: &str = r#"
-usage: fennec verify [--tenants] <archive-dir | root-dir | file.fennec> [--key-file <path>]
+usage: fennec verify [--tenants] <archive-dir | root-dir | file.fennec | s3://bucket/prefix>
+                     [--key-file <path>] [--s3-endpoint <url>]
 
   Reads the archive as a restore would: every image opens at its change,
   the segments run on with none missing, a restore to the end opens; says
@@ -84,7 +102,9 @@ usage: fennec verify [--tenants] <archive-dir | root-dir | file.fennec> [--key-f
   and those before the point the file was synced to, which an open reads
   unchecked, the sync log's writes put back as an open would -- and exits 1
   naming the first that fails; on a file no server is writing, whose last
-  record a write in flight would show cut short.
+  record a write in flight would show cut short. In a bucket, fetches the
+  line's oldest image, its newest, and every write after the oldest, into
+  the system's temporary directory, and checks them as a directory's.
 "#;
 
 const KEY: &str = r#"
@@ -148,6 +168,18 @@ const TENANTS_RESTORE: &str = r#"
             already, and to a moment alone: a change is one database's.
 "#;
 
+const BUCKET: &str = r#"
+  s3://bucket/prefix is an S3-compatible bucket: AWS S3, Cloudflare R2,
+  MinIO, SeaweedFS. --s3-endpoint <url> names a store other than AWS
+  (else AWS_ENDPOINT_URL_S3, then AWS_ENDPOINT_URL), reached path-style,
+  https:// or, said once, plain http:// -- never with a session token to
+  another machine. The key pair is AWS_ACCESS_KEY_ID and
+  AWS_SECRET_ACCESS_KEY (AWS_SESSION_TOKEN with it), else the container's
+  (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI or _FULL_URI, on ECS and
+  Fargate); the region AWS_REGION or AWS_DEFAULT_REGION. A store that does
+  not honour If-None-Match: * is refused before anything is written.
+"#;
+
 const DURATION: &str = r#"
   A duration is a number and s, m, h or d: 90s, 30m, 6h, 7d.
 "#;
@@ -163,11 +195,27 @@ const KIN: &str = r#"
 /// The help of `command`, one of the six: its own flags alone.
 fn usage(command: &str) -> String {
     let parts: &[&str] = match command {
-        "backup" => &[BACKUP, PRIMARY, SEALED, FORCE, KIN],
-        "archive" => &[ARCHIVE, PRIMARY, SEALED, TENANTS_ARCHIVE, DURATION, KIN],
-        "restore" => &[RESTORE, SEALED, FORCE, TENANTS_READ, TENANTS_RESTORE, KIN],
-        "prune" => &[PRUNE, SEALED, TENANTS_READ, DURATION, KIN],
-        "verify" => &[VERIFY, SEALED, TENANTS_READ, KIN],
+        "backup" => &[BACKUP, PRIMARY, SEALED, FORCE, BUCKET, KIN],
+        "archive" => &[
+            ARCHIVE,
+            PRIMARY,
+            SEALED,
+            TENANTS_ARCHIVE,
+            BUCKET,
+            DURATION,
+            KIN,
+        ],
+        "restore" => &[
+            RESTORE,
+            SEALED,
+            FORCE,
+            TENANTS_READ,
+            TENANTS_RESTORE,
+            BUCKET,
+            KIN,
+        ],
+        "prune" => &[PRUNE, SEALED, TENANTS_READ, BUCKET, DURATION, KIN],
+        "verify" => &[VERIFY, SEALED, TENANTS_READ, BUCKET, KIN],
         _ => &[KEY, KIN],
     };
     parts.concat()
@@ -185,6 +233,7 @@ fn reads(command: &str, flag: &str) -> bool {
         "--to" | "--to-change" => command == "restore",
         "--image-every" => command == "archive",
         "--keep" => matches!(command, "archive" | "prune"),
+        "--s3-endpoint" => command != "key",
         _ => false,
     }
 }
@@ -244,6 +293,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // Read once the line is: as it was read, `--tls-ca --help <no such
     // flag>` read a file named `--help` before the flag after it was refused.
     let mut tls_ca: Option<String> = None;
+    let mut s3_endpoint: Option<String> = None;
     let mut i = 0;
     let next = |i: &mut usize, flag: &str| -> String {
         *i += 1;
@@ -263,6 +313,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
             "--force" => force = true,
             "--key-file" => key_file = Some(next(&mut i, "--key-file")),
             "--tls-ca" => tls_ca = Some(next(&mut i, "--tls-ca")),
+            "--s3-endpoint" => s3_endpoint = Some(next(&mut i, "--s3-endpoint")),
             "--to" => {
                 let v = next(&mut i, "--to");
                 match fennec_core::time::parse(&v) {
@@ -352,6 +403,37 @@ pub fn main(command: &str, args: &[String]) -> Code {
             }
         };
     }
+    // A bucket's address, its store, region and credentials: read with the
+    // line, before anything is fetched, made or locked. The archive's
+    // place -- what an archive or a backup writes, what a restore, a
+    // verify or a prune reads -- may be one; a restore's output never is.
+    let at = match command {
+        "archive" | "backup" => 1,
+        _ => 0,
+    };
+    if command == "restore" && positional[1].starts_with("s3://") {
+        fail("a restore writes a database file on this machine: name one, not an s3:// address");
+    }
+    let place = match positional.get(at).filter(|a| a.starts_with("s3://")) {
+        Some(url) if tenants => fail(&format!(
+            "{url}: --tenants archives each tenant into a directory; a node's tenants into a \
+             bucket is not in this version"
+        )),
+        Some(url) => Some(
+            bucket::place(command, url, s3_endpoint.as_deref(), tenants)
+                .unwrap_or_else(|e| fail(&e)),
+        ),
+        None => None,
+    };
+    if place.is_none() && s3_endpoint.is_some() {
+        fail("--s3-endpoint names the store of an s3:// address, and none was given");
+    }
+    if place.is_some() && force && command == "backup" {
+        fail(
+            "--force replaces a file; an object in a bucket is created once, never written \
+             over: name a new one",
+        );
+    }
     // `--token "$REPL"` with REPL unset: refused, not sent as a token.
     if token.as_deref() == Some("") {
         fail("--token is empty: give the primary's replication token, or leave the flag out");
@@ -419,6 +501,40 @@ pub fn main(command: &str, args: &[String]) -> Code {
         Key::from_file(Path::new(p)).unwrap_or_else(|e| fail(&format!("--key-file {p}: {e}")))
     });
     let archive = |dir: &str| Archive::with_key(dir, key.clone());
+    // A bucket's: a restore goes on below, under the lock of the file it
+    // writes.
+    if let Some(p) = &place {
+        let done = match command {
+            "verify" => return bucket::verify(p, key.clone()),
+            "prune" => {
+                let keep = keep.expect("`fennec prune` without --keep: refused with the line");
+                return bucket::prune(p, key.clone(), keep);
+            }
+            "archive" => {
+                on_signals();
+                let upstream = upstream
+                    .as_ref()
+                    .expect("an archive's primary: made with the line");
+                bucket::archive(p, key.clone(), upstream, (every, keep), &STOP)
+            }
+            "backup" => {
+                let upstream = upstream
+                    .as_ref()
+                    .expect("a backup's primary: made with the line");
+                bucket::backup(p, key.as_ref(), upstream)
+            }
+            _ => Ok(()),
+        };
+        if command != "restore" {
+            return match done {
+                Ok(()) => Code::Ok,
+                Err(e) => {
+                    eprintln!("fennec {command}: {e}");
+                    Code::Failed
+                }
+            };
+        }
+    }
     if tenants {
         return every_tenant(
             command,
@@ -602,10 +718,15 @@ pub fn main(command: &str, args: &[String]) -> Code {
         Image(archive::Taking),
         Sealed(Vec<u8>),
         Planned(archive::Plan, Box<Archive>),
+        Bucket(bucket::From),
     }
     let source = || -> std::io::Result<Source> {
         Ok(match command {
             "backup" => Source::Image(archive::backup_from(primary())?),
+            "restore" if place.is_some() => {
+                let p = place.as_ref().expect("looked at above");
+                Source::Bucket(bucket::restore_from(p, key.as_ref(), target, Path::new(b))?)
+            }
             // A sealed backup file: the database it holds, its key asked
             // for with the line.
             "restore" if sealed => {
@@ -657,27 +778,25 @@ pub fn main(command: &str, args: &[String]) -> Code {
                     .map(|seq| println!("{b}: the database at change {seq}")),
                 Source::Sealed(bytes) => archive::unseal_into(Path::new(a), &bytes, Path::new(b))
                     .map(|seq| println!("{b}: the database at change {seq}")),
-                Source::Planned(plan, arch) => {
-                    arch.restore_planned(Path::new(b), plan).map(|r| {
-                        let when = r.time.map_or(String::new(), |t| {
-                            format!(
-                                ", the last written {}",
-                                fennec_core::time::format_iso(t as i64)
-                            )
-                        });
-                        println!(
-                            "{b}: change {} -- image {} and the writes after it{when}",
-                            r.seq, r.image
-                        );
-                        // A tenant's line restored as one database's says
-                        // whose it is, as `verify` does: only `--tenants`
-                        // holds a line to its directory's name, and one
-                        // database's archive names none.
-                        if let Some(t) = &r.tenant {
-                            println!("  sealed as tenant `{t}`'s archive");
-                        }
-                    })
+                Source::Bucket(bucket::From::Object(bytes)) => {
+                    archive::unseal_into(Path::new(a), &bytes, Path::new(b))
+                        .map(|seq| println!("{b}: the database at change {seq}"))
                 }
+                // Copied from disk as it is read, never held whole.
+                Source::Bucket(bucket::From::Fetched(fetched)) => {
+                    archive::unseal_into_by(Path::new(a), Path::new(b), &mut |f| {
+                        std::io::copy(&mut std::fs::File::open(&fetched.file)?, f).map(|_| ())
+                    })
+                    .map(|seq| println!("{b}: the database at change {seq}"))
+                }
+                Source::Bucket(bucket::From::Line(line)) => {
+                    let scratch = bucket::scratch_beside(Path::new(b));
+                    fennec_http::bucket_line::read::restore(&line, Path::new(b), target, &scratch)
+                        .map(|r| restored(b, &r))
+                }
+                Source::Planned(plan, arch) => arch
+                    .restore_planned(Path::new(b), plan)
+                    .map(|r| restored(b, &r)),
             }
         }),
     };
@@ -698,6 +817,26 @@ pub fn main(command: &str, args: &[String]) -> Code {
             eprintln!("fennec {command}: {e}");
             Code::Failed
         }
+    }
+}
+
+/// What a restore from an archive says it wrote into `b`.
+fn restored(b: &str, r: &archive::Restored) {
+    let when = r.time.map_or(String::new(), |t| {
+        format!(
+            ", the last written {}",
+            fennec_core::time::format_iso(t as i64)
+        )
+    });
+    println!(
+        "{b}: change {} -- image {} and the writes after it{when}",
+        r.seq, r.image
+    );
+    // A tenant's line restored as one database's says whose it is, as
+    // `verify` does: only `--tenants` holds a line to its directory's name,
+    // and one database's archive names none.
+    if let Some(t) = &r.tenant {
+        println!("  sealed as tenant `{t}`'s archive");
     }
 }
 

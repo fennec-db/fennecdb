@@ -824,7 +824,10 @@ fennec restore /backups/sealed before.fennec --to-change 41873 --key-file archiv
 <p>A node of tenants (<a href="/docs/sharding-reference#the-node-fennec-server-dir"><code>fennec-server --dir</code></a>)
 is archived by one process over one connection: an archive a tenant under a
 root, each the archive above, which <code>fennec restore</code>,
-<code>verify</code> and <code>prune</code> read as they read any.</p>
+<code>verify</code> and <code>prune</code> read as they read any. The root
+is a directory: <code>--tenants</code> does not take <code>s3://</code> in
+this version, and a node's archives reach a bucket by a sync tool
+(<a href="#object-storage">With a sync tool instead</a>).</p>
 
 <pre data-lang="bash"># every tenant of the node into /backups/n1/&lt;tenant&gt;/, until interrupted
 fennec archive --tenants http://n1:8081 /backups/n1 --token "$REPL" --image-every 1h --keep 7d
@@ -1025,20 +1028,132 @@ rather than a pass every tenant waits for.</p>
 
 <h2 id="object-storage">In object storage</h2>
 
-<p>To keep an archive in S3, R2 or GCS, run a sync tool beside the archiver;
-fennecdb has no object-storage client of its own.</p>
+<p>Name a bucket where a directory goes: <code>s3://bucket/prefix</code> is
+an archive for <code>fennec archive</code>, <code>restore</code>,
+<code>verify</code> and <code>prune</code>, and a base image's place for
+<code>fennec backup</code>; <code>s3://bucket/prefix/name.fennec</code> is
+one backup, written once. The prefix is the line's alone: an object put
+under it that no line wrote is refused by its key where a listing meets
+it, and one whose key begins with a line's stops the line's listing on R2,
+which lists it out of order. AWS S3, Cloudflare R2, MinIO, SeaweedFS and other
+S3-compatible stores; <code>--s3-endpoint</code> names one that is not
+AWS's. A node's tenants are archived into a directory alone
+(<code>--tenants</code> refuses <code>s3://</code> in this version), and
+copied to a bucket by a sync tool, as below.</p>
+
+<pre data-lang="bash">export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
+R2=https://&lt;account&gt;.r2.cloudflarestorage.com
+fennec archive http://primary:8080 s3://backups/app --s3-endpoint $R2 \
+  --key-file /secrets/archive.key --keep 7d
+
+# to restore: check it, restore it
+fennec verify s3://backups/app --s3-endpoint $R2 --key-file /secrets/archive.key
+fennec restore s3://backups/app before.fennec --to 2026-09-22T10:14:59Z \
+  --s3-endpoint $R2 --key-file /secrets/archive.key
+
+# a backup of its own, and back
+fennec backup http://primary:8080 s3://backups/daily/2026-12-13.fennec \
+  --s3-endpoint $R2 --key-file /secrets/archive.key
+fennec restore s3://backups/daily/2026-12-13.fennec today.fennec \
+  --s3-endpoint $R2 --key-file /secrets/archive.key</pre>
+
+<p id="bucket-credentials">The key pair is <code>AWS_ACCESS_KEY_ID</code> and
+<code>AWS_SECRET_ACCESS_KEY</code>, with <code>AWS_SESSION_TOKEN</code> where
+it is a session's — never a flag, which <code>ps</code> shows; a variable set
+and empty is unset. Where neither half of a pair is set, on ECS and Fargate,
+the container's credentials are read:
+<code>AWS_CONTAINER_CREDENTIALS_RELATIVE_URI</code> on the agent at
+<code>169.254.170.2</code>, or <code>AWS_CONTAINER_CREDENTIALS_FULL_URI</code>
+sent <code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code> — asked within 5 s, and
+again five minutes before they expire. Profiles in
+<code>~/.aws</code>, SSO, EC2's instance metadata and web identity are not
+read; on a machine with the AWS CLI,
+<code>eval "$(aws configure export-credentials --format env)"</code> sets
+the variables. The region is <code>AWS_REGION</code>, else
+<code>AWS_DEFAULT_REGION</code>; with a store of its own and neither,
+<code>us-east-1</code>, which R2 reads as <code>auto</code>. The store is
+<code>--s3-endpoint</code>, else <code>AWS_ENDPOINT_URL_S3</code>, else
+<code>AWS_ENDPOINT_URL</code>, else AWS. A store of its own is reached as
+written and path-style — <code>&lt;endpoint&gt;/&lt;bucket&gt;/&lt;key&gt;</code>
+— <code>https://</code> held to Mozilla's roots or <code>--tls-ca</code>'s,
+plain <code>http://</code> only as named, said once in the log where the
+host is another machine, and never with a session token there, which
+travels in a header. An address, a region or credentials that are not one
+are refused before anything is fetched, made or locked (exit 2).</p>
+
+<p>A line in a bucket is written by one writer at a time: a store that does
+not honour <code>If-None-Match: *</code> — a create that fails where the
+key is there — is refused before anything is written to it.
+<code>fennec archive</code> into a bucket is a standby: it holds the line
+once the writer before it ended or was silent 33 s, and while another holds
+it — a second archiver, or a server archiving itself — it waits, asking
+nothing. Interrupted, it puts what it took and ends its hold, so the next
+writer takes the line at once. Its writes are put every second, one object
+each, and every ten minutes again as one, so a restore of a day fetches a
+few hundred objects, 32 at a time. An object is never written over: a
+backup into a name there already fails, and <code>--force</code> is refused
+for a bucket. <code>verify</code> fetches the line's oldest image, its
+newest, and every write after the oldest, into the system's temporary
+directory, and checks them as it checks a directory; <code>prune</code>
+deletes what no restore within <code>--keep</code> needs and the lease's
+records of writers that are over, and holds no lease to do it.</p>
+
+<p><strong>Seal every archive in a bucket.</strong> Without a key the bucket
+holds the whole database for whoever can read it, and a restore trusts its
+bytes up to their checksums, which whoever can write to it can make. With
+one (<a href="#sealed">Sealed archives</a>) a bucket can still withhold
+objects — a restore is as fresh as the bucket lets it be, since a seal
+proves bytes, not freshness — choose between two genuine branches of the
+line, or deny the restore: answer nothing, or list an object larger than
+the disk or the memory it needs; it cannot forge or splice what was
+sealed, or write outside the directory it fetches into. Each object
+streams to disk, held to the size its listing gave and the changes its key
+names before it is placed, and named there by its numbers, never by its
+key; a key that names nothing of a line, or an object that does not hold
+what its key says, is refused by its key and nothing is written. A sealed
+image or backup is then opened in memory whole, as a sealed file is: a
+restore of a sealed one needs memory for twice the database. Losing the
+key loses the line.</p>
+
+<details class="deep"><summary>The keys of a line</summary>
+<p>Under the prefix, each object is created once and never overwritten, and
+each one holding data names the generation — the writer's turn — that put
+it. A restore reads each generation's writes only up to where the next
+began, so a writer passed over that puts late is never read.</p>
+<pre data-lang="text">fennec-line                                  the line: its id, sealed or not
+began                                        when its first image was taken
+gen/&lt;g&gt;.claim                                generation g claimed: who, when, its lease
+gen/&lt;g&gt;.want                                 a starting server asks g to hand over
+gen/&lt;g&gt;.start                                where g's writes begin
+gen/&lt;g&gt;.end                                  where g stopped
+lease/&lt;g&gt;/&lt;n&gt;                                g's renewals, numbered down
+history.g&lt;g&gt;.&lt;n&gt;                             the database's history as g saw it
+image-&lt;change&gt;-&lt;ms&gt;.g&lt;g&gt;.fennec             an image, as a directory's
+writes-&lt;first&gt;.g&lt;g&gt;.log                       one put's writes
+roll-&lt;first&gt;-&lt;last&gt;.g&lt;g&gt;.log                 ten minutes' writes again as one</pre>
+<p>Numbers are written in fixed widths (ten digits for a generation, twenty
+for a change), and no key begins another, so every store lists a line in
+the same order: R2 lists <code>a.b</code> before <code>a</code>, where AWS
+lists it after, and a listing that is not in byte order is refused. A
+writer renews its lease every
+10 s by creating the next <code>lease/</code> key; a candidate takes the
+line only once 33 s passed by its own clock since it saw the newest, and
+no claim, and no renewal of a writer that may live, is ever deleted, so
+two writers never both win one.</p>
+</details>
+
+<details class="deep"><summary>With a sync tool instead</summary>
+<p>A store that speaks no S3, a copy kept by a tool already in place, or
+a node's tenants (<code>fennec archive --tenants</code>, whose root is a
+directory) takes a directory archive the way any directory goes: a sync
+tool beside the archiver.</p>
 
 <pre data-lang="bash">rclone sync --local-no-check-updated /backups/archive r2:backups/archive   # every few minutes
 aws s3 sync /backups/archive s3://backups/archive --delete
 
 # to restore: bring it back, check it, restore it
-rclone sync r2:backups/archive ./archive && fennec verify ./archive
+rclone sync r2:backups/archive ./archive &amp;&amp; fennec verify ./archive
 fennec restore ./archive before.fennec --to 2026-09-22T10:14:59Z</pre>
-
-<details class="deep"><summary>How a bucket copy stays consistent</summary>
-<p>fennecdb has no client for a bucket, and S3, R2 and GCS speak only HTTPS,
-so an archive goes there the way any directory does: a sync tool beside the
-archiver.</p>
 
 <p>Every file but the segment being written is written once: a segment is
 closed and fsynced before the next begins, and an image is written beside

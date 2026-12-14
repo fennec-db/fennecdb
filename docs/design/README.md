@@ -9,7 +9,7 @@ The invariants were written as one sequence, and "above" and "below" in them ref
 - [crates.md](crates.md) -- zero dependencies, limits that error rather than truncate -- how deep a value read off the bytes nests, a SQLite file's lengths -- the build profiles, where the binaries' bytes went since v0.1.12, what each shipped artifact is stripped by and its symbols, the release's Linux and Mac binaries and archives and its Windows zips rebuilt as the same bytes, on two runners at every release, and the pinned toolchain
 - [storage.md](storage.md) -- the mapped file, the handover of writes to it, a block's spills, compaction, the file format and the bytes a row a fixed corpus is pinned to
 - [engine.md](engine.md) -- the single writer, a block's documents built beside the readers, long reads pinned, a block as one record, and the model every write and index is held to
-- [durability.md](durability.md) -- a storage error stopping writes, buffered writes written behind the lock, the sync log, a node's tenants each synced on a thread of its own, the power cuts that hold it on Linux -- `--sync always`, `--sync 250`'s window and a node with its standby -- and the one shutdown
+- [durability.md](durability.md) -- a storage error stopping writes, buffered writes written behind the lock, the sync log, a node's tenants each synced on a thread of its own, the power cuts that hold it on Linux -- `--sync always`, `--sync 250`'s window and a node with its standby -- and the one shutdown, and a server whose home is a bucket answering only under its generation's lease
 - [replication.md](replication.md) -- replication, a node's tenants archived over one stream, the server's own archive, `/_changes`, `Fennec-After`, sealed archives and `--follow`
 - [tenants.md](tenants.md) -- scaling out by tenant, the router's directory, moves, failovers and leases, and replicas tried again
 - [regions.md](regions.md) -- regions and zones, a region's own directory, and the global entry
@@ -31,6 +31,7 @@ The invariants were written as one sequence, and "above" and "below" in them ref
 - [native-and-sync.md](native-and-sync.md) -- `fennec-ffi`, the sans-IO sync core, the scenario file both sync runners are held to and a seed's parts kept in the replica's file
 - [router.md](router.md) -- the router's CORS, its pooled connections, the cuts a failover makes, the leading router's and its followers', and queries across tenants
 - [integrations.md](integrations.md) -- `integrations/`, the Grafana data source, the desktop app, the `deploy/` kit and its chaos drill, the install channels (Homebrew, `install.sh`, `.deb` and `.rpm`), the image's user: a server started as root hands its volume over and drops root before it touches a file, the workflows' pinned actions, permissions and secrets, and the Flutter plugin's archive
+- [simulation.md](simulation.md) -- the deterministic simulator: a seed one run, held to it by two processes' hashes of every event, action and disk, keyed draws, the plan and its shrinking, a failing seed pinned, the cfg no release is built with, every run healed and settled before its end checks, and the sync subject, its oracle and H1
 
 The conventions hold no invariant of the code, and are listed apart:
 
@@ -224,3 +225,9 @@ A proposal holds no invariant until it is built, and is listed apart:
 175. [What ships is stripped, its symbols beside it](crates.md#stripping-and-debug-info) (added after the move, under *The crates*)
 176. [The server archives itself over a socket pair, the stream a replica gets](replication.md#the-server-archives-itself) (added after the move, under *Replication and archives*)
 177. [An archive in a bucket is one writer's, by generations claimed with create-only keys no one deletes while they fence](replication.md#an-archive-in-a-bucket) (added after the move, under *Replication and archives*)
+178. [A seed is one run](simulation.md#a-seed-is-one-run) (added after the move, under *Simulation*)
+179. [A failing seed is a bug, the code's or the oracle's, never a seed skipped](simulation.md#a-failing-seed-is-a-bug) (added after the move, under *Simulation*)
+180. [`--cfg fennec_sim` never reaches a release](simulation.md#the-cfg-never-reaches-a-release) (added after the move, under *Simulation*)
+181. [Every run ends healed and settled](simulation.md#every-run-ends-healed-and-settled) (added after the move, under *Simulation*)
+182. [A sync's event or action kind is drawn in the simulator](simulation.md#the-sync-subject) (added after the move, under *The native library and sync*)
+183. [A server whose home is a bucket answers only under its generation's lease, and past it only a marked read](durability.md#a-server-whose-home-is-a-bucket) (added after the move, under *Replication and archives*)

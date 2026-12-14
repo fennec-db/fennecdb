@@ -485,7 +485,7 @@ pub(crate) fn handle(cfg: &Config, req: &Request, source: Source) -> Response {
     }
     Response {
         status: 200,
-        body: render(source, cfg.tls.as_deref()).into_bytes(),
+        body: render(source, cfg.tls.as_deref(), cfg.home.as_deref()).into_bytes(),
         content_type: "text/plain; version=0.0.4; charset=utf-8",
         extra: Vec::new(),
         seq: None,
@@ -493,6 +493,74 @@ pub(crate) fn handle(cfg: &Config, req: &Request, source: Source) -> Response {
         version: None,
         no_transform: false,
         vary_encoding: false,
+    }
+}
+
+/// A file's home in a bucket (`--archive-to s3://`): its generation and
+/// lease, how far behind the writes it answered the bucket is, and what
+/// was put (docs/design/durability.md#a-server-whose-home-is-a-bucket).
+fn home_metrics(out: &mut Text, f: &crate::HomeFigures) {
+    let gauges: [(&str, &str, u64); 4] = [
+        (
+            "fennec_archive_generation",
+            "The generation of the line this server holds or last held.",
+            f.generation,
+        ),
+        (
+            "fennec_archive_change",
+            "The last change the bucket holds.",
+            f.change,
+        ),
+        (
+            "fennec_archive_lease_seconds",
+            "What is left of this server's lease on its line; 0 once it lapsed.",
+            f.lease_ms / 1000,
+        ),
+        (
+            "fennec_archive_behind_seconds",
+            "How long the oldest answered write the bucket does not hold has waited; writes are refused at 30.",
+            f.behind_ms / 1000,
+        ),
+    ];
+    for (name, help, v) in gauges {
+        out.family(name, "gauge", help);
+        out.sample(name, &[], v);
+    }
+    out.family(
+        "fennec_archive_up",
+        "gauge",
+        "1 while this server holds its line and answers under its lease, 0 otherwise; its state labelled.",
+    );
+    out.sample(
+        "fennec_archive_up",
+        &[("state", f.state)],
+        u8::from(f.state == "holding"),
+    );
+    let counters: [(&str, &str, u64); 4] = [
+        (
+            "fennec_archive_puts_total",
+            "Segments of writes put in the bucket.",
+            f.puts,
+        ),
+        (
+            "fennec_archive_put_bytes_total",
+            "Bytes of the segments put in the bucket.",
+            f.put_bytes,
+        ),
+        (
+            "fennec_archive_put_errors_total",
+            "Puts of segments the bucket refused or did not answer, each sent again.",
+            f.put_errors,
+        ),
+        (
+            "fennec_archive_images_total",
+            "Images of the database put in the bucket.",
+            f.images,
+        ),
+    ];
+    for (name, help, v) in counters {
+        out.family(name, "counter", help);
+        out.sample(name, &[], v);
     }
 }
 
@@ -554,7 +622,11 @@ pub fn head(out: &mut Text) {
 
 /// The exposition: counters, then what the source holds; `tls` the
 /// listener's pair, whose renewals it counts.
-fn render(source: Source, tls: Option<&crate::conn::Tls>) -> String {
+fn render(
+    source: Source,
+    tls: Option<&crate::conn::Tls>,
+    home: Option<&dyn crate::Home>,
+) -> String {
     let mut out = Text::new();
     head(&mut out);
 
@@ -684,6 +756,9 @@ fn render(source: Source, tls: Option<&crate::conn::Tls>) -> String {
     crate::hooks::metrics(&mut out);
     crate::trace::metrics(&mut out);
     crate::mcp::metrics(&mut out);
+    if let Some(home) = home {
+        home_metrics(&mut out, &home.figures());
+    }
 
     match source {
         Source::Single { db, repl } => {

@@ -24,6 +24,9 @@ fennec-import = { workspace = true, optional = true }
 # stream through fennec-http's client -- 65 KB next to import, 66 KB alone. Off
 # with the rest in `make small`.
 fennec-http = { workspace = true, optional = true }
+# The same over an S3-compatible bucket (`s3://`): the client, SigV4 and the
+# container's credentials, which a line in a bucket is written through.
+fennec-bucket = { workspace = true, optional = true }
 # `<file>.lock` (`fennec_abi::lock`), which the shell, `fennec import`, a
 # backup or restore into a file and `fennec mcp --file` take as `fennec-server`
 # and the native library do: in every build, the smallest too.
@@ -36,9 +39,14 @@ import = ["dep:fennec-import"]
 # server for `fennec backup`, `archive` and `mcp --url`: rustls and ring, the
 # only dependencies from outside the workspace a shipped binary takes
 # (docs/design/crates.md#zero-dependencies). Nothing without `import`.
-tls = ["fennec-import?/tls", "fennec-http?/tls"]
-backup = ["dep:fennec-http"]
+tls = ["fennec-import?/tls", "fennec-http?/tls", "fennec-bucket?/tls"]
+backup = ["dep:fennec-http", "dep:fennec-bucket"]
 mcp = ["dep:fennec-http"]
+
+[dev-dependencies]
+# `tests/bucket.rs` runs the shell against the stand-in S3 server, which no
+# build of the binary links.
+fennec-bucket = { workspace = true, features = ["stand-in"] }
 
 [[bin]]
 name = "fennec"

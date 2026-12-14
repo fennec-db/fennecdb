@@ -19,6 +19,7 @@
 #![deny(unsafe_code)]
 
 pub mod archive_self;
+pub mod bucket_home;
 pub mod durability;
 pub mod exit;
 pub mod mirror;

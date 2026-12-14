@@ -836,6 +836,17 @@ const OPS: &[Op] = &[
         ..DEFAULT
     },
     Op {
+        path: "/_ready",
+        at: FILE | NODE,
+        id: "ready",
+        head: true,
+        tag: "Server",
+        summary: "Whether the server answers requests: always without a bucket, under its generation's lease with one (--archive-to s3://); 503 naming why not. No token, no lock",
+        auth: Auth::Open,
+        answer: Answer::Json(200, r#"{"type":"object","properties":{"ok":{"type":"boolean"},"state":{"type":"string"},"generation":{"type":"integer"}}}"#, "Ready"),
+        ..DEFAULT
+    },
+    Op {
         path: "/_studio/",
         at: FILE | NODE | ROUTER,
         id: "studio",

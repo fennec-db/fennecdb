@@ -17,7 +17,11 @@ reach nothing from outside the workspace, and not fennec-tls, with every
 feature of theirs on. And a crate held to the workspace's crates it names
 (WITHIN) names no other: fennec-bucket, the S3 client an archive writes a
 bucket with, takes fennec-http alone -- its crypto and its dial -- so that
-a binary linking it brings nothing more.
+a binary linking it brings nothing more; fennec-sim, the deterministic
+simulator, the four crates it runs. And no crate names fennec-sim (UNNAMED),
+by any kind of dependency: built under `--cfg fennec_sim` alone, which every
+crate that ships refuses, nothing that ships may reach it
+(crates/fennec-sim/CLAUDE.md).
 
 CI's fmt job runs it. `cargo deny` would be a dependency of its own, and
 this is the one question asked."""
@@ -36,7 +40,12 @@ EXEMPT = {
 CLOSED = ("fennec-core", "fennec-ql", "fennec-abi", "fennec-wasm", "fennec-ffi")
 # The workspace's crates a crate may name as a normal or build dependency,
 # and no others; a dev dependency on itself turns its tests' features on.
-WITHIN = {"fennec-bucket": {"fennec-http"}}
+WITHIN = {
+    "fennec-bucket": {"fennec-http"},
+    "fennec-sim": {"fennec-core", "fennec-ql", "fennec-abi", "fennec-http"},
+}
+# The crates no crate may name, by any kind of dependency.
+UNNAMED = ("fennec-sim",)
 
 # fennec-tls's whole tree, normal and build edges, as Cargo.lock resolves it
 # for the targets the binaries ship for (TLS_TARGETS), the union of what every
@@ -168,6 +177,8 @@ def check(meta):
                     errors.append(
                         f"{p['name']}: dev dependency `{d['name']}`: only itself, for its tests' features"
                     )
+            if inside and d["name"] in UNNAMED and d["name"] != p["name"]:
+                errors.append(f"{p['name']}: {kind} dependency `{d['name']}`: no crate names it")
             if inside:
                 if d["name"] == "fennec-tls" and kind == "normal":
                     tls = p["features"].get("tls", [])
@@ -212,6 +223,9 @@ def check(meta):
     for name in WITHIN:
         if name not in names:
             errors.append(f"{name}: held to its dependencies, and not in the workspace")
+    for name in UNNAMED:
+        if name not in names:
+            errors.append(f"{name}: named by no crate, and not in the workspace")
     return errors
 
 

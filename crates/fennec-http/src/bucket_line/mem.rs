@@ -6,12 +6,17 @@
 //! (docs/design/replication.md#an-archive-in-a-bucket); the S3 client is
 //! tested against the stand-in S3 server, each without the other.
 //!
+//! It lists as R2 does unless asked for bytes ([`MemObjects::list_in`],
+//! [`Order`]), and refuses a listing out of byte order as the client does
+//! (`fennec-bucket`'s `xml::list_page`): a line under R2 meets here what it
+//! meets there.
+//!
 //! One [`MemObjects`] is the store; each [`MemObjects::client`] reaches it
 //! with faults of its own, as two servers reach one bucket each over its
 //! own connections.
 
 use super::SINGLE_MOST;
-use crate::objects::{Created, Objects};
+use crate::objects::{Created, Objects, Order};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -44,6 +49,8 @@ struct Store {
     uploads: Mutex<Vec<String>>,
     /// Creates that ignore `If-None-Match` and write over.
     overwrite: AtomicBool,
+    /// Listings in byte order, S3's, rather than R2's.
+    bytes_order: AtomicBool,
 }
 
 /// A store in memory, shared by its clients.
@@ -122,6 +129,13 @@ impl MemObjects {
         lock(&self.store.sizes).insert(key.to_string(), size);
     }
 
+    /// The order its listings are in: R2's until a test asks for another.
+    pub fn list_in(&self, order: Order) {
+        self.store
+            .bytes_order
+            .store(order == Order::Bytes, Ordering::SeqCst);
+    }
+
     /// Creates write over what is there: a store that ignores
     /// `If-None-Match`.
     pub fn ignore_if_none_match(&self, on: bool) {
@@ -146,6 +160,15 @@ impl MemObjects {
     /// The uploads left in progress.
     pub fn uploads(&self) -> Vec<String> {
         lock(&self.store.uploads).clone()
+    }
+}
+
+impl Store {
+    fn order(&self) -> Order {
+        match self.bytes_order.load(Ordering::SeqCst) {
+            true => Order::Bytes,
+            false => Order::R2,
+        }
     }
 }
 
@@ -366,16 +389,13 @@ impl Objects for Client {
         each: &mut dyn FnMut(&str, u64) -> bool,
     ) -> io::Result<()> {
         self.pass(prefix, None)?;
-        let page: Vec<(String, u64)> = {
+        use std::ops::Bound;
+        let order = self.store.order();
+        let mut page: Vec<(String, u64)> = {
             let objects = lock(&self.store.objects);
             let sizes = lock(&self.store.sizes);
-            use std::ops::Bound;
-            let lower = match after.is_empty() || after < prefix {
-                true => Bound::Included(prefix),
-                false => Bound::Excluded(after),
-            };
             objects
-                .range::<str, _>((lower, Bound::Unbounded))
+                .range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
                 .take_while(|(k, _)| k.starts_with(prefix))
                 .map(|(k, o)| {
                     let size = sizes.get(k).copied().unwrap_or(o.bytes.len() as u64);
@@ -383,6 +403,22 @@ impl Objects for Client {
                 })
                 .collect()
         };
+        // In the store's order, after `after` by it; then held to the
+        // bytes' as the client holds a store's page, before any is seen.
+        page.sort_by(|a, b| order.cmp(&a.0, &b.0));
+        if !after.is_empty() {
+            page.retain(|(k, _)| order.cmp(k, after).is_gt());
+        }
+        let mut before = after;
+        for (k, _) in &page {
+            if k.as_str() <= before {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{prefix}: the store's listing is out of order"),
+                ));
+            }
+            before = k;
+        }
         for (k, size) in page {
             if !each(&k, size) {
                 break;
@@ -413,5 +449,63 @@ impl Objects for Client {
         let before = uploads.len();
         uploads.retain(|k| !(k.starts_with(prefix) && stale(k)));
         Ok(before - uploads.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(c: &Client, prefix: &str, after: &str) -> io::Result<Vec<String>> {
+        let mut keys = Vec::new();
+        c.list(prefix, after, &mut |k, _| {
+            keys.push(k.to_string());
+            true
+        })?;
+        Ok(keys)
+    }
+
+    /// A line of the first layout, its claim `gen/<g>` beside its records:
+    /// listed as R2 lists it, out of byte order, and refused as the client
+    /// refuses it; in bytes' order, listed. Keys of which none begins
+    /// another list alike in both. Mutation: R2's order off by default.
+    #[test]
+    fn a_listing_out_of_byte_order_is_refused_as_the_client_refuses_it() {
+        let m = MemObjects::new();
+        for k in [
+            "gen/0000000001",
+            "gen/0000000001.start",
+            "gen/0000000001.end",
+        ] {
+            m.put_raw(k, b"");
+        }
+        let c = m.client();
+        let e = listed(&c, "gen/", "").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            e.to_string()
+                .contains("the store's listing is out of order"),
+            "{e}"
+        );
+        m.list_in(Order::Bytes);
+        assert_eq!(
+            listed(&c, "gen/", "").unwrap(),
+            [
+                "gen/0000000001",
+                "gen/0000000001.end",
+                "gen/0000000001.start"
+            ]
+        );
+        m.list_in(Order::R2);
+        let n = MemObjects::new();
+        for k in ["writes-2", "writes-1", "writes-3", "roll-1"] {
+            n.put_raw(k, b"");
+        }
+        let c = n.client();
+        assert_eq!(
+            listed(&c, "writes-", "writes-1").unwrap(),
+            ["writes-2", "writes-3"]
+        );
+        assert_eq!(c.first("writes-").unwrap().as_deref(), Some("writes-1"));
     }
 }

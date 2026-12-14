@@ -380,6 +380,25 @@ usage: fennec-server [options]
                             does; at a shutdown the archive takes the last
                             synced writes and syncs. Needs --file, refuses
                             --sync off
+      --archive-to s3://<bucket>[/<prefix>]  make the bucket this file's
+                            home: its writes put there as segments, one
+                            server at a time holding the line by a lease it
+                            renews in the bucket. Past its lease the server
+                            answers no write and no unmarked read (503); a
+                            read sent with Fennec-Read: replica is answered.
+                            A new server restores the line, then asks the
+                            holder to hand over; a stop hands it over. Keys
+                            from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+                            AWS_SESSION_TOKEN; region from AWS_REGION
+      --restore-from s3://<bucket>[/<prefix>]  restore the file from the
+                            line there when it is missing; with --archive-to
+                            the same line, before asking its holder
+      --s3-endpoint <url>   an S3-compatible store's address (R2, MinIO,
+                            SeaweedFS), path-style; plain http:// only as
+                            written. Also AWS_ENDPOINT_URL_S3,
+                            AWS_ENDPOINT_URL  default: AWS
+      --archive-every <dur> how often the writes taken are put while they
+                            come (a bucket's)  default: 1s
       --archive-image-every <dur>  the longest between two images of the
                             live database once writes came after the last
                             (90s, 30m, 6h, 7d); one comes sooner once the
@@ -655,6 +674,10 @@ fn main() {
     let mut archive_image_every: Option<Duration> = None;
     let mut archive_keep: Option<Duration> = None;
     let mut archive_key_file: Option<String> = None;
+    // The bucket's: `--restore-from`, `--s3-endpoint`, `--archive-every`.
+    let mut restore_from: Option<String> = None;
+    let mut s3_endpoint: Option<String> = None;
+    let mut archive_every: Option<Duration> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut metrics: Option<String> = None;
@@ -945,7 +968,9 @@ fn main() {
             "--promote" => promote = true,
             "--cdc" => cdc = true,
             "--archive-to" => archive_to = Some(next(&mut i, "--archive-to")),
-            flag @ ("--archive-image-every" | "--archive-keep") => {
+            "--restore-from" => restore_from = Some(next(&mut i, "--restore-from")),
+            "--s3-endpoint" => s3_endpoint = Some(next(&mut i, "--s3-endpoint")),
+            flag @ ("--archive-image-every" | "--archive-keep" | "--archive-every") => {
                 let v = next(&mut i, flag);
                 let d = fennec_server::archive_self::duration(&v).unwrap_or_else(|| {
                     fail(&format!(
@@ -954,6 +979,7 @@ fn main() {
                 });
                 match flag {
                     "--archive-image-every" => archive_image_every = Some(d),
+                    "--archive-every" => archive_every = Some(d),
                     _ => archive_keep = Some(d),
                 }
             }
@@ -1282,21 +1308,25 @@ fn main() {
     }
     // `--archive-to`: one file's own stream into a directory, refused with
     // the flags before anything is opened or made.
+    let in_bucket = archive_to
+        .as_deref()
+        .is_some_and(|to| to.starts_with("s3://"));
     match &archive_to {
         None => {
             let beside = [
                 ("--archive-image-every", archive_image_every.is_some()),
                 ("--archive-keep", archive_keep.is_some()),
-                ("--archive-key-file", archive_key_file.is_some()),
+                (
+                    "--archive-key-file",
+                    archive_key_file.is_some() && restore_from.is_none(),
+                ),
+                ("--archive-every", archive_every.is_some()),
             ];
             if let Some((flag, _)) = beside.iter().find(|(_, given)| *given) {
-                fail(&format!("{flag} belongs to --archive-to <dir>"));
+                fail(&format!("{flag} belongs to --archive-to"));
             }
         }
         Some(to) if to.is_empty() => fail("--archive-to is empty: give the archive's directory"),
-        Some(to) if to.starts_with("s3://") => {
-            fail("--archive-to takes a directory: this version archives into no bucket (s3://)")
-        }
         Some(_) if dir.is_some() => fail(
             "--archive-to archives one file's stream: a --dir node's tenants are archived by \
              `fennec archive --tenants <node> <root-dir>`",
@@ -1306,12 +1336,46 @@ fn main() {
             "--sync off puts nothing on disk before shutdown, and an archive is sent only what \
              is on disk: use --sync always or --sync <ms>",
         ),
+        Some(_) if in_bucket && replica_of.is_some() => fail(
+            "--archive-to s3:// makes the bucket the file's home, and a replica's is its primary: \
+             archive the primary",
+        ),
+        Some(_) if !in_bucket && archive_every.is_some() => {
+            fail("--archive-every is a bucket's: a directory archive syncs every 250 ms")
+        }
         Some(_) => {}
+    }
+    // `--restore-from` and `--s3-endpoint`, each address held to its form
+    // before anything is opened.
+    if let Some(from) = &restore_from {
+        if file.is_none() {
+            fail("--restore-from restores a file: give --file");
+        }
+        if replica_of.is_some() {
+            fail("--restore-from restores a file of its own; a replica's comes from its primary");
+        }
+        if !from.starts_with("s3://") {
+            fail("--restore-from takes a bucket's line: s3://<bucket>[/<prefix>]");
+        }
+    }
+    if s3_endpoint.is_some() && !in_bucket && restore_from.is_none() {
+        fail("--s3-endpoint names the store of --archive-to s3:// or --restore-from");
+    }
+    for url in [
+        archive_to.as_deref().filter(|_| in_bucket),
+        restore_from.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Err(e) = fennec_bucket::Address::parse(url) {
+            fail(&e);
+        }
     }
     // Its key, read as the user the server runs as: `--archive-key-file`,
     // or `FENNEC_KEY_FILE` as `fennec archive` reads it. An empty one is
     // refused, never taken for none, which writes the archive in the clear.
-    let archive_key = archive_to.as_ref().and_then(|_| {
+    let archive_key = archive_to.as_ref().or(restore_from.as_ref()).and_then(|_| {
         let path = archive_key_file
             .clone()
             .or_else(|| std::env::var("FENNEC_KEY_FILE").ok())?;
@@ -1325,10 +1389,26 @@ fn main() {
         let key = fennec_http::seal::Key::from_file(std::path::Path::new(&path));
         Some(key.unwrap_or_else(|e| fail(&format!("--archive-key-file {path}: {e}"))))
     });
+    let image_every = archive_image_every.unwrap_or(fennec_server::archive_self::IMAGE_EVERY);
+    let (archive_to, bucket_to) = match archive_to {
+        Some(to) if in_bucket => (None, Some(to)),
+        dir => (dir, None),
+    };
+    let bucket = (bucket_to.is_some() || restore_from.is_some()).then(|| {
+        fennec_server::bucket_home::BucketTo {
+            to: bucket_to,
+            from: restore_from,
+            endpoint: s3_endpoint,
+            key: archive_key.clone(),
+            every: archive_every.unwrap_or(fennec_server::bucket_home::ARCHIVE_EVERY),
+            image_every,
+            keep: archive_keep,
+        }
+    });
     let archive = archive_to.map(|to| fennec_server::archive_self::ArchiveTo {
         dir: to.into(),
         key: archive_key,
-        image_every: archive_image_every.unwrap_or(fennec_server::archive_self::IMAGE_EVERY),
+        image_every,
         keep: archive_keep,
     });
     // A terminal ends only at Ctrl-D, and a server reading one from the
@@ -1482,7 +1562,7 @@ fn main() {
     if let Some(refused) = fennec_http::exposed(&http_cfg, false, &http_listen) {
         fail(&format!("could not open the HTTP endpoint: {refused}"));
     }
-    let metrics_cfg = metrics.map(|addr| fennec_http::Config {
+    let mut metrics_cfg = metrics.map(|addr| fennec_http::Config {
         addr,
         token: http_cfg.token.clone(),
         admin_token: http_cfg.admin_token.clone(),
@@ -1560,10 +1640,27 @@ fn main() {
             exit::now(Code::Failed);
         })
     });
+    // A file whose home is a bucket: restored from it where it is missing,
+    // and with `--archive-to s3://` its line claimed, under the lock and
+    // before the open -- a server waiting for a live holder does not
+    // listen meanwhile (docs/design/durability.md#a-server-whose-home-is-a-bucket).
+    let mut home = match (&bucket, &file) {
+        (Some(b), Some(path)) => {
+            let t = fennec_http::bucket_line::Timings::SERVER;
+            match fennec_server::bucket_home::start(b, std::path::Path::new(path), t) {
+                Ok(h) => h,
+                Err(fennec_server::bucket_home::Refused(why, code)) => {
+                    fennec_http::log!("{why}");
+                    exit::now(code);
+                }
+            }
+        }
+        _ => None,
+    };
     let mut feed = None;
     let mut db = match &file {
         Some(path) => {
-            let opened = if replicating || cdc || archive.is_some() {
+            let opened = if replicating || cdc || archive.is_some() || home.is_some() {
                 replication::open_serving(path, replication_buffer, mmap).map(|(db, f)| {
                     feed = Some(f);
                     db
@@ -1610,6 +1707,16 @@ fn main() {
             Database::new()
         }
     };
+    // Held to the line's end as the claim read it, and the engine's fence
+    // installed before anything can write: nothing runs beside the file yet.
+    if let (Some(h), Some(path)) = (&home, &file) {
+        if let Err(fennec_server::bucket_home::Refused(why, code)) =
+            h.check(&mut db, std::path::Path::new(path))
+        {
+            fennec_http::log!("{why}");
+            exit::now(code);
+        }
+    }
 
     // Both listeners straight after the open, before anything writes the
     // file or runs beside it: a port that cannot be had stops the start
@@ -1623,14 +1730,23 @@ fn main() {
     // where it is refused at once.
     // Each on the addresses its name was looked up to and judged by, before
     // the open.
+    // A generation claimed for a server that cannot listen is ended where
+    // the line ends, so the next start claims at once.
     let metrics_listener = metrics_listen.as_ref().map(|on| {
-        on.bind()
-            .unwrap_or_else(|e| fail(&format!("could not open the metrics endpoint: {e}")))
+        on.bind().unwrap_or_else(|e| {
+            if let Some(h) = &home {
+                h.give_up();
+            }
+            fail(&format!("could not open the metrics endpoint: {e}"))
+        })
     });
     let listener = match http_listen.bind() {
         Ok(l) => l,
         Err(e) => {
             fennec_http::log!("could not open the HTTP endpoint: {e}");
+            if let Some(h) = &home {
+                h.give_up();
+            }
             exit::now(Code::Failed);
         }
     };
@@ -1651,7 +1767,7 @@ fn main() {
             &mut db,
             path,
             ("a replica's file", "writes"),
-            replicating || archive.is_some(),
+            replicating || archive.is_some() || home.is_some(),
             replica_of.is_some(),
             promote,
         ) {
@@ -1679,6 +1795,22 @@ fn main() {
     // the flag it sets waits for the syncer below.
     durability::install_signal_handlers();
     let started = (|| -> std::result::Result<(), String> {
+        // The bucket's generation begun before any thread that may write
+        // runs -- the sweeper, the scheduler -- its start record put and the
+        // file put as the line's first image where it holds none: until
+        // then the engine's fence refuses every write.
+        if let Some(h) = home.take() {
+            let feed = feed
+                .clone()
+                .ok_or("--archive-to s3:// opens its file with a feed")?;
+            let gate = h
+                .run(Arc::clone(&shared), feed)
+                .map_err(|e| format!("could not begin the bucket's generation: {e}"))?;
+            http_cfg.home = Some(Arc::clone(&gate));
+            if let Some(m) = metrics_cfg.as_mut() {
+                m.home = Some(gate);
+            }
+        }
         // What the open left out of the graphs is linked beside the queries:
         // the port opens in the time the documents take to read. The graphs
         // are kept in the file as they change, so a crash leaves only what

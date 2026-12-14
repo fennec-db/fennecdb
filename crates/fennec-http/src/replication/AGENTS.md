@@ -144,12 +144,17 @@ copy is held to the pin first.
 A line in a bucket (`bucket_line.rs`, `bucket_line/`) puts every object
 once with `If-None-Match: *` (`objects::Objects`), each data key naming
 the generation that put it (`names::Name`), a segment whole, never
-appended. The holder of generation `g` holds its claim `gen/<g>` and
+appended. The holder of generation `g` holds its claim `gen/<g>.claim` and
 renews by creating the next slot under `lease/<g>/`; a candidate takes the
 slot after the newest it saw only once 1.1 leases passed on its own boot
 clock (`lease::Moment`) since the answer that showed it, and a slot taken for `g + 1` ends `g` for any
-candidate (`fence::Watch`). No claim and no `.start` is ever deleted, nor
-a slot of a generation that may live (`prune::prune`): a deleted
+candidate (`fence::Watch`). No key a line writes is a proper prefix of
+another (`names::tests`): R2 lists such a pair out of byte order, which the
+client refuses, and `mem::MemObjects` and the stand-in list as R2 does. An
+error a store answers the fence with is kept, and every wait says it
+(`Fence::failing`), never swallowed into a silent poll. No claim and no
+`.start` is ever deleted, nor a slot of a generation that may live
+(`prune::prune`): a deleted
 create-only key takes a new create, which a candidate working from an old
 view would win. A create answered with an error -- a store's throttling
 past the client's patience among them -- is neither taken nor ours
