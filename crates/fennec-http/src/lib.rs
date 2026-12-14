@@ -1661,9 +1661,16 @@ fn serve_connection(
                     }
                 }
             };
+            // A page asked again as it goes out: one that waited for a
+            // write (`wait`, up to `cdc::LONGEST`) may end past a bucket
+            // home's lease, and read a file the line has moved past. A
+            // consumer's commit is a write, which the engine's fence holds.
+            let mut resp = match refused_at_home(cfg) {
+                Some(refused) if !consumer && resp.status < 300 => refused,
+                _ => resp,
+            };
             // Its `Fennec-Seq` a change of the history the database is on,
             // as every answer carrying one names it.
-            let mut resp = resp;
             if resp.seq.is_some() {
                 resp.history = http::history_of(&held::read(db));
             }
@@ -1780,7 +1787,14 @@ fn serve_connection(
         // connection closed and nothing more of it read.
         let gone = || reader.buffer().is_empty() && conn.gone();
         let hold = tenant.as_ref().map(|t| &t.quota);
-        let held_by = (&**db, cfg.sync_on_write);
+        // A held answer goes out at its wait's end, up to `waits::LONGEST`
+        // after its run was let in: a bucket home asked again then
+        // ([`held_answered`]).
+        let home = cfg
+            .home
+            .as_deref()
+            .filter(|_| tenant.is_none() && !cfg.marked);
+        let held_by = (&**db, cfg.sync_on_write, home);
         // A held request counted until its answer is written: given back
         // by a drop on every way out, a panic's unwinding too.
         let (resp, waited, held) = respond(run, hub, held_by, &req, gone, hold);
@@ -1888,7 +1902,7 @@ fn bound_noted(tenant: Option<&str>, took: std::time::Duration) {
 fn respond(
     run: impl Fn() -> Response,
     hub: &Arc<Hub>,
-    (db, durable): (&RwLock<Database>, bool),
+    (db, durable, home): (&RwLock<Database>, bool, Option<&dyn Home>),
     req: &Request,
     gone: impl Fn() -> bool,
     quota: Option<&Arc<quota::Held>>,
@@ -1905,7 +1919,11 @@ fn respond(
     // wait's end ([`held_answered`]): returned as it was, a keyed run's or
     // a `/batch`'s 412 went out before what it read was on disk.
     let Ok(Some(wait)) = waits::asked(req) else {
-        return (held_answered(db, durable, resp), Duration::ZERO, None);
+        return (
+            held_answered(db, (durable, home), resp),
+            Duration::ZERO,
+            None,
+        );
     };
     // A held write holds a thread as a stream does: past its tenant's
     // quota of held writes it is answered as it ran, and told to come back.
@@ -1965,7 +1983,7 @@ fn respond(
                 // latency and the statements' counts see it, never taken
                 // for the hold.
                 let t = std::time::Instant::now();
-                resp = held_answered(db, durable, resp);
+                resp = held_answered(db, (durable, home), resp);
                 ran += t.elapsed();
                 break;
             }
@@ -1992,23 +2010,39 @@ fn respond(
 /// waited for nothing as they were held. Asked under the read lock
 /// ([`Database::durability`]), run after it; a sink's error as it is asked
 /// goes to the engine, as a replay's does.
+///
+/// On a server whose home is a bucket the answer is then asked of the
+/// lease as an unmarked read's is ([`handle_home`]): the run wrote nothing,
+/// and its answer read a file the line may have moved past while it was
+/// held. Sent as it was, a held claim let in before a handover was answered
+/// `affected 0` 20 s on, while the new holder held the row it waited for.
 #[cold]
-fn held_answered(db: &RwLock<Database>, durable: bool, resp: Response) -> Response {
-    if !durable {
-        return resp;
-    }
-    let asked = {
-        let g = held::read(db);
-        g.refuse_if_failed().map(|_| g.durability())
-    };
-    match asked {
-        // After a storage error, the refusal every write meets.
-        Err(refused) => error_response(&refused),
-        Ok(Ok(durability)) => refused_after(db, durability, resp),
-        Ok(Err(e)) => {
-            storage_failed(db, &e);
-            error_response(&e)
+fn held_answered(
+    db: &RwLock<Database>,
+    (durable, home): (bool, Option<&dyn Home>),
+    resp: Response,
+) -> Response {
+    let resp = match durable {
+        false => resp,
+        true => {
+            let asked = {
+                let g = held::read(db);
+                g.refuse_if_failed().map(|_| g.durability())
+            };
+            match asked {
+                // After a storage error, the refusal every write meets.
+                Err(refused) => error_response(&refused),
+                Ok(Ok(durability)) => refused_after(db, durability, resp),
+                Ok(Err(e)) => {
+                    storage_failed(db, &e);
+                    error_response(&e)
+                }
+            }
         }
+    };
+    match home.map(Home::reads) {
+        Some(Err(why)) => Response::retry_after(503, &why, 1),
+        _ => resp,
     }
 }
 

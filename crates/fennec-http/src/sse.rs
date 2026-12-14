@@ -593,6 +593,17 @@ pub fn serve(
             let _ = event(out, "error", EXPIRED);
             return;
         }
+        // Past a bucket home's lease a live query is an unmarked read as
+        // any other ([`crate::refused_at_home`]): the stream ends, told
+        // why, at its next turn -- a write, a row's time, or a keep-alive's
+        // wait -- and its client's next is refused 503. Asked as it was
+        // seeded again alone, a stream opened under the lease stayed open
+        // past a handover, its keep-alives all it was sent, the new
+        // holder's writes never.
+        if let Some(refused) = crate::refused_at_home(cfg) {
+            let _ = event(out, "error", &String::from_utf8_lossy(&refused.body));
+            return;
+        }
         if hub.is_closed() {
             let _ = event(
                 out,
@@ -624,13 +635,6 @@ pub fn serve(
                 return;
             }
             Ok(Changes::Reseed) => {
-                // Seeded again only under a bucket home's lease, as a read
-                // is answered ([`crate::refused_at_home`]): past it the
-                // stream ends, and its client's next is refused 503.
-                if let Some(refused) = crate::refused_at_home(cfg) {
-                    let _ = event(out, "error", &String::from_utf8_lossy(&refused.body));
-                    return;
-                }
                 let began = now_ms() as i64;
                 match seed(
                     out,

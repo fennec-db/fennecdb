@@ -78,7 +78,13 @@ fn args_of(s: &StandIn, file: &str) -> Vec<String> {
 /// A server whose home is the stand-in's line, as `access`, once it
 /// listens.
 fn home(s: &StandIn, file: &str, access: &str) -> Server {
-    let args = args_of(s, file);
+    home_with(s, file, access, &[])
+}
+
+/// The same, with flags of its own.
+fn home_with(s: &StandIn, file: &str, access: &str, more: &[&str]) -> Server {
+    let mut args = args_of(s, file);
+    args.extend(more.iter().map(|a| a.to_string()));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let env = env_of(access);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -165,6 +171,43 @@ impl Client {
             .find(|l| l.starts_with(name) && l[name.len()..].starts_with([' ', '{']))
             .and_then(|l| l.rsplit(' ').next())
             .and_then(|v| v.parse().ok())
+    }
+}
+
+/// A subscription read on a thread of its own: what came of it, and
+/// whether the server ended it.
+struct Stream {
+    text: Arc<Mutex<String>>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Stream {
+    fn open(port: u16, target: &str) -> Stream {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(SPARE * 4)).unwrap();
+        write!(s, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let text = Arc::new(Mutex::new(String::new()));
+        let ended = Arc::new(AtomicBool::new(false));
+        let (t, e) = (Arc::clone(&text), Arc::clone(&ended));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = s.read(&mut buf) {
+                t.lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            e.store(true, Ordering::SeqCst);
+        });
+        Stream { text, ended }
+    }
+
+    fn text(&self) -> String {
+        self.text.lock().unwrap().clone()
+    }
+
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 }
 
@@ -349,6 +392,75 @@ fn lost_line_refuses_reads() {
     let (status, body) = cb.ready();
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("\"state\":\"holding\""), "{body}");
+}
+
+/// Past a handover, what was let in under the lease is asked again as it
+/// goes out: a write held by `Fennec-Wait` before it, whose run wrote
+/// nothing, is answered 503 as its wait ends -- never `affected 0` while
+/// the new holder holds the row it waits for -- so is a `/_changes` page
+/// that waited for writes, and a live query opened under the lease ends
+/// with an `error` event at its next turn. Mutations: the held answer sent
+/// as its run left it (`held_answered` not asking the home); the page
+/// asked only as it was let in; the stream asking the home only as it is
+/// seeded again.
+#[test]
+fn past_a_handover_held_writes_and_streams_are_refused() {
+    let s = store();
+    let a = home_with(
+        &s,
+        &file("bh-held", "a"),
+        "AKIDA",
+        &["--http-keepalive", "1", "--cdc"],
+    );
+    let mut ca = Client::of(&a);
+    made(&mut ca);
+    assert_eq!(ca.insert(1), 200);
+    let stream = Stream::open(a.port, "/t/changes");
+    until(SPARE, "the stream seeded", || {
+        stream.text().contains("event: seed")
+    });
+    // Each answered at its wait's end, 20 s on -- no write reaches the old
+    // holder -- within the test client's 30 s, and asked once: sent again,
+    // a request let in past the handover is refused as it comes in.
+    let port = a.port;
+    type Headers = &'static [(&'static str, &'static str)];
+    let once = move |method: &'static str, target: String, body: String, headers: Headers| {
+        std::thread::spawn(move || {
+            let a = Http::open(port).try_ask(method, &target, &body, headers);
+            a.map(|a| (a.status, a.body))
+        })
+    };
+    let held = once(
+        "POST",
+        "/query".into(),
+        r#"{"query": "del t where n = 100"}"#.into(),
+        &[("Fennec-Wait", "20000")],
+    );
+    let seq = ca.metric("fennec_change_sequence").unwrap();
+    let page = once(
+        "GET",
+        format!("/_changes?since={seq}&wait=20000"),
+        String::new(),
+        &[],
+    );
+    until(SPARE, "the del held", || {
+        ca.metric("fennec_held_requests") == Some(1)
+    });
+    let b = home(&s, &file("bh-held", "b"), "AKIDB");
+    assert_eq!(Client::of(&b).insert(100), 200);
+    let (status, body) = ca.ready();
+    assert_eq!(status, 503, "{body}");
+    for (what, t) in [("held write", &held), ("page", &page)] {
+        assert!(!t.is_finished(), "the {what} came back before the handover");
+    }
+    until(SPARE, "the old holder's stream ended", || stream.ended());
+    let text = stream.text();
+    assert!(text.contains("event: error"), "{text}");
+    let (status, body) = page.join().unwrap().expect("the page's answer");
+    assert_eq!(status, 503, "{body}");
+    let (status, body) = held.join().unwrap().expect("the held answer");
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("generation 2"), "{body}");
 }
 
 /// The holder cut off from the bucket: its writes are refused once its
@@ -549,6 +661,67 @@ fn writes_outrunning_the_bucket_go_as_an_image() {
     let (status, body) = b.query("get t where id = 1", &[]);
     assert_eq!(status, 200, "{body}");
     assert_eq!(column(&body, "n"), vec![last.to_string()]);
+}
+
+/// A stop with the bucket more than its four seconds behind -- an image of
+/// writes that outran it still uploading, the segments' thread idle --
+/// ends the generation at the change the bucket holds: the next start
+/// claims at once, the writes past that change lost to its new disk, and
+/// the stop says both changes. Mutation: no end put where the bucket is
+/// behind (the next start waits out the lease).
+#[test]
+fn a_stop_with_the_bucket_behind_ends_at_what_it_holds() {
+    let s = store();
+    let more = ["--replication-buffer", "1", "--sync", "always"];
+    let a = home_with(&s, &file("bh-behind", "a"), "AKIDA", &more);
+    let mut c = Client::of(&a);
+    made(&mut c);
+    let held = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/writes-"),
+        act: Act::Hold(held.clone()),
+        times: Some(1),
+    });
+    let image = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/image-"),
+        act: Act::Hang(image.clone()),
+        times: None,
+    });
+    // As `writes_outrunning_the_bucket_go_as_an_image` does: the stream
+    // backs up past the ring, and is sent an image in its place.
+    let text = "x".repeat(64 << 10);
+    for n in 1..=640 {
+        let id = n % 4 + 1;
+        let (status, body) = c.query(&format!("put t {{id: {id}, n: {n}, s: '{text}'}}"), &[]);
+        assert_eq!(status, 200, "{body}");
+    }
+    assert!(held.reached(1, SPARE), "no segment's put was begun");
+    held.open();
+    assert!(image.reached(1, SPARE), "no image was begun");
+    let target = c.metric("fennec_change_sequence").unwrap();
+    let (code, log) = a.terminate();
+    assert_eq!(code, 0, "{log}");
+    let behind = log
+        .lines()
+        .find_map(|l| {
+            let rest = l.split("the bucket holds change ").nth(1)?;
+            let (at, rest) = rest.split_once(" of the database's ")?;
+            let (of, _) = rest.split_once(' ')?;
+            Some((at.parse::<u64>().ok()?, of.parse::<u64>().ok()?))
+        })
+        .unwrap_or_else(|| panic!("the stop said nothing of the bucket behind:\n{log}"));
+    assert_eq!(behind.1, target, "{log}");
+    assert!(behind.0 < target, "{log}");
+    assert!(
+        log.contains(&format!("generation 1 ended at change {}", behind.0)),
+        "{log}"
+    );
+    let b = home(&s, &file("bh-behind", "b"), "AKIDB");
+    assert!(b.logged("(the one before was over)", Duration::from_secs(5)));
+    let mut cb = Client::of(&b);
+    assert_eq!(cb.metric("fennec_change_sequence"), Some(behind.0));
+    image.open();
 }
 
 /// The candidate dies after the holder handed over -- its claim never
