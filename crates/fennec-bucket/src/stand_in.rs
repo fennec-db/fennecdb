@@ -7,6 +7,12 @@
 //! a request held or hung until a gate opens, a slow write, a store that
 //! ignores `If-None-Match`, a hostile listing.
 //!
+//! It lists keys in R2's order unless a test asks for S3's bytes
+//! ([`StandIn::list_in`], `fennec_http::objects::Order`): a key that is a
+//! proper prefix of another comes after it where the longer one's next
+//! byte is at or below `9`, as R2 was measured to list them, so whatever a
+//! test writes and lists meets the one order seen to differ.
+//!
 //! Every request's signature is checked by a path of its own, from the
 //! bytes as they came: the path decoded and encoded again, the query taken
 //! apart and sorted, the headers the request says it signed read off the
@@ -23,6 +29,7 @@
 
 use crate::sign;
 use fennec_http::crypto::{ct_eq, hmac_sha256, sha256, Secret};
+pub use fennec_http::objects::Order;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -235,6 +242,8 @@ struct State {
     clock: Mutex<i64>,
     ignore_if_none_match: AtomicBool,
     if_match_missing_succeeds: AtomicBool,
+    /// Listings in byte order, S3's, rather than R2's.
+    bytes_order: AtomicBool,
     /// The most keys or uploads a listing page holds.
     page: Mutex<usize>,
     uploads_made: AtomicU64,
@@ -270,6 +279,7 @@ impl StandIn {
             clock: Mutex::new(0),
             ignore_if_none_match: AtomicBool::new(false),
             if_match_missing_succeeds: AtomicBool::new(false),
+            bytes_order: AtomicBool::new(false),
             page: Mutex::new(1000),
             uploads_made: AtomicU64::new(0),
             stop: AtomicBool::new(false),
@@ -335,6 +345,13 @@ impl StandIn {
         self.state
             .if_match_missing_succeeds
             .store(on, Ordering::SeqCst);
+    }
+
+    /// The order its listings are in: R2's until a test asks for another.
+    pub fn list_in(&self, order: Order) {
+        self.state
+            .bytes_order
+            .store(order == Order::Bytes, Ordering::SeqCst);
     }
 
     /// The most keys or uploads a listing page holds.
@@ -1310,14 +1327,20 @@ fn list_objects(state: &State, r: &Request, act: Option<Act>) -> Reply {
         }
         None => r.param("start-after").unwrap_or_default().to_string(),
     };
+    let order = match state.bytes_order.load(Ordering::SeqCst) {
+        true => Order::Bytes,
+        false => Order::R2,
+    };
     let store = lock(&state.store);
     let mut keys: Vec<(String, u64, String)> = store
         .objects
-        .range((r.bucket.clone(), after.clone())..)
-        .filter(|((b, k), _)| *b == r.bucket && *k > after && k.starts_with(&prefix))
-        .take(most + 1)
+        .range((r.bucket.clone(), prefix.clone())..)
+        .take_while(|((b, k), _)| *b == r.bucket && k.starts_with(&prefix))
         .map(|((_, k), o)| (k.clone(), o.body.len() as u64, o.etag.clone()))
         .collect();
+    keys.sort_by(|a, b| order.cmp(&a.0, &b.0));
+    keys.retain(|(k, _, _)| after.is_empty() || order.cmp(k, &after).is_gt());
+    keys.truncate(most + 1);
     let more = keys.len() > most;
     keys.truncate(most);
     let mut next = keys

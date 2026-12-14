@@ -1,4 +1,42 @@
 {
+ "fennec_archive_behind_seconds": {
+  "labels": [],
+  "type": "gauge"
+ },
+ "fennec_archive_change": {
+  "labels": [],
+  "type": "gauge"
+ },
+ "fennec_archive_generation": {
+  "labels": [],
+  "type": "gauge"
+ },
+ "fennec_archive_images_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_archive_lease_seconds": {
+  "labels": [],
+  "type": "gauge"
+ },
+ "fennec_archive_put_bytes_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_archive_put_errors_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_archive_puts_total": {
+  "labels": [],
+  "type": "counter"
+ },
+ "fennec_archive_up": {
+  "labels": [
+   "state"
+  ],
+  "type": "gauge"
+ },
  "fennec_auto_compactions_refused_total": {
   "labels": [],
   "type": "counter"

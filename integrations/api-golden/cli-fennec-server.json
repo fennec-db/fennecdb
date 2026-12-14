@@ -2,6 +2,7 @@
  "commands": {
   "fennec-server": {
    "--admin-token": "value",
+   "--archive-every": "value",
    "--archive-image-every": "value",
    "--archive-keep": "value",
    "--archive-key-file": "value",
@@ -76,6 +77,8 @@
    "--replication-buffer": "value",
    "--replication-token": "value",
    "--request-rate": "value",
+   "--restore-from": "value",
+   "--s3-endpoint": "value",
    "--slow-ms": "value",
    "--studio": "switch",
    "--studio-connect": "value",

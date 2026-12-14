@@ -114,7 +114,7 @@ jobs:
       # this job was a required check, a pull request green on its own took
       # crates/fennec-core/CLAUDE.md past 24 000 bytes once merged with main,
       # through the queue with this job red. Here for the quick answer.
-      - name: Each AGENTS.md is its CLAUDE.md under its own title; the root under 34 000 bytes, an area file under 24 000, each rule in one file and the root's index
+      - name: Each AGENTS.md is its CLAUDE.md under its own title; the root under 35 000 bytes, an area file under 24 000, each rule in one file and the root's index
         run: python3 tools/agents_md.py --check
 
       # docs/design/crates.md#zero-dependencies: only fennec-tls (rustls,
@@ -3209,10 +3209,12 @@ jobs:
   # `bucket_answer` and `bucket_xml`, the S3 client's (19.6 and 19.8 s of
   # a Mac's CPU where `tz`'s took 20.0), and `bucket_records` and
   # `bucket_names`, a line in a bucket's (17.3 and 16.8 s where `tz`'s took
-  # 16.7). So a commit slowing every run alike meets `fennecql`'s cap at
-  # 8.2 times that, the sixteen 44 minutes at most and the build, inside
-  # this timeout. Nine just under their caps fit in it, 54 minutes and the
-  # build; sixteen are 96, which this timeout ends with no target named.
+  # 16.7), and `bucket_credentials`, the container's credentials (15.5 and
+  # 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here). So a commit
+  # slowing every run alike meets `fennecql`'s cap at 8.2 times that, the
+  # seventeen 45 minutes at most and the build, inside this timeout. Nine
+  # just under their caps fit in it, 54 minutes and the build; seventeen
+  # are 102, which this timeout ends with no target named.
   fuzz-smoke:
     name: fuzz-smoke (each target a count of runs under ASan)
     runs-on: ubuntu-latest
@@ -3237,6 +3239,79 @@ jobs:
           echo "makes the same inputs, and the line 'fennec-fuzz reproduce ...' above, run"
           echo "with target/<host>/fuzz/fennec-fuzz after 'make fuzz ASAN=1', makes the one"
           echo "that ended it (docs/design/conventions.md#fuzzing)."
+
+  # docs/design/simulation.md: the deterministic simulator (crates/fennec-sim)
+  # over one fixed set of seeds -- 1 to 500 and each one
+  # crates/fennec-sim/seeds/<subject>.txt pins, 3 000 events each, every
+  # seed run twice, each run a process of its own, the two hashes (events,
+  # actions, every disk's bytes) held equal -- the same for every pull
+  # request, so a red run is the pull request's, as fuzz-smoke keeps a
+  # commit's inputs. A failure prints its seed's replay command, its last
+  # events, its plan shrunk and, for the sync, its scenario skeleton. Built
+  # under --cfg fennec_sim in target/sim (`make sim`), with the cfg's lint of
+  # fennec-sim and its unit tests, which no other job makes: without the cfg
+  # the workspace's clippy compiles an empty library. The cfg's guard -- every
+  # crate that ships refusing it -- stays in the clippy job, a required check:
+  # it is the release's rule, never one a pull request may merge red. Not a
+  # required check for its first four weeks (the owner's ruleset takes it
+  # then), so it does not run for a merge group, where nothing waits for it,
+  # and skips where a change touches no crate. No cargo cache: fennec-sim
+  # takes nothing from a registry, and a checkout's crates build again
+  # whatever target/ holds (tools/ci_prune_target.sh).
+  sim:
+    name: sim (the sync subject, 500 seeds each run twice)
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A pull request's and a push's files, against the commit each starts
+      # from, as the sanitize job reads them.
+      - name: Whether the change touches what the job runs
+        id: touched
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          run=1
+          case "$EVENT" in
+            pull_request|push)
+              if [ -n "$BASE" ] && git fetch --no-tags --depth=1 origin "$BASE"; then
+                files=$(git diff --name-only "$BASE" HEAD)
+                if ! printf '%s\n' "$files" | grep -qE '^(crates/|Makefile$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|\.github/workflows/ci\.yml$)'; then
+                  run=0
+                  echo "::notice::No crate, Makefile, manifest or ci.yml changed: the simulation is skipped."
+                fi
+              fi
+              ;;
+          esac
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Install the pinned toolchain
+        if: steps.touched.outputs.run == '1'
+        run: |
+          rustup show
+          rustup component add clippy
+
+      - name: fennec-sim's lint under the cfg
+        if: steps.touched.outputs.run == '1'
+        env:
+          RUSTFLAGS: --cfg fennec_sim
+          CARGO_TARGET_DIR: target/sim
+        run: cargo clippy -p fennec-sim --all-targets -- -D warnings
+
+      # A runner's every core: a run is one thread, and each seed's two
+      # runs go side by side.
+      - name: Its unit tests, then the seeds, each run twice
+        if: steps.touched.outputs.run == '1'
+        run: |
+          make sim-test
+          make sim JOBS="$(nproc)"
 
   # docs/design/conventions.md#sanitizers: the tests of the crates whose
   # unsafe code an app's or a page's pointers reach -- fennec-ffi's C ABI

@@ -573,6 +573,9 @@ HTTPS itself once it is given a certificate.</p>
   <li><b>No interactive transactions:</b> a <code>/batch</code> is the unit
     that lands whole.</li>
   <li><b>Too many connections are refused,</b> not queued.</li>
+  <li id="bucket"><b>A home in a bucket takes writes from one server at a
+    time,</b> and never more than about 31 s of answered writes are only on
+    its disk (<a href="/docs/server#bucket">A home in a bucket</a>).</li>
 </ul>
 
 <details class="deep"><summary>The server's limits on TLS, transactions and connections</summary>
@@ -618,6 +621,26 @@ HTTPS itself once it is given a certificate.</p>
     reads nothing is let go within a minute (<code>--write-timeout &lt;s&gt;</code>).
     A slow client holds a connection's thread for its request's time, not
     for as long as it likes.</li>
+  <li><b>A home in a bucket's timings are fixed</b>, not flags: a tunable
+    is frozen the day it ships (<code>--archive-to s3://</code>,
+    <a href="/docs/server#bucket">A home in a bucket</a>). The holder renews
+    its lease every <b>10 s</b>; the lease runs <b>30 s</b> from a renewal's
+    first send, on the boot clock, and a candidate takes the line
+    <b>33 s</b> after it first saw the holder's newest renewal. Writes are
+    refused once the oldest answered write the bucket does not hold is
+    <b>30 s</b> old (the lag bound), noted once a second, so an answered write
+    is never more than about 31 s from the bucket; past the lease unmarked
+    reads are refused too. A holder looks for a newer server's ask every
+    <b>2 s</b>; a shutdown waits <b>4 s</b> for the bucket to take its last
+    writes. A segment is at most <b>16 MiB</b> of writes, one PUT, put every
+    <code>--archive-every</code> (default 1 s) while writes come; a write
+    larger goes alone, in parts of 16 MiB; an image goes in parts of 16 MiB
+    (up to 10 000, as S3 allows). The segments put are put again as one
+    rollup every <b>ten minutes</b> or once a PUT's worth waits. A restore
+    fetches <b>32</b> objects at a time and checks those it holds within
+    <b>64 MiB</b> of memory; a listing's page is read within <b>4 MiB</b>, and
+    a store's request is tried again for <b>two minutes</b> at most (a
+    renewal for one renewal's time), backing off from 2 s to 30 s.</li>
 </ul>
 </details>
 

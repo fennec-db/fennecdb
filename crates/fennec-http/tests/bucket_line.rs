@@ -588,9 +588,9 @@ fn late_delete_finds_nothing_needed() {
     assert!(pruned.slots > 0 && pruned.records > 0, "{pruned:?}");
     let kept = m.keys();
     for k in [
-        "gen/0000000001",
+        "gen/0000000001.claim",
         "gen/0000000001.start",
-        "gen/0000000002",
+        "gen/0000000002.claim",
         "gen/0000000002.start",
     ] {
         assert!(kept.iter().any(|x| x == k), "{k} let go");
@@ -833,6 +833,56 @@ fn taken_slot_lets_any_claim() {
     );
 }
 
+/// Waits until `f` says it waits on an error holding `what`: that error.
+fn failing_with(f: &Fence, what: &str) -> String {
+    let start = Instant::now();
+    loop {
+        if let Some(e) = f.failing(BOUND).filter(|e| e.contains(what)) {
+            return e;
+        }
+        assert!(
+            start.elapsed() < BOUND,
+            "the fence never said `{what}`: {:?}, {:?}",
+            f.status(),
+            f.failing(BOUND)
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A fence the store fails keeps what it waits on (`Fence::failing`),
+/// tries again each poll and goes on once the store answers: a line of the
+/// first layout -- its claim `gen/<g>`, a key its records begin with --
+/// listed as R2 listed it on 14 December 2026, out of byte order, and
+/// refused as the client refuses it; and a claim's create throttled past
+/// the client's patience. Mutation: the error not kept.
+#[test]
+fn a_fence_keeps_what_it_waits_on() {
+    let m = MemObjects::new();
+    let line = line_of(m.client(), None);
+    m.put_raw("gen/0000000001", b"");
+    m.put_raw(&Name::Want(1).key(), b"");
+    let f = Fence::start(line, T, opts("a")).unwrap();
+    let e = failing_with(&f, "the store's listing is out of order");
+    assert!(e.starts_with("gen/: "), "{e}");
+    assert_eq!(f.status(), Status::Starting);
+    m.client().delete("gen/0000000001").unwrap();
+    // Generation 1 was asked to hand over and never began: passed over
+    // once silent, and the line taken as the next.
+    assert!(matches!(holding(&f), Status::Holding { gen: 2, .. }));
+
+    let n = MemObjects::new();
+    line_of(n.client(), None);
+    let c = n.client();
+    c.throttle(1000);
+    let line = Arc::new(Line::open(c.clone(), None).unwrap().unwrap());
+    let f = Fence::start(line, T, opts("b")).unwrap();
+    let e = failing_with(&f, "429 Too Many Requests");
+    assert!(e.starts_with(&Name::Claim(1).key()), "{e}");
+    c.throttle(0);
+    assert!(matches!(holding(&f), Status::Holding { gen: 1, .. }));
+}
+
 /// A restore fetches few objects: a day of one-second segments, rolled up
 /// every ten minutes, is restored from at most 144 rollups and the 600
 /// segments after the last.
@@ -948,13 +998,19 @@ fn hostile_bucket() {
     refused(&m, &line, &endless, "endless");
 
     let (m, line, _, _) = build();
-    m.put_raw("writes-00000000000000000002.g0000000001.log.bak", b"x");
+    m.put_raw("writes-00000000000000000002.g0000000001.bak", b"x");
     refused(
         &m,
         &line,
-        "writes-00000000000000000002.g0000000001.log.bak: names nothing",
+        "writes-00000000000000000002.g0000000001.bak: names nothing",
         "name",
     );
+    // An object of the user's under the line's prefix that begins with a
+    // line's key: R2 lists it before that key, out of byte order, and the
+    // listing is refused as the client refuses it.
+    let (m, line, _, _) = build();
+    m.put_raw("writes-00000000000000000002.g0000000001.log.bak", b"x");
+    refused(&m, &line, "the store's listing is out of order", "begins");
 
     // Another line's segment 2, sealed under the same key.
     let (other, _, _, _) = build();

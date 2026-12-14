@@ -1,0 +1,95 @@
+# The deterministic simulator (crates/fennec-sim; docs/design/simulation.md)
+# far longer than a pull request runs it: each pull request's `sim` job runs
+# seeds 1 to 500 of 3 000 events; this runs 8 shards of 2 000 seeds of 6 000
+# events, the whole swarm, every seed run twice in two processes as on every
+# pull request, and every pinned seed. Each run takes seeds no run took
+# before -- from its run number times 1 000 000, or from `first` by hand --
+# so the weeks add up to seeds no pull request saw. A failure prints its
+# seed, the commit, the platform, the replay command, its last events, its
+# plan shrunk and its scenario skeleton; the shard's log and each failing
+# seed's whole trace are uploaded: the data is synthetic, nothing to keep
+# out of a public artifact. Each shard names its seeds as they end, so a
+# job that hangs names the seeds it never finished. A failing seed becomes
+# an issue, and its fix pins it in crates/fennec-sim/seeds/<subject>.txt
+# (crates/fennec-sim/CLAUDE.md). Never on a pull request, not a required
+# check; 2 000 seeds a shard is an estimate from a Mac's runs, to be set by
+# this workflow's first runs to about 25 minutes a shard.
+name: simulation
+
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        description: The first seed (by default the run's number times 1 000 000)
+        required: false
+        default: ''
+  schedule:
+    - cron: '47 3 * * 6'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: simulation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sim:
+    name: sim (shard ${{ matrix.shard }} of 0-7)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      SIM_SEEDS: 2000
+      SIM_STEPS: 6000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show
+
+      - name: The seeds
+        env:
+          FIRST: ${{ inputs.first }}
+          RUN: ${{ github.run_number }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          base="${FIRST:-$((RUN * 1000000))}"
+          if ! [[ "$base" =~ ^[0-9]{1,15}$ ]]; then
+            echo "::error::first is a seed, not '$base'"
+            exit 1
+          fi
+          first=$((base + SHARD * SIM_SEEDS))
+          echo "SIM_FIRST=$first" >> "$GITHUB_ENV"
+          echo "seeds $first to $((first + SIM_SEEDS - 1)), $SIM_STEPS events each"
+
+      - name: The simulation, every seed run twice
+        shell: bash
+        run: make sim FIRST="$SIM_FIRST" SEEDS="$SIM_SEEDS" STEPS="$SIM_STEPS" JOBS="$(nproc)" PROGRESS=1 2>&1 | tee sim.log
+
+      # Up to five failing seeds, each run once more with every event and
+      # action kept, as `make sim SEED=<n> TRACE=1` runs it; `timeout`
+      # stands in for the runner's watchdog, which a seed failed as
+      # blocked would otherwise meet again for the job's whole hour.
+      - name: Each failing seed's whole trace
+        if: failure()
+        shell: bash
+        run: |
+          mkdir -p sim-failed
+          cp sim.log sim-failed/ || true
+          for seed in $(sed -n 's/^seed \([0-9]*\).*: \(FAILED\|NOT DETERMINISTIC\).*/\1/p' sim.log | sort -un | head -5); do
+            timeout 300 target/sim/release/fennec-sim one --seed "$seed" --steps "$SIM_STEPS" --check --trace > "sim-failed/trace-$seed.txt" || true
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: sim-failed-shard-${{ matrix.shard }}
+          path: sim-failed/
+          retention-days: 30

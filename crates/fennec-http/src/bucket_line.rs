@@ -10,8 +10,8 @@
 //! few hundred objects a day of writes ([`writer`]).
 //!
 //! **One writer per line, across machines that share no file.** A writer
-//! claims generation `g` by creating `gen/<g>` and renews its lease by
-//! creating the next numbered slot under `lease/<g>/`; a candidate takes the
+//! claims generation `g` by creating `gen/<g>.claim` and renews its lease
+//! by creating the next numbered slot under `lease/<g>/`; a candidate takes the
 //! slot after the newest it saw once 1.1 leases passed by its own boot
 //! clock, which ends `g`, and claims `g + 1`. A renewal and a takeover race
 //! for one create-only key, so at most one wins it; and since a deleted key
@@ -26,11 +26,16 @@
 //! each object held to its range, and the directory code reads it
 //! ([`read`]).
 //!
+//! `fennec archive` follows a primary into a line as a standby generation
+//! that never asks a holder to hand over, and `fennec backup` puts a base
+//! image into one ([`follow`]).
+//!
 //! Every reader of a bucket's bytes here is a parser of untrusted bytes:
 //! the keys ([`names`]) and the records ([`records`]) are fuzzed, as the
 //! S3 client's answers are.
 
 pub mod fence;
+pub mod follow;
 pub mod mem;
 pub mod names;
 pub mod prune;

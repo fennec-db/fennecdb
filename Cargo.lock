@@ -443,6 +443,7 @@ name = "fennec-cli"
 version = "0.2.0"
 dependencies = [
  "fennec-abi",
+ "fennec-bucket",
  "fennec-core",
  "fennec-http",
  "fennec-import",
@@ -509,6 +510,7 @@ name = "fennec-server"
 version = "0.2.0"
 dependencies = [
  "fennec-abi",
+ "fennec-bucket",
  "fennec-core",
  "fennec-http",
  "fennec-import",
@@ -526,6 +528,16 @@ dependencies = [
  "fennec-http",
  "fennec-ql",
  "fennec-tls",
+]
+
+[[package]]
+name = "fennec-sim"
+version = "0.2.0"
+dependencies = [
+ "fennec-abi",
+ "fennec-core",
+ "fennec-http",
+ "fennec-ql",
 ]
 
 [[package]]

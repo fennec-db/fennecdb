@@ -5,7 +5,7 @@
 //! ```text
 //! fennec-line                                  the line: its id, sealed or not
 //! began                                        when its first image was taken
-//! gen/<g:010>                                  the claim of generation g
+//! gen/<g:010>.claim                            the claim of generation g
 //! gen/<g:010>.want                             a starting server asks g to hand over
 //! gen/<g:010>.start                            where g's writes begin
 //! gen/<g:010>.end                              where g stopped
@@ -22,6 +22,21 @@
 //! same key ([`Name::key`]), and the name a fetched object takes in a
 //! scratch directory is derived from the numbers, never from the key's
 //! text ([`Name::local`]).
+//!
+//! **No key is a proper prefix of another.** R2 lists a key as if it ended
+//! with a byte between `9` and `:` (measured 14 December 2026,
+//! [`crate::objects::Order`]): a key that another begins with comes after
+//! it where the longer one's next byte is at or below `9` -- `.`, `/`, a
+//! digit. A line whose claim was `gen/<g>` beside `gen/<g>.start` and
+//! `gen/<g>.end` was listed by R2 as `.end`, `.start`, then the claim, out
+//! of byte order, which the client refuses (`fennec-bucket`'s
+//! `xml::list_page`), and a server waited on `gen/` for good. So every key
+//! ends in a fixed-width number or in a word after one that begins no
+//! other, the claim `.claim` beside `.want`, `.start` and `.end`, and the
+//! forms begin with letters of their own: wherever no key is a proper
+//! prefix of another, R2's order is byte order
+//! (`tests::no_key_is_a_proper_prefix_of_another`). A form a line gains
+//! keeps that.
 
 #![deny(clippy::arithmetic_side_effects)]
 
@@ -107,7 +122,7 @@ impl Name {
         match *self {
             Name::Line => LINE.to_string(),
             Name::Began => BEGAN.to_string(),
-            Name::Claim(g) => format!("{GENS}{g:010}"),
+            Name::Claim(g) => format!("{GENS}{g:010}.claim"),
             Name::Want(g) => format!("{GENS}{g:010}.want"),
             Name::Start(g) => format!("{GENS}{g:010}.start"),
             Name::End(g) => format!("{GENS}{g:010}.end"),
@@ -136,17 +151,14 @@ impl Name {
             return Some(Name::Began);
         }
         if let Some(rest) = key.strip_prefix(GENS) {
-            let (g, what) = match rest.split_once('.') {
-                Some((g, what)) => (g, Some(what)),
-                None => (rest, None),
-            };
+            let (g, what) = rest.split_once('.')?;
             let g = generation(g)?;
             return match what {
-                None => Some(Name::Claim(g)),
-                Some("want") => Some(Name::Want(g)),
-                Some("start") => Some(Name::Start(g)),
-                Some("end") => Some(Name::End(g)),
-                Some(_) => None,
+                "claim" => Some(Name::Claim(g)),
+                "want" => Some(Name::Want(g)),
+                "start" => Some(Name::Start(g)),
+                "end" => Some(Name::End(g)),
+                _ => None,
             };
         }
         if let Some(rest) = key.strip_prefix(LEASES) {
@@ -268,11 +280,15 @@ mod tests {
     #[test]
     fn a_key_out_of_its_shape_names_nothing() {
         for key in [
-            "gen/0000000000",
-            "gen/000000001",
-            "gen/00000000001",
+            "gen/0000000000.claim",
+            // The claim as the line's first layout wrote it: a proper
+            // prefix of its generation's records.
+            "gen/0000000001",
+            "gen/000000001.claim",
+            "gen/00000000001.claim",
             "gen/0000000001.wants",
-            "gen/+000000001",
+            "gen/0000000001.claim.x",
+            "gen/+000000001.claim",
             "lease/0000000001/9999999999",
             "lease/0000000001/99999999999",
             "lease/0000000001/-000000001",
@@ -291,6 +307,67 @@ mod tests {
         ] {
             assert_eq!(Name::parse(key), None, "{key}");
         }
+    }
+
+    /// Every key a line writes, of every form, with its numbers at their
+    /// bounds: none is a proper prefix of another, so R2 lists them in byte
+    /// order. The probe's key and a listing's start-after (`read::select`'s
+    /// `writes-<last>~`) are compared as keys are, and held too. Mutation:
+    /// the claim at `gen/<g>`, a prefix of `.want`, `.start` and `.end`.
+    #[test]
+    fn no_key_is_a_proper_prefix_of_another() {
+        use crate::objects::Order;
+        let gens = [1, NUMBER_MOST];
+        let changes = [1, u64::MAX];
+        let mut keys = vec![
+            Name::Line.key(),
+            Name::Began.key(),
+            ".probe-0000000000000000".to_string(),
+            ".probe-ffffffffffffffff".to_string(),
+        ];
+        for g in gens {
+            for n in [Name::Claim(g), Name::Want(g), Name::Start(g), Name::End(g)] {
+                keys.push(n.key());
+            }
+            for n in [1, NUMBER_MOST] {
+                keys.push(Name::Slot { gen: g, n }.key());
+            }
+            for n in [1, HISTORY_MOST] {
+                keys.push(Name::History { gen: g, n }.key());
+            }
+            for seq in [0, u64::MAX] {
+                for time in [0, TIME_MOST] {
+                    keys.push(Name::Image { seq, time, gen: g }.key());
+                }
+            }
+            for first in changes {
+                keys.push(Name::Segment { first, gen: g }.key());
+                keys.push(format!("{SEGMENTS}{first:020}~"));
+                for last in changes.into_iter().filter(|&l| l >= first) {
+                    keys.push(
+                        Name::Rollup {
+                            first,
+                            last,
+                            gen: g,
+                        }
+                        .key(),
+                    );
+                }
+            }
+        }
+        for a in &keys {
+            for b in &keys {
+                assert!(
+                    a == b || !b.starts_with(a.as_str()),
+                    "{a} is a proper prefix of {b}"
+                );
+            }
+        }
+        let mut bytes = keys.clone();
+        bytes.sort();
+        let mut r2 = keys;
+        r2.sort_by(|a, b| Order::R2.cmp(a, b));
+        assert_eq!(r2, bytes);
     }
 
     #[test]

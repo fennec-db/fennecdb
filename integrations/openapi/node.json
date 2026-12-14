@@ -431,6 +431,74 @@
     }
    }
   },
+  "/_ready": {
+   "get": {
+    "operationId": "ready",
+    "tags": [
+     "Server"
+    ],
+    "summary": "Whether the server answers requests: always without a bucket, under its generation's lease with one (--archive-to s3://); 503 naming why not. No token, no lock",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Ready",
+      "headers": {
+       "X-Request-Id": {
+        "$ref": "#/components/headers/RequestId"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "ok": {
+           "type": "boolean"
+          },
+          "state": {
+           "type": "string"
+          },
+          "generation": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
+     },
+     "default": {
+      "$ref": "#/components/responses/Refused"
+     }
+    }
+   },
+   "head": {
+    "operationId": "readyHead",
+    "tags": [
+     "Server"
+    ],
+    "summary": "The GET's head: Whether the server answers requests: always without a bucket, under its generation's lease with one (--archive-to s3://); 503 naming why not. No token, no lock",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Ready",
+      "headers": {
+       "X-Request-Id": {
+        "$ref": "#/components/headers/RequestId"
+       }
+      }
+     },
+     "503": {
+      "$ref": "#/components/responses/Unavailable"
+     },
+     "default": {
+      "$ref": "#/components/responses/Refused"
+     }
+    }
+   }
+  },
   "/_studio/": {
    "get": {
     "operationId": "studio",

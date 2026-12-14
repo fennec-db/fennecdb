@@ -50,6 +50,7 @@ POST   /_schema/plan            body: a description -- what an apply would do; ?
 POST   /_schema/apply           body: a description -- migrations, then what only adds; the server's token
 POST   /_mcp                    MCP for agents (--mcp): one JSON-RPC message a request
 GET    /_health                 {"ok": true}, with no token and no lock: a container's health check
+GET    /_ready                  200 {"ok": true} while the server answers requests, 503 naming why not, with no token and no lock: a readiness probe. Always 200 without a bucket; under its generation's lease with one, its state and generation beside (<a href="/docs/server#bucket">A home in a bucket</a>)
 GET    /_openapi.json           the OpenAPI 3.1 document of every route here, with no token (<a href="#openapi">below</a>)
 </pre>
 
