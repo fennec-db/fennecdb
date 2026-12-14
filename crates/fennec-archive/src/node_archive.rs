@@ -287,8 +287,10 @@ impl NodeArchive {
             )),
             None => {}
         }
+        // Made 0600, or with the mode an operator gave the file it
+        // replaces (`create_like`), and renamed over it.
         let new = self.root.join(format!("{NODE_FILE}~"));
-        let mut f = fennec_core::fs::create_private(&new)?;
+        let mut f = fennec_core::fs::create_like(&new, &path)?;
         io::Write::write_all(&mut f, format!("{now}\n").as_bytes())?;
         f.sync_all()?;
         drop(f);
