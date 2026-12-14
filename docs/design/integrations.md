@@ -1399,6 +1399,97 @@ has.
   for its load. Rejected: a longer wait (a check bounds what must happen, and
   the page did load) and a load again on a timer. Left open: the checks that
   test a page meet the same tail.
+- **The tail where a check tests the page.** It was the Windows checks'
+  commonest failure: from 22 November to 14 December, of the about 750 Windows
+  jobs of 376 runs of `desktop.yml`, 22 failed waiting 30 s for a studio
+  loaded (19 on x64, 3 on arm64), 25 checks in all: `backups` 7, `finder` 5,
+  `serve` 4, `newdb` and `storage` 3 each, `menu` 2, `files` 1. No macOS or
+  Linux check failed so. Two were #862's, which changed nothing they run (run
+  49229451076, a failure and its rerun). In `serve` the third window was made
+  15.2 s after the app started and asked for its studio at 21.2 s, its browser
+  6.1 s in starting where the check's first two windows' took 0.6 and 0.3 s,
+  and had not committed when the wait ended 24 s later. In `newdb` the window
+  on `with-notes.fennec` was asked for 0.2 s after it was made, and its page's
+  Navigation Timing put the connection's start 29 918 ms after the
+  navigation's and the server's answer 4 ms after that: it committed 30.7 s
+  after it was asked for, 0.9 s after the wait gave up, and its first state
+  report came 110 ms later. Nothing was lost on the way: the report came,
+  late. Nothing of the app's held it: the server had taken its file (and its
+  lock) and said its address before the window was made, and answered in a
+  millisecond once asked, and no other studio window was opening.
+
+  Of the 19 of those checks whose reports are still kept (from 30 November),
+  15 waited on a window's request: asked for 0.2 to 14.6 s after the window
+  was made, three seen to commit, 24.0, 25.7 and 30.7 s after it was asked for
+  (the request leaving 23.9, 25.6 and 29.9 s in), the others not within the
+  wait. Three committed in about 1 s and their pages then drew nothing, which
+  the studio does while its first request to its server (`/_whoami`) is out,
+  for the rest of the wait. In one (`files`, 2 December) that request failed
+  at once ("Failed to fetch", 125 ms after the commit, from the server that
+  had just served the page) and the studio said its connection was refused: a
+  failure a longer wait does not mend, left open. The launcher, in the same
+  jobs a cold browser of its own at each start (each check removes every
+  store), never waited so on its first load: its `views://` page, which
+  Electrobun's main process serves, committed 0.1 to 1.3 s after it was asked
+  for in every report kept. So the time is the browser's own, between a
+  request's start and its socket (the network service, its stores, its proxy
+  settings, which on the runners detect a proxy automatically), on a runner
+  slow for a while: those jobs' other checks took longer too (`storage` 43.1
+  s, `backups` 42.4 s and `newdb` 28.6 s in the first failed run, against 32.8
+  to 36.8, 22.1 to 25.4 and 18.6 to 20.5 s in four passing x64 jobs that day,
+  three of them main's).
+
+  The app's log misled the reading of `newdb`'s: its last lines were
+  `NavigationCompleted` and bridge messages of another window (the New
+  database window), and it ended about 30 s before the failure, because
+  Electrobun's native layer writes with printf, which a file takes a block at
+  a time. A failed wait now says that window's own steps, from its own reports
+  (`loadSteps`: made, asked for, committed, first state, loaded, when its
+  request left, and its page's last title), and the log is said to be
+  buffered.
+
+  The loop (run 49267065541, a branch of its own, Windows x64 and arm64):
+  `serve` and `newdb` round after round for 24 minutes, each round idle,
+  beside a busy loop on every core, or beside a writer fsyncing 1 MB at a time
+  on the system disk (C:, where `%LOCALAPPDATA%` and so every window's
+  WebView2 store is), with the bound lifted to 180 s and a probe once a second
+  timing a 4 KB write and fsync on C: and on the checks' D:, and a lookup of
+  `wpad`. All 33 rounds passed, 14 on x64 and 19 on arm64 (the relaunch at
+  `serve`'s end empties the reports, so its windows were not kept; `newdb`'s
+  66 were). Every window committed 1.3 to 2.4 s after it was made (median 1.7
+  s), whatever the load, its request leaving 1.0 to 1.9 s after its navigation
+  began, but for one: 7.0 s, its browser 5.6 s in starting, while one fsync on
+  C: took 4.9 s. That fsync was C:'s slowest of the 6 869 the probe timed
+  there (median 6 to 7 ms, 15 past a second, in stalls of a few seconds), and
+  the arm64 runner's slowest window (2.4 s) met its stall of 1.3 s; D: never
+  passed 101 ms. Busy loops slowed the checks (`serve` 120 to 170 s on x64 and
+  76 to 84 s on arm64, against 31 to 34 s idle) and not the windows' loads;
+  the writer added 0.3 to 0.4 s to the request. `wpad` failed to resolve in
+  2.7 s at the median, 6.0 s at most (in that disk stall). So the tail was not
+  made in the loop: not by the CPU, a steady write load or the proxy's lookup.
+  The one slow load there came with the system disk stalled, where each
+  window's new store is made as its browser starts; a longer stall on a slow
+  runner is the likeliest tail, and what is known of it is that the load comes
+  once it ends.
+
+  The bound for that wait on Windows is 90 s (`STUDIO_MS`, `waitStudio`,
+  `waitWindow`, and `hostile`'s, `newdb`'s and `latepreload`'s own waits for a
+  first load): three times the slowest load seen to the end (30.7 s from the
+  request's start, 30.9 s from the window made), 59 s to spare. It is not a
+  sleep lengthened: the wait reads the reports every 40 ms and returns at the
+  load, so a passing check takes no longer than before (the loop's idle rounds
+  took 31 to 34 s for `serve` and 19 to 24 s for `newdb`, those four jobs 31
+  to 36 s and 19 to 21 s); only a load that will not come fails later, at 90 s
+  and not 30, saying where it stood. 43b550da rejected a longer wait for
+  `orphan`, which tests no page; a check that tests a page needs it loaded,
+  and every load seen to the end came. Rejected: the checks' stores on D:
+  (`LOCALAPPDATA` moved for the app: a file opened from Explorer starts the
+  app in the system's environment, so `finder` would test another layout, and
+  a user's stores are on the system disk), and a load again on a timer (a
+  stalled disk stalls it again). Left open: the `files` fetch that failed, and
+  the launcher's own waits (20 s, `views://`), which timed out four times in
+  the same span (the one whose reports are kept, 4 December, with its page
+  drawn and the main process's answer not).
 
 Desktop integration (phase 3 of #578). A `.fennec` opens from Explorer and a
 file manager, the app registers itself for that, the menus' keys, the last
