@@ -1,8 +1,9 @@
 # The deterministic simulator (crates/fennec-sim; docs/design/simulation.md)
 # far longer than a pull request runs it: each pull request's `sim` job runs
-# seeds 1 to 500 of 3 000 events; this runs 8 shards of 2 000 seeds of 6 000
-# events, the whole swarm, every seed run twice in two processes as on every
-# pull request, and every pinned seed. Each run takes seeds no run took
+# seeds 1 to 500 of 3 000 events of each subject (sync, follow, compare);
+# this runs 8 shards of 2 000 seeds of 6 000 events of each, the whole swarm,
+# every seed run twice in two processes as on every pull request, and every
+# pinned seed. Each run takes seeds no run took
 # before -- from its run number times 1 000 000, or from `first` by hand --
 # so the weeks add up to seeds no pull request saw. A failure prints its
 # seed, the commit, the platform, the replay command, its last events, its
@@ -74,18 +75,20 @@ jobs:
         run: make sim FIRST="$SIM_FIRST" SEEDS="$SIM_SEEDS" STEPS="$SIM_STEPS" JOBS="$(nproc)" PROGRESS=1 2>&1 | tee sim.log
 
       # Up to five failing seeds, each run once more with every event and
-      # action kept, as `make sim SEED=<n> TRACE=1` runs it; `timeout`
-      # stands in for the runner's watchdog, which a seed failed as
-      # blocked would otherwise meet again for the job's whole hour.
+      # action kept, as `make sim SEED=<n> SUBJECT=<s> TRACE=1` runs it, of
+      # the subject its verdict names (`follow seed 12: FAILED ...`);
+      # `timeout` stands in for the runner's watchdog, which a seed failed
+      # as blocked would otherwise meet again for the job's whole hour.
       - name: Each failing seed's whole trace
         if: failure()
         shell: bash
         run: |
           mkdir -p sim-failed
           cp sim.log sim-failed/ || true
-          for seed in $(sed -n 's/^seed \([0-9]*\).*: \(FAILED\|NOT DETERMINISTIC\).*/\1/p' sim.log | sort -un | head -5); do
-            timeout 300 target/sim/release/fennec-sim one --seed "$seed" --steps "$SIM_STEPS" --check --trace > "sim-failed/trace-$seed.txt" || true
-          done
+          sed -n 's/^\([a-z]*\) seed \([0-9]*\).*: \(FAILED\|NOT DETERMINISTIC\).*/\1 \2/p' sim.log | sort -u | head -5 |
+            while read -r subject seed; do
+              timeout 300 target/sim/release/fennec-sim one --subject "$subject" --seed "$seed" --steps "$SIM_STEPS" --check --trace > "sim-failed/trace-$subject-$seed.txt" || true
+            done || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

@@ -3,3 +3,8 @@
 # each. A seed that failed is pinned by the pull request that fixed it,
 # and runs in every `make sim` and every pull request's `sim` job from
 # then on (crates/fennec-sim/CLAUDE.md).
+712 3000 #864: a copy behind at its reconnects read its lag 0 after its primary's clock stepped back
+789 3000 #864: a copy behind at its reconnects read its lag 0 after its primary's clock stepped back
+1085 3000 #864: a copy behind at its reconnects read its lag 0 after its primary's clock stepped back
+1140 3000 #864: a copy behind at its reconnects read its lag 0 after its primary's clock stepped back
+1169 3000 #864: a copy behind at its reconnects read its lag 0 after its primary's clock stepped back

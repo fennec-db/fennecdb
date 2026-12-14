@@ -18,6 +18,12 @@
 //! for the copy, so the ring lets a chunk go and an image is sent. The
 //! oracle is R-step-1 to 3, R-end-1 and R-end-2 (section 4 of the design).
 //!
+//! The primary's feed is never backed by its file: `Feed::back_with` takes
+//! a file's path, and the simulated disk is memory. A restarted primary
+//! sends a copy behind it an image where a server sends its file's records
+//! (`Feed::file_tail`, `FileTail`), a path met in `replication.rs`'s own
+//! tests alone (docs/design/replication.md, *What it does not reach*).
+//!
 //! In the plan's words the server is the primary and the app the copy:
 //! `other` a client's write to the primary, `restart` the primary's crash,
 //! `crash` the copy's, `drop` the streams dropped, `clock server|app` a
@@ -58,8 +64,9 @@ const PLAN_MS_AN_EVENT: u64 = 100;
 /// A stream takes at most this many turns an event (S-step-2), then goes on
 /// in the next.
 const TURNS_AN_EVENT: usize = oracle::ACTIONS_AN_EVENT;
-/// R-step-3: what the two clocks' drift and the scheduler's rounding move a
-/// copy's lag by, at most, between two of its floor's samples.
+/// R-step-3: what the scheduler's rounding moves a copy's lag by, a
+/// millisecond a clock read, with room to spare; the clocks' drift is in
+/// what the check reads (`Clock::wall`, `Clock::monotonic`).
 const LAG_TOLERANCE: u64 = 100;
 /// What a connection's buffers hold, both ends, before a stream's write
 /// waits for room: small, so that a stream its link holds up -- clogged,
@@ -68,7 +75,8 @@ const LAG_TOLERANCE: u64 = 100;
 const SOCKET: usize = 32 << 10;
 /// R-step-3's documented window: a clock stepped is read as skew until the
 /// copy's floor lets its samples go -- two spans of `SKEW_SPAN_MS` and one
-/// more while the next two samples come.
+/// more while the next two samples come -- and, on a stream that sends
+/// none, busy and connected, until two come (`since_step`).
 const STEP_WINDOW: u64 = 40_000;
 
 /// The faults a seed runs with, drawn once (swarm testing).
@@ -248,6 +256,13 @@ fn never() -> bool {
     false
 }
 
+/// A message the copy reads now, stamped `stamp` by its primary's clock,
+/// as its floor samples it: this clock less the stamp, the two clocks'
+/// difference and the message's delay (`Lag::side_by_side`).
+fn sample(stamp: u64) -> i128 {
+    i128::from(Now.at_ms()) - i128::from(stamp)
+}
+
 /// An event of the run.
 pub(crate) enum Ev {
     /// The plan's entry, by its place.
@@ -271,7 +286,6 @@ pub(crate) enum Ev {
         sess: u64,
         frame: Vec<u8>,
         have: usize,
-        sent: u64,
         tags: Vec<u32>,
     },
     /// The connection's end reaches the copy.
@@ -288,6 +302,8 @@ pub(crate) enum Ev {
     Heal,
     /// The copy compares itself with its primary (the comparison subject).
     Compare,
+    /// The head of the primary's answer to comparison `n` reaches the copy.
+    Head { n: u64 },
     /// A comparison's wait for its copy is over.
     Compared,
     /// The liveness phase's look.
@@ -303,6 +319,7 @@ impl Ev {
             | Ev::Silence { .. }
             | Ev::SyncCopy
             | Ev::Compare
+            | Ev::Head { .. }
             | Ev::Compared => Node::App,
             Ev::Top(i) => match plan[*i].top {
                 Top::Crash { .. }
@@ -341,6 +358,7 @@ impl Ev {
             Ev::Late { id } => format!("late {id}"),
             Ev::Heal => "heal".into(),
             Ev::Compare => "compare".into(),
+            Ev::Head { n } => format!("head {n}"),
             Ev::Compared => "compared".into(),
             Ev::Live => "live".into(),
         }
@@ -385,8 +403,9 @@ pub(crate) struct Strm {
 /// Where a session's hello stands.
 pub(crate) enum Hello {
     Waiting,
-    /// Taken, its image to come.
-    Image(Greeted),
+    /// Taken, its image to come, and the hello's sample (`sampled`),
+    /// the floor's once the image is.
+    Image(Greeted, i128),
     Taken,
 }
 
@@ -470,7 +489,14 @@ pub struct World {
     pub(crate) violations: Vec<Failure>,
     pub(crate) documented: u64,
     last_step: Option<u64>,
-    max_delay: u64,
+    /// R-step-3: the latest message the copy's floor sampled, a hello or
+    /// a keep-alive waited `UNQUEUED` for holding the disk's last write --
+    /// its clock as it read the message less the primary's stamp on it --
+    /// which the floor holds, or a quicker one (`Lag::side_by_side`).
+    sampled: Option<i128>,
+    /// The samples taken since a clock last stepped: a step is followed at
+    /// the second (docs/design/replication.md, *A copy's lag*).
+    since_step: u32,
     quiescing: bool,
     stuck: bool,
     settled_at: u64,
@@ -665,7 +691,8 @@ impl World {
             violations: Vec::new(),
             documented: 0,
             last_step: None,
-            max_delay: 0,
+            sampled: None,
+            since_step: 0,
             quiescing: false,
             stuck: false,
             settled_at: 0,
@@ -739,9 +766,8 @@ impl World {
                 sess,
                 frame,
                 have,
-                sent,
                 tags,
-            } => self.deliver(sess, &frame, have, sent, tags),
+            } => self.deliver(sess, &frame, have, tags),
             Ev::Closed { sess, why } => {
                 if self
                     .session
@@ -779,6 +805,7 @@ impl World {
                     self.q.after(self.faults.compare_every, Ev::Compare);
                 }
             }
+            Ev::Head { n } => self.head(n),
             Ev::Compared => self.compare_due(),
             Ev::Live => {
                 if self.quiescing {
@@ -827,6 +854,7 @@ impl World {
             Top::Clock { node, by } => {
                 self.clocks[node as usize].stepped += by;
                 self.last_step = Some(self.q.now);
+                self.since_step = 0;
             }
             Top::Schema(make) => {
                 // An index over two fields: a field's own goes only with a
@@ -1149,6 +1177,7 @@ impl World {
         self.generation += 1;
         self.landed.clear();
         self.comparing.copy_gone();
+        self.sampled = None;
         self.force_image = false;
         self.pause = 100;
         let inc = self.cinc;
@@ -1269,7 +1298,7 @@ impl World {
         self.q.after(SILENCE - quiet, Ev::Silence { sess });
     }
 
-    fn deliver(&mut self, sess: u64, frame: &[u8], have: usize, sent: u64, tags: Vec<u32>) {
+    fn deliver(&mut self, sess: u64, frame: &[u8], have: usize, tags: Vec<u32>) {
         let Some(s) = self.session.as_mut() else {
             return;
         };
@@ -1277,7 +1306,6 @@ impl World {
             return;
         }
         s.last_heard = self.q.now;
-        self.max_delay = self.max_delay.max(self.q.now - sent);
         if have < 9 {
             return self.end_session("a message cut in its head");
         }
@@ -1314,13 +1342,14 @@ impl World {
             Message::Writes { .. } | Message::Alive { .. } if !taken => {
                 self.end_session("a message before the hello and its image");
             }
-            Message::Hello { .. } => match self.f.took_hello(m, since, &Now) {
+            Message::Hello { time_ms, .. } => match self.f.took_hello(m, since, &Now) {
                 Ok(g) if g.image => {
                     if let Some(s) = self.session.as_mut() {
-                        s.hello = Hello::Image(g);
+                        s.hello = Hello::Image(g, sample(time_ms));
                     }
                 }
                 Ok(g) => {
+                    self.sampled_now(sample(time_ms));
                     // R-step-2: the copy stands where it asked from, on its
                     // primary's lineage.
                     let at = read(&self.cdb).change_seq();
@@ -1350,6 +1379,12 @@ impl World {
                     Some(s) => (s.held, s.listening),
                     None => return,
                 };
+                // As `Lag::alive` judges it: a keep-alive the copy waited
+                // for, every message before read, holding the disk's last.
+                let waited = Now.moment().saturating_duration_since(listening);
+                if durable <= held && waited >= sim::UNQUEUED {
+                    self.sampled_now(sample(time_ms));
+                }
                 self.f.took_alive(durable, time_ms, held, listening, &Now);
             }
             Message::End(why) => self.end_session(&format!("the primary ended: {why}")),
@@ -1362,7 +1397,7 @@ impl World {
             .session
             .as_mut()
             .map(|s| std::mem::replace(&mut s.hello, Hello::Waiting));
-        let Some(Hello::Image(g)) = promised else {
+        let Some(Hello::Image(g, hello)) = promised else {
             return self.end_session("an image no hello promised");
         };
         let seq = g.seq;
@@ -1371,6 +1406,7 @@ impl World {
         self.force_image = force;
         match r {
             Ok(true) => {
+                self.sampled_now(hello);
                 self.images += 1;
                 self.generation += 1;
                 self.landed.clear();
@@ -1463,38 +1499,60 @@ impl World {
         }
     }
 
+    /// The copy's floor took a sample, `across` (`sample`).
+    fn sampled_now(&mut self, across: i128) {
+        self.sampled = Some(across);
+        self.since_step += 1;
+    }
+
     /// R-step-3: a copy's lag, read as it has landed writes, is never more
     /// than a message's delay short of how far it truly trails its
-    /// primary's disk -- 0 holding every write on it, else how long the
-    /// first it lacks has been there -- but inside a step of either clock's
-    /// documented window. Its reading is now less the latest stamp it took
-    /// -- a write it holds, appended before the first it lacks reached the
-    /// disk, or a keep-alive that found it holding the disk's last write,
-    /// said before that write reached it -- less the quickest delay its
-    /// floor sampled (`Lag::side_by_side`).
+    /// primary's disk -- 0 holding every write on it, else how long, by
+    /// the primary's clock, the first it lacks has been there -- but
+    /// inside a step of either clock's documented window: `STEP_WINDOW`,
+    /// or until the floor has taken two samples after it, which a stream
+    /// busy and connected sends none of. That message is
+    /// the latest its floor sampled: its reading is this clock less the
+    /// floor less the latest stamp it took -- a write it holds, appended
+    /// before the first it lacks reached the disk, or a keep-alive that
+    /// found it holding the disk's last write, said before that write
+    /// reached it -- and the floor is the least of its samples, the latest
+    /// among them (`Lag::side_by_side`). That sample's delay is read
+    /// against the two clocks' difference now, so a drift or a step of
+    /// either since moves it as it moves the reading: no wider bound, the
+    /// longest delay of the run's -- a partition's hold among them -- hid
+    /// a lag read 0 at every seed.
     fn lag_after(&mut self) {
         if self.compare {
             return;
         }
         let lag = self.f.lag_ms();
         let c = read(&self.cdb).change_seq() as usize;
+        let primary = self.clocks[Node::Server as usize];
         let trails = match self.durable_at.get(c) {
-            Some(&on_disk) if on_disk <= self.q.now => self.q.now - on_disk,
+            Some(&on_disk) if on_disk <= self.q.now => {
+                primary.monotonic(self.q.now) - primary.monotonic(on_disk)
+            }
             _ => 0,
         };
-        if lag + self.max_delay + LAG_TOLERANCE >= trails {
+        let apart = i128::from(self.clocks[Node::App as usize].wall(self.q.now))
+            - i128::from(primary.wall(self.q.now));
+        let delay = self.sampled.map_or(0, |across| across - apart);
+        if i128::from(lag) + delay + i128::from(LAG_TOLERANCE) >= i128::from(trails) {
             return;
         }
         let what = format!(
-            "the copy's lag reads {lag} ms, it trails its primary by {trails} ms, messages took {} ms at most",
-            self.max_delay
+            "the copy's lag reads {lag} ms, it trails its primary by {trails} ms, the latest message its floor sampled took {delay} ms"
         );
         match self.last_step {
-            Some(t) if self.q.now - t < STEP_WINDOW => {
+            Some(t) if self.q.now - t < STEP_WINDOW || self.since_step < 2 => {
                 self.documented += 1;
                 self.say(
                     Node::App,
-                    &format!("documented: {what}, a clock stepped at {t}"),
+                    &format!(
+                        "documented: {what}, a clock stepped at {t}, {} samples since",
+                        self.since_step
+                    ),
                 );
             }
             _ => self.violation("lag", what),
@@ -1540,7 +1598,6 @@ impl World {
             .max(self.streams[i].last_delivery)
             .max(self.held_until);
         self.streams[i].last_delivery = at;
-        let sent = self.q.now;
         let copies = if twice { 2 } else { 1 };
         for _ in 0..copies {
             self.q.at(
@@ -1549,7 +1606,6 @@ impl World {
                     sess,
                     frame: frame.clone(),
                     have,
-                    sent,
                     tags: tags.clone(),
                 },
             );

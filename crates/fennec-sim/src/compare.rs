@@ -5,7 +5,8 @@
 //!
 //! Every `compare_every` of virtual time the primary's answer is made --
 //! `digest::json`, what `GET /_replication/digest` answers, at its change S
-//! -- and its head reaches the copy: `Follower::wait_for(S)`, as
+//! -- and its head reaches the copy a message's delay later, the copy
+//! landing writes meanwhile, past S among them: `Follower::wait_for(S)`, as
 //! `ask_digest` calls it there. Once the copy stands at or past S, or its
 //! wait is over, `compare::once` takes the answer with no time to wait
 //! (`Duration::ZERO`), the follower having pinned the copy at S where a
@@ -41,6 +42,8 @@ const WAIT: u64 = 30_000;
 /// Where the copy stood at S, as the comparison saw it.
 #[derive(Clone, Debug)]
 enum Stand {
+    /// The answer on its way: its head has not reached the copy.
+    Asked,
     /// At S: its rows there.
     At(Vec<String>),
     /// Below S: the follower waits to pin it.
@@ -53,6 +56,8 @@ enum Stand {
 
 /// A comparison asked and not yet made.
 struct Pending {
+    /// Its number, which its head's event names.
+    n: u64,
     s: u64,
     body: String,
     theirs: Vec<String>,
@@ -67,8 +72,11 @@ struct Pending {
 #[derive(Default)]
 pub struct Comparing {
     pending: Option<Pending>,
+    asked: u64,
     /// Equal, differs, skipped.
     counts: [u64; 3],
+    /// Comparisons whose copy stood past S at the answer's head.
+    past: u64,
     lost: u64,
 }
 
@@ -161,8 +169,8 @@ impl Comparing {
         match self.counts == [0; 3] && twin_diffs == 0 && self.lost == 0 {
             true => String::new(),
             false => format!(
-                " equal={} differs={} skipped={} twin_diffs={twin_diffs} lost_rows={}",
-                self.counts[0], self.counts[1], self.counts[2], self.lost
+                " equal={} differs={} skipped={} past={} twin_diffs={twin_diffs} lost_rows={}",
+                self.counts[0], self.counts[1], self.counts[2], self.past, self.lost
             ),
         }
     }
@@ -170,23 +178,60 @@ impl Comparing {
 
 impl World {
     /// The copy asks its primary's digest: the answer made at S, its head
-    /// reaching the copy, whose follower waits for S
-    /// (`Follower::wait_for`).
+    /// reaching the copy a message's delay later (`head`). Drawn as each
+    /// message's is, the copy landing the writes it is sent meanwhile: with
+    /// the head at once, the copy never stood past S there, the twin
+    /// keeping step with the primary it follows, and a follower settling a
+    /// comparison as passed over at the head was never run.
     pub(crate) fn compare_now(&mut self) {
         if self.comparing.pending.is_some() {
             return;
         }
-        let Some(asked) = &self.asked else { return };
+        let Some(n) = self.ask_digest() else { return };
+        let delay = crate::net::Net::delay(&mut self.draws, self.faults.long_delay, 0, n, 3);
+        self.q.after(delay, crate::follow::Ev::Head { n });
+    }
+
+    /// The primary's answer, made at its change S: the comparison's number.
+    fn ask_digest(&mut self) -> Option<u64> {
+        let asked = self.asked.as_ref()?;
         self.hand(Node::Server);
         let s = read(asked).change_seq();
         let body = match fennec_http::digest::json(asked) {
             Ok(b) => b,
             Err((status, e)) => {
-                return self.violation("harness", format!("the primary answered {status}: {e}"))
+                self.violation("harness", format!("the primary answered {status}: {e}"));
+                return None;
             }
         };
         let theirs = scan(&read(asked));
         self.hand(Node::App);
+        self.comparing.asked += 1;
+        let n = self.comparing.asked;
+        self.say(Node::App, &format!("asked the digest {n} at {s}"));
+        self.comparing.pending = Some(Pending {
+            n,
+            s,
+            body,
+            theirs,
+            stand: Stand::Asked,
+            started: self.q.now,
+            would: None,
+        });
+        Some(n)
+    }
+
+    /// The head of answer `n` reaches the copy, whose follower waits for S
+    /// (`Follower::wait_for`) -- or, the copy past S already, settles the
+    /// comparison as passed over.
+    pub(crate) fn head(&mut self, n: u64) {
+        let Some(p) = &self.comparing.pending else {
+            return;
+        };
+        if p.n != n || !matches!(p.stand, Stand::Asked) {
+            return;
+        }
+        let s = p.s;
         self.f.wait_for(s);
         let c = read(&self.cdb).change_seq();
         let stand = match c.cmp(&s) {
@@ -196,26 +241,23 @@ impl World {
         };
         self.say(
             Node::App,
-            &format!("asked the digest at {s}, the copy at {c}"),
+            &format!("the head of digest {n} at {s}, the copy at {c}"),
         );
-        self.comparing.pending = Some(Pending {
-            s,
-            body,
-            theirs,
-            stand,
-            started: self.q.now,
-            would: None,
-        });
+        if let Some(p) = &mut self.comparing.pending {
+            p.stand = stand;
+            p.started = self.q.now;
+        }
         self.q.after(WAIT, crate::follow::Ev::Compared);
         self.comparing_landed();
     }
 
-    /// The copy moved: a comparison whose copy stands at or past S is made.
+    /// The copy moved: a comparison whose head is in and whose copy stands
+    /// at or past S is made.
     pub(crate) fn comparing_landed(&mut self) {
         let Some(p) = &self.comparing.pending else {
             return;
         };
-        if read(&self.cdb).change_seq() >= p.s {
+        if !matches!(p.stand, Stand::Asked) && read(&self.cdb).change_seq() >= p.s {
             self.judge();
         }
     }
@@ -225,7 +267,7 @@ impl World {
         let Some(p) = &self.comparing.pending else {
             return;
         };
-        if self.q.now >= p.started + WAIT {
+        if !matches!(p.stand, Stand::Asked) && self.q.now >= p.started + WAIT {
             self.judge();
         }
     }
@@ -243,8 +285,11 @@ impl World {
         let expected = match &p.stand {
             Stand::At(ours) if *ours == p.theirs => Compared::Equal,
             Stand::At(_) => Compared::Differs,
-            Stand::Waiting | Stand::Past | Stand::Missed => Compared::Skipped,
+            Stand::Asked | Stand::Waiting | Stand::Past | Stand::Missed => Compared::Skipped,
         };
+        if matches!(p.stand, Stand::Past) {
+            self.comparing.past += 1;
+        }
         self.say(
             Node::App,
             &format!(
@@ -285,7 +330,10 @@ impl World {
     /// change, held to R-end-3 as every one before it.
     pub(crate) fn compare_end(&mut self) -> std::result::Result<(), Failure> {
         self.comparing.pending = None;
-        self.compare_now();
+        if let Some(n) = self.ask_digest() {
+            // Settled, nothing moves while the head is on its way.
+            self.head(n);
+        }
         if self.comparing.pending.is_some() {
             self.judge();
         }
@@ -298,6 +346,7 @@ impl World {
 
 fn stand_word(s: &Stand) -> &'static str {
     match s {
+        Stand::Asked => "asked",
         Stand::At(_) => "at",
         Stand::Waiting => "below",
         Stand::Past => "past",
