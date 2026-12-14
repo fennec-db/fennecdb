@@ -2,7 +2,7 @@
 //! an fsync covered them, with the faults a disk has -- an fsync that
 //! fails, a process's crash, which keeps every byte written, and a power
 //! loss, which cuts what no fsync covered: cleanly, inside a record, or
-//! with zeros after the cut or in its place (`tests/model.rs`'s `Cut`).
+//! with zeros after the cut or in its place (`tests/model/draw.rs`'s `Cut`).
 //! Never the OS's file layer, which the power-cut workflows hold.
 
 use fennec_core::error::{Error, Result};

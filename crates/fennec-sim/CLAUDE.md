@@ -2,7 +2,7 @@
 
 The deterministic simulator's invariants, for code in `crates/fennec-sim/`; its cfg rule binds every `cfg(fennec_sim)` seam and each shipped crate's root too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
 
-`fennec-sim` runs the real sync (`fennec_abi::sync::Sync`), request path (`fennec_http::handle`) and engine on one thread under a scheduler that owns the network, the clocks and the disks: `make sim` (seeds 1 to 500, each run twice; `SEED=`, `TRACE=1`, `SHRINK=1`, `PLAN=`), CI's `sim` job and `sim.yml` weekly. `src/sync.rs` is the subject, `src/oracle.rs` its checks, `src/run.rs` the runner, `src/shrink.rs` the shrinker ([simulation.md](../../docs/design/simulation.md)).
+`fennec-sim` runs the real sync (`fennec_abi::sync::Sync`), request path (`fennec_http::handle`) and engine on one thread under a scheduler that owns the network, the clocks and the disks: `make sim` (seeds 1 to 500 of each subject, each run twice; `SEED=`, `TRACE=1`, `SHRINK=1`, `PLAN=`), CI's `sim` job and `sim.yml` weekly. `src/sync.rs` is the sync subject, `src/follow.rs` replication's -- a primary, its stream and a copy -- and `src/compare.rs` their comparison, `src/oracle.rs` the checks, `src/run.rs` the runner, `src/shrink.rs` the shrinker ([simulation.md](../../docs/design/simulation.md)).
 
 ## Invariants
 

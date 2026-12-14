@@ -140,7 +140,8 @@ jobs:
 
       - name: Install musl tooling
         if: steps.tree.outputs.held == '1' && runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update && sudo apt-get install -y musl-tools
 
       # As release.yml builds and packs them: a Unix target's binaries and
       # symbols by tools/symbols.sh, its tarball by the helper, the stage's

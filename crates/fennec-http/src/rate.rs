@@ -161,7 +161,13 @@ impl Table {
         let tail = key[key.len().saturating_sub(8)..]
             .iter()
             .fold(db >> 4, |a, &c| a.wrapping_mul(31).wrapping_add(c as u64));
-        let at = Instant::now();
+        // `Instant::now()` in every build but a simulation's (`--cfg
+        // fennec_sim`), whose scheduler hands the thread its clock: read
+        // from the system's, a caller's bucket refilled by the
+        // microseconds a run's seconds took, and a sync making a thousand
+        // requests of a run's time was refused 429 for good, its token
+        // expiring between the waits (`crates/fennec-sim`, seed 245).
+        let at = fennec_core::time::instant();
         let shard = &self.shards[tail as usize % SHARDS];
         let mut guard = shard.lock().unwrap_or_else(|e| e.into_inner());
         let born = guard.get_or_insert_with(|| Callers::new(at)).born;

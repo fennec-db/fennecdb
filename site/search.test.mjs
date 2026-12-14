@@ -348,7 +348,12 @@ test('what the words found, the meaning keeps', () => {
     ['count things atomically', 'docs/redis', 5],
     ['what happens to writes when the primary dies', 'docs/replication', 3],
     ['stop a retried request from writing twice', 'docs/http#idempotency', 1],
-    ['run it in docker', 'docs/server#containers', 1],
+    // The cloud page's recipe for a server whose disk resets runs it in
+    // Docker in a dozen commands: its words put it first, and the meaning
+    // second. The server's own section, long past its commands, is fourth
+    // by its words and first by meaning, so the two lists' ranks put it
+    // second.
+    ['run it in docker', 'docs/server#containers', 2],
     // Collation moved to a page of another title (docs/fennecql held it),
     // so its text, and the vector the cache holds by that text, changed:
     // until a deploy embeds it and the cache is committed it has none, and

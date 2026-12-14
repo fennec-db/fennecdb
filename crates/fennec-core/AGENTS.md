@@ -167,7 +167,9 @@ cannot answer (`PICKED`), as a scenario holds.
 **[A write form or an index kind the engine gains is drawn in
 `tests/model.rs`.](../../docs/design/engine.md#the-model)** Held to the
 model, an index to the scan's twin; a divergence is fixed with a test of
-its own, never by drawing less.
+its own, never by drawing less. Its draw, `tests/model/draw.rs`, reads
+fennec-core's public API alone, no `cfg!` (`stands_alone`), for a crate
+outside to take by `#[path]`.
 
 ### Indexes
 
