@@ -47,8 +47,9 @@ to it -- and puts its `.start` there before any write. The engine refuses a
 write past the lease's end or the 30 s lag bound as its block lands
 (`Database::set_fence`, `Gate::writes`); `handle_home` refuses an unmarked
 request past the lease as it is let in and asks again as its answer goes
-out (`answered_at_home`: a landed write past it is outcome unknown, a read
-503), a held write's at its wait's end (`held_answered`); every other path
+out (`answered_at_home`: a landed write past it or the lag bound is
+outcome unknown, a read 503), a held write's at its wait's end
+(`held_answered`); every other path
 an unmarked read takes -- a subscription at each turn, `/_changes` let in and
 answered -- asks `refused_at_home`. A want and the one shutdown hand
 over: writes closed, the last segment put, then the `.end`, never at a

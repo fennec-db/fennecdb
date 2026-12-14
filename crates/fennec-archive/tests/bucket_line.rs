@@ -605,9 +605,10 @@ fn late_delete_finds_nothing_needed() {
 }
 
 /// The archive never lags past the bound: segment puts hung while slots
-/// land close the fence to writes a lag after the oldest write unput, and
-/// open it again as the put returns; reads stay answered under the lease.
-/// An image's upload, hung, holds no segment up.
+/// land close the fence to writes, and to a landed write's answer, a lag
+/// after the oldest write unput, and open it again as the put returns;
+/// reads stay answered under the lease. An image's upload, hung, holds no
+/// segment up.
 #[test]
 fn lag_closes_the_fence() {
     let m = MemObjects::new();
@@ -655,6 +656,7 @@ fn lag_closes_the_fence() {
         landed.elapsed()
     );
     assert!(fence.reads_open(), "reads under the lease");
+    assert!(!fence.answers_open(), "a write answered past the lag bound");
     cw.let_puts_go();
     let _w = putting.join().unwrap();
     let back = Instant::now();
