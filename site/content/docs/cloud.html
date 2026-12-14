@@ -664,9 +664,9 @@ restores.</p>
     gigabyte of the database at most. Give the probe 40 s and 25 s a gigabyte.</li>
   <li><b>Memory where the file system is memory.</b> On Cloud Run the file is
     held in the instance's memory, and so is the restore's scratch directory
-    beside it, which holds the newest image twice at most while the file is
-    written from it. Give such an instance memory for twice the database, the
-    indexes and the rest (<a href="#rules">Memory</a>).</li>
+    beside it: while the file is written from the newest image, the two hold
+    the image twice at most, each object let go once applied. Give such an
+    instance memory for twice the database, the indexes and the rest (<a href="#rules">Memory</a>).</li>
   <li><b>The key pair from the secret store</b> as
     <code>AWS_ACCESS_KEY_ID</code> and <code>AWS_SECRET_ACCESS_KEY</code>, a
     store other than AWS named by <code>--s3-endpoint</code>; on Fargate the
@@ -727,7 +727,7 @@ of the rows.</p>
 <tr><td>ECS on Fargate</td><td>the service's <code>desiredCount</code> 1; a deploy's default 200% starts the new task beside the old, which hands over</td><td>the target group's health check on <code>/_ready</code>; the task definition's <code>healthCheck</code> running <code>/usr/local/bin/fennec-server --ping</code></td><td>the service's <code>healthCheckGracePeriodSeconds</code> (the container's <code>startPeriod</code> stops at 300 s)</td><td>ephemeral storage on disk, 20 GiB unless raised (to 200)</td><td>yes: a task's vCPU is its own from its start to its stop</td></tr>
 <tr><td>Container Apps</td><td><code>--min-replicas 1 --max-replicas 1</code>, single revision mode</td><td>a readiness probe on <code>/_ready</code>, a liveness probe on <code>/_health</code></td><td>the startup probe's, 240 s by default (TCP, every second, 240 failures)</td><td>ephemeral storage, 1 to 8 GiB by the replica's vCPUs</td><td>yes: a replica runs between requests, billed at the idle rate under 0.01 vCPU</td></tr>
 <tr><td>App Platform</td><td><code>instance_count: 1</code>, no autoscaling, Scale to Zero off</td><td><code>health_check</code> with <code>http_path: /_ready</code>, <code>liveness_health_check</code> with <code>http_path: /_health</code></td><td><code>initial_delay_seconds</code> of the health checks</td><td>the local file system, 4 GiB at most</td><td>yes, unless Scale to Zero puts it to sleep after its idle time</td></tr>
-<tr><td>Heroku</td><td>one web dyno (<code>heroku ps:scale web=1</code>), Basic or larger: an Eco dyno sleeps after 30 idle minutes</td><td>none to set: the router sends a dyno requests once it binds <code>$PORT</code>, which the server does once it holds the line</td><td>the boot timeout, 60 s, which a Cedar app can raise with Heroku's boot timeout tool</td><td>the dyno's; its file system is a disk, discarded at every restart, at least once a day</td><td>yes, for a dyno that does not sleep</td></tr>
+<tr><td>Heroku</td><td>one web dyno (<code>heroku ps:scale web=1</code>), Basic or larger: an Eco dyno sleeps after 30 idle minutes</td><td>none to set: the router sends a dyno requests once it binds <code>$PORT</code>, which the server does once it holds the line</td><td>the boot timeout, 60 s, which a Cedar app can raise with Heroku's boot timeout tool</td><td>the dyno's; its file system is discarded at every restart, at least once a day</td><td>yes, for a dyno that does not sleep</td></tr>
 <tr><td>Cloudflare Containers</td><td>one container, its Durable Object reached by one name</td><td>the platform's check that the port is open is its readiness; there is no liveness probe</td><td>the Worker's own wait for the port</td><td>the instance type's: 256 MiB to 12 GiB, 2 to 20 GB of disk</td><td>while it runs, billed by active use; it stops once its Durable Object has been inactive past the timeout you set, and the next request restores it</td></tr>
 </tbody>
 </table>
