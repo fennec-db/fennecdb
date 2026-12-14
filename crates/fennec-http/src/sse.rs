@@ -561,6 +561,12 @@ impl Opened {
     /// The subscription `req` asks for, as `who` may hold it, read under
     /// one read lock with where the database stands; the refusal, whole,
     /// where it is refused.
+    ///
+    /// Inlined into its caller, as `start` is: called, each built its
+    /// answer apart and the caller copied it in, a `memcpy` a stream's
+    /// start the thread before the split did not make (callgrind, a seed's
+    /// stream: 84 201 calls against 84 200).
+    #[inline(always)]
     pub fn open(
         db: &Arc<RwLock<Database>>,
         req: &Request,
@@ -681,6 +687,7 @@ impl Opened {
     /// The stream begun once its head went out: seeded into `out`, or
     /// resumed at its `since`, the time read through `clocks`. `None` where
     /// it ended there, its seed's `error` event sent, or its client gone.
+    #[inline(always)]
     pub fn start(
         self,
         db: &Arc<RwLock<Database>>,
