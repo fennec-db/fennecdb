@@ -204,8 +204,8 @@ impl std::fmt::Display for NodeMoved {
             "{} followed {was}, and {this} was given the node at {}: a root follows one node, \
              and another node's tenant of a name the root holds would be taken as that tenant's \
              line going on. Nothing was archived{ended}. Give the address the root's archivers \
-             have named, or, where that node now answers at {} (moved, or named anew), start once \
-             with --node-moved",
+             have named, or, where that node now answers at {} (moved, or named anew), stop every \
+             archiver of the node and start one with --node-moved until it holds the root",
             self.by, self.now, self.now
         )
     }

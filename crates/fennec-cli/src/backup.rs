@@ -25,7 +25,9 @@ fn duration(v: &str) -> Option<Duration> {
         "d" => 86_400,
         _ => return None,
     };
-    Some(Duration::from_secs(n.checked_mul(secs)?))
+    // 36 500 days at most: past it `Instant::now() + d` overflows -- a panic
+    // a supervisor restarts into -- long before `u64` seconds do.
+    Some(Duration::from_secs(n.checked_mul(secs)?)).filter(|d| d.as_secs() <= 36_500 * 86_400)
 }
 
 // Each command's help, made of the parts below that it reads: a command's
@@ -67,7 +69,7 @@ usage: fennec archive <primary> <archive-dir | s3://bucket/prefix> [--token <t>]
   line once its last writer ended or went silent (33 s), and waits as a
   standby while another holds it, asking it nothing. Its writes are put
   every --archive-every (1s unless given; a busy database's PUT a second
-  is about $13 a month on S3, $1.30 at 10s), rolled up every ten minutes;
+  is about $13 a month on S3, $1.34 at 10s), rolled up every ten minutes;
   interrupted, it ends its hold so the next writer takes the line at once.
   An archive into a directory syncs its writes every 250 ms and takes no
   --archive-every.
@@ -175,8 +177,9 @@ const TENANTS_ARCHIVE: &str = r#"
             name the root holds would be taken as that tenant's line going
             on.
   --node-moved the node now answers at the address given -- moved, or
-            named anew: the root follows it there. Given once, to the first
-            archiver after the move.
+            named anew: the root follows it there. Given to one archiver
+            started after the move, every other one of the node stopped,
+            until it says it holds the root (holding generation).
 "#;
 
 const TENANTS_READ: &str = r#"
@@ -207,7 +210,7 @@ const BUCKET: &str = r#"
 "#;
 
 const DURATION: &str = r#"
-  A duration is a number and s, m, h or d: 90s, 30m, 6h, 7d.
+  A duration is a number and s, m, h or d: 90s, 30m, 6h, 7d; 36500d at most.
 "#;
 
 // The family named in each help: the desktop app's build reads `fennec

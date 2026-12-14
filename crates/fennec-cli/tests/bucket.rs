@@ -889,6 +889,19 @@ fn every_refusal_of_the_line_comes_before_a_lock_or_a_request() {
             ],
             "--archive-every expects a duration",
         ),
+        // Past 36 500 days: refused, not a panic at the first write.
+        (
+            vec![
+                "archive",
+                "http://127.0.0.1:1",
+                "s3://bucket/a",
+                "--token",
+                "t",
+                "--archive-every",
+                "213503982334600d",
+            ],
+            "--archive-every expects a duration",
+        ),
         (
             vec!["verify", "s3://bucket/a", "--archive-every", "1s"],
             "unknown option: --archive-every",
