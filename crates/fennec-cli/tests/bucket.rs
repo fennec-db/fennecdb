@@ -6,7 +6,12 @@
 //! by name with nothing written, an image beside the stream of another
 //! database at the primary's address never put, and every refusal of the
 //! line made before a lock is taken
-//! (docs/design/replication.md#an-archive-in-a-bucket).
+//! (docs/design/replication.md#an-archive-in-a-bucket); and a node of
+//! tenants serving in this process archived into a root with `fennec
+//! archive --tenants`, every tenant restored, verified and pruned with
+//! `--tenants`, one tenant's line alone, a later line of a tenant said,
+//! `--archive-every` taken, and a root given another node refused until
+//! told it moved (docs/design/replication.md#a-nodes-tenants-in-a-bucket).
 //!
 //! The tests that need nothing of the stand-in's own take [`store`], which
 //! is a real store where `FENNEC_BUCKET_URL` names one, as fennec-bucket's
@@ -840,11 +845,69 @@ fn every_refusal_of_the_line_comes_before_a_lock_or_a_request() {
                 "archive",
                 "--tenants",
                 "http://127.0.0.1:1",
-                "s3://bucket/t",
+                "s3://bucket/t/x.fennec",
                 "--token",
                 "t",
             ],
-            "not in this version",
+            "not one object",
+        ),
+        // `--archive-every` is a bucket's: refused with a directory, by name.
+        (
+            vec![
+                "archive",
+                "http://127.0.0.1:1",
+                "dir",
+                "--token",
+                "t",
+                "--archive-every",
+                "5s",
+            ],
+            "--archive-every is a bucket's",
+        ),
+        (
+            vec![
+                "archive",
+                "--tenants",
+                "http://127.0.0.1:1",
+                "dir",
+                "--token",
+                "t",
+                "--archive-every",
+                "5s",
+            ],
+            "--archive-every is a bucket's",
+        ),
+        (
+            vec![
+                "archive",
+                "http://127.0.0.1:1",
+                "s3://bucket/a",
+                "--token",
+                "t",
+                "--archive-every",
+                "0s",
+            ],
+            "--archive-every expects a duration",
+        ),
+        (
+            vec!["verify", "s3://bucket/a", "--archive-every", "1s"],
+            "unknown option: --archive-every",
+        ),
+        // `--node-moved` is a node archive's.
+        (
+            vec![
+                "archive",
+                "http://127.0.0.1:1",
+                "s3://bucket/a",
+                "--token",
+                "t",
+                "--node-moved",
+            ],
+            "--node-moved is a node's archive's",
+        ),
+        (
+            vec!["restore", "--tenants", "s3://bucket/r", "--node-moved", o],
+            "unknown option: --node-moved",
         ),
     ] {
         let (code, text) = run(&s, &args);
@@ -884,6 +947,50 @@ fn every_refusal_of_the_line_comes_before_a_lock_or_a_request() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A node of tenants serving in this process, as `fennec-server --dir
+/// <dir> --replication-token` does, on port 0: its tenants and its address.
+fn tenant_node(dir: &Path) -> (Arc<fennec_http::tenants::Tenants>, String) {
+    use fennec_http::tenants::{Replicated, Tenants};
+    fennec_http::audit::set_delay(0);
+    let tenants = Arc::new(Tenants::new(dir).unwrap().with_replication(Replicated {
+        token: TOKEN.into(),
+        buffer: 8 << 20,
+        upstream: None,
+        sync_on_write: true,
+    }));
+    let cfg = Config {
+        addr: "127.0.0.1:0".into(),
+        admin_token: Some("adm".into()),
+        sync_on_write: true,
+        ..Config::default()
+    };
+    let server = Server::with_tenants(Arc::clone(&tenants), cfg);
+    let listener = server.bind().unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let _ = server.serve_on(listener);
+    });
+    (tenants, url)
+}
+
+/// Tenant `name` made on the node, its notes `ns`.
+fn tenant_with(
+    tenants: &fennec_http::tenants::Tenants,
+    name: &str,
+    ns: impl IntoIterator<Item = i64>,
+) -> Arc<fennec_http::tenants::Tenant> {
+    let t = tenants.create(name).unwrap();
+    tenant_exec(&t, "create collection notes (n int)");
+    for n in ns {
+        tenant_exec(&t, &format!("put notes {{n: {n}}}"));
+    }
+    t
+}
+
+fn tenant_seq(t: &fennec_http::tenants::Tenant) -> u64 {
+    t.db.read().unwrap().change_seq()
+}
+
 /// A tenant of a node, written as a client writes: executed, then synced,
 /// which sends it on.
 fn tenant_exec(t: &fennec_http::tenants::Tenant, sql: &str) {
@@ -907,41 +1014,13 @@ fn a_nodes_tenants_lines_read_alone_with_the_shell() {
     use fennec_archive::bucket_line::follow::Archiving;
     use fennec_archive::bucket_line::Timings;
     use fennec_archive::node_archive::bucket::{self, NodeArchiving};
-    use fennec_http::tenants::{Replicated, Tenants};
     let d = scratch("node-root");
     let s = store();
-    fennec_http::audit::set_delay(0);
-    let tenants = Arc::new(
-        Tenants::new(d.join("node"))
-            .unwrap()
-            .with_replication(Replicated {
-                token: TOKEN.into(),
-                buffer: 8 << 20,
-                upstream: None,
-                sync_on_write: true,
-            }),
-    );
-    let cfg = Config {
-        addr: "127.0.0.1:0".into(),
-        admin_token: Some("adm".into()),
-        sync_on_write: true,
-        ..Config::default()
-    };
-    let server = Server::with_tenants(Arc::clone(&tenants), cfg);
-    let listener = server.bind().unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        let _ = server.serve_on(listener);
-    });
-    let mut made = Vec::new();
-    for name in ["acme", "beta"] {
-        let t = tenants.create(name).unwrap();
-        tenant_exec(&t, "create collection notes (n int)");
-        for n in 1..=5 {
-            tenant_exec(&t, &format!("put notes {{n: {n}}}"));
-        }
-        made.push(t);
-    }
+    let (tenants, url) = tenant_node(&d.join("node"));
+    let made: Vec<_> = ["acme", "beta"]
+        .into_iter()
+        .map(|name| tenant_with(&tenants, name, 1..=5))
+        .collect();
     let mut na = NodeArchiving::new(Archiving {
         timings: Timings {
             renew: Duration::from_secs(1),
@@ -1000,5 +1079,208 @@ fn a_nodes_tenants_lines_read_alone_with_the_shell() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&beta), (1..=5).collect::<Vec<_>>());
     drop(made);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The shell's node archive into a bucket, as the docs give it: `fennec
+/// archive --tenants <node> s3://…` follows every tenant into the root,
+/// a tenant made again under its name beginning its line 2; `verify
+/// --tenants` reads every line, `restore --tenants` restores each tenant
+/// from its newest line at the end and from the line that began last by
+/// a moment before, `restore` of one tenant's line restores it alone and
+/// says where a later line of the tenant began, and `prune --tenants`
+/// keeps what a restore needs. It takes [`store`], so
+/// `tools/s3_compat.py` runs it on a real store. Mutations: the note of a
+/// later line never said; `--to` not handed to the root's restore.
+#[test]
+fn the_shell_archives_a_nodes_tenants_into_a_bucket() {
+    let d = scratch("shell-tenants");
+    let s = store();
+    let (tenants, url) = tenant_node(&d.join("node"));
+    let acme = tenant_with(&tenants, "acme", 1..=5);
+    let beta = tenant_with(&tenants, "beta", 1..=3);
+    let root = s.url("root");
+    let a = Archiver::start(&s, &url, &root, &["--tenants", "--archive-every", "1s"]);
+    a.said("holding generation 1 of the root");
+    line_reaches(&s, "root/acme", tenant_seq(&acme));
+    line_reaches(&s, "root/beta", tenant_seq(&beta));
+    let before = fennec_core::time::format_iso(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64,
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    for n in 6..=8 {
+        tenant_exec(&acme, &format!("put notes {{n: {n}}}"));
+    }
+    line_reaches(&s, "root/acme", tenant_seq(&acme));
+    // Made again under its name: another database, a line of its own.
+    drop(acme);
+    tenants.delete("acme").unwrap();
+    let again = tenant_with(&tenants, "acme", 100..=101);
+    line_reaches(&s, "root/acme.000002", tenant_seq(&again));
+    assert_eq!(a.stop(), 0);
+
+    let (code, text) = run(&s, &["verify", "--tenants", &root]);
+    assert_eq!(code, 0, "{text}");
+    for label in ["acme:", "acme.000002:", "beta:"] {
+        assert!(text.contains(label), "{text}");
+    }
+    assert!(text.contains("2 tenants in 3 lines, 0 failed"), "{text}");
+
+    let end = d.join("end");
+    let (code, text) = run(&s, &["restore", "--tenants", &root, end.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("from acme.000002"), "{text}");
+    assert_eq!(restored_ns(&end.join("acme.fennec")), vec![100, 101]);
+    assert_eq!(restored_ns(&end.join("beta.fennec")), vec![1, 2, 3]);
+    let then = d.join("then");
+    let (code, text) = run(
+        &s,
+        &[
+            "restore",
+            "--tenants",
+            &root,
+            then.to_str().unwrap(),
+            "--to",
+            &before,
+        ],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        restored_ns(&then.join("acme.fennec")),
+        (1..=5).collect::<Vec<_>>()
+    );
+
+    // One tenant's line alone: the first, said not to be its newest.
+    let first = d.join("first.fennec");
+    let (code, text) = run(
+        &s,
+        &["restore", &s.url("root/acme"), first.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("tenant `acme`'s line 1; its line 2 (acme.000002) began at"),
+        "{text}"
+    );
+    assert_eq!(restored_ns(&first), (1..=8).collect::<Vec<_>>());
+    let newest = d.join("newest.fennec");
+    let (code, text) = run(
+        &s,
+        &[
+            "restore",
+            &s.url("root/acme.000002"),
+            newest.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("began at"), "{text}");
+    assert_eq!(restored_ns(&newest), vec![100, 101]);
+
+    let (code, text) = run(&s, &["prune", "--tenants", &root, "--keep", "7d"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("the root's"), "{text}");
+    assert!(text.contains("3 lines, 0 failed"), "{text}");
+    let kept = d.join("kept");
+    let (code, text) = run(&s, &["restore", "--tenants", &root, kept.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(restored_ns(&kept.join("acme.fennec")), vec![100, 101]);
+    drop((again, beta));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `--archive-every` is taken for a bucket: a write waits that long before
+/// its segment is put, read from below -- with the flag ignored, the
+/// default second put it sooner. It takes [`store`].
+#[test]
+fn archive_every_is_taken_for_a_bucket() {
+    let d = scratch("archive-every");
+    let s = store();
+    let p = primary(&d.join("primary.fennec"));
+    p.exec("create collection notes (n int)");
+    p.exec("put notes {n: 1}");
+    let a = Archiver::start(&s, &p.url, &s.url("every"), &["--archive-every", "4s"]);
+    a.said("holding generation 1");
+    line_reaches(&s, "every", p.seq());
+    let wrote = Instant::now();
+    p.exec("put notes {n: 2}");
+    line_reaches(&s, "every", p.seq());
+    assert!(
+        wrote.elapsed() >= Duration::from_secs(4),
+        "put after {:?}",
+        wrote.elapsed()
+    );
+    assert_eq!(a.stop(), 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A root follows one node. Given another node's address than the one
+/// its last archiver followed, `fennec archive --tenants` archives
+/// nothing and exits 2 naming both, into a bucket and into a directory;
+/// with `--node-moved` it goes on. The tenant on the other node is ahead
+/// of its line's end, which it would have gone on as. It takes [`store`].
+/// Mutation: the refusal's exit made 1 (a unit's supervisor would start it
+/// again and again).
+#[test]
+fn a_root_given_another_node_is_refused_until_told_it_moved() {
+    let d = scratch("moved");
+    let s = store();
+    let (xt, x) = tenant_node(&d.join("x"));
+    let (yt, y) = tenant_node(&d.join("y"));
+    let ax = tenant_with(&xt, "acme", 1..=3);
+    let ay = tenant_with(&yt, "acme", 1..=6);
+    let (xs, ys) = (
+        x.trim_start_matches("http://").to_string(),
+        y.trim_start_matches("http://").to_string(),
+    );
+    let root = s.url("moved");
+    let a = Archiver::start(&s, &x, &root, &["--tenants"]);
+    line_reaches(&s, "moved/acme", tenant_seq(&ax));
+    assert_eq!(a.stop(), 0);
+    let (code, text) = run(&s, &["archive", "--tenants", &y, &root, "--token", TOKEN]);
+    assert_eq!(code, 2, "{text}");
+    assert!(
+        text.contains(&format!("followed the node at {xs}"))
+            && text.contains(&format!("was given the node at {ys}"))
+            && text.contains("--node-moved"),
+        "{text}"
+    );
+    let line = Line::open(s.objects("moved/acme"), None).unwrap().unwrap();
+    assert_eq!(
+        line_end(&line, &View::read(&line).unwrap()).unwrap().0,
+        tenant_seq(&ax)
+    );
+    let a = Archiver::start(&s, &y, &root, &["--tenants", "--node-moved"]);
+    a.said("told it moved");
+    line_reaches(&s, "moved/acme", tenant_seq(&ay));
+    assert_eq!(a.stop(), 0);
+    // A directory's root, by its `archiving.node`.
+    let dir = d.join("dir-root");
+    let dir_s = dir.to_str().unwrap();
+    let a = Archiver::start(&s, &x, dir_s, &["--tenants"]);
+    a.said("tenant `acme`: image at change");
+    assert_eq!(a.stop(), 0);
+    let node_file = dir.join("archiving.node");
+    assert_eq!(
+        std::fs::read_to_string(&node_file).unwrap(),
+        format!("{xs}\n")
+    );
+    let (code, text) = run(&s, &["archive", "--tenants", &y, dir_s, "--token", TOKEN]);
+    assert_eq!(code, 2, "{text}");
+    assert!(
+        text.contains(&format!(
+            "followed the node at {xs}, and this archiver was given the node at {ys}"
+        )),
+        "{text}"
+    );
+    let a = Archiver::start(&s, &y, dir_s, &["--tenants", "--node-moved"]);
+    a.said("told it moved");
+    assert_eq!(a.stop(), 0);
+    assert_eq!(
+        std::fs::read_to_string(&node_file).unwrap(),
+        format!("{ys}\n")
+    );
+    drop((ax, ay));
     let _ = std::fs::remove_dir_all(&d);
 }

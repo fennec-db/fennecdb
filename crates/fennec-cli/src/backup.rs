@@ -49,8 +49,9 @@ usage: fennec backup <primary> <file.fennec | archive-dir> [--token <t>] [--forc
 const ARCHIVE: &str = r#"
 usage: fennec archive <primary> <archive-dir | s3://bucket/prefix> [--token <t>]
                       [--image-every <1h>] [--keep <7d>] [--key-file <path>]
-                      [--tls-ca <pem>] [--s3-endpoint <url>]
-       fennec archive --tenants <node> <root-dir>  [the same]
+                      [--tls-ca <pem>] [--s3-endpoint <url>] [--archive-every <1s>]
+       fennec archive --tenants <node> <root-dir | s3://bucket/prefix>
+                      [--node-moved]  [the same]
 
   Keeps every write that reaches the primary's disk, with when it was made,
   until interrupted; starts with a base image, and takes one of its own end
@@ -65,20 +66,26 @@ usage: fennec archive <primary> <archive-dir | s3://bucket/prefix> [--token <t>]
   overwritten, written by one writer at a time: this archiver holds the
   line once its last writer ended or went silent (33 s), and waits as a
   standby while another holds it, asking it nothing. Its writes are put
-  every second, rolled up every ten minutes; interrupted, it ends its
-  hold so the next writer takes the line at once.
+  every --archive-every (1s unless given; a busy database's PUT a second
+  is about $13 a month on S3, $1.30 at 10s), rolled up every ten minutes;
+  interrupted, it ends its hold so the next writer takes the line at once.
+  An archive into a directory syncs its writes every 250 ms and takes no
+  --archive-every.
 "#;
 
 const RESTORE: &str = r#"
 usage: fennec restore <archive-dir | sealed-file | s3://bucket/prefix[/name.fennec]>
                       <out.fennec> [--to <time> | --to-change <n>] [--force]
                       [--key-file <path>] [--s3-endpoint <url>]
-       fennec restore --tenants <root-dir> <out-dir> [--to <time>] [--key-file <path>]
+       fennec restore --tenants <root-dir | s3://bucket/prefix> <out-dir> [--to <time>]
+                      [--key-file <path>] [--s3-endpoint <url>]
 
   The database as it stood at <time> (2026-09-22T10:15:00Z) or after change
   <n>, or at the archive's end: the latest image at or before that point
   and the writes after it. A backup file sealed with a key, given in place
-  of the archive, is opened with that key.
+  of the archive, is opened with that key. A tenant's line of a node's root
+  in a bucket (s3://bucket/prefix/<tenant>) is restored as any line is,
+  said first where a later line of the tenant began.
 "#;
 
 const PRUNE: &str = r#"
@@ -88,7 +95,8 @@ usage: fennec prune [--tenants] <archive-dir | root-dir | s3://bucket/prefix> --
   What `archive --keep` lets go of, done once: the images before the
   newest one taken by the start of the window and the segments before the
   oldest image kept -- as on a copy synced elsewhere. In a bucket, also
-  the lease's records of writers that are over.
+  the lease's records of writers that are over; with --tenants, every
+  line of the root, and the root's own, never a record a reader needs.
 "#;
 
 const VERIFY: &str = r#"
@@ -152,11 +160,29 @@ const TENANTS_ARCHIVE: &str = r#"
             --image-every and --keep apply to each line. Each directory is
             an archive that restore, verify and prune read alone, or every
             one of them with their own --tenants.
+
+            Into a bucket, the prefix is the node's root: a tenant's line
+            at prefix/<tenant>, a later one at prefix/<tenant>.000002 and
+            on, each a line that restore, verify and prune read alone. One
+            archiver holds the root at a time, another waiting as a
+            standby; an idle tenant costs no request. Images that come on
+            the stream wait in $TMPDIR for their puts, 4 GiB at most and
+            one image.
+
+            A root follows one node: an archiver given another address
+            than the one the root's last archiver followed archives
+            nothing and exits 2, naming both -- another node's tenant of a
+            name the root holds would be taken as that tenant's line going
+            on.
+  --node-moved the node now answers at the address given -- moved, or
+            named anew: the root follows it there. Given once, to the first
+            archiver after the move.
 "#;
 
 const TENANTS_READ: &str = r#"
-  --tenants every archive of a node's tenants kept under <root-dir> (fennec
-            archive --tenants), the lines moved aside too.
+  --tenants every archive of a node's tenants kept under <root-dir>, or
+            in the root at s3://bucket/prefix (fennec archive --tenants),
+            the lines moved aside or numbered too.
 "#;
 
 const TENANTS_RESTORE: &str = r#"
@@ -231,7 +257,7 @@ fn reads(command: &str, flag: &str) -> bool {
         "--force" => matches!(command, "backup" | "restore"),
         "--tenants" => matches!(command, "archive" | "restore" | "prune" | "verify"),
         "--to" | "--to-change" => command == "restore",
-        "--image-every" => command == "archive",
+        "--image-every" | "--archive-every" | "--node-moved" => command == "archive",
         "--keep" => matches!(command, "archive" | "prune"),
         "--s3-endpoint" => command != "key",
         _ => false,
@@ -242,9 +268,12 @@ fn reads(command: &str, flag: &str) -> bool {
 fn arguments(command: &str, tenants: bool) -> (usize, &'static str) {
     match (command, tenants) {
         ("key", _) => (1, "the file to write the key into"),
-        ("archive", true) => (2, "the node and the root directory"),
-        ("verify" | "prune", true) => (1, "the root directory"),
-        ("restore", true) => (2, "the root directory and the directory to restore into"),
+        ("archive", true) => (2, "the node and the root directory or s3://bucket/prefix"),
+        ("verify" | "prune", true) => (1, "the root directory or s3://bucket/prefix"),
+        ("restore", true) => (
+            2,
+            "the root directory or s3://bucket/prefix and the directory to restore into",
+        ),
         ("verify" | "prune", false) => (1, "the archive's directory"),
         _ => (2, "two arguments"),
     }
@@ -286,6 +315,9 @@ pub fn main(command: &str, args: &[String]) -> Code {
         .filter(|t| !t.is_empty());
     let mut target = Target::End;
     let mut every = Duration::from_secs(3600);
+    // `--archive-every`: a bucket's alone, refused with a directory.
+    let mut put_every: Option<Duration> = None;
+    let mut node_moved = false;
     let mut keep: Option<Duration> = None;
     let mut key_file = std::env::var("FENNEC_KEY_FILE").ok();
     let mut tenants = false;
@@ -310,6 +342,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
         match flag {
             "--token" => token = Some(next(&mut i, "--token")),
             "--tenants" => tenants = true,
+            "--node-moved" => node_moved = true,
             "--force" => force = true,
             "--key-file" => key_file = Some(next(&mut i, "--key-file")),
             "--tls-ca" => tls_ca = Some(next(&mut i, "--tls-ca")),
@@ -337,6 +370,14 @@ pub fn main(command: &str, args: &[String]) -> Code {
                         "--image-every expects a duration like 1h, got `{v}`"
                     ))
                 });
+            }
+            "--archive-every" => {
+                let v = next(&mut i, "--archive-every");
+                put_every = Some(duration(&v).unwrap_or_else(|| {
+                    fail(&format!(
+                        "--archive-every expects a duration like 1s or 10s, got `{v}`"
+                    ))
+                }));
             }
             "--keep" => {
                 let v = next(&mut i, "--keep");
@@ -366,6 +407,14 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // made.
     if tenants && matches!(target, Target::Change(_)) {
         fail("--to-change names one database's change: a node's tenants are restored to a moment (--to)");
+    }
+    // The root's binding to its node is a node archive's: one database's
+    // archive is held to its primary's history instead.
+    if node_moved && !tenants {
+        fail(
+            "--node-moved is a node's archive's (--tenants): it lets a root follow its node \
+             at a new address; one database's archive is held to its primary's history",
+        );
     }
     // Every refusal of the line comes before any file a flag names is read
     // -- `--tls-ca`'s, `--key-file`'s -- or before the lock on a file
@@ -415,10 +464,6 @@ pub fn main(command: &str, args: &[String]) -> Code {
         fail("a restore writes a database file on this machine: name one, not an s3:// address");
     }
     let place = match positional.get(at).filter(|a| a.starts_with("s3://")) {
-        Some(url) if tenants => fail(&format!(
-            "{url}: --tenants archives each tenant into a directory; a node's tenants into a \
-             bucket is not in this version"
-        )),
         Some(url) => Some(
             bucket::place(command, url, s3_endpoint.as_deref(), tenants)
                 .unwrap_or_else(|e| fail(&e)),
@@ -428,6 +473,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
     if place.is_none() && s3_endpoint.is_some() {
         fail("--s3-endpoint names the store of an s3:// address, and none was given");
     }
+    if place.is_none() && put_every.is_some() {
+        fail(
+            "--archive-every is a bucket's: an archive into a directory syncs its writes every \
+             250 ms",
+        );
+    }
+    let put_every = put_every.unwrap_or(Duration::from_secs(1));
     if place.is_some() && force && command == "backup" {
         fail(
             "--force replaces a file; an object in a bucket is created once, never written \
@@ -504,6 +556,16 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // A bucket's: a restore goes on below, under the lock of the file it
     // writes.
     if let Some(p) = &place {
+        if tenants {
+            return every_tenant_in(
+                command,
+                p,
+                key,
+                &positional,
+                (target, every, keep, put_every, node_moved),
+                upstream,
+            );
+        }
         let done = match command {
             "verify" => return bucket::verify(p, key.clone()),
             "prune" => {
@@ -515,7 +577,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 let upstream = upstream
                     .as_ref()
                     .expect("an archive's primary: made with the line");
-                bucket::archive(p, key.clone(), upstream, (every, keep), &STOP)
+                bucket::archive(p, key.clone(), upstream, (every, keep, put_every), &STOP)
             }
             "backup" => {
                 let upstream = upstream
@@ -540,7 +602,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
             command,
             &positional,
             key.as_ref(),
-            (target, every, keep),
+            (target, every, keep, node_moved),
             upstream,
         );
     }
@@ -725,7 +787,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
             "backup" => Source::Image(archive::backup_from(primary())?),
             "restore" if place.is_some() => {
                 let p = place.as_ref().expect("looked at above");
-                Source::Bucket(bucket::restore_from(p, key.as_ref(), target, Path::new(b))?)
+                Source::Bucket(bucket::restore_from(
+                    p,
+                    key.as_ref(),
+                    target,
+                    Path::new(b),
+                    s3_endpoint.as_deref(),
+                )?)
             }
             // A sealed backup file: the database it holds, its key asked
             // for with the line.
@@ -851,7 +919,7 @@ fn every_tenant(
     command: &str,
     positional: &[String],
     key: Option<&Key>,
-    (target, every, keep): (Target, Duration, Option<Duration>),
+    (target, every, keep, moved): (Target, Duration, Option<Duration>, bool),
     upstream: Option<Upstream>,
 ) -> Code {
     // The arguments' count, `--keep` and the node's stream were each held
@@ -861,7 +929,11 @@ fn every_tenant(
             let root = &positional[1];
             let upstream = upstream.expect("the node's stream: made with the line");
             on_signals();
+            let report = |line: &str| eprintln!("{line}");
             let result = NodeArchive::new(root, key.cloned()).and_then(|arch| {
+                // Before the node is asked anything: a root that followed
+                // another node is refused (2), naming both.
+                arch.bind_node(upstream.url(), moved, &report)?;
                 eprintln!(
                     "archiving every tenant of {} into {root} ({} archived so far); \
                      interrupt to stop",
@@ -883,7 +955,10 @@ fn every_tenant(
                 Ok(()) => Code::Ok,
                 Err(e) => {
                     eprintln!("fennec archive: {e}");
-                    Code::Failed
+                    match node_archive::bucket::is_node_moved(&e) {
+                        true => Code::Refused,
+                        false => Code::Failed,
+                    }
                 }
             }
         }
@@ -963,57 +1038,110 @@ fn every_tenant(
         }
         "restore" => {
             let (root, out) = (&positional[0], &positional[1]);
-            let iso = |t: u64| fennec_core::time::format_iso(t as i64);
             // Failing here -- a root that cannot be read, a directory that
             // cannot be made or synced -- the restore did not do its work
             // (1), as one database's restore failing does; `--to-change`
             // was refused with the line.
-            let done = match node_archive::restore_all(Path::new(root), Path::new(out), target, key)
-            {
-                Ok(done) => done,
+            restored_tenants(
+                out,
+                node_archive::restore_all(Path::new(root), Path::new(out), target, key),
+            )
+        }
+        _ => unreachable!("`fennec {command}` reads no --tenants: refused with the line"),
+    }
+}
+
+/// What `restore --tenants` did, tenant by tenant, from a directory's root
+/// or a bucket's: 1 where a tenant failed, or the root could not be read.
+fn restored_tenants(
+    out: &str,
+    done: std::io::Result<Vec<(String, node_archive::Restoring)>>,
+) -> Code {
+    let iso = |t: u64| fennec_core::time::format_iso(t as i64);
+    let done = match done {
+        Ok(done) => done,
+        Err(e) => {
+            eprintln!("fennec restore --tenants: {e}");
+            return Code::Failed;
+        }
+    };
+    let (mut restored, mut passed, mut failed) = (0, 0, 0);
+    for (name, outcome) in &done {
+        match outcome {
+            node_archive::Restoring::Restored(seq, from) if from == name => {
+                println!("{name}: change {seq}");
+                restored += 1;
+            }
+            node_archive::Restoring::Restored(seq, from) => {
+                println!("{name}: change {seq}, from {from}");
+                restored += 1;
+            }
+            node_archive::Restoring::Gone(t) => {
+                println!("{name}: gone from the node {}, passed over", iso(*t));
+                passed += 1;
+            }
+            node_archive::Restoring::NotYet => {
+                println!("{name}: archived only from after then, passed over");
+                passed += 1;
+            }
+            node_archive::Restoring::LetGo(first) => {
+                eprintln!(
+                    "{name}: that moment was let go of (--keep): its archive holds nothing from \
+                     before {}",
+                    iso(*first)
+                );
+                failed += 1;
+            }
+            node_archive::Restoring::Failed(e) => {
+                eprintln!("{name}: {e}");
+                failed += 1;
+            }
+        }
+    }
+    println!("{out}: {restored} tenants restored, {passed} passed over, {failed} failed");
+    match failed {
+        0 => Code::Ok,
+        _ => Code::Failed,
+    }
+}
+
+/// `fennec archive|verify|restore|prune --tenants` over a node's root in a
+/// bucket. A root that followed another node is refused as an address is
+/// (2), naming both: an archiver restarted by its supervisor meets it
+/// again, and a unit stops on it (`RestartPreventExitStatus=2`).
+fn every_tenant_in(
+    command: &str,
+    p: &bucket::Place,
+    key: Option<Key>,
+    positional: &[String],
+    (target, every, keep, put_every, moved): (Target, Duration, Option<Duration>, Duration, bool),
+    upstream: Option<Upstream>,
+) -> Code {
+    match command {
+        "archive" => {
+            on_signals();
+            let upstream = upstream.expect("the node's stream: made with the line");
+            let done =
+                bucket::archive_tenants(p, key, &upstream, (every, keep, put_every, moved), &STOP);
+            match done {
+                Ok(()) => Code::Ok,
                 Err(e) => {
-                    eprintln!("fennec restore --tenants: {e}");
-                    return Code::Failed;
-                }
-            };
-            let (mut restored, mut passed, mut failed) = (0, 0, 0);
-            for (name, outcome) in &done {
-                match outcome {
-                    node_archive::Restoring::Restored(seq, from) if from == name => {
-                        println!("{name}: change {seq}");
-                        restored += 1;
-                    }
-                    node_archive::Restoring::Restored(seq, from) => {
-                        println!("{name}: change {seq}, from {from}");
-                        restored += 1;
-                    }
-                    node_archive::Restoring::Gone(t) => {
-                        println!("{name}: gone from the node {}, passed over", iso(*t));
-                        passed += 1;
-                    }
-                    node_archive::Restoring::NotYet => {
-                        println!("{name}: archived only from after then, passed over");
-                        passed += 1;
-                    }
-                    node_archive::Restoring::LetGo(first) => {
-                        eprintln!(
-                            "{name}: that moment was let go of (--keep): its archive holds \
-                             nothing from before {}",
-                            iso(*first)
-                        );
-                        failed += 1;
-                    }
-                    node_archive::Restoring::Failed(e) => {
-                        eprintln!("{name}: {e}");
-                        failed += 1;
+                    eprintln!("fennec archive --tenants: {}: {e}", p.url);
+                    match node_archive::bucket::is_node_moved(&e) {
+                        true => Code::Refused,
+                        false => Code::Failed,
                     }
                 }
             }
-            println!("{out}: {restored} tenants restored, {passed} passed over, {failed} failed");
-            match failed {
-                0 => Code::Ok,
-                _ => Code::Failed,
-            }
+        }
+        "verify" => bucket::verify_tenants(p, key),
+        "prune" => {
+            let keep = keep.expect("`fennec prune` without --keep: refused with the line");
+            bucket::prune_tenants(p, key, keep)
+        }
+        "restore" => {
+            let out = &positional[1];
+            restored_tenants(out, bucket::restore_tenants(p, key, target, Path::new(out)))
         }
         _ => unreachable!("`fennec {command}` reads no --tenants: refused with the line"),
     }
