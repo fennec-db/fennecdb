@@ -1403,24 +1403,34 @@ nothing without a bucket: `held_answered` is cold and asks an `Option`;
 `/_changes` asks `refused_at_home` once more, an `Option`'s look; a
 stream's turn the same look.
 
-*The write in flight at the lease's end.* The engine's fence is asked as
-the block lands and `answers` as the answer goes out, so a write whose
-request is descheduled between the two, the lease ending meanwhile, lands
-and is answered 500 with `"outcome": "unknown"` -- only a write in flight
-as the lease ends. It is the answer by design, not a storage error:
-nothing calls `Database::fail`, a fence's refusal as a block lands puts the
-block back before the sink sees it (`Database::land`), and the writes after
-are the gate's 503. Neither 200 nor 503 is true of it: the write is in the
-file, and in the line only if the holder's next renewal lands before a
-candidate takes the line -- a late one that lands opens the fence again,
-and the segment put holds the write. Its body says what a client does: send
-it again under the same `Idempotency-Key` once a server of the line is
-ready, which makes it once on either server, or read it back then. CI's
-`test (ubuntu-24.04-arm)` met it on 14 December 2026 (#868's train) in
-`holder_cut_off_stops_writing`, whose first version held every answer after
-the first refusal to 503 and read the 500 as a failure; the test now lets
-the first refusal be that 500, its body checked, and still holds every
-answer after it to 503. In `docker run --cpus=3` beside three busy loops
+*The write in flight as writes close.* The engine's fence is asked as the
+block lands and `answers` as the answer goes out, so a write whose request
+is descheduled between the two, the lease's end or the lag bound passing
+meanwhile, lands and is answered 500 with `"outcome": "unknown"`, in
+`Gate::why`'s words (the lease lapsed, or the bucket so many seconds
+behind) -- only a write in flight as one of the two closes writes. It is
+the answer by design, not a storage error: nothing calls `Database::fail`,
+a fence's refusal as a block lands puts the block back before the sink sees
+it (`Database::land`), and the writes after are the gate's 503. Neither 200
+nor 503 is true of it: the write is in the file. Past the lease's end it is
+in the line only if the holder's next renewal lands before a candidate
+takes the line -- a late one that lands opens the fence again, and the
+segment put holds the write. Past the lag bound, the lease holding, it
+reaches the line as the puts catch up, but a 200 would make it an answered
+write further from the bucket than the bound lets one be. Its body says what a
+client does: send it again under the same `Idempotency-Key` -- each 503
+says when -- which makes it once on either server, or read it back once a
+server of the line is ready. `answers` closing at the lag bound as well as
+the lease's end is held by fennec-archive's `lag_closes_the_fence`: the
+lease holding, the fence answers reads but no write's answer until the put
+returns. CI's `test (ubuntu-24.04-arm)` met it on 14 December 2026 (#868's
+train) in `holder_cut_off_stops_writing`, which cuts the holder off from
+the whole bucket, renewals and puts alike, so either end may come first
+(the log does not say which); its first version held every answer after
+the first refusal to 503 and read the 500 as a failure. The test now lets
+the first refusal be that 500, its body checked and its write read back
+from the file by a marked read, and still holds every answer after it to
+503. In `docker run --cpus=3` beside three busy loops
 (arm64 Linux on an 8 GiB M1, three runs at a time) the first version passed
 90 runs of 90 and this one 45 of 45, neither meeting the race; with the
 window widened by a 20 ms sleep before `answers` (a local change, never
