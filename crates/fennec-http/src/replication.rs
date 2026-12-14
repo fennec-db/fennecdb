@@ -249,6 +249,81 @@ pub fn fresh_id() -> u64 {
     h.finish().max(1)
 }
 
+/// Where a stream's reader stands, judged against the database and the
+/// feed at one moment: the change its stream starts at (`$seq`), the
+/// history (`$lineage`) and the feed's start (`$epoch`) it is on, the
+/// image it is sent, pinned (`$image`), and the records of the file it
+/// reads first (`$tail`), each bound in the caller's scope. [`send`]'s
+/// first step, and a simulation's (`sim::open`). A macro, not a function:
+/// as a function inlined into `send` it moved the release `fennec-server`'s
+/// `__text` by 320 bytes (macOS arm64); expanded, `send` is the tokens it
+/// was.
+macro_rules! judged {
+    ($db:ident, $feed:ident, $since:ident, $history:ident, $force:ident, $sums:ident
+        => $seq:ident, $lineage:ident, $epoch:ident, $image:ident, $tail:ident) => {
+        // Where the replica stands is judged against the database and the feed
+        // at one moment, under the read lock: a write in between would leave
+        // the image or the cursor one record off.
+        //
+        // A place the ring no longer holds -- a primary opened again after a
+        // crash, a replica that fell behind it -- may be in the file, after its
+        // image, with a time for each record beside it ([`FileTail`]): looked
+        // for once the lock is let go, the walk being the file's, and an image
+        // pinned under it again only where the file has no such place.
+        // An image of what has landed: a block's writes reach the replica as
+        // the record it lands as, or never. Pinned, and written out once the
+        // lock is let go ([`image_message`]); plain where the follower reads no
+        // sums.
+        let image_now = || {
+            let g = $crate::held::read($db);
+            (
+                g.change_seq(),
+                g.history().clone(),
+                $feed.epoch(),
+                Some(g.pin_image(!$sums)),
+            )
+        };
+        let mut $tail = None;
+        let judged = {
+            let g = $crate::held::read($db);
+            let now = g.change_seq();
+            let epoch = $feed.epoch();
+            let continues = !$force && g.history().continues($history, $since, now);
+            if continues && $feed.serves($since) {
+                Ok(($since, g.history().clone(), epoch, None))
+            } else if continues && $since < now {
+                Err((g.history().clone(), epoch))
+            } else {
+                Ok((now, g.history().clone(), epoch, Some(g.pin_image(!$sums))))
+            }
+        };
+        let ($seq, $lineage, $epoch, $image) = match judged {
+            Ok(judged) => judged,
+            Err((lineage, epoch)) => match $feed.file_tail($since, true) {
+                Some(t) if t.epoch == epoch => {
+                    $tail = Some(t);
+                    ($since, lineage, epoch, None)
+                }
+                _ => image_now(),
+            },
+        };
+    };
+}
+
+/// A hello's body, bound to `$hello` in the caller's scope: the protocol's
+/// version, whether an image follows, the change the stream starts at, the
+/// disk's last write and the clock, and the history. [`send`]'s, and a
+/// simulation's (`sim::hello`); a macro for the reason `judged!` is.
+macro_rules! hello_body {
+    ($hello:ident, $image:expr, $seq:expr, $feed:ident, $lineage:expr) => {
+        let mut $hello = vec![$crate::replication::VERSION, $image as u8];
+        // The clock before the disk, as a keep-alive reads them ([`alive`]).
+        let said = $crate::replication::now_ms();
+        $hello.extend_from_slice(&$crate::replication::u64s(&[$seq, $feed.durable(), said]));
+        $hello.extend_from_slice(&$lineage.encode());
+    };
+}
+
 /// What a deterministic simulation (`--cfg fennec_sim`, which no release
 /// is built with: every crate that ships refuses it) takes from
 /// replication in place of a thread's waits and the system's randomness
@@ -336,7 +411,7 @@ pub mod sim {
         fennec_core::time::sim::never_blocks(what)
     }
 
-    /// A stream's opening as `send` judges it (`judged`): the change it
+    /// A stream's opening as `send` judges it (`judged!`): the change it
     /// starts at, the history and the feed's start it is on, the image's
     /// bytes where one is sent, and the records of the file it reads first.
     /// A simulation's stream: the head and the hello are its to send, then
@@ -360,8 +435,8 @@ pub mod sim {
         sums: bool,
     ) -> Result<Opened, String> {
         let force = asking.image || asking.alone;
-        let (seq, lineage, epoch, image, tail) =
-            super::judged(db, feed, asking.since, asking.history, force, sums);
+        let (since, history) = (asking.since, asking.history);
+        judged!(db, feed, since, history, force, sums => seq, lineage, epoch, image, tail);
         let image = image.transpose().map_err(|e| e.to_string())?;
         Ok(Opened {
             seq,
@@ -387,7 +462,14 @@ pub mod sim {
     /// The body of the hello an opening sends, as `send` writes it: the
     /// disk and the clock read now.
     pub fn hello(feed: &Feed, opened: &Opened) -> Vec<u8> {
-        super::hello_body(opened.image.is_some(), opened.seq, feed, &opened.lineage)
+        hello_body!(
+            hello,
+            opened.image.is_some(),
+            opened.seq,
+            feed,
+            opened.lineage
+        );
+        hello
     }
 
     /// A message's body read as a follower reads it ([`super::Receiver`]):
@@ -2864,7 +2946,7 @@ fn send(
         false => crate::conn::ending,
     };
 
-    let (seq, lineage, epoch, image, tail) = judged(db, feed, since, history, force, sums);
+    judged!(db, feed, since, history, force, sums => seq, lineage, epoch, image, tail);
     let image = match image.transpose() {
         Ok(i) => i,
         Err(e) => {
@@ -2914,7 +2996,7 @@ fn send(
     }
     let _gone = listed.map(|repl| Unlist(repl, key));
 
-    let hello = hello_body(image.is_some(), seq, feed, &lineage);
+    hello_body!(hello, image.is_some(), seq, feed, lineage);
     let sending = Sending {
         conn: out,
         image: None,
@@ -2994,89 +3076,6 @@ fn send(
             }
         }
     }
-}
-
-/// Where a stream's reader stands, judged against the database and the
-/// feed at one moment: the change its stream starts at, the history and the
-/// feed's start it is on, the image it is sent (pinned) and the records of
-/// the file it is read first ([`FileTail`]). [`send`]'s first step, and a
-/// simulation's (`sim::open`): inlined into `send`, the code it was.
-#[inline(always)]
-#[allow(clippy::type_complexity)]
-fn judged(
-    db: &Arc<RwLock<Database>>,
-    feed: &Feed,
-    since: u64,
-    history: u64,
-    force: bool,
-    sums: bool,
-) -> (
-    u64,
-    History,
-    u64,
-    Option<fennec_core::error::Result<PinnedImage>>,
-    Option<FileTail>,
-) {
-    // Where the replica stands is judged against the database and the feed
-    // at one moment, under the read lock: a write in between would leave
-    // the image or the cursor one record off.
-    //
-    // A place the ring no longer holds -- a primary opened again after a
-    // crash, a replica that fell behind it -- may be in the file, after its
-    // image, with a time for each record beside it ([`FileTail`]): looked
-    // for once the lock is let go, the walk being the file's, and an image
-    // pinned under it again only where the file has no such place.
-    // An image of what has landed: a block's writes reach the replica as
-    // the record it lands as, or never. Pinned, and written out once the
-    // lock is let go ([`image_message`]); plain where the follower reads no
-    // sums.
-    let image_now = || {
-        let g = crate::held::read(db);
-        (
-            g.change_seq(),
-            g.history().clone(),
-            feed.epoch(),
-            Some(g.pin_image(!sums)),
-        )
-    };
-    let mut tail = None;
-    let judged = {
-        let g = crate::held::read(db);
-        let now = g.change_seq();
-        let epoch = feed.epoch();
-        let continues = !force && g.history().continues(history, since, now);
-        if continues && feed.serves(since) {
-            Ok((since, g.history().clone(), epoch, None))
-        } else if continues && since < now {
-            Err((g.history().clone(), epoch))
-        } else {
-            Ok((now, g.history().clone(), epoch, Some(g.pin_image(!sums))))
-        }
-    };
-    let (seq, lineage, epoch, image) = match judged {
-        Ok(judged) => judged,
-        Err((lineage, epoch)) => match feed.file_tail(since, true) {
-            Some(t) if t.epoch == epoch => {
-                tail = Some(t);
-                (since, lineage, epoch, None)
-            }
-            _ => image_now(),
-        },
-    };
-    (seq, lineage, epoch, image, tail)
-}
-
-/// A hello's body: the protocol's version, whether an image follows, the
-/// change the stream starts at, the disk's last write and the clock -- read
-/// before the disk, as a keep-alive reads them ([`alive`]) -- and the
-/// history. [`send`]'s, and a simulation's (`sim::hello`).
-#[inline(always)]
-fn hello_body(image: bool, seq: u64, feed: &Feed, lineage: &History) -> Vec<u8> {
-    let mut hello = vec![VERSION, image as u8];
-    let said = now_ms();
-    hello.extend_from_slice(&u64s(&[seq, feed.durable(), said]));
-    hello.extend_from_slice(&lineage.encode());
-    hello
 }
 
 /// What a stream does next ([`Turns::turn`]); a turn's I/O and its waits
