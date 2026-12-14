@@ -11,7 +11,7 @@
 // of each studio window (testhooks.ts). The control turns the guard off
 // (FENNEC_DESKTOP_NO_PRELOAD_GUARD=1) and needs the same window to stay silent.
 import assert from 'node:assert/strict';
-import { assertClean, data, evalIn, lines, quit, startApp, step, waitFor, waitNone, waitStudio, log } from './lib.mjs';
+import { STUDIO_MS, assertClean, data, evalIn, lines, quit, startApp, step, waitFor, waitNone, waitStudio, log } from './lib.mjs';
 
 assertClean('before');
 const SMALL = data('small', 50);
@@ -20,7 +20,8 @@ const loads = () => lines().filter((l) => l.what === 'did-navigate' && l.key ===
 
 step('a first document with no bridge is loaded again, and the studio is there with its bridge');
 let app = startApp('latepreload', { FENNEC_DESKTOP_OPEN: SMALL, FENNEC_DESKTOP_BRIDGELESS_FIRST: '1' });
-await waitStudio(KEY, 0, 60000);
+// Two loads: the first, in a cold browser, and the one after it, in the browser the first warmed.
+await waitStudio(KEY, 0, STUDIO_MS + 30000);
 const navs = lines().filter((l) => l.what === 'did-navigate' && l.key === KEY);
 log('loads of the window:', navs.length, navs.length >= 2 ? `the second ${navs[1].at - navs[0].at} ms after the first` : '');
 assert.ok(navs.length >= 2, 'the first document and the one loaded after it');
