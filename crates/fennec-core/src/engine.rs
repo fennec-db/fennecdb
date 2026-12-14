@@ -3644,6 +3644,14 @@ pub trait Sink: Send {
     fn sync(&mut self) -> Result<()> {
         Ok(())
     }
+    /// [`Self::sync`] by the file's own fsync, beginning no sync log: a
+    /// server's open marking its run ([`Database::note_run`]), which on
+    /// Linux would otherwise make a read-only tenant's 260 KB log, written
+    /// whole and synced, at every open. A sink around another passes it on.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_direct(&mut self) -> Result<()> {
+        self.sync()
+    }
     /// `sync` in two halves: hands the buffered writes to the operating
     /// system now, and returns what makes them durable, for the caller to
     /// run once it has let go of the database -- a server's readers then do
@@ -7054,6 +7062,11 @@ pub struct Database {
     /// carries a sum ([`Self::marks_cut`]).
     #[cfg(feature = "std-fs")]
     marks_cut: bool,
+    /// Whether the file loaded ended with a close's mark, or held no
+    /// record: its last writer stopped with all it wrote durable
+    /// ([`Self::stopped_clean`]).
+    #[cfg(feature = "std-fs")]
+    stopped_clean: bool,
     /// What the open that writes the file removed or kept beside it, a
     /// crash's side files, for whoever opened it to say
     /// ([`Self::swept_on_open`]): empty, and unallocated, where nothing was
@@ -7326,6 +7339,8 @@ impl Database {
             #[cfg(feature = "std-fs")]
             marks_cut: false,
             #[cfg(feature = "std-fs")]
+            stopped_clean: true,
+            #[cfg(feature = "std-fs")]
             swept: Vec::new(),
             graph_saves: (GRAPH_SAVE_CHANGES, GRAPH_SAVE_GROWTH),
             worn_floor: GRAPH_WORN_FLOOR,
@@ -7427,6 +7442,21 @@ impl Database {
             self.durable = sink.durable();
         }
         *self.sink_mut() = sink;
+    }
+
+    /// Whether the file this database was loaded from ended with a close's
+    /// mark ([`REC_SYNCED`]) -- its last writer stopped with everything it
+    /// wrote durable: a server's shutdown ([`Self::close_log`]), a file's
+    /// close after an fsync -- or held no record. A server opening a file
+    /// that did not forks its history ([`Self::fork`]): under `--sync <ms>`
+    /// or `off`, and in the moment before an fsync under `always`, a write
+    /// is sent down the change streams before it is durable, and a power
+    /// loss that took it leaves the server numbering its next writes with
+    /// the changes the streams already had. True for a database no file was
+    /// loaded into.
+    #[cfg(feature = "std-fs")]
+    pub fn stopped_clean(&self) -> bool {
+        self.stopped_clean
     }
 
     /// What the open cut off the end of the file: a torn tail -- a record
@@ -8833,6 +8863,17 @@ impl Database {
             let ends_synced = whole == synced_to || whole == synced_before_spills;
             self.marks_cut = whole < bytes.len() && !ends_synced && sums_before(&bytes[..whole]);
         }
+        // Stopped clean where a close's mark ends what is kept, or nothing
+        // is: a writer that stopped any other way may have lost writes past
+        // its last fsync that its streams were sent (`Self::stopped_clean`).
+        // Dead spills after the mark leave it so: a block that never landed
+        // sent nothing. A close's mark a power cut tore is not taken for
+        // one: the next open forks a history it did not need, and nothing
+        // is lost by that.
+        #[cfg(feature = "std-fs")]
+        {
+            self.stopped_clean = whole == MAGIC.len() || whole == synced_to;
+        }
         // Where appends after the load claim the file durable to until an
         // fsync of their own covers more: the image's end at least, which
         // was synced before it was renamed into place, and no further than
@@ -9565,9 +9606,48 @@ impl Database {
     /// tenant a node had open, kept its 260 KB log after a clean stop.
     /// Called after the last sync and checkpoint. Writes after it go on,
     /// each sync then the file's own fsync: none begins a log again.
+    ///
+    /// It ends the file with a close's mark first, where everything it
+    /// wrote is durable, and syncs it, as a file's sink does as it is
+    /// dropped: the next open finds the run stopped clean
+    /// ([`Self::stopped_clean`]) and a server keeps its history. Synced,
+    /// where the drop's is not: a server's stop is the one way its file
+    /// says the run lost nothing, and a mark the disk dropped forks a
+    /// history at the next start that it did not need. After a storage
+    /// error, nothing: what the disk took is not known.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn close_log(&mut self) {
+        #[cfg(feature = "std-fs")]
+        if self.sync().is_ok() {
+            let mark = synced_mark();
+            let r = self.sink_mut().append(&mark);
+            if self.storage(r).is_ok() {
+                *self.appended.get_mut() += mark.len() as u64;
+                self.dirty = true;
+                let _ = self.sync();
+            }
+        }
         self.sink_mut().close_log();
+    }
+
+    /// The history written again and the file fsynced by its own fsync
+    /// ([`Sink::sync_direct`]): what a server opening a file that stopped
+    /// clean ([`Self::stopped_clean`]) appends before it takes a write, its
+    /// run going on. The file then ends with no close's mark while the
+    /// server writes it, so a power loss that takes every write it makes
+    /// leaves the next open a file that did not stop clean -- no mark after
+    /// this record -- rather than the last stop's mark, which would keep a
+    /// history whose changes the streams were sent past. Not a write: it
+    /// moves no counter, and no replica is sent it.
+    #[cfg(feature = "std-fs")]
+    pub fn note_run(&mut self) -> Result<()> {
+        self.refuse_if_failed()?;
+        let record = self.history.record();
+        let r = self.sink_mut().append(&record);
+        self.storage(r)?;
+        *self.appended.get_mut() += record.len() as u64;
+        let r = self.sink_mut().sync_direct();
+        self.storage(r)
     }
 
     /// Records a storage failure found outside the engine, a

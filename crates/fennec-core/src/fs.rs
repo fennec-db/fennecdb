@@ -1707,6 +1707,16 @@ impl Sink for FileSink {
         lock(&self.pending).is_empty()
     }
 
+    /// The pending appends written and the file fsynced as
+    /// [`Disk::sync_inherited`] fsyncs it: the log's generation, where none
+    /// began, begins at the next sync, which still fsyncs the file.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_direct(&mut self) -> Result<()> {
+        let mut disk = lock(&self.disk);
+        disk.write_pending(&self.pending)?;
+        disk.sync_inherited()
+    }
+
     fn sync_existing(&mut self) -> Result<()> {
         let mut disk = lock(&self.disk);
         disk.file.sync_data()?;
@@ -4737,6 +4747,99 @@ mod tests {
             "inherited bytes are fsynced once"
         );
         drop(sink);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server's run as its file says it (`Database::stopped_clean`): a
+    /// new file and one a server's stop closed (`Database::close_log`, the
+    /// process exiting with the database held) open stopped clean; a run's
+    /// note (`Database::note_run`) is on disk before any write of the run,
+    /// by the file's own fsync and with no sync log begun (kept here as
+    /// Linux keeps one), so a power loss that takes every write after it
+    /// -- the file cut back to the note -- opens not stopped clean, as a
+    /// write after the note a crash left does. Without the note the cut
+    /// file ended with the last stop's mark, and a server kept a history
+    /// whose changes its streams were sent past.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_stops_clean_only_by_its_close() {
+        use crate::query::{Expr, Statement};
+        use crate::value::Value;
+        let dir = std::env::temp_dir().join(format!(
+            "fennecdb-fs-run-{}-{:?}",
+            std::process::id(),
+            std::time::Instant::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("run.fennec");
+        let put = |a: &str| Statement::Put {
+            collection: "t".into(),
+            docs: vec![vec![("a".into(), Expr::Lit(Value::Text(a.into())))]],
+            docs_param: None,
+            insert: false,
+            if_absent: false,
+            else_set: None,
+            require: None,
+            pick: None,
+        };
+        let len = || std::fs::metadata(&path).unwrap().len();
+        // A server's stop: synced, marked, and the process gone.
+        let stop = |mut db: crate::engine::Database| {
+            db.close_log();
+            std::mem::forget(db);
+        };
+        let db = open(&path).unwrap();
+        assert!(db.stopped_clean(), "a new file holds nothing to lose");
+        stop(db);
+        let mut db = open(&path).unwrap();
+        let schema = crate::schema::Schema::new(
+            "t",
+            vec![crate::schema::Field::new("a", crate::value::DataType::Text)],
+        )
+        .unwrap();
+        db.execute(&Statement::CreateCollection {
+            schema,
+            if_not_exists: false,
+        })
+        .unwrap();
+        db.execute(&put("one")).unwrap();
+        stop(db);
+        assert!(
+            std::fs::read(&path)
+                .unwrap()
+                .ends_with(&crate::engine::synced_mark()),
+            "a server's stop leaves no close's mark"
+        );
+
+        keep_sync_log(true);
+        let mut db = open(&path).unwrap();
+        keep_sync_log(false);
+        assert!(db.stopped_clean(), "a server's stop read as unclean");
+        let fsyncs = || FSYNCS_HERE.with(|n| n.get());
+        let before = fsyncs();
+        db.note_run().unwrap();
+        assert_eq!(fsyncs(), before + 1, "the run's note is not on disk");
+        let log = crate::synclog::path_for(&resolved(&path));
+        assert!(!log.exists(), "the run's note began a sync log");
+        let noted = len();
+        db.execute(&put("two")).unwrap();
+        db.write_out().unwrap();
+        // Killed: the write after the note in the file, no drop.
+        std::mem::forget(db);
+        assert!(len() > noted);
+        let db = open_read_only(&path).unwrap();
+        assert!(!db.stopped_clean(), "a write after the run's note");
+        drop(db);
+        // A power loss took every write of the run: the note stands last.
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(noted).unwrap();
+        drop(f);
+        let db = open(&path).unwrap();
+        assert!(
+            !db.stopped_clean(),
+            "a run whose writes a power loss took all of opens as stopped clean"
+        );
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

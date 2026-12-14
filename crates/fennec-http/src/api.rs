@@ -1176,7 +1176,8 @@ pub struct Subscription {
     pub collection: String,
     pub filter: Option<Expr>,
     pub project: Option<Vec<String>>,
-    /// Absent: seed from scratch. Present: continue from this point.
+    /// Absent: seed from scratch. Present: continue from this point, where
+    /// the history the request names still holds it (`sse::resumes`).
     pub since: Option<u64>,
 }
 

@@ -14,9 +14,14 @@
 //! only from a position the primary's own history passed through
 //! ([`History::continues`]). Anything else gets a whole image instead.
 //!
-//! Crashes need none of this: a primary sends only writes that are on its
-//! disk, so a primary that comes back from one holds everything any replica
-//! was sent, and continues the history it was on.
+//! A replica needs none of this across a crash: a primary sends it only
+//! writes that are on its disk, so a primary that comes back from one holds
+//! everything any replica was sent. A change stream (`GET /<c>/changes`)
+//! is sent a write before its fsync, though, and a power loss can take
+//! changes a stream already had, the server numbering its next writes with
+//! them. So a server opening a file whose last writer did not stop clean
+//! forks here too, and a stream is resumed only on a history that still
+//! holds its cursor ([`History::holds`]).
 
 use crate::codec::{get_uvarint, put_uvarint};
 use crate::error::{Error, Result};
@@ -62,6 +67,23 @@ impl History {
             // The entry after one found among them, if there is one.
             #[allow(clippy::arithmetic_side_effects)]
             Some(k) => seq <= self.lineage.get(k + 1).map_or(now, |e| e.1),
+        }
+    }
+
+    /// Whether change `seq` of history `id` is a change this database
+    /// holds as it was -- `now` changes in --: what a stream resumed at
+    /// `seq` asks of the server that named it the history, through the
+    /// stream's seed. Unlike [`Self::continues`], the root here is this
+    /// database's own, up to the change its first history forked at: the
+    /// stream was the server's, which proves what the root's id cannot
+    /// across databases. A server opened again after a power loss that may
+    /// have taken what its streams were sent forks there, so a cursor past
+    /// the change it came back at is on no history it holds.
+    #[deny(clippy::arithmetic_side_effects)]
+    pub fn holds(&self, id: u64, seq: u64, now: u64) -> bool {
+        match id {
+            0 => seq <= self.lineage.first().map_or(now, |e| e.1.min(now)),
+            _ => self.continues(id, seq, now),
         }
     }
 
@@ -144,6 +166,31 @@ mod tests {
         assert!(!h.continues(9, 31, 30));
         // A history this one never had.
         assert!(!h.continues(8, 1, 30));
+    }
+
+    /// A stream's resume: the root is the server's own up to its first
+    /// fork, every history up to where it was left, and nothing past the
+    /// change the database stands at.
+    #[test]
+    fn a_stream_resumes_on_what_the_history_still_holds() {
+        let never = History::default();
+        assert!(never.holds(0, 30, 30));
+        assert!(!never.holds(0, 31, 30));
+        // The root until 10, then 7 -- an open after a power loss -- until
+        // 20, then 9.
+        let h = History {
+            lineage: vec![(7, 10), (9, 20)],
+            following: false,
+        };
+        assert!(h.holds(0, 10, 30));
+        assert!(!h.holds(0, 11, 30), "a root cursor past the first fork");
+        assert!(h.holds(7, 20, 30));
+        assert!(!h.holds(7, 21, 30), "past where 9 forked off 7");
+        assert!(h.holds(9, 30, 30));
+        assert!(!h.holds(9, 31, 30));
+        assert!(!h.holds(8, 1, 30), "a history this one never had");
+        // Come back below the root's fork, the root holds no more than now.
+        assert!(!h.holds(0, 6, 5));
     }
 
     #[test]

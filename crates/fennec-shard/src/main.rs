@@ -591,6 +591,9 @@ fn main() {
         replicating,
         replica_of.is_some(),
         promote,
+        // No run: only routers follow the directory, by replication, which
+        // ships what is on disk alone.
+        false,
     ) {
         fail(&e);
     }

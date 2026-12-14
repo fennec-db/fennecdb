@@ -1770,6 +1770,10 @@ fn main() {
             replicating || archive.is_some() || home.is_some(),
             replica_of.is_some(),
             promote,
+            // Its run: a history of its own where the file did not stop
+            // clean, so no change stream resumes past changes a power loss
+            // took (`replication::settle_run`).
+            true,
         ) {
             fennec_http::log!("{e}");
             exit::now(Code::Failed);

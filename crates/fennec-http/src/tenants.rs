@@ -1897,6 +1897,26 @@ impl Tenants {
         half_swapped_held(name, path, by)
     }
 
+    /// Tenant `name`'s run as it opens to take writes
+    /// ([`crate::replication::settle_run`]), the fork of a file that did
+    /// not stop clean said.
+    fn settle_run(
+        &self,
+        name: &str,
+        db: &mut Database,
+        replicating: bool,
+    ) -> fennec_core::error::Result<()> {
+        let forked = crate::replication::settle_run(db, replicating)?;
+        if let Some(id) = forked.filter(|_| !db.stopped_clean()) {
+            let what = format!("tenant {name}");
+            crate::log!(
+                "{}",
+                crate::replication::unclean_fork(&what, db.change_seq(), id)
+            );
+        }
+        Ok(())
+    }
+
     /// Removes `file`, the one an open of tenant `name` at `path` made and
     /// could not make durable, once its database was let go: under
     /// `<file>.lock` taken again, as a delete removes a file
@@ -2020,10 +2040,17 @@ impl Tenants {
                     .map_err(failed)?;
                 true
             }
-            (Some(_), false) => false,
-            (None, false) if self.repl.is_some() && history.lineage.is_empty() => {
-                db.fork(fresh_id())
-                    .and_then(|_| db.sync())
+            // A primary's run: a history of its own where the file did
+            // not stop clean, so no change stream resumes past changes a
+            // power loss took, or where a node with replicas is to ship it
+            // and it is on the root's (`replication::settle_run`).
+            (Some(_), false) => {
+                self.settle_run(name, &mut db, false).map_err(failed)?;
+                false
+            }
+            (None, false) => {
+                let replicating = self.repl.is_some();
+                self.settle_run(name, &mut db, replicating)
                     .map_err(failed)?;
                 false
             }
@@ -2034,7 +2061,6 @@ impl Tenants {
                 );
                 false
             }
-            (None, false) => false,
         };
         if let Some(setup) = &self.setup {
             setup(&mut db).map_err(|e| Refused(500, e.to_string()))?;
