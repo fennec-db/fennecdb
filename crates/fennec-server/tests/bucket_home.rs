@@ -582,20 +582,23 @@ fn past_a_handover_held_writes_and_streams_are_refused() {
 /// The holder cut off from the bucket: its writes are refused once its
 /// lease runs out, before a candidate may take the line -- 30 s after its
 /// last renewal against the candidate's 33 s after it first saw it -- and
-/// it answers no write after. The write in flight as the lease ends may
-/// have landed under it, the engine's fence asked as its block landed, and
-/// be answered past it: that one says its outcome is unknown, 500 with
-/// `"outcome": "unknown"` (`answered_at_home`) -- never 200, a write said
-/// made while another generation may take the line without it, nor 503,
-/// which says it was not made where it is in the file and reaches the line
-/// if a late renewal lands. It fails nothing: every answer after it is the
-/// fence's 503. CI met it once (`test (ubuntu-24.04-arm)`, 14 December
-/// 2026), the request starved between its landing and its answer, and the
-/// first version of this test, holding every answer after the first
-/// refusal to 503, failed on it. Mutation: the fence's end not held
-/// (writes answered past the lease). The in-flight write's answer is held
-/// by fennec-http's `a_bucket_homes_answers_are_asked_again`, since a run
-/// here meets it only where the lease's end falls between the two.
+/// it answers no write after. The write in flight as writes close -- at
+/// the lease's end, or at the lag bound where that comes first, the puts
+/// cut off too -- may have landed before, the engine's fence asked as its
+/// block landed, and be answered after: that one says its outcome is
+/// unknown, 500 with `"outcome": "unknown"` (`answered_at_home`), and is in
+/// the file -- never 200, a write said made while another generation may
+/// take the line without it, nor 503, which says it was not made where it
+/// is in the file and reaches the line if the bucket is reached again in
+/// time. It fails nothing: every answer after it is the fence's 503. CI
+/// met it once (`test (ubuntu-24.04-arm)`, 14 December 2026), the request
+/// starved between its landing and its answer, and the first version of
+/// this test, holding every answer after the first refusal to 503, failed
+/// on it.
+/// Mutation: the fence's end not held (writes answered past the lease).
+/// The in-flight write's answer is held by fennec-http's
+/// `a_bucket_homes_answers_are_asked_again`, since a run here meets it only
+/// where the fence's closing falls between the two.
 #[test]
 fn holder_cut_off_stops_writing() {
     let s = stand_in();
@@ -647,7 +650,11 @@ fn holder_cut_off_stops_writing() {
     let first = seen.iter().position(|x| x.1 != 200).unwrap();
     let after = match seen[first] {
         (id, 500, _, true) => {
-            eprintln!("write {id} landed under the lease and was answered past it");
+            eprintln!("write {id} landed before writes closed and was answered after");
+            assert!(Client::of(&a)
+                .ids(&[("Fennec-Read", "replica")])
+                .unwrap()
+                .contains(&id));
             first + 1
         }
         _ => first,
