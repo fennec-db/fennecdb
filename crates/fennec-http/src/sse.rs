@@ -44,9 +44,11 @@
 //! parts aside and lands the seed once the last came, so nothing reads a
 //! shape half seeded.
 //!
-//! Every part of a seed names the history its `seq` is of after it,
-//! `"history":"<term>-<id>"` as `Fennec-History` writes it, where that is
-//! not the root's. A client resuming with `since=<cursor>` names it back in
+//! The last part of a seed names the history its `seq` is of after its
+//! rows, `"history":"<term>-<id>"` as `Fennec-History` writes it, where that
+//! is not the root's: `{"seq":42,"rows":[...],"history":"2-..."}`. The head
+//! a client reads a part by and the end that says `more` are as they were.
+//! A client resuming with `since=<cursor>` names it back in
 //! `Fennec-History`, and is seeded again where the server no longer holds
 //! its cursor on it ([`resumes`]): a server back from a power loss at an
 //! older change forks its history there, its next writes numbered with
@@ -2199,9 +2201,9 @@ fn shown(
 struct Part {
     text: String,
     seq: u64,
-    /// The history `seq` is of, in every part where it is not the root's:
-    /// a client resumes the stream naming it (`Fennec-History`), and is
-    /// seeded again where the server no longer holds its cursor on it
+    /// The history `seq` is of, named by the last part where it is not the
+    /// root's: a client resumes the stream naming it (`Fennec-History`), and
+    /// is seeded again where the server no longer holds its cursor on it
     /// ([`resumes`]).
     history: Option<crate::http::Fork>,
     n: u64,
@@ -2226,11 +2228,6 @@ impl Part {
         self.text.clear();
         self.rows = 0;
         let _ = write!(self.text, "event: seed\ndata: {{\"seq\":{}", self.seq);
-        if let Some(h) = self.history {
-            self.text.push_str(",\"history\":\"");
-            crate::http::push_history(&mut self.text, h);
-            self.text.push('"');
-        }
         if self.n > 0 {
             let _ = write!(self.text, ",\"part\":{}", self.n);
         }
@@ -2251,11 +2248,18 @@ impl Part {
         self.text.len() >= SEED_PART
     }
 
-    /// The part sent: the last, or one with `more` after it.
+    /// The part sent: the last, the history after its rows, or one with
+    /// `more` after it. After the rows, the head a client reads a part's
+    /// `seq` and `part` from without its rows is as it was, and so is a
+    /// part's end that says `more`.
     fn send(&mut self, out: &mut impl Out, more: bool) -> std::io::Result<()> {
         self.text.push(']');
         if more {
             self.text.push_str(",\"more\":true");
+        } else if let Some(h) = self.history {
+            self.text.push_str(",\"history\":\"");
+            crate::http::push_history(&mut self.text, h);
+            self.text.push('"');
         }
         self.text.push_str("}\n\n");
         out.send(self.text.as_bytes())?;
@@ -2272,7 +2276,7 @@ impl Part {
 /// the parts it holds where a part without `part` comes: the seed begun
 /// again. `seq` is the change the rows are at, `adopted` the images the
 /// database had adopted then, `history` the history `seq` is of, which
-/// every part names after `seq` where it is not the root's; a pinned
+/// the last part names after its rows where it is not the root's; a pinned
 /// shape's last part waits for the lock to say the ring still reaches back
 /// to it and no image came.
 fn send_seed(
@@ -2817,9 +2821,8 @@ mod tests {
         };
         let seed = opened(None, &[]);
         assert!(
-            seed.starts_with(&format!(
-                "event: seed\ndata: {{\"seq\":{now},\"history\":\"{fork}\","
-            )),
+            seed.starts_with(&format!("event: seed\ndata: {{\"seq\":{now},\"rows\":["))
+                && seed.ends_with(&format!("],\"history\":\"{fork}\"}}\n\n")),
             "{seed}"
         );
         assert!(

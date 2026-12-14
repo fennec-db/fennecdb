@@ -172,7 +172,7 @@ class Run {
     const path = String(url).slice(URL_.length);
     const h = init.headers ?? {};
     if (h.accept === 'text/event-stream') {
-      this.streams.push({ path, auth: h.authorization ?? null });
+      this.streams.push({ path, auth: h.authorization ?? null, history: h['fennec-history'] ?? null });
       if (!this.up) return Promise.reject(new TypeError('connection refused'));
       if (this.streamStatus) {
         const { status, body, held } = this.streamStatus;
@@ -358,7 +358,7 @@ class Run {
       case 'seed':
       case 'change': {
         const data = { seq: st.seq ?? 0 };
-        for (const k of ['part', 'rows', 'puts', 'dels', 'schema', 'more']) if (k in st) data[k] = st[k];
+        for (const k of ['part', 'rows', 'puts', 'dels', 'schema', 'more', 'history']) if (k in st) data[k] = st[k];
         this.event(st.shape ?? 0, st.do, data);
         break;
       }

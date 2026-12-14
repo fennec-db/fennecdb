@@ -79,13 +79,18 @@ pub const SYNC_TEMPS: &str = "_sync_temps";
 /// The parts of a seed sent in parts, held aside until its last lands
 /// them in one block (`fennec_abi::sync`).
 pub const SYNC_SEED: &str = "_sync_seed";
+/// The history each shape's cursor is of, as its last seed named it: a
+/// stream resumed names it, and is seeded again where the server no longer
+/// holds the cursor on it (`fennec_abi::sync`). Written by a seed alone,
+/// never by a change, which a field of `_sync_shapes` would have cost.
+pub const SYNC_HISTORY: &str = "_sync_history";
 
 /// The collections the database's own code makes, writes and reads, named
 /// once here for every crate that keeps one. Every name starting with `_`
 /// is the database's ([`own`]), these and any added later, so a surface
 /// holding them out asks [`own`] and never this list: it is what the tests
 /// walk and the docs name, and a new one goes here beside its constant.
-pub const OWN: [&str; 9] = [
+pub const OWN: [&str; 10] = [
     MIGRATIONS,
     IDEMPOTENCY,
     CONSUMERS,
@@ -95,6 +100,7 @@ pub const OWN: [&str; 9] = [
     SYNC_QUEUE,
     SYNC_TEMPS,
     SYNC_SEED,
+    SYNC_HISTORY,
 ];
 
 /// A description read: the collections declared, and the migrations.
