@@ -113,10 +113,18 @@ fn writer(
     src: &Source,
     image: bool,
 ) -> LineWriter {
+    // `after` the head of the chain as the line now reads, as a holder
+    // names the head its claim's read found.
+    let after = read::View::read(line)
+        .unwrap()
+        .below(gen)
+        .head()
+        .unwrap_or(0);
     let start = Start {
         change,
         time,
         history: src.db.history().current(),
+        after,
     };
     let mut w = LineWriter::begin(Arc::clone(line), gen, start, src.db.history()).unwrap();
     if image {
@@ -343,6 +351,7 @@ fn holder_cut_off_stops_writing() {
             gen: 2,
             end: 0,
             time: 0,
+            after: 0,
             how: How::Silent
         }
     );
@@ -605,9 +614,10 @@ fn late_delete_finds_nothing_needed() {
 }
 
 /// The archive never lags past the bound: segment puts hung while slots
-/// land close the fence to writes a lag after the oldest write unput, and
-/// open it again as the put returns; reads stay answered under the lease.
-/// An image's upload, hung, holds no segment up.
+/// land close the fence to writes, and to a landed write's answer, a lag
+/// after the oldest write unput, and open it again as the put returns;
+/// reads stay answered under the lease. An image's upload, hung, holds no
+/// segment up.
 #[test]
 fn lag_closes_the_fence() {
     let m = MemObjects::new();
@@ -655,6 +665,7 @@ fn lag_closes_the_fence() {
         landed.elapsed()
     );
     assert!(fence.reads_open(), "reads under the lease");
+    assert!(!fence.answers_open(), "a write answered past the lag bound");
     cw.let_puts_go();
     let _w = putting.join().unwrap();
     let back = Instant::now();
@@ -698,12 +709,13 @@ fn start_is_the_lines_end() {
         gen: 2,
         end,
         time,
+        after,
         how,
     } = holding(&second)
     else {
         panic!("{:?}", second.status())
     };
-    assert_eq!((end, time, how), (src.at(), latest, How::Over));
+    assert_eq!((end, time, after, how), (src.at(), latest, 1, How::Over));
     let mut w2 = writer(&line, 2, end, time, &src, false);
     // The file went on past the line's end before it was archived: its
     // writes after the end, stamped by a clock behind the line's.
@@ -778,6 +790,7 @@ fn handed_over_takes_back() {
             gen: 2,
             end: 0,
             time: 0,
+            after: 0,
             how: How::TookBack
         }
     );
@@ -821,6 +834,7 @@ fn taken_slot_lets_any_claim() {
             gen: 2,
             end: 0,
             time: 0,
+            after: 0,
             how: How::Over
         }
     );
@@ -1237,5 +1251,101 @@ fn a_restore_goes_on_with_the_segments_put_since() {
         assert_eq!(db.collection("notes").unwrap().store.len(), 8, "{sealed}");
         drop(db);
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Guarantee 17, the review's case of #854's line: a `.start` that lands
+/// late cuts no range. Generation 1 holds from 0, its segment of the next
+/// three writes still on its way; 2 claims and reads the line's end before
+/// that segment, its `.start` on its way in turn; 1's segment lands; 3
+/// claims, reads past it and begins `after` the head it read, 1; then 2's
+/// `.start` lands. Along the chain 2 is off it, 1's range runs to where 3
+/// began, and a restore holds every change. Mutation: a range bounded by
+/// the next `.start` present, which cuts 1's at 2's and holds 1's segment
+/// in no range.
+#[test]
+fn a_late_start_is_off_the_chain() {
+    let m = MemObjects::new();
+    let (c1, c2, c3) = (m.client(), m.client(), m.client());
+    let _go = LetGo(vec![Arc::clone(&c1), Arc::clone(&c2)]);
+    let mut src = Source::new();
+    let line1 = line_of(Arc::clone(&c1), None);
+    let mut w1 = writer(&line1, 1, 0, 0, &src, false);
+    put(&mut w1, &mut src, "create collection notes (n int)", 1);
+    put_image(&mut w1, &src);
+    for n in 0..3 {
+        put(&mut w1, &mut src, &format!("put notes {{n: {n}}}"), 2);
+    }
+    // 1's next segment, held on its way.
+    let first = src.at() + 1;
+    let mut records = Vec::new();
+    for n in 3..6 {
+        records.extend(src.run(&format!("put notes {{n: {n}}}")));
+    }
+    c1.hold_puts("writes-");
+    let late_segment = std::thread::spawn(move || {
+        w1.segment(first, &[3, 3, 3], &records).unwrap();
+        w1
+    });
+    // 2 reads the end before it, and its `.start` is held in turn.
+    let line2 = line_of(Arc::clone(&c2), None);
+    let below2 = read::View::read(&line2).unwrap().below(2);
+    let (end2, time2) = read::line_end(&line2, &below2).unwrap();
+    assert_eq!(end2, first - 1);
+    c2.hold_puts("gen/");
+    let src2 = Source::new();
+    let history2 = src2.db.history().clone();
+    let late_start = std::thread::spawn(move || {
+        let start = Start {
+            change: end2,
+            time: time2,
+            history: history2.current(),
+            after: below2.head().unwrap_or(0),
+        };
+        LineWriter::begin(line2, 2, start, &history2).unwrap();
+    });
+    // 1's segment lands; 3 claims, reads past it and begins after 1.
+    c1.let_puts_go();
+    let w1 = late_segment.join().unwrap();
+    assert_eq!(w1.at(), src.at());
+    let line3 = line_of(c3, None);
+    let view3 = read::View::read(&line3).unwrap();
+    assert_eq!(view3.below(3).head(), Some(1), "2's start has not landed");
+    let (end3, time3) = read::line_end(&line3, &view3.below(3)).unwrap();
+    assert_eq!(end3, src.at());
+    let mut w3 = writer(&line3, 3, end3, time3, &src, false);
+    put(&mut w3, &mut src, "put notes {n: 6}", 4);
+    // Then 2's `.start` lands.
+    c2.let_puts_go();
+    late_start.join().unwrap();
+    let view = read::View::read(&line3).unwrap();
+    assert_eq!(view.head(), Some(3));
+    assert_eq!(view.range(1).unwrap(), Some((0, Some(end3))));
+    assert_eq!(view.range(2).unwrap(), None, "2 is off the chain");
+    assert_eq!(view.range(3).unwrap(), Some((end3, None)));
+    assert_eq!(view.chain().unwrap(), [3, 1]);
+    let (at, ns) = restored(&line3, Target::End, "late-start").unwrap();
+    assert_eq!((at, ns), (src.at(), (0..7).collect::<Vec<i64>>()));
+}
+
+/// An `after` naming a generation that holds no `.start`, or none below
+/// its own, is refused by name: a hostile bucket's chain is no loop.
+#[test]
+fn a_chain_out_of_shape_is_refused_by_name() {
+    for (after, why) in [(5, "not one below its own"), (2, "holds no .start")] {
+        let m = MemObjects::new();
+        let line = line_of(m.client(), None);
+        let src = Source::new();
+        writer(&line, 1, 0, 0, &src, false);
+        let start = Start {
+            change: 0,
+            time: 0,
+            history: 0,
+            after,
+        };
+        m.put_raw(&Name::Start(3).key(), &start.encode());
+        let e = read::View::read(&line).unwrap().range(1).unwrap_err();
+        assert!(e.to_string().contains(why), "{e}");
+        assert!(e.to_string().contains("gen/0000000003.start"), "{e}");
     }
 }

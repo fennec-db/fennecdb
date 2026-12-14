@@ -14,7 +14,11 @@
 //! image-<seq:020>-<time:013>.g<g:010>.fennec   an image, as a directory's
 //! writes-<first:020>.g<g:010>.log              a segment, put whole
 //! roll-<first:020>-<last:020>.g<g:010>.log     the segments first..last as one
+//! presence-<n:010>.g<g:010>                    a tenant's line's n-th note of the node's word
 //! ```
+//!
+//! A tenant's line under a node's root holds the same keys, and its notes
+//! (`presence-`): the root's own keys are `root`'s.
 //!
 //! A key from a listing is a bucket's bytes: a number is all digits, as
 //! wide as written, in its range, checked; the generation's suffix exact;
@@ -52,6 +56,8 @@ pub const IMAGES: &str = "image-";
 pub const SEGMENTS: &str = "writes-";
 pub const ROLLUPS: &str = "roll-";
 pub const HISTORIES: &str = "history.g";
+/// A tenant's line's notes of what the node said of it.
+pub const NOTES: &str = "presence-";
 
 /// The most a generation's number or a slot's may be: ten digits.
 pub const NUMBER_MOST: u64 = 9_999_999_999;
@@ -91,6 +97,12 @@ pub enum Name {
     Rollup {
         first: u64,
         last: u64,
+        gen: u64,
+    },
+    /// A tenant's line's `n`-th note (from 1), put by generation `gen` of
+    /// its root.
+    Presence {
+        n: u64,
         gen: u64,
     },
 }
@@ -137,6 +149,7 @@ impl Name {
             Name::Rollup { first, last, gen } => {
                 format!("{ROLLUPS}{first:020}-{last:020}.g{gen:010}.log")
             }
+            Name::Presence { n, gen } => format!("{NOTES}{n:010}.g{gen:010}"),
         }
     }
 
@@ -195,6 +208,11 @@ impl Name {
             let last = number(last, 20, u64::MAX).filter(|&l| l >= first)?;
             return Some(Name::Rollup { first, last, gen });
         }
+        if let Some(rest) = key.strip_prefix(NOTES) {
+            let (n, gen) = with_gen(rest, "")?;
+            let n = number(n, 10, NUMBER_MOST).filter(|&n| n >= 1)?;
+            return Some(Name::Presence { n, gen });
+        }
         None
     }
 
@@ -207,7 +225,8 @@ impl Name {
             | Name::History { gen, .. }
             | Name::Image { gen, .. }
             | Name::Segment { gen, .. }
-            | Name::Rollup { gen, .. } => Some(gen),
+            | Name::Rollup { gen, .. }
+            | Name::Presence { gen, .. } => Some(gen),
         }
     }
 
@@ -263,6 +282,11 @@ mod tests {
                 last: 5,
                 gen: 1,
             },
+            Name::Presence { n: 1, gen: 1 },
+            Name::Presence {
+                n: NUMBER_MOST,
+                gen: NUMBER_MOST,
+            },
         ];
         for n in names {
             assert_eq!(Name::parse(&n.key()), Some(n), "{}", n.key());
@@ -302,6 +326,11 @@ mod tests {
             "writes-00000000000000000001.g0000000000.log",
             "roll-00000000000000000009-00000000000000000008.g0000000001.log",
             "writes-0000000000000000001\u{0661}.g0000000001.log",
+            "presence-0000000000.g0000000001",
+            "presence-0000000001.g0000000000",
+            "presence-000000001.g0000000001",
+            "presence-0000000001",
+            "presence-0000000001.g0000000001.x",
             ".probe-0123",
             "",
         ] {
@@ -334,6 +363,9 @@ mod tests {
             }
             for n in [1, HISTORY_MOST] {
                 keys.push(Name::History { gen: g, n }.key());
+            }
+            for n in [1, NUMBER_MOST] {
+                keys.push(Name::Presence { n, gen: g }.key());
             }
             for seq in [0, u64::MAX] {
                 for time in [0, TIME_MOST] {

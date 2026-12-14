@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { D, WIN, assertClean, cmd, evalIn, lines, quit, sleep, startApp, step, until, waitFor, webviewBrowserSwitches, webviewWindows, log } from './lib.mjs';
+import { D, STUDIO_MS, WIN, assertClean, cmd, evalIn, lines, quit, sleep, startApp, step, until, waitFor, webviewBrowserSwitches, webviewWindows, log } from './lib.mjs';
 
 assertClean('before');
 
@@ -93,7 +93,8 @@ const KEY = `remote:${id}`;
 n = lines().length;
 cmd({ cmd: 'openconn', id });
 assert.equal((await waitFor((l, i) => i >= n && l.what === 'openconn-result' && l.id === id, 20000, 'opened')).ok, true);
-await waitFor((l, i) => i >= n && l.key === KEY && l.detail?.type === 'state' && l.detail.title === 'hostile', 30000, 'the page drawn');
+// A first load in a store of its own: on Windows a cold browser's (lib.mjs's STUDIO_MS).
+await waitFor((l, i) => i >= n && l.key === KEY && l.detail?.type === 'state' && l.detail.title === 'hostile', STUDIO_MS, 'the page drawn');
 
 // Windows: WebView2 runs with the same-origin policy off; the reads below wait for an Electrobun that lets it on.
 const unheld = WIN ? webviewBrowserSwitches() : [];

@@ -3668,10 +3668,35 @@ the next claim: none within 33 s, it claims `g + 1` itself at the end it
 put (`How::TookBack`); a next generation that began (`.start`) leaves it
 out for good, its file behind the line.
 
-*The reader.* A restore lists `gen/` and reads each `.start`; generation
-`g`'s writes are read after its start up to the start of the next
-generation that began, a generation that never began passed over
-(`read::View::range`). The newest image whose generation's range holds its
+*The reader.* A restore lists `gen/`; generation `g`'s writes are read
+after its start up to the start of the generation above it on the line's
+chain, a generation that never began passed over (`read::View::range`).
+Every `.start` names the generation at the head of the chain the read its
+holder made after its claim found (`after`, required: a `.start` without
+it is damage), and a reader follows the chain down from the newest
+`.start`; one off the chain is passed over with every object of its
+generation, and an `after` naming a generation that holds no `.start`, or
+none below its own, is refused by name. Without it a range ended at the
+next `.start` present, and one landing late cut it short: #854's line had
+that gap, the review of the node's root found it on `View::range` (14
+December 2026). Generation 5 holds from 100, its segment of 201..=300
+being resent as its lease lapses; 6 claims, reads 200, and its `.start` is
+resent in turn as 6 loses the line; 5's segment lands; 7 claims, finds no
+`.start` of 6, reads 300 and begins there; then 6's `.start` lands -- 5's
+range was `(100, 200]`, 6's `(200, 300]` holding nothing of 6's, and
+201..=300 in no range. Along the chain 7 says `after 5`, 6 is off it, and
+5's range runs to 300 (`tests/bucket_line.rs`'s
+`a_late_start_is_off_the_chain`, failing with a range bounded by the next
+`.start` present). A late `.start` always has nothing of its generation
+after it: `begin` waits for its answer before the first object, and that
+answer came after the next generation's read, its gate already shut; where
+it landed before that read, the next generation names it as the head. The
+records are fetched as a range asks for them, the chain from the head down
+(`View::start`, `end`), and a holder reads the line's end off the head's
+own range (`read::line_end`): a takeover reads a line in the same requests
+at one generation or eleven (`node_bucket.rs`'s
+`a_takeover_reads_each_line_once`), where fetching every `.start` and
+`.end` cost 26 to 31 at eleven against 6 to 11 at one. The newest image whose generation's range holds its
 change; the rollups lying wholly in their generation's range -- one
 crossing the next start was put by a holder passed over, its segments
 serving -- chained from the image's change, a rollup where one covers the
@@ -3860,6 +3885,174 @@ against the stand-in S3 server, `an_archiver_says_why_it_waits` a line R2
 lists out of byte order said at once by the archiver's wait; a backup's
 claim that waits out 1.1 leases on a failing store says the store's last
 error, not another writer's claim.
+error, not another writer's claim.
+
+### A node's tenants in a bucket
+
+**A node's tenants in a bucket are fenced by the root's one generation,
+each tenant's line a line alone** (`node_archive::bucket`,
+`bucket_line::root`). A fence a line (#854's) is two threads and 36
+requests a minute: at the 1 001 tenants a node archive is measured with,
+2 002 threads and $1 816 a month on S3 in fence requests alone, where the
+node's archive is one connection however many tenants. So one fence holds
+the node's root, `P/.node/` -- a line with no data, run by `fence.rs` as
+it stands through an `Objects` under that prefix (`root::Under`) -- and
+the archiver puts nothing in any line but while it sees that lease held.
+Every create and delete in a line, and each part of an upload in parts,
+asks first (`node_archive::bucket`'s `Gated`: the fence's status and
+`Fence::reads_open`, waited for a lease and a tenth while a renewal is
+late), not each op once: one op puts a tenant's `.start`, its history and
+a segment, and the gate asked before the first alone would send the
+others past the lease where the `.start` came back slowly
+(`a_lost_lease_puts_nothing_more`: the `.start` held across the next
+claim, nothing of its generation after it). A put the gate refuses shuts
+it for good, and so does the fence seeing the root lost: the stream is
+let go at the node's next message.
+
+*The layout.* Under the root's prefix: `.node/fennec-line` (`kind node`),
+the root's fence keys under `.node/`, `.node/lines/<t>.<n:06>` (tenant
+`t`'s `n`-th line, created once before its `fennec-line`: `tenant`,
+`made`, `gen`, `history`), `.node/ends/<g:010>` (the manifest of `g`'s
+clean stop), `.probe-…`; tenant `t`'s first line at `<t>/`, a later one --
+its copy restored to an earlier moment, or another tenant made under the
+name -- at `<t>.<n:06>/`, since a bucket renames nothing; in each a line's
+keys and `presence-<n:010>.g<g:010>`, the node's word `gone <ms>` or
+`back <ms>`, sealed naming the tenant. A tenant's line's `fennec-line`
+says `kind tenant`, its tenant and the root's id; its keys carry the
+root's generation numbers. No key under a root is a proper prefix of
+another: the root's keys begin with `.`, which no tenant's name can, a
+label holds no `/`, and every record ends in a number of a fixed width
+(`root::tests::no_root_key_is_a_proper_prefix_of_another`, R2's order
+against byte order over every form at its bounds, tenants named `gen`,
+`lines`, `ends`, `fennec-line`, `0`, `_`, `-` among them). The root's
+record could not be `P/fennec-line`: a tenant named `fennec-line` has
+`fennec-line/fennec-line`, which R2 lists before it.
+
+*A tenant's line is a line alone.* `fennec restore`, `verify` and `prune`
+of `s3://b/P/acme` read it as any line, its ranges its own `.start`s, its
+tenant its own `fennec-line`, the seal's binding its own id and tenant
+(`read::scratch_archive`): fennec-cli's
+`a_nodes_tenants_lines_read_alone_with_the_shell` does it on the stand-in,
+listing in R2's order, and on a real store under `tools/s3_compat.py`.
+
+*One kind of writer a line, decided before anything is created.*
+`Line::open_or_make` looks for the other kind's record first -- a
+database's line beside a root, `.node/fennec-line`; a root beside a line,
+`fennec-line`; a tenant's line whose label is another root's prefix,
+`<label>/.node/fennec-line` -- and creates nothing where it is there; a
+line of another kind is refused (a server never takes a tenant's line as
+its home; the archiver passes over a tenant whose prefix holds a server's
+line, the rest going on); a record made just now looks again. Two that
+truly race each see the other at the second look; both records stay
+(fennec deletes no `fennec-line`) and both kinds refuse the prefix at
+every start, saying which key to remove by hand. A hundred rounds of the
+two released by a barrier never both write (`a_root_and_a_line_never_share_a_prefix`).
+
+*Starts, lazily, along the chain.* A tenant's `.start` of generation `g`
+is put just before `g`'s first data object in its line, at the end `g`
+read for it after its claim -- the place its body asks the node from --
+`after` the head that read found; a tenant `g` never writes to gets
+nothing, so a line's records grow with the generations that wrote to it,
+not with the archiver's restarts. Its `.end` is put at a clean stop for
+every line `g` began, never at a tenant's `G` (a tenant gone and back in
+one generation goes on in its line).
+
+*The settle pass.* An ended generation's puts may still land: each was
+sent while its lease held, and the client sends again until its patience
+(120 s) is spent, each try within 10 s. At `root::SETTLED`, 160 s after
+its claim -- 30 s more, for a store applying what it received -- the
+holder lists every line's `gen/` and `presence-` once (2 LISTs a line,
+**measured**) and answers what landed: a `.start` of an ended generation in
+a line it has not begun, by beginning it (its `.start` after the head it
+read takes the late one off the chain:
+`a_late_start_in_an_idle_line_is_settled`); a last note standing that
+disagrees with what the stream said of the tenant since its hello, by a
+note saying it (`a_late_gone_is_answered`, `a_late_back_is_answered`) --
+once the stream has said anything of the tenant: one not yet made by
+`SETTLED`, the node unreachable, or one that has not come to the tenant,
+owes the tenant its notes until it does
+(`a_late_gone_is_answered_once_the_stream_comes`). A
+reader takes the notes in number order, passing over a note of generation
+`g` placed after a later generation's (`root::standing`). A line record
+landing late names a line that never began -- no `began` -- which every
+reader and holder passes over: a tenant's current line is the
+highest-numbered that began (`a_late_line_record_is_passed_over`).
+
+*Where a line is idle the guarantee is weaker, and safe for an archiver.*
+`g`'s range there stays open, so a late data object of `g` landing after
+`g + 1`'s read is read, chained after the line's end; what an archiver
+puts is the node's own writes on a history the hello checked, so it
+continues the line, and the next generation that writes there bounds it
+(`an_idle_tenants_late_put_continues_its_line`). A server's line keeps
+the strict rule, and a tenant's line is never a server's home.
+
+*The takeover and the session.* Holding `g`, the archiver lists
+`.node/lines/`; after a clean stop it reads every line's place off the
+manifest of the generation before, one GET, and opens no line until it
+writes there; after a crash it reads each line, 32 at a time: **measured**
+12 requests a line at 1, 100 and 1 001 tenants (its `began`,
+`fennec-line`, `gen/`, the head's `.start`, the head's images, rollups and
+segments and the last segment, its history, its notes, whether it holds an
+image), 13 where the line holds a note (the last standing read). It aborts the root's earlier uploads in one listing, puts the
+root's `.start`, and asks the node from every place in one body, as the
+directory's session does. `H` is judged by `Took::judge`, the judgement
+`hello_with` and the bucket share; an image on the stream waits in a
+scratch file for its put, the files held to 4 GiB (`SCRATCH_MOST`) --
+an image larger taken alone -- and the session reads nothing more while
+they are past it (`the_image_scratch_is_held_to_its_budget`). The files
+are in a directory the generation makes new in `$TMPDIR`, named for the
+root and locked while it lives; a generation's start removes the root's
+others there whose lock no archiver holds, so what one killed with images
+waiting left goes at the next start, and a live one's stays
+(`a_killed_archivers_scratch_goes_at_the_next_start`) -- a name made new
+rather than one fixed, which another user could make first in a
+temporary directory every user writes. A tenant whose record does not
+take or whose prefix holds another root's or kind's line is passed over,
+the others going on, until the stream is made again; then it is taken
+again, the node asked from what its line holds, as the directory's
+session reads every archive at each stream
+(`a_tenant_passed_over_is_taken_again_with_the_next_stream`). Each
+tenant's writes go out as a segment every `put_every` through 32 workers,
+a tenant at most one put out at a time (`one_tenants_slow_put_holds_up_no_other`);
+the writes received and not put are held to 256 MiB, and the writers'
+spills to 64 MiB across tenants, the largest rolled up early
+(`the_spill_is_held_to_its_budget`). Stopped, every tenant's writes are
+put, every put returns, each begun line's `.end` goes, then the manifest,
+then the root's `.end` (`the_roots_end_follows_every_put`). The threads
+are the fence's two, the stream, the images beside, a ticker and the 32
+workers at any count (`threads_do_not_grow_with_tenants`). The node's
+writes have no fence -- it answers them whatever the archiver does -- so
+every 10 s the log says the writes taken and the lag, the age by the
+node's clock of the oldest write taken and not yet in the bucket, put out
+or waiting (`the_lag_is_said`): an operator's measure of the archive's
+recovery point.
+
+*The node it follows.* The root binds no node: a standby started with
+another node's address follows that one, and a tenant of the other node's
+name diverges into a new line where its copy is behind the line's end --
+ahead of it, its image continues the line, as a directory's would. So each
+claim's host label is the archiver's host, `+` and the node's host and
+port (`host_with_node`, no field more), and a holder whose predecessor's
+claim names another node says so as it takes the root, one GET of that
+claim (`a_holder_says_when_its_node_differs`).
+
+*Costs, measured* (`MemObjects` counting each call, 14 December 2026): an
+idle root renews at 5.55 to 5.65 requests a renewal -- 33 to 34 a minute at
+the server's timings, a lone fence's -- at 1, 100 and 1 001 tenants alike,
+and no tenant's line is read; a takeover after a crash reads 12 requests a
+line, 13 with a note, after a clean stop none, and the predecessor's claim
+once; the settle pass is 2 LISTs a line. A busy
+tenant costs what any archive's segments cost, **estimated** at $13.01 a
+month on S3 at one segment a second, the server's own line's figure.
+
+*Rejected.* A fence a line with a lease of minutes still grows with
+tenants and leaves every tenant unarchived for minutes after a crash; a
+sync tool copying a directory has no single writer; one object a round
+across tenants is a later optimization, which (b)'s keys leave room for;
+reading each line's ranges off the root's `.start`s alone would make no
+tenant's line readable without its root. Naming a later line by its
+history, as a directory does, would give no order without reading every
+line's records: a number is the order, from one listing.
 
 ### R2, measured
 

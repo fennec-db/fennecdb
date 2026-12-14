@@ -16,6 +16,7 @@ use super::names::{self, Name};
 use super::read::View;
 use super::Line;
 use fennec_http::objects::Objects;
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -77,8 +78,14 @@ pub fn prune(line: &Line, keep_ms: u64, now_ms: u64) -> io::Result<Pruned> {
     let mut pruned = Pruned::default();
     let mut gone: Vec<String> = Vec::new();
 
+    // Each generation's range, read once down the chain.
+    let mut ranges: BTreeMap<u64, Option<(u64, Option<u64>)>> = BTreeMap::new();
+    for &g in view.gens.keys() {
+        ranges.insert(g, view.range(g)?);
+    }
+    let range = |g: u64| ranges.get(&g).copied().flatten();
     let images = keys(o, names::IMAGES)?;
-    let usable = |n: &Name| matches!(*n, Name::Image { seq, gen, .. } if view.range(gen).is_some_and(|(from, until)| seq >= from && until.is_none_or(|u| seq <= u)));
+    let usable = |n: &Name| matches!(*n, Name::Image { seq, gen, .. } if range(gen).is_some_and(|(from, until)| seq >= from && until.is_none_or(|u| seq <= u)));
     let at = |n: &Name| match *n {
         Name::Image { seq, time, .. } => (seq, time),
         _ => (0, 0),
@@ -120,7 +127,7 @@ pub fn prune(line: &Line, keep_ms: u64, now_ms: u64) -> io::Result<Pruned> {
             .into_iter()
             .filter_map(|(n, k)| match n {
                 Name::Segment { first, gen } => {
-                    let read = view.range(gen).is_some_and(|(from, until)| {
+                    let read = range(gen).is_some_and(|(from, until)| {
                         first > from && until.is_none_or(|u| first <= u)
                     });
                     Some((first, read, k))
@@ -147,16 +154,14 @@ pub fn prune(line: &Line, keep_ms: u64, now_ms: u64) -> io::Result<Pruned> {
         // A generation's want, end and histories, once its range ends
         // before the image kept and the image is a later one's.
         for (&g, gen) in &view.gens {
-            let ends_before = view
-                .range(g)
-                .is_some_and(|(_, until)| until.is_some_and(|u| u <= seq));
-            let unbegun = gen.start.is_none() && g < base_gen;
+            let ends_before = range(g).is_some_and(|(_, until)| until.is_some_and(|u| u <= seq));
+            let unbegun = !gen.started && g < base_gen;
             if g < base_gen && (ends_before || unbegun) {
                 if gen.wanted {
                     gone.push(Name::Want(g).key());
                     pruned.records += 1;
                 }
-                if gen.end.is_some() {
+                if gen.ended {
                     gone.push(Name::End(g).key());
                     pruned.records += 1;
                 }
