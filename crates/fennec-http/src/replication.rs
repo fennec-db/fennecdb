@@ -141,7 +141,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// simulation's, which reads the one its scheduler handed the thread
 /// (`time::sim`): every value it gives is a stamp or a lag, data a run's
 /// trace and disks hold, never a judgement of the kind a cfg alone may
-/// move.
+/// move. Measured, it costs a write 5 instructions more in `Feed::push`
+/// -- both readings and a select, clamped at 0, where the system's read
+/// there took a branch on the epoch: the gate's `repl-land` +5 an op of
+/// 251 476 -- and the release server 64 bytes of text.
 fn now_ms() -> u64 {
     fennec_core::time::now_ms().map_or(0, |ms| u64::try_from(ms).unwrap_or(0))
 }
