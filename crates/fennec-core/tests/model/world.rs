@@ -6,7 +6,6 @@ use super::draw::*;
 use super::model::*;
 use fennec_core::prelude::{Database, Response, Sink, Statement, Value};
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
 use std::sync::{Arc, Mutex};
 
@@ -881,25 +880,6 @@ pub(crate) fn near_held(
         last = s;
     }
     Ok(())
-}
-
-pub(crate) fn create(coll: &Coll) -> String {
-    let mut s = format!("create collection {} (", coll.name);
-    for (i, f) in coll.fields.iter().enumerate() {
-        if i > 0 {
-            s.push_str(", ");
-        }
-        let _ = write!(s, "{} {}{}", f.name, f.ty.word(), f.ix.word());
-        if f.ix == Ix::Ttl {
-            let _ = write!(s, " @ttl({}s)", coll.ttl.expect("a ttl") / 1000);
-        }
-    }
-    for k in &coll.composites {
-        let kind = if k.unique { "unique" } else { "sorted" };
-        let _ = write!(s, ", @{kind}({})", k.keys.join(", "));
-    }
-    s.push(')');
-    s
 }
 
 pub(crate) fn held(
