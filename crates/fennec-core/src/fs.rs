@@ -97,6 +97,14 @@ pub struct FileSink {
 /// [`FileSink::marks_past`] where no database loaded the sink.
 const NO_MARKS: u64 = u64::MAX;
 
+/// [`FileSink::marks_past`] where the open wrote the history it forked
+/// (`Database::fork_if_unclean`), which a database taking the sink keeps:
+/// a close then marks the file once an fsync covered everything, though
+/// nothing was written after the fork. Left at the file's end, a tool that
+/// opened and closed it left the fork last, and every writing open after
+/// forked again, until something wrote and closed it.
+const MARK_AT_CLOSE: u64 = 0;
+
 /// What a [`FileSink`] holds that its file does not yet: the bytes
 /// appended, and before them the records handed over whole
 /// ([`Sink::append_deferred`]), each written from where its record
@@ -1291,7 +1299,14 @@ impl FileSink {
     /// 3. The cut after the mark (`set_len`), the length's alone where the
     ///    file is unmarked: a file of no sums, or one a whole mark already
     ///    ends the records of.
-    pub fn cut(&mut self, len: usize, marked: bool) -> Result<u64> {
+    ///
+    /// `then`, a record kept after the mark -- the history an open forks
+    /// where the file did not stop clean (`Database::fork_if_unclean`) --
+    /// goes in the mark's write, between the mark and the head past the
+    /// end: on the disk before the mark's kind byte is, so no state a power
+    /// cut leaves ends with the mark alone, which reads as a clean stop.
+    /// Unmarked, it is written after the cut, and synced.
+    pub fn cut(&mut self, len: usize, marked: bool, then: &[u8]) -> Result<u64> {
         // Out of the mapping first, which then covers no byte past the
         // file's end: a page wholly past it is the process's end to read
         // (`SIGBUS`), and the appends after the cut land in those bytes, in
@@ -1308,8 +1323,9 @@ impl FileSink {
         let end = match marked {
             false => at,
             true => {
-                // The mark, then the head past the end.
+                // The mark, what is kept after it, then the head past the end.
                 let mut head = crate::engine::synced_mark();
+                head.extend_from_slice(then);
                 let end = at + head.len() as u64;
                 head.extend_from_slice(&crate::engine::CUT_SHORT);
                 if at / SECTOR == (at + head.len() as u64 - 1) / SECTOR {
@@ -1327,7 +1343,20 @@ impl FileSink {
         };
         cut_file(&disk.file, end)?;
         synced_step(&disk.file)?;
+        // Unmarked, the file ends with no mark a clean stop is read by:
+        // what is kept goes after the cut.
+        let end = match marked || then.is_empty() {
+            true => end,
+            false => {
+                written_step(&disk.file, end, then)?;
+                synced_step(&disk.file)?;
+                end + then.len() as u64
+            }
+        };
         disk.file.seek(SeekFrom::End(0))?;
+        if !then.is_empty() {
+            self.marks_past = MARK_AT_CLOSE;
+        }
         // The file's fsync, what the earlier process left among it.
         disk.inherited = false;
         disk.end = end;
@@ -1336,6 +1365,19 @@ impl FileSink {
         #[cfg(unix)]
         disk.tail.reset(end);
         Ok(end)
+    }
+}
+
+impl FileSink {
+    /// `record` appended and the file fsynced by its own fsync, before a
+    /// database takes the sink: the history an open forks where a file it
+    /// cut nothing off did not stop clean (`Database::fork_if_unclean`).
+    /// Where the file then ends, every byte before it durable.
+    fn kept(&mut self, record: &[u8]) -> Result<u64> {
+        self.append(record)?;
+        self.sync_direct()?;
+        self.marks_past = MARK_AT_CLOSE;
+        Ok(lock(&self.disk).end)
     }
 }
 
@@ -1493,7 +1535,9 @@ impl Sink for FileSink {
     fn set_durable(&mut self, at: u64) {
         self.durable.fetch_max(at, Ordering::AcqRel);
         let end = lock(&self.disk).end;
-        self.marks_past = self.durable.load(Ordering::Acquire).max(end);
+        if self.marks_past != MARK_AT_CLOSE {
+            self.marks_past = self.durable.load(Ordering::Acquire).max(end);
+        }
     }
     /// Pending until the durability runs, however large: written here, a
     /// kept graph's record waited out any fsync under way as well. The
@@ -3299,9 +3343,12 @@ fn open_in_memory_into(
     // now, which the bytes the database counts as its file's must include.
     if existing.len() >= MAGIC.len() {
         let whole = db.load(&existing)?;
+        let forked = db.fork_if_unclean();
         if whole < existing.len() {
-            let end = sink.cut(whole, db.marks_cut())?;
+            let end = sink.cut(whole, db.marks_cut(), forked.as_deref().unwrap_or_default())?;
             db.cut_to(end);
+        } else if let Some(record) = &forked {
+            db.cut_to(sink.kept(record)?);
         }
     }
     let at = sink.path().to_path_buf();
@@ -3349,15 +3396,26 @@ fn open_mapped_into(
     #[cfg(windows)]
     let deferred = db.defer_links;
     let whole = db.load_mapped(mapping)?;
+    // The open after Windows's cut finds the fork the cut kept, which is
+    // this open's (`windows::cut_and_open`).
+    #[cfg(windows)]
+    let forked = match windows::cutting() {
+        true => None,
+        false => db.fork_if_unclean(),
+    };
+    #[cfg(not(windows))]
+    let forked = db.fork_if_unclean();
     #[cfg(windows)]
     if whole < len {
-        return windows::cut_and_open(db, deferred, sink, whole, wrap);
+        return windows::cut_and_open(db, deferred, sink, whole, forked, wrap);
     }
     if whole < len {
         // The pages past the cut stay mapped, past what the mapping covers
         // ([`FileSink::cut`]): no record points there.
-        let end = sink.cut(whole, db.marks_cut())?;
+        let end = sink.cut(whole, db.marks_cut(), forked.as_deref().unwrap_or_default())?;
         db.cut_to(end);
+    } else if let Some(record) = &forked {
+        db.cut_to(sink.kept(record)?);
     }
     let at = sink.path().to_path_buf();
     let sink = wrap(Box::new(sink))?;
@@ -3739,7 +3797,7 @@ mod tests {
         let mapping = Arc::new(Mapping::with_room(&lock(&sink.disk).file, len).unwrap());
         sink.mapping = Some(mapping.clone());
         let mark = crate::engine::synced_mark();
-        assert_eq!(sink.cut(100, true).unwrap(), 100 + mark.len() as u64);
+        assert_eq!(sink.cut(100, true, &[]).unwrap(), 100 + mark.len() as u64);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 108);
         assert_eq!(std::fs::read(&path).unwrap()[100..], mark[..]);
         assert_eq!((*mapping).as_ref().len(), 100);
@@ -3801,7 +3859,7 @@ mod tests {
             // which a marked cut would put the end back at.
             std::fs::write(&path, [&[7u8; 300][..], &[9u8; 23]].concat()).unwrap();
             let (mut sink, _) = FileSink::open(&path).unwrap();
-            sink.cut(300, marked).unwrap();
+            sink.cut(300, marked, &[]).unwrap();
             noted(&mut sink, b"after the cut", false, "a cut");
             noted(&mut sink, b"handed over", true, "a record handed over");
             // An image no longer than what was appended, some of it still
@@ -3898,9 +3956,15 @@ mod tests {
     /// spill, the crafted record) or refusing the open; and the length cut
     /// after a close's mark kept with the mark lost, the flipped row and
     /// the four after it cut.
+    ///
+    /// The history an open forks where the file did not stop clean, which
+    /// the cut keeps in its mark's write, is left out here, each way's open
+    /// then writing the same bytes: its every state is held by
+    /// `a_file_that_did_not_stop_clean_forks_at_the_first_open_that_writes_it`.
     #[cfg(all(unix, target_pointer_width = "64"))]
     #[test]
     fn a_cut_a_power_cut_stops_at_any_step_opens_as_the_cutting_open_read_it() {
+        crate::engine::NO_OPEN_FORK.with(|n| n.set(true));
         use crate::query::{Expr, Statement};
         use crate::schema::{Field, Schema};
         use crate::value::{DataType, Value};
@@ -4332,6 +4396,7 @@ mod tests {
         // every file a power cut during its cut may leave, opened every way:
         // the failures, the refusals, and where it cut by which steps.
         let check = |n: usize, name: &str, torn: &[u8], lost: &Range<usize>| {
+            crate::engine::NO_OPEN_FORK.with(|n| n.set(true));
             let path = dir.join(format!("stopped-{n}.fennec"));
             let mut cutting = None;
             for way in ways {
@@ -4555,12 +4620,18 @@ mod tests {
             "the reader cut"
         );
         // A server's open after the crash, under the reader: the file cut,
-        // and its close's mark after the cut (`FileSink::cut`).
-        drop(open(&path).unwrap());
+        // and its close's mark after the cut (`FileSink::cut`), the history
+        // the open forked after the mark.
+        let db = open(&path).unwrap();
+        let cut = db.cut_on_open().expect("the open cut nothing").at;
+        let forked = db.history().record();
+        drop(db);
         let mark = crate::engine::synced_mark();
         let file = std::fs::read(&path).unwrap();
-        assert!(file.ends_with(&mark), "the cut unmarked");
-        let cut = (file.len() - mark.len()) as u64;
+        assert!(
+            file[cut as usize..].starts_with(&[&mark[..], &forked[..]].concat()),
+            "the cut unmarked"
+        );
         assert!(cut < torn, "the open cut nothing: {cut} of {torn}");
         let t = reader.collection("t").unwrap();
         let base = t
@@ -4886,6 +4957,185 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A file that did not stop clean keeps that said once anything opens
+    /// it to write: the open forks its history at the change the file came
+    /// back at, before anything it writes (`Database::fork_if_unclean`).
+    /// Before, a server's start that cut a torn tail and stopped before it
+    /// settled its run -- an address not yet bound, `exit::now` -- or a
+    /// tool opening the file and closing it, or writing and closing it,
+    /// ended the file with a close's mark, the next start read a clean stop
+    /// and kept the history, and a stream resumed past the lost changes was
+    /// answered from the ring, never told of the new ones under the same
+    /// numbers (F3). Forked where the file came back, not after a tool's
+    /// writes: those numbered changes a stream may have had. And inside the
+    /// cut, after its mark: no state a power cut leaves of it ends with the
+    /// mark alone on the old history.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_did_not_stop_clean_forks_at_the_first_open_that_writes_it() {
+        use crate::query::{Expr, Statement};
+        use crate::value::Value;
+        let dir = std::env::temp_dir().join(format!(
+            "fennecdb-fs-unclean-{}-{:?}",
+            std::process::id(),
+            std::time::Instant::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unclean.fennec");
+        let put = |a: &str| Statement::Put {
+            collection: "t".into(),
+            docs: vec![vec![("a".into(), Expr::Lit(Value::Text(a.into())))]],
+            docs_param: None,
+            insert: false,
+            if_absent: false,
+            else_set: None,
+            require: None,
+            pick: None,
+        };
+        let len = || std::fs::metadata(&path).unwrap().len();
+        // A run whose last write a power loss takes, after a clean stop:
+        // where the file came back, and the file as the run left it.
+        let mut db = open(&path).unwrap();
+        let schema = crate::schema::Schema::new(
+            "t",
+            vec![crate::schema::Field::new("a", crate::value::DataType::Text)],
+        )
+        .unwrap();
+        db.execute(&Statement::CreateCollection {
+            schema,
+            if_not_exists: false,
+        })
+        .unwrap();
+        db.execute(&put("one")).unwrap();
+        db.close_log();
+        std::mem::forget(db);
+        let mut db = open(&path).unwrap();
+        db.note_run().unwrap();
+        db.execute(&put("two")).unwrap();
+        db.write_out().unwrap();
+        let (back, kept) = (db.change_seq(), len());
+        db.execute(&put("three")).unwrap();
+        db.write_out().unwrap();
+        std::mem::forget(db);
+        let ran = std::fs::read(&path).unwrap();
+        // The lost record torn, three bytes short, or gone.
+        let torn = ran[..ran.len() - 3].to_vec();
+        let lost = ran[..kept as usize].to_vec();
+        // The history the file holds now, and whether a stream at a change
+        // the power loss took, on the history it was sent, resumes on it.
+        let looked = || {
+            let db = open_read_only(&path).unwrap();
+            let h = db.history().clone();
+            let resumed = h.holds(0, back + 1, db.change_seq() + 3);
+            (h, resumed)
+        };
+        type Opener = fn(&Path);
+        let ways: [(&str, &[u8], Opener); 5] = [
+            (
+                "a start killed after its cut, before it served",
+                &torn[..],
+                |p| {
+                    let db = open_serving(p, true, Box::new(Ok)).unwrap();
+                    assert!(db.cut_on_open().is_some(), "the torn tail was not cut");
+                    std::mem::forget(db);
+                },
+            ),
+            ("a tool's open and close over a torn tail", &torn[..], |p| {
+                drop(open(p).unwrap())
+            }),
+            (
+                "a tool's open and close in memory over a torn tail",
+                &torn[..],
+                |p| drop(open_in_memory(p).unwrap()),
+            ),
+            (
+                "a tool's write and close over a lost tail",
+                &lost[..],
+                |p| {
+                    let mut db = open(p).unwrap();
+                    db.execute(&Statement::Put {
+                        collection: "t".into(),
+                        docs: vec![vec![("a".into(), Expr::Lit(Value::Text("tool".into())))]],
+                        docs_param: None,
+                        insert: false,
+                        if_absent: false,
+                        else_set: None,
+                        require: None,
+                        pick: None,
+                    })
+                    .unwrap();
+                    db.sync().unwrap();
+                    drop(db);
+                },
+            ),
+            ("a tool's open and close over a lost tail", &lost[..], |p| {
+                drop(open(p).unwrap())
+            }),
+        ];
+        for (what, file, opener) in ways {
+            std::fs::write(&path, file).unwrap();
+            let (before, resumed) = looked();
+            assert!(before.lineage.is_empty() && resumed, "{what}: the setup");
+            opener(&path);
+            let (after, resumed) = looked();
+            assert!(
+                !resumed,
+                "{what}: a stream past the change the file came back at resumes: {after:?}"
+            );
+            assert_eq!(
+                after.lineage.first().map(|e| e.1),
+                Some(back),
+                "{what}: not forked where the file came back"
+            );
+            // The next writing open, a server's, finds the fork it made.
+            let db = open(&path).unwrap();
+            assert_eq!(db.history_found().lineage.first().map(|e| e.1), Some(back));
+            drop(db);
+        }
+        // The open says the fork it made, and the history as the file had it.
+        std::fs::write(&path, &lost).unwrap();
+        let db = open(&path).unwrap();
+        assert!(!db.stopped_clean());
+        let id = db.forked_on_open().expect("the open forked nothing");
+        assert_eq!(db.history().lineage, vec![(id, back)]);
+        assert!(db.history_found().lineage.is_empty());
+        drop(db);
+
+        // Every state a power cut leaves of the cut, its writes whole, read
+        // as torn still or as forked: none ends with the mark alone, read as
+        // a clean stop on the history the streams were sent.
+        std::fs::write(&path, &torn).unwrap();
+        CUT_STEPS.with(|s| s.borrow_mut().clear());
+        drop(open(&path).unwrap());
+        let steps = CUT_STEPS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert!(
+            steps.iter().any(|s| matches!(s, CutStep::Write(..))),
+            "{steps:?}"
+        );
+        let mut state = torn.clone();
+        for (k, step) in steps.iter().enumerate() {
+            match step {
+                CutStep::Sync => {}
+                CutStep::SetLen(n) => state.resize(*n as usize, 0),
+                CutStep::Write(at, b) => {
+                    let at = *at as usize;
+                    if state.len() < at + b.len() {
+                        state.resize(at + b.len(), 0);
+                    }
+                    state[at..at + b.len()].copy_from_slice(b);
+                }
+            }
+            std::fs::write(&path, &state).unwrap();
+            let db = open_read_only(&path).unwrap();
+            assert!(
+                !(db.stopped_clean() && db.history().lineage.is_empty()),
+                "after step {k} of {steps:?}, the file reads as a clean stop on its old history"
+            );
+            drop(db);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// As a server opens its file (`open_serving`) after a process that
     /// landed a write and was killed before its fsync: the write is in the
     /// file, in the page cache alone for all anyone knows. The first
@@ -4904,8 +5154,10 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("killed.fennec");
+        // A replica's: a file that did not stop clean, and its open forks
+        // nothing to fsync it by (`Database::fork_if_unclean`).
         let mut earlier = open(&path).unwrap();
-        earlier.fork(7).unwrap();
+        earlier.follow(vec![(7, 0)]).unwrap();
         earlier.write_out().unwrap();
         // Killed: nothing of its own runs after the write, no drop.
         std::mem::forget(earlier);

@@ -480,7 +480,7 @@ fn a_record_whose_end_the_disk_lost_is_cut() {
                 let mut db = open(&path).unwrap_or_else(|e| panic!("{what}, {way}: {e}"));
                 assert_eq!(ids(&mut db, "t"), vec![1], "{what}, {way}");
                 assert_eq!(
-                    std::fs::read(&path).unwrap(),
+                    crate::unforked(std::fs::read(&path).unwrap(), &cut_to(&good[..big])),
                     cut_to(&good[..big]),
                     "{what}, {way}: cut where the record began"
                 );
@@ -782,7 +782,7 @@ fn a_page_lost_across_heads_past_the_durable_point_is_cut() {
                     "{what}, {way}"
                 );
                 assert_eq!(
-                    std::fs::read(&path).unwrap(),
+                    crate::unforked(std::fs::read(&path).unwrap(), &cut_to(&good[..at])),
                     cut_to(&good[..at]),
                     "{what}, {way}"
                 );
@@ -835,7 +835,12 @@ fn a_hole_in_an_unsynced_record_before_a_whole_one_is_cut() {
         .unwrap_or_else(|e| panic!("{way}: {e}"));
         assert_eq!(ids(&mut db, "t"), vec![1], "{way}");
         assert_eq!(db.cut_on_open().map(|c| c.records), Some(2), "{way}");
-        assert_eq!(std::fs::read(&path).unwrap(), cut_to(&good[..big]), "{way}");
+        let left = std::fs::read(&path).unwrap();
+        assert_eq!(
+            crate::unforked(left, &cut_to(&good[..big])),
+            cut_to(&good[..big]),
+            "{way}"
+        );
     }
     cleanup(dir, path);
 }
@@ -942,7 +947,11 @@ fn a_file_an_open_cut_opens_again_as_that_open_read_it() {
             assert!(now == after, "{way}, then {again}: the open wrote");
         }
         // Every byte before the mark was durable once the cut's fsync ran.
-        assert!(after == cut_to(&bad[..lost.0]), "{way}: not cut and marked");
+        let cut = cut_to(&bad[..lost.0]);
+        assert!(
+            crate::unforked(after, &cut) == cut,
+            "{way}: not cut and marked"
+        );
         // The next write lands after the mark, and every open reads it.
         {
             let mut db = open(way, &path).expect("the open after");
@@ -1023,7 +1032,7 @@ fn cut_every_way(path: &std::path::Path, bad: &[u8], at: usize, rows: usize, wha
             let cut = db.cut_on_open().expect("the cut said").clone();
             assert_eq!(cut.at, at as u64, "{what}, {way}");
             assert_eq!(
-                std::fs::read(path).unwrap(),
+                crate::unforked(std::fs::read(path).unwrap(), &cut_to(&bad[..at])),
                 cut_to(&bad[..at]),
                 "{what}, {way}"
             );
@@ -1241,7 +1250,8 @@ fn stale_bytes_past_the_durable_point_are_judged_as_damage() {
                 "read-only" => bad.clone(),
                 _ => cut_to(&good),
             };
-            assert_eq!(std::fs::read(&path).unwrap(), left, "{bytes:?}, {way}");
+            let file = std::fs::read(&path).unwrap();
+            assert_eq!(crate::unforked(file, &left), left, "{bytes:?}, {way}");
         }
         // A whole record after them claiming the file durable past them:
         // they were durable once, and refused -- a plain record framed by
@@ -1343,7 +1353,11 @@ fn a_torn_tail_naming_an_unmade_collection_is_cut_in_a_file_of_no_sums() {
                     continue;
                 }
                 // Cut, and opened again as it was before the tail.
-                assert_eq!(std::fs::read(&path).unwrap(), good, "{what}");
+                assert_eq!(
+                    crate::unforked(std::fs::read(&path).unwrap(), &good),
+                    good,
+                    "{what}"
+                );
                 let db = open(&path).unwrap_or_else(|e| panic!("{what}, again: {e}"));
                 assert_eq!(db.cut_on_open(), None, "{what}, again");
             }
@@ -1487,8 +1501,9 @@ fn a_torn_close_mark_is_cut_unsaid() {
         drop(db);
         // Cut, and marked after the cut (`fs::FileSink::cut`): the same
         // eight bytes where the torn ones were, and none more at the
-        // close, nothing written since.
-        assert_eq!(std::fs::read(&path).unwrap(), good);
+        // close, nothing written since -- but the history the open forked,
+        // the file not stopped clean, and the close's mark after it.
+        assert_eq!(crate::unforked(std::fs::read(&path).unwrap(), &good), good);
     }
     cleanup(dir, path);
 }
@@ -1553,7 +1568,12 @@ fn zeros_after_a_checked_record_are_cut_whatever_its_last_byte() {
     drop(f);
     let mut db = fennec_core::fs::open(&path).expect("zeros after a checked record");
     assert_eq!(ids(&mut db, "t").len(), n + 1);
-    assert_eq!(std::fs::read(&path).unwrap(), cut_to(&whole), "cut, marked");
+    let left = std::fs::read(&path).unwrap();
+    assert_eq!(
+        crate::unforked(left, &cut_to(&whole)),
+        cut_to(&whole),
+        "cut, marked"
+    );
     drop(db);
     cleanup(dir, path);
 }
@@ -1589,7 +1609,8 @@ fn a_file_without_checksums_opens_and_takes_checked_records() {
             let mut db = open(&path).unwrap_or_else(|e| panic!("{way}: {e}"));
             assert_eq!(ids(&mut db, "t"), vec![2, 3], "{way}");
             assert_eq!(ids(&mut db, "u"), vec![1], "{way}");
-            assert_eq!(std::fs::read(&path).unwrap(), plain, "{way}: not cut");
+            let file = std::fs::read(&path).unwrap();
+            assert_eq!(crate::unforked(file, &plain), plain, "{way}: not cut");
             run(&mut db, r#"put t {a: "four", n: 4}"#);
             db.sync().expect("sync");
         }

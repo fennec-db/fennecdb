@@ -275,8 +275,9 @@ fn a_crash_after_spills_loses_the_block_alone() {
     let a = open_mapped(&a_path).unwrap();
     same(&a, &b);
     // Cut where the spills began, and a close's mark after the cut
-    // (`fs::FileSink::cut`), 8 bytes.
-    assert_eq!(std::fs::metadata(&a_path).unwrap().len(), before + 8);
+    // (`fs::FileSink::cut`), 8 bytes: the history the open forks after it,
+    // the spills after the last write leaving no close's mark, aside.
+    assert_eq!(crate::unforked_len(&a_path, before + 8), before + 8);
     drop(a);
     let _ = std::fs::remove_file(&a_path);
     let _ = std::fs::remove_file(&b_path);

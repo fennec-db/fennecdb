@@ -630,7 +630,9 @@ fn main() {
         for s in gdb.swept_on_open() {
             fennec_http::log!("{}", s.said(&gpath));
         }
-        let lineage = gdb.history().lineage.clone();
+        // As the file had it, before a fork its open made where it did not
+        // stop clean (`Database::history_found`).
+        let lineage = gdb.history_found().lineage;
         if let Err(e) = gdb.follow(lineage) {
             fail(&format!("could not settle {gpath}'s history: {e}"));
         }

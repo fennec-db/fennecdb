@@ -1545,6 +1545,14 @@ pub(crate) fn synced_mark() -> Vec<u8> {
     framed_claiming(REC_SYNCED, 0, &[], 1)
 }
 
+#[cfg(all(test, feature = "std-fs"))]
+thread_local! {
+    /// Set by a test that holds a cut's every state to the bytes each way
+    /// of opening wrote, which a fork's random id would make differ
+    /// ([`Database::fork_if_unclean`]).
+    pub(crate) static NO_OPEN_FORK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The head of a block record 2^63 - 1 bytes long, whose length runs past
 /// the end of any file: what an open's cut writes right after its mark
 /// (`fs::FileSink::cut`), over the torn record's next bytes, which the cut
@@ -7071,6 +7079,10 @@ pub struct Database {
     /// file never ends at an image while the run writes it.
     #[cfg(feature = "std-fs")]
     running: bool,
+    /// The history the open forked to, where the file did not stop clean
+    /// ([`Self::fork_if_unclean`]).
+    #[cfg(feature = "std-fs")]
+    forked_open: Option<u64>,
     /// What the open that writes the file removed or kept beside it, a
     /// crash's side files, for whoever opened it to say
     /// ([`Self::swept_on_open`]): empty, and unallocated, where nothing was
@@ -7347,6 +7359,8 @@ impl Database {
             #[cfg(feature = "std-fs")]
             running: false,
             #[cfg(feature = "std-fs")]
+            forked_open: None,
+            #[cfg(feature = "std-fs")]
             swept: Vec::new(),
             graph_saves: (GRAPH_SAVE_CHANGES, GRAPH_SAVE_GROWTH),
             worn_floor: GRAPH_WORN_FLOOR,
@@ -7454,16 +7468,65 @@ impl Database {
     /// mark ([`REC_SYNCED`]) -- its last writer stopped with everything it
     /// wrote durable: a server's shutdown ([`Self::close_log`]), a file's
     /// close after an fsync -- or at an image's end with nothing after it,
-    /// or held no record. A server opening a file
-    /// that did not forks its history ([`Self::fork`]): under `--sync <ms>`
-    /// or `off`, and in the moment before an fsync under `always`, a write
-    /// is sent down the change streams before it is durable, and a power
-    /// loss that took it leaves the server numbering its next writes with
-    /// the changes the streams already had. True for a database no file was
-    /// loaded into.
+    /// or held no record. An open that writes a file
+    /// that did not forks its history ([`Self::fork_if_unclean`]): under
+    /// `--sync <ms>` or `off`, and in the moment before an fsync under
+    /// `always`, a write is sent down the change streams before it is
+    /// durable, and a power loss that took it leaves the server numbering
+    /// its next writes with the changes the streams already had. What the
+    /// load found, the open's fork after it: true for a database no file
+    /// was loaded into.
     #[cfg(feature = "std-fs")]
     pub fn stopped_clean(&self) -> bool {
         self.stopped_clean
+    }
+
+    /// The fork of a file that did not stop clean ([`Self::stopped_clean`]),
+    /// made by every open that writes the file before anything it writes:
+    /// its history record, the history forked at the change the file came
+    /// back at, for the open to put on disk -- inside the cut of a torn
+    /// tail, after the cut's mark, or appended and fsynced -- before it
+    /// hands the database over. Whoever opens it: a tool, or a start that
+    /// cuts the tail and stops before it serves, ending the file with a
+    /// close's mark otherwise read as a clean stop, and the server after it
+    /// kept a history whose changes its streams were sent past; and where
+    /// the file came back, not after a tool's writes, which numbered changes
+    /// a stream may have had. A following file -- a replica's -- forks not:
+    /// its primary sends it again what it lost, as it was. `None` where the
+    /// file stopped clean.
+    #[cfg(feature = "std-fs")]
+    pub(crate) fn fork_if_unclean(&mut self) -> Option<Vec<u8>> {
+        #[cfg(test)]
+        if NO_OPEN_FORK.with(|n| n.get()) {
+            return None;
+        }
+        if self.stopped_clean || self.history.following {
+            return None;
+        }
+        let id = self.history.fork_id(crate::history::fresh_id());
+        self.history = self.history.forked(id, self.changes.seq());
+        self.forked_open = Some(id);
+        Some(self.history.record())
+    }
+
+    /// The history the open forked to where the file did not stop clean
+    /// ([`Self::fork_if_unclean`]), or `None`.
+    #[cfg(feature = "std-fs")]
+    pub fn forked_on_open(&self) -> Option<u64> {
+        self.forked_open
+    }
+
+    /// The history the file was loaded with, before the open's fork
+    /// ([`Self::forked_on_open`]): what a role read off the file goes by --
+    /// a copy made to follow takes its primary's lineage as the file had
+    /// it, not a fork no primary holds, which would cost it a whole image.
+    #[cfg(feature = "std-fs")]
+    pub fn history_found(&self) -> History {
+        let mut h = self.history.clone();
+        if self.forked_open.is_some() {
+            h.lineage.pop();
+        }
+        h
     }
 
     /// What the open cut off the end of the file: a torn tail -- a record
@@ -7497,6 +7560,13 @@ impl Database {
     #[cfg(windows)]
     pub(crate) fn said_cut(&mut self, cut: Option<Cut>) {
         self.cut = cut;
+    }
+
+    /// The fork an open made before a cut it handed to another open
+    /// (`fs::windows::cut_and_open`), which reads it in the file.
+    #[cfg(all(windows, target_pointer_width = "64", feature = "std-fs"))]
+    pub(crate) fn said_forked(&mut self, id: Option<u64>) {
+        self.forked_open = id;
     }
 
     /// Whether the open that cuts the file where the load stopped marks the

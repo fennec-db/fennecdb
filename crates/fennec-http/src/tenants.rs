@@ -2024,7 +2024,9 @@ impl Tenants {
         // the next open -- an idle close, a restart with the same flags --
         // and the old primary's image then wiped the writes taken since. A
         // rejoining node's tenants follow when told to (`follow`).
-        let history = db.history().clone();
+        // As the file had it: a fork the open made where it did not stop
+        // clean is no primary's (`Database::history_found`).
+        let history = db.history_found();
         let upstream = self.upstream_of(name);
         let following = match (&upstream, history.following) {
             (Some(_), true) => true,
@@ -4489,6 +4491,42 @@ mod tests {
             "a file a crash left kept its history"
         );
         drop(g);
+        drop(t);
+        reg.close_idle(Duration::ZERO);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A tenant's file a crash left, made to follow -- a rejoining node's,
+    /// a standby copy -- follows the lineage as its file held it, not the
+    /// history its open forked where the file did not stop clean
+    /// (`Database::history_found`): a fork no primary holds, which would
+    /// have cost the copy a whole image.
+    #[test]
+    fn a_file_a_crash_left_follows_the_lineage_it_held() {
+        let dir = scratch("follow-unclean");
+        let reg = replicating(&dir);
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection n (i int)");
+        run(&t, "put n {i: 1}");
+        let held = t.db.read().unwrap().history().lineage.clone();
+        drop(t);
+        reg.close_idle(Duration::ZERO);
+        // Killed after a write: no close's mark after it.
+        {
+            let mut db = fennec_core::fs::open(dir.join("t.fennec")).unwrap();
+            db.execute(&fennec_ql::parse_one("put n {i: 2}").unwrap())
+                .unwrap();
+            db.write_out().unwrap();
+            std::mem::forget(db);
+        }
+        reg.follow("t", Some("http://127.0.0.1:9")).unwrap();
+        let t = reg.get("t").unwrap();
+        if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+            f.halt();
+        }
+        let h = t.db.read().unwrap().history().clone();
+        assert!(h.following, "{h:?}");
+        assert_eq!(h.lineage, held, "the copy follows a fork its open made");
         drop(t);
         reg.close_idle(Duration::ZERO);
         let _ = std::fs::remove_dir_all(dir);

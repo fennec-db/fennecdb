@@ -19,9 +19,10 @@
 //! everything any replica was sent. A change stream (`GET /<c>/changes`)
 //! is sent a write before its fsync, though, and a power loss can take
 //! changes a stream already had, the server numbering its next writes with
-//! them. So a server opening a file whose last writer did not stop clean
-//! forks here too, and a stream is resumed only on a history that still
-//! holds its cursor ([`History::holds`]).
+//! them. So an open that writes a file whose last writer did not stop
+//! clean forks here too, before anything it writes -- whoever opens it, a
+//! tool before the server -- and a stream is resumed only on a history that
+//! still holds its cursor ([`History::holds`]).
 
 use crate::codec::{get_uvarint, put_uvarint};
 use crate::error::{Error, Result};
@@ -103,6 +104,30 @@ impl History {
         crate::engine::record(RECORD, 0, &self.encode())
     }
 
+    /// The id of a history forked from this one -- a promotion, a restore,
+    /// an open of a file that did not stop clean: `fresh`'s bottom half
+    /// under the top half of the first history it took, which names its
+    /// lineage, the database it was made as; a history begun from the root
+    /// takes `fresh` whole, a lineage of its own. A client orders positions
+    /// by their term within a lineage alone: a tenant deleted and made
+    /// again under its name starts again at term 1, below the old one's,
+    /// and a client that held the old position refused home's new one as a
+    /// fenced primary's word on another branch, every read near waiting its
+    /// whole wait for good. Never an id the lineage holds.
+    pub fn fork_id(&self, fresh: u64) -> u64 {
+        let Some(&(first, _)) = self.lineage.first() else {
+            return fresh;
+        };
+        let mut low = (fresh & 0xffff_ffff).max(1);
+        loop {
+            let id = (first & !0xffff_ffff) | low;
+            if self.lineage.iter().all(|&(held, _)| held != id) {
+                return id;
+            }
+            low = (low % 0xffff_ffff) + 1;
+        }
+    }
+
     /// This history with a fork at change `at` under `id`, taking writes.
     pub fn forked(&self, id: u64, at: u64) -> History {
         let mut lineage = self.lineage.clone();
@@ -140,6 +165,27 @@ impl History {
             following: following != 0,
         })
     }
+}
+
+/// A history id drawn at random, never 0 (the root's): the process's
+/// hash keys, the time and the process id. A file's open forks with it
+/// where the file did not stop clean (`Database::stopped_clean`), and
+/// fennec-http's `fresh_id` draws every other fork's with it.
+#[cfg(feature = "std-fs")]
+pub fn fresh_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    // The browser's target has neither a clock nor a process to read.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.write_u32(std::process::id());
+    }
+    h.finish().max(1)
 }
 
 #[cfg(test)]
