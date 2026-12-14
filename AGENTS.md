@@ -457,6 +457,7 @@ Covers `crates/fennec-http/src/replication.rs` and `src/replication/`; its rules
 - `/_changes` reads the writes on disk, documents and all
 - A read can wait for a write on a replica
 - A replica compares its digest with its primary's at one change.
+- A replication message is met in the simulator.
 
 ### `crates/fennec-archive/CLAUDE.md`
 

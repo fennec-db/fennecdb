@@ -14,7 +14,9 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod compare;
 pub mod disk;
+pub mod follow;
 pub mod net;
 pub mod oracle;
 pub mod plan;
@@ -26,9 +28,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// The subjects a run may take, by name: what `--subject` and
-/// `seeds/<subject>.txt` name. The replication follower and the comparison
-/// join in wave 3 (docs/design/simulation.md, section 7).
-pub const SUBJECTS: &[&str] = &["sync"];
+/// `seeds/<subject>.txt` name -- the sync, and replication's primary,
+/// stream and copy (`follow`) and their comparison (`compare`).
+pub const SUBJECTS: &[&str] = &["sync", "follow", "compare"];
 
 /// What one run is asked: the seed, how many events its fault phase runs,
 /// whether it makes the dearest checks (S-step-3, a seed's first run
@@ -50,6 +52,8 @@ pub struct Ask {
 pub fn run_one(ask: &Ask) -> oracle::Outcome {
     match ask.subject.as_str() {
         "sync" => sync::run(ask),
+        "follow" => follow::run(ask),
+        "compare" => compare::run(ask),
         other => panic!("no subject `{other}`: {SUBJECTS:?}"),
     }
 }
@@ -59,6 +63,7 @@ pub fn run_one(ask: &Ask) -> oracle::Outcome {
 pub fn plan_of(subject: &str, seed: u64, steps: u64) -> plan::Plan {
     match subject {
         "sync" => sync::draw_plan(seed, steps),
+        "follow" | "compare" => follow::draw_plan(subject, seed, steps),
         other => panic!("no subject `{other}`: {SUBJECTS:?}"),
     }
 }
