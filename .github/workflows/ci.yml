@@ -3249,15 +3249,16 @@ jobs:
   # commit's inputs. A failure prints its seed's replay command, its last
   # events, its plan shrunk and, for the sync, its scenario skeleton. Built
   # under --cfg fennec_sim in target/sim (`make sim`), with the cfg's lint of
-  # fennec-sim and its unit tests, which no other job makes: without the cfg
-  # the workspace's clippy compiles an empty library. The cfg's guard -- every
-  # crate that ships refusing it -- stays in the clippy job, a required check:
-  # it is the release's rule, never one a pull request may merge red. Not a
-  # required check for its first four weeks (the owner's ruleset takes it
-  # then), so it does not run for a merge group, where nothing waits for it,
-  # and skips where a change touches no crate. No cargo cache: fennec-sim
-  # takes nothing from a registry, and a checkout's crates build again
-  # whatever target/ holds (tools/ci_prune_target.sh).
+  # fennec-sim and fennec-http and their unit tests under it, which no other
+  # job makes: without the cfg the workspace's clippy compiles an empty
+  # library, and none of fennec-http's hooks for the simulator. The cfg's
+  # guard -- every crate that ships refusing it -- stays in the clippy job, a
+  # required check: it is the release's rule, never one a pull request may
+  # merge red. Not a required check for its first four weeks (the owner's
+  # ruleset takes it then), so it does not run for a merge group, where
+  # nothing waits for it, and skips where a change touches no crate. No
+  # cargo cache: fennec-sim takes nothing from a registry, and a checkout's
+  # crates build again whatever target/ holds (tools/ci_prune_target.sh).
   sim:
     name: sim (the sync subject, 500 seeds each run twice)
     if: github.event_name != 'merge_group'
@@ -3298,12 +3299,29 @@ jobs:
           rustup show
           rustup component add clippy
 
-      - name: fennec-sim's lint under the cfg
+      - name: fennec-sim's and fennec-http's lint under the cfg
         if: steps.touched.outputs.run == '1'
         env:
           RUSTFLAGS: --cfg fennec_sim
           CARGO_TARGET_DIR: target/sim
-        run: cargo clippy -p fennec-sim --all-targets -- -D warnings
+        run: cargo clippy -p fennec-sim -p fennec-http --all-targets -- -D warnings
+
+      # fennec-http's hooks for the simulator (`replication::sim`: a durable
+      # write's wait handed to the scheduler, a history's id drawn, a
+      # blocking wait's panic; the clocks a run hands the thread), tested in
+      # the `::simulation::` modules of its lib. Those alone: under the cfg
+      # every wait a server's own threads reach panics, as in a simulation,
+      # so the lib's tests that run streams on threads fail there (seven on
+      # 14 December). A filter matching nothing would pass, hence the count.
+      - name: fennec-http's hooks for the simulator, tested under the cfg
+        if: steps.touched.outputs.run == '1'
+        env:
+          RUSTFLAGS: --cfg fennec_sim
+          CARGO_TARGET_DIR: target/sim
+        run: |
+          set -o pipefail
+          cargo test -p fennec-http --lib -- ::simulation:: | tee "$RUNNER_TEMP/sim-hooks.txt"
+          grep -q '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/sim-hooks.txt"
 
       # A runner's every core: a run is one thread, and each seed's two
       # runs go side by side.
