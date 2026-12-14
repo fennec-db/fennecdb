@@ -1416,29 +1416,31 @@ nor 503 is true of it: the write is in the file. Past the lease's end it is
 in the line only if the holder's next renewal lands before a candidate
 takes the line -- a late one that lands opens the fence again, and the
 segment put holds the write. Past the lag bound, the lease holding, it
-reaches the line as the puts catch up, but a 200 would make it an answered
-write further from the bucket than the bound lets one be. Its body says what a
-client does: send it again under the same `Idempotency-Key` -- each 503
-says when -- which makes it once on either server, or read it back once a
-server of the line is ready. `answers` closing at the lag bound as well as
-the lease's end is held by fennec-archive's `lag_closes_the_fence`: the
-lease holding, the fence answers reads but no write's answer until the put
-returns. CI's `test (ubuntu-24.04-arm)` met it on 14 December 2026 (#868's
-train) in `holder_cut_off_stops_writing`, which cuts the holder off from
-the whole bucket, renewals and puts alike, so either end may come first
-(the log does not say which); its first version held every answer after
-the first refusal to 503 and read the 500 as a failure. The test now lets
-the first refusal be that 500, its body checked and its write read back
-from the file by a marked read, and still holds every answer after it to
-503. In `docker run --cpus=3` beside three busy loops
-(arm64 Linux on an 8 GiB M1, three runs at a time) the first version passed
-90 runs of 90 and this one 45 of 45, neither meeting the race; with the
-window widened by a 20 ms sleep before `answers` (a local change, never
-committed) the first version failed 10 of 15, each with CI's answers -- one
-500, then 503 alone -- and this one passed 30 of 30, 22 of them meeting the
-500. A margin closing writes before `answers` closes was weighed and left:
-it would shorten every lease, and a request starved for longer than the
-margin meets the same 500.
+reaches the line as the puts catch up, but a 200 would make it an
+answered write further from the bucket than the bound lets one be. Its body
+says what a client does: send it again under the same `Idempotency-Key` --
+each 503 says when -- which makes it once on either server, or read it back
+once a server of the line is ready. `answers` closing at the lag bound as
+well as the lease's end is held by fennec-archive's `lag_closes_the_fence`:
+the lease holding, the fence answers reads but no write's answer while the
+segment's put hangs. CI's `test (ubuntu-24.04-arm)` met it on 14 December
+2026 (#868's train) in `holder_cut_off_stops_writing`, which cuts the
+holder off from the whole bucket, renewals and puts alike, so either end
+may come first (the log does not say which); its first version held every
+answer after the first refusal to 503 and read the 500 as a failure. The
+test now lets the first refusal be that 500, its body checked and its write
+read back from the file by a marked read, and still holds every answer
+after it to 503. In `docker run --cpus=3` beside three busy loops (arm64
+Linux on an 8 GiB M1, three runs at a time) the first version passed 90
+runs of 90 and this one 45 of 45, neither meeting the race; with the window
+widened by a 20 ms sleep before `answers` (a local change, never committed)
+the first version failed 10 of 15, each with CI's answers -- one 500, then
+503 alone -- and this one passed 30 of 30, 22 of them meeting the 500. The
+read-back, added in review, passed 6 runs of 6 so widened (natively on
+macOS, one at a time), 3 of them meeting the 500. A margin closing writes
+before `answers` closes was weighed and left: it would shorten every lease
+and the lag bound, and a request starved for longer than the margin meets
+the same 500.
 
 **The handover** -- on a want, and in the one shutdown -- closes the gate,
 flushes the database so its stream sends its last writes, waits for the
