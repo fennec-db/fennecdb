@@ -695,22 +695,23 @@ make chaos SEEDS=5  # one region: kills, pauses, netem on its links, failovers m
 
 <ul>
   <li><b>A unit for each part</b>: a tenant node, a region's router and
-    its standby, the global router and its standby, a node's archiver and
-    its copy to a bucket (rclone), and the Cloudflare Tunnel the
+    its standby, the global router and its standby, a node's archiver
+    writing the node's root into a bucket itself, a standby beside it, and
+    the Cloudflare Tunnel the
     <a href="sharding-entry.html#global-entry">global entry</a> reaches a router through. Each
-    runs sandboxed as its role's user -- a node, the routers, the archiver
-    and the bucket copy each their own, so none reads another's tokens --
+    runs sandboxed as its role's user -- a node, the routers and the
+    archiver each their own, so none reads another's tokens or keys --
     its tokens in an environment file only root reads. The tunnel lets a
     tenant's paths alone through, and Cloudflare Access with a service
     token the entry holds says who; the entry passes no cookie Access sets
-    on to its clients, and the routers no Access header on to a node. The
-    bucket copy refuses a new disk's first copy over the bucket's
-    archive.</li>
+    on to its clients, and the routers no Access header on to a node. An
+    archiver given another address than its node's root followed stops on
+    the refusal rather than restarting into it.</li>
   <li><b>Alerts</b> for Prometheus and for Grafana: nodes and routers
     down, a region's primary router told from a standby, failovers and late
     leases, tenants without a replica, copies in their primary's zone, read
-    replicas given up, connections near their ceiling, the bucket copy gone
-    stale or unreadable by node_exporter, quota refusals, the entry's marks
+    replicas given up, connections near their ceiling, a node no archiver
+    follows, quota refusals, the entry's marks
     not believed, refusals and errors.</li>
   <li><b>The drill's figures</b>, lease 2 s, three runs on one laptop --
     what they saw, not bounds: a node cut off the network and killed, as a
@@ -729,11 +730,12 @@ a region, two nodes and a tenant made through the global router, rows
 written through the router and its standby, no token on any process's
 command line or in an environment another role's user can read, the limits
 and the sandbox in force (<code>systemd-analyze security</code> puts each
-unit at 1.2), a node's stop syncing within its timeout, a sealed archive
-verified with the key the unit hands its archiver and copied to a bucket
-by real rclone while its tenant is written, a real node_exporter scraped
-for the copy's success, a new disk's archive refused over the bucket's and
-copied once the bucket is copied back, and a standby router promoted and
+unit at 1.2), a node's stop syncing within its timeout, a node's sealed
+root written into SeaweedFS by its archiver while its tenant is written
+and restored row for row with the key the unit hands it, a standby
+archiver on the other machine taking the root, another address of the
+node refused and the unit left stopped, then taken with
+<code>--node-moved</code>, and a standby router promoted and
 its unit switched as the runbook does it. cloudflared's own matcher is
 asked where the tunnel sends 28 paths, every spelling of a tenant's
 replication stream among them. promtool checks the alert rules and runs

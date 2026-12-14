@@ -4027,14 +4027,57 @@ node's clock of the oldest write taken and not yet in the bucket, put out
 or waiting (`the_lag_is_said`): an operator's measure of the archive's
 recovery point.
 
-*The node it follows.* The root binds no node: a standby started with
-another node's address follows that one, and a tenant of the other node's
-name diverges into a new line where its copy is behind the line's end --
-ahead of it, its image continues the line, as a directory's would. So each
-claim's host label is the archiver's host, `+` and the node's host and
-port (`host_with_node`, no field more), and a holder whose predecessor's
-claim names another node says so as it takes the root, one GET of that
-claim (`a_holder_says_when_its_node_differs`).
+*The node it follows.* Each claim's host label is the archiver's host, `+`
+and the node's host and port (`host_with_node`, no field more). A standby
+started with another node's address would follow that one: a tenant of the
+other node's name diverges into a new line where its copy is behind the
+line's end, and where it is ahead `Took::judge` takes its image as the line
+going on, one line holding two databases. So a holder whose predecessor
+followed another node refuses (`NodeMoved`, naming both addresses) before
+it puts anything: no `.start` of the root, no key in a line, its generation
+ended so a right holder takes the root at once. The predecessor is the
+head of the root's chain of starts (`Status::Holding`'s `after`), the last
+generation that followed the node, not the claim just before: a refusing
+generation puts no `.start`, so the next start -- a supervisor's restart,
+a second standby -- meets the same predecessor and refuses too, where the
+claim just before would name the refusing archiver's own address and let
+the second try through (`a_holder_refuses_another_node_unless_told_it_moved`,
+whose third generation fails under that mutation). A claim that cannot be
+read fails the hold rather than passing the check. `--node-moved`
+(`NodeArchiving::node_moved`) lets the holder go on, said in its log; its
+`.start` makes it the next holder's predecessor, so the flag is given once.
+The shell exits 2 on the refusal -- a refused address, which a restart
+meets again -- and the kit's unit stops on it (`RestartPreventExitStatus=2`)
+rather than claiming a generation every five seconds. Addresses compare as
+the label carries them, host and port: two names of one node are two
+addresses, so every archiver of a root, its standbys too, names the node
+alike. T1 only warned; the owner's decision after it made the warning a
+refusal.
+
+A directory's root had the same hole and nothing that named its node: its
+archiver takes `<root>/archiving.lock` and asks the node from each line's
+place, and `hello_with` shares `Took::judge`. It now keeps the node's host
+and port in `<root>/archiving.node` (`NodeArchive::bind_node`), a name no
+tenant's line takes (one moved aside is `<tenant>.<16 hex digits>`),
+written whole -- a new file synced, renamed over, the directory synced --
+under the root's lock before the node is asked anything, and refuses
+another address as the bucket's root does. A root from before has none:
+its next start writes it.
+
+*The shell* (T2). `fennec archive --tenants <node> s3://…` runs the session
+at the server's timings, its images' scratch in `$TMPDIR`; `restore`,
+`verify` and `prune --tenants` take `root::restore_all`, `verify_all` and
+`prune_all`; a restore of one tenant's line opens the root at its parent
+prefix, lists the tenant's records (one LIST) and reads a later line's
+`began`, and says where one began before it goes on -- a courtesy, never a
+refusal, nothing said where the root is not there or cannot be read.
+`--archive-every` sets `Archiving::put_every` for one database's line and
+a root alike, 1 s as the server's, and is refused with a directory, which
+syncs every 250 ms. Its cost, recomputed from section 4.1's prices and
+counts, did not move: a tenant written every second all month is 2 592 000
+segments, 4 320 rollups, 720 images and 720 prunes of about 6 LISTs and 4
+GETs, $13.01 on S3 ($11.71 on R2 past its free tier), and $1.34 ($1.21) at
+10 s.
 
 *Costs, measured* (`MemObjects` counting each call, 14 December 2026): an
 idle root renews at 5.55 to 5.65 requests a renewal -- 33 to 34 a minute at
@@ -4043,7 +4086,23 @@ and no tenant's line is read; a takeover after a crash reads 12 requests a
 line, 13 with a note, after a clean stop none, and the predecessor's claim
 once; the settle pass is 2 LISTs a line. A busy
 tenant costs what any archive's segments cost, **estimated** at $13.01 a
-month on S3 at one segment a second, the server's own line's figure.
+month on S3 at one segment a second, the server's own line's figure. Each
+takeover reads the predecessor's claim once, which the refusal of another
+node reads too: no request more.
+
+*Bytes* (arm64, unstripped release builds in one target dir, `size -m` and
+`nm -n` extents by module). The session links into `fennec` once the shell
+runs it: its stripped `fennec` (`--profile cli`) grew 83 472 bytes, its
+`__text` 79 744 -- by symbols the session 39 180, the root 16 228, records
+5 172, std's collections over the session's types 19 051. The server links
+none of it. T1's +19 968 bytes of the server's `__text` went to the lazy
+view, the chain and the line's kind, every one called, and to a stable
+sort of a listing's triples, two copies: one sort took 2 560 off, and T2
+took the sort out -- a listing is ascending by its keys' bytes and every
+number in a key has a fixed width, so newest first is the listing reversed,
+each run of equal numbers put back (`read::newest_first`, held to the
+stable sort by `read::tests`) -- 3 136 more: 5 600 020 at main, 5 619 988
+with T1, 5 614 292 now.
 
 *Rejected.* A fence a line with a lease of minutes still grows with
 tenants and leaves every tenant unarchived for minutes after a crash; a

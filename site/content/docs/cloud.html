@@ -948,8 +948,8 @@ of the region the tenant lives in, from wherever the client is.</p>
     else, and the routers drop every <code>Cf-Access-*</code> header before a
     node sees the request.</li>
   <li><b>Archives in R2.</b> An archiver on another machine keeps every write
-    of a node with its time, copied to a bucket (R2, S3, B2) by rclone every
-    five minutes, for a restore to any moment.</li>
+    of a node with its time in a bucket (R2, S3), put every second, a line
+    a tenant under one lease for the node, for a restore to any moment.</li>
   <li><b>A plain Worker</b>, not a Workers for Platforms dispatch, which
     would put a dispatch in every database request's path.</li>
 </ul>
@@ -971,7 +971,7 @@ npx wrangler deploy --config entry/wrangler.jsonc</pre>
 <p>The machines behind it come from the repository's <a
 href="https://github.com/fennec-db/fennecdb/tree/main/deploy"><code>deploy/</code></a>:
 a systemd unit for a node, a router and its standby, the global router, an
-archiver and its copy to the bucket, and <code>cloudflared</code>, with the
+archiver into the bucket, and <code>cloudflared</code>, with the
 tunnel's rules, the alerts and the operator's <a
 href="https://github.com/fennec-db/fennecdb/blob/main/deploy/RUNBOOK.md">runbook</a>;
 <code>make drill</code> breaks two regions on purpose in Docker and holds them
@@ -1070,11 +1070,12 @@ that honours a create-only PUT (<code>If-None-Match: *</code>), which a
 server probes at its start and refuses without: Cloudflare R2, MinIO and
 SeaweedFS are run against it, and AWS S3 documents it (<a
 href="/docs/replication#object-storage">In object storage</a>). A node's
-tenants (<code>fennec archive --tenants</code>) go to a directory, and from
-there to a bucket by a sync tool -- rclone speaks all of them: <code>s3</code>
-for S3, R2, Tigris (Fly.io's), Backblaze B2's S3 API and Supabase Storage's
-S3 endpoint, <code>gcs</code> for Google Cloud Storage, <code>azureblob</code>
-for Azure Blob Storage. The <a href="/docs/files">files recipe</a> is the S3
+tenants (<code>fennec archive --tenants</code>) go there too, a line a
+tenant under one root (<a href="/docs/replication#node-archive-bucket">Into a
+bucket</a>). A store with no S3 API, or one that does not honour a
+create-only PUT, takes a directory archive and a sync tool -- rclone's
+<code>gcs</code> for Google Cloud Storage, <code>azureblob</code> for Azure
+Blob Storage, <code>s3</code> for the rest. The <a href="/docs/files">files recipe</a> is the S3
 API's calls: S3, R2, Tigris, and Cloud Storage through its S3
 interoperability; Azure Blob, Vercel Blob and Netlify Blobs speak their own
 APIs, which the recipe does not.</p>
@@ -1288,17 +1289,13 @@ fennec backup https://db.example.com s3://my-bucket/nightly/2026-12-14.fennec --
 fennec archive https://db.example.com s3://my-bucket/fennec --token "$REPL" --image-every 1h --keep 7d
 # R2, MinIO, SeaweedFS and the rest: --s3-endpoint https://&lt;account&gt;.r2.cloudflarestorage.com
 
-# a node's tenants go to a directory, then to the bucket by a sync tool
-fennec archive --tenants https://node1.example.com /backups/n1 --token "$REPL"
-rclone sync --local-no-check-updated /backups/n1 r2:fennec/n1</pre>
+# every tenant of a node, a line each under one root
+fennec archive --tenants https://node1.example.com s3://my-bucket/n1 --token "$REPL"</pre>
 
-<p>A node's archive goes through a directory since <code>--tenants</code>
-takes no <code>s3://</code> in this version: one line in a bucket for each
-tenant would be a lease and two threads each.
-<code>--local-no-check-updated</code>, since the newest segment grows while
-its database is written: rclone otherwise refuses a file that changed as it
-read it (<code>source file is being updated</code>), and a busy database's
-newest segment never reaches the bucket. Restoring to a moment, and the
+<p>A node's root holds one lease for the node, so its tenants cost no
+request while they are idle; a tenant written every second costs what one
+database's archive does, about $13 a month on S3 at the default
+<code>--archive-every 1s</code> and $1.34 at <code>10s</code>. Restoring to a moment, and the
 bucket's side, are on <a
 href="/docs/replication#backups-and-restoring-to-a-moment">Replication</a> and
 <a href="/docs/replication#object-storage">In object storage</a>.</p>
