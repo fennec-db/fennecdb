@@ -2119,8 +2119,11 @@ impl World {
     /// holds. One short inside a record of several writes is no place a
     /// copy stands -- it lands records whole -- and its primary's feed
     /// takes the place (`serves`) where its turn refuses it, so the copy
-    /// asks it again without an image for good. The change the record
-    /// taken ended at.
+    /// asks it again without an image for good. A row's record alone: one
+    /// of a schema's change taken out -- the model's `alter`, an index --
+    /// would leave the copy another schema than its primary's, which no
+    /// compact leaves, and its next writes refused as laid out for
+    /// another. The change the record taken ended at.
     fn lose_a_record(&mut self, entry: u64) -> Option<u64> {
         if !self.compare {
             return None;
@@ -2155,14 +2158,17 @@ impl World {
             Ok(_) => probe.change_seq(),
             Err(_) => return None,
         };
-        let whole = {
-            let mut whole = Database::new();
-            whole
-                .load(&f.bytes)
-                .map(|_| whole.change_seq())
-                .unwrap_or(0)
+        let mut whole = Database::new();
+        if whole.load(&f.bytes).is_err() || at + 1 != whole.change_seq() {
+            return None;
+        }
+        let schemas = |db: &Database| {
+            db.collection_names()
+                .into_iter()
+                .map(|n| db.collection(&n).map(|c| (*c.schema).clone()).ok())
+                .collect::<Vec<_>>()
         };
-        if at + 1 != whole {
+        if schemas(&probe) != schemas(&whole) {
             return None;
         }
         f.synced = f.synced.min(cut.len());
