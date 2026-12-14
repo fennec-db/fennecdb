@@ -1013,6 +1013,27 @@ shard 0 of its fifth run (seeds 5 000 to 5 124, 100 000 steps each), and
 the 200 with every index, the digest's patch in both, retired 548.5 G and
 549.1 G instructions before, 549.7 G and 549.4 G after.
 
+The simulator draws from it (wave 4 of [simulation.md](simulation.md)):
+`crates/fennec-sim/src/model.rs` takes `draw.rs` by `#[path]`, and half the
+writes of the replication subjects' primary are the model's steps -- its
+statements, blocks, `begin` with `commit` or `rollback`, alters, index
+changes and sweeps, the world's other steps left to the plan's faults --
+while the sync subject's app takes its generator, its documents and its
+filters' shapes. A write form the model gains so reaches replication and
+the sync with no second list. The collections a run makes moved into
+`draw.rs` for it (`collections`, `create`): `groups` names their fields,
+and a simulator making its own would have every write naming a field it
+lacked refused, unseen. There its `Known` is `Seen`, the model's
+collections as the primary holds them at the draw, read rather than
+predicted, since the oracle compares two real databases: the schema an
+`alter` left them, their rows -- those past their time read apart -- and
+the node's clock. Its `land` counts from the rows as they stand and moves
+nothing on, so a block's later statements are drawn against the rows
+before it, and a `require` counted wrong is a refusal, which the primary
+meets as any other. The move draws nothing new in the model's runs: its
+collections are the same values, and `make test`'s 200 seeds pass as
+before.
+
 Vectors are drawn in every kind of graph: `b`'s four twins, over `f32`s,
 int8 codes, bit codes and halves (`vector<3, f16>`), and `t`'s, beside its
 `@ttl` and `@unique`. `near` is read through the graph and exactly, to a

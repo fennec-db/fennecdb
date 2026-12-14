@@ -410,10 +410,21 @@ the liveness phase, as a deployment's choices are, not faults:
   The setup is synced before the run: the file a server starts on holds
   its collection.
 
-The app writes its own rows, numbered by `priority` from 100: puts, sets and
-deletes of one row, and a fifth of the time a set or a delete over a range
-of rows, so a queued write holds several rows a reseed reaches together
-(H1's reach). Each write goes through `Sync::write`, then an fsync as the
+The app writes its own rows, numbered by `priority` from 100, by the
+model's draw ([engine.md](engine.md#the-model), wave 4), its generator
+seeded by the plan entry's draws: puts of one document, or of two or three
+a quarter of the time, `insert` a fifth of the time; sets and deletes whose
+filter takes the model's shapes over the rows the app holds -- `=`, `!=`,
+`<`, `in`, `between`, `is null`, `and`, `or`, `not` -- behind `priority >=
+100`, which the fixtures' and the other client's rows are not, so a queued
+write holds many rows a reseed reaches together (H1's reach); and a delete
+of one row. Which rows a write reaches is read as the model reads a filter
+(`F::eval`), which the model's runs hold to the engine. The model's
+statements themselves are not drawn: they name its own collections, which
+the scenario file's is not, they pick rows with `order` and `limit` and
+answer them, which a synced write may not (`PICKED`), and some are refused
+by design, which the app's may not be (S-end-4). Each write goes through
+`Sync::write`, then an fsync as the
 native library's handle makes one before it answers; a write whose fsync
 fails is in doubt and the app is opened again within a second. Another
 client writes rows of its own in and out of the shape.
@@ -522,6 +533,25 @@ fails with the sort taken out. The scenario file and both runners pass
 unchanged: the browser's runner keeps a JS `Set`'s insertion order, and the
 change moves no outcome.
 
+### H2: a refused write's rows reached the next write's undo in a std set's order
+
+Found by seed 80 once the app's writes were the model's draw (wave 4): the
+two processes' traces agreed line for line and their app disks parted, in
+one `_sync_queue` row's undo. A write the server refuses has its rows put
+back, and the next queued write over each of them gets a step of its undo
+(`Sync::rebase`) that puts back each row as it is now, or deletes it where
+it is gone: here three rows an insert of three documents had made, listed
+from a `HashSet<DocId>` -- descending in one process, ascending in the
+other. Nothing reads the order, as with H1, but the file is the replica's.
+The ids are sorted; fennec-abi's
+`a_refused_writes_rows_reach_the_next_ascending` holds it with 32 rows an
+insert made and a set over them queued behind it, and fails with the sort
+taken out; seed 80 is pinned in `seeds/sync.txt`. The app's draw before
+wave 4 put one document at a time, so a refused write left at most one row
+gone, and no seed could reach it. The browser's runner keeps a JS `Set`'s
+insertion order, and the change moves no outcome: the scenario file and
+both runners pass unchanged.
+
 ### F3: a server's lost changes numbered again under a stream's cursor
 
 Found by seed 317 (an open server, `--sync off`, five power losses of the
@@ -568,8 +598,10 @@ since the subjects span three crates and the scheduler, disk, network and
 oracle are shared. `src/lib.rs` holds the scheduler's queue, the keyed draws,
 the hash and the subjects' table; `disk.rs`, `net.rs` and `clock.rs` the
 disk, the network and the clocks; `plan.rs` the plan and its text;
-`sync.rs` the subject; `oracle.rs` the checks and the run's log; `run.rs`
-the runner and a run; `shrink.rs` the shrinker; `main.rs` the two `main`s.
+`sync.rs`, `follow.rs` and `compare.rs` the subjects; `model.rs` the
+model's draw, `tests/model/draw.rs` taken by `#[path]`, and what it draws
+against; `oracle.rs` the checks and the run's log; `run.rs` the runner and
+a run; `shrink.rs` the shrinker; `main.rs` the two `main`s.
 
 ```text
 make sim                        # seeds 1-500 and the pinned ones, each run twice (CI's run)
@@ -624,5 +656,4 @@ first runs.
   `stop` signal; a rows or bytes quota, whose 507 the app's writes, valid
   by construction, may not meet; a streams quota's 429 at an opening,
   which wants a stream the server holds after its client went.
-- **Wave 4**: the model's draw of every write form in the simulator.
 - **Wave 5**: tenant moves, router failover and leases, on the owner's word.
