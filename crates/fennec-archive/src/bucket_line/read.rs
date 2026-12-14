@@ -377,14 +377,8 @@ fn order(n: &Name) -> (u64, u64) {
 /// server's arm64 `__text` (two, before they were one).
 fn newest_first(listed: &mut [(Name, String, u64)]) {
     listed.reverse();
-    let mut i = 0;
-    while i < listed.len() {
-        let mut j = i + 1;
-        while j < listed.len() && order(&listed[j].0) == order(&listed[i].0) {
-            j += 1;
-        }
-        listed[i..j].reverse();
-        i = j;
+    for run in listed.chunk_by_mut(|a, b| order(&a.0) == order(&b.0)) {
+        run.reverse();
     }
 }
 

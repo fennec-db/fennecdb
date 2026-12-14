@@ -463,13 +463,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
     if command == "restore" && positional[1].starts_with("s3://") {
         fail("a restore writes a database file on this machine: name one, not an s3:// address");
     }
-    let place = match positional.get(at).filter(|a| a.starts_with("s3://")) {
-        Some(url) => Some(
+    let place = positional
+        .get(at)
+        .filter(|a| a.starts_with("s3://"))
+        .map(|url| {
             bucket::place(command, url, s3_endpoint.as_deref(), tenants)
-                .unwrap_or_else(|e| fail(&e)),
-        ),
-        None => None,
-    };
+                .unwrap_or_else(|e| fail(&e))
+        });
     if place.is_none() && s3_endpoint.is_some() {
         fail("--s3-endpoint names the store of an s3:// address, and none was given");
     }
