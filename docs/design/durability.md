@@ -1633,7 +1633,7 @@ which a workflow of this public repository does not hold.
 **The recipe**, as `cloud.html` gives it, the server image built from this
 change by the root `Dockerfile` (no release carries the bucket's flags yet):
 
-| Store | Rows after the first start, the second | Ready: first start, after a `docker stop`, after the kill |
+| Store | Rows after the `docker stop`, after the kill | Ready: first start, after a `docker stop`, after the kill |
 |---|---|---|
 | SeaweedFS 4.57 | 2, 3 | 7 s, 1 s, 34 s |
 | SeaweedFS 4.57, sealed | 2, 3 | 6 s, 0 s, 34 s |

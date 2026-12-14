@@ -1067,8 +1067,8 @@ for <code>fennec archive</code>, <code>backup</code>, <code>restore</code>,
 <code>verify</code> and <code>prune</code>, over the S3 API with
 <code>--s3-endpoint</code> naming a store that is not AWS's. It needs a store
 that honours a create-only PUT (<code>If-None-Match: *</code>), which a
-server probes at its start and refuses without: AWS S3, Cloudflare R2, MinIO
-and SeaweedFS are run against it (<a
+server probes at its start and refuses without: Cloudflare R2, MinIO and
+SeaweedFS are run against it, and AWS S3 documents it (<a
 href="/docs/replication#object-storage">In object storage</a>). A node's
 tenants (<code>fennec archive --tenants</code>) go to a directory, and from
 there to a bucket by a sync tool -- rclone speaks all of them: <code>s3</code>
