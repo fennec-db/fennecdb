@@ -846,7 +846,8 @@ fn put_named(node: &Node, name: &str) -> u64 {
 /// once it lands, or 504 with where the replica stands at the end of the
 /// wait. Served at once, a stream on a replica behind seeded from before
 /// the client's write, a stream resumed with `since` was sent nothing of
-/// it, and `/_changes` answered a page ending before it with a `Fennec-Seq`
+/// it (seeded again here, its cursor's history unnamed), and `/_changes`
+/// answered a page ending before it with a `Fennec-Seq`
 /// behind it too. Each is seen waiting on the replica before the follower
 /// runs again: one served at once never is, and the test fails there
 /// rather than pass on a write that happened to land first.
@@ -866,10 +867,14 @@ fn a_stream_and_changes_sent_after_a_write_wait_for_it_on_a_replica() {
             "/items/changes?n=gte.500".to_string(),
             "event: seed",
         ),
+        // Resumed naming no history of its cursor -- beside `Fennec-After`
+        // the header names the write's -- it is read as on the root, which
+        // a replica on its primary's history no longer holds it on: seeded
+        // again, the write in its seed (`sse::resumes`).
         (
             "a resumed stream",
             format!("/items/changes?since={cursor}"),
-            "event: change",
+            "event: seed",
         ),
         (
             "/_changes",
