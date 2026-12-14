@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-http's replication and archives -- what a primary ships and a copy takes, a write's time on a copy and in an archive, a reopened primary's records, a node's tenants archived over one stream, `/_changes`, `Fennec-After` and a replica's comparison with its primary -- for code in `crates/fennec-http/src/replication.rs` and `crates/fennec-http/src/replication/`, which binds a node's stream (`node_stream.rs`), what fennec-archive takes from a stream (`crates/fennec-archive/src/archive.rs`, `node_archive.rs`), the digest (`digest.rs`), `/_changes` (`cdc.rs`, `consumer_write`), a wait for a change (`Hub::reached`), a copy's role and a tenant's close (`Tenants::open_as`, `close`, `followers`), fennec-core's `wal`, `changes_in`, `Database::pin_image` and `adopt_side`, and the comparison `crates/fennec-server/` and fennec-shard's standby router start (`--replica-compare`, `compare::start`, `start_one`) too; the server's own archive (`serve_self`, `Archive::follow_on`) is held by [fennec-server's rule](../../../fennec-server/CLAUDE.md) too, sealed archives and an archive in a bucket by [fennec-archive's](../../../fennec-archive/CLAUDE.md); the times kept beside a file are [fennec-core's](../../../fennec-core/src/fs/CLAUDE.md), the rest of fennec-http's rules in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
+fennec-http's replication and archives -- what a primary ships and a copy takes, a write's time on a copy and in an archive, a reopened primary's records, a node's tenants archived over one stream, `/_changes`, `Fennec-After` and a replica's comparison with its primary -- for code in `crates/fennec-http/src/replication.rs` and `crates/fennec-http/src/replication/`, which binds a node's stream (`node_stream.rs`), what fennec-archive takes from a stream (`crates/fennec-archive/src/archive.rs`, `node_archive.rs`), the digest (`digest.rs`), `/_changes` (`cdc.rs`, `consumer_write`), a wait for a change (`Hub::reached`), a copy's role and a tenant's close (`Tenants::open_as`, `close`, `followers`), a stream's resume and seed (`sse::resumes`, `Part`), a server's run in its file (`Database::stopped_clean`, `note_run`, `close_log`) and the sync's history (`fennec_abi::sync`, `web/fennec.js`), fennec-core's `wal`, `changes_in`, `Database::pin_image` and `adopt_side`, and the comparison `crates/fennec-server/` and fennec-shard's standby router start (`--replica-compare`, `compare::start`, `start_one`) too; the server's own archive (`serve_self`, `Archive::follow_on`) is held by [fennec-server's rule](../../../fennec-server/CLAUDE.md) too, sealed archives and an archive in a bucket by [fennec-archive's](../../../fennec-archive/CLAUDE.md); the times kept beside a file are [fennec-core's](../../../fennec-core/src/fs/CLAUDE.md), the rest of fennec-http's rules in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
 
 ## Invariants
 
@@ -95,6 +95,22 @@ move and the lease (`consumer_write`).
 (`Hub::reached`): served once the database holds that change or 504
 after `Fennec-Wait` (30 s at most), never before. Every wait comes after
 its token (`admitted`), a stream's before its head.
+
+**[A stream resumes on its history, which an unclean open forks.](../../../../docs/design/replication.md#a-streams-history)**
+A change stream is sent a write before its fsync, under every `--sync`, so
+a server opening a file that does not end with a close's mark
+(`Database::stopped_clean`) forks its history where the file came back
+(`settle_run`), and one that does writes its history again and fsyncs it
+before it serves (`Database::note_run`, the file's own fsync: no sync log
+begun); a stop ends the file with the mark, synced (`close_log`). A
+router's directory takes no run. A seed's last part names its history
+after its rows; a stream resumed with `since` goes on only where the
+history its `Fennec-History` names holds that change (`sse::resumes`,
+`History::holds`: none named is the root's, up to its first fork), and
+is seeded again otherwise. The sync keeps it per shape in
+`_sync_history`, written by seeds alone, and sends it back
+(`fennec_abi::sync`, `web/fennec.js`), both runners held to one scenario.
+Never answer a resume from the ring on a cursor no history holds.
 
 **[A replica compares its digest with its primary's at one change.](../../../../docs/design/replication.md#a-replica-compares-itself)**
 Every `--replica-compare` seconds (`compare::start`; 0, none) a replica --

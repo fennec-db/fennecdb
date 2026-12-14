@@ -909,12 +909,24 @@ last part (<a href="sync.html#seeds-in-parts">a seed in parts</a>).</p>
     <code>Fennec-Seq</code>, the change its seed is at or after, and
     <code>Fennec-History</code>, the history that change and every event's
     <code>seq</code> are of, as a write's answer names it (none on a
-    database that never had a replica). A read sent after an event's
+    database that never had a replica nor stopped uncleanly). A read sent after an event's
     <code>seq</code> to another copy goes with both (<a
     href="replication.html#read-your-writes">Reading your own
     writes</a>): a number alone names no write across a failover.
     <code>FennecHttp.live</code> on a client reading near sends its runs
     so.</li>
+  <li><b>Resumed with <code>since</code></b>, a stream goes on from its
+    cursor where the history its request names in
+    <code>Fennec-History</code> still holds that change, and is seeded again
+    otherwise. The last part of a seed names that history after its rows,
+    <code>{"seq":42,"rows":[...],"history":"2-..."}</code>, where the server
+    ever started one: a server that opens a file it did not stop cleanly
+    starts one where the file came back, since a power loss may have taken
+    changes its streams were sent (<a href="sync.html#power-loss">After a
+    server's power loss</a>). A resume naming none is read as of the
+    history the database began with; beside <code>Fennec-After</code> the
+    header names that write's history, and <code>since</code> is read the
+    same way.</li>
   <li><b>In the browser,</b> <a href="sync.html">Sync</a> builds on this
     stream.</li>
 </ul>

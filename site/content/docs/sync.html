@@ -601,6 +601,40 @@ the primary keeps, reseeds every stream open on it, a seed being read
 included, even where the image stands at the stream's own change.</p>
 </details>
 
+<h3 id="power-loss">After a server's power loss</h3>
+
+<p>A server sends a write down its streams before it is on disk: under
+<code>--sync &lt;ms&gt;</code> (the default) and <code>--sync off</code> by
+design, under <code>--sync always</code> in the moment before its
+<code>fsync</code>. A power loss can take changes the replica already has, and
+the server, back at an older change, numbers its next writes with them. A
+server that opens a file it did not stop cleanly therefore starts a new
+history at the change it came back at, and every seed names the history its
+change is of. The replica resumes its stream naming that history beside its
+cursor. A cursor past the change the server came back at is seeded again, so
+the replica lets go of the writes the server lost and gets the ones made in
+their place; one at or before it resumes as always. A clean stop and start
+keeps the history, and no replica is seeded again for it.</p>
+
+<details class="deep"><summary>On the wire, and what else reads a stream</summary>
+<p>The last part of a seed names the history after its rows,
+<code>"history":"&lt;term&gt;-&lt;id&gt;"</code> as <code>Fennec-History</code>
+writes it, where the server ever started one (a primary with replicas, or a
+file that did not stop cleanly). A stream resumed with
+<code>?since=&lt;cursor&gt;</code> sends it in <code>Fennec-History</code>. A
+resume that names none, from a client older than this or after a seed that
+named none, is read as of the history the database began with: it resumes up
+to the change the first history after it began at, and is seeded again past
+it. The replica keeps the history beside its cursor, natively in
+<code>_sync_history</code>, so a reopened app resumes on it.</p>
+
+<p>Live queries over a replica follow its stream.
+<code>FennecHttp.live</code> and <code>subscribe</code> open every stream with
+a seed, and <code>/_changes</code> reads only what an <code>fsync</code>
+covered, so neither meets a lost change. A stream of a scoped token is seeded
+again at every resume anyway.</p>
+</details>
+
 <h3 id="seeds-in-parts">A seed in parts</h3>
 
 <p>A seed whose rows pass 1 MiB of JSON comes in parts, each an

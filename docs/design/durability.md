@@ -1123,7 +1123,11 @@ to `process::exit`, so no write is answered between the sync and the exit.
 Held so, a database is never dropped, so the shutdown asks for what its
 drop did to the file, the sync log let go after the sync and checkpoint
 (`Database::close_log`, [the sync log](#the-sync-log)); a new step after
-the sync comes before it. The syncers slept a whole `--sync` interval before they looked, so
+the sync comes before it. `close_log` first ends the file with a close's
+mark and syncs it, which the drop writes unsynced: the next open finds the
+run stopped clean and keeps its history, where one finding no mark forks
+it, so no change stream resumes past changes a power loss took
+([replication.md](replication.md#a-streams-history)). The syncers slept a whole `--sync` interval before they looked, so
 `--sync 5000` exited 5.04 s after the end of its stdin, its lock held
 against the app's next open of the file, and `--sync 60000` would have let
 docker's SIGKILL, 10 s after its SIGTERM, come before the final sync; the
