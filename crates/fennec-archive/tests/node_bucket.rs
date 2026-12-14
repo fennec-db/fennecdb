@@ -572,6 +572,17 @@ fn a_misdirected_start_leaves_nothing() {
     Line::open_or_make(Arc::clone(&o), None, now_ms()).unwrap();
     let before = m.keys();
     let a = archiver(Arc::clone(&o), None, &n.url, options(&d));
+    // Refused at once: an archiver that took the prefix would follow the
+    // node until stopped.
+    let refused = Instant::now() + Duration::from_secs(10);
+    while !a.done.is_finished() {
+        if Instant::now() > refused {
+            a.stop.store(true, Ordering::SeqCst);
+            let _ = a.done.join();
+            panic!("the archiver took a server's prefix as its root");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let e = a.done.join().unwrap().unwrap_err();
     assert!(e.to_string().contains("one database's line"), "{e}");
     assert_eq!(m.keys(), before);
