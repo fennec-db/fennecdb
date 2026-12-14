@@ -238,8 +238,12 @@ impl Client {
     }
 
     fn insert(&mut self, id: u64) -> u16 {
+        self.insert_answer(id).0
+    }
+
+    /// An insert's status and body.
+    fn insert_answer(&mut self, id: u64) -> (u16, String) {
         self.query(&format!("insert t {{id: {id}, n: {id}}}"), &[])
-            .0
     }
 
     /// An insert answered, and the change it landed at.
@@ -331,11 +335,16 @@ fn made(c: &mut Client) {
     assert_eq!(status, 200, "{body}");
 }
 
+/// What a [`Writer`] saw of each write: its id, its answer's status, when
+/// the answer came, and whether it said the write's outcome is unknown
+/// (`"outcome": "unknown"`, a 500 that is no storage error's).
+type Seen = (u64, u16, Instant, bool);
+
 /// Writes one at a time on a thread of their own, each id with its answer
 /// and when it came, until stopped.
 struct Writer {
     stop: Arc<AtomicBool>,
-    seen: Arc<Mutex<Vec<(u64, u16, Instant)>>>,
+    seen: Arc<Mutex<Vec<Seen>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -348,8 +357,11 @@ impl Writer {
         let thread = std::thread::spawn(move || {
             let mut id = from;
             while !st.load(Ordering::SeqCst) {
-                let status = c.insert(id);
-                sn.lock().unwrap().push((id, status, Instant::now()));
+                let (status, body) = c.insert_answer(id);
+                let unknown = status == 500 && body.contains(r#""outcome":"unknown""#);
+                sn.lock()
+                    .unwrap()
+                    .push((id, status, Instant::now(), unknown));
                 id += 1;
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -361,11 +373,11 @@ impl Writer {
         }
     }
 
-    fn seen(&self) -> Vec<(u64, u16, Instant)> {
+    fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 
-    fn stop(mut self) -> Vec<(u64, u16, Instant)> {
+    fn stop(mut self) -> Vec<Seen> {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
             t.join().unwrap();
@@ -401,7 +413,7 @@ fn restore_after_kill() {
     // A second and a put's time to spare.
     let bound = Duration::from_secs(1) + Duration::from_secs(5);
     let answered: Vec<u64> = seen.iter().filter(|x| x.1 == 200).map(|x| x.0).collect();
-    for (id, status, at) in &seen {
+    for (id, status, at, _) in &seen {
         if *status == 200 && killed.duration_since(*at) > bound {
             assert!(
                 held.contains(id),
@@ -570,8 +582,20 @@ fn past_a_handover_held_writes_and_streams_are_refused() {
 /// The holder cut off from the bucket: its writes are refused once its
 /// lease runs out, before a candidate may take the line -- 30 s after its
 /// last renewal against the candidate's 33 s after it first saw it -- and
-/// it answers no write after. Mutation: the fence's end not held (writes
-/// answered past the lease).
+/// it answers no write after. The write in flight as the lease ends may
+/// have landed under it, the engine's fence asked as its block landed, and
+/// be answered past it: that one says its outcome is unknown, 500 with
+/// `"outcome": "unknown"` (`answered_at_home`) -- never 200, a write said
+/// made while another generation may take the line without it, nor 503,
+/// which says it was not made where it is in the file and reaches the line
+/// if a late renewal lands. It fails nothing: every answer after it is the
+/// fence's 503. CI met it once (`test (ubuntu-24.04-arm)`, 14 December
+/// 2026), the request starved between its landing and its answer, and the
+/// first version of this test, holding every answer after the first
+/// refusal to 503, failed on it. Mutation: the fence's end not held
+/// (writes answered past the lease). The in-flight write's answer is held
+/// by fennec-http's `a_bucket_homes_answers_are_asked_again`, since a run
+/// here meets it only where the lease's end falls between the two.
 #[test]
 fn holder_cut_off_stops_writing() {
     let s = stand_in();
@@ -621,8 +645,15 @@ fn holder_cut_off_stops_writing() {
     );
     assert!(b.logged("its holder silent 1.1 leases", Duration::from_secs(5)));
     let first = seen.iter().position(|x| x.1 != 200).unwrap();
+    let after = match seen[first] {
+        (id, 500, _, true) => {
+            eprintln!("write {id} landed under the lease and was answered past it");
+            first + 1
+        }
+        _ => first,
+    };
     assert!(
-        seen[first..].iter().all(|x| x.1 == 503),
+        seen[after..].iter().all(|x| x.1 == 503),
         "{:?}",
         &seen[first..]
     );
