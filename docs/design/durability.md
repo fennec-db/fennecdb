@@ -1382,7 +1382,8 @@ again then: a write held by `Fennec-Wait` (`held_answered`, at its wait's
 end and at a shutdown's -- its run wrote nothing, so its answer is a read,
 asked of `reads`), and a `/_changes` page that waited for writes. The paths
 that do not go through `handle` ask `refused_at_home`: a subscription as it
-opens and at the top of each turn after (`sse::serve`), ending with an
+opens and at the top of each turn after (`sse::Stream::turn`, the step
+`sse::serve` takes a turn at a time), ending with an
 `error` event, and `/_changes` past its token and again as its page goes
 out (a consumer's commit aside: a write, which the engine's fence holds).
 `/_ready` answers `reads`, with the state and the generation.
