@@ -718,8 +718,11 @@ pub struct World {
     next_n: i64,
     next_other: i64,
     pub(crate) expect: BTreeMap<i64, Expect>,
-    /// The rows each app write touched, by its text: a resend past its
-    /// key's lifetime marks them.
+    /// The rows each app write touched, by the key the sync queued it
+    /// under: a resend past the key's lifetime, or a power loss taking it
+    /// acknowledged, marks them. Never by its text, which the model's
+    /// filters draw again over other rows (`is not null`): a window would
+    /// fall on the rows of the text's latest write.
     pub(crate) wrote: BTreeMap<String, Vec<i64>>,
     pub(crate) refused: Vec<String>,
     pub(crate) violations: Vec<Failure>,
@@ -1423,14 +1426,10 @@ impl World {
                 "{key} resent {} ms after its first run",
                 now - first
             ));
+            self.in_window(key);
             // The body holds the write's text with its values apart; the
             // app wrote it under its key, as its label.
             if let Some(label) = self.labels.get(key).cloned() {
-                for n in self.wrote.get(&label).cloned().unwrap_or_default() {
-                    if let Some(e) = self.expect.get_mut(&n) {
-                        e.window = true;
-                    }
-                }
                 self.windowed.push(label);
             }
         }
@@ -1909,11 +1908,22 @@ impl World {
             "{key}, acknowledged, lost to the server's power loss under --sync {:?}",
             self.faults.durable
         ));
-        if let Some(label) = self.labels.get(key).cloned() {
-            for n in self.wrote.get(&label).cloned().unwrap_or_default() {
-                if let Some(e) = self.expect.get_mut(&n) {
-                    e.window = true;
-                }
+        self.in_window(key);
+    }
+
+    /// An app write the sync queued under `key`: its text, and the rows it
+    /// reaches, by the key.
+    fn queued(&mut self, key: String, label: String, rows: Vec<i64>) {
+        self.wrote.insert(key.clone(), rows);
+        self.labels.insert(key, label);
+    }
+
+    /// The rows the write queued under `key` reached, each now inside a
+    /// documented window: its own write's, whatever else wrote its text.
+    fn in_window(&mut self, key: &str) {
+        for n in self.wrote.get(key).into_iter().flatten() {
+            if let Some(e) = self.expect.get_mut(n) {
+                e.window = true;
             }
         }
     }
@@ -2163,11 +2173,10 @@ impl World {
                 "get _sync_queue order id desc limit 1 select key, label",
             );
             if let Some(r) = queued.first() {
-                self.labels
-                    .insert(text(r.values.first()), text(r.values.get(1)));
+                let rows = ns.iter().map(|(n, _)| *n).collect();
+                self.queued(text(r.values.first()), text(r.values.get(1)), rows);
             }
         }
-        self.wrote.insert(sql, ns.iter().map(|(n, _)| *n).collect());
         for (n, title) in ns {
             let e = self.expect.entry(n).or_insert(Expect {
                 present: false,
@@ -2386,5 +2395,53 @@ pub fn run(ask: &Ask) -> Outcome {
                 steps.join(",\n  ")
             )
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write resent past its key's lifetime, or acknowledged and lost to
+    /// the server's power loss, puts the rows its own write reached in the
+    /// window: not those of a later write of the same text, which the
+    /// model's filters draw again over other rows.
+    #[test]
+    fn a_window_falls_on_the_rows_of_its_own_write() {
+        let del = "del tasks where (priority >= 100 and priority is not null)";
+        for resend in [false, true] {
+            oracle::start(false);
+            let mut w = World::new(&Ask::default(), &Plan::default());
+            for n in [100, 101, 102] {
+                w.expect.insert(
+                    n,
+                    Expect {
+                        present: false,
+                        title: String::new(),
+                        doubt: false,
+                        window: false,
+                    },
+                );
+            }
+            w.queued("k1".into(), del.into(), vec![100, 101]);
+            w.queued("k2".into(), del.into(), vec![102]);
+            match resend {
+                true => {
+                    // Its first run long before the server's clock.
+                    w.keys.insert("k1".into(), i64::MIN / 2);
+                    w.resent("k1");
+                    assert_eq!(w.windowed, [del]);
+                }
+                false => w.lost_write("k1"),
+            }
+            let marked: Vec<i64> = w
+                .expect
+                .iter()
+                .filter(|(_, e)| e.window)
+                .map(|(n, _)| *n)
+                .collect();
+            assert_eq!(marked, [100, 101], "resent: {resend}");
+            assert_eq!(w.documented, 1);
+        }
     }
 }

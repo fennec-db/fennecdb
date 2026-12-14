@@ -511,9 +511,12 @@ At the end, settled:
   landed or not, never twice, until a delete acknowledged after it, which
   is the row's end either way; a write resent past its key's lifetime, and
   one acknowledged and lost to the server's power loss under `--sync <ms>`
-  or `off`, are the documented windows above; under `always` a write the
-  server answered 200 and its power loss took fails the run at the restart
-  (`World::lost_tail`).
+  or `off`, are the documented windows above, each on the rows its own
+  write reached, found by the key the sync queued it under, never by its
+  text, which the model's filters draw again over other rows
+  (`a_window_falls_on_the_rows_of_its_own_write`); under `always` a write
+  the server answered 200 and its power loss took fails the run at the
+  restart (`World::lost_tail`).
 - **S-end-4, no refusal.** The app's writes are valid by construction, so a
   `refused` action fails the run, but inside a documented window.
 - **Determinism**, the two runs' hashes, made by the runner.
