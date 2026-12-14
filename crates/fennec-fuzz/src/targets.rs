@@ -2960,7 +2960,10 @@ fn bucket_records_seeds() -> Vec<Vec<u8>> {
             }
             .encode(),
         ),
-        (4, b"change 01\ntime 2\nhistory 0000000000000001\nafter 0\n".to_vec()),
+        (
+            4,
+            b"change 01\ntime 2\nhistory 0000000000000001\nafter 0\n".to_vec(),
+        ),
         (5, b"change 1\nchange 1\n".to_vec()),
     ];
     let mut s: Vec<Vec<u8>> = records

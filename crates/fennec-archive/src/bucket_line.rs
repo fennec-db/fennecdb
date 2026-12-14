@@ -184,7 +184,10 @@ impl Line {
         other: &dyn Fn() -> io::Result<bool>,
     ) -> io::Result<Line> {
         if other()? {
-            return Err(both_or_other(&kind, false));
+            // Its own record there too: both stayed from a race, and the
+            // refusal says how to clear the prefix.
+            let mine = objects.exists(names::LINE)?;
+            return Err(both_or_other(&kind, mine));
         }
         if let Some(line) = Line::open(Arc::clone(&objects), key.clone())? {
             return line.of_kind(&kind);

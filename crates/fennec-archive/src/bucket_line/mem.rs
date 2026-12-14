@@ -87,6 +87,9 @@ struct Faults {
     heads_fail: AtomicBool,
     /// Requests made, and creates and heads refused.
     requests: AtomicU64,
+    /// Requests waiting on a held prefix now: what a test waits for to
+    /// know a put is on its way.
+    held_now: AtomicU64,
     wake: Condvar,
 }
 
@@ -224,6 +227,11 @@ impl Client {
         self.faults.requests.load(Ordering::SeqCst)
     }
 
+    /// Its requests waiting on a held prefix now ([`Self::hold_puts`]).
+    pub fn held(&self) -> u64 {
+        self.faults.held_now.load(Ordering::SeqCst)
+    }
+
     /// Waits while `key` is under a prefix held in `held`, and while the
     /// client is cut off -- a request's timeout at most, then refused, as a
     /// partitioned client's request ends.
@@ -231,16 +239,30 @@ impl Client {
         self.faults.requests.fetch_add(1, Ordering::SeqCst);
         let start = std::time::Instant::now();
         let mut cut = lock(&self.faults.cut);
+        let mut counted = false;
+        let out = |counted: bool, r| {
+            if counted {
+                self.faults.held_now.fetch_sub(1, Ordering::SeqCst);
+            }
+            r
+        };
         loop {
             let holding = held.is_some_and(|h| lock(h).iter().any(|p| key.starts_with(p.as_str())));
             if *cut && start.elapsed() >= CUT_TIMEOUT {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("{key}: no answer: the client is cut off"),
-                ));
+                return out(
+                    counted,
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("{key}: no answer: the client is cut off"),
+                    )),
+                );
             }
             if !*cut && !holding {
-                return Ok(());
+                return out(counted, Ok(()));
+            }
+            if holding && !counted {
+                counted = true;
+                self.faults.held_now.fetch_add(1, Ordering::SeqCst);
             }
             cut = self
                 .faults

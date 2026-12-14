@@ -245,10 +245,11 @@ impl Objects for Under {
     }
 
     fn first(&self, prefix: &str) -> io::Result<Option<String>> {
-        Ok(self
-            .inner
-            .first(&self.at(prefix))?
-            .map(|k| k.strip_prefix(self.prefix.as_str()).unwrap_or(&k).to_string()))
+        Ok(self.inner.first(&self.at(prefix))?.map(|k| {
+            k.strip_prefix(self.prefix.as_str())
+                .unwrap_or(&k)
+                .to_string()
+        }))
     }
 
     fn delete(&self, key: &str) -> io::Result<()> {
@@ -335,20 +336,21 @@ impl Root {
     pub fn lines(&self) -> io::Result<BTreeMap<String, Vec<LineAt>>> {
         let mut out: BTreeMap<String, Vec<LineAt>> = BTreeMap::new();
         let mut bad = None;
-        self.objects.list(LINES, "", &mut |k, _| match RootKey::parse(k) {
-            Some(RootKey::Record { tenant, n }) => {
-                out.entry(tenant.clone()).or_default().push(LineAt {
-                    label: label(&tenant, n),
-                    tenant,
-                    n,
-                });
-                true
-            }
-            _ => {
-                bad = Some(k.to_string());
-                false
-            }
-        })?;
+        self.objects
+            .list(LINES, "", &mut |k, _| match RootKey::parse(k) {
+                Some(RootKey::Record { tenant, n }) => {
+                    out.entry(tenant.clone()).or_default().push(LineAt {
+                        label: label(&tenant, n),
+                        tenant,
+                        n,
+                    });
+                    true
+                }
+                _ => {
+                    bad = Some(k.to_string());
+                    false
+                }
+            })?;
         match bad {
             Some(k) => Err(damaged(&k, "names no line of a root")),
             None => Ok(out),
@@ -684,7 +686,10 @@ pub fn restore_all(
                     .iter()
                     .filter(|(_, b)| b.is_some_and(|b| b <= t))
                     .max_by_key(|(at, b)| (*b, at.n)),
-                _ => began.iter().filter(|(_, b)| b.is_some()).max_by_key(|(at, _)| at.n),
+                _ => began
+                    .iter()
+                    .filter(|(_, b)| b.is_some())
+                    .max_by_key(|(at, _)| at.n),
             };
             let Some((at, _)) = chosen else {
                 return Ok(match to {
@@ -752,7 +757,9 @@ pub fn verify_all(root: &Root, scratch: &Path) -> io::Result<Vec<(String, io::Re
     for at in root.lines()?.into_values().flatten() {
         let v = match root.open_line(&at) {
             Ok(Some(line)) => verify_line(&line, &scratch.join(&at.label)),
-            Ok(None) => Err(io::Error::other("no line there: its record names one never begun")),
+            Ok(None) => Err(io::Error::other(
+                "no line there: its record names one never begun",
+            )),
             Err(e) => Err(e),
         };
         out.push((at.label, v));

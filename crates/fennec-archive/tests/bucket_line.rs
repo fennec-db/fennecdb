@@ -115,7 +115,11 @@ fn writer(
 ) -> LineWriter {
     // `after` the head of the chain as the line now reads, as a holder
     // names the head its claim's read found.
-    let after = read::View::read(line).unwrap().below(gen).head().unwrap_or(0);
+    let after = read::View::read(line)
+        .unwrap()
+        .below(gen)
+        .head()
+        .unwrap_or(0);
     let start = Start {
         change,
         time,

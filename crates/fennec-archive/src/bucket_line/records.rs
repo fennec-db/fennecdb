@@ -323,9 +323,10 @@ impl LineRecord {
         match &self.kind {
             LineKind::Database => {}
             LineKind::Node => s.push_str("kind node\n"),
-            LineKind::Tenant { tenant, node } => {
-                s.push_str(&format!("kind tenant\ntenant {tenant}\nnode {}\n", hex16(node)))
-            }
+            LineKind::Tenant { tenant, node } => s.push_str(&format!(
+                "kind tenant\ntenant {tenant}\nnode {}\n",
+                hex16(node)
+            )),
         }
         s.into_bytes()
     }
@@ -343,7 +344,9 @@ impl LineRecord {
                 tenant: tenant_name("tenant", t)?,
                 node: id("node", n)?,
             },
-            (Some("tenant"), _, _) => return Err("a tenant's line names its tenant and node".into()),
+            (Some("tenant"), _, _) => {
+                return Err("a tenant's line names its tenant and node".into())
+            }
             (Some("node"), _, _) | (None, _, _) => {
                 return Err("`tenant` and `node` belong to a tenant's line".into())
             }
@@ -562,7 +565,10 @@ impl Ends {
             return Err(format!("past {ENDS_MOST} bytes"));
         }
         let text = std::str::from_utf8(bytes).map_err(|_| "not text".to_string())?;
-        if !text.bytes().all(|b| b == b'\n' || (b' '..=b'~').contains(&b)) {
+        if !text
+            .bytes()
+            .all(|b| b == b'\n' || (b' '..=b'~').contains(&b))
+        {
             return Err("a byte that is not printable".into());
         }
         let body = text
@@ -587,7 +593,11 @@ impl Ends {
                 ("none", 0) => Word::None,
                 ("gone", 1..) => Word::Gone,
                 ("back", 1..) => Word::Back,
-                _ => return Err(format!("tenant `{tenant}`: its note's word and number disagree")),
+                _ => {
+                    return Err(format!(
+                        "tenant `{tenant}`: its note's word and number disagree"
+                    ))
+                }
             };
             let history = unhex("history", h, LINEAGE_MOST)?;
             fennec_core::history::History::decode(&history)
@@ -716,11 +726,15 @@ mod tests {
     /// new kinds alone, and a start without `after` is damage.
     #[test]
     fn the_roots_records_are_refused_by_what_is_wrong() {
-        let head = "fennec line 1\narchive 01010101010101010101010101010101\ncreated 1\nsealed no\n";
+        let head =
+            "fennec line 1\narchive 01010101010101010101010101010101\ncreated 1\nsealed no\n";
         for (tail, why) in [
             ("kind tenant\n", "names its tenant"),
             ("kind tenant\ntenant acme\n", "names its tenant"),
-            ("tenant acme\nnode 01010101010101010101010101010101\n", "belong to"),
+            (
+                "tenant acme\nnode 01010101010101010101010101010101\n",
+                "belong to",
+            ),
             ("kind node\ntenant acme\n", "belong to"),
             ("kind server\n", "neither node nor tenant"),
             (
@@ -737,9 +751,11 @@ mod tests {
         }
         let e = Start::parse(b"change 1\ntime 2\nhistory 0000000000000001\n").unwrap_err();
         assert!(e.contains("no `after`"), "{e}");
-        assert!(Start::parse(b"change 1\ntime 2\nhistory 0000000000000001\nafter 10000000000\n")
-            .unwrap_err()
-            .contains("past"));
+        assert!(
+            Start::parse(b"change 1\ntime 2\nhistory 0000000000000001\nafter 10000000000\n")
+                .unwrap_err()
+                .contains("past")
+        );
         assert!(Note::parse(b"gone 1\nback 2\n").is_err());
         assert!(Note::parse(b"\n").is_err());
         assert!(TenantLine::parse(b"tenant a\nmade 1\ngen 0\nhistory 0000000000000001\n").is_err());
@@ -747,8 +763,14 @@ mod tests {
         assert_eq!(Ends::parse(&ok), Ok(Ends::default()));
         let h = hex(&fennec_core::history::History::default().encode());
         for (rows, why) in [
-            (format!("b 1 0 0 0 0 0 none {h}\na 1 0 0 0 0 0 none {h}\n"), "out of order"),
-            (format!("a 1 0 0 0 0 0 none {h}\na 1 0 0 0 0 0 none {h}\n"), "out of order"),
+            (
+                format!("b 1 0 0 0 0 0 none {h}\na 1 0 0 0 0 0 none {h}\n"),
+                "out of order",
+            ),
+            (
+                format!("a 1 0 0 0 0 0 none {h}\na 1 0 0 0 0 0 none {h}\n"),
+                "out of order",
+            ),
             (format!("a 0 0 0 0 0 0 none {h}\n"), "number is 0"),
             (format!("a 1 0 0 0 0 1 none {h}\n"), "disagree"),
             (format!("a 1 0 0 0 0 0 gone {h}\n"), "disagree"),

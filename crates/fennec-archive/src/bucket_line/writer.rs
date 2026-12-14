@@ -124,7 +124,7 @@ impl Write for Same<'_> {
 /// `plain`, a record of generation `gen`, created at `name` sealed where
 /// the line is; one there already is read back and judged by what it
 /// says, sealed afresh as each call seals it.
-pub(crate) fn put_record(line: &Line, name: Name, gen: u64, plain: &[u8]) -> io::Result<()> {
+pub fn put_record(line: &Line, name: Name, gen: u64, plain: &[u8]) -> io::Result<()> {
     let key = name.key();
     let bytes = line.sealed_record(gen, plain)?;
     match line.objects.create(&key, &bytes)? {

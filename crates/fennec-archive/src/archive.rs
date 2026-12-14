@@ -3948,18 +3948,39 @@ mod tests {
         let mut yes = || -> io::Result<bool> { Ok(true) };
         let mut no = || -> io::Result<bool> { Ok(false) };
         // No image: at the place, or refused.
-        assert_eq!(Took::judge((20, 7, true), &ours, 20, false, &mut never).unwrap(), Took::Went);
+        assert_eq!(
+            Took::judge((20, 7, true), &ours, 20, false, &mut never).unwrap(),
+            Took::Went
+        );
         assert!(Took::judge((20, 7, true), &ours, 21, false, &mut never).is_err());
         // An image past the place, or at it on a history leading from it.
-        assert_eq!(Took::judge((20, 7, true), &other, 21, true, &mut never).unwrap(), Took::Went);
-        assert_eq!(Took::judge((20, 7, true), &ours, 20, true, &mut never).unwrap(), Took::Went);
+        assert_eq!(
+            Took::judge((20, 7, true), &other, 21, true, &mut never).unwrap(),
+            Took::Went
+        );
+        assert_eq!(
+            Took::judge((20, 7, true), &ours, 20, true, &mut never).unwrap(),
+            Took::Went
+        );
         // No image held: any image goes.
-        assert_eq!(Took::judge((20, 7, false), &other, 5, true, &mut never).unwrap(), Took::Went);
+        assert_eq!(
+            Took::judge((20, 7, false), &other, 5, true, &mut never).unwrap(),
+            Took::Went
+        );
         // At or before the place on another history: diverged, unless the
         // archive ends on an image of a history it goes on from.
-        assert_eq!(Took::judge((20, 7, true), &other, 20, true, &mut no).unwrap(), Took::Diverged);
-        assert_eq!(Took::judge((20, 7, true), &forked, 5, true, &mut no).unwrap(), Took::Diverged);
-        assert_eq!(Took::judge((20, 7, true), &other, 20, true, &mut yes).unwrap(), Took::Went);
+        assert_eq!(
+            Took::judge((20, 7, true), &other, 20, true, &mut no).unwrap(),
+            Took::Diverged
+        );
+        assert_eq!(
+            Took::judge((20, 7, true), &forked, 5, true, &mut no).unwrap(),
+            Took::Diverged
+        );
+        assert_eq!(
+            Took::judge((20, 7, true), &other, 20, true, &mut yes).unwrap(),
+            Took::Went
+        );
     }
 
     /// A session's failed sync is what it says, whatever ended its stream,
