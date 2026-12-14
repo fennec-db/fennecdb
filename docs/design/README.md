@@ -31,6 +31,7 @@ The invariants were written as one sequence, and "above" and "below" in them ref
 - [native-and-sync.md](native-and-sync.md) -- `fennec-ffi`, the sans-IO sync core, the scenario file both sync runners are held to and a seed's parts kept in the replica's file
 - [router.md](router.md) -- the router's CORS, its pooled connections, the cuts a failover makes, the leading router's and its followers', and queries across tenants
 - [integrations.md](integrations.md) -- `integrations/`, the Grafana data source, the desktop app, the `deploy/` kit and its chaos drill, the install channels (Homebrew, `install.sh`, `.deb` and `.rpm`), the image's user: a server started as root hands its volume over and drops root before it touches a file, the workflows' pinned actions, permissions and secrets, and the Flutter plugin's archive
+- [simulation.md](simulation.md) -- the deterministic simulator: a seed one run, held to it by two processes' hashes of every event, action and disk, keyed draws, the plan and its shrinking, a failing seed pinned, the cfg no release is built with, every run healed and settled before its end checks, and the sync subject, its oracle and H1
 
 The conventions hold no invariant of the code, and are listed apart:
 
@@ -224,3 +225,8 @@ A proposal holds no invariant until it is built, and is listed apart:
 175. [What ships is stripped, its symbols beside it](crates.md#stripping-and-debug-info) (added after the move, under *The crates*)
 176. [The server archives itself over a socket pair, the stream a replica gets](replication.md#the-server-archives-itself) (added after the move, under *Replication and archives*)
 177. [An archive in a bucket is one writer's, by generations claimed with create-only keys no one deletes while they fence](replication.md#an-archive-in-a-bucket) (added after the move, under *Replication and archives*)
+178. [A seed is one run](simulation.md#a-seed-is-one-run) (added after the move, under *Simulation*)
+179. [A failing seed is a bug, the code's or the oracle's, never a seed skipped](simulation.md#a-failing-seed-is-a-bug) (added after the move, under *Simulation*)
+180. [`--cfg fennec_sim` never reaches a release](simulation.md#the-cfg-never-reaches-a-release) (added after the move, under *Simulation*)
+181. [Every run ends healed and settled](simulation.md#every-run-ends-healed-and-settled) (added after the move, under *Simulation*)
+182. [A sync's event or action kind is drawn in the simulator](simulation.md#the-sync-subject) (added after the move, under *The native library and sync*)

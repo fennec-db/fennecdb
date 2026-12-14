@@ -60,6 +60,7 @@ COUNTS = {
     "fennec-ql": (0, 0, 0, 0, 0),
     "fennec-server": (23, 0, 0, 0, 3),
     "fennec-shard": (22, 7, 1, 0, 6),
+    "fennec-sim": (0, 0, 0, 0, 0),
     "fennec-tls": (0, 0, 0, 0, 0),
     "fennec-wasm": (27, 7, 0, 21, 1),
     "fennec-wire": (5, 0, 0, 0, 2),

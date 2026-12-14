@@ -24,7 +24,7 @@ SCHEMA ?= 1
 STUDIO_SERVER ?=
 WASM_FEATURES = $(if $(FEATURES)$(filter 0,$(SCHEMA)),--no-default-features --features "$(if $(filter none,$(FEATURES)),,$(if $(FEATURES),$(FEATURES),full)) $(if $(filter 0,$(SCHEMA)),,schema)",)
 
-.PHONY: all test test-js upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test
+.PHONY: all test test-js sim sim-test upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test
 	python-test go-test dotnet-test languages-test examples-test recipes-test react-test langchain-test ai-sdk-test mcp-test cloudflare-test cloudflare-bench entry-bench \
 	compare beir import-test follow-bench \
 	pgvector-up pgvector-down pgvector-tls docker docker-run docker-compact docker-down grafana-check slow-client-check deploy-check drill chaos memory clean \
@@ -607,6 +607,43 @@ fuzz-toolchain:
 fuzz-seeds:
 	@mkdir -p target/fuzz/seeds
 	@python3 tools/fennecql_corpus.py --list > target/fuzz/seeds/fennecql.jsonl
+
+## The deterministic simulator (crates/fennec-sim, docs/design/simulation.md):
+## the real sync, request path and engine on one thread, under a scheduler
+## that owns the network, the clocks and the disks. Seeds FIRST (1) to
+## FIRST+SEEDS-1 (500), what a pull request's `sim` job runs, and each of
+## crates/fennec-sim/seeds/SUBJECT.txt (sync), every seed run twice, a
+## process a run, JOBS (2) at a time, the two hashes held equal; STEPS (3000)
+## events each. SEED=k runs one, TRACE=1 with every event and action,
+## SHRINK=1 shrinks a failing one within SIM_SHRINK_SECS (120); PLAN=<file>
+## replays the plan a failure printed. Under --cfg fennec_sim, which every
+## crate that ships refuses, in target/sim since a RUSTFLAGS change rebuilds
+## everything, `-p fennec-sim` alone: a release with debug assertions and
+## overflow checks, as model.yml builds the model, without LTO
+SIM_ENV = RUSTFLAGS="--cfg fennec_sim" CARGO_TARGET_DIR=target/sim \
+	CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+	CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+	CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
+SIM_BIN = target/sim/release/fennec-sim
+# SEEDS has chaos's default below: only one given here counts.
+SIM_SEEDS = $(if $(filter command line environment,$(origin SEEDS)),$(SEEDS),500)
+SIM_ARGS = --subject $(or $(SUBJECT),sync) --steps $(or $(STEPS),3000)
+sim:
+	$(SIM_ENV) $(CARGO) build --release -p fennec-sim
+	@SIM_COMMIT=$$(git rev-parse --short HEAD 2>/dev/null); export SIM_COMMIT; \
+	if [ -n "$(PLAN)" ] && [ -n "$(TRACE)" ]; then $(SIM_BIN) one --plan '$(PLAN)' --check --trace; \
+	elif [ -n "$(PLAN)" ]; then $(SIM_BIN) run $(SIM_ARGS) --plan '$(PLAN)' --jobs 2; \
+	elif [ -n "$(SEED)" ] && [ -n "$(SHRINK)" ]; then $(SIM_BIN) shrink $(SIM_ARGS) --seed $(SEED); \
+	elif [ -n "$(SEED)" ] && [ -n "$(TRACE)" ]; then $(SIM_BIN) one $(SIM_ARGS) --seed $(SEED) --check --trace; \
+	elif [ -n "$(SEED)" ]; then $(SIM_BIN) run $(SIM_ARGS) --first $(SEED) --seeds 1 --jobs 2; \
+	else $(SIM_BIN) run $(SIM_ARGS) --first $(or $(FIRST),1) --seeds $(SIM_SEEDS) --jobs $(or $(JOBS),2) \
+	  --pinned crates/fennec-sim/seeds/$(or $(SUBJECT),sync).txt $(if $(PROGRESS),--progress); fi
+
+## fennec-sim's unit tests under --cfg fennec_sim (its draws, queue, disk,
+## clocks, network and plans), in the build `make sim` makes: CI's `sim`
+## job runs them before the seeds
+sim-test:
+	$(SIM_ENV) $(CARGO) test --release -p fennec-sim --lib
 
 ## PyPI's fennecdb and npm's @fennecdb/web and @fennecdb/react as a release
 ## publishes them, installed into a project and a venv of their own and
