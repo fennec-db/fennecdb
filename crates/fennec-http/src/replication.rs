@@ -2116,7 +2116,6 @@ impl Sink for Tee {
     }
     /// [`Self::sync`] by the file's own fsync: a server's open marking its
     /// run (`Database::note_run`).
-    #[cfg(not(target_arch = "wasm32"))]
     fn sync_direct(&mut self) -> fennec_core::error::Result<()> {
         let upto = self.feed.seq();
         self.note_now();

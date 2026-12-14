@@ -1710,7 +1710,6 @@ impl Sink for FileSink {
     /// The pending appends written and the file fsynced as
     /// [`Disk::sync_inherited`] fsyncs it: the log's generation, where none
     /// began, begins at the next sync, which still fsyncs the file.
-    #[cfg(not(target_arch = "wasm32"))]
     fn sync_direct(&mut self) -> Result<()> {
         let mut disk = lock(&self.disk);
         disk.write_pending(&self.pending)?;

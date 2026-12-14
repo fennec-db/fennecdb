@@ -3648,7 +3648,6 @@ pub trait Sink: Send {
     /// server's open marking its run ([`Database::note_run`]), which on
     /// Linux would otherwise make a read-only tenant's 260 KB log, written
     /// whole and synced, at every open. A sink around another passes it on.
-    #[cfg(not(target_arch = "wasm32"))]
     fn sync_direct(&mut self) -> Result<()> {
         self.sync()
     }
