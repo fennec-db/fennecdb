@@ -123,6 +123,9 @@ pub struct Faults {
     /// A server's restart may be a power loss, which cuts what no fsync
     /// covered.
     pub server_power: bool,
+    /// `--request-rate`, a scoped caller's requests a second: the default,
+    /// or one a sync's burst meets (`rate::admitted`'s 429).
+    pub request_rate: u32,
 }
 
 impl Faults {
@@ -156,6 +159,7 @@ impl Faults {
                 Durable::Off,
             ]),
             server_power: r.per_mille(500),
+            request_rate: r.pick(&[fennec_http::rate::REQUEST_RATE, 20]),
         }
     }
 
@@ -190,6 +194,7 @@ impl Faults {
             bytes_rate: self.bytes_rate,
             durable: self.durable,
             server_power: false,
+            request_rate: self.request_rate,
         }
     }
 }
@@ -572,6 +577,7 @@ impl Server {
         let tokens = f.token_life > 0;
         self.cfg = fennec_http::Config {
             sync_on_write: f.durable == Durable::Always,
+            request_rate: f.request_rate,
             token: tokens.then(|| SERVER_TOKEN.to_string()),
             access: tokens.then(|| Arc::new(Access::new(ISSUER_KEY, POLICY).expect("a policy"))),
             ..fennec_http::Config::default()
