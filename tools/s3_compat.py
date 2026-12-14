@@ -93,10 +93,20 @@ def plan():
     return out
 
 
+def escaped(text, property=False):
+    """`text` as a workflow command's message, or one of its properties,
+    takes it: a test's name holds `::`, which would end the title."""
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if property:
+        text = text.replace(":", "%3A").replace(",", "%2C")
+    return text
+
+
 def annotate(bad, where):
     if os.environ.get("GITHUB_ACTIONS") == "true":
         for name, why in bad:
-            print(f"::error title=s3-compat: {name}::{name} {why} against {where}")
+            title = escaped(f"s3-compat {name}", property=True)
+            print(f"::error title={title}::" + escaped(f"{name} {why} against {where}"))
 
 
 def summary(rows, where):

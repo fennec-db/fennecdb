@@ -115,6 +115,15 @@ class Reading(unittest.TestCase):
         self.assertEqual(sc.verdict(["a", "b"], sc.results("error[E0425]\n")), [("a", "did not run"), ("b", "did not run")])
 
 
+class Annotation(unittest.TestCase):
+    def test_a_name_with_colons_stays_in_the_title(self):
+        self.assertEqual(
+            sc.escaped("s3-compat bucket_home::x, 100%", property=True),
+            "s3-compat bucket_home%3A%3Ax%2C 100%25",
+        )
+        self.assertEqual(sc.escaped("a::b\nc"), "a::b%0Ac")
+
+
 class Refusal(unittest.TestCase):
     def test_no_store_named_is_refused(self):
         kept = os.environ.pop("FENNEC_BUCKET_URL", None)
