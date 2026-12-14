@@ -465,6 +465,7 @@ Covers `crates/fennec-archive/`; its rules bind fennec-http's `crypto`, `objects
 *Replication and archives*
 - An archive and a backup can be sealed
 - An archive in a bucket is one writer's, by generations claimed with create-only keys no one deletes while they fence.
+- A node's tenants in a bucket are fenced by the root's one generation, each tenant's line a line alone.
 
 ### `crates/fennec-server/CLAUDE.md`
 

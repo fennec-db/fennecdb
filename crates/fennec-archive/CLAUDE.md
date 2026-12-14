@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-archive's invariants -- sealed archives and backups, and an archive in a bucket held by one writer -- for code in `crates/fennec-archive/`: the archive into a directory (`src/archive.rs`), a node's (`src/node_archive.rs`), the seal (`src/seal.rs`) and a line in a bucket (`src/bucket_line.rs`, `src/bucket_line/`), which sit above fennec-http and bind the randomness, the keys and the store they take from it (`crypto::system_random`, `crypto::id_u64`, `objects::Objects`, `lease::Moment`) too. What the archive takes from a primary's stream -- a write's time, the order of its images, a node's stream and a history it does not lead from -- is [replication's](../fennec-http/src/replication/CLAUDE.md), the server's own archive and home in a bucket [fennec-server's](../fennec-server/CLAUDE.md), the rules every change meets the root's [CLAUDE.md](../../CLAUDE.md).
+fennec-archive's invariants -- sealed archives and backups, and an archive in a bucket held by one writer -- for code in `crates/fennec-archive/`: the archive into a directory (`src/archive.rs`), a node's (`src/node_archive.rs`, into a bucket `src/node_archive/bucket.rs`), the seal (`src/seal.rs`) and a line in a bucket (`src/bucket_line.rs`, `src/bucket_line/`), which sit above fennec-http and bind the randomness, the keys and the store they take from it (`crypto::system_random`, `crypto::id_u64`, `objects::Objects`, `lease::Moment`) too. What the archive takes from a primary's stream -- a write's time, the order of its images, a node's stream and a history it does not lead from -- is [replication's](../fennec-http/src/replication/CLAUDE.md), the server's own archive and home in a bucket [fennec-server's](../fennec-server/CLAUDE.md), the rules every change meets the root's [CLAUDE.md](../../CLAUDE.md).
 
 ## Invariants
 
@@ -53,8 +53,9 @@ past the client's patience among them -- is neither taken nor ours
 closes writes at the earlier of its lease's end and the lag bound, which
 moves later only as a tick comes or a put returns (`fence::Lag`), and
 unmarked reads at the lease's end. A reader takes a generation's writes
-only up to where the next began (`read::View::range`), a rollup only
-wholly inside it; every key and record it reads is parsed strictly
+only up to where the generation above it on the line's chain began -- the
+`.start` naming it `after` (`read::View::range`), a `.start` off the chain
+read as nothing -- a rollup only wholly inside it; every key and record it reads is parsed strictly
 (`names`, `records`, fuzzed as `bucket_names` and `bucket_records`), every
 object held to its listed size and its range before it is placed
 (`read::checked`), its local name made from its numbers, read back whole
@@ -66,3 +67,25 @@ pure and tested inline (`fence::Lease`, `Watch`, `Lag`), the guarantees
 against `mem::MemObjects` and its faults in `tests/bucket_line.rs`; a
 change to a key, a record or a transition changes them and the design
 file together.
+
+**[A node's tenants in a bucket are fenced by the root's one generation, each tenant's line a line alone.](../../docs/design/replication.md#a-nodes-tenants-in-a-bucket)**
+A node's archiver into a bucket (`node_archive::bucket`) holds the fence
+of `.node/` (`fence::Fence`, unchanged) and puts nothing in any line but
+while it sees that lease held; a tenant's line takes the root's
+generation numbers, its `.start` put before the generation's first
+object in it, at the end the generation read for it after its claim and
+asked the node from, `after` the head that read found; its `.end` at a
+clean stop before the root's manifest and `.end`, which go only once
+every put returned. At `SETTLED` after its claim (`root::SETTLED`), when
+no earlier generation's record can land, the holder lists every line
+again and answers a late `.start` in a line it has not begun with its
+own, and a late note that disagrees with the stream with a note. A
+tenant's current line is the highest-numbered that began. A line's
+`fennec-line` says its kind, created before any other key of it once no
+record of the other kind is found, and a writer refuses a line of another
+kind (`Line::open_or_make`). No key under a root is a proper prefix of
+another (`root::tests`), and fennec deletes no line record, `.start`,
+claim or `fennec-line`. An idle tenant costs no request. The guarantees
+are held in `tests/node_bucket.rs` against `mem::MemObjects`; a change
+to the root's keys, records or session changes them and the design file
+together.
