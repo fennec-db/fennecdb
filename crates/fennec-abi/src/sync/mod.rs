@@ -3273,20 +3273,26 @@ mod tests {
         let docs: Vec<String> = (0..N)
             .map(|i| format!(r#"{{title: "t{i}", status: "open"}}"#))
             .collect();
-        write(&mut sync, &mut db, &format!("put tasks [{}]", docs.join(", ")));
+        write(
+            &mut sync,
+            &mut db,
+            &format!("put tasks [{}]", docs.join(", ")),
+        );
         let Ok(Value::List(acts)) = json::parse_json(&sync.actions()) else {
             panic!("actions are a list")
         };
         let sent = acts
             .iter()
-            .find(|a| {
-                matches!(shape::member(a, "method"), Some(Value::Text(m)) if m == "POST")
-            })
+            .find(|a| matches!(shape::member(a, "method"), Some(Value::Text(m)) if m == "POST"))
             .and_then(|a| shape::member(a, "id"))
             .map_or(0, int_of) as u64;
         assert!(sent > 0, "the insert is sent: {acts:?}");
         // A write over every one of them, queued behind it.
-        write(&mut sync, &mut db, r#"set tasks {title: "x"} where status = "open""#);
+        write(
+            &mut sync,
+            &mut db,
+            r#"set tasks {title: "x"} where status = "open""#,
+        );
         // The insert refused: its rows go, and the set's undo is told so.
         sync.response(&mut db, sent, 409, 0, r#"{"error":"taken"}"#);
         drive(&mut sync, &mut db);

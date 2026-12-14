@@ -194,11 +194,12 @@ impl Known for Seen {
             .count()
     }
 
-    /// What `st` would count, from the rows as they stand: not moved on
-    /// past it, so a block's later statements are drawn against the rows
+    /// What `st` would count, from the rows as they stand: a write moves
+    /// no row on, so a block's later statements are drawn against the rows
     /// before it, and a `require` counted wrong -- two documents of one id,
     /// a unique value taken -- is a refusal, which the primary meets as any
-    /// other.
+    /// other. A change of a collection moves its schema on, so that a
+    /// block's statements after it name the fields it left.
     fn land(&mut self, st: &St) -> Option<usize> {
         let page = |n: usize, limit: &Option<u64>| {
             limit.map_or(n, |l| n.min(usize::try_from(l).unwrap_or(usize::MAX)))
@@ -222,7 +223,70 @@ impl Known for Seen {
                 let n = n.saturating_sub(usize::try_from(*offset).unwrap_or(usize::MAX));
                 Some(page(n, limit))
             }
-            _ => None,
+            St::Add { c, name, ty, ix } => {
+                let coll = &mut self.cs[*c as usize];
+                if !coll.has(name) {
+                    coll.fields.push(draw::field(name, *ty, *ix));
+                }
+                None
+            }
+            St::Drop { c, name } => {
+                let coll = &mut self.cs[*c as usize];
+                coll.fields.retain(|f| f.name != *name);
+                coll.composites.retain(|k| !k.keys.contains(name));
+                for row in coll.rows.values_mut() {
+                    Rc::make_mut(row).remove(name);
+                }
+                None
+            }
+            St::Rename { c, from, to } => {
+                let coll = &mut self.cs[*c as usize];
+                for f in coll.fields.iter_mut().filter(|f| f.name == *from) {
+                    f.name = to.clone();
+                }
+                for k in coll.composites.iter_mut().flat_map(|k| k.keys.iter_mut()) {
+                    if k == from {
+                        *k = to.clone();
+                    }
+                }
+                for row in coll.rows.values_mut() {
+                    if let Some(v) = Rc::make_mut(row).remove(from) {
+                        Rc::make_mut(row).insert(to.clone(), v);
+                    }
+                }
+                None
+            }
+            St::Index { c, name, ix } => {
+                let coll = &mut self.cs[*c as usize];
+                for f in coll.fields.iter_mut().filter(|f| f.name == *name) {
+                    if f.ix == Ix::None {
+                        f.ix = *ix;
+                    }
+                }
+                None
+            }
+            St::Expiry { ttl } => {
+                let t = &mut self.cs[C::T as usize];
+                t.ttl = *ttl;
+                for f in t.fields.iter_mut().filter(|f| f.name == "at") {
+                    f.ix = if ttl.is_some() { Ix::Ttl } else { Ix::Sorted };
+                }
+                None
+            }
+            St::Compose { c, keys, unique } => {
+                let coll = &mut self.cs[*c as usize];
+                if !coll.composites.iter().any(|k| k.keys == *keys) {
+                    coll.composites.push(Composite {
+                        keys: keys.clone(),
+                        unique: *unique,
+                    });
+                }
+                None
+            }
+            St::Decompose { c, keys } => {
+                self.cs[*c as usize].composites.retain(|k| k.keys != *keys);
+                None
+            }
         }
     }
 
@@ -389,4 +453,150 @@ pub(crate) fn doc(values: Vec<(&str, Value)>) -> String {
             .collect(),
     }
     .text()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn made() -> Database {
+        let mut db = Database::new();
+        for q in setup() {
+            db.execute(&fennec_ql::parse_one(&q).unwrap()).unwrap();
+        }
+        db
+    }
+
+    fn run(db: &mut Database, q: &str) {
+        let stmt = fennec_ql::parse_one_for(db, q).unwrap();
+        db.execute(&stmt).unwrap_or_else(|e| panic!("{q}: {e}"));
+    }
+
+    /// What a statement is drawn against is the schema the database holds:
+    /// a field an `alter` added, with its index; one it dropped gone; an
+    /// index over several fields made; `t`'s expiry taken off.
+    #[test]
+    fn what_is_seen_is_the_schema_an_alter_left() {
+        let mut db = made();
+        let fresh = Seen::of(&db);
+        assert!(!fresh.coll(C::A).has("x0"));
+        assert_eq!(fresh.coll(C::T).ttl, Some(draw::TTL));
+        run(&mut db, "alter collection a add field x0 int @hash");
+        run(&mut db, "alter collection a add field x1 text");
+        run(&mut db, "alter collection a drop field x1");
+        run(&mut db, "create index on a (x0, n) @unique");
+        run(&mut db, "alter collection t alter field at @sorted");
+        let m = Seen::of(&db);
+        let a = m.coll(C::A);
+        assert_eq!(
+            a.field("x0").map(|f| (f.ty, f.ix)),
+            Some((Ty::Int, Ix::Hash))
+        );
+        assert!(!a.has("x1"));
+        assert!(a
+            .composites
+            .iter()
+            .any(|k| k.keys == ["x0", "n"] && k.unique));
+        assert_eq!(m.coll(C::T).ttl, None);
+        assert_eq!(m.coll(C::T).field("at").map(|f| f.ix), Some(Ix::Sorted));
+        // The model's own fields keep what the model made them.
+        assert_eq!(a.field("u").map(|f| f.ix), Some(Ix::Unique));
+        assert_eq!(m.coll(C::B).field("vb").map(|f| f.ix), Some(Ix::Bit));
+    }
+
+    /// A row past its time is seen, though no read finds it; its id is
+    /// past the next the generator would name.
+    #[test]
+    fn a_row_past_its_time_is_held_and_not_visible() {
+        let mut db = made();
+        run(&mut db, "put t {id: 4, at: 1000, k: 1}");
+        run(&mut db, "put t {id: 7, at: 32503680000000, k: 2}");
+        let m = Seen::of(&db);
+        assert_eq!(m.visible(C::T), vec![7]);
+        assert_eq!(
+            m.coll(C::T).rows.keys().copied().collect::<Vec<_>>(),
+            [4, 7]
+        );
+        assert_eq!(m.coll(C::T).next_id, 8);
+        assert_eq!(m.found(C::T, Some(&F::Expired)), 1);
+    }
+
+    /// The model's steps drawn against what the database holds are refused
+    /// only where the model draws a refusal (`draw::failing`, a unique value
+    /// taken, a field taken, a `require` one more, an overflow, a
+    /// rollback): never for a field the collection lacks -- a block naming
+    /// one an alter before it dropped among them -- nor a text read without
+    /// its schema, a point's list taken for a vector's `f32`s.
+    #[test]
+    fn the_primarys_draws_are_refused_only_as_drawn() {
+        const DRAWN_TO_FAIL: [&str; 7] = [
+            "duplicate:",
+            // A field taken, or one indexed already (`draw::schema`).
+            "already exists:",
+            "unmet:",
+            "the int overflows 64 bits",
+            "type error: field `n`: expected int, found text",
+            "rolled back",
+            "none past their time",
+        ];
+        let mut db = made();
+        let mut landed = 0;
+        for seed in 0..400 {
+            let w = primary(seed, &Seen::of(&db));
+            match w.run(&mut db) {
+                Ok(None) => landed += 1,
+                Ok(Some(why)) => assert!(
+                    DRAWN_TO_FAIL.iter().any(|k| why.contains(k)),
+                    "{}: {why}",
+                    w.text()
+                ),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert!(landed > 200, "{landed} of 400 landed");
+    }
+
+    /// Which rows an app's filter reaches, as `reaches` reads it, is what
+    /// the engine finds.
+    #[test]
+    fn a_filter_reaches_the_rows_the_engine_finds() {
+        let mut db = Database::new();
+        run(
+            &mut db,
+            "create collection tasks (title text, priority int)",
+        );
+        let held: Vec<i64> = (100..120).collect();
+        for n in &held {
+            run(
+                &mut db,
+                &format!("put tasks {{title: \"t\", priority: {n}}}"),
+            );
+        }
+        run(&mut db, "put tasks {title: \"none\"}");
+        let r = &mut Rng::seeded(7);
+        for _ in 0..300 {
+            let f = filter_over(r, "priority", &held, 0);
+            let q = fennec_ql::parse_one(&format!("get tasks where {} select priority", f.text()))
+                .unwrap();
+            let found: Vec<i64> = match db.query(&q, &[]).unwrap() {
+                Response::Rows(rs) => rs
+                    .rows
+                    .iter()
+                    .filter_map(|r| match r.values[0] {
+                        Value::Int(n) => Some(n),
+                        _ => None,
+                    })
+                    .collect(),
+                other => panic!("{other:?}"),
+            };
+            let want: Vec<i64> = held
+                .iter()
+                .copied()
+                .filter(|n| reaches(&f, "priority", *n))
+                .collect();
+            let mut found = found;
+            found.sort_unstable();
+            assert_eq!(found, want, "{}", f.text());
+        }
+    }
 }

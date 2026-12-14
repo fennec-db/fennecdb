@@ -9,9 +9,10 @@
 //! the run's time; and it flushes as `fennec-server` does under each
 //! `--sync` mode, so a power loss takes what no fsync covered.
 //!
-//! The app writes its rows -- one at a time, and over ranges, so a queued
-//! write holds several rows a reseed reaches -- while another client writes
-//! its own; the plan crashes the app, loses its power, partitions and clogs
+//! The app writes its rows by the model's draw (`model.rs`) -- one to three
+//! documents a put, sets and deletes over the rows a filter of the model's
+//! shapes reaches, so a queued write holds several rows a reseed reaches --
+//! while another client writes its own; the plan crashes the app, loses its power, partitions and clogs
 //! the network, steps the clocks, drops the streams, and compacts, alters
 //! and restarts the server, now and then by a power loss. The oracle's
 //! checks are in `oracle.rs`, and the token's here (`World::judged`).
