@@ -418,7 +418,7 @@ alone, a name no region traced made with every region cut off -- a router
 following a region's saying `changing: null`, a placement the directory
 cannot record answering and taking its copy off (a directory database made
 to fail its writes), and a node that does not answer holding up no other's
-re-pointing (fennec-http's `archive.rs` a restore's and a backup's
+re-pointing (fennec-archive's `archive.rs` a restore's and a backup's
 lineage); fennec-http's `api.rs`, `mcp.rs` and `cdc.rs` a marked
 statement, MCP write and consumer commit refused; `web/fennec.replicas.test.js`
 the JS client against real nodes and routers, eu1 killed, and its position

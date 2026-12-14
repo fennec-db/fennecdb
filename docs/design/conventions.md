@@ -1709,7 +1709,7 @@ A varint's tenth byte above 1 is refused by every reader of outside bytes,
 as each refuses a varint past 64 bits: `codec::get_uvarint` (`varint
 overflow`), and through it the image index's `store::uvarint`, the graph
 record's `graph_varint` past its three bytes, every value, schema, record,
-history and named statement's reader and fennec-http's archive;
+history and named statement's reader and fennec-archive's archive;
 `engine::head_at`, a judgment's look at a head (no head), and
 `engine::check_reader`, the stream's (`fennec verify`, a replica's copied
 image: a bad length); and the collation chunks' reader, which the page
@@ -2462,7 +2462,7 @@ said its number the first time a process reached it):
 | fennec-ffi `lib.rs` | 32 | 31. Not `fennec_open`'s write of its handle, which follows an open: the file is locked (`F_SETLK`) and mapped. Its read of the path and its write of the answer are reached by what it refuses first. |
 | fennec-ffi `jni.rs` | 55 | 12, by its unit tests over a function table of their own. The rest need a JVM. |
 | fennec-abi `lock.rs` | 8 | 0: `fcntl`, `flock`, kernel32. |
-| fennec-http `crypto.rs` | 3 | 3: `wipe`'s view of a run as `u64`s and its two volatile stores (`crypto::wiped`), at every offset and length (`crypto::tests::wipe_zeros_the_run_it_is_given_and_nothing_beside`), through a file's frames dropped in place (`seal::tests::frames_wipe_their_key_as_they_drop`) and through each holder's drop, read back by `tests/wipe.rs`'s own allocator, whose first form read a block's unwritten bytes, which Miri refused. |
+| fennec-http `crypto.rs` | 3 | 3: `wipe`'s view of a run as `u64`s and its two volatile stores (`crypto::wiped`), at every offset and length (`crypto::tests::wipe_zeros_the_run_it_is_given_and_nothing_beside`), through a file's frames dropped in place (fennec-archive's `seal::tests::frames_wipe_their_key_as_they_drop`) and through each holder's drop, read back by `tests/wipe.rs`'s own allocator, whose first form read a block's unwritten bytes, which Miri refused. |
 | fennec-http, fennec-server, fennec-shard, fennec-wire, fennec-import, the shell | 61 | 0: sockets, `poll`, `getrandom`, signals, ACLs, the user switch. Seven call nothing outside Rust and are not run either: the box a feed sets once and reads with no lock (`OnceBox` in `fennec-http/src/replication.rs`, three), in a crate the run does not take, and the buffer a message's or an answer's length allocates (`zeroed` in `fennec-wire/src/proto.rs` and `fennec-shard/src/upstream.rs`), whose one test each builds 20 MiB a byte at a time and asks the allocator for a gibibyte or a petabyte, which an interpreter would take. |
 
 *What it leaves out* is named in `tools/miri.sh`, each test with its
