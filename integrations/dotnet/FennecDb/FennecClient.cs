@@ -329,7 +329,8 @@ public sealed partial class FennecClient : IDisposable
     /// server-sent events (<c>GET /&lt;collection&gt;/changes</c>): a <c>seed</c> first, then each <c>change</c>
     /// as it lands. The filter is the REST surface's query string -- <c>("year", "gte.2024")</c>,
     /// <c>("where", "&lt;a FennecQL condition&gt;")</c>, <c>("select", "title,year")</c>, <c>("since", "&lt;seq&gt;")</c>
-    /// to resume -- and takes no parameters. It ends when the token is cancelled; a stream that ends for any
+    /// to resume, <c>("since", "&lt;seq&gt;@&lt;history&gt;")</c> where the last seed named a
+    /// <see cref="Event.History"/> -- and takes no parameters. It ends when the token is cancelled; a stream that ends for any
     /// other reason yields an <c>error</c> event last.
     /// </summary>
     public async IAsyncEnumerable<Event> SubscribeAsync(

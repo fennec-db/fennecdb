@@ -48,11 +48,13 @@
 //! rows, `"history":"<term>-<id>"` as `Fennec-History` writes it, where that
 //! is not the root's: `{"seq":42,"rows":[...],"history":"2-..."}`. The head
 //! a client reads a part by and the end that says `more` are as they were.
-//! A client resuming with `since=<cursor>` names it back in
-//! `Fennec-History`, and is seeded again where the server no longer holds
-//! its cursor on it ([`resumes`]): a server back from a power loss at an
-//! older change forks its history there, its next writes numbered with
-//! changes the stream may already have had.
+//! A client resuming with `since=<cursor>` names it back -- after the
+//! cursor, `since=<cursor>@<history>`, or in `Fennec-History` where it
+//! sends no `Fennec-After`, whose history that header is -- and is seeded
+//! again where the server no longer holds its cursor on it ([`resumes`]):
+//! a server back from a power loss at an older change forks its history
+//! there, its next writes numbered with changes the stream may already
+//! have had.
 
 use crate::access::{Mask, Scope, Who};
 use crate::api;
@@ -506,26 +508,32 @@ impl Clocks for ServerClocks {
 }
 
 /// Whether a stream resumed at change `since` goes on from it: the history
-/// its request names -- `Fennec-History`, as the stream's seed named it
-/// (`Part`) -- holds that change as it was ([`History::holds`]). A server
-/// that came back from a power loss at an older change forked its history
-/// there (`replication::settle_run`), and numbered its next writes with
+/// its request names, as the stream's seed named it (`Part`), holds that
+/// change as it was ([`History::holds`]). A server that came back from a
+/// power loss at an older change forked its history there
+/// (`Database::fork_if_unclean`), and numbered its next writes with
 /// changes its streams may already have had: resumed from the ring past
-/// such a cursor, a stream was never told of them. Named by no history,
-/// the cursor is the root's, held up to where the first history forked --
-/// a client from before, or of a server that never forked, resumes as it
-/// did. Beside `Fennec-After` the header names that change's history, and
-/// `since`'s is read as the root's; one the server cannot read names
-/// nothing it holds.
+/// such a cursor, a stream was never told of them. Named after the cursor,
+/// `since=<seq>@<history>`, or in `Fennec-History` beside no
+/// `Fennec-After` -- beside one, the header names that change's history:
+/// Go's and .NET's clients send both on a stream near, and name the
+/// cursor's after it. Named by neither, the cursor is the root's, held up
+/// to where the first history forked -- a client from before, or of a
+/// server that never forked, resumes as it did. One the server cannot
+/// read names nothing it holds.
 ///
 /// [`History::holds`]: fennec_core::history::History::holds
 fn resumes(db: &Database, req: &Request, since: u64) -> bool {
-    let id = match (req.header("fennec-after"), req.header("fennec-history")) {
-        (None, Some(h)) => match crate::http::parse_history(h) {
-            Some(f) => f.id.get(),
-            None => return false,
-        },
-        _ => 0,
+    let after = req.query.iter().rev().find(|(k, _)| k == "since");
+    let named = match after.and_then(|(_, v)| v.split_once('@')) {
+        Some((_, h)) => Some(h),
+        None if req.header("fennec-after").is_none() => req.header("fennec-history"),
+        None => None,
+    };
+    let id = match named.map(crate::http::parse_history) {
+        Some(Some(f)) => f.id.get(),
+        Some(None) => return false,
+        None => 0,
     };
     db.history().holds(id, since, db.change_seq())
 }
@@ -2837,6 +2845,45 @@ mod tests {
         assert!(
             seeded(now - 1, &[("fennec-after", "1"), ("fennec-history", &fork)]),
             "beside Fennec-After, the header was read as since's history"
+        );
+        // Named after the cursor, beside Fennec-After too: Go's and .NET's.
+        let after = |since: String, headers: &[(&str, &str)]| {
+            let req = Request {
+                method: crate::http::Method::Get,
+                target: "/t/changes".into(),
+                path: "/t/changes".into(),
+                query: vec![("since".to_string(), since)],
+                headers: headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                body: Vec::new(),
+                keep_alive: true,
+            };
+            let mut out = Vec::new();
+            let o = Opened::open(&db, &req, &Who::Full).ok().expect("it opens");
+            o.start(&db, &mut out, &ServerClocks).expect("it starts");
+            String::from_utf8(out).unwrap().starts_with("event: seed\n")
+        };
+        let ahead = format!("{}@{fork}", now - 1);
+        assert!(
+            !after(
+                ahead.clone(),
+                &[("fennec-after", "1"), ("fennec-history", "1-1")]
+            ),
+            "the fork's cursor named after it, beside Fennec-After, seeded again"
+        );
+        assert!(
+            !after(ahead, &[]),
+            "the fork's cursor named after it seeded again"
+        );
+        assert!(
+            after(format!("{}@{fork}", now - 1).replace('@', "@x"), &[]),
+            "a history after the cursor the server cannot read resumed"
+        );
+        assert!(
+            after(format!("{}", now - 1), &[("fennec-after", "1")]),
+            "a cursor past the fork, named by no history beside Fennec-After, resumed"
         );
         assert!(
             seeded(at, &[("fennec-history", "1-")]),

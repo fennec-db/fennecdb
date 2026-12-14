@@ -130,4 +130,13 @@ func TestARefusalsBodyCodeIsItsErrorCode(t *testing.T) {
 	if !errors.As(ev.Err, &se) || se.ErrorCode != ErrorCodeTokenExpired || se.Status != 401 {
 		t.Fatalf("%+v", ev)
 	}
+	// A seed's last part names the history its seq is of, after its rows:
+	// the caller resumes with since=<seq>@<History>.
+	ev = eventOf("seed", []byte(`{"seq":7,"rows":[{"id":1}],"history":"2-00000000000000a7"}`))
+	if ev.Type != "seed" || ev.Seq != 7 || len(ev.Rows) != 1 || ev.History != "2-00000000000000a7" {
+		t.Fatalf("%+v", ev)
+	}
+	if ev = eventOf("seed", []byte(`{"seq":7,"rows":[]}`)); ev.History != "" {
+		t.Fatalf("a root seed named a history: %+v", ev)
+	}
 }

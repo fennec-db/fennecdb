@@ -49,4 +49,14 @@ public sealed class ErrorCodeTests
         Assert.Null(Event.Of("error", """{"error":"x","status":401,"code":""}""").ErrorCode);
         Assert.Null(Event.Of("error", """{"error":"x"}""").ErrorCode);
     }
+
+    [Fact]
+    public void ASeedsLastPartNamesTheHistoryToResumeOn()
+    {
+        var ev = Event.Of("seed", """{"seq":7,"rows":[{"id":1}],"history":"2-00000000000000a7"}""");
+        Assert.Equal(7, ev.Seq);
+        Assert.Single(ev.Rows);
+        Assert.Equal("2-00000000000000a7", ev.History);
+        Assert.Null(Event.Of("seed", """{"seq":7,"rows":[]}""").History);
+    }
 }
