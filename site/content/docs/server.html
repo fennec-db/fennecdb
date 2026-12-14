@@ -517,7 +517,8 @@ scheme says so; <code>http://</code> works as it did.</p>
 the moment before its <code>fsync</code>. A power loss can take changes a
 stream already had, and the server, back at an older change, numbers its
 next writes with them. So a server that opens a file it did not stop cleanly
-starts a new history where the file came back (its log says so), and a
+starts a new history where the file came back (its log says so), as anything
+that opens the file to write it first does, a shell or an import; and a
 stream resumed past that change is seeded again, as a synced replica's
 is (<a href="/docs/sync#power-loss">After a server's power loss</a>). A clean
 stop keeps the history.</p>

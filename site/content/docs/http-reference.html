@@ -916,8 +916,9 @@ last part (<a href="sync.html#seeds-in-parts">a seed in parts</a>).</p>
     <code>FennecHttp.live</code> on a client reading near sends its runs
     so.</li>
   <li><b>Resumed with <code>since</code></b>, a stream goes on from its
-    cursor where the history its request names in
-    <code>Fennec-History</code> still holds that change, and is seeded again
+    cursor where the history its request names -- after the cursor,
+    <code>since=&lt;seq&gt;@&lt;history&gt;</code>, or in
+    <code>Fennec-History</code> -- still holds that change, and is seeded again
     otherwise. The last part of a seed names that history after its rows,
     <code>{"seq":42,"rows":[...],"history":"2-..."}</code>, where the server
     ever started one: a server that opens a file it did not stop cleanly
@@ -925,8 +926,8 @@ last part (<a href="sync.html#seeds-in-parts">a seed in parts</a>).</p>
     changes its streams were sent (<a href="sync.html#power-loss">After a
     server's power loss</a>). A resume naming none is read as of the
     history the database began with; beside <code>Fennec-After</code> the
-    header names that write's history, and <code>since</code> is read the
-    same way.</li>
+    header names that write's history, and only a history after
+    <code>since</code> names the cursor's.</li>
   <li><b>In the browser,</b> <a href="sync.html">Sync</a> builds on this
     stream.</li>
 </ul>

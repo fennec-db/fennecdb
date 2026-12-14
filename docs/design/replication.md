@@ -4136,7 +4136,7 @@ passed so.
 ## A stream's history
 
 **A stream resumes on its history, which an unclean open forks**
-(`replication::settle_run`, `sse::resumes`, `History::holds`). A change
+(`Database::fork_if_unclean`, `sse::resumes`, `History::holds`). A change
 stream (`GET /<c>/changes`) is sent a write before its fsync: under
 `--sync <ms>` and `off` by design, and under `always` too in the moment
 between the write's commit -- which notes it in the ring and wakes the hub
@@ -4160,8 +4160,8 @@ before a lost tail is seeded again. It costs a request and a write nothing.
 
 *The run is the history.* A power loss that took an answered tail is to a
 stream what a failover is to a copy on the old branch: the database it
-resumes on holds other changes under the numbers it has. So the server
-forks its history where the file came back (`fork_id` keeping the
+resumes on holds other changes under the numbers it has. So the file's
+history forks where the file came back (`History::fork_id` keeping the
 lineage), with no record kind of its own: a history record (kind 8,
 frozen) and a close's mark (kind 14, frozen) carry it. Before choosing it,
 what a fork does to each reader of a primary:
@@ -4188,13 +4188,41 @@ what a fork does to each reader of a primary:
   a database holding another write under that number.
 
 A router's directory, which only routers follow and only by replication,
-takes no run (`settle_history`'s `runs`).
+takes no run (`settle_history`'s `runs`): no note. Its open forks it where
+it did not stop clean, as any open that writes a file does, and the
+routers following it go on across the fork as across a promotion.
 
 *When the run changes.* Only at an open that cannot tell its last writer
 stopped clean: the file ends neither with a close's mark nor at an image's
 end with nothing after it, and holds a record (`Database::stopped_clean`,
 from the load's walk: the whole file ends where the last whole mark or the
-image does). An image alone is a file written whole and renamed into
+image does). Every open that writes such a file forks it, before anything
+it writes (`Database::fork_if_unclean`, called by `fs`'s writing opens): a
+server's, a node's tenant's, a tool's, the native library's. Forked by the
+server alone (`settle_run`), the first version of this left the state to
+whoever opened the file first: a start that cut a torn tail and stopped
+before it settled its run -- an address not yet bound, a bucket home
+refused, a plugin that did not load, each `exit::now` -- or the shell or
+`fennec import` opening the file and closing it, or writing and closing
+it, ended the file with a close's mark, the cut's or the drop's, and the
+next start read a clean stop (review of #873, held by
+`fs::tests::a_file_that_did_not_stop_clean_forks_at_the_first_open_that_writes_it`).
+Forked where the file came back, not after such a tool's writes, which
+numbered changes a stream may have had. Where the open cuts a torn tail,
+the history record goes in the mark's write, between the mark and the head
+past the end (`FileSink::cut`'s `then`): on the disk before the mark's
+kind byte is, so no state a power cut leaves of the cut ends with the mark
+alone; else it is appended and fsynced (`FileSink::kept`), before the
+database takes the sink, and the close marks the file after it though
+nothing else was written (`MARK_AT_CLOSE`), so the next open finds a clean
+stop on the forked history rather than forking again at every open. A
+following file -- a replica's -- forks not: its primary sends it again what
+it lost, as it was. A role read off the file goes by the history it held
+(`Database::history_found`): a copy made to follow takes its primary's
+lineage as the file had it, not a fork no primary holds, which would cost
+it a whole image (`tenants::tests::a_file_a_crash_left_follows_the_lineage_it_held`).
+A server's `settle_run` takes the open's fork (`forked_on_open`) and forks
+no second time; a sink no file is, a simulation's, is forked there. An image alone is a file written whole and renamed into
 place -- a tenant moved to another node (`Tenants::import`), a restore, a
 writer at rest's compact -- which lost nothing; read as unclean, a move
 forked its tenant's history, which a node's archive holds it never does
@@ -4218,16 +4246,23 @@ head's patches, which flush it with the image's last bytes: no write call
 of its own either (the I/O gate's `io-compact` counted one when it came
 after them). The note's cost is its bytes, 10 at the root's history: once
 a run, in the file after the gate's setup (`file_before`, 32 -> 42 in each
-workload), and once a compact (`io-compact`'s side file). A promotion notes
+workload), and once a compact (`io-compact`'s side file). And its fsync: a node opens
+an idle-closed tenant on the request that names it, and that request
+waits for the note's fsync too. Measured on a 1 000-row file
+(`fs::open_serving`, then `note_run`, 200 opens, release): in a Linux
+container, the open's p50 116 us and the note's 345 us (fdatasync);
+on macOS, 587 us and 4.25 ms (`F_FULLFSYNC`). Held by the sink until the
+run's first append, a read-only run would pay none; not built here: the
+database counts the note among its appended bytes, where its stores place
+the records after it, and every path that lands a write would have to
+write it first, under the write lock. A promotion notes
 its run as it forks. The file then ends neither with a mark nor at an image while the
 run writes it, whatever a power loss takes. A clean stop and start keeps the
 history; every `--sync` forks at an unclean open, `always` too, since its
 stream also sends before the fsync. A close's mark a power cut tore is
 read as unclean -- a fork nobody needed, which costs a stream nothing -- and
 so is a crash that lost nothing: a stream at or before the change the file
-came back at resumes on the new history as before. A shell writing a
-served file between a power loss and the server's next start, which the
-single-writer rule leaves outside, can end it with its own clean mark.
+came back at resumes on the new history as before.
 
 *How the cursor carries it.* The last part of a seed names the history its
 `seq` is of after its rows, where it is not the root's:
@@ -4236,13 +4271,24 @@ browser reads a part by without parsing its rows (`seedHead`'s pattern)
 and the end that says `more` stay as they were; an older client parses it
 as before. A stream resumed with `since` names it back in `Fennec-History`
 -- the header a read sent after a write names the write's history in,
-already allowed by every CORS rule and exposed on the stream's head -- and
+already allowed by every CORS rule and exposed on the stream's head -- or after the cursor, `since=<seq>@<history>` -- and
 `sse::resumes` goes on from the ring only where `History::holds` that
 change, under the lock that reads the subscription: a history up to where
 its successor forked, the current one up to now. Else the stream is seeded
 as a new one is, the replica letting go of what the server lost. Beside
-`Fennec-After` the header is the write's, and `since`'s history is read as
-the root's.
+`Fennec-After` the header is the write's, and the cursor's history is read
+after `since` alone: Go's `Subscribe` and .NET's `SubscribeAsync` send
+`Fennec-After` with the write's history on a stream near, so a resume of
+theirs could name its cursor's history nowhere else, and was seeded again
+past any fork -- every resume of a replicated tenant (review of #873). Their
+events carry the seed's `History`, which the caller sends back after the
+cursor. The sync's runners send the header: a server from before reads
+none and resumes as it did, where it refuses a `since` it cannot read as a
+number, which a rolling upgrade would meet. A stream resumed from the ring
+is not told the history it goes on on: a cursor at the very change a fork
+was made at resumes across it naming the history before, and its next
+resume, past that history's end, is seeded once more -- a seed a client a
+fork, which loses nothing.
 
 *A client that names none* is read as on the root, held up to the change
 the first history forked at: it is this database's own, where
@@ -4273,10 +4319,19 @@ past a lost change.
 *Held by* `History::holds`' test (`a_stream_resumes_on_what_the_history_still_holds`),
 `fs::tests::a_run_stops_clean_only_by_its_close` (a stop's mark, the note
 on disk before any write and no sync log begun, a crash's write and a cut
-back to the note both unclean), `replication::tests::a_run_forks_only_where_its_file_did_not_stop_clean`,
-`sse::tests::a_stream_resumed_past_a_lost_tail_is_seeded_again`, the
-scenario above in both runners, and the simulator: the sync subject draws
-a server's power loss for every seed again, seed 317 pinned.
+back to the note both unclean),
+`fs::tests::a_file_that_did_not_stop_clean_forks_at_the_first_open_that_writes_it`
+(a start killed after its cut, a tool's open and close in memory or mapped,
+a tool's write and close, each forked where the file came back; every state
+a power cut leaves of the cut read as torn still or forked),
+`replication::tests::a_run_forks_only_where_its_file_did_not_stop_clean`
+(one fork, the open's; a killed start and a tool after it),
+`tenants::tests::a_file_a_crash_left_follows_the_lineage_it_held`,
+`sse::tests::a_stream_resumed_past_a_lost_tail_is_seeded_again` (the
+header, and the history after `since` beside `Fennec-After`), Go's and
+.NET's tests of a seed's history, the scenario above in both runners, and
+the simulator: the sync subject draws a server's power loss for every seed
+again, seed 317 pinned.
 
 ## Sealed archives
 

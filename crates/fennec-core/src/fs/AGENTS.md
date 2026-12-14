@@ -43,7 +43,11 @@ the file is synced, and begins none after: what exits holding a database it
 never drops -- a server's shutdown -- asks for it (`Database::close_log`,
 which first ends the file with its close's mark, synced), and a sink
 around a file's passes it on, as it does the file's own fsync that a
-server's run note takes, beginning no log (`Sink::sync_direct`).
+server's run note takes, beginning no log (`Sink::sync_direct`). An open
+of a file that did not stop clean puts the history it forks on disk before
+it hands the sink over, within the cut's mark's write where it cuts
+(`FileSink::cut`'s `then`), and the close marks the file after it
+(`MARK_AT_CLOSE`): [replication's rule](../../../fennec-http/src/replication/CLAUDE.md).
 
 **[A record's time is kept beside its file, and names it](../../../../docs/design/replication.md#a-reopened-primarys-records)**
 (`<file>.times`, `times.rs`): written in place with `pwrite`, never through

@@ -609,8 +609,9 @@ design, under <code>--sync always</code> in the moment before its
 <code>fsync</code>. A power loss can take changes the replica already has, and
 the server, back at an older change, numbers its next writes with them. A
 server that opens a file it did not stop cleanly therefore starts a new
-history at the change it came back at, and every seed names the history its
-change is of. The replica resumes its stream naming that history beside its
+history at the change it came back at -- so does anything else that opens
+the file to write it first, a shell or an import, before anything it
+writes -- and every seed names the history its change is of. The replica resumes its stream naming that history beside its
 cursor. A cursor past the change the server came back at is seeded again, so
 the replica lets go of the writes the server lost and gets the ones made in
 their place; one at or before it resumes as always. A clean stop and start
@@ -621,11 +622,18 @@ keeps the history, and no replica is seeded again for it.</p>
 <code>"history":"&lt;term&gt;-&lt;id&gt;"</code> as <code>Fennec-History</code>
 writes it, where the server ever started one (a primary with replicas, or a
 file that did not stop cleanly). A stream resumed with
-<code>?since=&lt;cursor&gt;</code> sends it in <code>Fennec-History</code>. A
+<code>?since=&lt;cursor&gt;</code> sends it in <code>Fennec-History</code>, or
+after the cursor, <code>?since=&lt;cursor&gt;@&lt;history&gt;</code>, which a
+client that sends <code>Fennec-After</code> must: there the header names its
+write's history. Go's <code>Subscribe</code> and .NET's
+<code>SubscribeAsync</code> resume so, the history a seed's event names in
+<code>History</code>. A
 resume that names none, from a client older than this or after a seed that
 named none, is read as of the history the database began with: it resumes up
 to the change the first history after it began at, and is seeded again past
-it. The replica keeps the history beside its cursor, natively in
+it: on a primary with replicas, at every resume. A cursor at the very change
+the server came back at resumes on the new history but names the old one, so
+its next resume is seeded once more. The replica keeps the history beside its cursor, natively in
 <code>_sync_history</code>, so a reopened app resumes on it.</p>
 
 <p>Live queries over a replica follow its stream.
