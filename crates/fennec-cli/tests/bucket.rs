@@ -564,6 +564,25 @@ fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// An archiver that cannot read the line's generations says why, at once
+/// and every 10 s after: a line of the first layout -- its claim
+/// `gen/<g>`, a key its records begin with -- which the stand-in lists as
+/// R2 listed it on 14 December 2026, out of byte order, and the client
+/// refuses. Asked to stop, it stops. Mutation: the fence's error not kept.
+#[test]
+fn an_archiver_says_why_it_waits() {
+    let d = scratch("why");
+    let s = stand_in();
+    let p = primary(&d.join("primary.fennec"));
+    s.put("bucket", "why/gen/0000000001", b"");
+    s.put("bucket", "why/gen/0000000001.want", b"");
+    let a = Archiver::start(&s, &p.url, "s3://bucket/why", &[]);
+    a.said("reading the line's generations; the last try failed: ");
+    a.said("the store's listing is out of order");
+    assert_eq!(a.stop(), 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn store_ignoring_if_none_match_is_refused() {
     let d = scratch("ignoring");

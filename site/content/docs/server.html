@@ -640,7 +640,8 @@ volume, an instance replaced at each deploy -- the file cannot be the
 database's home. <code>--archive-to s3://&lt;bucket&gt;/&lt;prefix&gt;</code>
 makes a line in an S3-compatible bucket its home, and
 <code>--restore-from</code> the same line brings the file back at the next
-start:</p>
+start -- the prefix the line's alone, nothing else put under it
+(<a href="/docs/replication#object-storage">In object storage</a>):</p>
 
 <pre data-lang="bash">AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
 fennec-server --file /tmp/data.fennec --http 0.0.0.0:8080 \
@@ -688,7 +689,9 @@ holder that does not answer is passed over 33 s after its last renewal (a
 lease and a tenth, the clocks' margin);</li>
 <li>claims the next generation, writes its start at the line's end, and only
 then listens. While it waits it does not listen: a platform routes to an
-instance once its port answers.</li>
+instance once its port answers. Every 10 s its log says what it waits
+for, and the store's last error where one came: a bucket it cannot read
+is named there, not waited on in silence.</li>
 </ol>
 <p>A file there at the start is held to the line: at its end or past it on
 its history it goes on, its writes past the end shipped first; behind it, or

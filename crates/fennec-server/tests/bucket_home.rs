@@ -738,7 +738,7 @@ fn handed_over_takes_back() {
     let claim = Gate::new();
     s.fault(Fault {
         when: When::method("PUT")
-            .key("app/gen/0000000002")
+            .key("app/gen/0000000002.claim")
             .access("AKIDB"),
         act: Act::Hang(claim.clone()),
         times: None,
@@ -762,6 +762,64 @@ fn handed_over_takes_back() {
     assert!(a.logged("took the line back as generation 2", Duration::from_secs(5)));
     assert_eq!(c.ids(&[]).unwrap(), vec![1, 2]);
     claim.open();
+}
+
+/// What a start that never listens says, until it said `what` (killed
+/// then), `within` at most: its log.
+fn said_before_listening(mut child: Child, what: &str, within: Duration) -> String {
+    use std::io::Read;
+    let mut err = child.stderr.take().unwrap();
+    let log = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&log);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = err.read(&mut buf) {
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+    let start = Instant::now();
+    let found = loop {
+        let found = log.lock().unwrap().contains(what);
+        if found || start.elapsed() >= within || child.try_wait().unwrap().is_some() {
+            break found;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    let log = log.lock().unwrap().clone();
+    assert!(
+        found,
+        "the start never said `{what}` within {within:?}:\n{log}"
+    );
+    log
+}
+
+/// A start that cannot read the line's generations says why, every 10 s:
+/// a line of the first layout -- its claim `gen/<g>`, a key its records
+/// begin with -- which the stand-in lists as R2 listed it on 14 December
+/// 2026, out of byte order, and the client refuses. The start waits on it
+/// and listens on nothing, as the recipe's second start did; its log
+/// names the refusal. Mutation: the fence's error not kept (the line says
+/// only that it reads the generations).
+#[test]
+fn a_start_says_why_it_waits() {
+    let s = store();
+    s.put(BUCKET, "app/gen/0000000001", b"");
+    s.put(BUCKET, "app/gen/0000000001.want", b"");
+    let child = home_child(&s, &file("bh-why", "a"), "AKIDA", &[]);
+    let log = said_before_listening(
+        child,
+        "the store's listing is out of order",
+        Duration::from_secs(10) + SPARE,
+    );
+    assert!(
+        log.contains("s3://fennec/app: reading the line's generations; the last try failed: "),
+        "{log}"
+    );
+    assert!(!log.contains("listening on"), "{log}");
 }
 
 /// A store that writes over a key whatever `If-None-Match` says keeps no

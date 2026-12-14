@@ -377,14 +377,20 @@ and character references, anything else refused; an error's code a word)
 deny `clippy::arithmetic_side_effects` at their tops
 ([conventions.md](conventions.md#arithmetic)), and are fuzzed:
 `bucket_answer` and `bucket_xml` ([conventions.md](conventions.md#fuzzing)).
-A listing walked is held to 4 M keys and to a continuation that moves.
+A listing walked is held to 4 M keys and to a continuation that moves, and
+to byte order across its pages: R2 lists a key after a longer one it
+begins where the longer one's next byte is at or below `9` (measured 14
+December 2026), and that listing is refused, never read in R2's order --
+a line writes no such pair, so R2's listing of a line is in byte order
+([replication.md](replication.md#an-archive-in-a-bucket)).
 
 **The stand-in.** `src/stand_in.rs`, behind `stand-in`, and its example
 binary (`examples/stand_in.rs`: port 0 of the loopback address, `listening
 on: http://<address>` on stderr, the key pair in `AWS_*`). Path-style PUT,
 GET with a range, HEAD, DELETE, ListObjectsV2 (`prefix`, `start-after`,
 `continuation-token`, `max-keys`, its page size settable to test the
-pages), the multipart calls and ListMultipartUploads -- each part but the
+pages; in R2's order unless a test asks for bytes, `StandIn::list_in`), the
+multipart calls and ListMultipartUploads -- each part but the
 last at least 5 MiB and the same size, as S3 and R2 hold them --
 `If-None-Match: *` on a PUT and a completion, `If-Match` (412, 404 on a
 missing key), user metadata. Every signature is checked from the bytes as

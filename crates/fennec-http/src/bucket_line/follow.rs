@@ -44,6 +44,9 @@ pub const ROLL_EVERY: Duration = Duration::from_secs(600);
 const ENDING: Duration = Duration::from_secs(10);
 /// The most a history object may be.
 const HISTORY_MOST: u64 = 1 << 20;
+/// How often a wait the store's errors hold up is said, as a server's
+/// start says its own.
+const SAY_EVERY: Duration = Duration::from_secs(10);
 
 /// How an archiver follows its line.
 #[derive(Clone, Debug)]
@@ -132,6 +135,9 @@ pub fn follow(
     };
     let mut fence = Fence::start(Arc::clone(&line), a.timings, options.clone())?;
     let mut said = None;
+    // When a wait's error was said last: at once the first time, then
+    // every [`SAY_EVERY`] while the store goes on failing the fence.
+    let mut failed_said: Option<Instant> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             fence.stop();
@@ -169,8 +175,32 @@ pub fn follow(
                     "generation {gen} holds the line: waiting as a standby, asking nothing"
                 ));
             }
-            _ => {}
+            waiting => {
+                if failed_said.is_none_or(|s| s.elapsed() >= SAY_EVERY) {
+                    if let Some(e) = fence.failing(SAY_EVERY) {
+                        report(&format!("{}; the last try failed: {e}", waits_on(&waiting)));
+                        failed_said = Some(Instant::now());
+                    }
+                }
+            }
         }
+    }
+}
+
+/// What a fence in `status` is doing while the store fails it, in the
+/// words of a log.
+fn waits_on(status: &Status) -> String {
+    match status {
+        Status::Starting => "reading the line's generations".to_string(),
+        Status::Waiting { gen, .. } => format!("generation {gen} holds the line: waiting"),
+        Status::Claimed { gen } => format!("claimed generation {gen}: reading the line's end"),
+        Status::Holding { gen, .. } => format!("holding generation {gen}"),
+        Status::Wanted { gen } => format!("handing generation {gen} over"),
+        Status::HandedOver { gen } => {
+            format!("handed generation {gen} over: watching for the next claim")
+        }
+        Status::Lost { by } => format!("generation {by} holds the line"),
+        Status::Ended => "ending".to_string(),
     }
 }
 
@@ -685,10 +715,18 @@ pub fn backup_image(
         )
     });
     let Status::Holding { gen, end, time, .. } = status else {
+        let failed = fence.failing(t.wait());
         fence.stop();
-        return Err(io::Error::other(
-            "another writer claimed the line as the backup began: back up again in a moment",
-        ));
+        return Err(match (&status, failed) {
+            (Status::Starting | Status::Claimed { .. }, Some(e)) => io::Error::other(format!(
+                "{} for {} s; the last try failed: {e}",
+                waits_on(&status),
+                t.wait().as_secs()
+            )),
+            _ => io::Error::other(
+                "another writer claimed the line as the backup began: back up again in a moment",
+            ),
+        });
     };
     let start = Start {
         change: end,

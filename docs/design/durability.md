@@ -1327,7 +1327,13 @@ order of the S3 archive design's section 4.4:
    meanwhile;
 4. the holder asked (`Fence::ask`, `gen/<g>.want`), and waited for -- a
    line every 10 s -- until the fence holds the next generation, handed
-   over or its holder silent 1.1 leases;
+   over or its holder silent 1.1 leases. Each of the start's waits -- the
+   line's generations read, the holder, the line's end read after the
+   claim -- says the store's last error to the fence where one came since
+   the line before (`Fence::failing`): a start against R2 on a line of the
+   first layout waited on a `gen/` the client refused, saying only that it
+   read the generations (replication.md, "No key a line writes is a proper
+   prefix of another");
 5. the restore caught up to the line's end as the claim read it: the
    segments put since fetched and applied (`Archive::restore_on`), the file
    put in its place (`Restoring::finish`, which forks its history). A file
@@ -1496,7 +1502,8 @@ as its run left it, a `/_changes` page asked only as it was let in, and a
 stream asking the home only as it is seeded again; `a_stop_with_the_bucket_behind_ends_at_what_it_holds`: no end put
 where the bucket is behind;
 `bucket_flags_are_refused_where_they_cannot_hold`: `--s3-endpoint` taken
-alone), and `fennec-http`'s `a_bucket_homes_answers_are_asked_again` (the
+alone; `a_start_says_why_it_waits`: the fence's error not kept, against a
+line the stand-in lists as R2 does, out of byte order), and `fennec-http`'s `a_bucket_homes_answers_are_asked_again` (the
 answer's re-check left out).
 
 **Measured.** The perf gate (`tools/perf_gate.py run --base origin/main

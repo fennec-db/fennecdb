@@ -3280,7 +3280,7 @@ them in a later change, which installs the fence through
 
 *The objects.* Under the line's prefix (`names::Name`): `fennec-line`, the
 line's id and whether it is sealed, created once by its first writer;
-`began`; per generation `g` its claim `gen/<g>`, `gen/<g>.want`,
+`began`; per generation `g` its claim `gen/<g>.claim`, `gen/<g>.want`,
 `gen/<g>.start` (where its writes begin: the line's end as its claim read
 it, the latest time a write through it is archived at, its history) and
 `gen/<g>.end`; renewal slots `lease/<g>/<9999999999-n>`, numbered down so
@@ -3299,6 +3299,48 @@ kilobyte, each key known and said once, each number in its range;
 `.start` and `.end` steer a restore and are sealed where the line is, as a
 history is, the binding's change the generation's, so another
 generation's record put in its place opens as another's.
+
+**No key a line writes is a proper prefix of another**, so every store
+lists a line in byte order. R2 does not list by bytes: it lists a key as
+if it ended with a byte between `9` (0x39) and `:` (0x3A), measured on
+14 December 2026 with probe objects under one prefix, which came back as
+`a!`, `a+`, `a,`, `a.`, `a/x`, `a0`, `a9`, `a`, `a:`, `a@`, `aA`, `aZ`,
+`a[`, `a_`, `` a` ``, `aa` -- where S3, MinIO and SeaweedFS put `a` first
+(`objects::Order`). The two orders differ only where one key is a proper
+prefix of another and the longer one's next byte is at or below `9`. The
+line's first layout claimed a generation at `gen/<g>`, which its
+`.want`, `.start` and `.end` begin with: R2 listed `gen/` as
+`gen/0000000001.end`, `gen/0000000001.start`, `gen/0000000001`, the
+client refused the listing as out of order (`xml::list_page`), and a
+server started on a line that had held one generation waited on `gen/`
+for good -- the section 10 recipe's second start against R2, train #855.
+The claim became `gen/<g>.claim`: the smallest change that leaves every
+form's parse strict, the generations ascending, a generation's records
+beside its claim, and every key ending in a fixed-width number or a word
+after one that begins no other, the forms each beginning with a letter
+of their own (`names::tests::no_key_is_a_proper_prefix_of_another`,
+every form at its numbers' bounds, the probe's key and a listing's
+start-after among them, sorted alike by both orders). Moving `.start`
+and `.end` off the claim's key was the other way, and needed a listing
+more for each reader. The client stays strict: a listing out of byte
+order is refused, never read in R2's order, since a line's is never out
+of it and one that is holds an object no line wrote -- a user's own
+under the line's prefix, which the docs say a line does not take. The
+stores of the tests list as R2 does by default (`mem::MemObjects`, which
+refuses a listing out of byte order as the client does, and the
+stand-in S3 server), so a key form a line gains that begins another fails
+every test that lists it, not one that asked for R2; a test asks for
+bytes where the order itself is what it holds.
+
+**A fence keeps what it waits on.** Every error a store answers the
+protocol with -- a listing refused, a create or a `HEAD` that failed --
+is kept with its moment before the fence's thread sleeps a poll and tries
+again (`Fence::failing`), and every wait says it: a server's start every
+10 s ("reading the line's generations; the last try failed: …"), and
+`fennec archive` at once and every 10 s after. The recipe's second start
+said only that it read the line's generations, every 10 s for minutes;
+the refusal took `fennec verify` to find. The errors are the client's,
+scrubbed of secrets before any is made.
 
 *The fence.* The holder of `g` holds its claim as slot 0 and takes slot
 `n + 1` every renewal (10 s); its lease runs to the first send of the
@@ -3509,7 +3551,12 @@ key; a large segment not judged by its bytes), and
 `a_restore_goes_on_with_the_segments_put_since` (a gap gone on past, at
 the first segment or after one applied before a stop; objects kept once
 applied; where the file stands noted only once a refusal part way was
-answered). The transitions are pure, tested inline with
+answered), and `a_fence_keeps_what_it_waits_on` (a line of the first
+layout, listed as R2 lists it, and a claim throttled: the error not kept).
+Under R2's order, a line of the first layout fails every test that reads
+`gen/` -- `holding` never reached -- with the listing refused as out of
+order; `hostile_bucket` holds a user's object that begins a line's key to
+the same refusal. The transitions are pure, tested inline with
 moments made from milliseconds (`fence::tests`). Under load -- `docker
 run --cpus=3` beside three busy loops -- the whole suite passed twenty runs
 of twenty, once `late_delete_finds_nothing_needed` waited for the live
@@ -3554,7 +3601,10 @@ role held by its first frame (`seal::vouched_in`) and is then opened whole
 in memory, as a sealed file is. `fennec verify s3://…` fetches what a restore from
 the oldest image to the end reads, and the newest image beside it; `fennec
 prune s3://…` holds no lease. fennec-cli's `tests/bucket.rs` holds them
-against the stand-in S3 server.
+against the stand-in S3 server, `an_archiver_says_why_it_waits` a line R2
+lists out of byte order said at once by the archiver's wait; a backup's
+claim that waits out 1.1 leases on a failing store says the store's last
+error, not another writer's claim.
 
 ## Change data capture
 

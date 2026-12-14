@@ -1,8 +1,8 @@
 //! The fence: at most one generation of a line takes writes at any moment,
 //! by the clocks' rates alone (docs/design/replication.md#an-archive-in-a-bucket).
 //!
-//! The holder of generation `g` holds its claim `gen/<g>` as slot 0 and
-//! takes slot `n + 1` every renewal by creating `lease/<g>/<…>`; its lease
+//! The holder of generation `g` holds its claim `gen/<g>.claim` as slot 0
+//! and takes slot `n + 1` every renewal by creating `lease/<g>/<…>`; its lease
 //! runs to the first send of the newest slot it took plus the lease's
 //! length, on the boot clock (`lease::Moment`). A candidate finds the
 //! newest slot and, once 1.1 leases passed by its own boot clock since it
@@ -17,6 +17,13 @@
 //! client's patience among them, which R2 gives concurrent creates of one
 //! key -- is neither taken nor ours ([`Judged::Again`]): it is sent again,
 //! from its first send's moment, and the 412 or 200 that follows read.
+//!
+//! Every error a store answers the protocol with -- a listing refused, a
+//! create or a `HEAD` that failed -- is kept with its moment before the
+//! thread sleeps a poll and tries again ([`Fence::failing`]): a server
+//! that waits says what on, where a fence that swallowed them left a
+//! start waiting on an unreadable `gen/` for minutes, its log saying only
+//! that it read the line's generations.
 //!
 //! The transitions -- which slot is next, what a refused create means,
 //! when a candidate may take a slot, when the fence's end moves -- are
@@ -273,9 +280,22 @@ struct Shared {
     ending: Mutex<Option<(End, bool)>>,
     ended: Mutex<Option<io::Result<()>>>,
     stop: AtomicBool,
+    /// The last error a store answered the protocol with, and when.
+    failed: Mutex<Option<(String, Moment)>>,
 }
 
 impl Shared {
+    /// `e` kept as what the fence waits on: the client's errors are
+    /// scrubbed of secrets, so it may be said as it is.
+    fn fail(&self, e: &io::Error) {
+        *lock(&self.failed) = Some((e.to_string(), Moment::now()));
+    }
+
+    /// `r`'s value, its error kept.
+    fn kept<T>(&self, r: io::Result<T>) -> Option<T> {
+        r.map_err(|e| self.fail(&e)).ok()
+    }
+
     fn set(&self, s: Status) {
         let mut held = lock(&self.status);
         if *held != s {
@@ -306,9 +326,13 @@ pub struct Fence {
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
-/// One create of a fence's key, judged.
-fn take_once(objects: &dyn Objects, key: &str, body: &[u8]) -> Judged {
-    judged(&objects.create(key, body))
+/// One create of a fence's key, judged: an error kept.
+fn take_once(sh: &Shared, objects: &dyn Objects, key: &str, body: &[u8]) -> Judged {
+    let answer = objects.create(key, body);
+    if let Err(e) = &answer {
+        sh.fail(e);
+    }
+    judged(&answer)
 }
 
 /// A create of `key` sent until it is won or taken, or `within` passed
@@ -317,7 +341,7 @@ fn take_once(objects: &dyn Objects, key: &str, body: &[u8]) -> Judged {
 pub fn take(objects: &dyn Objects, key: &str, body: &[u8], within: Duration) -> Judged {
     let start = Instant::now();
     loop {
-        match take_once(objects, key, body) {
+        match judged(&objects.create(key, body)) {
             Judged::Again if start.elapsed() < within => {
                 std::thread::sleep(Duration::from_millis(1))
             }
@@ -392,6 +416,7 @@ impl Fence {
             ending: Mutex::new(None),
             ended: Mutex::new(None),
             stop: AtomicBool::new(false),
+            failed: Mutex::new(None),
         });
         let mut threads = Vec::new();
         let sh = Arc::clone(&shared);
@@ -432,6 +457,14 @@ impl Fence {
 
     pub fn status(&self) -> Status {
         lock(&self.shared.status).clone()
+    }
+
+    /// The last error a store answered the fence's protocol with, where it
+    /// came within `within`: what a wait waits on, if anything is wrong.
+    pub fn failing(&self, within: Duration) -> Option<String> {
+        let failed = lock(&self.shared.failed);
+        let (e, at) = failed.as_ref()?;
+        (at.until(Moment::now()) <= within).then(|| e.clone())
     }
 
     /// Waits until `until` says yes of the status, or `within` passed:
@@ -619,12 +652,9 @@ fn run(sh: &Shared, line: &Line, t: Timings, o: &Options, me: Id) {
 /// The generations listed: a claim of the next where the newest is over,
 /// else a watch of its newest slot.
 fn look(sh: &Shared, line: &Line, t: Timings) -> Step {
-    let view = match View::read(line) {
-        Ok(v) => v,
-        Err(_) => {
-            sh.sleep(t.poll());
-            return Step::Look;
-        }
+    let Some(view) = sh.kept(View::read(line)) else {
+        sh.sleep(t.poll());
+        return Step::Look;
     };
     let Some(g) = view.newest() else {
         return Step::Claim {
@@ -640,8 +670,8 @@ fn look(sh: &Shared, line: &Line, t: Timings) -> Step {
             how: How::Over,
         };
     }
-    match newest_slot(&*line.objects, g) {
-        Ok((n, slot)) => {
+    match sh.kept(newest_slot(&*line.objects, g)) {
+        Some((n, slot)) => {
             let mut w = Watch::new(g, n, Moment::now());
             if slot.is_some_and(|s| w.read(n, &s, Moment::now()) == Next::Claim) {
                 return Step::Claim {
@@ -652,7 +682,7 @@ fn look(sh: &Shared, line: &Line, t: Timings) -> Step {
             }
             Step::Watch(w, false)
         }
-        Err(_) => {
+        None => {
             sh.sleep(t.poll());
             Step::Look
         }
@@ -681,25 +711,27 @@ fn watch(
     };
     // A fence that handed over stays out once a generation after it began:
     // its file is behind the line for good.
-    if handed.is_some_and(|h| g > h) && o.exists(&Name::Start(g).key()).unwrap_or(false) {
+    if handed.is_some_and(|h| g > h) && sh.kept(o.exists(&Name::Start(g).key())) == Some(true) {
         return Step::Lost(g);
     }
     sh.set(Status::Waiting { gen: g, asked });
     if !asked && handed.is_none() && sh.asked.load(Ordering::SeqCst) {
         let body = Want { by: me }.encode();
-        if take_once(o, &Name::Want(g).key(), &body) != Judged::Again {
+        if take_once(sh, o, &Name::Want(g).key(), &body) != Judged::Again {
             asked = true;
             sh.set(Status::Waiting { gen: g, asked });
         }
     }
-    if let Ok(true) = o.exists(
-        &Name::Slot {
-            gen: g,
-            n: w.taking(),
-        }
-        .key(),
+    if let Some(true) = sh.kept(
+        o.exists(
+            &Name::Slot {
+                gen: g,
+                n: w.taking(),
+            }
+            .key(),
+        ),
     ) {
-        if let Ok((n, Some(slot))) = newest_slot(o, g) {
+        if let Some((n, Some(slot))) = sh.kept(newest_slot(o, g)) {
             // Dated once the listing answered, never before the look: the
             // holder may have sent that slot while it was on its way, and
             // a wait counted from before its send ends inside its lease.
@@ -708,7 +740,7 @@ fn watch(
             }
         }
     }
-    if let Ok(true) = o.exists(&Name::End(g).key()) {
+    if let Some(true) = sh.kept(o.exists(&Name::End(g).key())) {
         return claim(How::HandedOver);
     }
     if w.may_take(Moment::now(), &t) {
@@ -718,10 +750,10 @@ fn watch(
             taken_for: Some(g.saturating_add(1)),
         }
         .encode();
-        match take_once(o, &Name::Slot { gen: g, n }.key(), &body) {
+        match take_once(sh, o, &Name::Slot { gen: g, n }.key(), &body) {
             Judged::Won => return claim(How::Silent),
             Judged::Taken => {
-                if let Ok(Some(slot)) = read_slot(o, g, n) {
+                if let Some(Some(slot)) = sh.kept(read_slot(o, g, n)) {
                     if w.read(n, &slot, Moment::now()) == Next::Claim {
                         return claim(How::Silent);
                     }
@@ -756,7 +788,7 @@ fn claim(
         version: o.version.clone(),
     }
     .encode();
-    match take_once(&*line.objects, &Name::Claim(gen).key(), &body) {
+    match take_once(sh, &*line.objects, &Name::Claim(gen).key(), &body) {
         Judged::Won => {
             let lease = Lease::claimed(gen, sent);
             sh.lease_end.store(raw(lease.end(&t)), Ordering::SeqCst);
@@ -800,8 +832,8 @@ fn hold(
     // The line's end, read after the claim: a holder passed over puts
     // nothing before it that a reader takes.
     if !end {
-        if let Ok(view) = View::read(line) {
-            if let Ok((change, time)) = line_end(line, &view.below(g)) {
+        if let Some(view) = sh.kept(View::read(line)) {
+            if let Some((change, time)) = sh.kept(line_end(line, &view.below(g))) {
                 end = true;
                 sh.set(Status::Holding {
                     gen: g,
@@ -820,7 +852,7 @@ fn hold(
             taken_for: None,
         }
         .encode();
-        match lease.answered(take_once(o, &Name::Slot { gen: g, n }.key(), &body)) {
+        match lease.answered(take_once(sh, o, &Name::Slot { gen: g, n }.key(), &body)) {
             Renewed::Took => sh.lease_end.store(raw(lease.end(&t)), Ordering::SeqCst),
             Renewed::Lost => return Step::Lost(g.saturating_add(1)),
             Renewed::Again => {}
@@ -828,7 +860,7 @@ fn hold(
     }
     if now >= looked.after(t.want_poll()) && !sh.closed.load(Ordering::SeqCst) {
         looked = now;
-        if let Ok(true) = o.exists(&Name::Want(g).key()) {
+        if let Some(true) = sh.kept(o.exists(&Name::Want(g).key())) {
             sh.close();
             sh.set(Status::Wanted { gen: g });
         }
@@ -866,13 +898,13 @@ fn hold(
 fn handed_over(sh: &Shared, line: &Line, t: Timings, gen: u64, since: Moment) -> Step {
     let o = &*line.objects;
     let next = gen.saturating_add(1);
-    match o.exists(&Name::Claim(next).key()) {
-        Ok(true) => {
-            if let Ok((n, _)) = newest_slot(o, next) {
+    match sh.kept(o.exists(&Name::Claim(next).key())) {
+        Some(true) => {
+            if let Some((n, _)) = sh.kept(newest_slot(o, next)) {
                 return Step::Watch(Watch::new(next, n, Moment::now()), true);
             }
         }
-        Ok(false) if Moment::now() >= since.after(t.wait()) => {
+        Some(false) if Moment::now() >= since.after(t.wait()) => {
             return Step::Claim {
                 gen: next,
                 sent: None,

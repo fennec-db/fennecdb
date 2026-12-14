@@ -177,6 +177,15 @@ pub struct Page {
 /// strictly after the one before it, inside the prefix, at most
 /// [`MAX_KEY`] bytes, the page at most [`MAX_ENTRIES`] of them; a page that
 /// says it is cut short names where the next starts.
+///
+/// After means by the keys' bytes, S3's order. R2 lists a key that is a
+/// proper prefix of another after it where the longer one's next byte is
+/// at or below `9` (`fennec_http::objects::Order`, measured 14 December
+/// 2026), and that listing is refused here, never taken in R2's order: a
+/// line writes no key that begins another (`bucket_line::names`), so R2's
+/// listing of a line is in byte order, and one that is not holds an object
+/// no line wrote -- a user's own under the line's prefix, which the docs
+/// say a line does not take.
 pub fn list_page(body: &[u8], prefix: &str, after: &str) -> io::Result<Page> {
     if body.len() > MAX_PAGE {
         return Err(bad(format!("the store's listing is past {MAX_PAGE} bytes")));

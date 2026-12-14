@@ -2638,7 +2638,9 @@ fn bucket_xml_seeds() -> Vec<Vec<u8>> {
     };
     let docs = [
         list(&format!("{}{}", c("p/a", "1"), c("p/b&amp;c", "18446744073709551615")), "<IsTruncated>false</IsTruncated>"),
-        list(&c("p/gen/0000000001", "64"), "<IsTruncated>true</IsTruncated><NextContinuationToken>t&lt;1</NextContinuationToken>"),
+        list(&c("p/gen/0000000001.claim", "64"), "<IsTruncated>true</IsTruncated><NextContinuationToken>t&lt;1</NextContinuationToken>"),
+        // R2's listing of a key before a shorter one it begins with.
+        list(&format!("{}{}{}", c("p/gen/0000000001.end", "1"), c("p/gen/0000000001.start", "1"), c("p/gen/0000000001", "1")), "<IsTruncated>false</IsTruncated>"),
         list(&format!("{}{}", c("p/b", "1"), c("p/a", "1")), "<IsTruncated>false</IsTruncated>"),
         list(&c("q/a", "1"), ""),
         list(&c("p/&#x41;&#66;", "1"), "<IsTruncated>true</IsTruncated>"),
@@ -2756,6 +2758,7 @@ const BUCKET_NAMES_TOKENS: &[&[u8]] = &[
     b"fennec-line",
     b"began",
     b"gen/",
+    b".claim",
     b".want",
     b".start",
     b".end",
@@ -3066,7 +3069,8 @@ fn bucket_names_seeds() -> Vec<Vec<u8>> {
     ];
     let mut s: Vec<Vec<u8>> = names.iter().map(|n| n.key().into_bytes()).collect();
     for k in [
-        "gen/0000000000",
+        "gen/0000000000.claim",
+        "gen/0000000001",
         "gen/0000000001.wants",
         "lease/0000000001/9999999999",
         "image-18446744073709551616-0000000000001.g0000000001.fennec",

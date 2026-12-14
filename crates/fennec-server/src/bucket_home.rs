@@ -272,6 +272,17 @@ pub struct Held {
     keep: Option<Duration>,
 }
 
+/// What a wait of the start's says it waits on: the store's last error to
+/// the fence since the line before, nothing where there was none. Without
+/// it a start whose `gen/` the client refused said only that it read the
+/// line's generations, every 10 s for minutes (R2, 14 December 2026).
+fn failing(fence: &Fence) -> String {
+    match fence.failing(SAY_EVERY) {
+        Some(e) => format!("; the last try failed: {e}"),
+        None => String::new(),
+    }
+}
+
 /// The start of a server whose home is a bucket, under `<file>.lock` and
 /// before the file opens: `--restore-from`'s restore where the file is
 /// missing, and with `--archive-to s3://` the line claimed -- the store
@@ -312,7 +323,7 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
     let fence = Fence::start(Arc::new(fence_line), t, options).map_err(failed)?;
     let mut status = fence.wait(SAY_EVERY, |s| *s != Status::Starting);
     while status == Status::Starting {
-        fennec_http::log!("{url}: reading the line's generations");
+        fennec_http::log!("{url}: reading the line's generations{}", failing(&fence));
         status = fence.wait(SAY_EVERY, |s| *s != Status::Starting);
     }
     // The line restored as it stands, before any want: a live holder goes
@@ -341,8 +352,13 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
                 how,
             } => break (gen, end, time, how),
             Status::Waiting { gen, .. } => fennec_http::log!(
-                "{url}: waiting for generation {gen}'s holder to hand over; asked {} s ago",
-                asked.elapsed().as_secs()
+                "{url}: waiting for generation {gen}'s holder to hand over; asked {} s ago{}",
+                asked.elapsed().as_secs(),
+                failing(&fence)
+            ),
+            Status::Claimed { gen } => fennec_http::log!(
+                "{url}: claimed generation {gen}; reading the line's end{}",
+                failing(&fence)
             ),
             _ => {}
         }
