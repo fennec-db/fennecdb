@@ -3168,7 +3168,7 @@
    "FennecHistory": {
     "name": "Fennec-History",
     "in": "header",
-    "description": "The history Fennec-After's change is of, as an answer named it.",
+    "description": "The history Fennec-After's change is of, as an answer named it; on a subscription sent without Fennec-After, the history since's change is of, as its seed named it.",
     "schema": {
      "type": "string"
     }
