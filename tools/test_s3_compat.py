@@ -4,8 +4,12 @@
     python3 tools/test_s3_compat.py
 """
 
+import contextlib
 import importlib.util
+import io
 import os
+import subprocess
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +47,17 @@ fn says_store_in_a_comment_only() {
     // store() is not taken here
     let s = stand_in();
 }
+
+#[test]
+fn returns_a_result() -> std::io::Result<()> {
+    let s = store();
+    Ok(())
+}
+
+#[test]
+fn a_url_before_store_on_its_line() {
+    let (url, s) = ("s3://bucket/prefix", store());
+}
 """
 
 OUTPUT = """\
@@ -59,12 +74,22 @@ failures:
 
 class Choice(unittest.TestCase):
     def test_the_tests_taking_store(self):
-        self.assertEqual(sc.real_store_tests(FILE, False), ["round_trip", "ignored_but_real"])
+        self.assertEqual(
+            sc.real_store_tests(FILE, False),
+            ["round_trip", "ignored_but_real", "returns_a_result", "a_url_before_store_on_its_line"],
+        )
 
     def test_every_test_of_a_real_stores_file(self):
         self.assertEqual(
             sc.real_store_tests(FILE, True),
-            ["round_trip", "hung", "ignored_but_real", "says_store_in_a_comment_only"],
+            [
+                "round_trip",
+                "hung",
+                "ignored_but_real",
+                "says_store_in_a_comment_only",
+                "returns_a_result",
+                "a_url_before_store_on_its_line",
+            ],
         )
 
     def test_a_helper_is_no_test(self):
@@ -122,6 +147,37 @@ class Annotation(unittest.TestCase):
             "s3-compat bucket_home%3A%3Ax%2C 100%25",
         )
         self.assertEqual(sc.escaped("a::b\nc"), "a::b%0Ac")
+
+
+class Build(unittest.TestCase):
+    def test_a_build_that_failed_names_each_of_its_tests(self):
+        # The job builds before the run, in a step of its own: a build that
+        # fails there names the tests it held, as the run would have.
+        kept = {k: os.environ.get(k) for k in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY")}
+        run = sc.subprocess.run
+        with tempfile.TemporaryDirectory() as d:
+            summary = os.path.join(d, "summary.md")
+            os.environ["GITHUB_ACTIONS"] = "true"
+            os.environ["GITHUB_STEP_SUMMARY"] = summary
+            sc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 101)
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(sc.main(["--build"]), 1)
+            finally:
+                sc.subprocess.run = run
+                for k, v in kept.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            with open(summary, encoding="utf-8") as f:
+                table = f.read()
+        first = sc.plan()[0][2]
+        self.assertTrue(first)
+        for name in first:
+            self.assertIn(f"::error title={sc.escaped(f's3-compat {name}', property=True)}::", out.getvalue())
+            self.assertIn(f"| `{name}` | did not build |", table)
 
 
 class Refusal(unittest.TestCase):

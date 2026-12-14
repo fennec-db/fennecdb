@@ -50,9 +50,11 @@ SUITES = [
     ("fennec-cli", "bucket", "crates/fennec-cli/tests/bucket.rs", "", False),
 ]
 
-TEST = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*fn ([a-z0-9_]+)\(\) \{\n(.*?)^\}$", re.M | re.S)
+# A test may return a `Result`; a `//` after a `:` is a URL's (`"s3://..."`),
+# not a comment's: either missed would leave a test out of the run unnamed.
+TEST = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*fn ([a-z0-9_]+)\(\)[^{\n]*\{\n(.*?)^\}$", re.M | re.S)
 STORE = re.compile(r"\bstore\(\)")
-COMMENT = re.compile(r"//[^\n]*")
+COMMENT = re.compile(r"(?<!:)//[^\n]*")
 RESULT = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b", re.M)
 
 
@@ -132,10 +134,15 @@ def main(argv):
     cargo = os.environ.get("CARGO", "cargo")
     if "--build" in argv:
         # Built as the run builds them, so the run rebuilds nothing.
-        for package, binary, _ in suites:
+        for package, binary, names in suites:
             cmd = [cargo, "test", "-p", package, "--test", binary, "--no-run"]
             print(f"== {' '.join(cmd)}", flush=True)
             if subprocess.run(cmd, cwd=ROOT).returncode != 0:
+                # The job builds in a step of its own: its tests are named
+                # here, as the run would name them.
+                bad = [(n, "did not build") for n in names]
+                summary(bad, "a store")
+                annotate(bad, "a store")
                 return 1
         return 0
     url = os.environ.get("FENNEC_BUCKET_URL", "")
