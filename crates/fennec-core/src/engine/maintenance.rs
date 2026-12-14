@@ -1843,6 +1843,10 @@ impl Database {
             .patch(b.head_at + 1, &self.changes.seq().to_le_bytes())?;
         b.side
             .patch(b.head_at + 9, &(len - b.body_at).to_le_bytes())?;
+        // A server's run noted after the image, as a rewrite under the
+        // lock notes it (`Database::note_run`).
+        self.note_after_image(&mut b.side)?;
+        let len = b.side.at();
         b.side.sync()?;
         let r = self.sink_mut().adopt(b.side.path(), b.side.file());
         self.storage(r)?;

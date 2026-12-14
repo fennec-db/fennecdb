@@ -4759,7 +4759,9 @@ mod tests {
     /// -- the file cut back to the note -- opens not stopped clean, as a
     /// write after the note a crash left does. Without the note the cut
     /// file ended with the last stop's mark, and a server kept a history
-    /// whose changes its streams were sent past.
+    /// whose changes its streams were sent past. An image with nothing after
+    /// it stopped clean, and a run's checkpoint writes the note after its
+    /// image, so a cut back to it is not one.
     #[cfg(unix)]
     #[test]
     fn a_run_stops_clean_only_by_its_close() {
@@ -4834,10 +4836,32 @@ mod tests {
         let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         f.set_len(noted).unwrap();
         drop(f);
-        let db = open(&path).unwrap();
+        let mut db = open(&path).unwrap();
         assert!(
             !db.stopped_clean(),
             "a run whose writes a power loss took all of opens as stopped clean"
+        );
+        // An image with nothing after it, a writer at rest's -- a move's,
+        // a restore's -- stopped clean.
+        db.checkpoint().unwrap();
+        std::mem::forget(db);
+        let mut db = open(&path).unwrap();
+        assert!(db.stopped_clean(), "an image alone read as unclean");
+        // A run's checkpoint writes its note after the image: every write
+        // after it taken by a power loss, the file is not the image alone.
+        db.note_run().unwrap();
+        db.checkpoint().unwrap();
+        let imaged = len();
+        db.execute(&put("three")).unwrap();
+        db.write_out().unwrap();
+        std::mem::forget(db);
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(imaged).unwrap();
+        drop(f);
+        let db = open(&path).unwrap();
+        assert!(
+            !db.stopped_clean(),
+            "a run's checkpoint left an image alone, read as stopped clean"
         );
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

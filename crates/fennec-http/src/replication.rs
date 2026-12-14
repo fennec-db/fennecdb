@@ -2304,7 +2304,11 @@ pub fn settle_history(
         db.follow(lineage)
     } else if promote && following {
         let id = fork_id(db.history(), fresh_id());
-        let r = db.fork(id).and_then(|_| db.sync());
+        // Its run noted on the new history, a server's file's.
+        let r =
+            db.fork(id)
+                .and_then(|_| db.sync())
+                .and_then(|_| if runs { db.note_run() } else { Ok(()) });
         if r.is_ok() {
             crate::log!(
                 "promoted: {path} takes {takes} from change {} on, history {id:016x}",
@@ -2340,9 +2344,10 @@ pub fn settle_history(
 /// A primary's run, settled as a server opens its file to write it: a
 /// history of its own where the file did not stop clean
 /// (`Database::stopped_clean`), or where it is to have its first replica
-/// and is on the root's, every database's; else the history noted again
-/// (`Database::note_run`), the run going on. Synced either way before
-/// anything is served. The id of the history it forked, where it forked.
+/// and is on the root's, every database's; then the run noted
+/// (`Database::note_run`), on disk before anything is served, its note
+/// written again after each rewrite's image. The id of the history it
+/// forked, where it forked.
 ///
 /// A change stream is sent a write before its fsync -- under `--sync <ms>`
 /// and `off` by design, under `always` in the moment between the append and
@@ -2356,12 +2361,14 @@ pub fn settle_history(
 /// takes all this run wrote then still leaves a file that did not stop
 /// clean.
 pub fn settle_run(db: &mut Database, replicating: bool) -> fennec_core::error::Result<Option<u64>> {
-    if !db.stopped_clean() || (replicating && db.history().lineage.is_empty()) {
-        let id = fork_id(db.history(), fresh_id());
-        db.fork(id).and_then(|_| db.sync())?;
-        return Ok(Some(id));
+    let forked = (!db.stopped_clean() || (replicating && db.history().lineage.is_empty()))
+        .then(|| fork_id(db.history(), fresh_id()));
+    if let Some(id) = forked {
+        db.fork(id)?;
     }
-    db.note_run().map(|_| None)
+    // The fork's record on disk with the note, by its one fsync.
+    db.note_run()?;
+    Ok(forked)
 }
 
 /// What a server says as it forks the history of a file that did not stop
@@ -5004,6 +5011,9 @@ impl Follower {
         let id = fork_id(g.history(), fresh);
         g.fork(id)?;
         g.sync()?;
+        // A primary's run from here (`settle_run`): its note after each
+        // rewrite's image.
+        g.note_run()?;
         Ok((g.change_seq(), id))
     }
 
