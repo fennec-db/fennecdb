@@ -574,7 +574,11 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # 45: on 14 December the Linux run's `make test` took 1 305 to 1 338 s on
+    # loaded runners (907 to 1 084 s in main's merge groups the day before),
+    # and the job ran out of 30 minutes twice in the studio's end-to-end step,
+    # every test passed; a run is about 25 minutes on a quiet one.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -1028,7 +1032,13 @@ jobs:
   # skipped by `if:` reports success, so it can still be a required check.
   macos-x86_64:
     name: test (macos x86_64, Rosetta)
-    if: github.event_name != 'pull_request'
+    # Not in a merge group: the account gets five macOS runners at once and a
+    # group asked for six, so on 14 December #871 left the queue six times, its
+    # Mac jobs never given a runner. A pull request runs this job, and main's
+    # scheduled run twice a day (the owner's choice, 14 December). A group
+    # keeps the Mac jobs that hold a release's archives to their ceilings
+    # (symbols, iOS) and the Mac's test run.
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -2245,6 +2255,13 @@ jobs:
   browsers-safari:
     name: browsers (safari)
     needs: browsers-module
+    # Not in a merge group: the account gets five macOS runners at once and a
+    # group asked for six, so on 14 December #871 left the queue six times, its
+    # Mac jobs never given a runner. A pull request runs this job, and main's
+    # scheduled run twice a day (the owner's choice, 14 December). A group
+    # keeps the Mac jobs that hold a release's archives to their ceilings
+    # (symbols, iOS) and the Mac's test run.
+    if: github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 5
     permissions:
@@ -3869,6 +3886,13 @@ jobs:
   flutter-plugin:
     name: mobile (the Flutter plugin as pub.dev gets it)
     needs: [mobile-android, mobile-apple]
+    # Not in a merge group: the account gets five macOS runners at once and a
+    # group asked for six, so on 14 December #871 left the queue six times, its
+    # Mac jobs never given a runner. A pull request runs this job, and main's
+    # scheduled run twice a day (the owner's choice, 14 December). A group
+    # keeps the Mac jobs that hold a release's archives to their ceilings
+    # (symbols, iOS) and the Mac's test run.
+    if: github.event_name != 'merge_group'
     runs-on: macos-latest
     permissions:
       contents: read
