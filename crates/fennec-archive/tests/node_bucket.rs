@@ -1697,7 +1697,10 @@ fn a_late_gone_is_answered_once_the_stream_comes() {
     archived(&o, "acme", None, seq(&acme));
     a1.finish().unwrap();
     p.shut(true);
-    let a2 = archiver(Arc::clone(&o), None, &p.url, options(&d));
+    // The node at the proxy's address: told it moved, or refused.
+    let mut moved = options(&d);
+    moved.node_moved = true;
+    let a2 = archiver(Arc::clone(&o), None, &p.url, moved);
     until("2 did not hold the root", || {
         has(&m, ".node/gen/0000000002.start")
     });
@@ -1768,41 +1771,96 @@ fn the_lag_is_said() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// The root binds no node: each claim's host label names the node's
+/// The archiver's end, which it reaches by itself: 10 s at most -- one that
+/// goes on follows its node until it is stopped.
+fn ended(a: Archiver, why: &str) -> std::io::Result<()> {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !a.done.is_finished() {
+        if Instant::now() > end {
+            a.stop.store(true, Ordering::SeqCst);
+            let _ = a.done.join();
+            panic!("{why}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    a.done.join().unwrap()
+}
+
+/// A root follows one node: each claim's host label names the node's
 /// address after the archiver's, and a holder whose predecessor followed
-/// another node says so; one following the same node says nothing.
-/// Mutation: no look at the predecessor's claim.
+/// another node puts nothing -- no `.start` of the root, no key in any
+/// line -- ends its generation and refuses, naming both addresses; so does
+/// the next, whose predecessor is still the generation that followed the
+/// node. Told the node moved, a holder goes on, and the one after it,
+/// whose predecessor then named this node, says nothing. The tenant on
+/// the other node is ahead of its line's end: taken, its image would have
+/// been the line going on (`Took::judge`), two databases in one line.
+/// Mutations: no look at the predecessor's claim (the line goes on with
+/// the other node's image); the look at the claim of the generation just
+/// before rather than at the chain's head (the third holder goes on); the
+/// refusal after the root's `.start` (the third holder goes on).
 #[test]
-fn a_holder_says_when_its_node_differs() {
+fn a_holder_refuses_another_node_unless_told_it_moved() {
     let d = scratch("other-node");
     let x = node(&d.join("x"), None);
     let y = node(&d.join("y"), None);
-    // Another tenant of the name, behind the line's end: its line
-    // diverges into the next.
     let ax = made(&x, "acme", 3);
-    let ay = made(&y, "acme", 1);
+    let ay = made(&y, "acme", 6);
+    assert!(seq(&ay) > seq(&ax));
     let m = MemObjects::new();
     let o = obj(&m.client());
     let a1 = archiver(Arc::clone(&o), None, &x.url, options(&d));
     archived(&o, "acme", None, seq(&ax));
     a1.finish().unwrap();
     let xs = x.url.trim_start_matches("http://");
+    let ys = y.url.trim_start_matches("http://");
     let claim = Claim::parse(&m.bytes(".node/gen/0000000001.claim").unwrap()).unwrap();
     assert_eq!(claim.host, format!("test+{xs}"));
-    let a2 = archiver(Arc::clone(&o), None, &y.url, options(&d));
-    a2.wait_said("holding generation 2");
+    let acme_before: Vec<String> = m
+        .keys()
+        .into_iter()
+        .filter(|k| k.starts_with("acme"))
+        .collect();
+    for gen in [2, 3] {
+        let a = archiver(Arc::clone(&o), None, &y.url, options(&d));
+        let e = ended(a, "the archiver followed another node into the root").unwrap_err();
+        assert!(bucket::is_node_moved(&e), "{e}");
+        let said = e.to_string();
+        assert!(
+            said.contains(&format!(
+                "generation 1 of the root followed the node at {xs}"
+            )) && said.contains(&format!("generation {gen} was given the node at {ys}"))
+                && said.contains("--node-moved"),
+            "{said}"
+        );
+        let started = format!(".node/gen/{gen:010}.start");
+        assert!(!has(&m, &started), "{started} put by a refusing holder");
+        assert!(has(&m, &format!(".node/gen/{gen:010}.end")));
+        let acme_now: Vec<String> = m
+            .keys()
+            .into_iter()
+            .filter(|k| k.starts_with("acme"))
+            .collect();
+        assert_eq!(acme_now, acme_before, "generation {gen} put into a line");
+    }
+    assert_eq!(end_of(&o, "acme", None), seq(&ax));
+    let mut moved = options(&d);
+    moved.node_moved = true;
+    let a4 = archiver(Arc::clone(&o), None, &y.url, moved);
+    a4.wait_said("holding generation 4");
     assert!(
-        a2.said(&format!(
-            "generation 1 of the root followed the node at {xs}"
+        a4.said(&format!(
+            "generation 1 of the root followed the node at {xs}; generation 4 follows the node \
+             at {ys}, told it moved"
         )),
         "{:?}",
-        a2.said.lock().unwrap()
+        a4.said.lock().unwrap()
     );
-    archived(&o, "acme.000002", None, seq(&ay));
-    a2.finish().unwrap();
-    let a3 = archiver(Arc::clone(&o), None, &y.url, options(&d));
-    a3.wait_said("holding generation 3");
-    assert!(!a3.said("followed the node at"));
-    a3.finish().unwrap();
+    archived(&o, "acme", None, seq(&ay));
+    a4.finish().unwrap();
+    let a5 = archiver(Arc::clone(&o), None, &y.url, options(&d));
+    a5.wait_said("holding generation 5");
+    assert!(!a5.said("followed the node at"));
+    a5.finish().unwrap();
     let _ = std::fs::remove_dir_all(&d);
 }

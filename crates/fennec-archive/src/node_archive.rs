@@ -26,8 +26,16 @@
 //! images taken here see every line. A single database's archive refuses
 //! such a primary instead ([`crate::archive::Took::Diverged`]).
 //!
+//! A root follows one node: `<root>/archiving.node` holds the address
+//! (its host and port) of the node its archiver followed, and an archiver
+//! given another is refused before it connects ([`NodeArchive::bind_node`],
+//! [`bucket::NodeMoved`]) -- another node's tenant of a name the root
+//! holds, ahead of its archive's end, would be taken as that archive going
+//! on -- unless told the node moved.
+//!
 //! ```text
 //! <root>/archiving.lock          held while an archiver writes the root
+//! <root>/archiving.node          the node's address the root follows
 //! <root>/<tenant>/               a tenant's archive, as `fennec archive` writes one
 //! <root>/<tenant>/began          when its first image was taken: prune keeps it
 //! <root>/<tenant>/presence       `gone <ms>` and `back <ms>`, by the node's clock
@@ -54,6 +62,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Where a root records the node it follows: [`NodeArchive::bind_node`].
+pub const NODE_FILE: &str = "archiving.node";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -239,6 +250,50 @@ impl NodeArchive {
             parent,
             _lock: held,
         })
+    }
+
+    /// Binds the root to the node at `url` -- its host and port, as a
+    /// bucket's root names its node in each claim -- in
+    /// `<root>/archiving.node`, a name no tenant's line takes (one moved
+    /// aside is `<tenant>.<16 hex digits>`): written where the root names
+    /// none, refused ([`bucket::NodeMoved`]) where it names another, unless
+    /// `moved` says the node now answers at `url`. Written whole -- a new
+    /// file synced, renamed over and its directory synced -- under the
+    /// root's lock.
+    pub fn bind_node(&self, url: &str, moved: bool, report: &dyn Fn(&str)) -> io::Result<()> {
+        let path = self.root.join(NODE_FILE);
+        let now = bucket::node_of(url);
+        let was = match fs::read_to_string(&path) {
+            Ok(t) => Some(t.trim_end_matches('\n').to_string()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+        };
+        match was {
+            Some(was) if was == now => return Ok(()),
+            Some(was) if !moved => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    bucket::NodeMoved {
+                        by: format!("the root ({})", path.display()),
+                        was,
+                        now,
+                        ended: None,
+                    },
+                ))
+            }
+            Some(was) => report(&format!(
+                "the root followed the node at {was}; it follows the node at {now} from here, told \
+                 it moved"
+            )),
+            None => {}
+        }
+        let new = self.root.join(format!("{NODE_FILE}~"));
+        let mut f = fennec_core::fs::create_private(&new)?;
+        io::Write::write_all(&mut f, format!("{now}\n").as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&new, &path)?;
+        fennec_core::fs::sync_dir(&self.root).map_err(|e| io::Error::other(e.to_string()))
     }
 
     /// The tenants it holds an archive of.

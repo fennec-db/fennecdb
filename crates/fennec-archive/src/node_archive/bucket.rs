@@ -110,6 +110,10 @@ pub struct NodeArchiving {
     /// the ticker -- which a test holds to not growing with tenants.
     #[doc(hidden)]
     pub threads: Arc<AtomicUsize>,
+    /// Told the node now answers at another address (`--node-moved`): a
+    /// holder whose predecessor's claim names another node goes on, where
+    /// it refuses otherwise ([`NodeMoved`]).
+    pub node_moved: bool,
 }
 
 impl NodeArchiving {
@@ -125,6 +129,7 @@ impl NodeArchiving {
             waiting_most: WAITING_MOST,
             say_every: SAY_EVERY,
             threads: Arc::default(),
+            node_moved: false,
         }
     }
 }
@@ -153,7 +158,7 @@ pub fn host_with_node(host: &str, url: &str) -> String {
 }
 
 /// The node's part of a claim's host label: `url`'s host and port.
-fn node_of(url: &str) -> String {
+pub(crate) fn node_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split('/').next().unwrap_or(rest);
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
@@ -167,33 +172,75 @@ fn node_of(url: &str) -> String {
     }
 }
 
-/// What the holder of `gen` says of the node its predecessor `after`
-/// followed, where its claim's host label names another than `mine`:
-/// the root binds no node, so a standby started with another node's
-/// address follows that one, each tenant diverging into a new line.
-fn predecessors_node(root: &Root, gen: u64, after: u64, mine: &str) -> Option<String> {
-    if after == 0 {
-        return None;
+/// An archiver's refusal to follow a node other than the one its root
+/// followed: `by` -- the generation of a bucket's root that put its last
+/// `.start`, or a directory's record of its node -- followed the node at
+/// `was`, and this archiver was given the node at `now`. Another node's
+/// tenant of a name the root holds, ahead of its line's end, would be
+/// taken as that line going on (`Took::judge`), one line then holding two
+/// databases. Told the node moved (`NodeArchiving::node_moved`,
+/// `NodeArchive::bind_node`), the archiver goes on.
+#[derive(Debug)]
+pub struct NodeMoved {
+    pub by: String,
+    pub was: String,
+    pub now: String,
+    /// The generation of the root the refusing holder claimed, and ended.
+    pub ended: Option<u64>,
+}
+
+impl std::fmt::Display for NodeMoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let was = match self.was.as_str() {
+            "" => "a node it does not name".to_string(),
+            was => format!("the node at {was}"),
+        };
+        let (this, ended) = match self.ended {
+            Some(g) => (format!("generation {g}"), "; the generation is ended"),
+            None => ("this archiver".to_string(), ""),
+        };
+        write!(
+            f,
+            "{} followed {was}, and {this} was given the node at {}: a root follows one node, \
+             and another node's tenant of a name the root holds would be taken as that tenant's \
+             line going on. Nothing was archived{ended}. Give the address the root's archivers \
+             have named, or, where that node now answers at {} (moved, or named anew), start once \
+             with --node-moved",
+            self.by, self.now, self.now
+        )
     }
+}
+
+impl std::error::Error for NodeMoved {}
+
+/// Whether `e` is a holder's [`NodeMoved`] refusal.
+pub fn is_node_moved(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<NodeMoved>())
+}
+
+/// The node generation `after` of the root followed, where its claim's
+/// host label names another than `mine`'s: `None` where it names the same
+/// node, or no generation began before. A claim that cannot be read is an
+/// error, never a pass: the check refuses what it cannot see.
+fn predecessors_node(root: &Root, after: u64, mine: &str) -> io::Result<Option<String>> {
+    if after == 0 {
+        return Ok(None);
+    }
+    let key = Name::Claim(after).key();
     let mut bytes = Vec::new();
     root.line
         .objects
         .get(
-            &Name::Claim(after).key(),
+            &key,
             crate::bucket_line::records::RECORD_MOST as u64,
             &mut bytes,
         )
-        .ok()?;
-    let claim = crate::bucket_line::records::Claim::parse(&bytes).ok()?;
-    let theirs = claim.host.rsplit_once('+').map(|(_, n)| n)?;
+        .map_err(|e| io::Error::new(e.kind(), format!(".node/{key}: {e}")))?;
+    let claim = crate::bucket_line::records::Claim::parse(&bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!(".node/{key}: {e}")))?;
+    let theirs = claim.host.rsplit_once('+').map_or("", |(_, n)| n);
     let mine = mine.rsplit_once('+').map_or(mine, |(_, n)| n);
-    (theirs != mine).then(|| {
-        format!(
-            "generation {after} of the root followed the node at {theirs}, generation {gen} \
-             follows {mine}: a tenant of the other node's name diverges into a new line -- \
-             stop this archiver if the address is wrong"
-        )
-    })
+    Ok((theirs != mine).then(|| theirs.to_string()))
 }
 
 /// How a generation of the root held by the archiver ended.
@@ -208,8 +255,9 @@ enum Held {
 /// waiting again once lost. The root is made where there is none, and
 /// refused -- nothing created -- where the prefix holds one database's
 /// line. The root's claims name the node's address beside the archiver's
-/// host ([`host_with_node`]), and a holder says where its predecessor
-/// followed another node. `report` hears each thing worth telling an
+/// host ([`host_with_node`]), and a holder whose predecessor followed
+/// another node puts nothing and ends its generation ([`NodeMoved`]),
+/// unless told the node moved. `report` hears each thing worth telling an
 /// operator.
 pub fn follow(
     objects: Arc<dyn Objects>,
@@ -247,10 +295,32 @@ pub fn follow(
         }) {
             Status::Holding { gen, after, .. } => {
                 said = None;
-                if let Some(other) = predecessors_node(&root, gen, after, &options.host) {
-                    report(&other);
-                }
-                let held = hold(&root, &fence, gen, after, upstream, a, stop, report);
+                // Before anything is put: a refusal leaves no `.start` of
+                // the root, so the next holder's predecessor is still the
+                // generation that followed the node, and it refuses too.
+                let held = match predecessors_node(&root, after, &options.host) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(was)) if a.node_moved => {
+                        report(&format!(
+                            "generation {after} of the root followed the node at {was}; \
+                             generation {gen} follows the node at {}, told it moved",
+                            node_of(upstream.url())
+                        ));
+                        Ok(())
+                    }
+                    Ok(Some(was)) => Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        NodeMoved {
+                            by: format!("generation {after} of the root"),
+                            was,
+                            now: node_of(upstream.url()),
+                            ended: Some(gen),
+                        },
+                    )),
+                    Err(e) => Err(e),
+                };
+                let held =
+                    held.and_then(|()| hold(&root, &fence, gen, after, upstream, a, stop, report));
                 match held {
                     // Before any tenant's put, or after every one returned:
                     // ended where it stands, so a next start takes the
