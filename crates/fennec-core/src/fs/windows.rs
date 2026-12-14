@@ -1417,14 +1417,18 @@ pub(super) mod tests {
         drop(f);
         let db = super::super::open_serving(&path, true, Box::new(Ok)).unwrap();
         // Cut, and a close's mark after the cut unless one ends what it
-        // keeps (`FileSink::cut`).
+        // keeps (`FileSink::cut`), the history the first open forked after
+        // the mark -- the file not stopped clean -- which the open after the
+        // cut reads and says, forking no second time.
         let mark = crate::engine::synced_mark();
         let want = match kept.ends_with(&mark) {
             true => kept,
-            false => [&kept[..], &mark[..]].concat(),
+            false => [&kept[..], &mark[..], &db.history().record()[..]].concat(),
         };
         assert!(std::fs::read(&path).unwrap() == want, "not cut, marked");
         assert!(db.history().lineage.iter().any(|&(id, _)| id == 7));
+        assert_eq!(db.forked_on_open(), Some(db.history().current()));
+        assert_eq!(db.history().lineage.len(), 2, "forked twice");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
