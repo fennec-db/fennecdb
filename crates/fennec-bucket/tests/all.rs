@@ -4,6 +4,7 @@
 //! ignored unless asked for).
 
 mod client;
+mod container;
 mod hostile;
 mod multipart;
 mod retries;

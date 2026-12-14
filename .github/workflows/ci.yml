@@ -3209,10 +3209,12 @@ jobs:
   # `bucket_answer` and `bucket_xml`, the S3 client's (19.6 and 19.8 s of
   # a Mac's CPU where `tz`'s took 20.0), and `bucket_records` and
   # `bucket_names`, a line in a bucket's (17.3 and 16.8 s where `tz`'s took
-  # 16.7). So a commit slowing every run alike meets `fennecql`'s cap at
-  # 8.2 times that, the sixteen 44 minutes at most and the build, inside
-  # this timeout. Nine just under their caps fit in it, 54 minutes and the
-  # build; sixteen are 96, which this timeout ends with no target named.
+  # 16.7), and `bucket_credentials`, the container's credentials (15.5 and
+  # 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here). So a commit
+  # slowing every run alike meets `fennecql`'s cap at 8.2 times that, the
+  # seventeen 45 minutes at most and the build, inside this timeout. Nine
+  # just under their caps fit in it, 54 minutes and the build; seventeen
+  # are 102, which this timeout ends with no target named.
   fuzz-smoke:
     name: fuzz-smoke (each target a count of runs under ASan)
     runs-on: ubuntu-latest

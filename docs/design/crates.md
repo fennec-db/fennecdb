@@ -213,8 +213,7 @@ which R2 reads as `auto`. The `Host` a request names leaves out the
 scheme's own port, as the SDKs send it.
 
 **Credentials.** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-`AWS_SESSION_TOKEN`, a variable set and empty taken as unset (the ECS
-container endpoint is a later track's). The secret and the token are
+`AWS_SESSION_TOKEN`, a variable set and empty taken as unset. The secret and the token are
 `crypto::Secret`s, which print `Secret(..)` and wipe themselves; a
 `Credentials` and a `Bucket` print neither. The day's signing key is
 derived on the stack -- `"AWS4" + secret` in a block-sized array, or its
@@ -240,6 +239,51 @@ start was refused (found in review of the server's home in a bucket); cut
 at 200 characters first, a long token's start would have gone all the
 same (`a_stores_echo_of_a_secret_is_taken_out`). It copies the body only
 where a secret is in it, on an error's path alone.
+
+**The container's credentials** (`container.rs`; the owner's answer to the
+design's question 5, 13 December 2026). Where neither half of a key pair is
+set, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (a path on ECS's agent,
+`http://169.254.170.2`) or `AWS_CONTAINER_CREDENTIALS_FULL_URI` names where
+a GET answers a pair, a token and an `Expiration`, sent
+`AWS_CONTAINER_AUTHORIZATION_TOKEN` as its `Authorization` where that is
+set -- the order the AWS SDKs read them in. Plain HTTP is taken only to
+the agent's addresses (`169.254.170.2`, `169.254.170.23`, `fd00:ec2::23`)
+or loopback, as the SDKs take it; any other host only over `https://`.
+A fetch is one bound, 5 s, its dial and its answer within it however the
+endpoint trickles (`wire::Timed`), its body held to 16 KiB by its length
+before a byte is read or as its chunks come, and it is never sent again
+inside a request: one that fails is handed back at once, a refusal the
+caller sees, and the next request asks no sooner than 10 s on -- a
+container endpoint down can hold a call no longer than one fetch. The
+pair is asked for again once within five minutes of its expiry, a fetch
+made by one request while the others wait for it, the day's signing key
+made again with it (keyed by the fetch's count); while a refresh fails and
+the pair held has not expired, it signs on, said in the log. An answer
+that expired already is a failure. EC2's IMDSv2 and STS's web identity are
+not read: the owner did not ask for them, and every platform the design
+names injects a pair or runs the container agent.
+
+The answer is a hostile peer's JSON, read by a reader of its own rather
+than fennec-core's: the core's builds each string by pushing, so a secret's
+text would grow through copies freed unwiped, where this one decodes a
+string into a text made once to its raw length -- a decoded string is never
+longer -- and hands it to a `Secret`, wiping it on a refusal part way. The
+answer is read through a buffer of its own wiped as it drops (a
+`BufReader`'s is freed as it is), into one made to 16 KiB and wiped after.
+It takes an object of members, each field read a string said once,
+escapes and surrogate pairs undone, every other member's value passed over
+within 32 levels of nesting, its brackets matched, nothing after the
+object; an `Expiration` is `YYYY-MM-DDTHH:MM:SS`, a fraction and `Z` or
+`+00:00`, its day held to its month. A refusal names the field and what is
+wrong, never a byte of the answer, and the endpoint is named by its host
+and port alone -- its path names the task. Its arithmetic is checked
+(`deny(clippy::arithmetic_side_effects)`), and it is the `bucket_credentials`
+fuzz target. `tests/container.rs` holds it against a stand-in of the
+agent: the pair signs, asked again within five minutes of its expiry and
+not before; a `500`, an answer past its size, no JSON, no secret, a field
+given twice, an expired pair, an unframed body, an endpoint silent or
+trickling, each refused within the bound and asked once, nothing written;
+and no secret, token or path of it in an error, a log line or a `Debug`.
 
 **Every request bounded in time.** A connection within 5 s, its lookup and
 handshake included (`dial::connect`); a request within 10 s and a second

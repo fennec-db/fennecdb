@@ -443,6 +443,7 @@ name = "fennec-cli"
 version = "0.2.0"
 dependencies = [
  "fennec-abi",
+ "fennec-bucket",
  "fennec-core",
  "fennec-http",
  "fennec-import",

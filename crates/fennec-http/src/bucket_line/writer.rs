@@ -461,6 +461,21 @@ pub fn sealed_len(head: usize, plain: u64) -> u64 {
 }
 
 impl Images {
+    /// Images of generation `gen` put by one that holds no writer of it --
+    /// `fennec backup` into a line -- none named before `latest`, the
+    /// line's latest time as its end reads it.
+    pub fn of(line: Arc<Line>, gen: u64, latest: u64) -> Images {
+        Images {
+            line,
+            gen,
+            shared: Arc::new(Shared {
+                latest: AtomicU64::new(latest),
+                timed: AtomicU64::new(0),
+                began: Mutex::new(None),
+            }),
+        }
+    }
+
     /// When the line took its first image: `began` read, or made with
     /// `time` where it is not there.
     fn began(&self, time: u64) -> io::Result<u64> {

@@ -15,12 +15,14 @@
 //!   with a session token, which travels in a header. Without one, AWS
 //!   itself, virtual-host, always HTTPS, in `AWS_REGION`'s region.
 //! - **Credentials** from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-//!   `AWS_SESSION_TOKEN` alone -- no flag, which `ps` shows -- the secret
-//!   and the token in `crypto::Secret`, which prints `Secret(..)` and wipes
-//!   itself; the head a token is written into is wiped once sent. An error
-//!   is the store's `<Code>` and `<Message>`, cut and quoted, nothing else
-//!   of its body, the secret and the token taken out of it first
-//!   ([`scrubbed`]).
+//!   `AWS_SESSION_TOKEN` -- no flag, which `ps` shows -- or, where no key
+//!   pair is set, from the container's endpoint ECS and Fargate name
+//!   ([`container`]), asked again five minutes before what it gave
+//!   expires; the secret and the token in `crypto::Secret`, which prints
+//!   `Secret(..)` and wipes itself; the head a token is written into is
+//!   wiped once sent. An error is the store's `<Code>` and `<Message>`, cut
+//!   and quoted, nothing else of its body, the secret and the token taken
+//!   out of it first ([`scrubbed`]).
 //! - **Every request bounded in time** ([`wire`]), over connections kept
 //!   alive, and **sent again only where it cannot have run or may run
 //!   twice** -- which every call here can: a read, a delete, a part, a
@@ -36,6 +38,7 @@
 #![forbid(unsafe_code)]
 
 pub mod answer;
+pub mod container;
 pub mod sign;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
@@ -197,6 +200,131 @@ impl Credentials {
     }
 }
 
+/// Where a bucket's credentials come from: a key pair, or the container's
+/// endpoint ([`container`]).
+#[derive(Debug)]
+pub enum Source {
+    Fixed(Credentials),
+    Container(container::Endpoint),
+}
+
+impl Source {
+    /// What the environment names, `var` reading it: the key pair where
+    /// either half of one is set, else the container's endpoint where one
+    /// is named, else the key pair's refusal.
+    pub fn from_env(var: &dyn Fn(&str) -> Option<String>) -> Result<Source, String> {
+        let set = |n: &str| var(n).filter(|v| !v.is_empty());
+        if set("AWS_ACCESS_KEY_ID").is_none() && set("AWS_SECRET_ACCESS_KEY").is_none() {
+            if let Some(e) = container::Endpoint::from_env(var)? {
+                return Ok(Source::Container(e));
+            }
+        }
+        Credentials::from_env(var).map(Source::Fixed)
+    }
+
+    /// Whether a request may carry a session token: a container's always
+    /// does.
+    fn tokened(&self) -> bool {
+        match self {
+            Source::Fixed(c) => c.token.is_some(),
+            Source::Container(_) => true,
+        }
+    }
+}
+
+/// The credentials a bucket signs with now, and how many times they were
+/// fetched: the day's signing key is made again when either changes.
+struct Keys {
+    from: Option<container::Endpoint>,
+    held: Mutex<Held>,
+}
+
+struct Held {
+    now: Option<Arc<Credentials>>,
+    epoch: u64,
+    expires: i64,
+    /// No fetch before this, after one failed.
+    next: i64,
+    /// Why the last fetch failed.
+    failed: Option<String>,
+}
+
+/// Whether credentials are fetched at `now`: none are held, or they
+/// expire within [`container::EARLY`] -- and none failed since `next`.
+fn due(held: bool, expires: i64, next: i64, now: i64) -> bool {
+    (!held || now >= expires.saturating_sub(container::EARLY)) && now >= next
+}
+
+impl Keys {
+    fn new(source: Source) -> Keys {
+        let (now, from) = match source {
+            Source::Fixed(c) => (Some(Arc::new(c)), None),
+            Source::Container(e) => (None, Some(e)),
+        };
+        Keys {
+            from,
+            held: Mutex::new(Held {
+                now,
+                epoch: 0,
+                expires: i64::MAX,
+                next: 0,
+                failed: None,
+            }),
+        }
+    }
+
+    /// The credentials to sign with now: a fetch's, made again once due,
+    /// within its one bound; those held go on while it fails and they have
+    /// not expired. A fetch is made by one request while the others wait.
+    fn current(&self, say: &dyn Fn(&str)) -> io::Result<(Arc<Credentials>, u64)> {
+        let mut h = lock(&self.held);
+        let now = now_secs();
+        if let Some(from) = &self.from {
+            if due(h.now.is_some(), h.expires, h.next, now) {
+                // An answer that expired already failed: asked again no
+                // sooner than a failure is.
+                let fetched = from.fetch().and_then(|f| match f.expires > now {
+                    true => Ok(f),
+                    false => Err(io::Error::other(format!(
+                        "{}: it answered a pair that expired {} s ago",
+                        from.named(),
+                        now.saturating_sub(f.expires)
+                    ))),
+                });
+                match fetched {
+                    Ok(f) => {
+                        h.now = Some(Arc::new(f.creds));
+                        h.expires = f.expires;
+                        h.epoch = h.epoch.wrapping_add(1);
+                        h.failed = None;
+                    }
+                    Err(e) => {
+                        h.next = now.saturating_add(container::AGAIN);
+                        if h.now.is_some() && now < h.expires {
+                            say(&format!(
+                                "{e}: signing with those it gave before, which expire in {} s",
+                                h.expires.saturating_sub(now)
+                            ));
+                        }
+                        h.failed = Some(e.to_string());
+                    }
+                }
+            }
+            if now >= h.expires || h.now.is_none() {
+                let why = h.failed.as_deref().unwrap_or("they expired");
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("no credentials to sign with: {why}"),
+                ));
+            }
+        }
+        match &h.now {
+            Some(c) => Ok((Arc::clone(c), h.epoch)),
+            None => Err(io::Error::other("no credentials to sign with")),
+        }
+    }
+}
+
 /// Where a bucket is reached, and how it is addressed.
 #[derive(Clone, Debug)]
 struct Endpoint {
@@ -347,9 +475,10 @@ pub struct Bucket {
     root: String,
     end: Endpoint,
     region: String,
-    creds: Credentials,
-    /// The day's signing key, made again when the day changes.
-    key: Mutex<Option<([u8; 8], crypto::HmacKey)>>,
+    keys: Keys,
+    /// The day's signing key, made again when the day or the credentials
+    /// change.
+    key: Mutex<Option<([u8; 8], u64, crypto::HmacKey)>>,
     idle: Mutex<Vec<Conn>>,
     /// Seconds added to this machine's clock to sign: the store's, once a
     /// request was refused as skewed.
@@ -393,7 +522,7 @@ impl Bucket {
         var: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Bucket, String> {
         let address = Address::parse(url)?;
-        let creds = Credentials::from_env(var)?;
+        let source = Source::from_env(var)?;
         let set = |n: &str| var(n).filter(|v| !v.is_empty());
         let named = endpoint
             .filter(|e| !e.is_empty())
@@ -401,7 +530,7 @@ impl Bucket {
             .or_else(|| set("AWS_ENDPOINT_URL_S3"))
             .or_else(|| set("AWS_ENDPOINT_URL"));
         let region = set("AWS_REGION").or_else(|| set("AWS_DEFAULT_REGION"));
-        Bucket::with(&address, named.as_deref(), region.as_deref(), creds)
+        Bucket::from_source(&address, named.as_deref(), region.as_deref(), source)
     }
 
     /// The bucket `address` names, at `endpoint` -- AWS's own when `None` --
@@ -412,6 +541,17 @@ impl Bucket {
         endpoint: Option<&str>,
         region: Option<&str>,
         creds: Credentials,
+    ) -> Result<Bucket, String> {
+        Bucket::from_source(address, endpoint, region, Source::Fixed(creds))
+    }
+
+    /// [`Self::with`] signed with what `source` gives: a key pair, or the
+    /// container's endpoint's, fetched as the first request is made.
+    pub fn from_source(
+        address: &Address,
+        endpoint: Option<&str>,
+        region: Option<&str>,
+        source: Source,
     ) -> Result<Bucket, String> {
         let name = address.url();
         let region = match (endpoint, region) {
@@ -433,10 +573,10 @@ impl Bucket {
             Some(url) => Endpoint::named(url).map_err(|e| format!("{name}: {e}"))?,
             None => Endpoint::aws(&address.bucket, region)?,
         };
-        if !end.tls && !end.loopback && creds.token.is_some() {
+        if !end.tls && !end.loopback && source.tokened() {
             return Err(format!(
                 "{name}: {} is plain HTTP to another machine, and a session token travels in a header: \
-                 name an https:// endpoint, or unset AWS_SESSION_TOKEN",
+                 name an https:// endpoint, or a key pair without AWS_SESSION_TOKEN",
                 end.dial
             ));
         }
@@ -446,7 +586,7 @@ impl Bucket {
             root: address.root(),
             end,
             region: region.to_string(),
-            creds,
+            keys: Keys::new(source),
             key: Mutex::new(None),
             idle: Mutex::new(Vec::new()),
             offset: AtomicI64::new(0),
@@ -571,7 +711,7 @@ impl Bucket {
     /// what the store's clock showed. Built into one buffer made with room
     /// for all of it, which [`wire::send`] wipes once sent: it holds the
     /// session token.
-    fn head(&self, c: &Call<'_>) -> Vec<u8> {
+    fn head(&self, c: &Call<'_>, (creds, epoch): &(Arc<Credentials>, u64)) -> Vec<u8> {
         let at = now_secs().saturating_add(self.offset.load(Ordering::Relaxed));
         let stamp = sign::stamp(at);
         let mut path = Vec::with_capacity(
@@ -594,7 +734,7 @@ impl Bucket {
         }
         let query = sign::query_string(c.query);
         let range = c.from.map(|f| format!("bytes={f}-"));
-        let token = self.creds.token.as_ref().map(|t| t.as_bytes());
+        let token = creds.token.as_ref().map(|t| t.as_bytes());
         let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(8);
         headers.push(("host", self.end.host.as_bytes()));
         match c.cond {
@@ -627,16 +767,15 @@ impl Bucket {
         sign::string_to_sign(&mut sts, &scope, &creq.finish());
         let signature = {
             let mut key = lock(&self.key);
-            let fresh = !matches!(&*key, Some((day, _)) if day[..] == stamp[..8]);
+            let fresh = !matches!(&*key, Some((day, e, _)) if day[..] == stamp[..8] && e == epoch);
             if fresh {
                 let mut day = [0u8; 8];
                 day.copy_from_slice(&stamp[..8]);
-                let made =
-                    sign::signing_key(self.creds.secret.as_bytes(), &day, &self.region, "s3");
-                *key = Some((day, made));
+                let made = sign::signing_key(creds.secret.as_bytes(), &day, &self.region, "s3");
+                *key = Some((day, *epoch, made));
             }
             match &*key {
-                Some((_, k)) => sign::signature(k, &sts),
+                Some((_, _, k)) => sign::signature(k, &sts),
                 None => [b'0'; 64],
             }
         };
@@ -648,7 +787,7 @@ impl Bucket {
             .saturating_add(path.len())
             .saturating_add(query.len())
             .saturating_add(values.saturating_mul(2))
-            .saturating_add(self.creds.access.len())
+            .saturating_add(creds.access.len())
             .saturating_add(self.region.len());
         let mut head = Vec::with_capacity(room);
         head.extend_from_slice(c.method.as_bytes());
@@ -668,7 +807,7 @@ impl Bucket {
         head.extend_from_slice(b"authorization: ");
         head.extend_from_slice(sign::ALGORITHM.as_bytes());
         head.extend_from_slice(b" Credential=");
-        head.extend_from_slice(self.creds.access.as_bytes());
+        head.extend_from_slice(creds.access.as_bytes());
         head.push(b'/');
         scope.put(&mut head);
         head.extend_from_slice(b", SignedHeaders=");
@@ -690,7 +829,13 @@ impl Bucket {
     /// One try of `c` on a connection kept alive, or a new one when
     /// `fresh`; the connection kept for the next where the answer leaves it
     /// fit.
-    fn once(&self, c: &Call<'_>, want: Want<'_>, fresh: bool) -> Result<Answer, wire::Failed> {
+    fn once(
+        &self,
+        c: &Call<'_>,
+        creds: &(Arc<Credentials>, u64),
+        want: Want<'_>,
+        fresh: bool,
+    ) -> Result<Answer, wire::Failed> {
         if !self.end.tls && !self.end.loopback && !self.said_plain.swap(true, Ordering::Relaxed) {
             self.say(&format!(
                 "{}: {} is plain HTTP to another machine: its requests and objects cross the network unencrypted",
@@ -707,7 +852,7 @@ impl Bucket {
                 head: None,
             })?,
         };
-        let mut head = self.head(c);
+        let mut head = self.head(c, creds);
         let got = wire::exchange(
             &mut conn,
             &mut head,
@@ -814,10 +959,11 @@ impl Bucket {
     /// `c` sent until it is answered with something it takes, or until it
     /// fails for good: a `2xx`'s body in memory, `most` bytes at the most.
     fn request(&self, c: &Call<'_>, most: usize) -> io::Result<Answer> {
+        let creds = self.credentials(c)?;
         let mut tries = Tries::new(self);
         let mut fresh = false;
         loop {
-            match self.once(c, Want::Small(most), fresh) {
+            match self.once(c, &creds, Want::Small(most), fresh) {
                 Err(f) if f.err.kind() == io::ErrorKind::InvalidData => {
                     return Err(self.failed(c, f.err))
                 }
@@ -842,6 +988,15 @@ impl Bucket {
                 },
             }
         }
+    }
+
+    /// The credentials a call signs with, refused at once where none can
+    /// be had: a fetch is bounded alone, and never made again inside a
+    /// call ([`container`]).
+    fn credentials(&self, c: &Call<'_>) -> io::Result<(Arc<Credentials>, u64)> {
+        self.keys
+            .current(&|l| self.say(l))
+            .map_err(|e| self.failed(c, e))
     }
 
     /// An error of the bucket's, in `words`.
@@ -1347,6 +1502,7 @@ impl Objects for Bucket {
 
     fn get(&self, key: &str, most: u64, out: &mut dyn Write) -> io::Result<u64> {
         let full = self.full(key)?;
+        let creds = self.credentials(&Call::new(Kind::Read, "GET", Some(&full)))?;
         let mut tries = Tries::new(self);
         let mut fresh = false;
         let mut counted = Counted {
@@ -1367,7 +1523,7 @@ impl Objects for Bucket {
                 c.cond = held.as_deref().map_or(Cond::None, Cond::Matches);
             }
             let left = most.saturating_sub(from);
-            match self.once(&c, Want::To(&mut counted, left), fresh) {
+            match self.once(&c, &creds, Want::To(&mut counted, left), fresh) {
                 // The store's answer refused, or the caller's writer
                 // failing: neither is the connection's, nor mended by
                 // asking again.
@@ -1621,6 +1777,36 @@ mod tests {
     }
 
     #[test]
+    fn a_containers_credentials_are_fetched_once_due_and_never_over_plain_http_to_another() {
+        // None held, or within five minutes of their expiry: fetched --
+        // but not again within ten seconds of a failure.
+        assert!(due(false, i64::MAX, 0, 1_000));
+        assert!(!due(true, 2_000, 0, 1_000));
+        assert!(!due(true, 1_300, 0, 999));
+        assert!(due(true, 1_300, 0, 1_000));
+        assert!(!due(true, 1_300, 1_005, 1_000));
+        assert!(due(true, 1_300, 1_005, 1_005));
+        let env = |n: &str| match n {
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" => Some("/v2/credentials/x".to_string()),
+            _ => None,
+        };
+        let a = Address::parse("s3://bucket/p").unwrap();
+        let source = || Source::from_env(&env).unwrap();
+        assert!(matches!(source(), Source::Container(_)));
+        // Its token travels in a header.
+        let e = Bucket::from_source(&a, Some("http://minio:9000"), None, source()).unwrap_err();
+        assert!(e.contains("session token"), "{e}");
+        assert!(Bucket::from_source(&a, Some("http://127.0.0.1:9000"), None, source()).is_ok());
+        // A key pair in the environment is read first.
+        let both = |n: &str| match n {
+            "AWS_ACCESS_KEY_ID" => Some("AKID".to_string()),
+            "AWS_SECRET_ACCESS_KEY" => Some("s".to_string()),
+            n => env(n),
+        };
+        assert!(matches!(Source::from_env(&both).unwrap(), Source::Fixed(_)));
+    }
+
+    #[test]
     fn credentials_come_from_the_environment_and_print_nothing() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |n: &str| {
@@ -1689,7 +1875,8 @@ mod tests {
         c.sum = Some(&sum);
         c.body = b"x";
         c.payload = sum;
-        let head = String::from_utf8(b.head(&c)).unwrap();
+        let creds = b.keys.current(&|_| {}).unwrap();
+        let head = String::from_utf8(b.head(&c, &creds)).unwrap();
         assert!(
             head.starts_with(
                 "PUT /bucket/p/a%20b HTTP/1.1\r\nhost: 127.0.0.1:9000\r\nif-none-match: *\r\n"
@@ -1701,7 +1888,7 @@ mod tests {
         ));
         assert!(head.ends_with("content-length: 1\r\n\r\n"));
         let list = Call::new(Kind::List, "GET", None);
-        assert!(String::from_utf8(b.head(&list))
+        assert!(String::from_utf8(b.head(&list, &creds))
             .unwrap()
             .starts_with("GET /bucket HTTP/1.1\r\n"));
     }
