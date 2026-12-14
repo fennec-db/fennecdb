@@ -224,6 +224,14 @@ jobs:
       - name: tools/ci_flakes.py counts a failed job in a cancelled run
         run: python3 tools/test_ci_flakes.py
 
+      # docs/design/durability.md#where-each-guarantee-is-held: the weekly
+      # s3-compat.yml runs against SeaweedFS each bucket test taking
+      # `store()`, read from the files; held here so a test it would no
+      # longer find, or a failure it would not name, fails a pull request
+      # rather than a week later.
+      - name: tools/s3_compat.py finds the bucket tests a real store runs and names each that did not pass
+        run: python3 tools/test_s3_compat.py
+
       # docs/design/benchmarks.md#binary-sizes: the build job holds what a
       # release ships to tools/size-budgets.json. What its check refuses --
       # a binary past its budget, more than 1% under it or from the figure

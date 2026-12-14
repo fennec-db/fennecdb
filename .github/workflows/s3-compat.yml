@@ -1,0 +1,105 @@
+name: s3-compat
+
+# The bucket tests that need no stand-in, against a real S3-compatible
+# store once a week (docs/design/durability.md#where-each-guarantee-is-held):
+# a server whose home is a bucket (crates/fennec-server/tests/bucket_home.rs),
+# the shell over buckets (crates/fennec-cli/tests/bucket.rs) and every call
+# of the client (crates/fennec-bucket/tests/store.rs), each pointed at the
+# store by FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* pair.
+# tools/s3_compat.py reads which tests those are from the files -- each
+# taking `store()` -- runs them, and names every one that failed or never
+# ran. CI runs the same tests on every pull request against the stand-in S3
+# server, which can also hang, throttle and lie; this holds them to a store
+# the repository did not write: its signature check, its conditional
+# writes, its listings, its multipart.
+#
+# SeaweedFS's own image, by digest as an action is pinned by commit, its S3
+# API checking signatures against a key pair made for the run and thrown
+# away with it. MinIO publishes no image of its own any more (13 December
+# 2026: `minio/minio` is gone, `quay.io/minio/minio` answers 401), so it is
+# run by hand from Bitnami's legacy build until a maintained one exists
+# (docs/design/durability.md, "Real stores"); R2 by hand with the owner's
+# keys. Never on a pull request, not a required check.
+on:
+  schedule:
+    - cron: '13 3 * * 4'
+  workflow_dispatch:
+
+# Every job reads: none writes to the repository, its packages or a registry.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  seaweedfs:
+    name: s3-compat (SeaweedFS 4.57)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SEAWEEDFS: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show
+
+      - name: Which tests run against the store, and the script's own checks
+        run: |
+          python3 tools/test_s3_compat.py
+          python3 tools/s3_compat.py --list
+
+      - name: Build the tests
+        run: python3 tools/s3_compat.py --build
+
+      # A key pair of this run's, masked in the log; the store's port is
+      # Docker's choice, read back from it. The bucket is made by a signed
+      # PUT: SeaweedFS with identities refuses an anonymous one (403).
+      - name: Start SeaweedFS, its S3 API checking signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          access="fennec$(openssl rand -hex 8)"
+          secret="$(openssl rand -hex 20)"
+          echo "::add-mask::$secret"
+          printf '{"identities":[{"name":"fennec","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","List","Tagging","Write"]}]}\n' \
+            "$access" "$secret" > "$RUNNER_TEMP/s3.json"
+          docker run -d --name seaweedfs -p 127.0.0.1::8333 \
+            -v "$RUNNER_TEMP/s3.json:/etc/seaweedfs/s3.json:ro" \
+            "$SEAWEEDFS" server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data
+          address="$(docker port seaweedfs 8333 | head -1)"
+          for _ in $(seq 240); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "http://$address/" || true)"
+            [ "$code" != 000 ] && break
+            sleep 0.5
+          done
+          made="$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+            --user "$access:$secret" -X PUT "http://$address/fennec")"
+          if [ "$made" != 200 ]; then
+            echo "::error::SeaweedFS did not make the bucket: $made"
+            docker logs seaweedfs 2>&1 | tail -50
+            exit 1
+          fi
+          {
+            echo "FENNEC_BUCKET_URL=s3://fennec/compat"
+            echo "FENNEC_BUCKET_ENDPOINT=http://$address"
+            echo "AWS_ACCESS_KEY_ID=$access"
+            echo "AWS_SECRET_ACCESS_KEY=$secret"
+          } >> "$GITHUB_ENV"
+          echo "SeaweedFS at http://$address, bucket fennec"
+
+      - name: The bucket tests against SeaweedFS
+        run: python3 tools/s3_compat.py
+
+      - name: SeaweedFS's log
+        if: failure()
+        run: docker logs seaweedfs 2>&1 | tail -200
+
+      - name: Remove SeaweedFS
+        if: always()
+        run: docker rm -f -v seaweedfs || true

@@ -7,6 +7,13 @@
 //! database at the primary's address never put, and every refusal of the
 //! line made before a lock is taken
 //! (docs/design/replication.md#an-archive-in-a-bucket).
+//!
+//! The tests that need nothing of the stand-in's own take [`store`], which
+//! is a real store where `FENNEC_BUCKET_URL` names one, as fennec-bucket's
+//! `tests/store.rs` is pointed at one: `tools/s3_compat.py`, the weekly
+//! `s3-compat.yml` against SeaweedFS, runs them there by name. The rest --
+//! a fault, a listing in R2's order, the stand-in's log of requests -- take
+//! [`stand_in`] whatever the environment says.
 
 use fennec_bucket::stand_in::{test_key, StandIn};
 use fennec_bucket::{Address, Bucket, Credentials};
@@ -99,10 +106,10 @@ fn restored_ns(file: &Path) -> Vec<i64> {
     ns(&db)
 }
 
-/// `fennec`, its environment the stand-in's key pair and nothing else of
-/// AWS's: on Windows in a process group of its own, which Ctrl+Break, its
-/// SIGTERM there, goes to.
-fn fennec_cmd(s: &StandIn) -> Command {
+/// `fennec`, its environment the store's endpoint and key pair and nothing
+/// else of AWS's: on Windows in a process group of its own, which
+/// Ctrl+Break, its SIGTERM there, goes to.
+fn fennec_cmd(s: &dyn Reach) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fennec"));
     for v in [
@@ -119,10 +126,7 @@ fn fennec_cmd(s: &StandIn) -> Command {
     ] {
         cmd.env_remove(v);
     }
-    let k = test_key(None);
-    cmd.env("AWS_ACCESS_KEY_ID", &k.access)
-        .env("AWS_SECRET_ACCESS_KEY", k.secret.as_str())
-        .env("AWS_ENDPOINT_URL_S3", s.url());
+    s.sign(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -188,7 +192,7 @@ fn ask_to_stop(child: &Child) {
 /// `fennec <args>` run to its end, two minutes at most: its exit code and
 /// what it said. One that does not end -- an archive that should have
 /// been refused, following on -- is killed and fails the test.
-fn run(s: &StandIn, args: &[&str]) -> (i32, String) {
+fn run(s: &dyn Reach, args: &[&str]) -> (i32, String) {
     let mut child = fennec_cmd(s)
         .args(args)
         .stdout(Stdio::piped())
@@ -239,7 +243,7 @@ struct Archiver {
 }
 
 impl Archiver {
-    fn start(s: &StandIn, primary: &str, line: &str, extra: &[&str]) -> Archiver {
+    fn start(s: &dyn Reach, primary: &str, line: &str, extra: &[&str]) -> Archiver {
         let mut child = fennec_cmd(s)
             .args(["archive", primary, line, "--token", TOKEN])
             .args(extra)
@@ -295,17 +299,162 @@ impl Drop for Archiver {
     }
 }
 
-/// The stand-in's bucket as the test reads it.
-fn objects(s: &StandIn, prefix: &str) -> Arc<dyn Objects> {
-    let k = test_key(None);
-    let creds = Credentials::new(&k.access, Secret::from(k.secret.as_str()), None).unwrap();
-    let url = format!("s3://bucket/{prefix}");
-    Arc::new(Bucket::with(&Address::parse(&url).unwrap(), Some(&s.url()), None, creds).unwrap())
+/// How `fennec` reaches a test's store.
+trait Reach {
+    /// `cmd` given the store's endpoint and the key pair it signs with.
+    fn sign(&self, cmd: &mut Command);
+}
+
+impl Reach for StandIn {
+    fn sign(&self, cmd: &mut Command) {
+        let k = test_key(None);
+        cmd.env("AWS_ACCESS_KEY_ID", &k.access)
+            .env("AWS_SECRET_ACCESS_KEY", k.secret.as_str())
+            .env("AWS_ENDPOINT_URL_S3", self.url());
+    }
+}
+
+/// The store of a test that needs nothing of the stand-in's own: the one
+/// `FENNEC_BUCKET_URL` names (`s3://bucket/prefix`), at
+/// `FENNEC_BUCKET_ENDPOINT` where it is not AWS, signed with the `AWS_*`
+/// variables as `tests/store.rs` is -- each test under a prefix of its own
+/// below the named one, deleting nothing: the weekly job's store goes with
+/// its runner, and a run by hand names a bucket of its own -- or the
+/// stand-in. Its paths and keys are the test's, the prefix left off.
+enum Store {
+    StandIn(StandIn),
+    Named {
+        bucket: String,
+        base: String,
+        endpoint: Option<String>,
+    },
+}
+
+fn store() -> Store {
+    let set = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
+    let Some(url) = set("FENNEC_BUCKET_URL") else {
+        return Store::StandIn(stand_in());
+    };
+    let named = url
+        .strip_prefix("s3://")
+        .expect("FENNEC_BUCKET_URL is s3://bucket/prefix");
+    let (bucket, prefix) = named.split_once('/').unwrap_or((named, ""));
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let own = format!("shell-{at}-{}-{n}", std::process::id());
+    let prefix = prefix.trim_matches('/');
+    Store::Named {
+        bucket: bucket.to_string(),
+        base: if prefix.is_empty() {
+            own
+        } else {
+            format!("{prefix}/{own}")
+        },
+        endpoint: set("FENNEC_BUCKET_ENDPOINT"),
+    }
+}
+
+impl Reach for Store {
+    fn sign(&self, cmd: &mut Command) {
+        match self {
+            Store::StandIn(s) => s.sign(cmd),
+            Store::Named { endpoint, .. } => {
+                for v in [
+                    "AWS_ACCESS_KEY_ID",
+                    "AWS_SECRET_ACCESS_KEY",
+                    "AWS_SESSION_TOKEN",
+                    "AWS_REGION",
+                ] {
+                    if let Ok(value) = std::env::var(v) {
+                        cmd.env(v, value);
+                    }
+                }
+                if let Some(e) = endpoint {
+                    cmd.env("AWS_ENDPOINT_URL_S3", e);
+                }
+            }
+        }
+    }
+}
+
+impl Store {
+    /// The `s3://` address of `path` in the test's bucket.
+    fn url(&self, path: &str) -> String {
+        match self {
+            Store::StandIn(_) => format!("s3://bucket/{path}"),
+            Store::Named { bucket, base, .. } => format!("s3://{bucket}/{base}/{path}"),
+        }
+    }
+
+    /// The bucket under `prefix` as the test reads it.
+    fn objects(&self, prefix: &str) -> Arc<dyn Objects> {
+        let url = self.url(prefix);
+        match self {
+            Store::StandIn(s) => {
+                let k = test_key(None);
+                let creds =
+                    Credentials::new(&k.access, Secret::from(k.secret.as_str()), None).unwrap();
+                Arc::new(
+                    Bucket::with(&Address::parse(&url).unwrap(), Some(&s.url()), None, creds)
+                        .unwrap(),
+                )
+            }
+            Store::Named { endpoint, .. } => Arc::new(
+                Bucket::open(&url, endpoint.as_deref(), &|n| std::env::var(n).ok()).unwrap(),
+            ),
+        }
+    }
+
+    /// Every key the test made, in order.
+    fn keys(&self) -> Vec<String> {
+        match self {
+            Store::StandIn(s) => s.keys("bucket"),
+            Store::Named { .. } => {
+                let mut keys = Vec::new();
+                self.objects("")
+                    .list("", "", &mut |k, _| {
+                        keys.push(k.to_string());
+                        true
+                    })
+                    .unwrap();
+                keys
+            }
+        }
+    }
+
+    /// `key`'s bytes.
+    fn object(&self, key: &str) -> Option<Vec<u8>> {
+        match self {
+            Store::StandIn(s) => s.object("bucket", key),
+            Store::Named { .. } => {
+                let mut out = Vec::new();
+                self.objects("").get(key, u64::MAX, &mut out).ok()?;
+                Some(out)
+            }
+        }
+    }
+
+    /// `key` holding `body`, whatever it held: a real store's by a delete
+    /// and a create, as a hostile bucket's owner would.
+    fn put(&self, key: &str, body: &[u8]) {
+        match self {
+            Store::StandIn(s) => s.put("bucket", key, body),
+            Store::Named { .. } => {
+                let o = self.objects("");
+                o.delete(key).unwrap();
+                o.create(key, body).unwrap();
+            }
+        }
+    }
 }
 
 /// Waits until the line under `prefix` holds every change through `seq`.
-fn line_reaches(s: &StandIn, prefix: &str, seq: u64) {
-    let o = objects(s, prefix);
+fn line_reaches(s: &Store, prefix: &str, seq: u64) {
+    let o = s.objects(prefix);
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         let at = Line::open(Arc::clone(&o), None)
@@ -361,13 +510,13 @@ fn proxy(to: &str) -> Proxy {
 #[test]
 fn archive_verify_restore_prune_over_a_bucket() {
     let d = scratch("round");
-    let s = stand_in();
+    let s = store();
     let p = primary(&d.join("primary.fennec"));
     p.exec("create collection notes (n int)");
     for n in 1..=5 {
         p.exec(&format!("put notes {{n: {n}}}"));
     }
-    let a = Archiver::start(&s, &p.url, "s3://bucket/app", &[]);
+    let a = Archiver::start(&s, &p.url, &s.url("app"), &[]);
     a.said("holding generation 1");
     line_reaches(&s, "app", p.seq());
     for n in 6..=10 {
@@ -376,18 +525,16 @@ fn archive_verify_restore_prune_over_a_bucket() {
     let at_ten = p.seq();
     line_reaches(&s, "app", at_ten);
     // A second archiver waits as a standby, asking nothing.
-    let b = Archiver::start(&s, &p.url, "s3://bucket/app", &[]);
+    let b = Archiver::start(&s, &p.url, &s.url("app"), &[]);
     b.said("waiting as a standby, asking nothing");
     assert!(
-        !s.keys("bucket").iter().any(|k| k.ends_with(".want")),
+        !s.keys().iter().any(|k| k.ends_with(".want")),
         "a standby asked"
     );
     // The first stopped ends its generation: the standby holds the line at
     // once, from its end.
     assert_eq!(a.stop(), 0);
-    assert!(s
-        .keys("bucket")
-        .contains(&"app/gen/0000000001.end".to_string()));
+    assert!(s.keys().contains(&"app/gen/0000000001.end".to_string()));
     b.said(&format!(
         "holding generation 2 of the line from change {at_ten}"
     ));
@@ -397,11 +544,11 @@ fn archive_verify_restore_prune_over_a_bucket() {
     line_reaches(&s, "app", p.seq());
     assert_eq!(b.stop(), 0);
 
-    let (code, text) = run(&s, &["verify", "s3://bucket/app"]);
+    let (code, text) = run(&s, &["verify", &s.url("app")]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains(&format!(" to {}, from ", p.seq())), "{text}");
     let out = d.join("restored.fennec");
-    let (code, text) = run(&s, &["restore", "s3://bucket/app", out.to_str().unwrap()]);
+    let (code, text) = run(&s, &["restore", &s.url("app"), out.to_str().unwrap()]);
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&out), (1..=12).collect::<Vec<_>>());
     // To a moment between: the tenth write's change.
@@ -411,7 +558,7 @@ fn archive_verify_restore_prune_over_a_bucket() {
         &s,
         &[
             "restore",
-            "s3://bucket/app",
+            &s.url("app"),
             mid.to_str().unwrap(),
             "--to-change",
             &to,
@@ -420,22 +567,22 @@ fn archive_verify_restore_prune_over_a_bucket() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&mid), (1..=10).collect::<Vec<_>>());
     // Never over a file unasked.
-    let (code, _) = run(&s, &["restore", "s3://bucket/app", out.to_str().unwrap()]);
+    let (code, _) = run(&s, &["restore", &s.url("app"), out.to_str().unwrap()]);
     assert_eq!(code, 2);
     // Prune: the slots of the generation that is over let go of, and what
     // a restore to the end needs kept.
-    let slots = |s: &StandIn| {
-        s.keys("bucket")
+    let slots = |s: &Store| {
+        s.keys()
             .iter()
             .filter(|k| k.contains("/lease/0000000001/"))
             .count()
     };
-    let (code, text) = run(&s, &["prune", "s3://bucket/app", "--keep", "7d"]);
+    let (code, text) = run(&s, &["prune", &s.url("app"), "--keep", "7d"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("let go of"), "{text}");
     assert_eq!(slots(&s), 0, "{text}");
     let again = d.join("again.fennec");
-    let (code, text) = run(&s, &["restore", "s3://bucket/app", again.to_str().unwrap()]);
+    let (code, text) = run(&s, &["restore", &s.url("app"), again.to_str().unwrap()]);
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&again), (1..=12).collect::<Vec<_>>());
     let _ = std::fs::remove_dir_all(&d);
@@ -449,7 +596,7 @@ fn archive_verify_restore_prune_over_a_bucket() {
 #[test]
 fn an_image_beside_the_stream_of_another_database_is_not_put() {
     let d = scratch("beside");
-    let s = stand_in();
+    let s = store();
     let p1 = primary(&d.join("p1.fennec"));
     let p2 = primary(&d.join("p2.fennec"));
     p1.exec("create collection notes (n int)");
@@ -461,7 +608,7 @@ fn an_image_beside_the_stream_of_another_database_is_not_put() {
         p2.exec(&format!("put notes {{n: {n}}}"));
     }
     let px = proxy(&p1.url);
-    let a = Archiver::start(&s, &px.url, "s3://bucket/div", &["--image-every", "1s"]);
+    let a = Archiver::start(&s, &px.url, &s.url("div"), &["--image-every", "1s"]);
     a.said("holding generation 1");
     line_reaches(&s, "div", p1.seq());
     a.said("image at change");
@@ -473,12 +620,12 @@ fn an_image_beside_the_stream_of_another_database_is_not_put() {
     assert_eq!(a.stop(), 0);
     let theirs = format!("div/image-{:020}-", p2.seq());
     assert!(
-        !s.keys("bucket").iter().any(|k| k.starts_with(&theirs)),
+        !s.keys().iter().any(|k| k.starts_with(&theirs)),
         "{:?}",
-        s.keys("bucket")
+        s.keys()
     );
     let out = d.join("restored.fennec");
-    let (code, text) = run(&s, &["restore", "s3://bucket/div", out.to_str().unwrap()]);
+    let (code, text) = run(&s, &["restore", &s.url("div"), out.to_str().unwrap()]);
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&out), (1..=6).collect::<Vec<_>>(), "{text}");
     let _ = std::fs::remove_dir_all(&d);
@@ -487,7 +634,7 @@ fn an_image_beside_the_stream_of_another_database_is_not_put() {
 #[test]
 fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
     let d = scratch("backup");
-    let s = stand_in();
+    let s = store();
     let p = primary(&d.join("primary.fennec"));
     p.exec("create collection notes (n int)");
     for n in 1..=3 {
@@ -507,8 +654,8 @@ fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
             .collect::<Vec<_>>()
     };
     for (url, sealed) in [
-        ("s3://bucket/b/plain.fennec", false),
-        ("s3://bucket/b/sealed.fennec", true),
+        (&s.url("b/plain.fennec"), false),
+        (&s.url("b/sealed.fennec"), true),
     ] {
         let mut args = vec!["backup", &p.url, url, "--token", TOKEN];
         if sealed {
@@ -537,28 +684,20 @@ fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
     }
     // Into a line that holds nothing: a generation of its own, ended at
     // the image, which a restore starts from and an archiver goes on from.
-    let (code, text) = run(
-        &s,
-        &["backup", &p.url, "s3://bucket/line", "--token", TOKEN],
-    );
+    let (code, text) = run(&s, &["backup", &p.url, &s.url("line"), "--token", TOKEN]);
     assert_eq!(code, 0, "{text}");
-    assert!(s
-        .keys("bucket")
-        .contains(&"line/gen/0000000001.end".to_string()));
+    assert!(s.keys().contains(&"line/gen/0000000001.end".to_string()));
     p.exec("put notes {n: 4}");
-    let a = Archiver::start(&s, &p.url, "s3://bucket/line", &[]);
+    let a = Archiver::start(&s, &p.url, &s.url("line"), &[]);
     a.said("holding generation 2");
     line_reaches(&s, "line", p.seq());
     // A second backup into the line: under the generation that holds it.
-    let (code, text) = run(
-        &s,
-        &["backup", &p.url, "s3://bucket/line", "--token", TOKEN],
-    );
+    let (code, text) = run(&s, &["backup", &p.url, &s.url("line"), "--token", TOKEN]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("generation 2"), "{text}");
     assert_eq!(a.stop(), 0);
     let out = d.join("line.fennec");
-    let (code, text) = run(&s, &["restore", "s3://bucket/line", out.to_str().unwrap()]);
+    let (code, text) = run(&s, &["restore", &s.url("line"), out.to_str().unwrap()]);
     assert_eq!(code, 0, "{text}");
     assert_eq!(restored_ns(&out), vec![1, 2, 3, 4]);
     let _ = std::fs::remove_dir_all(&d);
@@ -610,10 +749,10 @@ fn store_ignoring_if_none_match_is_refused() {
 #[test]
 fn a_hostile_object_is_refused_by_name_with_nothing_written() {
     let d = scratch("hostile");
-    let s = stand_in();
+    let s = store();
     let p = primary(&d.join("primary.fennec"));
     p.exec("create collection notes (n int)");
-    let a = Archiver::start(&s, &p.url, "s3://bucket/app", &[]);
+    let a = Archiver::start(&s, &p.url, &s.url("app"), &[]);
     a.said("holding generation 1");
     for n in 1..=4 {
         p.exec(&format!("put notes {{n: {n}}}"));
@@ -623,18 +762,18 @@ fn a_hostile_object_is_refused_by_name_with_nothing_written() {
     // The newest segment's bytes changed, its size kept: a bucket that
     // lies.
     let seg = s
-        .keys("bucket")
+        .keys()
         .into_iter()
         .filter(|k| k.starts_with("app/writes-"))
         .max()
         .expect("a segment");
-    let mut bytes = s.object("bucket", &seg).unwrap();
+    let mut bytes = s.object(&seg).unwrap();
     let last = bytes.len() - 1;
     bytes[last] ^= 0x5a;
-    s.put("bucket", &seg, &bytes);
+    s.put(&seg, &bytes);
     let name = seg.strip_prefix("app/").unwrap();
     let out = d.join("restored.fennec");
-    let (code, text) = run(&s, &["restore", "s3://bucket/app", out.to_str().unwrap()]);
+    let (code, text) = run(&s, &["restore", &s.url("app"), out.to_str().unwrap()]);
     assert_eq!(code, 1, "{text}");
     assert!(text.contains(name), "refused by its key: {text}");
     assert!(!out.exists(), "a refused restore wrote its file");
@@ -644,12 +783,12 @@ fn a_hostile_object_is_refused_by_name_with_nothing_written() {
         .filter(|n| n.contains("restored") && !n.ends_with(".lock"))
         .collect();
     assert!(left.is_empty(), "left beside it: {left:?}");
-    let (code, text) = run(&s, &["verify", "s3://bucket/app"]);
+    let (code, text) = run(&s, &["verify", &s.url("app")]);
     assert_eq!(code, 1, "{text}");
     assert!(text.contains(name), "{text}");
     // A key that names nothing of a line.
-    s.put("bucket", "app/image-x.fennec", b"x");
-    let (code, text) = run(&s, &["verify", "s3://bucket/app"]);
+    s.put("app/image-x.fennec", b"x");
+    let (code, text) = run(&s, &["verify", &s.url("app")]);
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("image-x.fennec"), "{text}");
     let _ = std::fs::remove_dir_all(&d);
