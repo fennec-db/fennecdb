@@ -1256,7 +1256,7 @@
       "$ref": "#/components/parameters/Limit"
      },
      {
-      "$ref": "#/components/parameters/Since"
+      "$ref": "#/components/parameters/StreamSince"
      },
      {
       "$ref": "#/components/parameters/FennecAfter"
@@ -3041,6 +3041,18 @@
      "minimum": 0
     }
    },
+   "StreamSince": {
+    "name": "since",
+    "in": "query",
+    "description": "The change to resume after: <seq>, or <seq>@<history>, the history it is of as the seed's last part named it. A stream whose history no longer holds that change -- a server back from a power loss at an older one -- is seeded again.",
+    "schema": {
+     "type": [
+      "integer",
+      "string"
+     ],
+     "minimum": 0
+    }
+   },
    "Consumer": {
     "name": "consumer",
     "in": "query",
@@ -3110,7 +3122,7 @@
    "FennecHistory": {
     "name": "Fennec-History",
     "in": "header",
-    "description": "The history Fennec-After's change is of, as an answer named it; on a subscription sent without Fennec-After, the history since's change is of, as its seed named it.",
+    "description": "The history Fennec-After's change is of, as an answer named it; on a subscription sent without Fennec-After, the history since's change is of, as its seed named it, where since names none after it.",
     "schema": {
      "type": "string"
     }
