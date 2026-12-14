@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-server's invariants -- every way it stops is the one shutdown, it archives itself over a socket pair, a home in a bucket answers only under its lease, and a start as root becomes its user before it touches a file -- for code in `crates/fennec-server/`; the archive's rule binds fennec-http's `replication::serve_self` and `Archive::follow_on` too, the bucket's its `Home`, `handle_home`, `answered_at_home`, `held_answered` and `refused_at_home`. A replica's comparison with its primary, which `main` starts (`--replica-compare`, `compare::start`), is fennec-http's: its rule is in [crates/fennec-http/src/replication/AGENTS.md](../fennec-http/src/replication/AGENTS.md), read before changing how the comparison is started. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-server's invariants -- every way it stops is the one shutdown, it archives itself over a socket pair, a home in a bucket answers only under its lease, and a start as root becomes its user before it touches a file -- for code in `crates/fennec-server/`; the archive's rule binds fennec-http's `replication::serve_self` and fennec-archive's `Archive::follow_on` too, the bucket's its `Home`, `handle_home`, `answered_at_home`, `held_answered` and `refused_at_home`. A replica's comparison with its primary, which `main` starts (`--replica-compare`, `compare::start`), is fennec-http's: its rule is in [crates/fennec-http/src/replication/AGENTS.md](../fennec-http/src/replication/AGENTS.md), read before changing how the comparison is started. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -40,7 +40,7 @@ the first is an image the archive refuses.
 
 **[A server whose home is a bucket answers only under its generation's lease, and past it only a marked read.](../../docs/design/durability.md#a-server-whose-home-is-a-bucket)**
 `--archive-to s3://` (`bucket_home`) claims a generation of the line
-(`bucket_line::fence`) under `<file>.lock` before the file opens -- the
+(fennec-archive's `bucket_line::fence`) under `<file>.lock` before the file opens -- the
 store probed, a missing file restored as a reader before a live holder is
 asked, caught up to the line's end as the claim read it, a file there held
 to it -- and puts its `.start` there before any write. The engine refuses a

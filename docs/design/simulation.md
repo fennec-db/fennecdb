@@ -1,6 +1,6 @@
 # Deterministic simulation
 
-The long form of the invariants [crates/fennec-sim/CLAUDE.md](../../crates/fennec-sim/CLAUDE.md) lists under *Simulation*, and of [crates/fennec-abi/CLAUDE.md](../../crates/fennec-abi/CLAUDE.md)'s *A sync's event or action kind is drawn in the simulator*. Its design was written on 13 December 2026 as the brief of four waves; wave 1 landed the seams (#847), the idempotency key's clock (#843) and replication's steps (#849), and wave 2's first track built the crate, its runner and oracle and the sync subject, which this file describes as built.
+The long form of the invariants [crates/fennec-sim/CLAUDE.md](../../crates/fennec-sim/CLAUDE.md) lists under *Simulation*, and of [crates/fennec-abi/CLAUDE.md](../../crates/fennec-abi/CLAUDE.md)'s *A sync's event or action kind is drawn in the simulator*. Its design was written on 13 December 2026 as the brief of four waves; wave 1 landed the seams (#847), the idempotency key's clock (#843) and replication's steps (#849), and wave 2's first track built the crate, its runner and oracle and the sync subject, which this file describes as built, and its second fennec-http's hooks for the simulator (wave 2B, [the seams](#the-seams)).
 
 ## Why a simulator
 
@@ -46,6 +46,50 @@ every type (`Clock`, `Net`, `Fs`), Cargo features, and a facade over
 `std::thread`, `std::sync` and `std::net` were the rejected alternatives:
 too invasive, unified into releases by Cargo, or touching every rule's
 code.
+
+**fennec-http's hooks** (wave 2B) are seams of the same kind, under the
+cfg alone. `Tee::flush`'s durability hands a durable write's wait for its
+streams to the scheduler (`replication::sim::take`, a `thread_local` list
+of the feed and the write) in place of `Feed::wait_sent`: on one thread no
+stream could send the write while its answer waited, so every durable
+write would stall a `SENT_WAIT` and mark its streams lagging. The scheduler
+holds the answer until `Feed::sent_by(upto, false)` holds, or asks it late
+once `SENT_WAIT` of the node's time has passed -- the condvar loop's own
+decision, taken from it in #849; a durability no answer waits on
+(`unwaited`, the syncer's) hands nothing over. `fresh_id` draws from the
+run where the thread was handed a draw (`replication::sim::ids`,
+splitmix64's sequence from a seed), the system's randomness on any other
+thread. Each blocking wait the subjects reach calls `never_blocks` just
+before it would block: `Feed::wait` -- which the stream's wait for a
+write and an image's for the disk (`Wait::on`) both are since #849 --
+`wait_sent`'s and `standby_sent`'s condvar loops, and
+`Follower::stand_at`'s, which a comparison asked with no time to wait
+never reaches. They call it through a wrapper returning `()`
+(`replication::sim::never_blocks`): the core's `!` would have the compiler
+call the wait after it unreachable code under the cfg. `Follower::wait_for`
+and `digest::json` are `#[doc(hidden)] pub`, for the comparison subject.
+
+Replication's wall clock is not a cfg seam: `replication::now_ms` -- a
+write's time in its feed (`Feed::push`), a hello's and a keep-alive's, a
+copy's lag -- and a comparison's end read `fennec_core::time::now_ms` in
+every build. Their values are stamps and lag, data a run's trace and disks
+hold, never a judgement; a judgement, as a token's `exp`, moves under the
+cfg alone (wave 3). Measured on the release `fennec-server`
+(aarch64-apple-darwin, rustc 1.100.0), each side built in one tree: the
+cfg branches left every section the size it was and no byte of `__TEXT`
+changed -- 250 bytes differ, 16 of the UUID, 42 of panic locations' line
+numbers in `__DATA_CONST,__const`, 192 of the signature. The routed clock
+costs 64 bytes of `__text` (5 645 972 to 5 646 036), 8 of `__unwind_info`
+and 56 of `__eh_frame`, the file the same 7 721 264 bytes. In `Feed::push`,
+which every write a primary or a copy appends passes, the clock's reading
+went from a branch on the epoch to both readings and a select, clamped at
+0: 14 instructions where there were 9, the system's clock called as
+before; the follower's thread now calls the core's clock out of line.
+The perf gate counted it where a write meets it (aarch64 musl in Docker,
+callgrind, five runs a side): `repl-land`, a copy landing a write through
+its own feed, went from 251 476 to 251 481 instructions an op, those 5 and
+no allocation more (804 calls, 15 020 bytes); `repl-send`, the stream's
+turn, stayed at 3 489, and every other workload within its runs' spread.
 
 ## A seed is one run
 
@@ -377,12 +421,16 @@ few hundred seeds. A failure prints its seed, the replay command, the commit
 (`SIM_COMMIT`, which the Makefile sets) and platform, the seed's fault set,
 the run's last 80 lines, the plan shrunk and its scenario skeleton.
 
-**In CI.** ci.yml's `sim` job lints fennec-sim under the cfg, runs its unit
-tests and runs seeds 1 to 500 and the pinned ones on every core of the
-runner, the same set for every pull request, so a red run is the pull
-request's. It is not a required check for its first four weeks, then the
-owner adds it to the merge queue's ruleset (the owner's decision, 13
-December); until then it skips merge groups and changes touching no crate.
+**In CI.** ci.yml's `sim` job lints fennec-sim and fennec-http under the
+cfg, runs fennec-http's hooks' tests there (its lib's `::simulation::`
+modules, failing where the filter matches none: under the cfg the lib's
+tests that run streams on threads reach a wait that panics, as a
+simulation would) and fennec-sim's unit tests, and runs seeds 1 to 500 and
+the pinned ones on every core of the runner, the same set for every pull
+request, so a red run is the pull request's. It is not a required check
+for its first four weeks, then the owner adds it to the merge queue's
+ruleset (the owner's decision, 13 December); until then it skips merge
+groups and changes touching no crate.
 It takes no cargo cache: fennec-sim takes nothing from a registry, and a
 checkout's crates build again whatever `target/` holds.
 `.github/workflows/sim.yml` runs weekly: 8 shards of 2 000 seeds of 6 000
@@ -394,10 +442,7 @@ first runs.
 
 ## What is left
 
-- **Wave 2B and 2C**: fennec-http's hooks under the cfg (a durable write's
-  wait for its streams handed to the scheduler, `never_blocks` before each
-  replication wait, `fresh_id` drawn), and `sse.rs`'s event production as a
-  step.
+- **Wave 2C**: `sse.rs`'s event production as a step.
 - **Wave 3**: the follower subject and the comparison subject over #849's
   steps, the real stream in place of the model, tokens and quotas through
   `access` (a token's `exp`, `token_expired`, the ask's backoff), a server

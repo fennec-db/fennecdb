@@ -1,5 +1,5 @@
 //! What archiving every tenant of a node costs, each way:
-//! `cargo run --release -p fennec-http --example node_archive -- [TENANTS] [ACTIVE] [SECONDS] [SYNC] [WAY] [BIG_MB]`
+//! `cargo run --release -p fennec-archive --example node_archive -- [TENANTS] [ACTIVE] [SECONDS] [SYNC] [WAY] [BIG_MB]`
 //! (`make node-archive-bench`; it runs `target/release/fennec-server`, or
 //! the one `FENNEC_SERVER` names -- another build's, to compare).
 //!
@@ -25,8 +25,8 @@
 //! node's stream, how long its first pass over the closed tenants took (its
 //! log line).
 
-use fennec_http::archive::Archive;
-use fennec_http::node_archive::{self, NodeArchive};
+use fennec_archive::archive::Archive;
+use fennec_archive::node_archive::{self, NodeArchive};
 use fennec_http::replication::Upstream;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;

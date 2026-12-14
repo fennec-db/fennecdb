@@ -52,9 +52,7 @@ pub mod accept;
 pub mod access;
 pub mod admin;
 pub mod api;
-pub mod archive;
 pub mod audit;
-pub mod bucket_line;
 pub mod calls;
 pub mod cdc;
 pub mod conditional;
@@ -73,7 +71,6 @@ pub mod lease;
 pub mod link;
 pub mod mcp;
 pub mod metrics;
-pub mod node_archive;
 pub mod node_stream;
 pub mod objects;
 pub mod openapi;
@@ -82,7 +79,6 @@ pub mod rate;
 pub mod replication;
 pub mod request_id;
 pub mod schedule;
-pub mod seal;
 pub mod sse;
 pub mod statements;
 pub mod studio;
@@ -2604,8 +2600,8 @@ fn ready(cfg: &Config) -> Response {
 }
 
 /// The 503 an unmarked read meets past a bucket home's lease ([`Home`]):
-/// a subscription as it opens and as it is seeded again (`sse::serve`), a
-/// `/_changes` read. `None` where it may read.
+/// a subscription as it opens (`sse::Opened::open`) and at every turn
+/// (`sse::Stream::turn`), a `/_changes` read. `None` where it may read.
 pub(crate) fn refused_at_home(cfg: &Config) -> Option<Response> {
     let why = cfg.home.as_ref().filter(|_| !cfg.marked)?.reads().err()?;
     Some(Response::retry_after(503, &why, 1))

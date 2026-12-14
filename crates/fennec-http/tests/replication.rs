@@ -1794,9 +1794,9 @@ fn change_times_to(node: &Node, since: u64, upto: u64) -> Vec<(u64, u64)> {
 /// `probe`, reaches `seq`.
 fn archived(arch: &Path, probe: &Path, seq: u64) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    let a = fennec_http::archive::Archive::new(arch).unwrap();
+    let a = fennec_archive::archive::Archive::new(arch).unwrap();
     loop {
-        if let Ok(r) = a.restore(probe, fennec_http::archive::Target::End) {
+        if let Ok(r) = a.restore(probe, fennec_archive::archive::Target::End) {
             if r.seq >= seq {
                 return;
             }
@@ -1828,7 +1828,7 @@ fn now_ms() -> u64 {
 /// after it. Promoted, the replica times its own writes by its own clock.
 #[test]
 fn a_replica_and_an_archive_of_it_keep_the_times_its_primary_appended_at() {
-    use fennec_http::archive::{Archive, Target};
+    use fennec_archive::archive::{Archive, Target};
     use std::sync::atomic::{AtomicBool, Ordering};
     let d = dir("times");
     // A buffer small enough that the replica, held back past two large
@@ -2596,7 +2596,7 @@ fn a_file_put_in_the_place_takes_the_times_beside_it_away() {
     write_some(&q, 100, 3);
     let upstream =
         replication::Upstream::new(&format!("http://127.0.0.1:{}", q.port), TOKEN.into()).unwrap();
-    fennec_http::archive::backup(&upstream, &file, None).unwrap();
+    fennec_archive::archive::backup(&upstream, &file, None).unwrap();
     assert!(
         !times.exists(),
         "the times of the file before stayed beside it"

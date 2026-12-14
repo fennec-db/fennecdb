@@ -477,8 +477,8 @@ its next real change or its token's `exp`, so dead clients held
 `--max-streams` slots. A stream woken by its own collection's `@ttl`
 more often than the keep-alive, its shape holding none of those rows, or
 by writes to other collections, did the same before #504. The stream
-keeps the time of its last write to the client (`wrote` in
-`sse::serve`, stamped as a round waits, so the clock is read once a
+keeps the time of its last write to the client (`sse::Stream`'s
+`wrote`, stamped in `Stream::turn` as a round waits, so the clock is read once a
 round: the old loop read none for a plain stream, and a round costs one
 `Instant::now()` more) and writes the keep-alive, flushed, once
 `stream_keepalive` passed since it, whatever woke it; held by

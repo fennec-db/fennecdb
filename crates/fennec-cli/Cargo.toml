@@ -27,6 +27,8 @@ fennec-http = { workspace = true, optional = true }
 # The same over an S3-compatible bucket (`s3://`): the client, SigV4 and the
 # container's credentials, which a line in a bucket is written through.
 fennec-bucket = { workspace = true, optional = true }
+# The archive and the seal those commands read and write, above fennec-http.
+fennec-archive = { workspace = true, optional = true }
 # `<file>.lock` (`fennec_abi::lock`), which the shell, `fennec import`, a
 # backup or restore into a file and `fennec mcp --file` take as `fennec-server`
 # and the native library do: in every build, the smallest too.
@@ -40,7 +42,7 @@ import = ["dep:fennec-import"]
 # only dependencies from outside the workspace a shipped binary takes
 # (docs/design/crates.md#zero-dependencies). Nothing without `import`.
 tls = ["fennec-import?/tls", "fennec-http?/tls", "fennec-bucket?/tls"]
-backup = ["dep:fennec-http", "dep:fennec-bucket"]
+backup = ["dep:fennec-http", "dep:fennec-bucket", "dep:fennec-archive"]
 mcp = ["dep:fennec-http"]
 
 [dev-dependencies]

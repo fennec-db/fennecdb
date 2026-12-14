@@ -1,6 +1,6 @@
 # The crates
 
-The long form of the invariants [CLAUDE.md](../../CLAUDE.md) lists under *The crates*: zero dependencies, limits that error rather than truncate and the build profiles -- and the toolchain's, which [tools/CLAUDE.md](../../tools/CLAUDE.md) keeps under that title (moved there to make room). Each section below but the last, and but the measurement under Profiles ([where the binaries' bytes went](#where-the-binaries-bytes-went)) and [the bucket client](#the-bucket-client), is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [CLAUDE.md](../../CLAUDE.md) lists under *The crates*: zero dependencies, limits that error rather than truncate and the build profiles -- and the toolchain's, which [tools/CLAUDE.md](../../tools/CLAUDE.md) keeps under that title (moved there to make room). Each section below but the last, and but the measurement under Profiles ([where the binaries' bytes went](#where-the-binaries-bytes-went)), [the bucket client](#the-bucket-client) and [the archive crate](#the-archive-crate), is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## Zero dependencies
 
@@ -424,9 +424,162 @@ the secrets; `tests/store.rs` runs every call against a real store named by
 `FENNEC_BUCKET_URL` and `FENNEC_BUCKET_ENDPOINT`, ignored unless asked for
 -- run on 13 December 2026 against SeaweedFS (`chrislusf/seaweedfs`) in
 Docker, its own local key pair, on a port Docker picked: the probe, every
-call and a three-part object passed. It is the one ignored test
-`tools/skips-allowlist.json` counts for the crate, on Linux and macOS
-alike.
+call and a three-part object passed -- and `a_create_only_race_has_one_winner`
+holds a store's conditional create to one winner among eight racers, 25
+rounds. They are the two ignored tests `tools/skips-allowlist.json` counts
+for the crate, on Linux and macOS alike, run weekly against SeaweedFS by
+`s3-compat.yml` with the bucket tests of the server and the shell
+([durability.md](durability.md#where-each-guarantee-is-held)).
+
+### The archive crate
+
+`crates/fennec-archive` holds the archive and the seal: `archive.rs` (an
+archive in a directory -- its writer, images, segments and history,
+`verify`, `prune` and the restore), `node_archive.rs` (a node's tenants
+archived over one stream), `seal.rs` (sealed archives and backups) and
+`bucket_line.rs` with `bucket_line/` (a line in a bucket: its keys,
+records, fence, writer, reader and prune). Until 14 December 2026 they were
+fennec-http's, which the release profile builds at `opt-level = 3` for the
+request path around them; the S3 archive design's open question 13 moved
+them into a crate the release and `cli` profiles build at `opt-level =
+"z"` (`[profile.release.package.fennec-archive]`), as fennec-bucket is:
+an archive waits on a disk or a bucket, and no request or write runs it
+but the fence of a server whose home is a bucket, which reads atomics
+against the clock and builds as it did at 3 ([what it costs](#the-archive-crate)).
+
+**Where it sits.** Above fennec-http, beside fennec-bucket: it follows
+fennec-http's replication stream (`replication::Upstream`, `Receiver`,
+`Message` and the message readers), seals with its `crypto`, writes a
+bucket through `objects::Objects`, measures a lease by `lease::Moment` and
+dials by `dial`. No code of fennec-http called the moved files but
+`node_archive.rs`, which moved with them, so nothing needed a seam: what
+the archive takes from fennec-http was widened from `pub(crate)` to `pub`
+-- the stream's bounds (`MESSAGE`, `LONGEST`, `SHORT`, `SILENCE`,
+`VERSION`) and readers (`read_head`, `read_kind`, `kind_head`, `u64_at`,
+`answered`, `taken_of`, `passed_over`, `connect`), `Upstream`'s address
+and token, `Moment`'s clock and `conn::open_to` -- and nothing else.
+`fennec-server` (`--archive-to`, `--restore-from`), the shell (its
+`backup` feature) and the fuzzer link it. `tools/deps_check.py`'s `ABOVE`
+holds the direction: fennec-http and every crate beneath it name it as a
+dev dependency at most. fennec-http's tests do, for those that archive
+what it serves -- the modes of a server's files, a primary's bad bytes
+refused by an archiver, the heap an archive's image takes, a sealing key's
+wipe, the replica benchmark's archive and restore -- as fennec-core's
+tests take fennec-ql. The replica benchmark (`examples/replica.rs`) is
+built by the night over its base's tree too, where the archive was
+`fennec_http::archive`: it names the crate by fennec-http's
+`archive-crate` feature, which compiles nothing and which fennec-http's
+dev dependency on itself turns on, so the one file builds on both sides.
+
+**Its tests.** The archive's own moved with it, one binary
+(`tests/archive.rs`, `bucket_line.rs`, `node_archive.rs`, `compat.rs` and
+the sealed fixtures of 0.2.0 and version 2), the fuzz targets naming
+`fennec_archive`. Its lib tests reach fennec-http's lib-test seams -- the
+system's randomness given or refused on a thread, a wipe's notes, the
+allocator that reads each block let go, `Feed::push_durable` -- through
+fennec-http's `test-seams` feature, which only its dev dependency names
+and `tools/release_features_check.py` holds out of every command that
+makes a binary; the allocator is installed at its root under `cfg(test)`,
+as fennec-http's lib tests install it.
+
+**What it won** (14 December 2026). CI's build job measures the x86_64
+musl release `fennec-server` at 9 124 688 bytes against main's 9 161 552
+at 9b8a1840: **36 864 fewer** (-0.40%). Its size job, by section and
+crate from the build that keeps its symbols: the code -59 200 bytes --
+the archive's own -71 706 (fennec-http's -196 488, fennec-archive's
++124 782, its code at `z` 36% smaller) and +12 506 of generic code each
+crate now instantiates for itself (`core` +4 260, `alloc` +3 717,
+`fennec_server` +3 024, `hashbrown`, `std` and fennec-core the rest) --
+and the rest of the file +26 432 (`.eh_frame` +19 240, `.eh_frame_hdr`
++3 352, `.gcc_except_table` +1 404, relocations and `.data.rel.ro`
++3 936, padding -1 500; the job strips by `strip --strip-all`, so its
+file reads -32 768): at `z` fewer calls are inlined, and each function
+left whole has its own unwinding entry. On aarch64-apple-darwin (`size -m`, the six
+sections the design's appendix A.7 sums) the stripped server is 48 448
+bytes smaller (7 721 264 -> 7 672 816; `__text` -46 720, the sections
+-43 894), Apple's compact unwinding costing a function four bytes; on
+aarch64 Linux musl (`rust:1.100.0-alpine`) its sections sum 5 668 fewer
+(`.text` -36 800, the unwinding tables +29 716, `.data.rel.ro` +1 416). The design estimated
+50 to 55 KB from fennec-http built whole at `z` (A.7), which counted
+neither the tables nor the generic code a crate boundary copies.
+
+The shell gains nothing: the `cli` profile built fennec-http, and the
+archive in it, at `z` already. The boundary costs it 4 096 bytes on x86_64
+(CI's build job: 5 458 928 -> 5 463 024; its code +4 608: fennec-archive's
++159 142 against fennec-http's -156 713, the rest generic copies), 16 560
+on aarch64-apple-darwin (4 118 112 -> 4 134 672, a 16 KiB page; `__text`
++4 928). Its `tools/size-budgets.json` entry stays as it was, CI's
+figure 0.23% over it, within the 1% the job and `site/build.py` allow.
+
+**What it costs.** Nothing on a request or a write. A server whose home
+is a bucket asks the fence at every request and as each block lands
+(fennec-server's `bucket_home::Gate`, whose `Home` checks call the
+fence's `writes_open`, `reads_open` and `answers_open`, and the engine's
+fence as a block lands): a put four checks, a read two. Inlined from
+fennec-archive, they first converted a moment through a `Duration`,
+which at 3 folded away and at `z` kept its division by 10^9 and the
+multiplication back -- 13 instructions a check, Gate's `writes` 30 -> 43,
+`reads` 27 -> 40 and `answers` 24 -> 37 on aarch64-apple-darwin (the
+release build with its symbols, counted to the first `ret`), about 52 a
+put, 0.4% of the 12 363 the gate counts for `http-put`; the gate has no
+bucket-home workload and did not see it. `Moment::nanos` and `from_nanos` make the conversion
+a field read, and the three are 30, 27 and 24 again, the base's. The
+rest: `tools/perf_gate.py
+run --base origin/main --runs 5` in Docker (`rust:1.100.0-bookworm`,
+aarch64, valgrind) reads every workload within +/-0.04% of the base's
+instructions an op but `core-near-filtered` (-0.38%, its runs' spread
+3.6%), heap bytes an op +0.00% throughout, every index's memory +0.00%:
+fennec-http's code is the code it was, the gate's program links none of
+the archive. `make instr-compare` (fennec-http's `replays`, 8 identities
+of each build, 7 rounds, macOS arm64) reads a `put` at 21 354.3
+instructions an op at the base and 21 314.0 here (standard errors 28.5
+and 24.1), a keyed one at 65 813.3 and 65 769.8 (39.7 and 52.7). A durable write's answer (`rust:1.100.0-alpine`,
+`--cpus=3`, release, `--sync always`, one client over keep-alive, 5 000
+puts after 500, the sides alternated) moved by nothing the machine's
+noise does not move more: on a tmpfs, 15 rounds, with `--archive-to
+<dir>` p50 281.1 µs at 3 and 276.6 at `z` (medians of the rounds, -1.6%),
+p99 503.4 and 498.8 (-0.9%), where without an archive, the same code on
+both sides, they read -4.2% and +6.7%; on the container's disk, two runs
+of 5 and 7 rounds while other containers wrote, every figure spread over
+twice its median either way. The archive's thread is no part of a
+write's answer -- a directory archive fences nothing -- and the gate holds
+the code a write runs.
+
+The archive's own code is slower per record at `z`, where its records are
+small. Counted under callgrind (`valgrind --tool=callgrind`, the release
+profile's `fennec` of each side, so the archive at 3 against `z` as the
+server builds it, one archive of each shape made by the base and read by
+both): a restore of 200 000 rows in 400 blocks of 500 (172.6 MB) +0.02%
+instructions, its `verify` +0.03%; of 30 000 one-row writes (1.0 MB) +7.09%
+(79.6 to 85.2 million, about 190 instructions a record), its `verify`
++8.24%. At the replay rates #851 measured (500 000 one-row records a
+second) that is about 0.1 µs a record, 2.5 s more for a
+gigabyte of one-row writes that replays in about 36 s, where the fetch of
+that gigabyte is what bounds a start. `fennec archive` following a server
+through the 200 000-row load took 0.21 to 0.25 s of CPU at 3 and 0.24 to
+0.31 at `z` (the medians of the two runs), 0.019 to 0.026 s and 0.026 to
+0.030 through the 30 000 one-row writes: a few hundredths of a core over
+loads of seconds, the archive's last byte written 0.1 to 0.4 s after the
+load's end on both sides. `opt-level = "s"`, the alternative, halves the
+cost a record (the one-row restore +3.74%, its `verify` +4.18%, counted
+the same way) and wins fewer bytes. On x86_64 musl, the target the
+budgets hold, built from a Mac as CI's build job builds it (`cargo build
+--release --target x86_64-unknown-linux-musl -p fennec-server`, one
+toolchain for the three, rust-lld linking and clang making ring's C, the
+file's bytes): the base 9 106 880, `z` 9 076 672 (-30 208), `s` 9 087 808
+(-19 072); `.text` -59 712 and -31 680, `.eh_frame` +19 240 and +9 080
+-- what CI's size job read of `z`, to 512 bytes of the code and the byte
+of the table. On aarch64 Linux musl `s`'s sections sum 6 864 more than
+the base's, where `z`'s sum 5 668 fewer. So `z`: 11 136 bytes more of
+every x86_64 server and image than `s` takes off, for about 90
+instructions more a one-row record of a restore, which a fetch bounds.
+
+**Not taken.** fennec-http at `opt-level = "z"` in the release profile,
+which appendix A.7 of the design measured: it holds the server's request
+path. A `bucket` feature: every budgeted server build would carry it, and
+`make small` builds the shell without fennec-http at all. The bucket line
+alone in a crate: its writer writes through the archive's (`Writes`) and
+its reader restores through `Archive`, so the three move together.
 
 ## Limits
 
@@ -1794,7 +1947,9 @@ panicking connection thread unwinds and drops only its own request. A cold
 crate is built for size in the profile it is cold in: in `cli`, `fennec-http`, which the shell reaches only for
 `backup`, `archive` and `restore`, waiting on the network and the disk,
 and for `fennec mcp`, waiting on a model (16.3 KB of the released binary,
-measured before `mcp`). Not the importer, whose SQLite import of
+measured before `mcp`); in `release` and `cli` alike, the S3 client and the archive
+([fennec-bucket](#the-bucket-client), [fennec-archive](#the-archive-crate)),
+which no request or write runs but a bucket home's fence, as fast at either level. Not the importer, whose SQLite import of
 200 000 rows took 285 ms against 251 for 32.6 KB, nor the root crate, which
 built for size made the binary 129 KB larger (`make size-report BIN=fennec`).
 In `ffi` no crate is: the parser and fennec-abi, built for size, took 128

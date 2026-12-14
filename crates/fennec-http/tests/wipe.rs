@@ -29,12 +29,12 @@
 //! this binary's cases named so (`tools/miri.sh`), refuses a program the
 //! machine's files.
 
+use fennec_archive::seal::Key;
 use fennec_http::access::{Access, Demands};
 use fennec_http::crypto::{
     b64_decode, b64_encode, b64url_encode, hmac_sha256, HmacKey, Secret, Sha256,
 };
 use fennec_http::replication::{Replication, Upstream};
-use fennec_http::seal::Key;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::path::{Path, PathBuf};

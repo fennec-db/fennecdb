@@ -49,7 +49,7 @@
 //! ```
 //!
 //! A write's time is when the primary appended it, which is what a restore
-//! to a moment goes by (see [`crate::archive`]).
+//! to a moment goes by (see fennec-archive's `archive`).
 //!
 //! `&image=1` asks for an image whatever the positions say: a replica sends
 //! it after a record it could not apply.
@@ -82,20 +82,20 @@ const CHUNK: usize = 1 << 20;
 
 /// The records one `W` message carries, at most; a larger record goes alone.
 /// It is also what a replica applies under one hold of its write lock.
-pub(crate) const MESSAGE: usize = 1 << 20;
+pub const MESSAGE: usize = 1 << 20;
 
 /// The longest message a stream carries, an image or writes: an image is
 /// the whole database, and a block's record goes alone however long it is
 /// -- a block past 16 MB spills into its primary's file, and the feed
 /// sends it whole ([`fennec_core::engine::landed_block`]). Past it is a
 /// stream that lost its place, or no primary.
-pub(crate) const LONGEST: u64 = 1 << 40;
+pub const LONGEST: u64 = 1 << 40;
 
 /// The longest of the other messages -- a hello, a keep-alive, an end, a
 /// node's word of a tenant's lineage or its leaving: a keep-alive is 24
 /// bytes, and a hello's lineage an entry of 18 bytes at the most for each
 /// promotion its database had, some 58 000 of them in this.
-pub(crate) const SHORT: u64 = MESSAGE as u64;
+pub const SHORT: u64 = MESSAGE as u64;
 
 /// What a message's body is given of memory before its bytes come: a
 /// stream's writes in one message where no record goes alone --
@@ -112,7 +112,7 @@ pub const ALIVE: Duration = Duration::from_secs(2);
 
 /// A replica that hears nothing for this long takes the primary for gone and
 /// connects again.
-pub(crate) const SILENCE: Duration = Duration::from_secs(10);
+pub const SILENCE: Duration = Duration::from_secs(10);
 
 /// How long a connection to the primary may take: its name's lookup, then
 /// the connect to each address it stands for ([`crate::dial::connect`]).
@@ -122,7 +122,7 @@ pub(crate) const CONNECT: Duration = Duration::from_secs(5);
 /// does not get there in this long is not sending it.
 pub(crate) const DURABLE_WAIT: Duration = Duration::from_secs(30);
 
-pub(crate) const VERSION: u8 = 1;
+pub const VERSION: u8 = 1;
 
 /// How long a durable write waits for the streams to send it. A stream
 /// sends within microseconds of the fsync; one that has not in this long is
@@ -134,10 +134,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The wall clock in milliseconds since the epoch, 0 before it: a write's
+/// time (`Feed::push`), a hello's and a keep-alive's, a copy's lag, a
+/// comparison's end ([`compare`]). Read through the engine's clock
+/// (`fennec_core::time::now_ms`), the system's in every build but a
+/// simulation's, which reads the one its scheduler handed the thread
+/// (`time::sim`): every value it gives is a stamp or a lag, data a run's
+/// trace and disks hold, never a judgement of the kind a cfg alone may
+/// move. Measured, it costs a write 5 instructions more in `Feed::push`
+/// -- both readings and a select, clamped at 0, where the system's read
+/// there took a branch on the epoch: the gate's `repl-land` +5 an op of
+/// 251 476 -- and the release server 64 bytes of text.
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    fennec_core::time::now_ms().map_or(0, |ms| u64::try_from(ms).unwrap_or(0))
 }
 
 /// The two clocks replication's steps read -- the follower's
@@ -221,8 +230,14 @@ pub fn parse_lineage(text: &str) -> Option<u32> {
 }
 
 /// A history id nobody else holds: 64 bits from the operating system's
-/// randomness (`RandomState` is seeded from it), never 0 -- the root's.
+/// randomness (`RandomState` is seeded from it), never 0 -- the root's. A
+/// simulation's build draws it from the run where the thread was handed a
+/// draw (`sim::ids`).
 pub fn fresh_id() -> u64 {
+    #[cfg(fennec_sim)]
+    if let Some(id) = sim::drawn_id() {
+        return id;
+    }
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(
@@ -232,6 +247,93 @@ pub fn fresh_id() -> u64 {
     );
     h.write_u32(std::process::id());
     h.finish().max(1)
+}
+
+/// What a deterministic simulation (`--cfg fennec_sim`, which no release
+/// is built with: every crate that ships refuses it) takes from
+/// replication in place of a thread's waits and the system's randomness
+/// (`docs/design/simulation.md`). Its scheduler steps every node on one
+/// thread, where no stream could send a durable write while its answer
+/// waited: the wait is handed to the scheduler ([`take`]), which decides
+/// it by [`Feed::sent_by`] as the condvar's loop does. A history's id is
+/// drawn from the run ([`ids`]), and a blocking wait it reaches panics
+/// ([`never_blocks`]).
+#[cfg(fennec_sim)]
+#[doc(hidden)]
+pub mod sim {
+    use super::Feed;
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+
+    /// A durable write whose answer waits for its streams to send it: the
+    /// feed it was appended to and its last write, handed over by `Tee`'s
+    /// durability once the disk holds it, where a server's waits on the
+    /// feed's condvar ([`Feed::wait_sent`]).
+    pub struct Unsent {
+        pub feed: Arc<Feed>,
+        pub upto: u64,
+    }
+
+    impl Unsent {
+        /// Whether its answer may go: [`Feed::sent_by`], as `wait_sent`
+        /// decides it, `late` once [`super::SENT_WAIT`] of the node's time
+        /// has passed, which lets the streams that have not sent it lag.
+        pub fn sent(&self, late: bool) -> bool {
+            self.feed.sent_by(self.upto, late)
+        }
+    }
+
+    thread_local! {
+        /// The durable writes handed over and not yet taken.
+        static UNSENT: RefCell<Vec<Unsent>> = const { RefCell::new(Vec::new()) };
+        /// The draw `fresh_id` takes its ids from: splitmix64's state.
+        static IDS: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    /// `upto`, a durable write on `feed`, handed to the scheduler.
+    pub(super) fn hand(feed: &Arc<Feed>, upto: u64) {
+        let feed = Arc::clone(feed);
+        UNSENT.with_borrow_mut(|u| u.push(Unsent { feed, upto }));
+    }
+
+    /// The durable writes handed over on this thread since the last take,
+    /// in the order their durabilities ran: the scheduler holds each one's
+    /// answer until [`Unsent::sent`] holds at a stream's progress, or asks
+    /// it `late` once [`super::SENT_WAIT`] of virtual time has passed.
+    pub fn take() -> Vec<Unsent> {
+        UNSENT.take()
+    }
+
+    /// Hands this thread the draw `fresh_id` reads -- `Some(seed)`, each
+    /// id the next of splitmix64's sequence from it -- or gives it back
+    /// the system's randomness (`None`). Per thread, as the clocks are
+    /// (`fennec_core::time::sim`): a thread the run did not mean to start
+    /// draws the system's, and the run's two passes differ.
+    pub fn ids(seed: Option<u64>) {
+        IDS.set(seed);
+    }
+
+    /// The next id of this thread's draw, never 0 (the root's), if it was
+    /// handed one.
+    pub(super) fn drawn_id() -> Option<u64> {
+        let state = IDS.get()?.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        IDS.set(Some(state));
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        Some((z ^ (z >> 31)).max(1))
+    }
+
+    /// `fennec_core::time::sim::never_blocks`, called just before a thread
+    /// would block: it panics, naming the wait and, by `track_caller`,
+    /// where it is. Its `()` to the caller's eyes keeps the wait after it,
+    /// the threads' code, reachable, where the core's `!` would have the
+    /// compiler call it dead under the cfg.
+    #[track_caller]
+    #[inline(always)]
+    pub(crate) fn never_blocks(what: &str) {
+        fennec_core::time::sim::never_blocks(what)
+    }
 }
 
 // --------------------------------------------------------------------- feed
@@ -937,6 +1039,8 @@ impl Feed {
                 self.sent_in(&mut s, upto, true);
                 return;
             }
+            #[cfg(fennec_sim)]
+            sim::never_blocks("Feed::wait_sent");
             s = self
                 .sent_cv
                 .wait_timeout(s, deadline - now)
@@ -991,6 +1095,8 @@ impl Feed {
             if now >= deadline {
                 return false;
             }
+            #[cfg(fennec_sim)]
+            sim::never_blocks("Feed::standby_sent");
             s = self
                 .sent_cv
                 .wait_timeout(s, deadline - now)
@@ -1231,8 +1337,8 @@ impl Feed {
     }
 
     /// A record appended and synced, as a [`Tee`] makes one: for tests.
-    #[cfg(test)]
-    pub(crate) fn push_durable(&self, seq: u64, bytes: &[u8]) {
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn push_durable(&self, seq: u64, bytes: &[u8]) {
         self.push(seq, bytes);
         self.mark_durable(seq);
     }
@@ -1426,6 +1532,10 @@ impl Feed {
         if r.durable > cursor || r.epoch != epoch || ending() {
             return;
         }
+        // The stream's wait for a write and an image's for the disk
+        // (`Wait::on`) among them: a simulation takes a turn's wait itself.
+        #[cfg(fennec_sim)]
+        sim::never_blocks("Feed::wait");
         let _ = self
             .cv
             .wait_timeout(r, timeout)
@@ -1871,9 +1981,18 @@ impl Sink for Tee {
                     drop(syncing);
                     feed.mark_durable(upto);
                     if !UNWAITED.with(|u| u.get()) {
-                        let sending = crate::trace::span("replication.wait_sent");
-                        feed.wait_sent(upto, SENT_WAIT);
-                        drop(sending);
+                        // A simulation's scheduler holds the answer instead,
+                        // deciding by `Feed::sent_by` as the streams it
+                        // steps send: on its one thread none could while
+                        // this waited.
+                        #[cfg(fennec_sim)]
+                        sim::hand(&feed, upto);
+                        #[cfg(not(fennec_sim))]
+                        {
+                            let sending = crate::trace::span("replication.wait_sent");
+                            feed.wait_sent(upto, SENT_WAIT);
+                            drop(sending);
+                        }
                     }
                     Ok(())
                 })))
@@ -3135,13 +3254,13 @@ impl Drop for Unlist<'_> {
 #[derive(Clone)]
 pub struct Upstream {
     url: String,
-    pub(crate) addr: String,
+    pub addr: String,
     /// What the stream hangs off: nothing for a file, `/t/<tenant>` for one
     /// tenant of a node that replicates its tenants.
     pub(crate) base: String,
     /// Wiped as it is dropped: a tenant's follower is let go as the tenant
     /// moves, and its clones with it.
-    pub(crate) token: crate::crypto::Secret,
+    pub token: crate::crypto::Secret,
     /// The stream is an archiver's or a backup's (`archive=1`): no
     /// promotion takes a write from it, so the primary's hooks do not wait
     /// for it ([`Feed::standby_sent`]).
@@ -3272,7 +3391,7 @@ impl Upstream {
 /// refusal in its own words otherwise -- `who`'s, 64 KiB of them read at
 /// most, shown as a peer's words are ([`peer_words`]).
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn answered(
+pub fn answered(
     r: &mut impl Read,
     status: u16,
     length: Option<usize>,
@@ -3501,7 +3620,7 @@ pub(crate) fn take_image(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> io:
 /// Read` for the check, each type copying from was a reader's every
 /// method made again, some 2.5 KB of fennec-server's code a type.
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::Result<()>, u64) {
+pub fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::Result<()>, u64) {
     /// The stream, the image's `left` bytes of it alone, copied into
     /// `out` as they are read; `ended` where it ran out before them.
     struct Copied<'a> {
@@ -3567,7 +3686,7 @@ pub(crate) fn taken_of(r: &mut dyn Read, len: u64, out: &mut dyn Write) -> (io::
 /// An image's `len` bytes off `r`, read and let go of: a stream read for
 /// its messages alone ([`read_answer`] with no copy).
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn passed_over(r: &mut impl Read, len: u64) -> io::Result<()> {
+pub fn passed_over(r: &mut impl Read, len: u64) -> io::Result<()> {
     if io::copy(&mut r.take(len), &mut io::sink())? < len {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -4968,7 +5087,7 @@ impl Drop for Changing<'_> {
 
 /// A connection to a primary's address, `https://` dialed over TLS, its
 /// handshake within [`CONNECT`] too.
-pub(crate) fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
+pub fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
     crate::dial::connect(addr, CONNECT)
 }
 
@@ -4983,7 +5102,7 @@ pub(crate) fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
 /// its newline came: a stand-in sending a line with no end grew a
 /// replica's memory with every byte, for as long as it sent one in each
 /// `SILENCE`.
-pub(crate) fn read_head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>)> {
+pub fn read_head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>)> {
     read_head_seq(r, &mut None)
 }
 
@@ -5082,10 +5201,7 @@ pub(crate) fn read_message(r: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
 /// abort on a panic too -- and a stand-in sends what it likes, the length
 /// its kind allows.
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn read_kind(
-    r: &mut impl Read,
-    longest: fn(u8) -> Option<u64>,
-) -> io::Result<(u8, Vec<u8>)> {
+pub fn read_kind(r: &mut impl Read, longest: fn(u8) -> Option<u64>) -> io::Result<(u8, Vec<u8>)> {
     let (tag, len) = kind_head(r, longest)?;
     Ok((tag, kind_body(r, tag, len)?))
 }
@@ -5094,10 +5210,7 @@ pub(crate) fn read_kind(
 /// the bound `longest` gives its kind, its body not read -- an image's,
 /// which is taken as it comes ([`take_image`]).
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn kind_head(
-    r: &mut impl Read,
-    longest: fn(u8) -> Option<u64>,
-) -> io::Result<(u8, u64)> {
+pub fn kind_head(r: &mut impl Read, longest: fn(u8) -> Option<u64>) -> io::Result<(u8, u64)> {
     let mut head = [0u8; 9];
     r.read_exact(&mut head)?;
     let (tag, len) = (head[0], u64::from_le_bytes(head[1..].try_into().unwrap()));
@@ -5170,7 +5283,7 @@ fn grown(body: &mut Vec<u8>, to: usize, kind: char, len: usize) -> io::Result<()
 // `b[at..].first_chunk()`, the sum's way out, it was two instructions more
 // a call on x86_64, and `decode` two more a message.
 #[allow(clippy::arithmetic_side_effects)]
-pub(crate) fn u64_at(b: &[u8], at: usize) -> u64 {
+pub fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
@@ -7768,5 +7881,170 @@ mod tests {
             !feed.standby_sent_by(3),
             "a hook waits for a lagging standby"
         );
+    }
+
+    /// A simulation's hooks (`--cfg fennec_sim`), run in the cfg's build of
+    /// fennec-http by CI's `sim` job (`-- ::simulation::`): there the
+    /// tests above that wait for a stream or a standby reach a wait that
+    /// panics, as a simulation would.
+    #[cfg(fennec_sim)]
+    mod simulation {
+        use super::*;
+        use fennec_core::engine::Durability;
+
+        /// A sink that keeps nothing and hands back what makes its writes
+        /// durable, as a file's flush does under `--sync always`.
+        struct Deferred;
+
+        impl Sink for Deferred {
+            fn append(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+                Ok(())
+            }
+            fn rewrite(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+                Ok(())
+            }
+            fn flush(&mut self) -> fennec_core::error::Result<Option<Durability>> {
+                Ok(Some(Box::new(|| Ok(()))))
+            }
+        }
+
+        /// `sql` run on `db`, then what makes it durable.
+        fn written(db: &mut Database, sql: &str) {
+            exec(db, sql);
+            db.flush().unwrap().expect("a durability to run")().unwrap();
+        }
+
+        /// A durable write's wait for its streams is the scheduler's: its
+        /// durability returns at once, the write on disk, and hands over
+        /// its feed and last write, which `Feed::sent_by` decides as the
+        /// condvar's loop would -- held while a stream keeping up has not
+        /// sent it, let go once it has or once it is late. A durability no
+        /// answer waits on (`unwaited`, the syncer's) hands over nothing.
+        #[test]
+        fn a_durable_writes_wait_is_handed_to_the_scheduler() {
+            let feed = Feed::new(1 << 20);
+            let mut p =
+                Database::with_sink(Box::new(Tee::new(Box::new(Deferred), Arc::clone(&feed))));
+            feed.start(p.change_seq());
+            written(&mut p, "create collection c (x int)");
+            let [none] = &sim::take()[..] else {
+                panic!("one write handed over");
+            };
+            assert!(none.sent(false), "no stream: nothing to wait for");
+
+            feed.sending(7, p.change_seq());
+            written(&mut p, "put c {x: 1}");
+            let handed = sim::take();
+            let [one] = &handed[..] else {
+                panic!("one write handed over, not {}", handed.len());
+            };
+            assert!(Arc::ptr_eq(&one.feed, &feed));
+            assert_eq!(one.upto, p.change_seq());
+            assert_eq!(feed.durable(), one.upto, "on disk before it is handed");
+            assert!(!one.sent(false), "its stream has not sent it");
+            feed.sent(7, one.upto, true);
+            assert!(one.sent(false));
+            assert!(sim::take().is_empty(), "taken once");
+
+            exec(&mut p, "put c {x: 2}");
+            unwaited(p.flush().unwrap().expect("a durability to run")).unwrap();
+            assert!(sim::take().is_empty(), "the syncer's waits for no stream");
+            assert_eq!(feed.durable(), p.change_seq());
+
+            written(&mut p, "put c {x: 3}");
+            let [late] = &sim::take()[..] else {
+                panic!("one write handed over");
+            };
+            assert!(!late.sent(false));
+            assert!(late.sent(true), "late, its stream is let lag");
+            assert_eq!(feed.waited_out(), 1);
+        }
+
+        /// A history's id is the run's draw where the thread was handed
+        /// one: the same seed, the same ids, never 0; another thread, or
+        /// this one once given back the system's, draws none of them.
+        #[test]
+        fn a_history_id_is_drawn_from_the_run() {
+            let draw = |seed| {
+                sim::ids(Some(seed));
+                (0..8).map(|_| fresh_id()).collect::<Vec<u64>>()
+            };
+            let drawn = draw(17);
+            assert_eq!(draw(17), drawn);
+            assert!(drawn.iter().all(|&id| id != 0));
+            let mut apart = drawn.clone();
+            apart.sort_unstable();
+            apart.dedup();
+            assert_eq!(apart.len(), drawn.len());
+            assert_ne!(draw(18)[0], drawn[0]);
+
+            sim::ids(Some(17));
+            let elsewhere = std::thread::spawn(fresh_id).join().unwrap();
+            assert!(!drawn.contains(&elsewhere));
+            sim::ids(None);
+            assert!(!drawn.contains(&fresh_id()));
+        }
+
+        /// A write's time, a hello's and a copy's lag are read by the
+        /// engine's clock, which a simulation hands the thread: a primary's
+        /// writes go out stamped with the run's time, 0 before the epoch.
+        #[test]
+        fn a_writes_time_is_the_runs_clock() {
+            fennec_core::time::sim::set(1_700_000_000_123, 0);
+            assert_eq!(now_ms(), 1_700_000_000_123);
+            assert_eq!(SystemClocks.at_ms(), 1_700_000_000_123);
+            let (mut p, feed) = teed();
+            durably(&mut p, "create collection c (x int)");
+            durably(&mut p, "put c {x: 1}");
+            let mut turns = Turns::new(1, 0, feed.epoch(), true, None, &SystemClocks);
+            let Turn::Writes { times, .. } = turns.turn(&feed, &SystemClocks, never) else {
+                panic!("the writes on disk first");
+            };
+            assert!(!times.is_empty());
+            assert!(times.iter().all(|&t| t == 1_700_000_000_123), "{times:?}");
+            fennec_core::time::sim::set(-1, 0);
+            assert_eq!(now_ms(), 0, "before the epoch");
+            fennec_core::time::sim::clear();
+        }
+
+        /// A durable write's condvar wait is never reached: it panics,
+        /// naming itself.
+        #[test]
+        #[should_panic(expected = "blocking wait, Feed::wait_sent:")]
+        fn a_durable_writes_condvar_wait_panics() {
+            let feed = Feed::new(1 << 20);
+            feed.start(0);
+            feed.sending(1, 0);
+            feed.wait_sent(1, Duration::from_millis(50));
+        }
+
+        /// A hook's wait for a standby, likewise.
+        #[test]
+        #[should_panic(expected = "blocking wait, Feed::standby_sent:")]
+        fn a_hooks_wait_for_a_standby_panics() {
+            let feed = Feed::new(1 << 20);
+            feed.start(0);
+            feed.sending_standby(1, 0, true);
+            feed.standby_sent(1, Duration::from_millis(50));
+        }
+
+        /// A stream's waits on its feed -- an image's for the disk before
+        /// its head, the stream's for a write -- return at once where the
+        /// disk holds what they wait for, and panic where they would block:
+        /// here an image's change appended and not yet on disk.
+        #[test]
+        #[should_panic(expected = "blocking wait, Feed::wait:")]
+        fn an_images_wait_for_the_disk_panics() {
+            let (mut p, feed) = teed();
+            durably(&mut p, "create collection c (x int)");
+            let (on_disk, epoch) = (p.change_seq(), feed.epoch());
+            let after = on_disk - 1;
+            Wait::Disk { after, epoch }.on(&feed, never);
+            Wait::Write { after, epoch }.on(&feed, never);
+            exec(&mut p, "put c {x: 1}");
+            assert_eq!(feed.durable(), on_disk);
+            let after = on_disk;
+            Wait::Disk { after, epoch }.on(&feed, never);
+        }
     }
 }

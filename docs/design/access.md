@@ -906,7 +906,7 @@ the tests to walk and the docs to name; no check reads it. So:
   (and `?as=fennecql`), a follow plan, which finds it missing, and MCP's
   `schema`.
 - *A REST request's refusal* is its collections' (`path_refusal`, in
-  `handle`, `rest_write` and `sse::serve`): the route reads the schema of
+  `handle`, `rest_write` and `sse::Opened::open`): the route reads the schema of
   each collection the request names -- its path's, and a `GET`'s every
   `lookup` level, left to right -- before the token's rules are asked, and
   a filter, a `select` or a level's `on`, `parent`, `select` or `order`

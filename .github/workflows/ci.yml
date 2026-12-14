@@ -224,6 +224,14 @@ jobs:
       - name: tools/ci_flakes.py counts a failed job in a cancelled run
         run: python3 tools/test_ci_flakes.py
 
+      # docs/design/durability.md#where-each-guarantee-is-held: the weekly
+      # s3-compat.yml runs against SeaweedFS each bucket test taking
+      # `store()`, read from the files; held here so a test it would no
+      # longer find, or a failure it would not name, fails a pull request
+      # rather than a week later.
+      - name: tools/s3_compat.py finds the bucket tests a real store runs and names each that did not pass
+        run: python3 tools/test_s3_compat.py
+
       # docs/design/benchmarks.md#binary-sizes: the build job holds what a
       # release ships to tools/size-budgets.json. What its check refuses --
       # a binary past its budget, more than 1% under it or from the figure
@@ -1050,7 +1058,7 @@ jobs:
           FENNEC_EXPECT_SSE42: '1'
         run: |
           cargo test --target x86_64-apple-darwin \
-            -p fennec-core -p fennec-ql -p fennec-abi -p fennec-http \
+            -p fennec-core -p fennec-ql -p fennec-abi -p fennec-http -p fennec-archive \
             -p fennec-cli -p fennec-server
 
       - name: Prune target/ to the crates from outside the workspace (main only)
@@ -1274,7 +1282,7 @@ jobs:
           restore-keys: v2-windows-latest-http-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Build the suites
-        run: cargo test -p fennec-http -p fennec-ql -p fennec-import --features fennec-http/tls --lib --tests --no-run
+        run: cargo test -p fennec-http -p fennec-archive -p fennec-ql -p fennec-import --features fennec-http/tls --lib --tests --no-run
 
       # What the design left to Windows itself, printed: the module the
       # lease's clock is found in, what a device's name opens in a node's
@@ -1325,9 +1333,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p fennec-ql -p fennec-import --lib --tests --no-fail-fast
 
-      - name: fennec-http's suite
+      - name: fennec-http's and the archive's suites
         if: ${{ !cancelled() }}
-        run: cargo test -p fennec-http --features tls --lib --tests --no-fail-fast
+        run: cargo test -p fennec-http -p fennec-archive --features fennec-http/tls --lib --tests --no-fail-fast
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -3249,15 +3257,16 @@ jobs:
   # commit's inputs. A failure prints its seed's replay command, its last
   # events, its plan shrunk and, for the sync, its scenario skeleton. Built
   # under --cfg fennec_sim in target/sim (`make sim`), with the cfg's lint of
-  # fennec-sim and its unit tests, which no other job makes: without the cfg
-  # the workspace's clippy compiles an empty library. The cfg's guard -- every
-  # crate that ships refusing it -- stays in the clippy job, a required check:
-  # it is the release's rule, never one a pull request may merge red. Not a
-  # required check for its first four weeks (the owner's ruleset takes it
-  # then), so it does not run for a merge group, where nothing waits for it,
-  # and skips where a change touches no crate. No cargo cache: fennec-sim
-  # takes nothing from a registry, and a checkout's crates build again
-  # whatever target/ holds (tools/ci_prune_target.sh).
+  # fennec-sim and fennec-http and their unit tests under it, which no other
+  # job makes: without the cfg the workspace's clippy compiles an empty
+  # library, and none of fennec-http's hooks for the simulator. The cfg's
+  # guard -- every crate that ships refusing it -- stays in the clippy job, a
+  # required check: it is the release's rule, never one a pull request may
+  # merge red. Not a required check for its first four weeks (the owner's
+  # ruleset takes it then), so it does not run for a merge group, where
+  # nothing waits for it, and skips where a change touches no crate. No
+  # cargo cache: fennec-sim takes nothing from a registry, and a checkout's
+  # crates build again whatever target/ holds (tools/ci_prune_target.sh).
   sim:
     name: sim (the sync subject, 500 seeds each run twice)
     if: github.event_name != 'merge_group'
@@ -3298,12 +3307,30 @@ jobs:
           rustup show
           rustup component add clippy
 
-      - name: fennec-sim's lint under the cfg
+      - name: fennec-sim's and fennec-http's lint under the cfg
         if: steps.touched.outputs.run == '1'
         env:
           RUSTFLAGS: --cfg fennec_sim
           CARGO_TARGET_DIR: target/sim
-        run: cargo clippy -p fennec-sim --all-targets -- -D warnings
+        run: cargo clippy -p fennec-sim -p fennec-http --all-targets -- -D warnings
+
+      # fennec-http's hooks for the simulator (`replication::sim`: a durable
+      # write's wait handed to the scheduler, a history's id drawn, a
+      # blocking wait's panic; the clocks a run hands the thread), tested in
+      # the `::simulation::` modules of its lib. Those alone: under the cfg
+      # every wait a server's own threads reach panics, as in a simulation,
+      # so the lib's tests that run streams on threads fail there (seven or
+      # eight on 14 December, by load). A filter matching nothing would
+      # pass, hence the count.
+      - name: fennec-http's hooks for the simulator, tested under the cfg
+        if: steps.touched.outputs.run == '1'
+        env:
+          RUSTFLAGS: --cfg fennec_sim
+          CARGO_TARGET_DIR: target/sim
+        run: |
+          set -o pipefail
+          cargo test -p fennec-http --lib -- ::simulation:: | tee "$RUNNER_TEMP/sim-hooks.txt"
+          grep -q '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/sim-hooks.txt"
 
       # A runner's every core: a run is one thread, and each seed's two
       # runs go side by side.

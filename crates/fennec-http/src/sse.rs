@@ -47,6 +47,7 @@
 use crate::access::{Mask, Scope, Who};
 use crate::api;
 use crate::http::Request;
+use crate::replication::Clocks;
 use crate::Config;
 use fennec_core::changes::Hold;
 use fennec_core::engine::{Lists, Written};
@@ -361,6 +362,10 @@ impl Drop for StreamSlot<'_> {
 /// `Content-Length`: an ordinary response knows its body and writes it in
 /// one go, while a stream is a body with no end.
 ///
+/// This is the stream's thread: its socket, its slots and its waits. What
+/// it sends is the step's ([`Opened`], [`Stream`]), which a simulation
+/// takes too, on clocks and a network of its own.
+///
 /// `connection` is the connection's place under `--max-connections` where
 /// the stream is counted apart, under `--http-max-streams` alone -- a
 /// file's server's: given back here once the stream's own place is taken,
@@ -410,76 +415,10 @@ pub fn serve(
         }
     }
 
-    // Parsing needs the schema, and the schema needs a read lock. The lock is
-    // released immediately: held for the whole stream it would stop all writes.
-    //
-    // A scoped stream of a shape that holds nothing -- `where=false`, which
-    // `FennecHttp.live` opens to learn that what its query reads was
-    // written -- is told of the writes to rows its token may read, and of
-    // nothing else: it follows the token's own filter, its ids kept here and
-    // never sent, and a write to one of them, or one of them leaving, is a
-    // change holding no rows. ANDed with the token's filter, the shape
-    // matched no row, a scoped stream hears only of rows it was sent, and
-    // such a live query never ran again; told of every write, it would hand
-    // the token the moments of other users' writes.
-    //
-    // A token whose read rules name fields is held to them as a read is
-    // (`Scope::shaped`): the shape's terms over a field a row may not show
-    // asked only where it does, and each row sent with the fields of the
-    // rules admitting it (`mask`).
-    //
-    // A token whose rules read other collections has them bound under each
-    // look's lock ([`Reach`]), from the shape as the subscriber sent it;
-    // an inner `get` of the shape, the token's or anyone's, is answered
-    // there too, as the list it then is.
-    //
-    // Where the database stands is read under the same lock, for the head
-    // (`Fennec-Seq`, `Fennec-History`): a client running reads of its own
-    // after the changes the stream names -- near, on a read replica, while
-    // the stream stays home -- sends them after that history, which a seq
-    // alone does not name across a failover. Read here, it costs the
-    // stream no lock of its own.
-    let (sub, at) = {
-        let guard = crate::held::read(db);
-        let at = crate::At::of(&guard);
-        let sub = api::subscription(&guard, req).and_then(|mut sub| {
-            let mut quiet = false;
-            let mut view = None;
-            let mut own = None;
-            if let Who::Scoped(scope) = who {
-                quiet = matches!(sub.filter, Some(Expr::Lit(Value::Bool(false))));
-                let shape = if quiet { None } else { sub.filter.take() };
-                if quiet {
-                    sub.project = Some(vec!["id".to_string()]);
-                }
-                if who.reaches_out() {
-                    own = Some((shape.clone(), sub.project.clone()));
-                }
-                let (shape, mask) = scope.shaped(&sub.collection, shape, &mut sub.project)?;
-                view = Some(View {
-                    scope: Arc::clone(scope),
-                    mask,
-                });
-                sub.filter = scope.subscribed(&sub.collection, shape)?;
-            }
-            let reach = Reach::of(who, &sub, own);
-            Ok((sub, quiet, view, reach))
-        });
-        (sub, at)
-    };
-    let (mut sub, quiet, mut view, mut reach) = match sub {
-        Ok(s) => s,
-        Err(e) => {
-            // Over a collection the token is granted nothing on, the shape
-            // read against its schema told nothing of it.
-            let e = crate::path_refusal(who, req).unwrap_or(e);
-            // The answer `/query` gives the same refusal, whole: the
-            // message alone in the body, its class in the status, and
-            // every header it carries -- `Retry-After`, a quota's
-            // `Fennec-Quota`. `Display`'s `denied: ` and `query error: `
-            // made a stream's 403 and 400 read apart from every other
-            // route's, and a head of its own told only the wait.
-            let _ = crate::cors(crate::error_response(&e), cfg).write(out, false, false);
+    let opened = match Opened::open(db, req, who) {
+        Ok(o) => o,
+        Err(refused) => {
+            let _ = crate::cors(refused, cfg).write(out, false, false);
             return;
         }
     };
@@ -487,7 +426,7 @@ pub fn serve(
     // The stream is one gzip member where the client takes gzip, each event
     // a piece of it its client reads whole as it comes.
     let gz = cfg.gzip.filter(|_| crate::gzip::wanted(req, cfg));
-    let Ok(stream) = write_head(out, cfg, at, gz.is_some()) else {
+    let Ok(stream) = write_head(out, cfg, opened.at, gz.is_some()) else {
         return;
     };
     // A client stalled during the stream must not hold the thread forever:
@@ -499,266 +438,551 @@ pub fn serve(
         gz: stream.zip(gz),
         broken: false,
     };
-
-    // A scoped subscriber is told of a row leaving only if it was sent the
-    // row. The shape's rule -- a changed id that does not match is a
-    // deletion -- would otherwise hand every user the ids everyone else
-    // writes. It costs the ids of the rows sent; an unscoped subscription
-    // keeps the rule and holds nothing -- but one whose shape reads another
-    // collection ([`Reach`]), whose rows come and go with no write to them
-    // ([`enter_and_leave`]), which only the rows it was sent can tell.
-    //
-    // Masked, each id keeps a digest of the row as it was sent, and a row
-    // written again that shows the same is not sent: a write to a field
-    // the token does not see would otherwise tell it when that field
-    // changed, which a scoped poll's content tag (`same_answer`) keeps
-    // from it as well.
-    let mut seen: Option<Seen> = (who.scope().is_some() || reach.is_some()).then(|| Seen {
-        ids: Default::default(),
-        digests: shows(&view).is_some(),
-    });
-    // A stream of a shape that holds nothing, unscoped, is told of every
-    // write to the collection, and so of every row reaching its time.
-    let everything = seen.is_none() && matches!(sub.filter, Some(Expr::Lit(Value::Bool(false))));
-    // The images the database had adopted where the stream stands
-    // (`Database::adoptions`): one adopted since replaced what it was
-    // sent, possibly at the very change its cursor names, where the ring
-    // shows nothing, and it is seeded again.
-    let (mut expiry, mut adopted) = {
-        let guard = crate::held::read(db);
-        let expiry = Expiry::of(&guard, &sub.collection, everything);
-        (expiry, guard.adoptions())
+    let Some(mut stream) = opened.start(db, out, &ServerClocks) else {
+        return;
     };
-    let began = now_ms() as i64;
-    // The change ring held back to the seed's change until the first look
-    // after it ([`seed`]), and to a pinned look's until the next ([`look`]).
-    let mut held = None;
-    // The stream's long `in` lists as its last look bound them -- an inner
-    // `get`'s answer, kept from one look to the next ([`Lists`]) -- where
-    // its filter reads another collection ([`Reach`]) and holds one, made
-    // as its seed answers them. A plain stream's look evaluates its filter
-    // a row at a time, a long list written in too, as it did.
-    let mut lists = None;
-    let mut cursor = match sub.since {
-        // Resuming, a scoped subscriber is seeded all the same: the rows it
-        // holds are not known here, and without them no deletion could be
-        // told apart from someone else's write. So is one whose shape reads
-        // another collection: nor is what that held at its cursor.
-        Some(n) if seen.is_none() => n,
-        _ => match seed(
-            out,
-            db,
-            (&mut sub, &mut reach, &mut view, &mut lists),
-            &mut seen,
-            quiet,
-        ) {
-            Ok((seq, hold, images)) => {
-                (held, adopted) = (Some(hold), images);
-                // The seed left out every row past its time by then.
-                if let Some(x) = &mut expiry {
-                    x.told = Some(began);
-                }
-                seq
-            }
-            Err(_) => return,
-        },
-    };
-    // The last write to the client, which the keep-alive is counted from,
-    // and whether a round wrote since: stamped as the round waits, the
-    // clock read once a round.
-    let (mut wrote, mut sent) = (Instant::now(), false);
-
-    // A token is checked as the stream opens, and a stream is held for as
-    // long as its client stays: past the token's `exp` it is ended, as the
-    // token's next request would be refused. Kept open, it went on
-    // delivering what the token could no longer read -- a member taken
-    // off a team heard the team until the client went away. The `error`
-    // event says 401 and `token_expired`, which a client takes as it takes
-    // a request refused for its token's expiry: a fresh token, then the
-    // stream again.
-    let expires = who.scope().and_then(|s| s.expires_ms());
-    let left = || expires.map(|at| Duration::from_millis(at.saturating_sub(now_ms())));
     // The one shutdown wakes the stream to end it, its end over TLS a
     // `close_notify` its client reads as the end it is.
     conn.on_ending({
         let hub = Arc::clone(hub);
         move || hub.nudge()
     });
-
     loop {
-        if crate::conn::ending() {
-            return;
-        }
-        if left().is_some_and(|l| l.is_zero()) {
-            let _ = event(out, "error", EXPIRED);
-            return;
-        }
-        // Past a bucket home's lease a live query is an unmarked read as
-        // any other ([`crate::refused_at_home`]): the stream ends, told
-        // why, at its next turn -- a write, a row's time, or a keep-alive's
-        // wait -- and its client's next is refused 503. Asked as it was
-        // seeded again alone, a stream opened under the lease stayed open
-        // past a handover, its keep-alives all it was sent, the new
-        // holder's writes never.
-        if let Some(refused) = crate::refused_at_home(cfg) {
-            let _ = event(out, "error", &String::from_utf8_lossy(&refused.body));
-            return;
-        }
-        if hub.is_closed() {
-            let _ = event(
-                out,
-                "error",
-                "{\"error\":\"the tenant was closed on this node\"}",
-            );
-            return;
-        }
-        let looked = look(
-            db,
-            (cursor, adopted),
-            (&mut sub, &mut reach, &mut view, &mut lists),
-        );
-        // Looked past the seed's change: the ring goes back to its
-        // capacity, or to a pinned look's change, held till the next.
-        drop(held.take());
-        let (step, members) = match looked {
-            Ok(l) => {
-                held = l.hold;
-                (Ok(l.step), l.members)
+        match stream.turn(db, cfg, hub, out, &ServerClocks, crate::conn::ending) {
+            Turn::Wait { after, timeout } => {
+                hub.wait(after, timeout);
             }
-            Err(e) => (Err(e), None),
+            Turn::End => return,
+        }
+    }
+}
+
+/// Where a stream's events go ([`Opened::start`], [`Stream::turn`]): a
+/// server's socket, its gzip member around them where its client takes
+/// gzip ([`Events`]), or a simulation's network. An event, a seed's part
+/// and the keep-alive's comment are each one `send`, whole, as it was
+/// written to the socket: a seed's part is sent as it fills, the next page
+/// read after it, so no stream holds a seed whole -- which a step handing
+/// back its events, rather than sending each, would have.
+#[doc(hidden)]
+pub trait Out {
+    /// `bytes` out and flushed. An error ends the stream: its client went.
+    fn send(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+}
+
+/// The bytes a stream sent, in order: a simulation's or a test's stream.
+impl Out for Vec<u8> {
+    fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// A server's clocks, as its streams read them: the wall clock through
+/// [`now_ms`], out of line, and `Instant::now()`.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ServerClocks;
+
+impl Clocks for ServerClocks {
+    #[inline(always)]
+    fn at_ms(&self) -> u64 {
+        now_ms()
+    }
+    #[inline(always)]
+    fn moment(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// A subscription read off its request, before its head: its shape, as
+/// its token holds it, and where the database stood as it was read
+/// ([`Opened::open`]). [`Opened::start`] seeds it, or resumes it at its
+/// `since`, and hands back the [`Stream`] whose turns follow.
+#[doc(hidden)]
+pub struct Opened {
+    sub: api::Subscription,
+    quiet: bool,
+    view: Option<View>,
+    reach: Option<Reach>,
+    seen: Option<Seen>,
+    /// When the token's `exp` passes, ms.
+    expires: Option<u64>,
+    at: crate::At,
+}
+
+/// A stream once its head and its seed went out ([`Opened::start`]):
+/// everything its turns decide by, between two of them. Each turn
+/// ([`Stream::turn`]) looks, sends what it found, tells the rows past
+/// their time and the keep-alive, and says how long its caller waits for a
+/// change before the next; the waits and the socket are its caller's.
+#[doc(hidden)]
+pub struct Stream {
+    sub: api::Subscription,
+    quiet: bool,
+    view: Option<View>,
+    reach: Option<Reach>,
+    seen: Option<Seen>,
+    expires: Option<u64>,
+    /// The stream's long `in` lists as its last look bound them -- an inner
+    /// `get`'s answer, kept from one look to the next ([`Lists`]) -- where
+    /// its filter reads another collection ([`Reach`]) and holds one, made
+    /// as its seed answers them. A plain stream's look evaluates its filter
+    /// a row at a time, a long list written in too, as it did.
+    lists: Option<Lists>,
+    expiry: Option<Expiry>,
+    /// The images the database had adopted where the stream stands
+    /// (`Database::adoptions`): one adopted since replaced what it was
+    /// sent, possibly at the very change its cursor names, where the ring
+    /// shows nothing, and it is seeded again.
+    adopted: u64,
+    /// The change ring held back to the seed's change until the first look
+    /// after it ([`seed`]), and to a pinned look's until the next
+    /// ([`look`]).
+    held: Option<Hold>,
+    cursor: u64,
+    /// The last write to the client, which the keep-alive is counted from,
+    /// and whether a round wrote since: stamped as the round waits, the
+    /// clock read once a round.
+    wrote: Instant,
+    sent: bool,
+}
+
+/// What a stream's caller does after a turn ([`Stream::turn`]).
+#[doc(hidden)]
+pub enum Turn {
+    /// Wait for a change past `after`, or `timeout`, then turn again.
+    Wait { after: u64, timeout: Duration },
+    /// The stream is over, its last event, where it has one, sent.
+    End,
+}
+
+impl Opened {
+    /// The subscription `req` asks for, as `who` may hold it, read under
+    /// one read lock with where the database stands; the refusal, whole,
+    /// where it is refused.
+    ///
+    /// Inlined into its caller, as `start` is: called, each built its
+    /// answer apart and the caller copied it in, a `memcpy` a stream's
+    /// start the thread before the split did not make (callgrind, a seed's
+    /// stream: 84 201 calls against 84 200).
+    #[inline(always)]
+    pub fn open(
+        db: &Arc<RwLock<Database>>,
+        req: &Request,
+        who: &Who,
+    ) -> std::result::Result<Opened, crate::http::Response> {
+        // Parsing needs the schema, and the schema needs a read lock. The
+        // lock is released immediately: held for the whole stream it would
+        // stop all writes.
+        //
+        // A scoped stream of a shape that holds nothing -- `where=false`,
+        // which `FennecHttp.live` opens to learn that what its query reads
+        // was written -- is told of the writes to rows its token may read,
+        // and of nothing else: it follows the token's own filter, its ids
+        // kept here and never sent, and a write to one of them, or one of
+        // them leaving, is a change holding no rows. ANDed with the token's
+        // filter, the shape matched no row, a scoped stream hears only of
+        // rows it was sent, and such a live query never ran again; told of
+        // every write, it would hand the token the moments of other users'
+        // writes.
+        //
+        // A token whose read rules name fields is held to them as a read is
+        // (`Scope::shaped`): the shape's terms over a field a row may not
+        // show asked only where it does, and each row sent with the fields
+        // of the rules admitting it (`mask`).
+        //
+        // A token whose rules read other collections has them bound under
+        // each look's lock ([`Reach`]), from the shape as the subscriber
+        // sent it; an inner `get` of the shape, the token's or anyone's, is
+        // answered there too, as the list it then is.
+        //
+        // Where the database stands is read under the same lock, for the
+        // head (`Fennec-Seq`, `Fennec-History`): a client running reads of
+        // its own after the changes the stream names -- near, on a read
+        // replica, while the stream stays home -- sends them after that
+        // history, which a seq alone does not name across a failover. Read
+        // here, it costs the stream no lock of its own.
+        let (sub, at) = {
+            let guard = crate::held::read(db);
+            let at = crate::At::of(&guard);
+            let sub = api::subscription(&guard, req).and_then(|mut sub| {
+                let mut quiet = false;
+                let mut view = None;
+                let mut own = None;
+                if let Who::Scoped(scope) = who {
+                    quiet = matches!(sub.filter, Some(Expr::Lit(Value::Bool(false))));
+                    let shape = if quiet { None } else { sub.filter.take() };
+                    if quiet {
+                        sub.project = Some(vec!["id".to_string()]);
+                    }
+                    if who.reaches_out() {
+                        own = Some((shape.clone(), sub.project.clone()));
+                    }
+                    let (shape, mask) = scope.shaped(&sub.collection, shape, &mut sub.project)?;
+                    view = Some(View {
+                        scope: Arc::clone(scope),
+                        mask,
+                    });
+                    sub.filter = scope.subscribed(&sub.collection, shape)?;
+                }
+                let reach = Reach::of(who, &sub, own);
+                Ok((sub, quiet, view, reach))
+            });
+            (sub, at)
         };
-        match step {
+        let (sub, quiet, view, reach) = match sub {
+            Ok(s) => s,
             Err(e) => {
-                // The collection may have been dropped: write the reason and
-                // close rather than cutting off silently.
-                let _ = event(out, "error", &error_json(&e));
-                return;
+                // Over a collection the token is granted nothing on, the
+                // shape read against its schema told nothing of it.
+                let e = crate::path_refusal(who, req).unwrap_or(e);
+                // The answer `/query` gives the same refusal, whole: the
+                // message alone in the body, its class in the status, and
+                // every header it carries -- `Retry-After`, a quota's
+                // `Fennec-Quota`. `Display`'s `denied: ` and `query error: `
+                // made a stream's 403 and 400 read apart from every other
+                // route's, and a head of its own told only the wait.
+                return Err(crate::error_response(&e));
             }
-            Ok(Changes::Reseed) => {
-                let began = now_ms() as i64;
-                match seed(
-                    out,
-                    db,
-                    (&mut sub, &mut reach, &mut view, &mut lists),
-                    &mut seen,
-                    quiet,
-                ) {
-                    Ok((seq, hold, images)) => (cursor, held, adopted) = (seq, Some(hold), images),
-                    Err(_) => return,
-                }
-                sent = true;
-                if let Some(x) = &mut expiry {
-                    x.told = Some(began);
-                    x.stale = true;
-                }
-            }
-            Ok(Changes::Batch(mut b)) => {
-                // A write to the collection may have moved its next moment.
-                if !(b.puts.rows.is_empty() && b.dels.is_empty()) {
+        };
+        // A scoped subscriber is told of a row leaving only if it was sent
+        // the row. The shape's rule -- a changed id that does not match is
+        // a deletion -- would otherwise hand every user the ids everyone
+        // else writes. It costs the ids of the rows sent; an unscoped
+        // subscription keeps the rule and holds nothing -- but one whose
+        // shape reads another collection ([`Reach`]), whose rows come and
+        // go with no write to them ([`enter_and_leave`]), which only the
+        // rows it was sent can tell.
+        //
+        // Masked, each id keeps a digest of the row as it was sent, and a
+        // row written again that shows the same is not sent: a write to a
+        // field the token does not see would otherwise tell it when that
+        // field changed, which a scoped poll's content tag (`same_answer`)
+        // keeps from it as well.
+        let seen = (who.scope().is_some() || reach.is_some()).then(|| Seen {
+            ids: Default::default(),
+            digests: shows(&view).is_some(),
+        });
+        // A token is checked as the stream opens, and a stream is held for
+        // as long as its client stays: past the token's `exp` it is ended,
+        // as the token's next request would be refused. Kept open, it went
+        // on delivering what the token could no longer read -- a member
+        // taken off a team heard the team until the client went away. The
+        // `error` event says 401 and `token_expired`, which a client takes
+        // as it takes a request refused for its token's expiry: a fresh
+        // token, then the stream again.
+        let expires = who.scope().and_then(|s| s.expires_ms());
+        Ok(Opened {
+            sub,
+            quiet,
+            view,
+            reach,
+            seen,
+            expires,
+            at,
+        })
+    }
+
+    /// The stream begun once its head went out: seeded into `out`, or
+    /// resumed at its `since`, the time read through `clocks`. `None` where
+    /// it ended there, its seed's `error` event sent, or its client gone.
+    #[inline(always)]
+    pub fn start(
+        self,
+        db: &Arc<RwLock<Database>>,
+        out: &mut impl Out,
+        clocks: &impl Clocks,
+    ) -> Option<Stream> {
+        let Opened {
+            mut sub,
+            quiet,
+            mut view,
+            mut reach,
+            mut seen,
+            expires,
+            at: _,
+        } = self;
+        // A stream of a shape that holds nothing, unscoped, is told of every
+        // write to the collection, and so of every row reaching its time.
+        let everything =
+            seen.is_none() && matches!(sub.filter, Some(Expr::Lit(Value::Bool(false))));
+        let (mut expiry, mut adopted) = {
+            let guard = crate::held::read(db);
+            let expiry = Expiry::of(&guard, &sub.collection, everything);
+            (expiry, guard.adoptions())
+        };
+        let began = clocks.at_ms() as i64;
+        let (mut held, mut lists) = (None, None);
+        let cursor = match sub.since {
+            // Resuming, a scoped subscriber is seeded all the same: the rows
+            // it holds are not known here, and without them no deletion
+            // could be told apart from someone else's write. So is one whose
+            // shape reads another collection: nor is what that held at its
+            // cursor.
+            Some(n) if seen.is_none() => n,
+            _ => match seed(
+                out,
+                db,
+                (&mut sub, &mut reach, &mut view, &mut lists),
+                &mut seen,
+                quiet,
+                clocks,
+            ) {
+                Ok((seq, hold, images)) => {
+                    (held, adopted) = (Some(hold), images);
+                    // The seed left out every row past its time by then.
                     if let Some(x) = &mut expiry {
+                        x.told = Some(began);
+                    }
+                    seq
+                }
+                Err(_) => return None,
+            },
+        };
+        Some(Stream {
+            sub,
+            quiet,
+            view,
+            reach,
+            seen,
+            expires,
+            lists,
+            expiry,
+            adopted,
+            held,
+            cursor,
+            wrote: clocks.moment(),
+            sent: false,
+        })
+    }
+}
+
+impl Stream {
+    /// How long the token has before its `exp`, where it has one.
+    fn left(&self, clocks: &impl Clocks) -> Option<Duration> {
+        (self.expires).map(|at| Duration::from_millis(at.saturating_sub(clocks.at_ms())))
+    }
+
+    /// The stream's next turn: what it is to be told since the last one,
+    /// sent into `out`, and how long to wait for a change before the next
+    /// -- or its end, told why where it has words. Every turn asks first
+    /// whether the shutdown (`ending()`), the token's `exp`, a bucket
+    /// home's lease or the tenant's close ends it. The time is read through
+    /// `clocks` where the thread read the system's.
+    ///
+    /// Inlined into its caller's loop, as the turn was before the split:
+    /// called, its stream's state read and written through `self` rather
+    /// than kept in the loop's frame, it cost the stream's thread 57
+    /// instructions a write more than the loop before the split
+    /// (`callgrind --separate-threads=yes`, aarch64 musl: 5 116 a write of
+    /// the program's own code against 5 059), and 15 fewer inlined (5 044).
+    #[inline(always)]
+    pub fn turn(
+        &mut self,
+        db: &Arc<RwLock<Database>>,
+        cfg: &Config,
+        hub: &Hub,
+        out: &mut impl Out,
+        clocks: &impl Clocks,
+        ending: fn() -> bool,
+    ) -> Turn {
+        loop {
+            if ending() {
+                return Turn::End;
+            }
+            if self.left(clocks).is_some_and(|l| l.is_zero()) {
+                let _ = event(out, "error", EXPIRED);
+                return Turn::End;
+            }
+            // Past a bucket home's lease a live query is an unmarked read as
+            // any other ([`crate::refused_at_home`]): the stream ends, told
+            // why, at its next turn -- a write, a row's time, or a
+            // keep-alive's wait -- and its client's next is refused 503.
+            // Asked as it was seeded again alone, a stream opened under the
+            // lease stayed open past a handover, its keep-alives all it was
+            // sent, the new holder's writes never.
+            if let Some(refused) = crate::refused_at_home(cfg) {
+                let _ = event(out, "error", &String::from_utf8_lossy(&refused.body));
+                return Turn::End;
+            }
+            if hub.is_closed() {
+                let _ = event(
+                    out,
+                    "error",
+                    "{\"error\":\"the tenant was closed on this node\"}",
+                );
+                return Turn::End;
+            }
+            let looked = look(
+                db,
+                (self.cursor, self.adopted),
+                (
+                    &mut self.sub,
+                    &mut self.reach,
+                    &mut self.view,
+                    &mut self.lists,
+                ),
+                clocks,
+            );
+            let l = match looked {
+                Ok(l) => l,
+                Err(e) => {
+                    drop(self.held.take());
+                    // The collection may have been dropped: write the reason
+                    // and close rather than cutting off silently.
+                    let _ = event(out, "error", &error_json(&e));
+                    return Turn::End;
+                }
+            };
+            // Looked past the seed's change: the ring goes back to its
+            // capacity, or to a pinned look's change, held till the next.
+            // The hold let go as the look's replaces it, once the answer is
+            // matched: let go between the look and the match, a call between
+            // the two, the answer (376 bytes) was copied out of its place
+            // every turn, which the thread's loop before the split had
+            // matched where it lay.
+            self.held = l.hold;
+            match l.step {
+                Changes::Reseed => {
+                    let began = clocks.at_ms() as i64;
+                    match seed(
+                        out,
+                        db,
+                        (
+                            &mut self.sub,
+                            &mut self.reach,
+                            &mut self.view,
+                            &mut self.lists,
+                        ),
+                        &mut self.seen,
+                        self.quiet,
+                        clocks,
+                    ) {
+                        Ok((seq, hold, images)) => {
+                            (self.cursor, self.held, self.adopted) = (seq, Some(hold), images)
+                        }
+                        Err(_) => return Turn::End,
+                    }
+                    self.sent = true;
+                    if let Some(x) = &mut self.expiry {
+                        x.told = Some(began);
                         x.stale = true;
                     }
                 }
-                if let (Some(now), Some(seen)) = (members, &seen) {
-                    enter_and_leave(&mut b, now, seen);
-                }
-                if let Some(seen) = &mut seen {
-                    b.dels.retain(|id| seen.left(*id));
-                    b.puts.rows.retain(|r| seen.sent(r));
-                }
-                // The cursor advances every round, even when the batch is
-                // empty. The counter and the ring are shared across all
-                // collections: if a subscriber of a quiet collection never
-                // moved its cursor, it would be reseeded as soon as other
-                // people's writes overflowed the ring. An empty batch is not
-                // sent, but the cursor is current.
-                let empty = b.puts.rows.is_empty() && b.dels.is_empty() && !b.schema_changed;
-                if quiet {
-                    b.puts.rows.clear();
-                    b.dels.clear();
-                }
-                if !empty {
-                    if event(out, "change", &change_json(&b)).is_err() {
-                        return;
-                    }
-                    sent = true;
-                }
-                cursor = b.seq;
-            }
-        }
-
-        // The shape's rows past their time since the last look, told as
-        // deletions now, with no write to tell of them; then when the next
-        // comes.
-        let mut until = None;
-        if let Some(x) = &mut expiry {
-            let guard = crate::held::read(db);
-            if x.due(now_ms() as i64) {
-                match x.step(&guard, sub.filter.as_ref()) {
-                    Err(e) => {
-                        drop(guard);
-                        let _ = event(out, "error", &error_json(&e));
-                        return;
-                    }
-                    Ok(mut dels) => {
-                        if let Some(seen) = &mut seen {
-                            dels.retain(|id| seen.left(*id));
+                Changes::Batch(mut b) => {
+                    // A write to the collection may have moved its next
+                    // moment.
+                    if !(b.puts.rows.is_empty() && b.dels.is_empty()) {
+                        if let Some(x) = &mut self.expiry {
+                            x.stale = true;
                         }
-                        if !dels.is_empty() {
+                    }
+                    if let (Some(now), Some(seen)) = (l.members, &self.seen) {
+                        enter_and_leave(&mut b, now, seen);
+                    }
+                    if let Some(seen) = &mut self.seen {
+                        b.dels.retain(|id| seen.left(*id));
+                        b.puts.rows.retain(|r| seen.sent(r));
+                    }
+                    // The cursor advances every round, even when the batch
+                    // is empty. The counter and the ring are shared across
+                    // all collections: if a subscriber of a quiet collection
+                    // never moved its cursor, it would be reseeded as soon as
+                    // other people's writes overflowed the ring. An empty
+                    // batch is not sent, but the cursor is current.
+                    let empty = b.puts.rows.is_empty() && b.dels.is_empty() && !b.schema_changed;
+                    if self.quiet {
+                        b.puts.rows.clear();
+                        b.dels.clear();
+                    }
+                    if !empty {
+                        if event(out, "change", &change_json(&b)).is_err() {
+                            return Turn::End;
+                        }
+                        self.sent = true;
+                    }
+                    self.cursor = b.seq;
+                }
+            }
+
+            // The shape's rows past their time since the last look, told as
+            // deletions now, with no write to tell of them; then when the
+            // next comes.
+            let mut until = None;
+            if let Some(x) = &mut self.expiry {
+                let guard = crate::held::read(db);
+                if x.due(clocks.at_ms() as i64) {
+                    match x.step(&guard, self.sub.filter.as_ref(), clocks) {
+                        Err(e) => {
                             drop(guard);
-                            // A stream of a shape that holds nothing is told
-                            // a change happened, and not which rows.
-                            if quiet {
-                                dels.clear();
+                            let _ = event(out, "error", &error_json(&e));
+                            return Turn::End;
+                        }
+                        Ok(mut dels) => {
+                            if let Some(seen) = &mut self.seen {
+                                dels.retain(|id| seen.left(*id));
                             }
-                            if event(out, "change", &expired_json(cursor, &dels)).is_err() {
-                                return;
+                            if !dels.is_empty() {
+                                drop(guard);
+                                // A stream of a shape that holds nothing is
+                                // told a change happened, and not which rows.
+                                if self.quiet {
+                                    dels.clear();
+                                }
+                                if event(out, "change", &expired_json(self.cursor, &dels)).is_err()
+                                {
+                                    return Turn::End;
+                                }
+                                self.sent = true;
+                                continue;
                             }
-                            sent = true;
-                            continue;
                         }
                     }
                 }
+                until = x.next_at(&guard, clocks);
             }
-            until = x.next_at(&guard);
-        }
-        // A row of a collection the inner `get`s read reaching its time
-        // leaves their lists with no write: the stream looks then.
-        if let Some(at) = reach.as_ref().and_then(|r| r.next) {
-            until = Some(until.map_or(at, |u| u.min(at)));
-        }
+            // A row of a collection the inner `get`s read reaching its time
+            // leaves their lists with no write: the stream looks then.
+            if let Some(at) = self.reach.as_ref().and_then(|r| r.next) {
+                until = Some(until.map_or(at, |u| u.min(at)));
+            }
 
-        // Keep-alive: proxies and NAT tables drop silent connections, and a
-        // write is how a stream learns its client went. A comment line --
-        // valid in SSE, no event on the client's side -- once
-        // `stream_keepalive` passed with nothing written, whatever woke the
-        // stream. Written only where a wait ran its whole length, a stream
-        // woken sooner each time -- by a row of its collection, or of one
-        // its inner `get`s read, reaching its time, by lists reading the
-        // time each second, by writes to other collections -- wrote none:
-        // its proxy cut it, and one whose client had gone held its
-        // `--max-streams` slot till its next change.
-        let now = Instant::now();
-        if !sent && now.saturating_duration_since(wrote) >= cfg.stream_keepalive {
-            let alive = out.send(b": keepalive\n\n");
-            if alive.is_err() {
-                return;
+            // Keep-alive: proxies and NAT tables drop silent connections,
+            // and a write is how a stream learns its client went. A comment
+            // line -- valid in SSE, no event on the client's side -- once
+            // `stream_keepalive` passed with nothing written, whatever woke
+            // the stream. Written only where a wait ran its whole length, a
+            // stream woken sooner each time -- by a row of its collection,
+            // or of one its inner `get`s read, reaching its time, by lists
+            // reading the time each second, by writes to other collections
+            // -- wrote none: its proxy cut it, and one whose client had gone
+            // held its `--max-streams` slot till its next change.
+            let now = clocks.moment();
+            if !self.sent && now.saturating_duration_since(self.wrote) >= cfg.stream_keepalive {
+                let alive = out.send(b": keepalive\n\n");
+                if alive.is_err() {
+                    return Turn::End;
+                }
+                self.sent = true;
             }
-            sent = true;
+            if std::mem::take(&mut self.sent) {
+                self.wrote = now;
+            }
+            let idle = now.saturating_duration_since(self.wrote);
+            let mut timeout = cfg.stream_keepalive.saturating_sub(idle);
+            if let Some(l) = self.left(clocks) {
+                timeout = timeout.min(l);
+            }
+            if let Some(at) = until {
+                let left = at.saturating_sub(clocks.at_ms() as i64).max(1) as u64;
+                timeout = timeout.min(Duration::from_millis(left));
+            }
+            return Turn::Wait {
+                after: self.cursor,
+                timeout,
+            };
         }
-        if std::mem::take(&mut sent) {
-            wrote = now;
-        }
-        let idle = now.saturating_duration_since(wrote);
-        let mut wait = cfg.stream_keepalive.saturating_sub(idle);
-        if let Some(l) = left() {
-            wait = wait.min(l);
-        }
-        if let Some(at) = until {
-            let left = at.saturating_sub(now_ms() as i64).max(1) as u64;
-            wait = wait.min(Duration::from_millis(left));
-        }
-        hub.wait(cursor, wait);
     }
 }
 
@@ -820,9 +1044,9 @@ impl Expiry {
 
     /// The next moment a row reaches its time, worked out again where a
     /// write or a look may have moved it.
-    fn next_at(&mut self, db: &Database) -> Option<i64> {
+    fn next_at(&mut self, db: &Database, clocks: &impl Clocks) -> Option<i64> {
         if self.stale {
-            let at = self.told.unwrap_or_else(|| now_ms() as i64);
+            let at = self.told.unwrap_or_else(|| clocks.at_ms() as i64);
             self.next = db.wakes_at(&self.collection, None, &[], at).ok().flatten();
             self.stale = false;
         }
@@ -834,8 +1058,9 @@ impl Expiry {
         &mut self,
         db: &Database,
         shape: Option<&Expr>,
+        clocks: &impl Clocks,
     ) -> fennec_core::error::Result<Vec<DocId>> {
-        let now = now_ms() as i64;
+        let now = clocks.at_ms() as i64;
         let field = || Box::new(Expr::Field(self.field.clone()));
         let past = |t: i64| Box::new(Expr::Lit(Value::Timestamp(t.saturating_sub(self.ttl))));
         let mut f = Expr::And(
@@ -1115,6 +1340,7 @@ fn look(
         &mut Option<View>,
         &mut Option<Lists>,
     ),
+    clocks: &impl Clocks,
 ) -> fennec_core::error::Result<Looked> {
     let mut answer = Answer::Apart;
     let mut kept: Option<Kept> = None;
@@ -1133,7 +1359,7 @@ fn look(
         // The time asked only of a stream that reads another collection:
         // a plain one's look reads what it read.
         let now = match reach {
-            Some(_) => now_ms() as i64,
+            Some(_) => clocks.at_ms() as i64,
             None => 0,
         };
         let Some(r) = reach.as_mut().filter(|r| r.due(&guard, cursor, now)) else {
@@ -1164,7 +1390,7 @@ fn look(
             if let Some(Err(e)) = On::Lock(&guard).answer(&mut answered.0) {
                 return Err(e);
             }
-            (done, ended) = (true, now_ms() as i64);
+            (done, ended) = (true, clocks.at_ms() as i64);
         }
         // Answered at this lock's moment and moved, the shape runs by them,
         // pinned where a query of it would be.
@@ -1192,7 +1418,7 @@ fn look(
                 continue;
             };
             read?;
-            ended = now_ms() as i64;
+            ended = clocks.at_ms() as i64;
             moved = !same_answer(&sub.filter, &answered.0);
             // Apart, the pin holds the shape's written rows alone: the
             // lists are kept for a lock to run the shape by.
@@ -1229,7 +1455,7 @@ fn look(
         // Due by the time from when this look's read ended: from its
         // start, lists taking a second to answer were due as it ended.
         if read.is_ok() {
-            r.next = r.due_at(reaches, now_ms() as i64);
+            r.next = r.due_at(reaches, clocks.at_ms() as i64);
         }
         return read.map(|l| Looked { hold, ..l });
     }
@@ -1630,7 +1856,7 @@ enum Sent {
 /// shape is. A seed read again after parts of it went out is sent from its
 /// start, which its client takes as the seed begun anew.
 fn seed(
-    out: &mut Events,
+    out: &mut impl Out,
     db: &Arc<RwLock<Database>>,
     (sub, reach, view, lists): (
         &mut api::Subscription,
@@ -1640,6 +1866,7 @@ fn seed(
     ),
     seen: &mut Option<Seen>,
     quiet: bool,
+    clocks: &impl Clocks,
 ) -> std::io::Result<(u64, Hold, u64)> {
     let mut pin = true;
     // Lists the pin answered, for the lock to read by where they hold.
@@ -1656,6 +1883,7 @@ fn seed(
             (sub, reach, view, lists),
             seen,
             (&mut pin, &mut kept, &mut reaches, whole),
+            clocks,
         );
         let (source, hold, adopted) = match picked {
             Ok(p) => p,
@@ -1677,7 +1905,7 @@ fn seed(
             }
         }
         if let Some(r) = reach.as_mut() {
-            r.next = r.due_at(reaches, now_ms() as i64);
+            r.next = r.due_at(reaches, clocks.at_ms() as i64);
         }
         return Ok((seq, hold, adopted));
     }
@@ -1696,10 +1924,11 @@ fn pick(
     ),
     seen: &mut Option<Seen>,
     (pin, kept, reaches, whole): (&mut bool, &mut Option<Kept>, &mut Option<i64>, bool),
+    clocks: &impl Clocks,
 ) -> fennec_core::error::Result<(Source, Hold, u64)> {
     loop {
         let guard = crate::held::read(db);
-        let now = now_ms() as i64;
+        let now = clocks.at_ms() as i64;
         let (hold, adopted) = (guard.hold_changes(), guard.adoptions());
         // The rules bound under the lock; the inner `get`s answered below.
         // Kept, the lists are due by the time from when they were answered.
@@ -1752,7 +1981,7 @@ fn pick(
                         Some(Ok(())) => {}
                     }
                 }
-                let ended = now_ms() as i64;
+                let ended = clocks.at_ms() as i64;
                 let sel = shape_select(&sub.collection, &filter, &project);
                 (sel, Some((filter, project, v)), ended)
             }
@@ -1957,7 +2186,7 @@ impl Part {
     }
 
     /// The part sent: the last, or one with `more` after it.
-    fn send(&mut self, out: &mut Events, more: bool) -> std::io::Result<()> {
+    fn send(&mut self, out: &mut impl Out, more: bool) -> std::io::Result<()> {
         self.text.push(']');
         if more {
             self.text.push_str(",\"more\":true");
@@ -1979,7 +2208,7 @@ impl Part {
 /// database had adopted then; a pinned shape's last part waits for the
 /// lock to say the ring still reaches back to it and no image came.
 fn send_seed(
-    out: &mut Events,
+    out: &mut impl Out,
     db: &Arc<RwLock<Database>>,
     source: Source,
     (seq, adopted): (u64, u64),
@@ -2070,15 +2299,18 @@ fn send_seed(
 pub const EXPIRED: &str =
     r#"{"error":"the token has expired","status":401,"code":"token_expired"}"#;
 
+/// The wall clock a server's stream reads ([`ServerClocks`]), ms since the
+/// epoch, 0 before it: the core's (`fennec_core::time::now_ms`), which a
+/// simulation's build (`--cfg fennec_sim`) hands the clock its scheduler
+/// set for the node it steps.
+///
 /// Out of line: a stream reads the time at a dozen places, and with the
 /// reads that count a list's second from its answer's end, inlined at each,
 /// they were 1.6 KB of fennec-server's code (`__text` +1 984 bytes against
 /// +384).
 #[inline(never)]
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    fennec_core::time::now_ms().map_or(0, |ms| ms.max(0) as u64)
 }
 
 fn change_json(b: &ChangeBatch) -> String {
@@ -2106,7 +2338,7 @@ fn error_json(e: &Error) -> String {
 
 /// A single SSE event. `data` is single-line JSON, so no line splitting is
 /// needed -- the JSON encoder never produces a `\n`.
-fn event(out: &mut Events, name: &str, data: &str) -> std::io::Result<()> {
+fn event(out: &mut impl Out, name: &str, data: &str) -> std::io::Result<()> {
     out.send(format!("event: {name}\ndata: {data}\n\n").as_bytes())
 }
 
@@ -2124,8 +2356,9 @@ struct Events<'a> {
     broken: bool,
 }
 
-impl Events<'_> {
-    /// `bytes` out and flushed: an event, or the keep-alive's comment.
+impl Out for Events<'_> {
+    /// `bytes` out and flushed: an event, a seed's part, or the
+    /// keep-alive's comment.
     fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         let mut out = self.conn;
         let sent = match &mut self.gz {
@@ -2320,6 +2553,149 @@ mod tests {
         db.execute(&fennec_ql::parse_one(r#"put notes {title: "d1"}"#).unwrap())
             .unwrap();
         assert!(r.due(&db, since, t1 + 10));
+    }
+
+    // ------------------------------------- the step, without a socket
+
+    /// Clocks a test moves by hand: `ms` the wall's milliseconds, and the
+    /// monotonic moment that many past `base`.
+    struct HandClocks {
+        ms: std::cell::Cell<u64>,
+        base: Instant,
+    }
+
+    impl Clocks for HandClocks {
+        fn at_ms(&self) -> u64 {
+            self.ms.get()
+        }
+        fn moment(&self) -> Instant {
+            self.base + Duration::from_millis(self.ms.get())
+        }
+    }
+
+    /// A stream's turns taken as a simulation takes them, with no socket,
+    /// no thread and no wait: its events sent into a buffer, and the time
+    /// read through the clocks it is handed, never the system's. Its seed
+    /// goes out as it starts, a write as a change at the next turn, a row
+    /// reaching its time as a deletion once the handed clock passes it with
+    /// no write, and the keep-alive once `stream_keepalive` passed on that
+    /// clock alone; each turn says how long to wait -- till the next row's
+    /// time, or the keep-alive's -- and the shutdown and the tenant's close
+    /// end it.
+    #[test]
+    fn a_streams_turns_are_taken_on_the_clocks_it_is_handed() {
+        // A wall clock 70 years ahead of the system's (2096): a read of the
+        // system's clock in the step tells no row's time here, and of its
+        // monotonic clock no keep-alive.
+        let t0: u64 = 4_000_000_000_000;
+        let mut db = Database::new();
+        db.set_clock(Some(t0 as i64));
+        for q in [
+            "create collection notes (title text, at timestamp @ttl(1s))".to_string(),
+            // `a` reaches its time at t0 + 1 000.
+            format!(
+                r#"put notes [{{title: "a", at: {t0}}}, {{title: "b", at: {}}}]"#,
+                t0 + 3_600_000
+            ),
+        ] {
+            db.execute(&fennec_ql::parse_one(&q).unwrap()).unwrap();
+        }
+        let db = Arc::new(RwLock::new(db));
+        let write = |q: &str| {
+            let mut g = db.write().unwrap();
+            g.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+        };
+        let req = Request {
+            method: crate::http::Method::Get,
+            target: "/notes/changes".into(),
+            path: "/notes/changes".into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            keep_alive: true,
+        };
+        let (cfg, hub) = (Config::default(), Hub::new());
+        let clocks = HandClocks {
+            ms: std::cell::Cell::new(t0),
+            base: Instant::now(),
+        };
+        let at = |ms: u64| {
+            clocks.ms.set(ms);
+            db.write().unwrap().set_clock(Some(ms as i64));
+        };
+        let text = |out: &mut Vec<u8>| String::from_utf8(std::mem::take(out)).unwrap();
+        let waits = |turn: Turn| match turn {
+            Turn::Wait { timeout, .. } => timeout,
+            Turn::End => panic!("the stream ended"),
+        };
+        let never = || false;
+
+        let mut out = Vec::new();
+        let opened = Opened::open(&db, &req, &Who::Full).ok().expect("it opens");
+        let mut s = opened.start(&db, &mut out, &clocks).expect("it seeds");
+        let seed = text(&mut out);
+        assert!(
+            seed.starts_with("event: seed\n") && seed.contains(r#""a""#) && seed.contains(r#""b""#),
+            "{seed}"
+        );
+        // Nothing written: nothing sent, and a wait till `a`'s time.
+        let wait = waits(s.turn(&db, &cfg, &hub, &mut out, &clocks, never));
+        assert_eq!(
+            (text(&mut out), wait),
+            (String::new(), Duration::from_secs(1))
+        );
+        write(&format!(
+            r#"put notes {{title: "c", at: {}}}"#,
+            t0 + 3_600_000
+        ));
+        let wait = waits(s.turn(&db, &cfg, &hub, &mut out, &clocks, never));
+        let change = text(&mut out);
+        assert!(
+            change.starts_with("event: change\n") && change.contains(r#""c""#),
+            "{change}"
+        );
+        assert_eq!(wait, Duration::from_secs(1));
+        // Past `a`'s time on the handed clock: told as a deletion, no write
+        // between, and the next row's time an hour off, so the keep-alive's
+        // wait is the turn's. Its id read first: past its time, no read
+        // finds it.
+        let a = match db.read().unwrap().query(
+            &fennec_ql::parse_one(r#"get notes where title = "a""#).unwrap(),
+            &[],
+        ) {
+            Ok(Response::Rows(rs)) => rs.rows[0].id,
+            other => panic!("{other:?}"),
+        };
+        at(t0 + 1_500);
+        let wait = waits(s.turn(&db, &cfg, &hub, &mut out, &clocks, never));
+        let gone = text(&mut out);
+        assert!(gone.contains(&format!(r#""dels":[{a}]"#)), "{gone}");
+        assert_eq!(wait, cfg.stream_keepalive);
+        // The keep-alive once its time passed on the handed clock alone.
+        at(t0 + 1_500 + cfg.stream_keepalive.as_millis() as u64 - 1);
+        let wait = waits(s.turn(&db, &cfg, &hub, &mut out, &clocks, never));
+        assert_eq!(
+            (text(&mut out), wait),
+            (String::new(), Duration::from_millis(1))
+        );
+        at(t0 + 1_500 + cfg.stream_keepalive.as_millis() as u64);
+        let wait = waits(s.turn(&db, &cfg, &hub, &mut out, &clocks, never));
+        assert_eq!(
+            (text(&mut out), wait),
+            (": keepalive\n\n".to_string(), cfg.stream_keepalive)
+        );
+        // The shutdown ends it with nothing sent; the tenant's close says so.
+        assert!(matches!(
+            s.turn(&db, &cfg, &hub, &mut out, &clocks, || true),
+            Turn::End
+        ));
+        assert_eq!(text(&mut out), "");
+        hub.close();
+        assert!(matches!(
+            s.turn(&db, &cfg, &hub, &mut out, &clocks, never),
+            Turn::End
+        ));
+        assert!(text(&mut out).contains("the tenant was closed on this node"));
     }
 
     /// A replica that takes an image can land on a lower change than it

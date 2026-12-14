@@ -13,7 +13,6 @@
 //!     to the middle
 
 use fennec_core::prelude::*;
-use fennec_http::archive::{Archive, Target};
 use fennec_http::replication::{self, fresh_id, Follower, Replication, Upstream};
 use fennec_http::{Config, Server};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -21,6 +20,15 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+
+// The archive is fennec-archive's, and was this crate's up to 0.2.0: the
+// night builds this program over its base's tree too (HARNESS_BASE in
+// crates/fennec-bench/ycsb/run-ab.sh), where no `archive-crate` feature is
+// and the archive is `fennec_http::archive`.
+#[cfg(feature = "archive-crate")]
+use fennec_archive::archive::{Archive, Target};
+#[cfg(not(feature = "archive-crate"))]
+use fennec_http::archive::{Archive, Target};
 
 struct Rng(u64);
 impl Rng {

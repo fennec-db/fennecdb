@@ -3,7 +3,7 @@
 //!
 //! A bucket holds what a directory archive holds -- images, segments of
 //! writes, the history, `began` -- as objects created once with
-//! `If-None-Match: *` and never overwritten ([`crate::objects::Objects`]),
+//! `If-None-Match: *` and never overwritten ([`fennec_http::objects::Objects`]),
 //! each data object's key carrying the generation that put it
 //! ([`names`]). A segment is put whole, never appended; the segments put
 //! are put again every ten minutes as one rollup, so a restore fetches a
@@ -43,8 +43,8 @@ pub mod read;
 pub mod records;
 pub mod writer;
 
-use crate::objects::{Created, Objects};
 use crate::seal::{self, Binding, Key, Role};
+use fennec_http::objects::{Created, Objects};
 use names::Name;
 use records::{Id, LineRecord};
 use std::io;
@@ -156,7 +156,7 @@ impl Line {
         if let Some(line) = Line::open(Arc::clone(&objects), key.clone())? {
             return Ok(line);
         }
-        let archive: Id = crate::crypto::system_random(16)
+        let archive: Id = fennec_http::crypto::system_random(16)
             .and_then(|b| b.try_into().ok())
             .ok_or_else(|| io::Error::other("no randomness from the system for a line's id"))?;
         let record = LineRecord {

@@ -1930,6 +1930,23 @@ from its start. No part is resumed: the parts after a dropped stream's last
 are of a pin that is gone, and a stream opened again is seeded whole at the
 change it then reads.
 
+The parts are sent by the stream's step, which a server's thread and a
+simulation share: `sse::Opened::start` seeds a stream as it begins, and
+`sse::Stream::turn` seeds it again where its look says so, each through
+`seed` and `send_seed` into the sink its caller hands it (`sse::Out`) --
+the thread's socket, through the stream's gzip member where its client
+takes gzip (`Events`), or a simulation's buffer, which its network
+delivers from. The thread keeps the socket, the stream's slots and its
+waits; the step reads the time through the clocks it is handed
+(`replication::Clocks`, a server's `sse::ServerClocks`), where the thread
+read the system's. Each part goes into the sink as it fills and the next
+page is read after it, as it was written to the socket before the step
+was split out. A step handing its events back instead, as the stream of
+replication's turns hands back its writes, would hold a seed's every part
+until the last page was read -- the seed whole again, which the parts are
+there to prevent -- or would leave off between two parts, the pin, the
+page's place and the part's sizing held across calls.
+
 Rejected: building the parts from the whole answer (the rows decoded at
 once were most of the footprint); a page of ids read under the lock and
 its rows read under the lock a page at a time, the lock let go between

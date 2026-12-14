@@ -78,3 +78,56 @@ fn every_call_against_a_real_store() {
     }
     assert_eq!(b.first("t/").unwrap(), None);
 }
+
+/// Eight racers, a client and a connection each, released together onto
+/// one new key, 25 rounds: exactly one creates it each round and the rest
+/// are told it is another's -- the race a fence's claim and slots run on
+/// (`bucket_line::fence`'s `slot_race` runs it in memory), on the store
+/// itself, as the S3 design's A.3 measured MinIO and SeaweedFS by hand. A
+/// store whose check and write are not one step lets two win. SeaweedFS
+/// 4.57 answers the losers one a second (the eighth 412 about 7 s after the
+/// 200, measured with curl, 14 December 2026), so a round there takes about
+/// five seconds and 25 rounds two minutes.
+#[test]
+#[ignore = "needs a store: FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* variables"]
+fn a_create_only_race_has_one_winner() {
+    const RACERS: usize = 8;
+    const ROUNDS: usize = 25;
+    let racers: Vec<Bucket> = (0..RACERS).map(|_| named()).collect();
+    let run = format!(
+        "race-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    for round in 0..ROUNDS {
+        let key = format!("{run}/{round}");
+        let start = std::sync::Barrier::new(RACERS);
+        let ends: Vec<Created> = std::thread::scope(|s| {
+            let racing: Vec<_> = racers
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    let (start, key) = (&start, &key);
+                    s.spawn(move || {
+                        start.wait();
+                        b.create(key, format!("racer {i}").as_bytes()).unwrap()
+                    })
+                })
+                .collect();
+            racing.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let won = ends.iter().filter(|e| **e == Created::Created).count();
+        assert_eq!(won, 1, "round {round}: {ends:?}");
+        assert!(
+            ends.iter().all(|e| *e != Created::Ours),
+            "round {round}: another racer's body read as ours: {ends:?}"
+        );
+    }
+    for round in 0..ROUNDS {
+        racers[0].delete(&format!("{run}/{round}")).unwrap();
+    }
+    assert_eq!(racers[0].first(&format!("{run}/")).unwrap(), None);
+}

@@ -586,11 +586,11 @@ fn a_replica_takes_an_image_holding_a_constant_however_large_the_database() {
 /// image and its fork record, and sealed a second copy beside them.
 #[test]
 fn a_backup_takes_an_image_holding_a_constant_however_large_the_database() {
-    use fennec_http::archive;
+    use fennec_archive::archive;
     use fennec_http::replication::Upstream;
     let _alone = alone();
     const HELD: isize = 10 << 20;
-    let key = fennec_http::seal::Key::from_hex(&"5a".repeat(32)).unwrap();
+    let key = fennec_archive::seal::Key::from_hex(&"5a".repeat(32)).unwrap();
     for rows in [8_000, 32_000] {
         let (port, len, _primary) = primary_named(&format!("backed-{rows}"), rows);
         let upstream = Upstream::new(&format!("http://127.0.0.1:{port}"), TOKEN.into()).unwrap();
@@ -644,7 +644,7 @@ fn a_backup_takes_an_image_holding_a_constant_however_large_the_database() {
 /// over.
 #[test]
 fn an_archive_takes_an_image_of_its_end_holding_a_constant_however_large_the_database() {
-    use fennec_http::archive::{Archive, Target};
+    use fennec_archive::archive::{Archive, Target};
     use fennec_http::replication::Upstream;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -874,14 +874,14 @@ impl fennec_core::engine::Sink for Taken {
 /// gibibyte (#848's review).
 #[test]
 fn a_restore_from_a_bucket_checks_what_it_fetched_within_its_budget() {
-    use fennec_http::archive::Target;
-    use fennec_http::bucket_line::mem::MemObjects;
-    use fennec_http::bucket_line::names::Name;
-    use fennec_http::bucket_line::records::Start;
-    use fennec_http::bucket_line::writer::LineWriter;
-    use fennec_http::bucket_line::{read, Line};
+    use fennec_archive::archive::Target;
+    use fennec_archive::bucket_line::mem::MemObjects;
+    use fennec_archive::bucket_line::names::Name;
+    use fennec_archive::bucket_line::records::Start;
+    use fennec_archive::bucket_line::writer::LineWriter;
+    use fennec_archive::bucket_line::{read, Line};
     let _alone = alone();
-    let key = fennec_http::seal::Key::from_hex(&"5a".repeat(32)).unwrap();
+    let key = fennec_archive::seal::Key::from_hex(&"5a".repeat(32)).unwrap();
     let m = MemObjects::new();
     let line = std::sync::Arc::new(Line::open_or_make(m.client(), Some(key), 1).unwrap());
     m.put_raw(&Name::Claim(1).key(), b"");

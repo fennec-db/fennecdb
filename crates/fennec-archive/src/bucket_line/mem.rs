@@ -16,7 +16,7 @@
 //! own connections.
 
 use super::SINGLE_MOST;
-use crate::objects::{Created, Objects, Order};
+use fennec_http::objects::{Created, Objects, Order};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -253,7 +253,7 @@ impl Client {
 
     fn throttled(&self) -> bool {
         let p = self.faults.throttle.load(Ordering::SeqCst);
-        p > 0 && (crate::crypto::id_u64() % 1000) < u64::from(p)
+        p > 0 && (fennec_http::crypto::id_u64() % 1000) < u64::from(p)
     }
 
     fn losing(&self) -> bool {

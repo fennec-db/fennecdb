@@ -659,7 +659,7 @@ every ten minutes the segments put are put again as one rollup, so a restore
 fetches a few hundred objects for a day of writes; an image of the live
 database is taken beside them once the writes since the last outweigh it, and
 at least every <code>--archive-image-every</code> (default <code>24h</code>).
-The bucket holds what <a href="/docs/replication#archive">a directory
+The bucket holds what <a href="/docs/replication#backups-and-restoring-to-a-moment">a directory
 archive</a> holds, each object sealed where <code>--archive-key-file</code>
 names a key.</p>
 
@@ -773,7 +773,10 @@ startup probe a deadline above the restore's time for the database's size,
 and run one instance. A restore is the newest image and the writes after it
 fetched at the link's rate, then the writes replayed: measured on three
 cores, 236-265 MB/s for writes of 500 rows each and 500 000 one-row writes a
-second, so the fetch, not the replay, is what a deadline has to cover.</p>
+second, so the fetch, not the replay, is what a deadline has to cover.
+Cloud Run's, Fargate's, Container Apps', App Platform's, Heroku's and
+Cloudflare Containers' probes, instance counts and deadlines are on <a
+href="/docs/cloud#disk-resets">Cloud platforms</a>.</p>
 
 <p>What <code>/_metrics</code> shows of it:
 <code>fennec_archive_up</code> (1 while it holds the line, its
@@ -797,7 +800,9 @@ ended and are never read, but the write's answer can reach a client. A store
 that is not strongly consistent, or whose conditional write is not one step,
 cannot keep two writers apart. A platform that gives a container no CPU
 between requests leaves the lease unrenewed while idle: the first request
-after an idle spell meets a closed fence until a renewal lands. A write's
+after an idle spell meets a closed fence until a renewal lands. Cloud Run does
+so under its default, request-based billing, and App Runner always (<a
+href="/docs/cloud#disk-resets">Cloud platforms</a>). A write's
 time in the line is the server's wall clock: a clock that is wrong makes a
 restore to a moment as wrong as it was; a restore to a change is exact.</p>
 </details>
@@ -1263,7 +1268,7 @@ must not change under you.</p>
 <p>The <code>Dockerfile</code> is two-stage: a static musl build copied into
 <code>scratch</code>. TLS's crates and roots are compiled in, and the binary runs its own
 health check (<code>--ping</code>), so the runtime image holds nothing but the
-binary — no shell, no package manager, no libc. The image is <b>9.13 MB</b> on
+binary — no shell, no package manager, no libc. The image is <b>9.12 MB</b> on
 amd64, that binary's bytes as CI measures them on every change, and smaller on
 arm64 — since no target is written in, both come out of the same file.
 <code>make docker</code> builds it, and

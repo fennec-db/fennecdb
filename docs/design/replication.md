@@ -200,7 +200,7 @@ archiver syncs its segment on one, as it does every
 primary's process killed ends the stream at once, its machine lost or cut
 off only after `SILENCE` (10 s) -- past a 5 s lease's lapse -- so a
 router reads `last_contact_ms` beside it ([tenants.md](tenants.md)). An archive (`fennec archive`,
-`fennec-http/src/archive.rs`) is the same stream written to files, each write
+`fennec-archive/src/archive.rs`) is the same stream written to files, each write
 with the time the primary appended it -- an archive of a copy too, [below](#a-writes-time); `fennec restore` is an image plus the
 archived writes up to a time or a change, forked -- a fennecdb file is exactly
 that, so a restore is a concatenation checked by opening it. An archive
@@ -3265,7 +3265,7 @@ taken out, `archive_self::tests`).
 
 **An archive in a bucket is one writer's, by generations claimed with
 create-only keys no one deletes while they fence**
-(`fennec_http::bucket_line`). A server on a platform whose disk resets --
+(`fennec_archive::bucket_line`). A server on a platform whose disk resets --
 Cloud Run, App Runner, a container rescheduled -- has its archive as its
 home, and two containers started from one bucket share no file: the
 `<file>.lock` that keeps a second process off a file on one machine keeps
@@ -3615,6 +3615,41 @@ against the stand-in S3 server, `an_archiver_says_why_it_waits` a line R2
 lists out of byte order said at once by the archiver's wait; a backup's
 claim that waits out 1.1 leases on a failing store says the store's last
 error, not another writer's claim.
+
+### R2, measured
+
+The S3 design's appendix A.10, in short (its A.9 holds the raw figures). Run
+with the owner's token, scoped to one test bucket (location hint `eeur`), from
+a home connection in Turkey on 13 and 14 December 2026, before and after train
+#855; no workflow of this repository holds R2's keys, so it is run by hand.
+
+- *What R2 answers.* Every conditional as the line needs it: a create-only PUT
+  200 and again 412, `If-Match` with a wrong ETag 412 and its own 200, a
+  CompleteMultipartUpload with `If-None-Match: *` 412 onto a key there and 200
+  onto a new one. `If-Match` on a deleted key is 412, where S3 answers 404 and
+  MinIO 200: the fence sends none. Eight racers onto one key, a hundred
+  rounds: one 200 every round, and in one round two 429s where the rest were
+  412 -- a throttled create, read as neither taken nor ours and sent again
+  (above). R2 refuses a signature over `host:443`: the client signs the host
+  without a default port. A 4 KiB PUT took 305 ms at the median and 952 at
+  p99 from there, a segment's put well inside `--archive-every`'s second.
+- *What it lists.* R2 lists a key as if it ended with a byte between `9` and
+  `:`, so a key that begins another, its next byte at or below `9`, comes
+  after it, where S3, MinIO and SeaweedFS put it first. The line's first
+  layout claimed a generation at `gen/<g>`, which its records begin with: the
+  client refused R2's listing of `gen/` as out of order, and the section 10
+  recipe's second start waited on it for good, saying only that it read the
+  generations.
+- *The fix.* The claim is `gen/<g>.claim`, so no key a line writes begins
+  another and both orders agree on every line; the fence keeps the error it
+  waits on and every wait says it; the stand-in and `MemObjects` list in R2's
+  order unless a test asks for bytes. The recipe on R2 after it, plain and
+  sealed: rows 100, 100, 200 and 200, ready 4 s after a `docker stop` and 38
+  to 40 s after a `docker kill`; `fennec verify` of the line fetched and
+  checked 11 objects, and `fennec restore` gave a file holding the 200 rows.
+- *The client stays strict.* A listing out of byte order is refused, never
+  read in R2's order: a line's keys are never out of it, and a listing that is
+  holds an object no line wrote under the line's prefix.
 
 ## Change data capture
 

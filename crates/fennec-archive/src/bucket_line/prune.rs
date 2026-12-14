@@ -15,7 +15,7 @@
 use super::names::{self, Name};
 use super::read::View;
 use super::Line;
-use crate::objects::Objects;
+use fennec_http::objects::Objects;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;

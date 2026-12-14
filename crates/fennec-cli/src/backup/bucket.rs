@@ -1,6 +1,6 @@
 //! `fennec archive | backup | restore | verify | prune` over a bucket:
 //! `s3://<bucket>[/<prefix>]` wherever an archive's directory is taken, a
-//! line in the bucket under the prefix (`fennec_http::bucket_line`), and
+//! line in the bucket under the prefix (`fennec_archive::bucket_line`), and
 //! `s3://<bucket>[/<prefix>]/<name>.fennec` wherever a backup's file is --
 //! one object, created once (docs/design/replication.md#an-archive-in-a-bucket).
 //!
@@ -10,16 +10,16 @@
 //! written to it ([`Bucket::probe`]).
 
 use crate::exit::Code;
+use fennec_archive::archive::{Target, Verified};
+use fennec_archive::bucket_line::follow::{self, Archiving};
+use fennec_archive::bucket_line::names::{self, Name};
+use fennec_archive::bucket_line::read::{self, Selected, View};
+use fennec_archive::bucket_line::records::Kind;
+use fennec_archive::bucket_line::{fence::Options, prune, Line, Timings};
+use fennec_archive::seal::Key;
 use fennec_bucket::Bucket;
-use fennec_http::archive::{Target, Verified};
-use fennec_http::bucket_line::follow::{self, Archiving};
-use fennec_http::bucket_line::names::{self, Name};
-use fennec_http::bucket_line::read::{self, Selected, View};
-use fennec_http::bucket_line::records::Kind;
-use fennec_http::bucket_line::{fence::Options, prune, Line, Timings};
 use fennec_http::objects::Objects;
 use fennec_http::replication::Upstream;
-use fennec_http::seal::Key;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -143,10 +143,10 @@ pub fn archive(
 /// `<name>.fennec`, a base image into the line otherwise.
 pub fn backup(p: &Place, key: Option<&Key>, upstream: &Upstream) -> io::Result<()> {
     probed(p)?;
-    let taking = fennec_http::archive::backup_from(upstream)?;
+    let taking = fennec_archive::archive::backup_from(upstream)?;
     match &p.object {
         Some(name) => {
-            let seq = fennec_http::archive::backup_into_object(taking, &*p.bucket, name, key)?;
+            let seq = fennec_archive::archive::backup_into_object(taking, &*p.bucket, name, key)?;
             println!("{}: the database at change {seq}", p.url);
         }
         None => {
@@ -228,14 +228,14 @@ pub fn restore_from(p: &Place, key: Option<&Key>, to: Target, out: &Path) -> io:
     io::Read::read_to_end(
         &mut io::Read::take(
             std::fs::File::open(&fetched.file)?,
-            fennec_http::seal::FIRST_MAX as u64,
+            fennec_archive::seal::FIRST_MAX as u64,
         ),
         &mut first,
     )?;
     if first.starts_with(&fennec_core::engine::MAGIC[..]) {
         return Ok(From::Fetched(fetched));
     }
-    if !fennec_http::seal::is_sealed(&first) {
+    if !fennec_archive::seal::is_sealed(&first) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{}: neither a sealed backup nor a database file", p.url),
@@ -249,14 +249,13 @@ pub fn restore_from(p: &Place, key: Option<&Key>, to: Target, out: &Path) -> io:
     };
     let corrupt = |e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", p.url));
     // Its key and what it is, held before the rest is read into memory.
-    let vouched = fennec_http::seal::vouched_in(key, &first).map_err(corrupt)?;
-    let (plain, bound) = match vouched.filter(|b| b.role != fennec_http::seal::Role::Backup) {
+    let vouched = fennec_archive::seal::vouched_in(key, &first).map_err(corrupt)?;
+    let (plain, bound) = match vouched.filter(|b| b.role != fennec_archive::seal::Role::Backup) {
         Some(b) => (Vec::new(), Some(b)),
-        None => {
-            fennec_http::seal::open_whole(key, &std::fs::read(&fetched.file)?).map_err(corrupt)?
-        }
+        None => fennec_archive::seal::open_whole(key, &std::fs::read(&fetched.file)?)
+            .map_err(corrupt)?,
     };
-    if let Some(b) = bound.filter(|b| b.role != fennec_http::seal::Role::Backup) {
+    if let Some(b) = bound.filter(|b| b.role != fennec_archive::seal::Role::Backup) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -337,7 +336,7 @@ pub fn verify(p: &Place, key: Option<Key>) -> Code {
             }
             std::fs::remove_dir(&beside)?;
         }
-        let v = fennec_http::archive::Archive::with_key(&tmp, line.key().cloned())?.verify()?;
+        let v = fennec_archive::archive::Archive::with_key(&tmp, line.key().cloned())?.verify()?;
         Ok((v, objects))
     })();
     let _ = std::fs::remove_dir_all(&tmp);

@@ -1169,7 +1169,7 @@ once), by the module each fuzz target drives:
 | `num.rs`, the numbers the JSON reader and the lexer find, and the floats every answer writes | `json`, `fennecql` | 136 | 131 bounded (`clinger`'s significant digits in a `usize`, its fraction held to 2^14 places; the writer's 36 by a float's widths), 5 rewritten; the digits' shift of the power 1 checked |
 | `tz.rs`, the zone table's reader and the clock worked out from it | `tz` (the browser module's table, handed by the page) | 38 | 35 bounded, 3 checked (a rule's start, a transition, a change past an end of time) |
 | `collate.rs`, the chunks' reader: `uvarint` and `Table`'s `impl`, `parse` and the lookups | `collate` (the browser module's chunks, handed by the page) | 16 of 25 | 14 bounded, 1 checked (a word's sum), 1 rewritten (the zigzag, `codec::unzigzag`) |
-| fennec-http `replication.rs`, `node_archive.rs`, `node_stream.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
+| fennec-http `replication.rs`, `node_stream.rs`, fennec-archive `node_archive.rs`, their readers | `stream` | 31 of 66 | 31 bounded |
 | fennec-import `sqlite.rs` | `sqlite` | 110 | 102 bounded, 8 rewritten |
 | fennec-wire `proto.rs`, `client.rs`'s readers | (PostgreSQL's messages, not fuzzed) | 34 of 40 | 23 bounded, 11 rewritten |
 | fennec-ql `lexer.rs` | `fennecql` | 121 | 116 bounded, 5 rewritten (a test's `i + 1`, into 3 inlined helpers) |
@@ -1527,7 +1527,7 @@ The stream's readers, the SQLite reader and the PostgreSQL client's took
 theirs next (175 sites). `sqlite.rs` and the wire's framing
 (`proto.rs`) are parsers whole, the SQLite reader's `CREATE TABLE` text
 and defaults with its pages and records, and deny it at their top;
-fennec-http's `replication.rs` and `node_archive.rs` and the wire's
+fennec-http's `replication.rs`, fennec-archive's `node_archive.rs` and the wire's
 `client.rs` mix reading with a feed, a session or a connection, and deny
 it on each reading function or `impl`: a primary's and a node's messages
 (`read_head`, `kind_head`, `kind_body`, `read_kind`, `grown`, `decode`,
@@ -1709,7 +1709,7 @@ A varint's tenth byte above 1 is refused by every reader of outside bytes,
 as each refuses a varint past 64 bits: `codec::get_uvarint` (`varint
 overflow`), and through it the image index's `store::uvarint`, the graph
 record's `graph_varint` past its three bytes, every value, schema, record,
-history and named statement's reader and fennec-http's archive;
+history and named statement's reader and fennec-archive's archive;
 `engine::head_at`, a judgment's look at a head (no head), and
 `engine::check_reader`, the stream's (`fennec verify`, a replica's copied
 image: a bad length); and the collation chunks' reader, which the page
@@ -1814,7 +1814,7 @@ ship for 64-bit targets alone, where the cast keeps every bit:
 | `engine/stored.rs` | `image` | 1 | 1 read whole |
 | `num.rs` | `json`, `fennecql` | 1 | 1 bounded, a power under 26 |
 | `json.rs`, `tz.rs`, `history.rs`, `sparse.rs`'s `parse`, fennec-ql's `lexer.rs`, `parser.rs`, `join.rs` | | 0 | -- |
-| fennec-http `http.rs`, `replication.rs`, `node_archive.rs`, `archive.rs`; fennec-import `sqlite.rs`; fennec-wire | `http`, `stream`, `sqlite` | 5, 3, 0 | 64-bit builds alone |
+| fennec-http `http.rs`, `replication.rs`; fennec-archive `node_archive.rs`, `archive.rs`; fennec-import `sqlite.rs`; fennec-wire | `http`, `stream`, `sqlite` | 5, 3, 0 | 64-bit builds alone |
 | `synclog.rs`, the `<file>.sync` an open reads beside its file | (none: the log is the database's own) | 13 (and a `u32`'s) | 7 refused past a `usize`: `applied`'s copy of the file in memory -- its length, an entry's place and end, `in_memory`; 1 saturated (`lost_only`'s file past an entry); 5 bounded, the head's room three times, the print's 4 KiB and the log's own size; an entry's length a `u32`, whole in any `usize` |
 | fennec-ffi `jni.rs` | (an app's calls: armv7 Android's library) | 0 (3 of an `i32`) | none cuts: a `byte[]`'s length the VM gives, made 0 or more, under 2^31; `i32::MAX`; a test's stand-in VM |
 
@@ -2462,7 +2462,7 @@ said its number the first time a process reached it):
 | fennec-ffi `lib.rs` | 32 | 31. Not `fennec_open`'s write of its handle, which follows an open: the file is locked (`F_SETLK`) and mapped. Its read of the path and its write of the answer are reached by what it refuses first. |
 | fennec-ffi `jni.rs` | 55 | 12, by its unit tests over a function table of their own. The rest need a JVM. |
 | fennec-abi `lock.rs` | 8 | 0: `fcntl`, `flock`, kernel32. |
-| fennec-http `crypto.rs` | 3 | 3: `wipe`'s view of a run as `u64`s and its two volatile stores (`crypto::wiped`), at every offset and length (`crypto::tests::wipe_zeros_the_run_it_is_given_and_nothing_beside`), through a file's frames dropped in place (`seal::tests::frames_wipe_their_key_as_they_drop`) and through each holder's drop, read back by `tests/wipe.rs`'s own allocator, whose first form read a block's unwritten bytes, which Miri refused. |
+| fennec-http `crypto.rs` | 3 | 3: `wipe`'s view of a run as `u64`s and its two volatile stores (`crypto::wiped`), at every offset and length (`crypto::tests::wipe_zeros_the_run_it_is_given_and_nothing_beside`), through a file's frames dropped in place (fennec-archive's `seal::tests::frames_wipe_their_key_as_they_drop`) and through each holder's drop, read back by `tests/wipe.rs`'s own allocator, whose first form read a block's unwritten bytes, which Miri refused. |
 | fennec-http, fennec-server, fennec-shard, fennec-wire, fennec-import, the shell | 61 | 0: sockets, `poll`, `getrandom`, signals, ACLs, the user switch. Seven call nothing outside Rust and are not run either: the box a feed sets once and reads with no lock (`OnceBox` in `fennec-http/src/replication.rs`, three), in a crate the run does not take, and the buffer a message's or an answer's length allocates (`zeroed` in `fennec-wire/src/proto.rs` and `fennec-shard/src/upstream.rs`), whose one test each builds 20 MiB a byte at a time and asks the allocator for a gibibyte or a petabyte, which an interpreter would take. |
 
 *What it leaves out* is named in `tools/miri.sh`, each test with its

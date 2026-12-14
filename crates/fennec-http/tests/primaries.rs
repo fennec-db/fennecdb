@@ -10,9 +10,9 @@
 //! admin alone, never through `/t/<t>/_replication/promote`; a copy behind
 //! its primary hears how far, and one no follower runs for is counted.
 
+use fennec_archive::archive::{self, Archive};
 use fennec_core::engine::Watcher;
 use fennec_core::prelude::*;
-use fennec_http::archive::{self, Archive};
 use fennec_http::replication::{self, fresh_id, Follower, Message, Replication, Upstream};
 use fennec_http::tenants::{Replicated, Tenants};
 use fennec_http::{Config, Server};
