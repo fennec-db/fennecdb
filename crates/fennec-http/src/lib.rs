@@ -2600,8 +2600,8 @@ fn ready(cfg: &Config) -> Response {
 }
 
 /// The 503 an unmarked read meets past a bucket home's lease ([`Home`]):
-/// a subscription as it opens and as it is seeded again (`sse::serve`), a
-/// `/_changes` read. `None` where it may read.
+/// a subscription as it opens (`sse::Opened::open`) and at every turn
+/// (`sse::Stream::turn`), a `/_changes` read. `None` where it may read.
 pub(crate) fn refused_at_home(cfg: &Config) -> Option<Response> {
     let why = cfg.home.as_ref().filter(|_| !cfg.marked)?.reads().err()?;
     Some(Response::retry_after(503, &why, 1))

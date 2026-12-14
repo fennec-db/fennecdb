@@ -31,8 +31,9 @@ chaos`'s `documented`: a violation inside a window -- a key resent past
 
 **[`--cfg fennec_sim` never reaches a
 release.](../../docs/design/simulation.md#the-cfg-never-reaches-a-release)**
-The Makefile's `sim` targets alone set it, building `-p fennec-sim` in
-`target/sim`. Every crate that ships refuses it at its root
+The Makefile's `sim` targets set it, building `-p fennec-sim` in
+`target/sim`, and CI's `sim` job and clippy's cfg step, each in a target
+directory of its own. Every crate that ships refuses it at its root
 (`compile_error!`), whichever of cargo's rustflags sources passed it, as the
 clippy job's step holds; no crate names `fennec-sim` (`tools/deps_check.py`),
 and without the cfg its library is empty and its binary says how to build

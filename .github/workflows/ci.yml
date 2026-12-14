@@ -3319,8 +3319,9 @@ jobs:
       # blocking wait's panic; the clocks a run hands the thread), tested in
       # the `::simulation::` modules of its lib. Those alone: under the cfg
       # every wait a server's own threads reach panics, as in a simulation,
-      # so the lib's tests that run streams on threads fail there (seven on
-      # 14 December). A filter matching nothing would pass, hence the count.
+      # so the lib's tests that run streams on threads fail there (seven or
+      # eight on 14 December, by load). A filter matching nothing would
+      # pass, hence the count.
       - name: fennec-http's hooks for the simulator, tested under the cfg
         if: steps.touched.outputs.run == '1'
         env:
