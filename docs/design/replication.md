@@ -850,7 +850,10 @@ settled:
   copy's crash, the bytes of a record it landed alone are taken from
   its file before it opens again, as a compact that dropped a row would
   leave it, so that it stands one change short and takes the next
-  record again over what it holds. So the comparison subject holds
+  record again over what it holds -- a row's record, never an `alter`'s
+  or an index's, whose loss would leave the copy another schema than
+  its primary's, which no compact does (seed 364, once the model's
+  writes were drawn). So the comparison subject holds
   R-step-2 and R-end-3, never R-step-1 or R-end-2, which its injections
   break by design.
 
