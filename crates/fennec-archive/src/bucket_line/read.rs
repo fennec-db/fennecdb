@@ -366,11 +366,26 @@ fn order(n: &Name) -> (u64, u64) {
     }
 }
 
-/// `listed` newest first, images and histories through one sort: a
-/// `sort_by_key` each made a stable sort's copy each, and one is 2 560
-/// bytes less of a server that links the line (`__text`, arm64).
+/// `listed` newest first, as a stable sort by [`order`] descending would
+/// leave it: a listing is ascending by its keys' bytes (`Objects::list`,
+/// a store's other order refused before it is seen), and an image's and a
+/// history's numbers are written in fixed widths, so the listing is
+/// ascending by [`order`] already, and reversed is newest first -- each
+/// run of equal numbers (images of one change and time, generations
+/// apart) put back in its listed order, as the stable sort kept it. A sort
+/// was a stable sort's copy of its own for the triples, 3.4 KB of a
+/// server's arm64 `__text` (two, before they were one).
 fn newest_first(listed: &mut [(Name, String, u64)]) {
-    listed.sort_by_key(|(n, _, _)| std::cmp::Reverse(order(n)));
+    listed.reverse();
+    let mut i = 0;
+    while i < listed.len() {
+        let mut j = i + 1;
+        while j < listed.len() && order(&listed[j].0) == order(&listed[i].0) {
+            j += 1;
+        }
+        listed[i..j].reverse();
+        i = j;
+    }
 }
 
 /// What a restore to `to` fetches from the line `view` reads: the newest
@@ -1045,4 +1060,40 @@ pub fn restore(line: &Line, out: &Path, to: Target, scratch: &Path) -> io::Resul
     })();
     let _ = fs::remove_dir_all(scratch);
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A listing in key order taken newest first as the stable sort by
+    /// [`order`] descending took it: images of one change and time from
+    /// two generations among them, each run of equal numbers in its listed
+    /// order. Mutations: the runs not put back (the tie's generations
+    /// swapped); the listing taken as it came.
+    #[test]
+    fn newest_first_is_the_stable_sort_of_a_listing() {
+        let image = |seq, time, gen| Name::Image { seq, time, gen };
+        let history = |gen, n| Name::History { gen, n };
+        for names in [
+            vec![
+                image(5, 100, 1),
+                image(5, 100, 3),
+                image(7, 90, 2),
+                image(7, 120, 2),
+                image(9, 1, 4),
+            ],
+            vec![history(1, 1), history(1, 2), history(3, 1), history(4, 9)],
+            vec![],
+            vec![image(1, 1, 1)],
+        ] {
+            let mut listed: Vec<(Name, String, u64)> =
+                names.iter().map(|n| (*n, n.key(), 0)).collect();
+            listed.sort_by(|a, b| a.1.cmp(&b.1));
+            let mut sorted = listed.clone();
+            sorted.sort_by_key(|(n, _, _)| std::cmp::Reverse(order(n)));
+            newest_first(&mut listed);
+            assert_eq!(listed, sorted);
+        }
+    }
 }
