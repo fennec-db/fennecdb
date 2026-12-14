@@ -1487,7 +1487,8 @@ jobs:
         run: |
           rustup show
           rustup target add ${{ matrix.target }}
-          command -v pkg-config >/dev/null || { sudo apt-get update && sudo apt-get install -y pkg-config; }
+          # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
+          command -v pkg-config >/dev/null || { sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update && sudo apt-get install -y pkg-config; }
 
       - id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1596,7 +1597,8 @@ jobs:
           if [ -n "$base" ]; then
             rustup toolchain install "$base" --profile minimal --target x86_64-unknown-linux-musl,wasm32-unknown-unknown
           fi
-          sudo apt-get update -qq
+          # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends musl-tools brotli
           npm --version
           brotli --version
@@ -2971,7 +2973,8 @@ jobs:
           rustup show
           rustc -V
           rustup target add x86_64-unknown-linux-musl
-          sudo apt-get update -qq
+          # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends musl-tools
 
       # The crates from outside the workspace, built once for each profile:

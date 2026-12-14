@@ -373,7 +373,8 @@ jobs:
             for a in $(dig +short +time=3 +tries=2 @1.1.1.1 "$h" A | grep -E '^[0-9.]+$'); do echo "$a $h"; done | sudo tee -a /etc/hosts
           done
           packages="libgtk-3-0t64 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 xvfb dbus-x11 gnome-keyring libsecret-1-0 libsecret-tools xdg-utils shared-mime-info desktop-file-utils libglib2.0-bin"
-          sudo -E apt-get install -y -q $packages || { sudo -E apt-get update -q && sudo -E apt-get install -y -q $packages; }
+          # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
+          sudo -E apt-get install -y -q $packages || { sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo -E apt-get update -q && sudo -E apt-get install -y -q $packages; }
 
       # Windows 11 (the arm64 runner; Windows Server, x64, does not) asks whether a
       # program that listens on the network may be reached, in a prompt of the
@@ -552,7 +553,8 @@ jobs:
         run: |
           sh scripts/dist.sh
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo -E apt-get install -y -q xdotool desktop-file-utils || { sudo -E apt-get update -q && sudo -E apt-get install -y -q xdotool desktop-file-utils; }
+            # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
+            sudo -E apt-get install -y -q xdotool desktop-file-utils || { sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo -E apt-get update -q && sudo -E apt-get install -y -q xdotool desktop-file-utils; }
             dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" node scripts/checks/dist.mjs
           else
             node scripts/checks/dist.mjs
